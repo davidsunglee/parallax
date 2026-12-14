@@ -258,16 +258,16 @@ def _attempts(provider: RecordingLifecycleProvider) -> list[TransactionAttemptFi
 # --------------------------------------------------------------------------- #
 # A permanent overlap exhausts the bound and surfaces the original error.     #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("retries", [0, 2])
+@pytest.mark.parametrize("retries", [0, 2, None], ids=["zero", "two", "disabled"])
 @pytest.mark.parametrize("concurrency", _CONCURRENCIES)
 @pytest.mark.parametrize("representation", _REPRESENTATIONS)
 @pytest.mark.parametrize("entity", _SPANS)
-def test_an_insert_partly_over_current_coverage_exhausts_its_bound_as_the_original_error(
+def test_an_insert_partly_over_current_coverage_surfaces_the_original_error(
     profile_run: Any,
     entity: type[Any],
     representation: _Representation,
     concurrency: _Concurrency,
-    retries: int,
+    retries: int | None,
 ) -> None:
     # [June, December) ends elsewhere than the stored [March, September), so
     # only the exclusion refuses it, and every attempt is refused again.
@@ -281,19 +281,31 @@ def test_an_insert_partly_over_current_coverage_exhausts_its_bound_as_the_origin
         attempts.append(None)
         _insert(tx, entity, representation, 200, valid_from=_JUN, until=_DEC)
 
+    provider = RecordingLifecycleProvider()
+    policy = (
+        RetryPolicy(retry_exclusion_conflicts=False) if retries is None else fast_retry(retries)
+    )
     with pytest.raises(DatabaseError) as failed:
-        _db(profile_run, [_FEB, _MAR, _APR]).transact(
-            overlap, concurrency=concurrency, retry=fast_retry(retries)
+        _db(profile_run, [_FEB, _MAR, _APR], provider).transact(
+            overlap, concurrency=concurrency, retry=policy
         )
 
-    assert len(attempts) == retries + 1
+    assert len(attempts) == (retries or 0) + 1
+    finished = _attempts(provider)
+    assert len(finished) == len(attempts)
+    for attempt in finished:
+        assert isinstance(attempt.outcome, AttemptRolledBack)
+        assert attempt.outcome.failure.retry_eligible is (retries is not None)
     error = failed.value
     assert (error.category, error.native_code) == ("constraintViolation", "23P01")
     assert error.constraint_name == _exclusion(entity)
     assert not error.is_transient
-    assert retry_notes(error) == [
-        f"bounded retry exhausted after {retries + 1} attempts (max_retries={retries})"
-    ]
+    if retries is None:
+        assert retry_notes(error) == []
+    else:
+        assert retry_notes(error) == [
+            f"bounded retry exhausted after {retries + 1} attempts (max_retries={retries})"
+        ]
     assert _span_rows(profile_run, entity) == [(_JAN, None, _MAR, _SEP, 100)]
 
 

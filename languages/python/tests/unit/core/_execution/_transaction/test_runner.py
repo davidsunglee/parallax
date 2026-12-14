@@ -1117,6 +1117,23 @@ def test_an_optimistic_conflict_is_replayed_without_any_option() -> None:
     assert attempts[0] is not attempts[1]
 
 
+def test_a_deadlock_and_an_optimistic_conflict_consume_one_shared_budget() -> None:
+    port = ScriptedAdapter(Transact(commit=deadlock()), Transact())
+    conflict = _conflict()
+    attempts: list[TxnAttempt] = []
+
+    def body(tx: TxnAttempt) -> None:
+        attempts.append(tx)
+        if len(attempts) > 1:
+            raise conflict
+
+    with raises_code(ConflictError, OPTIMISTIC_LOCK_CONFLICT) as surfaced:
+        scope(port).transact(body, itself, retry=fast_retry(1))
+    assert surfaced.value is conflict
+    assert len(attempts) == 2
+    assert "2 attempts (max_retries=1)" in "".join(conflict.__notes__)
+
+
 def test_a_conflict_a_caught_join_left_behind_is_replayed_through_the_rollback_only_refusal() -> (
     None
 ):

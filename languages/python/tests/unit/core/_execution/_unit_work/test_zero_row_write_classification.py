@@ -148,7 +148,7 @@ def _raising(error: ConflictError) -> tuple[Callable[[], int], list[int]]:
 
     def attempt() -> int:
         attempts.append(len(attempts))
-        if retry_eligible(error):
+        if retry_eligible(error, policy=RetryPolicy()):
             raise _RetryCandidate(error)
         raise error
 
@@ -166,7 +166,7 @@ def _raising(error: ConflictError) -> tuple[Callable[[], int], list[int]]:
 def test_a_non_retriable_shortfall_surfaces_after_one_attempt_with_budget_left(
     error: ConflictError,
 ) -> None:
-    assert not retry_eligible(error)
+    assert not retry_eligible(error, policy=RetryPolicy())
     attempt, attempts = _raising(error)
     with raises_code(ConflictError, error.code):
         run_with_retry(attempt, policy=RetryPolicy(), timing=_WITHOUT_WAITING)
@@ -177,7 +177,7 @@ def test_the_retriable_conflict_is_the_one_shortfall_the_loop_can_re_execute() -
     # The contrast that gives the verdict above its meaning: the same loop, the
     # same budget, and a gate that came up short IS re-run until the bound ends.
     conflict = shortfall(OPTIMISTIC_LOCK_CONFLICT, _ROW_2, _KEY_2, 1, 0)
-    assert retry_eligible(conflict)
+    assert retry_eligible(conflict, policy=RetryPolicy())
     attempt, attempts = _raising(conflict)
     with raises_code(ConflictError, OPTIMISTIC_LOCK_CONFLICT) as surfaced:
         run_with_retry(attempt, policy=RetryPolicy(max_retries=2), timing=_WITHOUT_WAITING)

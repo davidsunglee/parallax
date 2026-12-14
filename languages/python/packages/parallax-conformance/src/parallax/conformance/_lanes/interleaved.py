@@ -100,7 +100,7 @@ def _run_interleaved_group(
     signal a caller-driven retry catches, the keyed unit-of-work lane's own
     conflict-write precedent) — caught HERE, recorded as the group's flush
     failure where the flush ran, and the transaction aborts. It is never
-    replayed: a case grading a conflict's abort under a positive bound is
+    replayed: a case grading an abort its policy would replay is
     refused before either worker starts (:func:`_refuse_a_replayed_abort`), so
     :func:`~parallax.core.internal.auto_retry.run_with_retry` surfaces the conflict after
     exactly one attempt, and a replay the case never described — the callback
@@ -139,8 +139,7 @@ def _run_interleaved_group(
         if entered:
             raise UnclassifiedEngineError(
                 "production replayed an interleaved `uow` group's attempt; each group is one "
-                "turnstile-sequenced attempt, so a case whose group can fail with a retry-eligible "
-                "error states `maxRetries: 0`"
+                "turnstile-sequenced attempt, so the case must disable replay for its failure"
             )
         entered = True
         submitter = WireSubmitter(tx, context.model)
@@ -208,14 +207,8 @@ def _refuse_untrusted_terminations(
 
 
 def _refuse_a_replayed_abort(case: case_format.Case, labels: Iterable[str]) -> None:
-    """Refuse a case that grades one of its groups rolled back by an optimistic
-    conflict while its transactions resolve a positive retry bound.
-
-    An optimistic conflict is a recoverable failure production replays within
-    the bound, so the abort the case grades is reachable only where the bound
-    leaves the first attempt unreplayed (`m-auto-retry`).
-    """
-    bound = case_format.effective_options(case).retry.max_retries
+    """Each turnstile group represents a single attempt."""
+    bound = case_format.optimistic_retries(case_format.effective_options(case).retry)
     if bound == 0:
         return
     for label in labels:
@@ -229,7 +222,7 @@ def _refuse_a_replayed_abort(case: case_format.Case, labels: Iterable[str]) -> N
             raise UnclassifiedEngineError(
                 f"{case.path.name}: group {label!r} is graded rolled back by an optimistic "
                 f"conflict under `maxRetries: {bound}`, and production replays that conflict "
-                "within the bound — the abort is a first attempt's, which `maxRetries: 0` states"
+                "within the bound. Disable optimistic retries or set `maxRetries: 0`"
             )
 
 
@@ -318,8 +311,8 @@ def run_interleaved_scenario_case(
     an execution that declares none is refused loudly here, rather than
     surfacing only much later as an indefinite hang at
     :func:`~parallax.conformance._lanes.turnstile.await_workers`'s own
-    unbounded post-ladder join. A case grading a group's conflict abort under a
-    positive retry bound is refused at the same point
+    unbounded post-ladder join. A case grading an optimistic conflict its policy
+    would replay is refused at the same point
     (:func:`_refuse_a_replayed_abort`): each group is one turnstile-sequenced
     production attempt, and a replayed group would re-run its steps against a
     turnstile that has already passed them. So is a case grading a group rolled

@@ -444,10 +444,26 @@ _ATTEMPTS_CASES: list[_AttemptsCase] = [
 def test_expected_attempts(case: _AttemptsCase) -> None:
     assert (
         boundary_runner.expected_attempts(
-            fault=case.fault, outcome_kind=case.outcome_kind, max_retries=case.max_retries
+            fault=case.fault,
+            outcome_kind=case.outcome_kind,
+            policy=RetryPolicy(max_retries=case.max_retries),
         )
         == case.expected
     )
+
+
+@pytest.mark.parametrize(
+    ("fault", "policy"),
+    [
+        ("deadlock", RetryPolicy(retry_deadlocks=False)),
+        ("serialization-failure", RetryPolicy(retry_deadlocks=False)),
+        ("optimistic-lock-conflict", RetryPolicy(retry_optimistic_conflicts=False)),
+    ],
+)
+def test_a_disabled_fault_expects_one_attempt_with_budget_remaining(
+    fault: str, policy: RetryPolicy
+) -> None:
+    assert boundary_runner.expected_attempts(fault=fault, outcome_kind=fault, policy=policy) == 1
 
 
 # The root-configured corpus witnesses, each as the values its outer invocation
@@ -513,7 +529,7 @@ def test_a_root_configured_witness_resolves_its_effective_options_and_attempts(
         boundary_runner.expected_attempts(
             fault=boundary_runner.fault_kind(case),
             outcome_kind=outcome,
-            max_retries=effective.retry.max_retries,
+            policy=effective.retry,
         )
         == attempts
     )
@@ -570,7 +586,7 @@ def test_every_attempt_of_a_root_configured_case_opens_at_the_resolved_level(
             db.transact(fn, **requests)
     effective = case_format.effective_options(case)
     attempts = boundary_runner.expected_attempts(
-        fault=fault, outcome_kind=outcome, max_retries=effective.retry.max_retries
+        fault=fault, outcome_kind=outcome, policy=effective.retry
     )
     assert port.boundaries == attempts
     assert port.levels == [effective.isolation] * attempts

@@ -90,7 +90,7 @@ Declare models, configure and observe execution, and handle errors.
 - `Principal`: Application-supplied subject and database authorization.
 - `ReadOnlyTxnOptions`: The resolved options a read-only invocation runs under.
 - `Rel`: The annotation that declares a relationship on an Entity class.
-- `RetryPolicy`: How a transaction retries after a transient failure.
+- `RetryPolicy`: How a transaction retries after a recoverable conflict.
 - `RootExecution`: One top-level database operation, as a lifecycle Provider sees it.
 - `ServingModel`: Holds the model selection a database serves, and publishes replacements.
 - `SortKey`: One ordering term in a query's sort.

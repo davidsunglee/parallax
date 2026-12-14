@@ -1498,8 +1498,10 @@ def test_a_conflict_case_whose_invocation_ends_before_its_last_attempt_is_refuse
     [
         ({"concurrency": "optimistic", "retry": {"maxRetries": 0}}, {}),
         ({"concurrency": "optimistic"}, {"retry": {"maxRetries": 0}}),
+        ({"retry": {"retryOptimisticConflicts": False}}, {}),
+        ({}, {"retry": {"retryOptimisticConflicts": False}}),
     ],
-    ids=["requested", "root"],
+    ids=["requested", "root", "disabled-request", "disabled-root"],
 )
 def test_a_conflict_case_whose_bound_admits_fewer_attempts_than_it_authors_is_refused(
     uow: dict[str, object], root: dict[str, object]
@@ -1509,6 +1511,14 @@ def test_a_conflict_case_whose_bound_admits_fewer_attempts_than_it_authors_is_re
     with pytest.raises(
         UnclassifiedEngineError, match=r"authors 2 attempts and its transaction resolves"
     ):
+        scenario.run_conflict_case(case, port)
+    assert port.levels == []
+
+
+def test_a_final_shortfall_with_retries_remaining_is_refused_before_any_read() -> None:
+    case = _rooted(_load_case("m-auto-retry-019"), uow={"retry": {"maxRetries": 1}}, root={})
+    port = FakeWritePort(find_rows=[_ACCOUNT_ROW_2])
+    with pytest.raises(UnclassifiedEngineError, match="last authored attempt comes up short"):
         scenario.run_conflict_case(case, port)
     assert port.levels == []
 

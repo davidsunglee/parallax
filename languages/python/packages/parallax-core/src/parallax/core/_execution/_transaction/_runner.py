@@ -459,6 +459,7 @@ class TransactionRunner:
                                 ),
                                 physical,
                                 replayable,
+                                retry,
                                 lifetime.recognized_conflicts,
                             )
                         except BaseException as failure:
@@ -597,52 +598,34 @@ def _attempted[T](
     outcome: Committed[T] | RolledBack | RollbackFailed,
     attempt: TransactionAttemptActivity,
     replayable: list[Exception],
+    policy: RetryPolicy,
     recognized: Collection[BaseException],
 ) -> T:
-    """What one physical attempt whose boundary opened answers, from the outcome
-    the port reported.
+    """Report one policy verdict, including when rollback itself failed.
 
-    The port reports what happened; this decides what a caller sees, which is the
-    only place the two can be reconciled — the port cannot know that a rollback
-    failure must never be retried while a rolled-back deadlock must be, and the
-    retry loop cannot know which phase failed.
-
-    A completed rollback is the one outcome classified for replay, once, beside
-    the statement failures the attempt's execution ``recognized`` as recoverable
-    conflicts: the attempt reports that verdict, and an eligible failure is recorded in
-    ``replayable`` before it propagates, unchanged like any other, so the
-    attempt's cleanup sees it and what a caller catches is what their own
-    callback or the database raised. Only a failed rollback substitutes an error
-    of its own, because then neither live error tells the whole story; it still
-    reports the verdict on its trigger, and is never replayed.
-
-    It is also where the attempt activity learns its outcome, for the same
-    reason: the port's report is the only account of what the boundary did. A
-    boundary that never opened is settled before this, as the acquisition it
-    left unprepared: the attempt finishes begin-failed, terminal however
-    retriable the error's own category is.
+    Only a completed rollback can hand an eligible error to the loop. Record
+    the exact error before propagating it so a failure during cleanup never
+    inherits its verdict.
     """
-    match outcome:
-        case Committed(value):
-            attempt.committed()
-            return value
-        case RolledBack(trigger):
-            error = trigger.error
-            eligible = retry_eligible(error, recognized=recognized)
-            attempt.rolled_back(trigger, eligible)
-            if eligible and isinstance(error, Exception):
-                replayable.append(error)
-            raise error
-        case RollbackFailed(trigger, rollback_error):
-            attempt.rollback_failed(
-                trigger, rollback_error, retry_eligible(trigger.error, recognized=recognized)
-            )
-            triggering_error = trigger.error
-            if isinstance(triggering_error, Exception):
-                raise TransactionRollbackError(triggering_error, rollback_error) from rollback_error
-            # A control-flow or fatal trigger stays primary: an interrupt or a
-            # cancellation is not an ordinary failure to be wrapped in one.
-            raise triggering_error from rollback_error
+    if isinstance(outcome, Committed):
+        attempt.committed()
+        return outcome.value
+
+    trigger = outcome.trigger
+    error = trigger.error
+    eligible = retry_eligible(error, policy=policy, recognized=recognized)
+    if isinstance(outcome, RollbackFailed):
+        rollback_error = outcome.rollback_error
+        attempt.rollback_failed(trigger, rollback_error, eligible)
+        if isinstance(error, Exception):
+            raise TransactionRollbackError(error, rollback_error) from rollback_error
+        # An interrupt or cancellation stays primary.
+        raise error from rollback_error
+
+    attempt.rolled_back(trigger, eligible)
+    if eligible and isinstance(error, Exception):
+        replayable.append(error)
+    raise error
 
 
 def _resolved_options(

@@ -303,6 +303,10 @@ def _invocation_started_fields(
             if concurrency is not None:
                 fields["concurrency"] = concurrency
             fields["max_retries"] = retry.max_retries
+            fields["retry_deadlocks"] = retry.retry_deadlocks
+            fields["retry_optimistic_conflicts"] = retry.retry_optimistic_conflicts
+            fields["retry_temporal_conflicts"] = retry.retry_temporal_conflicts
+            fields["retry_exclusion_conflicts"] = retry.retry_exclusion_conflicts
             fields["backoff_base_delay"] = retry.backoff.base_delay
             fields["backoff_max_delay"] = retry.backoff.max_delay
             if isolation is not None:

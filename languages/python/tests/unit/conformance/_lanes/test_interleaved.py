@@ -149,7 +149,10 @@ def _wire_row(row: MappingRow) -> dict[str, object]:
     return {key: wire_value(value) for key, value in row.items()}
 
 
-def test_run_interleaved_scenario_case_renders_the_conflict_and_discards_the_abort() -> None:
+@pytest.mark.parametrize("disabled", [False, True], ids=["zero-bound", "disabled-switch"])
+def test_run_interleaved_scenario_case_renders_the_conflict_and_discards_the_abort(
+    disabled: bool,
+) -> None:
     # `m-concurrency-012` end to end over two SCRIPTED fake connections (never a
     # real database): the `ours` group's own observing find (step 0) is stale
     # by the time it flushes (step 3) — the `concurrent` group (steps 1-2)
@@ -158,6 +161,10 @@ def test_run_interleaved_scenario_case_renders_the_conflict_and_discards_the_abo
     # buffered insert (account 9) is discarded with it. The trailing
     # ungrouped verify find (step 4) observes no rows for it.
     case = _load_case("m-concurrency-012")
+    if disabled:
+        case = _with_option_placement(
+            {"when": {"uow": {**_OPTIMISTIC_ONLY, "retry": {"retryOptimisticConflicts": False}}}}
+        )
     row_v1: MappingRow = {
         "id": 2,
         "owner": "Linus",

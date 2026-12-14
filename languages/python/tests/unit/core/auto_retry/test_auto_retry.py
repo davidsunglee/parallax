@@ -442,7 +442,12 @@ class _Bound(int):
 
 def test_the_built_in_policy_is_ten_retries_from_eight_milliseconds_to_a_second() -> None:
     assert RetryPolicy() == RetryPolicy(
-        max_retries=10, backoff=AdaptiveBackoff(base_delay=0.008, max_delay=1.0)
+        max_retries=10,
+        backoff=AdaptiveBackoff(base_delay=0.008, max_delay=1.0),
+        retry_deadlocks=True,
+        retry_optimistic_conflicts=True,
+        retry_temporal_conflicts=True,
+        retry_exclusion_conflicts=True,
     )
 
 
@@ -454,6 +459,21 @@ def test_the_built_in_policy_is_ten_retries_from_eight_milliseconds_to_a_second(
 def test_a_retry_bound_is_an_exact_nonnegative_int(value: object) -> None:
     with pytest.raises(ValueError, match="max_retries must be a nonnegative int"):
         RetryPolicy(max_retries=cast("Any", value))
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "retry_deadlocks",
+        "retry_optimistic_conflicts",
+        "retry_temporal_conflicts",
+        "retry_exclusion_conflicts",
+    ],
+)
+@pytest.mark.parametrize("value", [0, 1, None, "true"])
+def test_retry_switches_require_booleans(field_name: str, value: object) -> None:
+    with pytest.raises(ValueError, match=field_name):
+        RetryPolicy(**{field_name: cast("Any", value)})
 
 
 @pytest.mark.parametrize("value", [None, 1, {"base_delay": 0.1}, RetryPolicy()])
@@ -574,38 +594,29 @@ def _doomed_by(cause: BaseException) -> UsageError:
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [_CONFLICT, _doomed_by(_CONFLICT)],
-    ids=["direct", "rollback-only-cause"],
+    "code", [MISSING_TARGET, STALE_WRITE, WRITE_PRECONDITION_FAILED, "other-conflict"]
 )
-def test_a_temporal_conflict_is_a_recoverable_conflict(failure: BaseException) -> None:
-    assert retry_eligible(failure)
+def test_a_transient_marker_cannot_make_an_unrecognized_conflict_eligible(code: str) -> None:
+    assert not retry_eligible(ConflictError(code, "m", transient=True), policy=RetryPolicy())
 
 
-@pytest.mark.parametrize(
-    "code", [MISSING_TARGET, STALE_WRITE, WRITE_PRECONDITION_FAILED, OPTIMISTIC_LOCK_CONFLICT]
-)
-def test_a_conflict_is_eligible_exactly_when_its_raise_site_stated_it_transient(
-    code: str,
-) -> None:
-    # The verdict reads the raise site's statement, never the code: the same
-    # code raised without it is not replayed.
-    assert retry_eligible(ConflictError(code, "m", transient=True))
-    assert not retry_eligible(ConflictError(code, "m"))
+@pytest.mark.parametrize("code", [OPTIMISTIC_LOCK_CONFLICT, TEMPORAL_CONFLICT])
+def test_a_conflict_code_alone_is_not_a_transient_conflict(code: str) -> None:
+    assert not retry_eligible(ConflictError(code, "m"), policy=RetryPolicy())
 
 
 def test_only_the_rollback_only_refusal_hands_on_its_cause() -> None:
-    assert not retry_eligible(_refused_by(TRANSACTION_ESCAPED, _CONFLICT))
-    assert not retry_eligible(InternalError(TRANSACTION_ROLLBACK_ONLY, "m"))
+    assert not retry_eligible(_refused_by(TRANSACTION_ESCAPED, _CONFLICT), policy=RetryPolicy())
+    assert not retry_eligible(InternalError(TRANSACTION_ROLLBACK_ONLY, "m"), policy=RetryPolicy())
 
 
 def test_a_lock_wait_timeout_is_transient_but_never_replayed() -> None:
     timeout = DatabaseError(category="lockWaitTimeout", native_code="55P03", message="m")
     assert timeout.is_transient
-    assert not retry_eligible(timeout)
+    assert not retry_eligible(timeout, policy=RetryPolicy())
     deadlock = DatabaseError(category="deadlock", native_code="40P01", message="m")
     assert deadlock.is_transient
-    assert retry_eligible(deadlock)
+    assert retry_eligible(deadlock, policy=RetryPolicy())
 
 
 def _exclusion_violation() -> DatabaseError:
@@ -618,14 +629,37 @@ def _exclusion_violation() -> DatabaseError:
 
 
 @pytest.mark.parametrize("doomed", [False, True], ids=["direct", "rollback-only-cause"])
-def test_a_recognized_conflict_is_recoverable_as_the_original_database_error(
-    doomed: bool,
+@pytest.mark.parametrize(
+    ("conflict", "switch"),
+    [
+        (DatabaseError(category="deadlock", native_code="40P01", message="m"), "retry_deadlocks"),
+        (
+            ConflictError(OPTIMISTIC_LOCK_CONFLICT, "m", transient=True),
+            "retry_optimistic_conflicts",
+        ),
+        (_CONFLICT, "retry_temporal_conflicts"),
+        (_exclusion_violation(), "retry_exclusion_conflicts"),
+    ],
+)
+def test_only_the_corresponding_switch_selects_a_conflict_regardless_of_budget(
+    conflict: BaseException, switch: str, doomed: bool
 ) -> None:
-    violation = _exclusion_violation()
-    failure = _doomed_by(violation) if doomed else violation
-    assert retry_eligible(failure, recognized=(violation,))
-    assert not retry_eligible(failure)
+    failure = _doomed_by(conflict) if doomed else conflict
+    recognized = (conflict,) if switch == "retry_exclusion_conflicts" else ()
+    off = RetryPolicy(
+        max_retries=0,
+        retry_deadlocks=False,
+        retry_optimistic_conflicts=False,
+        retry_temporal_conflicts=False,
+        retry_exclusion_conflicts=False,
+    )
+    enabled = dataclasses.replace(off, **{switch: cast("Any", True)})
+    disabled = dataclasses.replace(RetryPolicy(), **{switch: cast("Any", False)})
+    assert retry_eligible(failure, policy=enabled, recognized=recognized)
+    assert not retry_eligible(failure, policy=disabled, recognized=recognized)
 
 
 def test_recognition_is_of_the_one_failure_and_never_of_an_equal_looking_one() -> None:
-    assert not retry_eligible(_exclusion_violation(), recognized=(_exclusion_violation(),))
+    assert not retry_eligible(
+        _exclusion_violation(), policy=RetryPolicy(), recognized=(_exclusion_violation(),)
+    )

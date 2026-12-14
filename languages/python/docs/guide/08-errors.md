@@ -386,8 +386,8 @@ carry on past damaged rows, read with `checked()` and set the records aside.
 
 These errors arise when other transactions change the rows yours depends on. Each is a
 `ConflictError`, whose `entity` and `key` name the row it hit where there is one.
-[Retries](05-transactions.md#retries) explains which of them Parallax retries; this
-section covers the ones that reach you.
+[Retries](05-transactions.md#retries) explains which failures Parallax retries by
+default. Disabling a category lets you handle the first failure in that category.
 
 - **An optimistic lock conflict** means a version or Transaction-Time start that a read
   in this attempt observed has moved. Parallax retries it, so a `ConflictError` whose
@@ -536,7 +536,7 @@ PostgreSQL refuses a row overlapping another row of the same key on every axis a
 an insert ending where a current row ends breaks the key, a `"uniqueViolation"`, and one
 ending elsewhere breaks the table's exclusion, a `"constraintViolation"`. The exclusion
 also refuses a row overlapping closed history, as an insert by a clock behind a
-termination's does, so Parallax retries its refusal at a fresh instant. To answer for
+termination's does, so by default Parallax retries its refusal at a fresh instant. To answer for
 coverage that is already current, read it before inserting:
 
 <!-- example: price-a-window-unless-it-is-priced -->
@@ -570,12 +570,12 @@ retried, so the handler answers that `"uniqueViolation"`. Every other failure pa
 through, including an exclusion's refusal that outlasts every retry because a clock
 stayed behind.
 
-Of the categories, Parallax retries only `"deadlock"`, so you see one only once retries
-run out. A `"uniqueViolation"` asks you to choose another key or treat the object as
+The `retry_deadlocks` switch controls both deadlocks and serialization failures.
+A `"uniqueViolation"` asks you to choose another key or treat the object as
 already there. A `"constraintViolation"` names the constraint the row broke in
-`constraint_name`, and isn't retried either, with one exception: a refusal by the
-exclusion of the temporal table the statement wrote is retried, and reaches you only
-once retries run out. On a temporal table Parallax created, the checks named `pxc_tx_…`
+`constraint_name`. Only the exclusion of the temporal table the statement wrote
+can trigger a retry, controlled by `retry_exclusion_conflicts`.
+On a temporal table Parallax created, the checks named `pxc_tx_…`
 and `pxc_valid_…` require every row's interval to start before it ends, and the
 exclusion named `pxc_excl_…` refuses overlapping history, whoever writes it (see
 [the PostgreSQL lifecycle guide](../postgresql-lifecycle.md#temporal-constraints)).
@@ -626,26 +626,26 @@ reaches you as itself:
 
 ## Trying again later
 
-Parallax's own retries are narrow: they re-run a transaction a few times, within one
-call, for failures that a re-run can fix at once. Once they're spent, a caller can
-still ask whether running the same work again later could succeed. `is_transient`
-answers that, on every error. It is `True` for:
+A transaction's retry policy controls when Parallax re-runs the work within
+one call. An error's `is_transient` tells you whether the same work could succeed
+later. Disabling a retry leaves that answer unchanged. It is `True` for:
 
 - a `ConflictError` whose `code` is `"optimistic-lock-conflict"` or
-  `"temporal-conflict"`, once Parallax's retries are spent;
+  `"temporal-conflict"`;
 - a `DatabaseError` whose `category` is `"deadlock"` or `"lockWaitTimeout"`;
 - a `ConnectionAcquisitionError` whose `reason` is `"timeout"`, `"queue_rejected"` or
   `"unavailable"`;
 - a `UsageError` whose `code` is `"transaction-rollback-only"`, when the failure that
   doomed the transaction is one of these. A callback that catches a deadlock and returns
-  leaves the transaction rollback-only, and once retries are spent the refusal answers
+  leaves the transaction rollback-only, and the refusal answers
   for the deadlock it carries as its `__cause__`.
 
 It is `False` for everything else, including a failed precondition, whose caller has to
 read again and decide, every other `UsageError`, and every `UnsupportedError` and
-`InternalError`. `is_transient` is broader than what Parallax retries itself: a lock
-wait that timed out and a pool that had no connection to spare aren't retried within the
-call, because retrying at once rarely helps, but a later run may well succeed.
+`InternalError`. A lock wait that timed out and a pool that had no connection to spare
+are transient even though Parallax never retries them. In the other direction, a
+recognized exclusion conflict can be retried while the original `DatabaseError`
+keeps its `"constraintViolation"` category and `is_transient=False`.
 
 A job queue that redelivers failed work uses it to decide which failures to run again:
 
@@ -739,7 +739,7 @@ isn't caught: the client asked for something reasonable, so it reaches
 
 ## What each error asks of you
 
-| Error | Raised | Retried? | What to do |
+| Error | Raised | Retried by default? | What to do |
 | -- | -- | -- | -- |
 | A refused class, model, binding, descriptor, query, edit, write or value, such as a class's, query's or write's `UsageError`, `MetamodelValidationError`, `BindingError`, `DescriptorError`, `EditError` or `InvalidValueError` | where you make the request | No | Fix the request, or report its issues to whoever supplied it |
 | A `UsageError` whose `code` is `"read-only-write-target"` | by the write verb, before anything is buffered | No | Leave the entity's rows to the system that owns them, or drop `persistence=READ_ONLY` if your application owns them |

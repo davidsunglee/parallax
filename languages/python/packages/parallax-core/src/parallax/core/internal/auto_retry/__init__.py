@@ -17,8 +17,10 @@ from math import frexp, isfinite, ldexp
 from typing import Final
 
 from parallax.core._execution._transaction._lifetime import TRANSACTION_ROLLBACK_ONLY
+from parallax.core._execution._unit_work.effects import OPTIMISTIC_LOCK_CONFLICT
 from parallax.core.internal.base import ConflictError, UsageError
 from parallax.core.internal.db_error import DatabaseError, is_retriable
+from parallax.core.internal.temporal_write.expansion import TEMPORAL_CONFLICT
 
 __all__ = [
     "AdaptiveBackoff",
@@ -101,22 +103,36 @@ class AdaptiveBackoff:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RetryPolicy:
-    """How a transaction retries after a transient failure.
+    """How a transaction retries after a recoverable conflict.
 
     ``max_retries`` bounds re-executions rather than attempts: ``0`` runs the
     callback once and ``N`` admits at most ``N + 1`` attempts. It is an exact
-    built-in ``int``. A policy is one value: naming one replaces an inherited
+    built-in ``int``. The switches share that bound. Deadlocks include
+    serialization failures. Exclusion conflicts require the exclusion of the
+    temporal table the statement wrote. Naming a policy replaces an inherited
     policy whole, and its omitted fields take these built-in values rather than
     the inherited ones. An invalid value raises ``ValueError``.
     """
 
     max_retries: int = 10
     backoff: AdaptiveBackoff = AdaptiveBackoff()
+    retry_deadlocks: bool = True
+    retry_optimistic_conflicts: bool = True
+    retry_temporal_conflicts: bool = True
+    retry_exclusion_conflicts: bool = True
 
     def __post_init__(self) -> None:
         if type(self.max_retries) is not int or self.max_retries < 0:
             raise ValueError(f"max_retries must be a nonnegative int, got {self.max_retries!r}")
         _check_backoff(self.backoff)
+        for field, value in (
+            ("retry_deadlocks", self.retry_deadlocks),
+            ("retry_optimistic_conflicts", self.retry_optimistic_conflicts),
+            ("retry_temporal_conflicts", self.retry_temporal_conflicts),
+            ("retry_exclusion_conflicts", self.retry_exclusion_conflicts),
+        ):
+            if type(value) is not bool:
+                raise ValueError(f"{field} must be a bool, got {value!r}")
 
 
 def _check_backoff(value: object) -> None:
@@ -149,24 +165,25 @@ _SYSTEM_TIMING: Final = RetryTiming()
 
 
 def retry_eligible(
-    failure: BaseException, /, *, recognized: Collection[BaseException] = ()
+    failure: BaseException, /, *, policy: RetryPolicy, recognized: Collection[BaseException] = ()
 ) -> bool:
-    """Whether a rolled-back attempt's ``failure`` is a recoverable conflict.
+    """Whether the resolved policy enables this conflict, regardless of budget.
 
-    A conflict its raise site stated transient (an Optimistic Lock Conflict or
-    a Temporal Conflict), a failure among the ``recognized`` conflicts its
-    attempt's execution attributed to a statement, and a database failure whose
-    category is retriable (``deadlock``) are recoverable, directly or as the
-    cause of the rollback-only refusal a caught one left behind. The verdict
-    ignores the remaining budget.
+    A rollback-only refusal inherits its cause's verdict. Only the exact
+    exclusion failure attributed to a temporal statement is recognized.
     """
     rollback_only = isinstance(failure, UsageError) and failure.code == TRANSACTION_ROLLBACK_ONLY
     cause = failure.__cause__ if rollback_only else failure
     if isinstance(cause, ConflictError) and cause.is_transient:
-        return True
-    if any(cause is conflict for conflict in recognized):
-        return True
-    return isinstance(cause, DatabaseError) and is_retriable(cause.category)
+        if cause.code == OPTIMISTIC_LOCK_CONFLICT:
+            return policy.retry_optimistic_conflicts
+        if cause.code == TEMPORAL_CONFLICT:
+            return policy.retry_temporal_conflicts
+    if isinstance(cause, DatabaseError):
+        if is_retriable(cause.category):
+            return policy.retry_deadlocks
+        return policy.retry_exclusion_conflicts and any(cause is error for error in recognized)
+    return False
 
 
 class _RetryCandidate(Exception):

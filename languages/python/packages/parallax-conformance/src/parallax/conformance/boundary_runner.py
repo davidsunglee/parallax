@@ -11,7 +11,7 @@ from parallax.conformance import case_format, sweep
 from parallax.conformance._decoration import DecoratingAdapter
 from parallax.conformance.read_models import Balance
 from parallax.conformance.story_models import Account
-from parallax.core import Entity
+from parallax.core import Entity, RetryPolicy
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
     AccessMode,
@@ -356,8 +356,8 @@ class _Fault:
     attempt no connection at all, which is the same terminal begin failure
     reached one step earlier; and a ``release`` fault is a connection that
     cannot be confirmed after the attempt settled, which changes no outcome
-    at all. ``retriable`` is `m-auto-retry` / `m-concurrency`'s verdict on the
-    kind. ``error`` builds the
+    at all. ``retry_bound`` selects the kind's effective retry bound when
+    it can be replayed. ``error`` builds the
     translated :class:`DatabaseError` the real adapter's own classification would
     produce, and is ``None`` for the kinds that raise no database error at all:
     an optimistic conflict is simulated as the gated update's zero-row
@@ -369,46 +369,49 @@ class _Fault:
     """
 
     seam: Literal["work", "boundary", "acquisition", "release"]
-    retriable: bool
     error: Callable[[], DatabaseError] | None
+    retry_bound: Callable[[RetryPolicy], int] | None = None
+
+
+def _deadlock_retries(policy: RetryPolicy) -> int:
+    return policy.max_retries if policy.retry_deadlocks else 0
 
 
 _FAULTS: Final[Mapping[str, _Fault]] = {
     "serialization-failure": _Fault(
         seam="work",
-        retriable=True,
+        retry_bound=_deadlock_retries,
         error=lambda: DatabaseError(
             category="deadlock", native_code="40001", message="serialization failure"
         ),
     ),
     "deadlock": _Fault(
         seam="work",
-        retriable=True,
+        retry_bound=_deadlock_retries,
         error=lambda: DatabaseError(
             category="deadlock", native_code="40P01", message="deadlock detected"
         ),
     ),
     "lock-wait-timeout": _Fault(
         seam="work",
-        retriable=False,
         error=lambda: DatabaseError(
             category="lockWaitTimeout", native_code="55P03", message="lock wait timeout"
         ),
     ),
-    "optimistic-lock-conflict": _Fault(seam="work", retriable=True, error=None),
+    "optimistic-lock-conflict": _Fault(
+        seam="work", retry_bound=case_format.optimistic_retries, error=None
+    ),
     # Both setup kinds are uncategorized on purpose: a refused session setup is
     # a request the engine would not honor, not a contention the classifier has
     # a neutral category for, so nothing above may read it as retriable.
     "isolation-setup-failure": _Fault(
         seam="boundary",
-        retriable=False,
         error=lambda: DatabaseError(
             category=None, native_code="22023", message="invalid isolation level request"
         ),
     ),
     "access-mode-setup-failure": _Fault(
         seam="boundary",
-        retriable=False,
         error=lambda: DatabaseError(
             category=None, native_code="0A000", message="access mode request refused"
         ),
@@ -417,8 +420,8 @@ _FAULTS: Final[Mapping[str, _Fault]] = {
     # failure of a statement: an acquisition failure is outside the `m-db-error`
     # categories by contract, and a cleanup problem is reported as a value
     # rather than raised at all.
-    "connection-acquisition-failure": _Fault(seam="acquisition", retriable=False, error=None),
-    "connection-cleanup-failure": _Fault(seam="release", retriable=False, error=None),
+    "connection-acquisition-failure": _Fault(seam="acquisition", error=None),
+    "connection-cleanup-failure": _Fault(seam="release", error=None),
 }
 
 
@@ -830,42 +833,17 @@ def expected_attempts(
     *,
     fault: str | None,
     outcome_kind: str,
-    max_retries: int,
+    policy: RetryPolicy,
 ) -> int:
-    """The authored attempt count (`m-auto-retry.md` / `m-concurrency.md`'s own
-    retriability rules, never a per-case hand table): no fault surfaces or
-    commits after exactly one attempt; a NON-retriable fault (a
-    `lock-wait-timeout`) surfaces after one; a retriable fault retried to `committed`
-    succeeds on the SECOND attempt (`persistent` — see
-    :class:`FaultInjectingPort` — is a don't-care there, injected once);
-    a retriable fault that PERSISTS to a failure-kind outcome exhausts the
-    bound (`maxRetries` re-executions, so ``bound + 1`` total attempts).
+    """Count attempts under the outer invocation's independently resolved policy.
 
-    Every seam but the WORK one answers ONE, for three different reasons. A
-    boundary that never opened is one attempt that finished begin-failed —
-    terminal however the loop is configured, and distinguished from an attempt
-    that ran and was undone by its outcome rather than by its absence. An
-    acquisition that granted nothing is the same terminal begin failure reached
-    one step earlier. And an unconfirmed release changes no outcome
-    at all, so the attempt it followed commits and there is nothing to retry.
-
-    Which seam a kind belongs to and whether it is retriable are read off
-    :data:`_FAULTS` rather than tested here, so one kind's declaration answers
-    the injection point and the count together.
-
-    ``max_retries`` is the bound the outer invocation RESOLVES to — the
-    authored request over the configured root,
-    :func:`~parallax.conformance.case_format.effective_options` — because an
-    oracle needs the resolved number; production resolves the same one from the
-    root record and the sparse request it was actually handed.
+    A fault that precedes or follows the work cannot cause replay. A committed
+    outcome injects a one-shot fault, a failure outcome a persistent one.
     """
     if fault is None:
         return 1
-    kind = _fault(fault)
-    if kind.seam != "work":
+    select_bound = _fault(fault).retry_bound
+    if select_bound is None:
         return 1
-    if not kind.retriable:
-        return 1
-    if outcome_kind == "committed":
-        return 1 if max_retries < 1 else 2
-    return max_retries + 1
+    bound = select_bound(policy)
+    return 1 + (min(1, bound) if outcome_kind == "committed" else bound)

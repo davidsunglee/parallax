@@ -103,7 +103,7 @@ class ConflictError(ParallaxError):
     ``entity`` is the canonical Entity name and ``key`` the primary key, by
     declared attribute name, of the row the conflict hit, where there is one.
     ``is_transient`` is what the raise site stated: whether re-running the work
-    may succeed, which is also whether the retry loop replays it.
+    may succeed. A transaction may disable retries for that conflict.
     """
 
     def __init__(

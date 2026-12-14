@@ -121,7 +121,8 @@ resolves and validates them.
 `parallax.core`; together their fields map one for one to the portable
 Retry Policy (`m-auto-retry`). Each validates on construction and refuses with plain
 `ValueError` naming the field: `max_retries` is an exact built-in `int`, so `bool`
-and `int` subclasses are refused; a delay is an `int` or `float`, not `bool`, that
+and `int` subclasses are refused. Each retry switch requires a `bool` and refuses
+integers such as `0` and `1`. A delay is an `int` or `float`, not `bool`, that
 converts to a finite positive `float`, and is held as that `float`. A `retry` value
 that is not a `RetryPolicy`, `None` included, raises `ValueError` where it is
 supplied: eagerly in `with_options`, and in `transact` and `read_only` after
