@@ -885,7 +885,7 @@ def _schema_matrix_problems(case: dict[str, Any]) -> list[str]:
 
 
 def validate_tree(compatibility_root: Path) -> list[str]:
-    """Validate every schema and every fixture; return a list of error strings."""
+    """Validate schemas, model descriptors and compatibility cases."""
     compatibility_root = compatibility_root.resolve()
     schema_map = load_schemas(compatibility_root)
     registry = build_registry(schema_map)
@@ -1113,7 +1113,7 @@ def main(argv: list[str]) -> int:
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
         return 1
-    print("schema validation OK: all schemas and fixtures conform")
+    print("schema validation OK: schemas, models and cases conform")
     return 0
 
 
