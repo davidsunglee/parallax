@@ -84,6 +84,7 @@ from .database_binding import (
 from .ddl_builder import (
     ddl_for,
     qualified_table,
+    quote_identifier,
 )
 from .document_codec import encode_collection, encode_document, encode_leaf
 from .evolution_validate import validate_evolution
@@ -1353,7 +1354,7 @@ def _assert_write_input_columns(case: Case, dialect: str) -> None:
                 case, entity, classified, step, step_statements, step_binds, dialect
             )
         elif mutation == "insert":
-            _assert_insert_input(case, entity, classified, step_statements, step_binds)
+            _assert_insert_input(case, entity, classified, step_statements, step_binds, dialect)
         else:
             _assert_keyed_input(
                 case,
@@ -1422,6 +1423,7 @@ def _assert_insert_input(
     classified: list[tuple[dict[str, Any], Any, dict[str, Any], Any]],
     step_statements: list[str],
     step_binds: list[list[Any]],
+    dialect: str,
 ) -> None:
     if not step_statements:
         return
@@ -1431,7 +1433,7 @@ def _assert_insert_input(
     per_row = len(step_statements) == len(classified) and len(step_statements) > 1
     if per_row:
         for cls, statement, binds in zip(classified, step_statements, step_binds, strict=True):
-            _assert_insert_statement(case, entity, [cls], version_col, statement, binds)
+            _assert_insert_statement(case, entity, [cls], version_col, statement, binds, dialect)
         return
     _assert_insert_statement(
         case,
@@ -1440,6 +1442,7 @@ def _assert_insert_input(
         version_col,
         step_statements[0],
         step_binds[0] if step_binds else [],
+        dialect,
     )
 
 
@@ -1450,6 +1453,7 @@ def _assert_insert_statement(
     version_col: str | None,
     statement: str,
     binds: list[Any],
+    dialect: str,
 ) -> None:
     golden_columns = parse_insert_columns(case, statement)
     order = _write_column_order(case, entity)
@@ -1470,7 +1474,7 @@ def _assert_insert_statement(
     # A VERSIONED insert appends the framework-owned version column with the DERIVED
     # initial value `1` (never authored in ①, so it is not in the row's columns).
     present = [*emitted, version_col] if version_col is not None else emitted
-    if golden_columns != present:
+    if golden_columns != [quote_identifier(c, dialect) for c in present]:
         raise CaseFailure(
             f"{case.path.name}: the golden INSERT column list {golden_columns} != the "
             f"columns the neutral write input resolves to {present} (Table Layout order, "
@@ -1566,7 +1570,7 @@ def _update_values(
         columns.append(version)
         values.append(observed + 1)
     golden = _golden_set_columns(case, statement)
-    if golden != columns:
+    if golden != [quote_identifier(c, dialect) for c in columns]:
         raise CaseFailure(
             f"{case.path.name}: the golden SET column list {golden} != the columns "
             f"the neutral write input resolves to {columns}."
@@ -1702,12 +1706,12 @@ def _assert_temporal_input(
     mutation = step["mutation"]
     if mutation == "insert":
         _assert_milestone_open(
-            case, entity, full_columns, opened_row, step_statements[0], step_binds[0]
+            case, entity, full_columns, opened_row, step_statements[0], step_binds[0], dialect
         )
     elif mutation == "amend":
         assert_close(step_statements[0], step_binds[0])
         _assert_milestone_open(
-            case, entity, full_columns, opened_row, step_statements[1], step_binds[1]
+            case, entity, full_columns, opened_row, step_statements[1], step_binds[1], dialect
         )
     elif mutation == "terminate":
         assert_close(step_statements[0], step_binds[0])
@@ -1800,10 +1804,11 @@ def _assert_milestone_open(
     expected: list[Any],
     statement: str,
     binds: list[Any],
+    dialect: str,
 ) -> None:
     """Grade a milestone-opening INSERT against the full physical row it writes."""
     golden_columns = parse_insert_columns(case, statement)
-    if golden_columns != full_columns:
+    if golden_columns != [quote_identifier(c, dialect) for c in full_columns]:
         raise CaseFailure(
             f"{case.path.name}: the golden temporal INSERT column list {golden_columns} != "
             f"the entity's full physical row {full_columns} — a milestone always writes the "
@@ -2282,11 +2287,10 @@ def _current_rectangles(
     return rectangles
 
 
-def _conflict_versioned_entity(case: Case) -> Entity | None:
-    """The versioned entity a conflict case targets, or None (an unversioned one)."""
+def _conflict_versioned_entity(case: Case) -> tuple[Entity, str] | None:
     for entity in case.model.entities:
-        if version_column(entity) is not None:
-            return entity
+        if (column := version_column(entity)) is not None:
+            return entity, column
     return None
 
 
@@ -2300,10 +2304,10 @@ def _assert_conflict_input(case: Case, dialect: str) -> None:
     against the golden is legitimate — two AUTHORED representations, never
     grading generated output.
     """
-    entity = _conflict_versioned_entity(case)
-    if entity is None:
+    target = _conflict_versioned_entity(case)
+    if target is None:
         return
-    version_col = version_column(entity)
+    entity, version_col = target
     for index, attempt in enumerate(case.attempts):
         _assert_versioned_conflict_input(
             case,
@@ -2319,7 +2323,7 @@ def _assert_conflict_input(case: Case, dialect: str) -> None:
 def _assert_versioned_conflict_input(
     case: Case,
     entity: Entity,
-    version_col: str | None,
+    version_col: str,
     write: dict[str, Any] | None,
     pairs: list[tuple[str, list[Any]]],
     pointer: str,
@@ -2355,11 +2359,13 @@ def _assert_versioned_conflict_input(
             f"a prior observation in either mode, and the advance and gate derive from it."
         )
     expected = [
-        *_conflict_set_binds(case, entity, version_col, statement, set_cols, observed, pointer),
+        *_conflict_set_binds(
+            case, entity, version_col, statement, set_cols, observed, pointer, dialect
+        ),
         pk,
     ]
     gated = case.concurrency_mode == "optimistic"
-    gate_rendered = version_col is not None and has_version_gate(statement, version_col, dialect)
+    gate_rendered = has_version_gate(statement, version_col, dialect)
     if gate_rendered != gated:
         raise CaseFailure(
             f"{case.path.name}: the golden UPDATE ({pointer}) "
@@ -2374,11 +2380,12 @@ def _assert_versioned_conflict_input(
 def _conflict_set_binds(
     case: Case,
     entity: Entity,
-    version_col: str | None,
+    version_col: str,
     statement: str,
     set_cols: dict[str, Any],
     observed: Any,
     pointer: str,
+    dialect: str,
 ) -> list[Any]:
     """The binds a versioned keyed conflict UPDATE's SET clause contributes, in golden order.
 
@@ -2390,7 +2397,7 @@ def _conflict_set_binds(
     golden_set = _golden_set_columns(case, statement)
     set_present = [c for c in _write_column_order(case, entity) if c in set_cols]
     expected_cols = [*set_present, version_col]
-    if golden_set != expected_cols:
+    if golden_set != [quote_identifier(c, dialect) for c in expected_cols]:
         raise CaseFailure(
             f"{case.path.name}: the golden conflict SET column list {golden_set} != the "
             f"domain set columns + version {expected_cols} the neutral write input "

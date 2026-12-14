@@ -336,6 +336,46 @@ def test_case(case, provider) -> None:
     run_case(case, provider)
 
 
+@pytest.mark.parametrize(
+    ("column", "spellings"),
+    [
+        ("order", {"postgres": '"order"', "mariadb": "`order`"}),
+        ('a"b`c', {"postgres": '"a""b`c"', "mariadb": '`a"b``c`'}),
+    ],
+)
+def test_quoted_insert_and_amend_columns(provider, column: str, spellings: dict[str, str]) -> None:
+    case = copy.deepcopy(next(c for c in CASES if c.path.stem.startswith("m-value-object-025-")))
+    attributes = case.model.entity_defs[0]["attributes"]
+    next(a for a in attributes if a["name"] == "name")["column"] = column
+    case.when["writeSequence"].append(
+        {
+            "mutation": "amend",
+            "entity": "parallax.compatibility.Customer",
+            "statements": 1,
+            "rows": [{"id": 100, "name": "Helga"}],
+        }
+    )
+    statements = case.then["statements"]
+    statements[0]["sql"] = {
+        dialect: f"insert into px.customer(id, {name}, address) values (?, ?, ?)"
+        for dialect, name in spellings.items()
+    }
+    statements.append(
+        {
+            "sql": {
+                d: f"update px.customer set {name} = ? where id = ?"
+                for d, name in spellings.items()
+            },
+            "binds": ["Helga", 100],
+        }
+    )
+    case.then["databaseCalls"] = 3
+    row = case.then["tableState"]["px"]["customer"][0]
+    del row["name"]
+    row[column] = "Helga"
+    run_case(case, provider)
+
+
 # --------------------------------------------------------------------------
 # One refusal the READ oracle never reaches: a streamed page whose seek is
 # spelled in a shape m-sql does not admit is refused by the normalization layer
