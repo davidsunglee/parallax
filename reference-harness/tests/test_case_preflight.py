@@ -197,6 +197,22 @@ def test_preflight_requires_canonical_top_level_statement_binds() -> None:
         preflight_case_literals(case)
 
 
+@pytest.mark.parametrize(
+    ("binds", "problem"),
+    [
+        ({"postgres": [1], "mariadb": [1]}, "flat array"),
+        (["bad-id"], "type-mismatch for int64"),
+    ],
+)
+def test_setup_binds_are_checked_before_provisioning(binds: object, problem: str) -> None:
+    case = _case()
+    case.raw["given"] = {
+        "apply": [{"sql": "update px.reading set amount = 2 where id = ?", "binds": binds}]
+    }
+    with pytest.raises(CaseFailure, match=rf"given\.apply\[0\]\.binds.*{problem}"):
+        preflight_case_literals(case)
+
+
 def test_preflight_requires_canonical_per_step_statement_binds() -> None:
     source = _case()
     case = Case(

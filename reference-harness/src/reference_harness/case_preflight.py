@@ -40,6 +40,7 @@ from .predicate_paths import (
     resolve_path,
 )
 from .predicate_validate import SCALAR_OPERATION_TAGS
+from .providers import DIALECT_CATALOG
 from .references import split_reference
 from .statements import statement_groups
 from .storage_layout import (
@@ -631,8 +632,7 @@ def _path_where(where: str, path: Sequence[str]) -> str:
 
 def _preflight_statement_binds(case: Case) -> None:
     for group in statement_groups(case.raw):
-        if group.member != "apply":
-            _statement_entries(case, group.entries, group.location)
+        _statement_entries(case, group.entries, group.location)
 
 
 def _statement_entries(case: Case, entries: Sequence[object], where: str) -> None:
@@ -641,7 +641,11 @@ def _statement_entries(case: Case, entries: Sequence[object], where: str) -> Non
             continue
         sql = entry.get("sql")
         binds = entry.get("binds", [])
-        statements = sql if isinstance(sql, Mapping) else {"postgres": sql}
+        if isinstance(sql, str) and not isinstance(binds, list):
+            raise CaseFailure(
+                f"{case.path.name}: {where}[{entry_index}].binds must be a flat array"
+            )
+        statements = sql if isinstance(sql, Mapping) else dict.fromkeys(DIALECT_CATALOG, sql)
         for dialect, statement in statements.items():
             if not isinstance(dialect, str) or not isinstance(statement, str):
                 continue
