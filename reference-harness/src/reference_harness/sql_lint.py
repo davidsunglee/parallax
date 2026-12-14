@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
+from sqlglot import exp
+from sqlglot.expressions.core import Expr
 
 from .corpus_yaml import read_corpus_yaml
 from .sql_canonical import sqlglot_dialect
@@ -41,7 +43,20 @@ def lint_tree(compatibility_root: Path) -> list[str]:
                     name,
                     errors,
                 )
-            _lint_golden(group.entries, group.location, name, errors, read_locks=read_locks)
+            missing_reference = (
+                group.owner is case.get("then")
+                and case.get("shape") == "read"
+                and case.get("lane", "harness") == "harness"
+                and "referenceSql" not in group.owner
+            )
+            _lint_golden(
+                group.entries,
+                group.location,
+                name,
+                errors,
+                read_locks=read_locks,
+                unreferenced_read=case.get("when") if missing_reference else None,
+            )
     return errors
 
 
@@ -87,6 +102,7 @@ def _lint_golden(
     errors: list[str],
     *,
     read_locks: ReadLocks | None = None,
+    unreferenced_read: dict[str, Any] | None = None,
 ) -> None:
     """Check syntax and bind counts for all entries and canonical form for golden SQL."""
     if not isinstance(entries, list):
@@ -107,6 +123,7 @@ def _lint_golden(
                 bind_count=_bind_count(binds, dialect),
                 errors=errors,
                 read_locks=read_locks,
+                unreferenced_read=unreferenced_read,
             )
 
 
@@ -136,6 +153,17 @@ def _bind_count(binds: Any, dialect: str) -> int:
     return len(binds) if isinstance(binds, list) else 0
 
 
+def _requires_reference(when: dict[str, Any], tree: Expr) -> bool:
+    query = when.get("objectQuery", {})
+    if "page" in when or query.get("includes"):
+        return True
+    if any("history" not in choice for choice in query.get("temporal", {}).values()):
+        return True
+    if tree.find(exp.Join, exp.Exists):
+        return True
+    return any(where.find(exp.Select) is not None for where in tree.find_all(exp.Where))
+
+
 def _lint_statement(
     subject: str,
     text: str,
@@ -145,6 +173,7 @@ def _lint_statement(
     bind_count: int,
     errors: list[str],
     read_locks: ReadLocks | None = None,
+    unreferenced_read: dict[str, Any] | None = None,
 ) -> None:
     """One statement text parses, is canonical where required, and carries one
     ``?`` placeholder per bind."""
@@ -153,6 +182,8 @@ def _lint_statement(
     except Exception as exc:  # noqa: BLE001 - report parse errors as lint
         errors.append(f"{subject} does not parse: {exc}")
         return
+    if unreferenced_read is not None and _requires_reference(unreferenced_read, tree):
+        errors.append(f"{subject} requires then.referenceSql for a non-trivial read")
     if read_locks is not None:
         failure = read_locks.check(tree, text, dialect)
         if failure:
