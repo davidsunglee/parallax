@@ -22,16 +22,13 @@ import pytest
 
 from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import (
-    _observed_milestone_start,
-    _write_column_order,
-)
 from reference_harness.database_binding import LOCATION_KEYS, PhysicalTable, resolve_binding
 from reference_harness.ddl_builder import ddl_for, declared_contributors
 from reference_harness.object_query_oracle import assert_case_read
 from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table
-from reference_harness.write_plan import has_temporal_gate, insert_value_rows
+from reference_harness.write_plan import has_temporal_gate, insert_value_rows, write_column_order
+from reference_harness.write_sequence import _observed_milestone_start
 from scripted_provider import assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -770,7 +767,7 @@ def test_tph_bitemporal_milestones_write_the_layout_slot_sequence() -> None:
     # inactivating close between them SETS only the Transaction-Time end column and
     # reads both axes' ends to address its rectangle.
     case = _inheritance_case("m-inheritance-094")
-    order = _write_column_order(case, case.model.entity("Bond"))
+    order = write_column_order(case, case.model.entity("Bond"))
     assert order == ("id", "kind", "price", "coupon", "from_z", "thru_z", "in_z", "out_z")
     opening, close, head = case.golden_statements("postgres")
     columns = ", ".join(order)
@@ -841,7 +838,7 @@ def test_tpcs_bitemporal_milestones_write_each_concrete_table_layout() -> None:
     # complete ancestry-derived sequence with no discriminator slot, and its committed
     # rows cover exactly that table's slots.
     case = _inheritance_case("m-inheritance-095")
-    order = _write_column_order(case, case.model.entity("DepositRate"))
+    order = write_column_order(case, case.model.entity("DepositRate"))
     assert order == ("id", "amount", "grade", "from_z", "thru_z", "in_z", "out_z")
     opening = case.golden_statements("postgres")[0]
     assert opening.startswith(f"insert into px.deposit_rate({', '.join(order)}) values")

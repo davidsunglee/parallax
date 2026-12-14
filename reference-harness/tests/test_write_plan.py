@@ -87,6 +87,7 @@ def test_write_grading_offers_operations_and_no_lexical_primitive() -> None:
         "address_valid_end",
         "classify_write_row",
         "close_address_binds",
+        "golden_set_columns",
         "has_temporal_gate",
         "has_version_gate",
         "insert_value_rows",
@@ -103,6 +104,7 @@ def test_write_grading_offers_operations_and_no_lexical_primitive() -> None:
         "unit_resolving_reads",
         "version_column",
         "window_instant",
+        "write_column_order",
     }
 
 

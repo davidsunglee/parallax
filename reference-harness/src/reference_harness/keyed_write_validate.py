@@ -18,7 +18,7 @@ read as saying something different:
 * a `when.writeSequence` step, whose `mutation` / `entity` / `rows` (a target
   step's `row`) state write instructions' own members even though this harness
   grades the sequence by executing its golden DML
-  (:func:`~reference_harness.case_runner._assert_write_input_columns`); and
+  (:func:`~reference_harness.write_sequence.assert_write_sequence`); and
 * a settled scenario write's entry, on the way to the one row the find it names
   handed over (:func:`~reference_harness.unit_work_scenario.judge._settled_row`).
 """

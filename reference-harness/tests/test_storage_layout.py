@@ -22,6 +22,7 @@ import reference_harness.object_query_oracle as object_query_oracle
 import reference_harness.storage_layout as storage_layout
 import reference_harness.unit_work_scenario as unit_work_scenario
 import reference_harness.write_plan as write_plan
+import reference_harness.write_sequence as write_sequence
 from reference_harness.case import Model, load_model
 from reference_harness.data_loader import load_model as load_fixture_rows
 from reference_harness.database_binding import (
@@ -1644,6 +1645,7 @@ def _storage_layout_importers() -> list[Path]:
         Path(case_runner.__file__),
         Path(statement_bind_inference.__file__),
         Path(write_plan.__file__),
+        Path(write_sequence.__file__),
         *_package_modules(object_query_oracle),
         *_package_modules(unit_work_scenario),
     ]

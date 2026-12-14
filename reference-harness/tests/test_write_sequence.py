@@ -19,20 +19,22 @@ from typing import Any, cast
 import pytest
 from psycopg.types.json import Jsonb
 
-from reference_harness import case_runner
+from reference_harness import case_runner, write_sequence
 from reference_harness.case import Case, Model, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import (
-    _assert_carried_document,
-    _write_column_order,
-)
 from reference_harness.database_binding import LOCATION_KEYS, PhysicalTable, resolve_binding
 from reference_harness.ddl_builder import ddl_for, declared_contributors
 from reference_harness.providers.mariadb import _statement_binds as mariadb_statement_binds
 from reference_harness.providers.postgres import _statement_binds as postgres_statement_binds
 from reference_harness.storage_layout import derived_primary_key_index
 from reference_harness.table_state import read_table, table_layout
-from reference_harness.write_plan import classify_write_row, tag, unit_resolving_reads
+from reference_harness.write_plan import (
+    classify_write_row,
+    tag,
+    unit_resolving_reads,
+    write_column_order,
+)
+from reference_harness.write_sequence import _assert_carried_document
 from scripted_provider import Affected, ScriptedProvider, assert_write_judged
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -458,7 +460,7 @@ def test_a_guard_golden_is_graded_on_mariadb_whose_count_includes_an_unchanged_m
 def test_a_guard_golden_is_refused_for_a_dialect_whose_count_cannot_prove_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(case_runner, "_COUNTS_UNCHANGED_ROWS", frozenset({"postgres"}))
+    monkeypatch.setattr(write_sequence, "_COUNTS_UNCHANGED_ROWS", frozenset({"postgres"}))
     with pytest.raises(CaseFailure, match="does not report an unchanged row"):
         assert_write_judged(_temporal_target_case("m-temporal-write-015"), "mariadb")
 
@@ -597,7 +599,7 @@ def test_write_column_order_is_the_entity_layout_slot_selection() -> None:
     case = _write_case_by_id("m-inheritance-007")
     view = case.model.storage_layout.entity("parallax.compatibility.CardPayment")
     assert view is not None
-    order = _write_column_order(case, case.model.entity("CardPayment"))
+    order = write_column_order(case, case.model.entity("CardPayment"))
     assert order == tuple(slot.column for slot in view.columns)
     assert order == ("id", "kind", "amount", "card_network")
     assert view.layout.table == "payment"
@@ -609,7 +611,7 @@ def test_write_column_order_places_every_domain_slot_before_the_temporal_slots()
     # domain slot ahead of every temporal slot — the write shape follows tiers, not
     # declaration position or ancestry.
     case = _write_case_by_id("m-inheritance-091")
-    assert _write_column_order(case, case.model.entity("SpotQuote")) == (
+    assert write_column_order(case, case.model.entity("SpotQuote")) == (
         "id",
         "price",
         "symbol",
@@ -625,7 +627,7 @@ def test_write_column_order_refuses_a_rowless_family_position() -> None:
     # selection and is never a write target.
     case = _write_case_by_id("m-inheritance-007")
     with pytest.raises(CaseFailure):
-        _write_column_order(case, case.model.entity("Payment"))
+        write_column_order(case, case.model.entity("Payment"))
 
 
 # --- physical table observation (m-storage-layout) ---------------------------
