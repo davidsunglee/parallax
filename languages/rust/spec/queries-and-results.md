@@ -169,9 +169,9 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
   family tag issue has neither, and a primary-key issue has no key. Only
   `rejected_value()` exposes the rejected value, absent where the provider
   could not read the cell, and printing the issue or root omits it.
-  Conversion with `?` yields `InvalidData` with the first issue's code, so
-  an unchecked read refuses with a `stored-data-*` code: after reading the
-  whole result or page, or at that root in a stream.
+  `?` converts an `InvalidRoot` to `InvalidData` with its first issue's
+  `stored-data-*` code. An unchecked find or page reports only the first invalid
+  root after preparing the whole result. An unchecked stream stops at that root.
 - `page(query, size).offset(n)` starts at result `n` (default 0).
   [Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery)
   owns order, lookahead, locking and how the query limit applies.

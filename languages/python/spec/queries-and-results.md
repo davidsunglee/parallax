@@ -143,12 +143,12 @@ The envelope is not iterable, indexable, or sized, and exposes no lazy behavior.
 Node hashing is conditional on all traversed field values being hashable;
 back-reference cycles can make hashing non-terminating.
 
-The default accessors check arity first, then raise `InvalidDataError` for invalid
-roots in the selected result. `checked()` shares the same storage and arity rules
-but returns `InvalidData[T]` records in band. Delayed accessor failures retain the
-result edition and perform no execution. Stored-data issue evidence freezes
-arrays as tuples, objects as `MappingProxyType` over detached copies, byte-like
-values as bytes, null as `None`, and absent stored members as
+Default accessors check arity first, then raise `InvalidDataError` for invalid
+roots. Its `invalid_data` contains all invalid roots in result order. `checked()`
+shares storage and arity rules and returns `InvalidData[T]` in band. Delayed
+failures retain the result edition and perform no execution. Stored-data issue evidence
+freezes arrays as tuples, objects as `MappingProxyType` over detached copies,
+byte-like values as bytes, null as `None`, and absent stored members as
 `MISSING_STORED_VALUE`. Evidence is excluded from automatic error/log output.
 Invalid hydrated values are inspectable but carry no write authority.
 
