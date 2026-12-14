@@ -20,7 +20,7 @@ from ..case_assertions import CaseFailure, write_value_equal
 from ..database_binding import PhysicalTable
 from ..inheritance import Family
 from ..temporality import temporal_axes
-from ..write_plan import assigns_nothing
+from ..write_plan import assigns_nothing, version_column
 
 # A mutate publishes rows conditionally, only when it declares expectRows.
 _ALWAYS_ROW_PUBLISHING_ACTIONS = frozenset({"access"})
@@ -775,6 +775,17 @@ def _assert_refusal(
             raise CaseFailure(
                 f"{where} is refused as already claimed, but no earlier write of its object "
                 "is pending in its group."
+            )
+    elif submission.refusal == "write-precondition-failed":
+        if (
+            submission.kind != "target"
+            or submission.empty
+            or case.concurrency_mode != "locking"
+            or (not entity.is_temporal and version_column(entity) is None)
+        ):
+            raise CaseFailure(
+                f"{where} states a failed precondition at the call, which requires "
+                "a nonempty Locking target write of a versioned or temporal object."
             )
     elif submission.refusal == "write-evidence-inserted":
         if submission.kind != "target" or not any(
