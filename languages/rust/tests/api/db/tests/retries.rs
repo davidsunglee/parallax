@@ -179,24 +179,85 @@ async fn a_spent_bound_returns_the_last_conflict_noting_the_attempts() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_closure_that_returns_its_own_error_for_a_conflict_runs_again_and_returns_that_error() {
+async fn translating_a_conflict_stops_replay_even_when_the_application_keeps_the_cause() {
+    for keep_cause in [false, true] {
+        let translate: fn(parallax::Error) -> AppError = if keep_cause {
+            AppError::PriceChanged
+        } else {
+            |_| AppError::Declined
+        };
+        let database = database().await;
+        let db = scope(&database).await;
+        let runs = AtomicUsize::new(0);
+        let failure = db
+            .transact(async |tx| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                add_one(tx, &database, true).await?;
+                tx.find(Account::all()).await.map_err(translate)?;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        match failure {
+            AppError::PriceChanged(cause) if keep_cause => {
+                assert_eq!(cause.code(), "optimistic-lock-conflict");
+            }
+            AppError::Declined if !keep_cause => {}
+            other => panic!("unexpected error: {other:?}"),
+        }
+        assert_eq!(runs.into_inner(), 1);
+        assert_eq!(account(&database).await, "500 2");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn propagating_the_conflict_from_a_later_operation_on_the_doomed_attempt_replays() {
     let database = database().await;
-    let db = scope(&database)
-        .await
-        .with_retry_policy(RetryPolicy::new(1));
+    let db = scope(&database).await;
     let runs = AtomicUsize::new(0);
-    let result = db
+    db.transact(async |tx| {
+        let first = runs.fetch_add(1, Ordering::SeqCst) == 0;
+        add_one(tx, &database, first).await?;
+        if first {
+            let failure = tx.find(Account::all()).await.unwrap_err();
+            assert_eq!(failure.code(), "optimistic-lock-conflict");
+        }
+        tx.find(Account::all()).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(runs.into_inner(), 2);
+    assert_eq!(account(&database).await, "501 3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_from_another_attempt_cannot_authorize_replay_even_with_the_same_code() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let earlier = db
+        .with_retry_policy(RetryPolicy::new(0))
+        .transact(async |tx| {
+            add_one(tx, &database, true).await?;
+            tx.find(Account::all()).await.map(drop)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(earlier.code(), "optimistic-lock-conflict");
+    assert!(!earlier.to_string().contains("bounded retry exhausted"));
+    let runs = AtomicUsize::new(0);
+    let returned = db
         .transact(async |tx| {
             runs.fetch_add(1, Ordering::SeqCst);
             add_one(tx, &database, true).await?;
-            tx.find(Account::all())
-                .await
-                .map_err(|_| AppError::Declined)?;
-            Ok(())
+            let current = tx.find(Account::all()).await.unwrap_err();
+            assert_eq!(current.code(), earlier.code());
+            Err::<(), _>(earlier.clone())
         })
-        .await;
-    assert!(matches!(result, Err(AppError::Declined)), "{result:?}");
-    assert_eq!(runs.into_inner(), 2);
+        .await
+        .unwrap_err();
+    assert_eq!(returned.to_string(), earlier.to_string());
+    assert_eq!(runs.into_inner(), 1);
     assert_eq!(account(&database).await, "900 3");
 }
 

@@ -87,6 +87,15 @@ impl From<parallax::Error> for Unfinished {
     }
 }
 
+impl parallax::TransactionError for Unfinished {
+    fn parallax_error(&self) -> Option<&parallax::Error> {
+        match self {
+            Self::Failed { error, .. } => Some(error),
+            Self::Abandoned | Self::Broken | Self::Replayed => None,
+        }
+    }
+}
+
 /// A group's held transaction, and the fate its task reports once it ends.
 struct Group {
     requests: mpsc::UnboundedSender<Request>,

@@ -168,9 +168,8 @@ impl Runtime {
     /// attempt, runs the application's closure over it and hands it back
     /// with what the closure returned. An attempt commits when the closure
     /// returns `Ok` and nothing doomed it, and rolls back otherwise. An
-    /// attempt doomed by a conflict the policy enables runs again, whatever
-    /// the closure returned, once its rollback has completed and its connection
-    /// is released, after a wait drawn from the policy's backoff.
+    /// eligible conflict can replay the closure after rollback and release
+    /// unless the closure returned a different error (see [`TransactionError`]).
     ///
     /// # Errors
     ///
@@ -178,7 +177,7 @@ impl Runtime {
     /// one, and otherwise the failure that ended the attempt, a failure to
     /// acquire a connection or begin included. A spent bound's failure of
     /// Parallax's own notes how many attempts ran.
-    pub async fn run_txn<T, E: From<Error>, B>(
+    pub async fn run_txn<T, E: TransactionError, B>(
         &self,
         access: AccessMode,
         options: &TxnOptions,
@@ -197,7 +196,7 @@ impl Runtime {
 
     /// One attempt, from its acquisition to its end: the one place an
     /// attempt's outcome is made.
-    async fn run_attempt<T, E: From<Error>, B>(
+    async fn run_attempt<T, E: TransactionError, B>(
         &self,
         access: AccessMode,
         options: &TxnOptions,
@@ -206,61 +205,28 @@ impl Runtime {
     where
         B: Future<Output = (TxnAttempt, Result<T, E>)>,
     {
-        let (outcome, returned) = match TxnAttempt::begin(self, access, options).await {
-            Err(failure) => (TxnOutcome::BeginFailed(failure), None),
-            Ok(attempt) => {
-                let (attempt, returned) = body(attempt).await;
-                let outcome = attempt.end(self, returned.is_ok()).await;
-                (outcome, Some(returned))
-            }
+        let attempt = match TxnAttempt::begin(self, access, options).await {
+            Err(failure) => return Attempted::Finished(Err(failure.into())),
+            Ok(attempt) => attempt,
         };
-        outcome.attempted(returned)
+        let (attempt, returned) = body(attempt).await;
+        attempt.end(self, returned).await
     }
 }
 
-/// How an attempt ended. The verdict a failure earned is kept apart from
-/// whether the closure may run again: a rollback that did not complete ends
-/// the invocation whatever its verdict.
-enum TxnOutcome {
-    Committed,
-    /// No connection could be acquired, or the transaction could not begin.
-    BeginFailed(Error),
-    /// The transaction rolled back, or its commit failed, and its connection
-    /// is released.
-    RolledBack(Verdict),
-    RollbackFailed(Verdict),
+/// The error a transaction closure returns. A business error ends the
+/// invocation even when an earlier conflict has already forced rollback.
+pub trait TransactionError: From<Error> {
+    /// Return the original error (or its clone) when propagating a Parallax
+    /// failure. Return `None` for an application decision, even if it keeps
+    /// the failure as a source. Only the failure that doomed this attempt
+    /// can authorize a retry.
+    fn parallax_error(&self) -> Option<&Error>;
 }
 
-/// What doomed an attempt that did not commit, and whether its policy
-/// permits replay. No failure is held when only the closure's own
-/// error rolled it back.
-struct Verdict {
-    failure: Option<Error>,
-    retry_eligible: bool,
-}
-
-impl TxnOutcome {
-    /// What the attempt comes to, `returned` being what its closure
-    /// returned if it ran: a closure that returned a value rolls back only
-    /// once doomed.
-    fn attempted<T, E: From<Error>>(self, returned: Option<Result<T, E>>) -> Attempted<T, E> {
-        let (verdict, rolled_back) = match self {
-            Self::Committed => {
-                return Attempted::Finished(returned.unwrap_or_else(|| unreachable!()));
-            }
-            Self::BeginFailed(failure) => return Attempted::Finished(Err(failure.into())),
-            Self::RolledBack(verdict) => (verdict, true),
-            Self::RollbackFailed(verdict) => (verdict, false),
-        };
-        let failure = match returned {
-            Some(Err(error)) => Failure::Returned(error),
-            _ => Failure::Ended(verdict.failure.unwrap_or_else(|| unreachable!())),
-        };
-        if rolled_back && verdict.retry_eligible {
-            Attempted::RetryCandidate(failure)
-        } else {
-            Attempted::Finished(Err(failure.into_error()))
-        }
+impl TransactionError for Error {
+    fn parallax_error(&self) -> Option<&Error> {
+        Some(self)
     }
 }
 
@@ -327,21 +293,6 @@ impl TxnOptions {
     }
 }
 
-/// Why an attempt can no longer commit.
-enum Doom {
-    /// A statement or a write's enforcement failed, or the commit did, so
-    /// the database transaction is aborted.
-    Failed(Error),
-    /// An operation was dropped before it completed.
-    Abandoned,
-}
-
-/// The first doom of an attempt, and the verdict it earned.
-struct Doomed {
-    doom: Doom,
-    retry_eligible: bool,
-}
-
 /// One attempt: a connection inside a transaction it began, the options it
 /// began with, and what doomed the attempt, if anything has. Dropping it
 /// before it ends rolls the transaction back in the background.
@@ -349,7 +300,7 @@ pub struct TxnAttempt {
     connection: Option<Box<dyn PortConnection>>,
     access: Access,
     options: TxnOptions,
-    doomed: Mutex<Option<Doomed>>,
+    doomed: Mutex<Option<Error>>,
 }
 
 /// What an attempt's access mode gives it: a writable attempt's identity
@@ -416,40 +367,20 @@ impl TxnAttempt {
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, Option<Doomed>> {
+    fn state(&self) -> MutexGuard<'_, Option<Error>> {
         self.doomed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Dooms the attempt by `doom` unless something already has, classifying
-    /// whether the closure may run again once, here, and wakes the writes
-    /// waiting for a flush the doom ends.
-    fn doom(&self, doom: Doom) {
-        {
-            let mut state = self.state();
-            if state.is_none() {
-                let retry_eligible = match &doom {
-                    Doom::Failed(failure) => self.options.retry_policy.retry_eligible(failure),
-                    Doom::Abandoned => false,
-                };
-                *state = Some(Doomed {
-                    doom,
-                    retry_eligible,
-                });
-            }
-        }
+    /// Keep the first failure and wake any writes waiting on the flush.
+    fn doom(&self, failure: Error) {
+        self.state().get_or_insert(failure);
         if let Some(mut unit) = self.unit_of_work() {
             unit.wake();
         }
     }
 
-    /// The failure later operations are refused with, if the attempt is
-    /// doomed: the failure that doomed it, or for an abandoned operation a
-    /// refusal of its own.
     fn doomed(&self) -> Option<Error> {
-        self.state().as_ref().map(|doomed| match &doomed.doom {
-            Doom::Failed(failure) => failure.clone(),
-            Doom::Abandoned => abandoned(),
-        })
+        self.state().clone()
     }
 
     /// Runs `operation` under the in-flight guard: dropping it before it
@@ -468,7 +399,7 @@ impl TxnAttempt {
         if let Err(failure) = &outcome
             && dooms(failure)
         {
-            self.doom(Doom::Failed(failure.clone()));
+            self.doom(failure.clone());
         }
         outcome
     }
@@ -789,39 +720,48 @@ impl TxnAttempt {
             .try_for_each(|(affected, step)| enforce(entity, std::slice::from_ref(step), affected))
     }
 
-    /// Ends the attempt: flushes what it buffered and commits when
-    /// `commit` asks and nothing doomed it, and rolls back otherwise. A
-    /// commit runs to completion even if this future is dropped. The
-    /// outcome is known only once the connection is released.
-    async fn end(mut self, runtime: &Runtime, commit: bool) -> TxnOutcome {
-        if commit && let Err(error) = self.flush(runtime).await {
-            self.doom(Doom::Failed(error));
-        }
-        let end = if commit && self.state().is_none() {
-            TransactionEnd::Commit
-        } else {
-            TransactionEnd::Rollback
+    /// Finish and release the connection before inspecting a returned error.
+    /// Once commit starts it runs to completion even if this future is dropped.
+    async fn end<T, E: TransactionError>(
+        mut self,
+        runtime: &Runtime,
+        returned: Result<T, E>,
+    ) -> Attempted<T, E> {
+        let failure = match returned {
+            Err(error) => Failure::Returned(error),
+            Ok(_) => match self.flush(runtime).await {
+                Err(error) => Failure::Ended(error),
+                Ok(()) => {
+                    return match self.finish(TransactionEnd::Commit).await {
+                        Ok(()) => Attempted::Finished(returned),
+                        Err(error) => self.failed(Failure::Ended(error), true),
+                    };
+                }
+            },
         };
-        let finished = self.finish(end).await;
-        match (end, finished) {
-            (TransactionEnd::Commit, Ok(())) => TxnOutcome::Committed,
-            (TransactionEnd::Commit, Err(failure)) => {
-                self.doom(Doom::Failed(failure));
-                TxnOutcome::RolledBack(self.verdict())
-            }
-            (TransactionEnd::Rollback, Ok(())) => TxnOutcome::RolledBack(self.verdict()),
-            (TransactionEnd::Rollback, Err(_)) => TxnOutcome::RollbackFailed(self.verdict()),
-        }
+        let rolled_back = self.finish(TransactionEnd::Rollback).await.is_ok();
+        self.failed(failure, rolled_back)
     }
 
-    /// What doomed the attempt, if anything did, and the verdict it earned.
-    fn verdict(&self) -> Verdict {
-        Verdict {
-            failure: self.doomed(),
-            retry_eligible: self
-                .state()
-                .as_ref()
-                .is_some_and(|doomed| doomed.retry_eligible),
+    /// The failure decides eligibility. Failed rollback always stops replay.
+    fn failed<T, E: TransactionError>(
+        &self,
+        failure: Failure<E>,
+        rolled_back: bool,
+    ) -> Attempted<T, E> {
+        let trigger = match &failure {
+            Failure::Ended(error) => Some(error),
+            Failure::Returned(error) => error.parallax_error().filter(|returned| {
+                self.state()
+                    .as_ref()
+                    .is_some_and(|first| first.same_failure(returned))
+            }),
+        };
+        let eligible = trigger.is_some_and(|error| self.options.retry_policy.retry_eligible(error));
+        if eligible && rolled_back {
+            Attempted::RetryCandidate(failure)
+        } else {
+            Attempted::Finished(Err(failure.into_error()))
         }
     }
 
@@ -911,7 +851,7 @@ impl InFlight<'_> {
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         if self.armed {
-            self.attempt.doom(Doom::Abandoned);
+            self.attempt.doom(abandoned());
         }
     }
 }

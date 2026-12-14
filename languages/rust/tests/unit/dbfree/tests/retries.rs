@@ -428,7 +428,7 @@ async fn both<A: Future, B: Future>(first: A, second: B) -> (A::Output, B::Outpu
 }
 
 #[test]
-fn the_first_failure_classifies_an_attempt_whatever_a_concurrent_operation_meets_after_it() {
+fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_failed() {
     let script = Arc::new(Script::default());
     script
         .rows

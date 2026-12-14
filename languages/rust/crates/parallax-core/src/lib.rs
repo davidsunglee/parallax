@@ -47,7 +47,7 @@ pub use database_binding::{
     ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, resolve,
 };
 pub use error::{Error, ErrorKind, WriteEffect};
-pub use execution::{Edition, Runtime, TxnAttempt, TxnOptions};
+pub use execution::{Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey, UnbuiltClause};
 pub use predicate::{

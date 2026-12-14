@@ -60,6 +60,7 @@ from ancestors.
 | Does not compile | Boundary |
 |---|---|
 | A read or write on `Database` | The root has no modeled verb. `using_principal` and `using_database_login` return the `ScopedDatabase` that has them. |
+| A transaction closure returning an error that implements only `From<parallax::Error>` | [Transactions](execution.md#transactions) require `parallax::TransactionError`. |
 | A write in a read-only transaction | `ReadOnlyTxnContext` has no write verb. |
 | A stream that outlives its transaction | `tx.stream(..)` borrows the context it was called on. |
 | An operator the member's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
@@ -117,8 +118,6 @@ order.
   explicitly. It carries actor, mode and options, so there is no ambient
   join or comparison of options. Rollback-only refusal still applies
   ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
-  The attempt determines retry even when a closure translates a conflict
-  into an application error.
 - Typed structs always contain their key. [Insert](execution.md#insert)
   offers `next_key` instead of a keyless draft. [Stated targets](execution.md#stated-targets)
   are arguments to ordinary verbs.

@@ -37,8 +37,8 @@ pub use parallax_core::{
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection,
     StorageLayout, StoredDataIssue, Table, TemporalDimension, Temporality, Time, Timestamp,
-    TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version,
-    WriteEffect,
+    TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
+    Version, WriteEffect,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
