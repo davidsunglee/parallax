@@ -1491,13 +1491,14 @@ SKIP_REASONS: Final[dict[str, str]] = {
         "(`tests/api/test_database_binding.py`), not a case-driven suite story"
     ),
     "m-model-evolution": (
-        "describing the difference between two accepted models has no developer surface "
-        "at all in this slice: nothing an application builds, connects, or executes "
-        "reaches `evolve`, and an evolution case names no query, no write, and no "
-        "database. Its cases are graded as VALUES by the database-free evolution run "
-        "sweep (`tests/compatibility/test_evolution_sweep.py`), which compares the whole "
-        "described Evolution against the case's own `then.evolution` through a refusing "
-        "port, and structurally by the reference harness beside it"
+        "the cases compare two model descriptions without a database operation for "
+        "an API story to execute. The evolution sweep compares the entire described "
+        "Evolution with then.evolution through a refusing port"
+    ),
+    "m-schema-delta": (
+        "the cases grade generated DDL or a refusal for a pair of model descriptions. "
+        "The evolution sweep compares the schema and migration observations without "
+        "executing a developer query or write"
     ),
     "m-storage-layout": (
         "canonical physical composition has no standalone developer surface. Its "
