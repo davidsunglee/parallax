@@ -7,7 +7,7 @@ compileEligibility:
   note: "single-connection concurrency intent (given.apply, shape:conflict)"
 given:
   apply:
-    - sql: update px.account set balance = 999.00, version = 2 where id = 2
+    - sql: update px.account set balance = 999.00, version = 2147483646 where id = 2
 when:
   uow:
     concurrency: optimistic
@@ -20,12 +20,12 @@ when:
           binds: ["275.00", 2, 2, 1]
       write: { id: 2, balance: "275.00", observedVersion: 1 }
       affectedRows: 0
-    - note: the replay reads version 2 and its gate matches the row, within the bound of one replay
+    - note: the replay reads one below the Int32 maximum and advances to the last legal version
       statements:
         - sql:
             postgres: update px.account set balance = ?, version = ? where id = ? and version = ?
-          binds: ["275.00", 3, 2, 2]
-      write: { id: 2, balance: "275.00", observedVersion: 2 }
+          binds: ["275.00", 2147483647, 2, 2147483646]
+      write: { id: 2, balance: "275.00", observedVersion: 2147483646 }
       affectedRows: 1
 then:
   databaseCalls: 4
@@ -33,5 +33,5 @@ then:
     px:
       account:
         - { id: 1, owner: Ada, balance: "100.00", version: 1 }
-        - { id: 2, owner: Linus, balance: "275.00", version: 3 }
+        - { id: 2, owner: Linus, balance: "275.00", version: 2147483647 }
         - { id: 3, owner: Grace, balance: "10.00", version: 1 }

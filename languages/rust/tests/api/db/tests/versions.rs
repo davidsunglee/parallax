@@ -269,17 +269,73 @@ async fn a_deletion_of_a_row_another_session_changed_is_an_optimistic_lock_confl
 async fn a_version_at_its_width_s_maximum_cannot_advance() {
     let database = database().await;
     database
-        .query("update px.account set version = 2147483647 where id = 1")
+        .query(
+            "update px.account set version = 2147483647 where id = 1; \
+             update px.ledger set rev = 9223372036854775807",
+        )
         .await;
-    let db = scope(&database).await;
-    let result = db
-        .transact(async |tx| {
+    let root = scope(&database).await;
+    let revision: Version = i64::MAX.to_string().parse().unwrap();
+    for preference in [Concurrency::Optimistic, Concurrency::Locking] {
+        let db = root.with_concurrency_preference(preference);
+        for replacement in [false, true] {
+            let runs = AtomicUsize::new(0);
+            let result = db
+                .transact(async |tx| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    if replacement {
+                        tx.replace(
+                            Ledger::if_version(1, revision).with(Ledger { id: 1, entries: 3 }),
+                        )
+                        .await?;
+                    } else {
+                        let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+                        tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+                    }
+                    Ok::<_, AppError>(())
+                })
+                .await;
+            assert_eq!(app_failure(result), (USAGE, "version-exhausted"));
+            assert_eq!(runs.into_inner(), 1);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_advance_leaves_empty_amendments_and_deletions_available() {
+    for preference in [Concurrency::Optimistic, Concurrency::Locking] {
+        let database = database().await;
+        database
+            .query(
+                "update px.account set version = 2147483646 where id = 1; \
+                 update px.ledger set rev = 9223372036854775806",
+            )
+            .await;
+        let db = scope(&database)
+            .await
+            .with_concurrency_preference(preference);
+        db.transact(async |tx| {
             let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
-            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+            let ledger = tx.find(Ledger::all()).one().await?;
+            tx.amend(ada.edit(|a| a.owner.set("Ada"))).await?;
+            tx.amend(ledger.edit(|l| l.entries.set(4))).await?;
+            let last = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            let wide = tx.find(Ledger::all()).one().await?;
+            assert_eq!(last.version().get(), i64::from(i32::MAX));
+            assert_eq!(wide.version().get(), i64::MAX);
+            tx.amend(last.edit(|_| {})).await?;
+            tx.amend(Ledger::if_version(1, wide.version()).edit(|_| {}))
+                .await?;
+            tx.find(Ledger::all()).await?;
+            tx.delete(&ada).await?;
+            tx.delete(Ledger::if_version(1, wide.version())).await?;
             Ok::<_, AppError>(())
         })
-        .await;
-    assert_eq!(app_failure(result), (USAGE, "version-exhausted"));
+        .await
+        .unwrap();
+        assert_eq!(accounts(&database).await, ["2 grace 250.50 1"]);
+        assert!(database.query("select id from px.ledger").await.is_empty());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
