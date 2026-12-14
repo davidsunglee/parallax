@@ -154,7 +154,7 @@ def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.Delive
     graph_specs = case.expected_graphs
     if graph_specs is not None:
         graph.assert_milestone_partition(
-            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs, ordered=True
+            case, root_entity, delivered.root_rows, delivered.nodes, graph_specs, ordered_roots=True
         )
     else:
         assembled = {root_entity.name: delivered.nodes}

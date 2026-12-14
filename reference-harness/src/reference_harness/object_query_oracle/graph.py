@@ -12,15 +12,14 @@ document order is semantic, and a to-one view that reached no row holds a node
 position carrying ``null`` — which equals ``null`` and nothing else, so a loaded
 empty stays distinct from a node.
 
-A milestone set states ``then.graphs`` instead of one graph, and its partition
-interpretation lives here once for both the eager read that materializes a graph
-per milestone and the streamed delivery that publishes each root at its own edge.
+A milestone set states ``then.graphs``. Eager, streamed and paged reads group
+roots by the same complete set of edge coordinates.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -493,77 +492,48 @@ def assert_milestone_partition(
     nodes: Sequence[dict[str, Any] | None],
     graph_specs: list[dict[str, Any]],
     *,
-    ordered: bool = False,
+    ordered_roots: bool = False,
 ) -> None:
-    """Assert ``then.graphs`` against milestone rows and the nodes built from them.
+    """Compare each ranked milestone graph to the roots at its complete pin.
 
-    ``nodes`` is positionally aligned with ``root_rows``. For a page or stream, roots
-    within each pin keep their delivered order and the entries follow chronological
-    milestone rank.
+    ``nodes`` aligns positionally with ``root_rows``. Only pages and streams require
+    roots within a pin to retain delivery order.
     """
-    # An as-of attribute's from-column is the edge coordinate a pin keys on (per axis,
-    # keyed by the ATTRIBUTE name the pin uses — `transaction-time` / `valid-time`).
-    from_column_by_attr = {
-        axis["dimension"]: axis["start_column"] for axis in root_entity.temporal_runtime_axes
-    }
+    axes = {axis["dimension"]: axis["start_column"] for axis in root_entity.temporal_runtime_axes}
+    rows_by_pin: dict[tuple[str, ...], list[int]] = {}
+    for index, row in enumerate(root_rows):
+        key = _milestone_key(case, f"root row {index}", (row.get(col) for col in axes.values()))
+        rows_by_pin.setdefault(key, []).append(index)
 
-    # The declared graphs PARTITION the milestone set: every root row belongs to
-    # EXACTLY ONE graph, so the pins must be pairwise disjoint. `owner` records which
-    # graph index claimed each root-row index; a second claim on any row is a loud
-    # overlap failure (this is the fundamental partition guarantee — it catches both a
-    # literally-duplicate pin dict and two distinct pins that happen to match the same
-    # rows). `seen_pins` additionally rejects an identical pin dict up front for a
-    # sharper diagnostic than the row-overlap message.
-    owner: dict[int, int] = {}
-    seen_pins: dict[tuple[tuple[str, str], ...], int] = {}
+    seen_pins: dict[tuple[str, ...], int] = {}
     for graph_index, spec in enumerate(graph_specs):
         pin = spec["pin"]
-        expected = spec["graph"]
-        attr_name = next((name for name in pin if name not in from_column_by_attr), None)
-        if attr_name is not None:
+        location = f"then.graphs[{graph_index}].pin"
+        if extra := pin.keys() - axes.keys():
             raise CaseFailure(
-                f"{case.path.name}: then.graphs[{graph_index}].pin names as-of attribute "
-                f"{attr_name!r}, which {root_entity.name} does not declare "
-                f"(declared: {sorted(from_column_by_attr)})."
+                f"{case.path.name}: {location} names axes {sorted(extra)} "
+                f"which {root_entity.name} does not declare."
             )
-        pin_key = tuple(sorted(pin.items()))
-        if pin_key in seen_pins:
+        if missing := axes.keys() - pin.keys():
+            raise CaseFailure(
+                f"{case.path.name}: {location} is missing axes {sorted(missing)} "
+                f"declared by {root_entity.name}."
+            )
+        key = _milestone_key(case, location, (pin[axis] for axis in axes))
+        if key in seen_pins:
             raise CaseFailure(
                 f"{case.path.name}: then.graphs[{graph_index}] repeats the pin declared by "
-                f"then.graphs[{seen_pins[pin_key]}] ({pin!r}); each milestone MUST be "
-                f"pinned by exactly one graph — the pins MUST be pairwise disjoint."
+                f"then.graphs[{seen_pins[key]}] ({pin!r})."
             )
-        seen_pins[pin_key] = graph_index
-        group = [
-            index
-            for index, row in enumerate(root_rows)
-            if all(
-                portable_literal.values_equal(
-                    row.get(from_column_by_attr[name]), coordinate, "timestamp", None
-                )
-                for name, coordinate in pin.items()
-            )
-        ]
-        if not group:
+        seen_pins[key] = graph_index
+        group = rows_by_pin.pop(key, None)
+        if group is None:
             raise CaseFailure(
-                f"{case.path.name}: then.graphs[{graph_index}] pin {pin!r} matched no milestone "
-                f"row; each declared graph MUST be pinned to a real milestone's "
-                f"from-instant."
+                f"{case.path.name}: then.graphs[{graph_index}] pin {pin!r} matched no milestone row"
             )
-        overlap = [index for index in group if index in owner]
-        if overlap:
-            shared = [dict(root_rows[index]) for index in overlap]
-            raise CaseFailure(
-                f"{case.path.name}: then.graphs[{graph_index}] (pin {pin!r}) claims milestone "
-                f"row(s) already claimed by then.graphs[{owner[overlap[0]]}] — the "
-                f"declared graphs MUST partition the milestone set, so every row belongs "
-                f"to EXACTLY ONE graph (no overlapping pins).\n"
-                f"  shared: {shared!r}"
-            )
-        for index in group:
-            owner[index] = graph_index
         assembled = {root_entity.name: [nodes[index] for index in group]}
-        if not graphs_equal(assembled, expected, case.model, ordered_roots=ordered):
+        expected = spec["graph"]
+        if not graphs_equal(assembled, expected, case.model, ordered_roots=ordered_roots):
             raise CaseFailure(
                 f"{case.path.name}: then.graphs[{graph_index}] (pin {pin!r}) assembled graph "
                 f"!= expected.\n"
@@ -571,27 +541,20 @@ def assert_milestone_partition(
                 f"  expected:  {expected!r}"
             )
 
-    if len(owner) != len(root_rows):
-        stray = [row for index, row in enumerate(root_rows) if index not in owner]
+    if rows_by_pin:
+        stray = [root_rows[index] for group in rows_by_pin.values() for index in group]
         raise CaseFailure(
-            f"{case.path.name}: {len(stray)} milestone row(s) matched no then.graphs "
-            f"pin — every milestone MUST be pinned into exactly one graph.\n"
+            f"{case.path.name}: {len(stray)} milestone row(s) matched no then.graphs pin.\n"
             f"  unmatched: {stray!r}"
         )
-    if ordered:
-        _assert_milestone_order(case, from_column_by_attr, graph_specs)
-
-
-def _assert_milestone_order(
-    case: Case, axes: Mapping[str, str], graph_specs: list[dict[str, Any]]
-) -> None:
-    ranks = [
-        tuple(
-            portable_literal.decode(spec["pin"][axis], "timestamp")
-            for axis in axes
-            if axis in spec["pin"]
-        )
-        for spec in graph_specs
-    ]
-    if ranks != sorted(ranks):
+    if list(seen_pins) != sorted(seen_pins):
         raise CaseFailure(f"{case.path.name}: then.graphs entries are out of milestone rank order.")
+
+
+def _milestone_key(case: Case, location: str, coordinates: Iterable[Any]) -> tuple[str, ...]:
+    try:
+        return tuple(
+            portable_literal.canonicalize_observed(value, "timestamp") for value in coordinates
+        )
+    except portable_literal.PortableLiteralError as exc:
+        raise CaseFailure(f"{case.path.name}: invalid milestone at {location}: {exc}") from exc

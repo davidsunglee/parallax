@@ -1280,6 +1280,17 @@ def test_a_milestone_page_continuing_from_another_milestone_is_refused(
         assert_case_read(case, reads)
 
 
+def test_a_stream_refuses_a_partial_pin_even_when_it_identifies_one_row(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_MILESTONE_EDGE_PINS)
+    del case.then["graphs"][2]["pin"]["transaction-time"]
+    reads = ScriptedReads(results=[_POSITIONS[:2], _POSITIONS[1:], _POSITIONS[2:], _POSITIONS])
+
+    with pytest.raises(CaseFailure, match=r"then.graphs\[2\].pin.*missing.*transaction-time"):
+        assert_case_read(case, reads)
+
+
 def test_a_stream_refuses_reversed_roots_within_a_milestone(damaged_case: CaseLoader) -> None:
     case = damaged_case(_HISTORY_BOUNDARY)
     case.then["graphs"][0]["graph"]["InvoiceLine"].reverse()
