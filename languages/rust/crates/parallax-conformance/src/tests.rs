@@ -158,7 +158,7 @@ fn a_case_command_names_the_first_claim_filter_it_fails() {
 }
 
 #[test]
-fn a_claimed_case_without_a_single_refusing_rule_is_an_error() {
+fn a_claimed_case_that_cannot_be_diagnosed_or_run_is_an_error() {
     let root = scratch("errors");
     let adapter = adapter(&root, "");
     let accepted = case(
@@ -352,15 +352,62 @@ fn a_schema_valid_model_is_diagnosed_by_formation() {
 
 #[test]
 fn a_model_with_more_than_one_issue_has_no_single_rule() {
-    let several = undiagnosed(
+    let model = parse_yaml(
         "entities:\n  - { name: A, table: a, attributes: [{ name: code, type: string }] }\n  - { name: B, table: b, attributes: [{ name: code, type: string }] }\n",
+    ).unwrap();
+    let error = rejected_model(&model).unwrap_err();
+    assert!(
+        error.contains("unsupported formation issue code: metamodel-primary-key-missing"),
+        "{error}"
     );
+    let several = rejected_rule(&model).unwrap_err();
     let Undiagnosed::Several(issues) = &several else {
         panic!("{several:?}");
     };
     assert_eq!(issues.iter().count(), 2);
     assert_eq!(several.to_string(), issues.to_string());
     assert!(several.source().is_some());
+}
+
+#[test]
+fn a_run_reports_every_issue_even_when_the_case_expects_one_rule() {
+    let root = scratch("model-issues");
+    let path = case(
+        &root,
+        "issues.yaml",
+        "\
+shape: rejected
+tags: [slice-s-1, m-a]
+when:
+  model:
+    entities:
+      - name: B
+        table: b
+        attributes: [{name: id, type: int64, primaryKey: true}]
+        relationships: [{name: toA, reverseOf: A.toB}]
+      - name: A
+        table: a
+        attributes: [{name: id, type: int64, primaryKey: true}]
+        relationships: [{name: toB, reverseOf: B.toA}]
+then:
+  rejectedRule: relationship-reverse-cycle
+",
+    );
+    let run = adapter(&root, "").run(&path, "pg-full").unwrap();
+    assert_eq!(run.exit_code(), 0);
+    let JsonValue::Mapping(envelope) = parse_json(&run.to_json()).unwrap() else {
+        panic!()
+    };
+    let expected = parse_yaml(
+        "\
+rejectedIssues:
+  - {code: relationship-reverse-cycle, location: {relationship: A.toB}, related: [{relationship: B.toA}]}
+  - {code: relationship-reverse-cycle, location: {relationship: B.toA}, related: [{relationship: A.toB}]}
+databaseCalls: 0
+",
+    )
+    .unwrap();
+    assert_eq!(envelope.get("observations"), Some(&expected));
 }
 
 #[test]
@@ -386,6 +433,25 @@ fn an_admitted_family_shape_is_diagnosed_by_its_family_rule_in_either_format() {
 }
 
 #[test]
+fn declaring_persistence_on_a_subtype_is_diagnosed_even_when_it_differs_from_the_root() {
+    assert_eq!(
+        rule(
+            "\
+entities:
+  - name: Payment
+    table: payments
+    attributes: [{ name: id, type: int64, primaryKey: true }]
+    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }
+  - name: CardPayment
+    persistence: read-only
+    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }
+"
+        ),
+        "inheritance-persistence-not-root-owned"
+    );
+}
+
+#[test]
 fn a_violation_outside_the_admitted_shapes_stays_a_schema_error() {
     for model in [
         // A violation of no entity.
@@ -402,17 +468,6 @@ fn a_violation_outside_the_admitted_shapes_stays_a_schema_error() {
         "entities:\n  - { name: Tag, table: tags }\n",
         // Two violations.
         "entities:\n  - { name: Tag, attributes: [{ name: code, type: string }] }\n  - { name: Tab, attributes: [{ name: code, type: string }] }\n",
-        // A persistence a subtype repeats is root-owned, not an admitted shape.
-        "\
-entities:
-  - name: Payment
-    table: payments
-    attributes: [{ name: id, type: int64, primaryKey: true }]
-    inheritance: { strategy: table-per-hierarchy, role: root, tag: { column: kind } }
-  - name: CardPayment
-    persistence: read-only
-    inheritance: { role: concrete-subtype, parent: Payment, tagValue: card }
-",
         // A repeated persistence beside a table the strategy forbids.
         "\
 entities:

@@ -1,7 +1,10 @@
 //! The JSON documents the adapter answers with
 //! (`core/schemas/conformance-adapter.schema.json`).
 
-use parallax_yaml_json::{Integer, JsonValue, Mapping};
+use std::sync::LazyLock;
+
+use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
+use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, parse_json};
 
 use crate::case::Case;
 use crate::claim::Claim;
@@ -71,11 +74,6 @@ pub struct Envelope {
 enum Answer {
     Described(Claim),
     RunOnly(Echo, Diagnostic),
-    Rejected {
-        echo: Echo,
-        profile: &'static str,
-        rule: &'static str,
-    },
     Ran {
         echo: Echo,
         profile: &'static str,
@@ -101,17 +99,22 @@ impl Envelope {
         }
     }
 
-    /// The answer of a case refused by `rule` before the run presented any
-    /// statement, which its observations report as no Database Call.
-    pub(crate) fn rejected(echo: Echo, profile: &'static str, rule: &'static str) -> Self {
-        Self {
-            command: Command::Run,
-            answer: Answer::Rejected {
-                echo,
-                profile,
-                rule,
+    pub(crate) fn rejected(
+        echo: Echo,
+        profile: &'static str,
+        rejection: (&'static str, JsonValue),
+    ) -> Self {
+        Self::ran(
+            echo,
+            profile,
+            Ran {
+                emissions: Vec::new(),
+                observations: vec![
+                    rejection,
+                    ("databaseCalls", JsonValue::Integer(Integer::from(0))),
+                ],
             },
-        }
+        )
     }
 
     pub(crate) fn compiled(echo: Echo, emissions: Vec<Emission>) -> Self {
@@ -147,10 +150,7 @@ impl Envelope {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self.answer {
-            Answer::Described(_)
-            | Answer::Rejected { .. }
-            | Answer::Ran { .. }
-            | Answer::Compiled(..) => 0,
+            Answer::Described(_) | Answer::Ran { .. } | Answer::Compiled(..) => 0,
             Answer::Unsupported(_) => 10,
             Answer::RunOnly(..) => 11,
             Answer::Failed(_) => 1,
@@ -170,10 +170,7 @@ impl Envelope {
 
     fn json_value(&self) -> JsonValue {
         let status = match self.answer {
-            Answer::Described(_)
-            | Answer::Rejected { .. }
-            | Answer::Ran { .. }
-            | Answer::Compiled(..) => "ok",
+            Answer::Described(_) | Answer::Ran { .. } | Answer::Compiled(..) => "ok",
             Answer::Unsupported(_) => "unsupported",
             Answer::RunOnly(..) => "run-only",
             Answer::Failed(_) => "error",
@@ -196,24 +193,6 @@ impl Envelope {
             Answer::RunOnly(echo, diagnostic) => [
                 echoed(echo, None),
                 vec![("diagnostics", diagnostics(diagnostic))],
-            ]
-            .concat(),
-            Answer::Rejected {
-                echo,
-                profile,
-                rule,
-            } => [
-                echoed(echo, Some(profile)),
-                vec![
-                    ("emissions", JsonValue::Sequence(Vec::new())),
-                    (
-                        "observations",
-                        object([
-                            ("rejectedRule", string(rule)),
-                            ("databaseCalls", JsonValue::Integer(Integer::from(0))),
-                        ]),
-                    ),
-                ],
             ]
             .concat(),
             Answer::Compiled(echo, compiled) => [
@@ -250,6 +229,70 @@ impl Envelope {
         };
         object(common.into_iter().chain(specific))
     }
+}
+
+pub(crate) fn rule_field(rule: &str) -> (&'static str, JsonValue) {
+    ("rejectedRule", string(rule))
+}
+
+static ISSUE_CODES: LazyLock<Result<Vec<String>, String>> = LazyLock::new(|| {
+    let schema = parse_json(include_str!(
+        "../../../../../core/schemas/compatibility-case.schema.json"
+    ))
+    .map_err(|error| error.to_string())?;
+    let codes = [
+        "$defs",
+        "rejectedIssues",
+        "items",
+        "properties",
+        "code",
+        "enum",
+    ]
+    .into_iter()
+    .try_fold(&schema, |value, key| match value {
+        JsonValue::Mapping(fields) => fields.get(key),
+        _ => None,
+    })
+    .ok_or("missing rejectedIssues vocabulary in the case schema")?;
+    from_value(codes).map_err(|error| error.to_string())
+});
+
+pub(crate) fn issues_field(issues: &ModelIssues) -> Result<(&'static str, JsonValue), String> {
+    let codes = ISSUE_CODES.as_ref().map_err(Clone::clone)?;
+    if let Some(issue) = issues
+        .iter()
+        .find(|issue| !codes.iter().any(|code| code == issue.code()))
+    {
+        return Err(format!(
+            "unsupported formation issue code: {}",
+            issue.code()
+        ));
+    }
+    let records = issues.iter().map(issue_record).collect::<Result<_, _>>()?;
+    Ok(("rejectedIssues", JsonValue::Sequence(records)))
+}
+
+fn issue_record(issue: &ModelIssue) -> Result<JsonValue, String> {
+    let related = issue
+        .related()
+        .iter()
+        .map(location)
+        .collect::<Result<_, _>>()?;
+    Ok(object([
+        ("code", string(issue.code())),
+        ("location", location(issue.location())?),
+        ("related", JsonValue::Sequence(related)),
+    ]))
+}
+
+fn location(location: &ModelLocation) -> Result<JsonValue, String> {
+    let kind = match location {
+        ModelLocation::Entity(_) => "entity",
+        ModelLocation::Attribute(..) => "attribute",
+        ModelLocation::Relationship(..) => "relationship",
+        _ => return Err(format!("unsupported formation issue location: {location}")),
+    };
+    Ok(object([(kind, JsonValue::String(location.to_string()))]))
 }
 
 /// The echoed case fields; `profile` only for `run`, which executes under one.

@@ -27,15 +27,11 @@ pub enum Undiagnosed {
 /// The one issue that refuses a descriptor expected to be refused.
 ///
 /// A schema-valid descriptor is ingested and formed as [`from_json`] does
-/// once it has parsed its text.
-/// A schema-invalid one is diagnosed only when its single violation is a
-/// family shape the schema refuses for one entity, which core's case format
-/// admits: a table-per-hierarchy root without a table, an abstract subtype or
-/// a table-per-concrete-subtype root with one, a subtype that declares the
-/// strategy, or a table-per-concrete-subtype root that declares a tag. Its
-/// declarations are formed as written, and the answer is the one issue
-/// formation reports at that entity under a rule the shape admits. Every
-/// other outcome is the descriptor's schema error.
+/// once it has parsed its text. A schema-invalid one is diagnosed only when
+/// its single violation is a family shape admitted by core's case format.
+/// Formation of the declarations as written must report exactly one issue
+/// at that entity under a rule the shape admits.
+/// Every other outcome is the descriptor's schema error.
 ///
 /// [`from_json`]: crate::from_json
 ///
@@ -55,7 +51,7 @@ pub fn diagnose(descriptor: &JsonValue) -> Result<ModelIssue, Undiagnosed> {
 }
 
 fn sole(issues: ModelIssues) -> Result<ModelIssue, Undiagnosed> {
-    match issues.iter().collect::<Vec<_>>()[..] {
+    match (&issues).into_iter().as_slice() {
         [issue] => Ok(issue.clone()),
         _ => Err(Undiagnosed::Several(issues)),
     }
@@ -91,6 +87,7 @@ fn admitted(violation: &Violation) -> Option<(usize, &'static [&'static str])> {
     let rules: &'static [&'static str] = match (inheritance, violation.rule()) {
         (false, "required") => &["inheritance-tph-root-table-required"],
         (false, "not") => &[
+            "inheritance-persistence-not-root-owned",
             "inheritance-tph-descendant-table-forbidden",
             "inheritance-tpcs-abstract-table-forbidden",
         ],

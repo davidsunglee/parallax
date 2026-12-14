@@ -58,7 +58,7 @@ surface also grades the slice's model rejections whose every module is an
 owner in the
 [formation manifest](../../core/spec/m-model-formation.md#authoritative-formation-manifest),
 `m-model-formation` itself, or `m-descriptor`, the door a case's model enters
-by. It grades them claimed or not, through the rule function `run` answers
+by. It grades them claimed or not, through the same model diagnosis `run` answers
 with. Formation's rules are then graded before the concept
 modules that own them leave `unclaimed`.
 
