@@ -473,7 +473,7 @@ async fn a_source_read_before_a_flush_continues_into_the_row_the_flush_left() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pending_insertion_takes_its_edits_and_its_termination_cancels_it() {
+async fn a_pending_insertion_takes_only_its_own_edits_and_termination() {
     let database = database().await;
     log_writes(&database, "px.balance").await;
     let clock = Counted::default();
@@ -514,7 +514,12 @@ async fn a_pending_insertion_takes_its_edits_and_its_termination_cancels_it() {
                 amount: 1,
             })
             .await?;
-            tx.amend(seven.edit(|b| b.amount.set(71))).await?;
+            let claimed = (ErrorKind::Usage, "write-evidence-already-claimed");
+            assert_eq!(
+                failure(tx.amend(seven.edit(|b| b.amount.set(71))).await),
+                claimed
+            );
+            assert_eq!(failure(tx.terminate(&seven).await), claimed);
             Err::<(), _>(AppError::Declined)
         })
         .await;

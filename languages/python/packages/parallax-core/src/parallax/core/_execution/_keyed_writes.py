@@ -161,10 +161,9 @@ def validate_provenance(
     if mutation in INSERT_MUTATIONS:
         raise UsageError(
             WRITE_VALUE_ALREADY_STORED,
-            f"{identity.canonical}: {mutation!r} was handed a value this store published "
-            "for a row it already holds — from its own read, or from an insert this "
-            "transaction buffered — so there is no row to open; "
-            f"{advice.already_stored}",
+            f"{identity.canonical}: {mutation!r} was handed a value this store published, "
+            "from a read or from an insert in this transaction, and an insert takes only "
+            f"an independently built value. {advice.already_stored}",
         )
 
 

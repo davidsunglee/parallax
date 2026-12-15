@@ -32,8 +32,6 @@ from parallax.core._execution._unit_work.write_items import (
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
-    StateObserved,
-    UnversionedLocked,
 )
 from parallax.core.internal import concurrency
 from parallax.core.internal.concurrency import ConcurrencyPreference
@@ -489,7 +487,7 @@ class SourceRegistry:
         self,
         target: ObjectKey,
         *,
-        arriving: LicensedWrite[StateObserved | UnversionedLocked | InsertionAuthorized],
+        arriving: LicensedWrite[InsertionAuthorized],
         proposed_opening: ComposedBitemporalOpening | None,
     ) -> InsertionComposition:
         """What composing ``arriving`` into the still-pending insertion of

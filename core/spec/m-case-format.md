@@ -1109,7 +1109,8 @@ work whether caught or not (`m-unit-work` *Abort*). The refusals a submission ma
 declare are a closed vocabulary naming refusals `m-unit-work` owns:
 
 - `write-evidence-already-claimed` — the write cannot join the pending writes of
-  its object (`m-unit-work` *Observed-State Coalescing*);
+  its object under its Inheritance Family's primary key (`m-unit-work`
+  *Observed-State Coalescing*, *Same-transaction write coalescing*);
 - `write-evidence-inserted` — a target write of an object its unit of
   work admitted an insertion of (`m-unit-work` *Target writes*);
 - `write-evidence-consumed` — a source-backed write whose source reaches no

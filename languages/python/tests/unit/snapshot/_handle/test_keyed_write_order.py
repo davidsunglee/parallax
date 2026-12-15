@@ -38,6 +38,7 @@ from parallax.core.internal.base import UsageError
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity import EditError
 from parallax.snapshot import TxnContext
+from parallax.snapshot._handle._sources import TYPED_KEYED_WRITE_ADVICE, WIRE_KEYED_WRITE_ADVICE
 from tests._support import mirrored_models as mm
 from tests._support.db_port import Read, ScriptedAdapter, Transact, Write
 from tests.unit._transact_support import ACCOUNT, db_for, new_account
@@ -977,8 +978,8 @@ _ACCOUNT_STORED: Final[MappingRow] = {
 }
 _ALREADY_STORED: Final = (
     f"write-value-already-stored: {_ACCOUNT_NAME}: 'insert' was handed a value this store "
-    "published for a row it already holds — from its own read, or from an insert this "
-    "transaction buffered — so there is no row to open; "
+    "published, from a read or from an insert in this transaction, and an insert takes only "
+    "an independently built value. "
 )
 _NOT_STORED: Final = (
     f"write-value-not-stored: {_ACCOUNT_NAME}: 'amend' was handed a value no read of this "
@@ -1024,21 +1025,9 @@ _STORED_READ: Final = Read(rows=[dict(_ACCOUNT_STORED)])
 @pytest.mark.parametrize(
     ("call", "script", "advice"),
     [
-        (
-            _typed_read_reinserted,
-            _STORED_READ,
-            "change it with `value.edit(...)` and write it with `tx.amend(...)`",
-        ),
-        (
-            _wire_read_reinserted,
-            _STORED_READ,
-            "write the change with `tx.wire.amend(value, {...})`",
-        ),
-        (
-            _wire_opened_reinserted,
-            Write(),
-            "write the change with `tx.wire.amend(value, {...})`",
-        ),
+        (_typed_read_reinserted, _STORED_READ, TYPED_KEYED_WRITE_ADVICE.already_stored),
+        (_wire_read_reinserted, _STORED_READ, WIRE_KEYED_WRITE_ADVICE.already_stored),
+        (_wire_opened_reinserted, Write(), WIRE_KEYED_WRITE_ADVICE.already_stored),
     ],
     ids=["typed-read", "wire-read", "wire-opened"],
 )

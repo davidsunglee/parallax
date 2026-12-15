@@ -1,0 +1,98 @@
+model: models/balance.yaml
+tags: [m-unit-work, m-concurrency, m-temporal-write, temporal, audit-only, scenario, insertion, same-transaction-coalescing, refusal, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: each group is abandoned after its refusals, so no flush runs and no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: locking
+  scenario:
+    - uow: stored
+      objectQuery:
+        target: parallax.compatibility.Balance
+        predicate:
+          eq: { path: parallax.compatibility.Balance.id, value: 1 }
+        temporal: { transaction-time: { asOf: latest } }
+      note: "observe balance 1's current milestone"
+      expectRows:
+        - { bal_id: 1, acct_num: A, val: "150.00", in_z: "2024-06-01T00:00:00.000000Z", out_z: infinity }
+    - uow: stored
+      write:
+        - mutation: insert
+          entity: parallax.compatibility.Balance
+          row: { id: 1, acctNum: G, value: "1.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Balance
+          row: { id: 1, value: "175.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+        - mutation: replace
+          "on": 0
+          entity: parallax.compatibility.Balance
+          row: { id: 1, acctNum: A, value: "175.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+        - mutation: terminate
+          "on": 0
+          entity: parallax.compatibility.Balance
+          row: { id: 1 }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+      note: "an insertion of the stored key is pending, so no write the read authorized joins it or stands beside it"
+    - uow: removed
+      objectQuery:
+        target: parallax.compatibility.Balance
+        predicate:
+          eq: { path: parallax.compatibility.Balance.id, value: 2 }
+        temporal: { transaction-time: { asOf: latest } }
+      note: "observe balance 2's current milestone"
+      expectRows:
+        - { bal_id: 2, acct_num: B, val: "200.00", in_z: "2024-02-01T00:00:00.000000Z", out_z: infinity }
+    - uow: removed
+      write:
+        - mutation: terminate
+          "on": 2
+          entity: parallax.compatibility.Balance
+          row: { id: 2 }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: insert
+          entity: parallax.compatibility.Balance
+          row: { id: 2, acctNum: H, value: "7.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          "on": 2
+          entity: parallax.compatibility.Balance
+          row: { id: 2, value: "275.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+        - mutation: replace
+          "on": 2
+          entity: parallax.compatibility.Balance
+          row: { id: 2, acctNum: B, value: "275.00" }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+        - mutation: terminate
+          "on": 2
+          entity: parallax.compatibility.Balance
+          row: { id: 2 }
+          at: "2024-11-01T00:00:00.000000Z"
+          expectError: write-evidence-already-claimed
+      note: "the stored milestone's close is pending before the insertion of its key, and repeating the termination through the read is refused too, cancelling nothing"
+then:
+  units:
+    stored: { outcome: rolledBack }
+    removed: { outcome: rolledBack }
+  tableState:
+    px:
+      balance:
+        - { bal_id: 1, acct_num: A, val: "100.00", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-06-01T00:00:00.000000Z" }
+        - { bal_id: 1, acct_num: A, val: "150.00", in_z: "2024-06-01T00:00:00.000000Z", out_z: infinity }
+        - { bal_id: 2, acct_num: B, val: "200.00", in_z: "2024-02-01T00:00:00.000000Z", out_z: infinity }
+        - { bal_id: 3, acct_num: C, val: "50.00", in_z: "2024-03-01T00:00:00.000000Z", out_z: "2024-08-01T00:00:00.000000Z" }

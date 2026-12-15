@@ -1,0 +1,70 @@
+model: models/payment.yaml
+tags: [m-unit-work, m-inheritance, table-per-hierarchy, scenario, insertion, same-transaction-coalescing, refusal, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: each group is abandoned after its refusals, so no flush runs and no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: stored
+      objectQuery:
+        target: parallax.compatibility.CardPayment
+        predicate:
+          eq: { path: parallax.compatibility.CardPayment.id, value: 1 }
+      note: "observe card payment 1"
+    - uow: stored
+      write:
+        - mutation: insert
+          entity: parallax.compatibility.CashPayment
+          row: { id: 1, amount: "30.00", tendered: "40.00" }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.CardPayment
+          row: { id: 1, amount: "120.00" }
+          expectError: write-evidence-already-claimed
+        - mutation: delete
+          "on": 0
+          entity: parallax.compatibility.CardPayment
+          row: { id: 1 }
+          expectError: write-evidence-already-claimed
+      note: "a cash payment's insertion of the family key 1 is pending, so no write the card payment's read authorized stands beside it"
+    - uow: removed
+      objectQuery:
+        target: parallax.compatibility.CardPayment
+        predicate:
+          eq: { path: parallax.compatibility.CardPayment.id, value: 2 }
+      note: "observe card payment 2"
+    - uow: removed
+      write:
+        - mutation: delete
+          "on": 2
+          entity: parallax.compatibility.CardPayment
+          row: { id: 2 }
+        - mutation: insert
+          entity: parallax.compatibility.CashPayment
+          row: { id: 2, amount: "60.00", tendered: "60.00" }
+        - mutation: amend
+          "on": 2
+          entity: parallax.compatibility.CardPayment
+          row: { id: 2, amount: "55.00" }
+          expectError: write-evidence-already-claimed
+        - mutation: delete
+          "on": 2
+          entity: parallax.compatibility.CardPayment
+          row: { id: 2 }
+          expectError: write-evidence-already-claimed
+      note: "the card payment's removal is pending before a cash payment's insertion of its family key, and repeating the removal through the read is refused too"
+then:
+  units:
+    stored: { outcome: rolledBack }
+    removed: { outcome: rolledBack }
+  tableState:
+    px:
+      payment:
+        - { id: 1, kind: card, amount: "100.00", card_network: Visa, tendered: null }
+        - { id: 2, kind: card, amount: "50.00", card_network: Amex, tendered: null }
+        - { id: 3, kind: cash, amount: "20.00", card_network: null, tendered: "25.00" }

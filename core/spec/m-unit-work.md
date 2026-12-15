@@ -1105,6 +1105,16 @@ Coalesce pending writes to one object before flush.
 - **Insert-then-delete cancels.** Emit no DML for the cancelled pair.
   A bounded termination removes only its window from a pending Bitemporal
   opening. Open what survives.
+- **Only a write the insertion authorized joins a pending Non-Temporal or
+  Transaction-Time-Only insertion.** A write a read authorized — an amendment,
+  replacement, deletion or termination, whether or not a pending write already
+  removes the row that read observed, a repeated removal included — is refused
+  at the verb while an insertion of its key under the object's Inheritance
+  Family's primary key is pending, under either Effective Concurrency Strategy.
+  It names the object in `write-evidence-already-claimed` and leaves the buffer
+  and its claims as it found them, since the opening is no row that read observed.
+  A Bitemporal object's read-authorized write stands beside its opening instead
+  (above).
 
 A flush, including a predicate write's, ends coalescing with a pending
 insertion. Later edits revise or remove what it opened (*Insertion
@@ -1122,7 +1132,10 @@ write's own mutation. It answers for a write addressing **one** object, which is
 a keyed verb authors. It has exactly three arms:
 
 - an **insert** claims nothing: it opens a row rather than writing against one, so
-  there is no prior row for a second intent to conflict over;
+  there is no prior row for a second intent to conflict over. A pending
+  Non-Temporal or Transaction-Time-Only insertion still refuses a read-authorized
+  write of its key, by its own rule rather than by a claim
+  (*Same-transaction write coalescing*);
 - a **versioned or temporal** existing-row write is claimed at its **Observed
   State Key**, because what such writes share is the evidence they settle against
   and two writes of one key that observed two different states are two independent

@@ -2348,6 +2348,13 @@ _INDEPENDENT_OPENING_REASON: Final[str] = (
     "here would add no developer surface"
 )
 
+_BESIDE_PENDING_INSERTION_REASON: Final[str] = (
+    "a state-graded sequence of reads' writes refused beside a pending insertion of their "
+    "key, run through the public verbs by the run conformance lane and checked for "
+    "consistency by the reference harness; each refusal is the error its verb raises, so a "
+    "story here would repeat the case without adding developer surface"
+)
+
 _NULL_TARGET_KEY_REASON: Final[str] = (
     "a layout-twin target write stating its key as null, refused when the rejected lane "
     "prepares it through Wire write ingress; its developer spellings — every Typed and Wire "
@@ -2503,6 +2510,10 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-unit-work-027": _OBJECT_CLAIM_COALESCING_REASON,
     "m-unit-work-058": _WRITE_GROUP_WITNESS_REASON,
     "m-unit-work-065": _INDEPENDENT_OPENING_REASON,
+    **dict.fromkeys(
+        (f"m-unit-work-{number:03d}" for number in range(121, 126)),
+        _BESIDE_PENDING_INSERTION_REASON,
+    ),
     "m-unit-work-073": _UNIQUE_VALUE_HAND_OFF_REASON,
     "m-unit-work-043": _TARGET_REPLACEMENT_TWIN_REASON,
     "m-unit-work-044": _TARGET_REPLACEMENT_TWIN_REASON,

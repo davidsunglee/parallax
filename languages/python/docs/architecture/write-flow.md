@@ -58,7 +58,8 @@ pending, admission folds the write into it: on a Non-Temporal or Transaction-Tim
 object an amendment or replacement merges into the `KeyedInsert` and a destruction
 cancels the pair, and on a Bitemporal object the write composes into a
 `ComposedBitemporalOpening`. A read-authorized write of a Bitemporal object never folds
-into that object's pending opening; it changes the coverage its read observed.
+into that object's pending opening; it changes the coverage its read observed. Any other
+read-authorized write is refused while an insert of its family's key is pending.
 
 ### Symbols
 
@@ -280,8 +281,11 @@ everything it opened is removed, or a later insertion of the object supersedes i
               │     write                  once that insertion no longer stands; takes
               │                            the claim scope its stored row has
               │   write of an object whose Non-Temporal or Transaction-Time-Only:
-              │     insert is pending      an amendment merges into the KeyedInsert,
-              │                            a destruction cancels the pair;
+              │     insert is pending      an insertion-authorized amendment merges
+              │                            into the KeyedInsert, its destruction
+              │                            cancels the pair, and a read-authorized
+              │                            write of the family's key → UsageError
+              │                            (write-evidence-already-claimed);
               │                            Bitemporal, insertion-authorized only:
               │                            → ComposedBitemporalOpening;
               │                            apply_insertion_composition says whether
