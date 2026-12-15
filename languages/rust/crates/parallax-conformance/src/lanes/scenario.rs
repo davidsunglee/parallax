@@ -13,7 +13,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use parallax::{ColumnType, DomainModel, Node, ScopedDatabase, TxnContext, Value, Wire, WireQuery};
+use parallax::{
+    ColumnType, DomainModel, Node, ScopedDatabase, Timestamp, TxnContext, Value, Wire, WireQuery,
+};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -160,6 +162,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         if command.is_some() {
             expect_rows(context, fields)?;
         }
+        context.clock.set(instant(steps, &labels, index)?);
         let answer = match (command, &labels[index]) {
             (None, _) => Answer::default(),
             (Some(command), None) => {
@@ -338,14 +341,22 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
             let concrete = concrete_of(entity, members)?;
             let mut refused = None;
             let cells = entity.read_cells(&selected, concrete, |column| {
+                let null = wire::Cell::Value(Value::Null);
                 let (Some(literal), ColumnType::Scalar { neutral_type, .. }) =
                     (member(row, column.name()), column.data_type())
                 else {
-                    return Value::Null;
+                    return null;
                 };
-                wire::value(neutral_type, literal).unwrap_or_else(|| {
+                let cell = match concrete
+                    .attributes()
+                    .find(|attribute| attribute.column() == column.name())
+                {
+                    Some(attribute) => wire::cell(concrete, attribute, literal),
+                    None => wire::value(neutral_type, literal).map(wire::Cell::Value),
+                };
+                cell.unwrap_or_else(|| {
                     refused = Some(format!("{literal:?} is no {}", column.name()));
-                    Value::Null
+                    null
                 })
             });
             refused.map_or(Ok(cells), Err)
@@ -357,22 +368,31 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
 
 /// The statements step `index` presented, under the pointer each golden is
 /// authored at: a find's read and the Flush before it, and a write's DML,
-/// less the reads that resolve its sources or acquire its targets.
+/// less the reads that resolve its sources, acquire its targets or read a
+/// flush's coverage, which are counted and never authored. A find's own
+/// reads follow everything its Flush presented.
 fn step_emissions<'s>(
     index: usize,
     fields: &Mapping,
     calls: &'s [Call],
 ) -> impl Iterator<Item = Emission> + 's {
     let finds = fields.get("objectQuery").is_some();
-    calls.iter().filter_map(move |call| {
-        let member = match (finds, call.purpose) {
-            (true, Purpose::Read) => "objectQuery",
-            (true, _) => "flush",
-            (false, Purpose::Read) => return None,
-            (false, _) => "write",
-        };
-        Some(Emission::of(format!("/scenario/{index}/{member}"), call))
-    })
+    let flushed = calls
+        .iter()
+        .rposition(|call| call.purpose != Purpose::Read)
+        .map_or(0, |last| last + 1);
+    calls
+        .iter()
+        .enumerate()
+        .filter_map(move |(position, call)| {
+            let member = match (finds, call.purpose) {
+                (true, Purpose::Read) if position >= flushed => "objectQuery",
+                (_, Purpose::Read) => return None,
+                (true, _) => "flush",
+                (false, _) => "write",
+            };
+            Some(Emission::of(format!("/scenario/{index}/{member}"), call))
+        })
 }
 
 /// A step outside every group: a read on the scope, or a write in an
@@ -637,6 +657,38 @@ fn observed(
             ))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
+    }
+}
+
+/// The Transaction Instant step `index`'s unit runs at: for a group, its
+/// first write entry's `at`, and for any other step its own first entry's.
+fn instant(
+    steps: &[JsonValue],
+    labels: &[Option<String>],
+    index: usize,
+) -> Result<Option<Timestamp>, Unassembled> {
+    let unit: Vec<&JsonValue> = match &labels[index] {
+        Some(label) => steps
+            .iter()
+            .zip(labels)
+            .filter(|(_, step)| step.as_deref() == Some(label))
+            .map(|(step, _)| step)
+            .collect(),
+        None => vec![&steps[index]],
+    };
+    let first = unit
+        .into_iter()
+        .find_map(|step| match member(step, "write") {
+            Some(JsonValue::Sequence(entries)) => entries.first(),
+            _ => None,
+        });
+    match first.and_then(|entry| member(entry, "at")) {
+        None => Ok(None),
+        Some(JsonValue::String(at)) => at
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("a write's at {at:?} is no instant")),
+        Some(_) => Err("a write's at is not a string".to_owned()),
     }
 }
 

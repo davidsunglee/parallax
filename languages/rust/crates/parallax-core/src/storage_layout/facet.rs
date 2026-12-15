@@ -285,12 +285,12 @@ impl<'m> EntityMetadata<'m, Accepted> {
     /// selected concretes are stored in tables of their own, the variant
     /// spelling naming `concrete`. A concrete the read does not select
     /// answers no cell.
-    pub fn read_cells(
+    pub fn read_cells<C: From<Value>>(
         &self,
         selected: &[EntityMetadata<'m>],
         concrete: EntityMetadata<'m>,
-        mut stored: impl FnMut(&'m Column) -> Value,
-    ) -> Vec<Value> {
+        mut stored: impl FnMut(&'m Column) -> C,
+    ) -> Vec<C> {
         let selected: Vec<EntityId> = selected.iter().map(EntityMetadata::id).collect();
         if selected.is_empty() {
             return Vec::new();
@@ -305,17 +305,21 @@ impl<'m> EntityMetadata<'m, Accepted> {
         };
         let table = &mapping.tables()[mapped.table];
         let tag = concrete.placement().and_then(|placement| placement.tag());
-        let mut cells: Vec<Value> = (0..mapping.cells())
+        let mut cells: Vec<C> = (0..mapping.cells())
             .map(|cell| match (mapping.tag_cell() == Some(cell), tag) {
-                (true, Some(tag)) => tag.clone(),
-                _ => table.column(cell).map_or(Value::Null, &mut stored),
+                (true, Some(tag)) => C::from(tag.clone()),
+                _ => table
+                    .column(cell)
+                    .map_or_else(|| C::from(Value::Null), &mut stored),
             })
             .collect();
         if mapping.tables().len() > 1 {
             let variant = concrete
                 .placement()
                 .and_then(|placement| placement.variant());
-            cells.push(variant.map_or(Value::Null, |variant| Value::String(variant.to_owned())));
+            cells.push(C::from(
+                variant.map_or(Value::Null, |variant| Value::String(variant.to_owned())),
+            ));
         }
         cells
     }

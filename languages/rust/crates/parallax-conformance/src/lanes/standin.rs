@@ -19,21 +19,23 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use parallax::{EntityMetadata, NeutralType, Value};
+
+use crate::wire::Cell;
 use parallax_core::{
     Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, NativeCell, PortConnection, PortError,
     PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
     TxnMode,
 };
 
-/// One row a case states: each attribute's value by its name.
-pub(crate) type Row = Vec<(String, Value)>;
+/// One row a case states: each attribute's cell by its name.
+pub(crate) type Row = Vec<(String, Cell)>;
 
 /// What the stand-in holds: each entity's rows, and the result sets queued
 /// for the reads to come.
 #[derive(Debug, Default)]
 pub(crate) struct Standin {
     tables: Mutex<BTreeMap<String, Vec<Row>>>,
-    answers: Mutex<VecDeque<Vec<Vec<Value>>>>,
+    answers: Mutex<VecDeque<Vec<Vec<Cell>>>>,
 }
 
 impl Standin {
@@ -90,12 +92,19 @@ impl Standin {
             .map_or_else(Vec::new, |stored| {
                 stored
                     .iter()
-                    .filter(|row| value(row, key).is_some_and(|held| keys.contains(held)))
+                    .filter(|row| {
+                        value(row, key).is_some_and(|held| match held {
+                            Cell::Value(held) => keys.contains(held),
+                            Cell::End(_) => false,
+                        })
+                    })
                     .map(|row| {
                         entity
                             .attributes()
                             .map(|attribute| {
-                                value(row, attribute.name()).cloned().unwrap_or(Value::Null)
+                                value(row, attribute.name())
+                                    .cloned()
+                                    .unwrap_or(Cell::Value(Value::Null))
                             })
                             .collect()
                     })
@@ -105,14 +114,14 @@ impl Standin {
     }
 
     /// Queues `rows` as the next read's result.
-    pub(crate) fn queue(&self, rows: Vec<Vec<Value>>) {
+    pub(crate) fn queue(&self, rows: Vec<Vec<Cell>>) {
         self.answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push_back(rows);
     }
 
-    fn next_answer(&self) -> Vec<Vec<Value>> {
+    fn next_answer(&self) -> Vec<Vec<Cell>> {
         self.answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -121,7 +130,7 @@ impl Standin {
     }
 }
 
-fn value<'r>(row: &'r [(String, Value)], name: &str) -> Option<&'r Value> {
+fn value<'r>(row: &'r [(String, Cell)], name: &str) -> Option<&'r Cell> {
     row.iter()
         .find(|(held, _)| held == name)
         .map(|(_, value)| value)
@@ -198,7 +207,11 @@ impl PortConnection for StandinConnection {
             self.0.next_answer()
         } else {
             (1..=carried(statement))
-                .map(|ordinal| vec![Value::Int64(i64::try_from(ordinal).unwrap_or(i64::MAX))])
+                .map(|ordinal| {
+                    vec![Cell::Value(Value::Int64(
+                        i64::try_from(ordinal).unwrap_or(i64::MAX),
+                    ))]
+                })
                 .collect()
         };
         let rows: Box<dyn ResultSet> =
@@ -232,24 +245,41 @@ impl ResultSet for Answered {
     }
 }
 
-struct AnsweredRow(Vec<Value>);
+struct AnsweredRow(Vec<Cell>);
+
+impl AnsweredRow {
+    fn cell(&self, column: usize, neutral_type: NeutralType) -> Result<&Cell, CellError> {
+        self.0.get(column).ok_or_else(|| {
+            CellError::new(column, neutral_type, "the stand-in answered no such column")
+        })
+    }
+}
 
 impl ResultSetRow for AnsweredRow {
     fn width(&self) -> usize {
         self.0.len()
     }
 
+    /// The cell's value, a finite axis end's instant included; an open end
+    /// is no ordinary value, as no server's codec reads one as an instant.
     fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
-        self.0.get(column).cloned().ok_or_else(|| {
-            CellError::new(column, neutral_type, "the stand-in answered no such column")
-        })
+        match self.cell(column, neutral_type)? {
+            Cell::Value(value) => Ok(value.clone()),
+            Cell::End(TemporalBound::At(instant)) => Ok(Value::Timestamp(*instant)),
+            Cell::End(TemporalBound::Infinity) => Err(CellError::new(
+                column,
+                neutral_type,
+                "the stand-in holds an open axis end, which is no instant",
+            )),
+        }
     }
 
     fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
-        match self.value(column, NeutralType::Timestamp)? {
-            Value::Timestamp(instant) => Ok(Some(TemporalBound::At(instant))),
-            Value::Null => Ok(None),
-            _ => Err(CellError::new(
+        match self.cell(column, NeutralType::Timestamp)? {
+            Cell::End(end) => Ok(Some(*end)),
+            Cell::Value(Value::Timestamp(instant)) => Ok(Some(TemporalBound::At(*instant))),
+            Cell::Value(Value::Null) => Ok(None),
+            Cell::Value(_) => Err(CellError::new(
                 column,
                 NeutralType::Timestamp,
                 "the stand-in answered no axis end",
