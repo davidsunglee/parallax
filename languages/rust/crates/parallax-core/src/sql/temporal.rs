@@ -27,7 +27,9 @@ pub(super) fn temporal_terms<'t>(
             let start = column(axis.start().name())?;
             let end = column(axis.end().name())?;
             match selections.get(dimension)? {
-                TemporalSelection::Latest => Some(open(text, &end)),
+                TemporalSelection::Latest => {
+                    Some(open(&end, |placeholder| text.placeholder(placeholder)))
+                }
                 TemporalSelection::AsOf(()) => Some(containing(text, (&start, &end), dimension)),
                 TemporalSelection::Range((), ()) => {
                     Some(overlapping(text, (&start, &end), dimension))
@@ -38,10 +40,13 @@ pub(super) fn temporal_terms<'t>(
         .collect()
 }
 
-/// The term of a row whose interval is still open: its end equal to the
-/// open end.
-fn open(text: &Text<'_>, end: &str) -> String {
-    format!("{end} = {}", text.placeholder(Placeholder::OpenEnd))
+/// The term of a row whose interval is still open: its end column `end`
+/// equal to the open end, whose placeholder `placed` writes.
+pub(super) fn open<Input>(
+    end: &str,
+    placed: impl FnOnce(Placeholder<Input>) -> &'static str,
+) -> String {
+    format!("{end} = {}", placed(Placeholder::OpenEnd))
 }
 
 /// The term of a row whose half-open interval on `dimension` holds the

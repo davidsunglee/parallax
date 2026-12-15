@@ -1,6 +1,6 @@
 //! Write payloads: the value a write statement binds for each step it
-//! submits, taken from the step's key and stated members, its opened
-//! milestone's endpoints and the version its gate compares.
+//! submits, taken from the step's key and stated members, its milestone's
+//! endpoints and the starting state its address and gate compare.
 
 use crate::model::{EntityMetadata, MemberPosition};
 use crate::planned_step::PlannedStep;
@@ -24,8 +24,8 @@ pub(crate) fn member_value(
 }
 
 /// The endpoint `step` holds for `member` where it names an As-Of Axis
-/// endpoint of the milestone the step opens, a start as an instant; none
-/// for any other member.
+/// endpoint of the milestone the step opens or the end a close assigns, a
+/// start as an instant; none for any other member.
 pub(crate) fn member_bound(
     entity: EntityMetadata<'_>,
     step: &PlannedStep,
@@ -37,9 +37,14 @@ pub(crate) fn member_bound(
     }
 }
 
-/// The version `step`'s gate compares, in the version member's type.
-pub(crate) fn observed_version(entity: EntityMetadata<'_>, step: &PlannedStep) -> Value {
-    step.gate()
-        .and_then(|(version, start)| start.value(entity.member(version).neutral_type()))
-        .unwrap_or(Value::Null)
+/// What a gated `step` starts from, which its gate compares: a versioned
+/// row's version in the version member's type, or a milestone's
+/// Transaction-Time start.
+pub(crate) fn starting(entity: EntityMetadata<'_>, step: &PlannedStep) -> Value {
+    let version = step
+        .gate()
+        .zip(step.starting_version())
+        .and_then(|(gate, version)| version.value(entity.member(gate).neutral_type()));
+    let tx_start = step.starting_tx_start().map(Value::Timestamp);
+    version.or(tx_start).unwrap_or(Value::Null)
 }

@@ -19,7 +19,8 @@ use parallax_core::{
     AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
     EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow,
     IncludeTree, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue, TemporalBound,
-    TemporalInterval, TemporalIntervals, TemporalPin, Timestamp, TreePositionEntries, Version,
+    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries,
+    Version,
 };
 
 use crate::database::Root;
@@ -79,7 +80,8 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow;
 
     /// A row holding at least what a write through `object` carries: its
-    /// key members and its framework-owned ones.
+    /// key members and its framework-owned ones, and every member of a
+    /// temporal object.
     #[doc(hidden)]
     fn source<'r>(
         object: &'r Self::SnapshotObject,
@@ -120,11 +122,18 @@ impl<T: Entity> Representation for T {
         written(object, MemberWriter::all(entity)).row()
     }
 
+    /// A temporal object's source is its complete row, which a write
+    /// carries into the milestones it opens after the one it reached.
     fn source<'r>(
         object: &'r Self::SnapshotObject,
         entity: EntityMetadata<'_>,
     ) -> Cow<'r, EntityRow> {
-        Cow::Owned(written(object, MemberWriter::source(entity)).row())
+        let writer = if entity.temporality() == Temporality::Nontemporal {
+            MemberWriter::source(entity)
+        } else {
+            MemberWriter::all(entity)
+        };
+        Cow::Owned(written(object, writer).row())
     }
 
     fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredMembers {
@@ -733,6 +742,14 @@ impl<R: Representation> Node<R> {
         let location = self.snapshot.location(self.tree_position, self.entry);
         let arena = self.snapshot.arena(location);
         arena.objects.source(location.object, self.entity())
+    }
+
+    /// Where the read of the node's object stood, for the write `source`
+    /// carries, the row [`Self::source`] answered.
+    pub(crate) fn source_pin(&self, source: &EntityRow) -> Option<TemporalPin> {
+        self.snapshot
+            .includes
+            .pin(self.tree_position, source.intervals())
     }
 
     /// An edit of the node's object: what `assign` assigns to a draft,

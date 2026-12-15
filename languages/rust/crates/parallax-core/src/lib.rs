@@ -49,7 +49,7 @@ pub use database_binding::{
     ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, TemporalConstraintNames,
     derived_name, resolve,
 };
-pub use error::{Error, ErrorKind, WriteEffect};
+pub use error::{Error, ErrorKind, TemporalConflict, WriteEffect};
 pub use execution::{Clock, Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{

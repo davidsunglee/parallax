@@ -8,6 +8,7 @@ use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
 use crate::value::Value;
+use crate::value_types::Timestamp;
 
 /// What a failure asks of its caller. A kind exists only where handling
 /// differs; [`Error::code`] tells failures of one kind apart.
@@ -46,6 +47,8 @@ struct Detail {
     database: Option<DatabaseError>,
     binding: Option<BindingRefusal>,
     write_effect: Option<WriteEffect>,
+    temporal_conflict: Option<TemporalConflict>,
+    temporal_overlap: bool,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -61,6 +64,8 @@ impl Error {
             database: None,
             binding: None,
             write_effect: None,
+            temporal_conflict: None,
+            temporal_overlap: false,
             source: None,
         }))
     }
@@ -82,6 +87,18 @@ impl Error {
 
     pub(crate) fn with_write_effect(mut self, effect: WriteEffect) -> Self {
         Arc::make_mut(&mut self.0).write_effect = Some(effect);
+        self
+    }
+
+    pub(crate) fn with_temporal_conflict(mut self, conflict: TemporalConflict) -> Self {
+        Arc::make_mut(&mut self.0).temporal_conflict = Some(conflict);
+        self
+    }
+
+    /// This database failure marked as the refusal of the exclusion that
+    /// keeps an object's milestones from overlapping.
+    pub(crate) fn temporal_overlap(mut self) -> Self {
+        Arc::make_mut(&mut self.0).temporal_overlap = true;
         self
     }
 
@@ -127,6 +144,70 @@ impl Error {
     #[must_use]
     pub fn as_write_effect(&self) -> Option<&WriteEffect> {
         self.0.write_effect.as_ref()
+    }
+
+    /// A close the attempt's Transaction Instant could not follow.
+    #[must_use]
+    pub fn as_temporal_conflict(&self) -> Option<&TemporalConflict> {
+        self.0.temporal_conflict.as_ref()
+    }
+
+    /// Whether the failure is the database refusing a write because it
+    /// would make two milestones of one object overlap: the exclusion
+    /// constraint the binding names on the written table. The failure stays
+    /// a [`ErrorKind::Database`] `database-statement-failed`, not transient.
+    #[must_use]
+    pub fn is_temporal_overlap(&self) -> bool {
+        self.0.temporal_overlap
+    }
+}
+
+/// What a Temporal Conflict reports: the object whose milestone a write
+/// would close, the attempt's Transaction Instant, and the milestone's
+/// stored Transaction-Time start, which that instant does not follow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemporalConflict {
+    entity: EntityIdentity,
+    key: Box<[Value]>,
+    instant: Timestamp,
+    stored_start: Timestamp,
+}
+
+impl TemporalConflict {
+    pub(crate) fn new(
+        entity: EntityIdentity,
+        key: Box<[Value]>,
+        instant: Timestamp,
+        stored_start: Timestamp,
+    ) -> Self {
+        Self {
+            entity,
+            key,
+            instant,
+            stored_start,
+        }
+    }
+
+    #[must_use]
+    pub fn entity(&self) -> &EntityIdentity {
+        &self.entity
+    }
+
+    /// The object's key values, in key order.
+    #[must_use]
+    pub fn key(&self) -> &[Value] {
+        &self.key
+    }
+
+    /// The attempt's Transaction Instant.
+    #[must_use]
+    pub fn instant(&self) -> Timestamp {
+        self.instant
+    }
+
+    #[must_use]
+    pub fn stored_start(&self) -> Timestamp {
+        self.stored_start
     }
 }
 

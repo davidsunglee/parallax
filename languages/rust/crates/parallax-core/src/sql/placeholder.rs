@@ -67,8 +67,10 @@ pub(crate) enum WindowBound {
 pub(crate) enum WriteInput {
     /// The value a step holds for the member: its key's, for a key member.
     Member(MemberPosition),
-    /// The version a step's gate compares, in the version member's type.
-    ObservedVersion,
+    /// What a gated step starts from, which its gate compares: a versioned
+    /// row's version or a milestone's Transaction-Time start, in the gated
+    /// member's type.
+    Starting,
 }
 
 /// The values a statement's submitter holds for its inputs.

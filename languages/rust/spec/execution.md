@@ -42,7 +42,7 @@ let database = Database::connect(adapter, model, binding).await?;
   An attempt calls it at most once, when its first flush plans a temporal
   write that survives coalescing. A clock that answers one instant to two
   attempts turns the later attempt's change of the earlier one's row into
-  a Temporal Conflict.
+  a [Temporal Conflict](#errors).
 - The [read routing](../../../core/spec/m-execution.md#read-routing)
   spelling adds an optional reader to the required writer with
   `.reader(endpoint)` on the adapter builder and selects a `ReadPolicy`
@@ -76,10 +76,9 @@ the corresponding method is `with_read_policy`.
 `RetryPolicy::new(max_retries)` takes a `u32`. Set an individual
 [conflict switch](../../../core/spec/m-auto-retry.md#the-retry-policy)
 with a builder such as `.with_retry_optimistic_conflicts(false)` and read it
-with `.retry_optimistic_conflicts()`. The temporal and exclusion switches
-round-trip on the policy, and neither retries anything yet: Rust classifies
-no Temporal Conflict, and an exclusion failure surfaces as the database
-error it is.
+with `.retry_optimistic_conflicts()`. A deployment whose clock it trusts
+opts out of the exclusion replay where it creates the policy:
+`RetryPolicy::new(3).with_retry_exclusion_conflicts(false)`.
 Override the
 [built-in backoff](../../../core/spec/m-auto-retry.md#the-retry-policy)
 with `.with_backoff(AdaptiveBackoff::new(base, max)?)`. Invalid
@@ -199,6 +198,14 @@ tx.amend(order.edit(|o| o.total.set(order.total + amount))).await?;
 tx.delete(&order).await?;
 tx.terminate(&limit).await?;
 ```
+
+`delete` removes a non-temporal object's row and `terminate` ends a temporal
+object's current milestone, keeping its history. Each refuses the other kind
+of entity at compile time ([Rust binding](rust.md#compile-time-refusals)), and
+a Wire write so mismatched is refused when awaited as
+`write-instruction-invalid`. A node read at a past Transaction-Time instant,
+or from a Transaction-Time history, is read-only: a write through it is
+refused as `transaction-time-pin-read-only` and writes nothing.
 
 ### Insert
 
@@ -393,6 +400,19 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   `Precondition`, for a stated target's gate, or `cardinality-corruption`, of
   kind `Internal`. Only the first is transient and eligible for replay
   under the resolved retry policy.
+- `as_temporal_conflict()` gives a
+  [Temporal Conflict](../../../core/spec/m-unit-work.md#closes-the-instant-cannot-follow)'s
+  facts, for a close the attempt's instant does not follow: a
+  `TemporalConflict` with the entity, the object's key, the instant and the
+  stored Transaction-Time start. Its code is `temporal-conflict`, of kind
+  `Conflict` and transient, and it carries no write effect. Core leaves an
+  attempt that refused one while planning usable; Rust dooms the attempt
+  wherever the conflict is raised, because the attempt's instant cannot
+  change, so nothing it could still do would commit the refused write.
+- `is_temporal_overlap()` marks a database failure as the temporal exclusion
+  the binding names on the written table refusing an overlapping milestone.
+  It stays the `Database` failure `database-statement-failed`, not
+  transient, and the exclusion switch replays it.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
   fixed number ([Queries and results](queries-and-results.md#delivery)). No
   kind says "not found" for a write: where

@@ -1241,6 +1241,7 @@ pub enum parallax_core::WriteIntent<'p>
 pub parallax_core::WriteIntent::Amend(parallax_core::DeferredPayload<'p>)
 pub parallax_core::WriteIntent::Delete
 pub parallax_core::WriteIntent::Replace(parallax_core::DeferredPayload<'p>)
+pub parallax_core::WriteIntent::Terminate
 impl<'p> core::marker::Forget for parallax_core::WriteIntent<'p>
 impl<'p> core::marker::Freeze for parallax_core::WriteIntent<'p>
 impl<'p> core::marker::Move for parallax_core::WriteIntent<'p>
@@ -1965,8 +1966,10 @@ pub struct parallax_core::Error(_)
 impl parallax_core::Error
 pub fn parallax_core::Error::as_binding_refusal(&self) -> core::option::Option<&parallax_core::BindingRefusal>
 pub fn parallax_core::Error::as_database_error(&self) -> core::option::Option<&parallax_core::DatabaseError>
+pub fn parallax_core::Error::as_temporal_conflict(&self) -> core::option::Option<&parallax_core::TemporalConflict>
 pub fn parallax_core::Error::as_write_effect(&self) -> core::option::Option<&parallax_core::WriteEffect>
 pub fn parallax_core::Error::code(&self) -> &'static str
+pub fn parallax_core::Error::is_temporal_overlap(&self) -> bool
 pub fn parallax_core::Error::is_transient(&self) -> bool
 pub fn parallax_core::Error::kind(&self) -> parallax_core::ErrorKind
 impl core::clone::Clone for parallax_core::Error
@@ -2956,7 +2959,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::SortKey
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::SortKey
 pub struct parallax_core::Source<'s>
 impl<'s> parallax_core::Source<'s>
-pub fn parallax_core::Source<'s>::new(parallax_core::RootId, parallax_core::Origin, parallax_core::EntityMetadata<'s>, &'s parallax_core::EntityRow) -> Self
+pub fn parallax_core::Source<'s>::new(parallax_core::RootId, parallax_core::Origin, parallax_core::EntityMetadata<'s>, &'s parallax_core::EntityRow, core::option::Option<parallax_core::TemporalPin>) -> Self
 impl<'s> core::clone::Clone for parallax_core::Source<'s>
 pub fn parallax_core::Source<'s>::clone(&self) -> Self
 impl<'s> core::fmt::Debug for parallax_core::Source<'s>
@@ -3125,6 +3128,28 @@ impl core::marker::Unpin for parallax_core::TaskId
 impl core::marker::UnsafeUnpin for parallax_core::TaskId
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TaskId
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TaskId
+pub struct parallax_core::TemporalConflict
+impl parallax_core::TemporalConflict
+pub fn parallax_core::TemporalConflict::entity(&self) -> &parallax_core::EntityIdentity
+pub fn parallax_core::TemporalConflict::instant(&self) -> parallax_core::Timestamp
+pub fn parallax_core::TemporalConflict::key(&self) -> &[parallax_core::Value]
+pub fn parallax_core::TemporalConflict::stored_start(&self) -> parallax_core::Timestamp
+impl core::clone::Clone for parallax_core::TemporalConflict
+pub fn parallax_core::TemporalConflict::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::TemporalConflict
+pub fn parallax_core::TemporalConflict::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::TemporalConflict
+pub fn parallax_core::TemporalConflict::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::TemporalConflict
+impl core::marker::Forget for parallax_core::TemporalConflict
+impl core::marker::Freeze for parallax_core::TemporalConflict
+impl core::marker::Move for parallax_core::TemporalConflict
+impl core::marker::Send for parallax_core::TemporalConflict
+impl core::marker::Sync for parallax_core::TemporalConflict
+impl core::marker::Unpin for parallax_core::TemporalConflict
+impl core::marker::UnsafeUnpin for parallax_core::TemporalConflict
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TemporalConflict
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TemporalConflict
 pub struct parallax_core::TemporalConstraintNames
 impl parallax_core::TemporalConstraintNames
 pub fn parallax_core::TemporalConstraintNames::exclusion(&self) -> &str

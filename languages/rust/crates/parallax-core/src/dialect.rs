@@ -20,6 +20,8 @@ pub struct Dialect {
     /// table source whose alias follows.
     shared_lock: &'static str,
     sequences: NativeSequences,
+    /// The native code an exclusion constraint refuses a row under.
+    exclusion_violated: &'static str,
 }
 
 /// What a dialect's native sequences hold and how a block is reserved from
@@ -90,6 +92,7 @@ impl Dialect {
                 from pg_catalog.pg_sequence t0 where t0.seqrelid = pg_catalog.to_regclass(?)",
             exhausted: "2200H",
         },
+        exclusion_violated: "23P01",
     };
 
     /// The stable identifier a case keys its per-dialect statements by.
@@ -210,6 +213,11 @@ impl Dialect {
     /// `?` names and reads back the live definition it was reserved under.
     pub(crate) fn reservation(&self) -> &'static str {
         self.sequences.reservation
+    }
+
+    /// Whether native `code` reports a row an exclusion constraint refused.
+    pub(crate) fn reports_exclusion_violation(&self, code: &str) -> bool {
+        code == self.exclusion_violated
     }
 
     /// Whether native `code` reports a sequence that reached its bound.

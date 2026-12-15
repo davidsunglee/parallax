@@ -36,10 +36,10 @@ pub use parallax_core::{
     ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection,
-    StorageLayout, StoredDataIssue, Table, TemporalBound, TemporalCoordinate, TemporalDimension,
-    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time, Timestamp,
-    TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
-    Version, WriteEffect,
+    StorageLayout, StoredDataIssue, Table, TemporalBound, TemporalConflict, TemporalCoordinate,
+    TemporalDimension, TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time,
+    Timestamp, TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata,
+    ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
@@ -58,8 +58,8 @@ pub use typed_model::{
 pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
-    NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, WireDraft, WireKey,
-    WireRow,
+    NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, Terminate, WireDraft,
+    WireKey, WireRow,
 };
 
 /// What a call site needs, less every name another crate a Parallax
@@ -84,7 +84,7 @@ pub mod __private {
         value_object_member, version, with_members,
     };
     pub use crate::framework_owned::{
-        Bitemporal, BitemporalIntervals, ExplicitVersion, FrameworkOwned, Temporal,
+        Bitemporal, BitemporalIntervals, ExplicitVersion, FrameworkOwned, Nontemporal, Temporal,
         TransactionTimeIntervals, UnversionedNontemporal, Versioned,
     };
     pub use crate::key_generation::{
@@ -92,6 +92,7 @@ pub mod __private {
     };
     pub use crate::read::{MemberReader, MemberWriter};
     pub use crate::typed_model::StructType;
+    pub use crate::write::{Deletable, Terminable};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
         ValueObjectDeclaration,

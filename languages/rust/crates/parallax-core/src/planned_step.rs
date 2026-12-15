@@ -6,21 +6,41 @@
 use std::ops::Range;
 
 use crate::model::{EntityId, MemberPosition};
-use crate::temporal_read::{TemporalBound, TemporalIntervals};
+use crate::temporal_read::{TemporalBound, TemporalEdge, TemporalInterval, TemporalIntervals};
 use crate::value::{EntityRow, MemberMask, ObjectKey};
+use crate::value_types::Timestamp;
 use crate::version::Version;
 
-/// One observed state of an object: its key and the version a read of it
-/// observed.
+/// One observed state of an object: its key, and the version a read of a
+/// versioned object observed or the milestone a read of a temporal one
+/// observed, by its starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ObjectStateKey {
     key: ObjectKey,
-    version: Version,
+    state: ObservedState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ObservedState {
+    Version(Version),
+    Milestone(TemporalEdge),
 }
 
 impl ObjectStateKey {
-    pub(crate) fn new(key: ObjectKey, version: Version) -> Self {
-        Self { key, version }
+    pub(crate) fn versioned(key: ObjectKey, version: Version) -> Self {
+        Self {
+            key,
+            state: ObservedState::Version(version),
+        }
+    }
+
+    /// The state of the milestone of the object `key` whose intervals are
+    /// `intervals`: every read selecting that milestone observes it.
+    pub(crate) fn milestone(key: ObjectKey, intervals: &TemporalIntervals) -> Self {
+        Self {
+            key,
+            state: ObservedState::Milestone(intervals.edge()),
+        }
     }
 
     pub(crate) fn key(&self) -> &ObjectKey {
@@ -49,14 +69,40 @@ impl MilestoneTarget {
     }
 }
 
+/// What a settled write left of one milestone it changed: the state it
+/// found, and each current row the write left in its place, complete.
+#[derive(Debug)]
+pub(crate) struct Derivation {
+    predecessor: ObjectStateKey,
+    rows: Vec<EntityRow>,
+}
+
+impl Derivation {
+    pub(crate) fn new(predecessor: ObjectStateKey, rows: Vec<EntityRow>) -> Self {
+        Self { predecessor, rows }
+    }
+
+    pub(crate) fn predecessor(&self) -> &ObjectStateKey {
+        &self.predecessor
+    }
+
+    pub(crate) fn rows(&self) -> &[EntityRow] {
+        &self.rows
+    }
+}
+
 /// What a settled write's success publishes to the attempt: the version
 /// each versioned update left the state it started from at, the objects
-/// keyed deletions removed and the milestones openings stored.
+/// keyed deletions removed, the milestones it opened with the intervals
+/// each opened at, the rows of its own it removed, and what it left of each
+/// predecessor it changed.
 #[derive(Debug, Default)]
 pub(crate) struct WriteEffects {
     advanced: Vec<(ObjectStateKey, Version)>,
     destroyed: Vec<ObjectKey>,
-    opened: Vec<MilestoneTarget>,
+    opened: Vec<(MilestoneTarget, TemporalIntervals)>,
+    removed: Vec<MilestoneTarget>,
+    derived: Vec<Derivation>,
 }
 
 impl WriteEffects {
@@ -76,10 +122,18 @@ impl WriteEffects {
         }
     }
 
-    /// An opening of the milestone `target` addresses.
-    pub(crate) fn opened(target: MilestoneTarget) -> Self {
+    /// The effects of a temporal write: the milestones it opens, each with
+    /// its intervals, the rows of its own it removes, and what it leaves of
+    /// each predecessor it changes.
+    pub(crate) fn temporal(
+        opened: Vec<(MilestoneTarget, TemporalIntervals)>,
+        removed: Vec<MilestoneTarget>,
+        derived: Vec<Derivation>,
+    ) -> Self {
         Self {
-            opened: vec![target],
+            opened,
+            removed,
+            derived,
             ..Self::default()
         }
     }
@@ -92,8 +146,16 @@ impl WriteEffects {
         &self.destroyed
     }
 
-    pub(crate) fn openings(&self) -> &[MilestoneTarget] {
+    pub(crate) fn openings(&self) -> &[(MilestoneTarget, TemporalIntervals)] {
         &self.opened
+    }
+
+    pub(crate) fn removals(&self) -> &[MilestoneTarget] {
+        &self.removed
+    }
+
+    pub(crate) fn derivations(&self) -> &[Derivation] {
+        &self.derived
     }
 }
 
@@ -115,35 +177,74 @@ impl SettledWrite {
     }
 }
 
-/// What a write does to its object's row.
+/// What a step does to one stored row: core's Planned Step kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ChangeKind {
+pub(crate) enum StepKind {
+    /// Opens a row: a non-temporal object's, or a milestone.
     Insert,
+    /// Assigns members of a non-temporal object's row.
     Update,
+    /// Removes a non-temporal object's row.
     Delete,
+    /// Ends a milestone in Transaction Time at the attempt's instant.
+    Close,
+    /// Proves a milestone unchanged by matching it, changing nothing.
+    TemporalGuard,
+    /// Revises in place a milestone the attempt opened.
+    TemporalRevision,
+    /// Removes a milestone the attempt opened.
+    TemporalRemoval,
+}
+
+impl StepKind {
+    /// Whether the step addresses a milestone by its Milestone Target.
+    pub(crate) fn addresses_milestone(self) -> bool {
+        matches!(
+            self,
+            Self::Close | Self::TemporalGuard | Self::TemporalRevision | Self::TemporalRemoval
+        )
+    }
+
+    /// Whether the step removes the row it addresses.
+    pub(crate) fn removes(self) -> bool {
+        matches!(self, Self::Delete | Self::TemporalRemoval)
+    }
+}
+
+/// The state a step's row stood at before the step: what its address and
+/// gate are read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartingState {
+    /// A versioned row's version.
+    Version(Version),
+    /// A milestone's intervals.
+    Intervals(TemporalIntervals),
 }
 
 /// What makes writes of one entity alike, fixed at planning:
 /// alike writes may share a statement, which renders from this shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EffectShape<'s> {
-    pub(crate) change: ChangeKind,
-    /// The members the write states beside its key: an insert's opened
-    /// members, an update's assignments with a versioned row's advanced
-    /// version among them, and none for a deletion. They are its row's.
+    pub(crate) kind: StepKind,
+    /// The members the step writes beside its key: an insert's opened
+    /// members, an update's or a revision's assignments with a versioned
+    /// row's advanced version among them, a close's Transaction-Time end,
+    /// a guard's Transaction-Time start, and none for a deletion or a
+    /// removal.
     pub(crate) stated: &'s MemberMask,
-    /// The version member a gated update or deletion compares.
+    /// The member a gated step compares: the version member, or a
+    /// milestone's Transaction-Time start.
     pub(crate) gate: Option<MemberPosition>,
 }
 
-/// How a step classifies an update or a deletion that affected fewer rows
-/// than it expected.
+/// How a step classifies an effect that affected fewer rows than it
+/// expected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shortfall {
     /// An ungated write that settles against no version.
     MissingTarget,
-    /// An ungated write that started from a version, which no gate could
-    /// have caused to miss.
+    /// An ungated write that started from a version or an observed
+    /// milestone, which no gate could have caused to miss.
     StaleWrite,
     /// A gated write: a detected concurrent write, which a later attempt
     /// may not meet.
@@ -157,37 +258,125 @@ pub(crate) enum Shortfall {
 #[derive(Debug)]
 pub(crate) struct PlannedStep {
     key: ObjectKey,
-    change: ChangeKind,
+    kind: StepKind,
     gate: Option<MemberPosition>,
-    /// The members the step states beside its key, each with its value.
+    /// The members the step's statement writes beside its key: an
+    /// insert's opened members, an update's or a revision's assignments, a
+    /// close's Transaction-Time end and a guard's Transaction-Time start.
+    stated: MemberMask,
+    /// Each stated member's value: an opened milestone's endpoints and a
+    /// close's Transaction-Time end in its intervals.
     row: EntityRow,
-    /// The version the write of a versioned object starts from.
-    version: Option<Version>,
+    starting: Option<StartingState>,
     on_shortfall: Shortfall,
 }
 
 impl PlannedStep {
-    pub(crate) fn new(
+    /// An opening of the row `row` states, a milestone's with its
+    /// intervals.
+    pub(crate) fn insert(key: ObjectKey, row: EntityRow) -> Self {
+        Self {
+            key,
+            kind: StepKind::Insert,
+            gate: None,
+            stated: row.members().clone(),
+            row,
+            starting: None,
+            on_shortfall: Shortfall::MissingTarget,
+        }
+    }
+
+    /// An update of a non-temporal row assigning what `row` states, from
+    /// the version `starting` where the row is versioned, gated on the
+    /// version member `gate`.
+    pub(crate) fn update(
         key: ObjectKey,
-        (change, gate): (ChangeKind, Option<MemberPosition>),
+        gate: Option<MemberPosition>,
         row: EntityRow,
-        version: Option<Version>,
+        starting: Option<Version>,
         on_shortfall: Shortfall,
     ) -> Self {
         Self {
             key,
-            change,
+            kind: StepKind::Update,
             gate,
+            stated: row.members().clone(),
             row,
-            version,
+            starting: starting.map(StartingState::Version),
             on_shortfall,
         }
     }
 
+    /// A deletion of a non-temporal row.
+    pub(crate) fn delete(
+        key: ObjectKey,
+        gate: Option<MemberPosition>,
+        starting: Option<Version>,
+        on_shortfall: Shortfall,
+    ) -> Self {
+        Self {
+            key,
+            kind: StepKind::Delete,
+            gate,
+            stated: MemberMask::default(),
+            row: EntityRow::default(),
+            starting: starting.map(StartingState::Version),
+            on_shortfall,
+        }
+    }
+
+    /// The close of the milestone `target` names at `instant`, which its
+    /// Transaction-Time end member `end` takes.
+    pub(crate) fn close(target: MilestoneStep, end: MemberPosition, instant: Timestamp) -> Self {
+        let closed = TemporalIntervals::new(
+            TemporalInterval::new(
+                target.starting.tx_interval().start(),
+                TemporalBound::At(instant),
+            ),
+            target.starting.valid_interval(),
+        );
+        target.step(
+            StepKind::Close,
+            std::iter::once(end).collect(),
+            EntityRow::default().with_intervals(Some(closed)),
+        )
+    }
+
+    /// A guard of the gated milestone `target` names, which assigns its
+    /// gated Transaction-Time start to itself.
+    pub(crate) fn guard(target: MilestoneStep) -> Self {
+        let start = target.gate.unwrap_or_else(|| unreachable!());
+        target.step(
+            StepKind::TemporalGuard,
+            std::iter::once(start).collect(),
+            EntityRow::default(),
+        )
+    }
+
+    /// A revision in place of the milestone `target` names, assigning what
+    /// `assigned` states.
+    pub(crate) fn revision(target: MilestoneStep, assigned: EntityRow) -> Self {
+        let stated = assigned.members().clone();
+        target.step(StepKind::TemporalRevision, stated, assigned)
+    }
+
+    /// A removal of the milestone `target` names.
+    pub(crate) fn removal(target: MilestoneStep) -> Self {
+        target.step(
+            StepKind::TemporalRemoval,
+            MemberMask::default(),
+            EntityRow::default(),
+        )
+    }
+
+    pub(crate) fn kind(&self) -> StepKind {
+        self.kind
+    }
+
     pub(crate) fn shape(&self) -> EffectShape<'_> {
         EffectShape {
-            change: self.change,
-            stated: self.row.members(),
+            kind: self.kind,
+            stated: &self.stated,
             gate: self.gate,
         }
     }
@@ -206,19 +395,25 @@ impl PlannedStep {
         &self.row
     }
 
-    /// The version the step starts from, for a versioned object's update or
-    /// deletion.
-    pub(crate) fn version(&self) -> Option<Version> {
-        match self.change {
-            ChangeKind::Insert => None,
-            ChangeKind::Update | ChangeKind::Delete => self.version,
+    /// The version a versioned row's update or deletion starts from.
+    pub(crate) fn starting_version(&self) -> Option<Version> {
+        match self.starting? {
+            StartingState::Version(version) => Some(version),
+            StartingState::Intervals(_) => None,
         }
     }
 
-    /// The version member the step's gate compares and the version it
-    /// binds, where its shape gates.
-    pub(crate) fn gate(&self) -> Option<(MemberPosition, Version)> {
-        self.gate.zip(self.version())
+    /// The Transaction-Time start of the milestone the step addresses.
+    pub(crate) fn starting_tx_start(&self) -> Option<Timestamp> {
+        match self.starting? {
+            StartingState::Intervals(intervals) => Some(intervals.tx_interval().start()),
+            StartingState::Version(_) => None,
+        }
+    }
+
+    /// The member the step's gate compares, where it gates.
+    pub(crate) fn gate(&self) -> Option<MemberPosition> {
+        self.gate.filter(|_| self.starting.is_some())
     }
 
     pub(crate) fn on_shortfall(&self) -> Shortfall {
@@ -226,11 +421,34 @@ impl PlannedStep {
     }
 
     /// How many rows the step must affect, for a step that expects a count:
-    /// its object's one row, for an update or a deletion.
+    /// its row alone, for any step but an insert.
     pub(crate) fn expected_rows(&self) -> Option<u64> {
-        match self.change {
-            ChangeKind::Insert => None,
-            ChangeKind::Update | ChangeKind::Delete => Some(1),
+        (self.kind != StepKind::Insert).then_some(1)
+    }
+}
+
+/// What every step addressing one milestone shares: the object, the
+/// milestone's intervals before the step, the Transaction-Time start member
+/// its gate compares where its strategy gates, and how its shortfall is
+/// classified.
+#[derive(Debug, Clone)]
+pub(crate) struct MilestoneStep {
+    pub(crate) key: ObjectKey,
+    pub(crate) starting: TemporalIntervals,
+    pub(crate) gate: Option<MemberPosition>,
+    pub(crate) on_shortfall: Shortfall,
+}
+
+impl MilestoneStep {
+    fn step(self, kind: StepKind, stated: MemberMask, row: EntityRow) -> PlannedStep {
+        PlannedStep {
+            key: self.key,
+            kind,
+            gate: self.gate,
+            stated,
+            row,
+            starting: Some(StartingState::Intervals(self.starting)),
+            on_shortfall: self.on_shortfall,
         }
     }
 }

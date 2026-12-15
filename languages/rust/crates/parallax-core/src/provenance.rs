@@ -69,7 +69,12 @@ impl ReadEvidence {
 
     /// Whether the read ran before `instant`, a stamp taken later.
     pub(crate) fn precedes(self, instant: Stamp) -> bool {
-        self.read < instant.0
+        self.read_at() < instant
+    }
+
+    /// When the read ran.
+    pub(crate) fn read_at(self) -> Stamp {
+        Stamp(self.read)
     }
 }
 
@@ -95,7 +100,7 @@ impl InsertionAuthority {
 }
 
 /// A moment in the process's sequence, ordered against read evidence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Stamp(u64);
 
 impl Stamp {
