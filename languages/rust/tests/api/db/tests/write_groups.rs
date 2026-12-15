@@ -207,6 +207,83 @@ async fn a_later_replacement_of_a_deleted_row_follows_every_write_authored_befor
     assert_eq!(rows(&database, "wg_badge").await, ["10 1 c", "11 1 d"]);
 }
 
+/// Owner 1 and its badges deleted, badge 10 inserted again, then `between`
+/// written over a second owner before owner 1 is inserted again.
+async fn replace_around(between: Verb) -> (TestDatabase, Vec<String>) {
+    let (database, db) = database().await;
+    database
+        .query("insert into px.wg_owner (id, name) values (2, 'lin'); delete from px.write_log")
+        .await;
+    db.transact(async |tx| {
+        let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
+        let other = tx.find(Owner::filter(|o| o.id.eq(2))).one().await?;
+        let badges = tx.find(Badge::all().order_by(|b| b.id.asc())).await?;
+        for badge in &badges {
+            tx.delete(&badge).await?;
+        }
+        tx.delete(&owner).await?;
+        tx.insert(badge(10, 1, "c")).await?;
+        match between {
+            Verb::Amend => {
+                tx.amend(other.edit(|o| o.name.set("grace".to_owned())))
+                    .await?;
+            }
+            Verb::Delete => tx.delete(&other).await?,
+        }
+        tx.insert(Owner {
+            id: 1,
+            name: "ada".to_owned(),
+        })
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let logged = logged_writes(&database).await;
+    assert_eq!(rows(&database, "wg_badge").await, ["10 1 c"]);
+    (database, logged)
+}
+
+#[derive(Clone, Copy)]
+enum Verb {
+    Amend,
+    Delete,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_across_an_update() {
+    let (database, logged) = replace_around(Verb::Amend).await;
+    assert_eq!(
+        logged,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            "delete from px.wg_owner where id = $1",
+            "insert into px.wg_owner(id, name) values ($1, $2)",
+            "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)",
+            "update px.wg_owner set name = $1 where id = $2",
+        ]
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 ada", "2 grace"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_across_a_deletion()
+{
+    let (database, logged) = replace_around(Verb::Delete).await;
+    let deleted = "delete from px.wg_owner where id = $1";
+    assert_eq!(
+        logged,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            deleted,
+            "insert into px.wg_owner(id, name) values ($1, $2)",
+            "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)",
+            deleted,
+        ]
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 ada"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_superseding_a_unique_assignment_collapses_with_its_neighbours() {
     let (database, db) = database().await;
