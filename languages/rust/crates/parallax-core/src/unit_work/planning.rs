@@ -325,9 +325,11 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
 
 /// `units` as mutation phases in flush order: the inserts in ascending
 /// `rank`, then the updates in the order given, then the deletions in
-/// descending rank, each a phase unless empty. An insertion of an object
-/// whose deletion its run still holds opens a later run of phases, so that
-/// deletion precedes it while what follows it orders with it.
+/// descending rank, each a phase unless empty. An insertion of a row whose
+/// removal its run still holds, a deletion or an earlier opening the writes
+/// composed into it removed, opens a later run of phases, so that the removal
+/// and everything authored before it precede it while what follows it orders
+/// with it.
 fn phases(
     units: Vec<Unit>,
     rank: impl Fn(&Unit) -> u32,
@@ -347,8 +349,9 @@ fn phases(
     for unit in units {
         let phase = match unit[0].change {
             Change::Insert
-                if region[2]
+                if region[0]
                     .iter()
+                    .chain(&region[2])
                     .flatten()
                     .any(|removal| same_row(&removal.key, &unit[0].key)) =>
             {

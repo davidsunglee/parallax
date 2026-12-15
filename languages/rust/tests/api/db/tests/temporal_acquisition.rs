@@ -449,18 +449,8 @@ async fn plain_writes_around_a_deferred_one_keep_their_order() {
     .await
     .unwrap();
     let written = logged_writes(&database).await;
-    let tables: Vec<&str> = written
-        .iter()
-        .map(|statement| {
-            statement
-                .split_whitespace()
-                .find_map(|word| word.strip_prefix("px."))
-                .and_then(|table| table.split('(').next())
-                .unwrap()
-        })
-        .collect();
     assert_eq!(
-        tables,
+        tables(&written),
         [
             "remark",
             "coverage_span",
@@ -472,6 +462,20 @@ async fn plain_writes_around_a_deferred_one_keep_their_order() {
         "a settled group runs its effects before its inserts, and the deferred write runs \
          between the groups on either side: {written:?}"
     );
+}
+
+/// The table each of the `written` statements writes.
+fn tables(written: &[String]) -> Vec<&str> {
+    written
+        .iter()
+        .map(|statement| {
+            statement
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("px."))
+                .and_then(|table| table.split('(').next())
+                .unwrap()
+        })
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -679,6 +683,99 @@ async fn a_replacement_through_a_pending_insertion_opens_past_its_window() {
         current(&database, "coverage_span", 8).await,
         ["3 2024-01-01 2024-02-01", "2 2024-02-01 2024-05-01"],
         "the replacement reaches past the opening, and the read past it finds nothing to keep"
+    );
+}
+
+/// Inserts span 8 over January to March, then replaces it through May and
+/// terminates it through May, which removes all the insertion opened while
+/// the termination still reaches the stored coverage past its window.
+async fn insert_and_remove_past_its_window(
+    tx: &parallax::TxnContext,
+) -> Result<(), parallax::Error> {
+    let inserted = tx
+        .insert(Span {
+            id: 8,
+            amount: 1,
+            label: "p".to_owned(),
+        })
+        .valid_from(month(1))
+        .until(month(3))
+        .await?;
+    tx.replace(inserted.edit(|s| {
+        s.amount.set(2);
+        s.label.set("q");
+    }))
+    .until(month(5))
+    .await?;
+    tx.terminate(&inserted).until(month(5)).await?;
+    Ok(())
+}
+
+/// Inserts span 8 afresh over January to April.
+async fn reinsert(tx: &parallax::TxnContext) -> Result<parallax::Inserted<Span>, parallax::Error> {
+    tx.insert(Span {
+        id: 8,
+        amount: 4,
+        label: "r".to_owned(),
+    })
+    .valid_from(month(1))
+    .until(month(4))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reinsertion_after_a_removal_past_its_window_takes_edits_of_its_own_opening() {
+    let database = database().await;
+    let db = connect(&database).await;
+    db.transact(async |tx| {
+        insert_and_remove_past_its_window(tx).await?;
+        let reinserted = reinsert(tx).await?;
+        tx.amend(reinserted.edit(|s| s.amount.set(5)))
+            .until(month(2))
+            .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        current(&database, "coverage_span", 8).await,
+        ["5 2024-01-01 2024-02-01", "4 2024-02-01 2024-04-01"],
+        "the amendment edits the fresh opening, not the one the termination removed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reinsertion_after_a_removal_past_its_window_follows_every_earlier_write() {
+    let database = database().await;
+    database
+        .query("insert into px.remark (id, text) values (1, 'one')")
+        .await;
+    log_writes(&database, "px.coverage_span").await;
+    database
+        .query(
+            "create trigger log_write after insert or update or delete on px.remark \
+             for each statement execute function px.log_write()",
+        )
+        .await;
+    let db = connect(&database).await;
+    db.transact(async |tx| {
+        let remark = tx.find(Remark::filter(|r| r.id.eq(1))).one().await?;
+        insert_and_remove_past_its_window(tx).await?;
+        tx.amend(remark.edit(|r| r.text.set("between"))).await?;
+        reinsert(tx).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    let written = logged_writes(&database).await;
+    assert_eq!(
+        tables(&written),
+        ["remark", "coverage_span"],
+        "the fresh insertion runs after the update authored before it: {written:?}"
+    );
+    assert_eq!(
+        current(&database, "coverage_span", 8).await,
+        ["4 2024-01-01 2024-04-01"]
     );
 }
 

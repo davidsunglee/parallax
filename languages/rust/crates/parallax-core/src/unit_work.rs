@@ -197,6 +197,14 @@ impl WriteAuthority {
         matches!(self, Self::VersionConditioned(_))
     }
 
+    /// The insertion that licenses the write, where one does.
+    fn insertion(self) -> Option<InsertionAuthority> {
+        match self {
+            Self::InsertionAuthorized(insertion, _) => Some(insertion),
+            _ => None,
+        }
+    }
+
     /// How a shortfall of a write under this authority is classified: by
     /// its gate, and where it has none, by whether it starts from a version.
     fn shortfall(self, gated: bool) -> Shortfall {
@@ -238,7 +246,7 @@ struct PendingWrite {
     opens: Option<NewLineage>,
     /// Whether the write keeps a statement of its own, in its authored
     /// place, whatever its neighbours, for how it was admitted: an insertion
-    /// that must follow a pending deletion of its object, or a write of a
+    /// that must follow a pending removal of its object, or a write of a
     /// non-temporal object its insertion authorized.
     barrier: bool,
     /// Whether the write is an update assigning a member of a unique key
@@ -678,10 +686,12 @@ impl UnitOfWork {
             },
         );
         self.opened.insert(key.clone());
+        // An earlier insertion of the object still pending no longer stands,
+        // so the writes composed into its opening remove all it opened.
         let barrier = self
             .pending
             .iter()
-            .any(|pending| pending.key == key && pending.change == Change::Delete);
+            .any(|pending| pending.key == key && pending.change != Change::Update);
         self.pending.push(PendingWrite {
             key,
             change: Change::Insert,
@@ -1120,16 +1130,20 @@ impl UnitOfWork {
             ));
         }
         if let Some(temporal) = &write.temporal {
-            let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
-            // Only a write its insertion authorized edits a pending opening;
-            // one a read authorized changes the stored coverage beside it.
-            let index = authorized
-                .then(|| {
+            // Only a write its insertion authorized edits that insertion's
+            // pending opening; one a read authorized changes the stored
+            // coverage beside it, and an opening whose insertion no longer
+            // stands takes no write at all.
+            let index = write
+                .authority
+                .insertion()
+                .and_then(|insertion| {
                     self.pending.iter().position(|pending| {
-                        pending.key == write.key && pending.change == Change::Insert
+                        pending.key == write.key
+                            && pending.change == Change::Insert
+                            && pending.authority.insertion() == Some(insertion)
                     })
                 })
-                .flatten()
                 .or_else(|| {
                     self.pending.iter().rposition(|pending| {
                         pending.key == write.key && pending.change != Change::Insert

@@ -44,11 +44,13 @@ pub struct Edition(NonZeroU64);
 
 /// The clock a database root reads Transaction Instants from.
 ///
-/// Parallax calls `now` at most once per transaction attempt: when a flush
-/// first plans a temporal write that survives coalescing, never for an
-/// attempt that only reads or writes non-temporal entities. Every milestone
-/// the attempt opens or closes takes that one instant, across a flush a
-/// read forces and the commit's alike, and a replay reads the clock afresh.
+/// Parallax calls `now` at most once per transaction attempt: when the first
+/// temporal write that survives coalescing settles, as its flush plans it or
+/// once that flush has read the coverage the write reaches beyond the rows
+/// it holds; never for an attempt that only reads or writes non-temporal
+/// entities. Every milestone the attempt opens or closes takes that one
+/// instant, across a flush a read forces and the commit's alike, and a
+/// replay reads the clock afresh.
 ///
 /// A clock that answers one instant twice makes the second attempt's
 /// write to the same object a Temporal Conflict, since a milestone closes
