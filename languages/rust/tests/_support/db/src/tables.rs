@@ -207,34 +207,26 @@ fn physical_index_name(
     )
 }
 
-/// The entities whose authored indices `owner`'s table carries: each entity
-/// whose rows it stores, and every ancestor of one, in model order.
+/// The entities whose authored indices `owner`'s table carries: the entities
+/// it stores columns for, each ancestor of `owner` and each descendant, which
+/// is the whole family on a table-per-hierarchy root, dormant participants
+/// included, and the root-to-leaf ancestry on a table-per-concrete-subtype
+/// table, in model order.
 fn declaring_entities<'m>(
     model: &'m DomainModel,
     owner: EntityMetadata<'m>,
 ) -> Vec<EntityMetadata<'m>> {
-    let stored: Vec<EntityMetadata<'m>> = model
-        .entities()
-        .filter(|entity| {
-            entity
-                .mapping()
-                .is_some_and(|mapping| mapping.table().mapping_owner() == owner.id())
-        })
-        .collect();
-    let lineage = |entity: EntityMetadata<'m>| {
+    let descends_from = |entity: EntityMetadata<'m>, ancestor: EntityMetadata<'m>| {
         std::iter::successors(Some(entity), |entity| {
             entity
                 .inheritance()
                 .and_then(|inheritance| inheritance.parent())
         })
+        .any(|lineage| lineage.id() == ancestor.id())
     };
     model
         .entities()
-        .filter(|entity| {
-            stored
-                .iter()
-                .any(|&row_owner| lineage(row_owner).any(|ancestor| ancestor.id() == entity.id()))
-        })
+        .filter(|&entity| descends_from(owner, entity) || descends_from(entity, owner))
         .collect()
 }
 
