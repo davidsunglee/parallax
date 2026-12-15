@@ -4,7 +4,7 @@
 use std::error::Error;
 
 use bytes::{Buf, BufMut, BytesMut};
-use parallax_core::{Date, Numeric, Time, Timestamp, Uuid};
+use parallax_core::{Date, Numeric, TemporalBound, Time, Timestamp, Uuid};
 use tokio_postgres::types::{FromSql, IsNull, Kind, Type};
 
 type Failure = Box<dyn Error + Sync + Send>;
@@ -73,6 +73,22 @@ pub(super) fn put_timestamp(
     expect(ty, &Type::TIMESTAMPTZ)?;
     out.put_i64(timestamp.unix_microseconds() - EPOCH_MICROSECONDS);
     Ok(IsNull::No)
+}
+
+/// An axis end, the open end as Postgres's `infinity`.
+pub(super) fn put_temporal_bound(
+    bound: TemporalBound,
+    ty: &Type,
+    out: &mut BytesMut,
+) -> Result<IsNull, Failure> {
+    match bound {
+        TemporalBound::At(instant) => put_timestamp(instant, ty, out),
+        TemporalBound::Infinity => {
+            expect(ty, &Type::TIMESTAMPTZ)?;
+            out.put_i64(i64::MAX);
+            Ok(IsNull::No)
+        }
+    }
 }
 
 pub(super) fn put_date(date: Date, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Failure> {
@@ -166,6 +182,24 @@ impl FromSql<'_> for Cell<Timestamp> {
             .ok_or_else(|| {
                 "a timestamp outside 0001-01-01 to 9999-12-31 is no Timestamp value".into()
             })
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::TIMESTAMPTZ
+    }
+}
+
+/// An axis end: Postgres's `infinity` the open end, and its `-infinity`
+/// an end no milestone holds.
+impl FromSql<'_> for Cell<TemporalBound> {
+    fn from_sql(ty: &Type, raw: &[u8]) -> Result<Self, Failure> {
+        let mut peeked = raw;
+        match peeked.try_get_i64()? {
+            i64::MAX => Ok(Self(TemporalBound::Infinity)),
+            i64::MIN => Err("a negative infinite timestamp is no milestone's end".into()),
+            _ => Cell::<Timestamp>::from_sql(ty, raw)
+                .map(|Cell(instant)| Self(TemporalBound::At(instant))),
+        }
     }
 
     fn accepts(ty: &Type) -> bool {

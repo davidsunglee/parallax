@@ -31,6 +31,7 @@ mod relationship;
 mod sql;
 mod storage_layout;
 mod supported;
+mod temporal_read;
 mod unit_work;
 mod value;
 mod value_object;
@@ -50,7 +51,9 @@ pub use database_binding::{
 pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
-pub use object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey, UnbuiltClause};
+pub use object_query::{
+    IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
+};
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
@@ -63,6 +66,9 @@ pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_name
 pub use storage_layout::{
     AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table,
     TemporalConstraints,
+};
+pub use temporal_read::{
+    TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin,
 };
 pub use unit_work::{
     AuthoredMembers, DeferredPayload, KeyedChange, Opening, Source, StatedKey, WriteEvidence,
@@ -92,7 +98,7 @@ pub use port::{
     PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId,
     TransactionEnd, TxnMode,
 };
-pub use value::{EntityRow, Value};
+pub use value::{EntityRow, RowValue, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
 pub use version::Version;
 pub use wire::{Literal, LiteralNumber, LiteralRefusal};

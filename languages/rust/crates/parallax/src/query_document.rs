@@ -4,16 +4,17 @@
 //! A document that is no well-formed Object Query fails as the
 //! deserializer's own error. Everything the model decides, its entities,
 //! paths, Subtype Selections and literals, is resolved when the query is
-//! read. A clause the document grammar admits and Parallax does not execute
-//! yet is read, and the read refuses it.
+//! read; so are a Temporal Selection's instants, decoded as Timestamps. A
+//! clause the document grammar admits and Parallax does not execute yet is
+//! read, and the read refuses it.
 
 use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
     IncludePath, IncludeSegment, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery,
-    Operand, Path, Predicate, Quantifier, SortDirection, SortKey, SubtypeSelection, UnbuiltClause,
-    Value, is_entity_spelling,
+    Operand, Path, Predicate, Quantifier, SortDirection, SortKey, SubtypeSelection,
+    TemporalSelections, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -32,7 +33,7 @@ impl<'de> Deserialize<'de> for WireQuery {
             limit,
             includes,
         }) = Object::deserialize(deserializer)?;
-        Ok(Self::of(
+        Ok(Self::document(
             target,
             ObjectQuery {
                 predicate: predicate.0,
@@ -40,7 +41,8 @@ impl<'de> Deserialize<'de> for WireQuery {
                 limit,
                 narrow_to: narrow_to.map(|Selection(selection)| selection),
                 includes: includes.into_iter().map(|Object(path)| path.0).collect(),
-                unbuilt: temporal.map(|_| UnbuiltClause::TemporalSelection),
+                temporal: temporal
+                    .map_or_else(TemporalSelections::default, |Temporal(temporal)| temporal),
             },
         ))
     }
@@ -156,7 +158,7 @@ impl<'de> Deserialize<'de> for Selection {
 
 /// A `temporal` clause: one Temporal Selection for each dimension it names,
 /// of which it names at least one.
-struct Temporal;
+struct Temporal(TemporalSelections<Operand>);
 
 impl<'de> Deserialize<'de> for Temporal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -169,7 +171,10 @@ impl<'de> Deserialize<'de> for Temporal {
                 "a `temporal` clause selects in no dimension",
             ));
         }
-        Ok(Self)
+        Ok(Self(TemporalSelections {
+            valid: valid_time.map(|TemporalSelection(selection)| selection),
+            tx: transaction_time.map(|TemporalSelection(selection)| selection),
+        }))
     }
 }
 
@@ -183,8 +188,9 @@ struct Dimensions {
 }
 
 /// One dimension's Temporal Selection: a mapping of one key, `asOf`,
-/// `asOfRange` or `history`, to its body.
-struct TemporalSelection;
+/// `asOfRange` or `history`, to its body. Its instants stay literals, which
+/// the read decodes as Timestamps.
+struct TemporalSelection(parallax_core::TemporalSelection<Operand>);
 
 impl<'de> Deserialize<'de> for TemporalSelection {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -194,6 +200,11 @@ impl<'de> Deserialize<'de> for TemporalSelection {
 
 struct TemporalSelectionVisitor;
 
+/// An instant a selection names, as the document spells it.
+fn instant(spelled: String) -> Operand {
+    Operand::Serialized(Literal::String(spelled))
+}
+
 impl<'de> Visitor<'de> for TemporalSelectionVisitor {
     type Value = TemporalSelection;
 
@@ -202,10 +213,11 @@ impl<'de> Visitor<'de> for TemporalSelectionVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut selection: A) -> Result<TemporalSelection, A::Error> {
+        use parallax_core::TemporalSelection::{AsOf, History, Latest, Range};
         let key: String = selection
             .next_key()?
             .ok_or_else(|| de::Error::custom("a Temporal Selection names no kind"))?;
-        match key.as_str() {
+        let read = match key.as_str() {
             "asOf" => {
                 let coordinate: String = selection.next_value()?;
                 if coordinate.is_empty() || coordinate == "now" {
@@ -213,20 +225,27 @@ impl<'de> Visitor<'de> for TemporalSelectionVisitor {
                         "`{coordinate}` is no temporal coordinate: `latest` or an instant"
                     )));
                 }
+                if coordinate == "latest" {
+                    Latest
+                } else {
+                    AsOf(instant(coordinate))
+                }
             }
             "asOfRange" => {
                 let Object(Window { start, end }) = selection.next_value()?;
-                if let Some(bound) = [start, end]
+                if let Some(bound) = [&start, &end]
                     .into_iter()
-                    .find(|bound| bound.is_empty() || bound == "latest" || bound == "now")
+                    .find(|bound| bound.is_empty() || *bound == "latest" || *bound == "now")
                 {
                     return Err(de::Error::custom(format_args!(
                         "`{bound}` is no finite instant, which a range's bounds are"
                     )));
                 }
+                Range(instant(start), instant(end))
             }
             "history" => {
                 selection.next_value::<Object<Empty>>()?;
+                History
             }
             other => {
                 return Err(de::Error::unknown_variant(
@@ -234,12 +253,12 @@ impl<'de> Visitor<'de> for TemporalSelectionVisitor {
                     &["asOf", "asOfRange", "history"],
                 ));
             }
-        }
+        };
         match selection.next_key::<IgnoredAny>()? {
             Some(_) => Err(de::Error::custom(format_args!(
                 "a Temporal Selection has one key, and `{key}` has a sibling"
             ))),
-            None => Ok(TemporalSelection),
+            None => Ok(TemporalSelection(read)),
         }
     }
 }

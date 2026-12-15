@@ -1,9 +1,10 @@
 use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
-use crate::object_query::{IncludePath, ObjectQuery, SortKey, UnbuiltClause};
-use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Path, Predicate};
+use crate::object_query::{
+    IncludePath, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
+};
+use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate};
 use crate::value::Value;
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
@@ -72,7 +73,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
     assert_eq!(typed.root_fetch(), built.root_fetch());
     assert_eq!(
         typed.operands(),
-        [Bind::Scalar(Value::Int64(1))],
+        [OperandValue::Scalar(Value::Int64(1))],
         "the shape holds no operand"
     );
     assert_eq!(built, documented);
@@ -507,28 +508,30 @@ fn an_include_path_set_plans_alike_however_it_is_ordered_repeated_or_prefixed() 
 }
 
 #[test]
-fn a_clause_parallax_does_not_execute_yet_is_refused_once_the_query_is_diagnosed() {
+fn a_temporal_selection_is_completed_once_the_query_is_diagnosed() {
     let model = model();
-    let unbuilt = |clause, predicate| {
+    let selecting = |predicate| {
         planned(
             &model,
             ObjectQuery {
-                unbuilt: Some(clause),
+                temporal: TemporalSelections {
+                    valid: None,
+                    tx: Some(TemporalSelection::Latest),
+                },
                 ..ObjectQuery::filtered(predicate)
             },
         )
         .map(|_| ())
         .unwrap_err()
     };
-    let error = unbuilt(UnbuiltClause::TemporalSelection, Predicate::Constant(true));
-    assert_eq!(error.code(), "query-feature-unsupported");
-    assert!(error.to_string().contains("`temporal`"), "{error}");
+    let error = selecting(Predicate::Constant(true));
+    assert_eq!(
+        error.code(),
+        "temporal-read-dimension-selection-cardinality"
+    );
     let undiagnosed = Predicate::NullCheck {
         subject: Path::member("owner"),
         is_null: true,
     };
-    assert_eq!(
-        unbuilt(UnbuiltClause::TemporalSelection, undiagnosed).code(),
-        "path-unknown-member"
-    );
+    assert_eq!(selecting(undiagnosed).code(), "path-unknown-member");
 }

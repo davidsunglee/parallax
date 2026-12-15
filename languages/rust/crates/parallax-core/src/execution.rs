@@ -601,7 +601,7 @@ impl TxnAttempt {
         loop {
             let acquisition = match buffered {
                 Buffered::Joined => return Ok(()),
-                Buffered::Unproven(acquisition) => acquisition,
+                Buffered::Unproven(acquisition) => *acquisition,
             };
             let stored = self
                 .acquire(runtime, acquisition.entity(), acquisition.key())

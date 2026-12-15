@@ -12,7 +12,6 @@ use crate::model::{
     EntityId, EntityMetadata, MemberPosition, Multiplicity, RelationshipMetadata, Spelled,
 };
 use crate::neutral_type::NeutralType;
-use crate::port::Bind;
 use crate::relationship::RelationshipNavigation;
 use crate::supported::unsupported;
 use crate::value::{Inadmissible, Value};
@@ -888,8 +887,26 @@ pub(crate) const ESCAPE: &str = "\\";
 /// relationship.
 #[derive(Default)]
 pub(crate) struct Resolution {
-    pub(crate) binds: Vec<Bind>,
+    pub(crate) binds: Vec<OperandValue>,
     pub(crate) reached: Vec<EntityId>,
+}
+
+/// What one of a predicate's placeholders binds: a value, or the elements
+/// of an array, whose type the placeholder's cast spells.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum OperandValue {
+    Scalar(Value),
+    Array(Vec<Value>),
+}
+
+impl OperandValue {
+    /// The values bound: the one, or the array's.
+    pub(crate) fn values(&self) -> &[Value] {
+        match self {
+            Self::Scalar(value) => std::slice::from_ref(value),
+            Self::Array(values) => values,
+        }
+    }
 }
 
 impl Resolution {
@@ -937,7 +954,7 @@ impl Predicate {
             } => {
                 let field = subject.field(position, Reading::Value)?;
                 let value = operand.value(field.entity, field.member, &subject)?;
-                resolution.binds.push(Bind::Scalar(value));
+                resolution.binds.push(OperandValue::Scalar(value));
                 PredicateShape::Compare(operator, resolution.field(field))
             }
             Self::Between {
@@ -957,7 +974,7 @@ impl Predicate {
                 }
                 resolution
                     .binds
-                    .extend([Bind::Scalar(lower), Bind::Scalar(upper)]);
+                    .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
                 PredicateShape::Between(resolution.field(field))
             }
             Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
@@ -972,11 +989,13 @@ impl Predicate {
             } => {
                 let field = subject.field(position, Reading::Text)?;
                 let (pattern, escaped) = bound_pattern(operator, &pattern);
-                resolution.binds.push(Bind::Scalar(Value::String(pattern)));
+                resolution
+                    .binds
+                    .push(OperandValue::Scalar(Value::String(pattern)));
                 if escaped {
                     resolution
                         .binds
-                        .push(Bind::Scalar(Value::String(ESCAPE.to_owned())));
+                        .push(OperandValue::Scalar(Value::String(ESCAPE.to_owned())));
                 }
                 PredicateShape::Match {
                     field: resolution.field(field),
@@ -1134,8 +1153,7 @@ fn membership(
         .into_iter()
         .map(|operand| operand.value(field.entity, field.member, subject))
         .collect::<Result<_, _>>()?;
-    let neutral_type = field.entity.member(field.member).neutral_type();
-    resolution.binds.push(Bind::Array(neutral_type, values));
+    resolution.binds.push(OperandValue::Array(values));
     Ok(PredicateShape::Membership {
         field: resolution.field(field),
         negated,

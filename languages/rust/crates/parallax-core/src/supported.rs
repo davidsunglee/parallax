@@ -1,32 +1,59 @@
 //! What this build reads and writes: an entity whose rows are one table's
 //! columns of scalar values, a member of an inheritance family storing its
-//! concrete subtypes' rows so.
+//! concrete subtypes' rows so. A temporal entity it reads standing alone, at
+//! a point on each axis, and writes not at all.
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
 
 /// Refuses an entity a read cannot reach, itself or through a concrete
-/// whose rows it decodes: a temporal entity, or one with value objects,
-/// scalar collections or a document storage policy.
+/// whose rows it decodes: a temporal entity in an inheritance family, or one
+/// with value objects, scalar collections or a document storage policy.
 pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    admitted(entity)?;
+    columns(entity)?;
     entity
         .concretes()
-        .try_for_each(admitted)
-        .map_err(|_| unsupported(entity))
+        .try_for_each(columns)
+        .map_err(|_| unsupported(entity))?;
+    let standalone = entity.inheritance().is_none();
+    (nontemporal(entity) || standalone)
+        .then_some(())
+        .ok_or_else(|| unsupported(entity))
 }
 
-/// Refuses an entity a write cannot name: one [`read_root`] refuses itself.
-/// A family member's writes the family's own protocol judges.
+/// Refuses `reached`, an entity a read of `root` reaches through a
+/// relationship, where either is temporal or [`read_root`] refuses it.
+pub(crate) fn read_reached(
+    root: EntityMetadata<'_>,
+    reached: EntityMetadata<'_>,
+) -> Result<(), Error> {
+    read_root(reached)?;
+    if !nontemporal(root) {
+        return Err(unsupported(root));
+    }
+    nontemporal(reached)
+        .then_some(())
+        .ok_or_else(|| unsupported(reached))
+}
+
+/// Refuses an entity a write cannot name: a temporal one, or one
+/// [`read_root`] refuses. A family member's writes the family's own
+/// protocol judges.
 pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    admitted(entity)
+    columns(entity)?;
+    nontemporal(entity)
+        .then_some(())
+        .ok_or_else(|| unsupported(entity))
+}
+
+fn nontemporal(entity: EntityMetadata<'_>) -> bool {
+    entity.temporality() == Temporality::Nontemporal
 }
 
 /// Refuses an entity whose rows are not one table's columns of scalar
 /// values.
-fn admitted(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    let admitted = entity.temporality() == Temporality::Nontemporal
-        && entity.value_objects().next().is_none()
+fn columns(entity: EntityMetadata<'_>) -> Result<(), Error> {
+    let admitted = entity.value_objects().next().is_none()
         && *entity.storage() == StorageLayout::Columns
         && entity
             .attributes()

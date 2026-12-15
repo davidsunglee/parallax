@@ -196,10 +196,12 @@ impl<T: ConcreteEntity> InsertPayload for T {
         entity: EntityMetadata<'_>,
         opened: EntityRow,
     ) -> Result<(T, T::FrameworkOwned), Error> {
-        let framework_owned = T::FrameworkOwned::of(entity, |member| {
-            Ok(opened.get(member).cloned().unwrap_or(Value::Null))
-        })?;
-        Ok((self, framework_owned))
+        T::FrameworkOwned::of(
+            entity,
+            |member| Ok(opened.get(member).cloned().unwrap_or(Value::Null)),
+            opened.intervals().copied(),
+        )
+        .map(|framework_owned| (self, framework_owned))
     }
 }
 

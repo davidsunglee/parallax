@@ -237,16 +237,22 @@ fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
     }
 }
 
-/// The framework-owned members a snapshot stores beside the struct: its own
-/// header's version, or what a subtype's parent stores.
+/// The framework-owned members a snapshot stores beside the struct: its
+/// milestone's intervals where its header declares a temporality, else its
+/// own header's version, or what a subtype's parent stores.
 fn framework_owned(entity: &EntityInput) -> TokenStream {
-    match (&entity.parent, &entity.header.version) {
-        (Some(ParentInput { ty, .. }), _) => {
-            let parent = parent_type(entity, ty);
-            quote!(<#parent as ::parallax::Entity>::FrameworkOwned)
+    if let Some(ParentInput { ty, .. }) = &entity.parent {
+        let parent = parent_type(entity, ty);
+        return quote!(<#parent as ::parallax::Entity>::FrameworkOwned);
+    }
+    let temporality = entity.header.temporality.as_ref().map(ToString::to_string);
+    match (temporality.as_deref(), &entity.header.version) {
+        (Some("bitemporal"), _) => quote!(::parallax::__private::BitemporalIntervals),
+        (Some("transaction_time"), _) => {
+            quote!(::parallax::__private::TransactionTimeIntervals)
         }
-        (None, Some(_)) => quote!(::parallax::__private::ExplicitVersion),
-        (None, None) => quote!(::parallax::__private::Unversioned),
+        (_, Some(_)) => quote!(::parallax::__private::ExplicitVersion),
+        (_, None) => quote!(::parallax::__private::UnversionedNontemporal),
     }
 }
 

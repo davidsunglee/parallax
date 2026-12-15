@@ -268,15 +268,22 @@ fn operand_count(shape: &PredicateShape) -> usize {
     }
 }
 
-/// Each of `entity`'s key members with the column storing it, in key
-/// order: the identity of each of its rows, which a locking read and a
-/// grouped effect both match.
+/// Each member of `entity`'s physical primary key with the column storing
+/// it, in key order: the key members, then each axis end, the
+/// Transaction-Time end first. It is the identity of each of its rows, one
+/// milestone of an object, which a locking read and a grouped effect both
+/// match.
 pub(super) fn key_columns(
     entity: EntityMetadata<'_>,
 ) -> impl Iterator<Item = (MemberPosition, &Column)> + '_ {
-    entity
-        .key_members()
-        .filter_map(move |member| Some((member, member_column(entity, member)?)))
+    let index = entity.primary_key_index();
+    index
+        .into_iter()
+        .flat_map(|index| index.attributes())
+        .filter_map(move |attribute| {
+            let member = entity.member_named(attribute.name())?;
+            Some((member, member_column(entity, member)?))
+        })
 }
 
 /// The equality of each key column of `entity`, quoted, joining its rows to

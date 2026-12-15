@@ -246,6 +246,7 @@ the grammar is Rust's.
 Price::filter(|p| p.sku.eq(sku)).valid_time(AsOf(instant)).tx_time(AsOf(recorded_at));
 Price::filter(|p| p.sku.eq(sku)).valid_time(start..end);              // end excluded
 CreditLimit::filter(|l| l.customer_id.eq(id)).tx_time(History);
+Price::all().at_pin(limit.temporal_pin());                            // where another read stood
 // .valid_time(AsOf(Latest))        does not compile: `Latest` is written alone
 // .valid_time(start..=end)         does not compile: a range excludes its end
 // db.find(Price::all())            does not compile: a bitemporal read selects Valid Time
@@ -262,9 +263,22 @@ CreditLimit::filter(|l| l.customer_id.eq(id)).tx_time(History);
 selects, and [Latest and Now](../../../core/spec/m-temporal-read.md#latest-and-now)
 what an omitted axis selects.
 
-Core's Pin, where a read stood, and Edge, where a node's own milestone starts,
-are `TemporalPin` and `TemporalEdge` in Rust. They form one family with
-`TemporalBound`, and neither is `std::pin::Pin`.
+Core's Pin, where a read stood, is `TemporalPin` in Rust, unrelated to
+`std::pin::Pin`. A temporal node's `temporal_pin()` reports it, and its
+`tx_time()` and `valid_time()` answer a `TemporalCoordinate`, `Latest` or
+`At(instant)`, which inspects where the read stood and is no selection
+argument. Two reads at different points that select one stored row report
+different pins. `at_pin(pin)` reads where a pin stood, in place of every
+selection the query held: each dimension its entity declares takes the pin's
+coordinate there, or `Latest` where the pin holds none, so it completes a
+bitemporal read as `valid_time(..)` does. A nontemporal Typed query has no
+`at_pin`, and a Wire query's read is refused where its entity has no
+dimension the pin names. Core's Edge stays internal.
+
+A fluent query of a temporal entity that selects no Transaction Time reads
+`Latest` there, Typed or Wire alike. A query document names every selection
+its entity's axes take and no other, as core's
+[Object Query](../../../core/spec/m-object-query.md) requires.
 
 ## Wire
 
@@ -279,7 +293,11 @@ takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
 reads an attribute, and `member` and `iter` also reach the included
-relationships, as `WireMember::Value`, `Object` or `List`. The Wire value of
+relationships, as `WireMember::Value`, `Object` or `List`. An As-Of Axis's
+endpoint is a `WireMember::TemporalBound`, a start always `At(instant)`, which
+`temporal_bound` reads and `get` does not; it serializes as its instant or
+`infinity`. A `Node<Wire>`'s `temporal_pin()` answers an `Option`, none for a
+nontemporal entity. The Wire value of
 an inheritance family's concrete entity also holds `_type`, its canonical
 entity name, after its attributes
 ([Inheritance](../../../core/spec/m-inheritance.md#materialized-field-keys)).

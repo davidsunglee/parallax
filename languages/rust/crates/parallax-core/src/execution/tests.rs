@@ -1,6 +1,7 @@
 use super::ordinal_counts;
 use crate::neutral_type::NeutralType;
 use crate::port::{CellError, ResultSet, ResultSetRow};
+use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
 struct Returned(Vec<Row>);
@@ -27,6 +28,14 @@ impl ResultSetRow for Row {
             (Some(cell @ Value::Int64(_)), NeutralType::Int64) => Ok(cell.clone()),
             _ => Err(CellError::new(column, neutral_type, "not a bigint")),
         }
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::Timestamp,
+            "not a bigint",
+        ))
     }
 }
 

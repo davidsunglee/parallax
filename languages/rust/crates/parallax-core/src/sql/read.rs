@@ -7,15 +7,17 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use super::temporal::temporal_terms;
 use super::text::{
-    FamilyTags, Row, Scoped, Text, key_columns, key_join, nulls_last, ordering, tag_guard,
+    FamilyTags, Row, ScopeRows, Scoped, Text, key_columns, key_join, nulls_last, ordering,
+    tag_guard,
 };
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
-use crate::object_query::MemberSortKey;
+use crate::object_query::{MemberSortKey, TemporalSelections};
 use crate::predicate::{JoinedPredicate, PredicateShape};
 use crate::storage_layout::{Column, ConcreteSelectionMapping, MappedConcrete};
 
@@ -25,6 +27,7 @@ pub(super) struct Clauses<'s> {
     pub(super) predicate: &'s JoinedPredicate,
     pub(super) parent_keys: Option<MemberPosition>,
     pub(super) sort_keys: &'s [MemberSortKey],
+    pub(super) temporal: &'s TemporalSelections<()>,
     pub(super) window: &'s Window,
     pub(super) lock: ReadLock,
 }
@@ -841,43 +844,7 @@ fn render_branch<'m>(
         Projection::Identity => SelectList::identity(&text, root),
     };
     let mut sql = format!("select {cells} from {}{joins}", text.source(root));
-    let condition = (clauses.predicate.predicate != PredicateShape::Constant(true)).then(|| {
-        let scoped = Scoped {
-            rows: &rows,
-            joined: clauses.predicate,
-        };
-        let condition = text.top(&clauses.predicate.predicate, &scoped);
-        let conjoined =
-            guard.is_some() || matches!(continued, Continued::After(_) | Continued::NullTail);
-        if conjoined && disjunctive(&clauses.predicate.predicate) {
-            format!("({condition})")
-        } else {
-            condition
-        }
-    });
-    let parent_keys = clauses.parent_keys.map(|member| {
-        let element = entity.member(member).neutral_type();
-        let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
-        text.membership(&text.column(root, member), element, placeholder)
-    });
-    let seek = match continued {
-        Continued::Start => None,
-        Continued::After(nulls) => Some(text.seek(root, clauses.sort_keys, nulls)),
-        Continued::NullTail => {
-            let first = &clauses.sort_keys[0];
-            Some(format!(
-                "{} is null",
-                text.owned_column(root, first.entity, first.member)
-            ))
-        }
-    };
-    let guard = guard.map(|guard| text.tag_test(root, guard));
-    let conditions: Vec<String> = condition
-        .into_iter()
-        .chain(parent_keys)
-        .chain(seek)
-        .chain(guard)
-        .collect();
+    let conditions = conditions(&text, (root, &rows), &clauses, guard, continued);
     if !conditions.is_empty() {
         let _ = write!(sql, " where {}", conditions.join(" and "));
     }
@@ -922,6 +889,62 @@ fn render_branch<'m>(
         let _ = write!(sql, " {}", binding.dialect().shared_lock_clause(root.alias));
     }
     text.finish(&sql)
+}
+
+/// The conditions of a branch reading `root`, conjoined in order: the user
+/// predicate over its scope's `rows`, the Temporal Selections' terms, the
+/// parent keys an included position matches, the seek past where a stream
+/// `continued`, and the tag test of the concretes a `guard` selects.
+fn conditions<'t>(
+    text: &Text<'t>,
+    (root, rows): (Row<'t>, &ScopeRows<'t>),
+    clauses: &Clauses<'_>,
+    guard: Option<&FamilyTags<'t>>,
+    continued: Continued<'_>,
+) -> Vec<String> {
+    let predicate = &clauses.predicate.predicate;
+    let condition = (*predicate != PredicateShape::Constant(true)).then(|| {
+        let scoped = Scoped {
+            rows,
+            joined: clauses.predicate,
+        };
+        text.top(predicate, &scoped)
+    });
+    let temporal = temporal_terms(text, root, *clauses.temporal);
+    let conjoined = guard.is_some()
+        || !temporal.is_empty()
+        || matches!(continued, Continued::After(_) | Continued::NullTail);
+    let condition = condition.map(|condition| {
+        if conjoined && disjunctive(predicate) {
+            format!("({condition})")
+        } else {
+            condition
+        }
+    });
+    let parent_keys = clauses.parent_keys.map(|member| {
+        let element = root.entity.member(member).neutral_type();
+        let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
+        text.membership(&text.column(root, member), element, placeholder)
+    });
+    let seek = match continued {
+        Continued::Start => None,
+        Continued::After(nulls) => Some(text.seek(root, clauses.sort_keys, nulls)),
+        Continued::NullTail => {
+            let first = &clauses.sort_keys[0];
+            Some(format!(
+                "{} is null",
+                text.owned_column(root, first.entity, first.member)
+            ))
+        }
+    };
+    let guard = guard.map(|guard| text.tag_test(root, guard));
+    condition
+        .into_iter()
+        .chain(temporal)
+        .chain(parent_keys)
+        .chain(seek)
+        .chain(guard)
+        .collect()
 }
 
 /// The result alias of each of `count` captured sort-key values: the first

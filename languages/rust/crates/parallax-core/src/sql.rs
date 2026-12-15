@@ -3,6 +3,7 @@
 
 mod placeholder;
 mod read;
+mod temporal;
 mod text;
 mod write;
 
@@ -13,7 +14,7 @@ use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
 use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityId, MemberPosition};
-use crate::object_query::MemberSortKey;
+use crate::object_query::{MemberSortKey, TemporalSelections};
 use crate::planned_step::{ChangeKind, PlannedStep};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
@@ -36,6 +37,9 @@ pub(crate) enum StatementShape {
         /// its parent's keys.
         parent_keys: Option<MemberPosition>,
         sort_keys: Arc<[MemberSortKey]>,
+        /// The Temporal Selections its rows are read at, instants left out,
+        /// so one template serves every instant.
+        temporal: TemporalSelections<()>,
         window: Window,
         lock: ReadLock,
     },
@@ -140,6 +144,7 @@ impl StatementShape {
             predicate: fetch.predicate.clone(),
             parent_keys: fetch.parent_keys,
             sort_keys: Arc::clone(&fetch.sort_keys),
+            temporal: fetch.temporal,
             window,
             lock,
         }
@@ -279,6 +284,7 @@ fn render(
             predicate,
             parent_keys,
             sort_keys,
+            temporal,
             window,
             lock,
         } => render_read(
@@ -288,6 +294,7 @@ fn render(
                 predicate,
                 parent_keys: *parent_keys,
                 sort_keys,
+                temporal,
                 window,
                 lock: *lock,
             },

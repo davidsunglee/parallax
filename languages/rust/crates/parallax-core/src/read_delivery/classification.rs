@@ -1,0 +1,404 @@
+//! Root classification: what stored data that contradicts the model was
+//! found to be, and what each root a read kept comes to, the roots before
+//! the first that fails each kept or classified in result order.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::error::{Error, ErrorKind};
+use crate::model::{DomainModel, EntityIdentity, EntityMetadata, MemberPosition};
+use crate::port::CellError;
+use crate::sql::StatementTemplate;
+use crate::value::Value;
+
+use super::grouping::{FetchedRowConflict, RowLocation, differing};
+use super::rows::cell_refusal;
+use super::{FetchedGraph, ObjectLocation, StoredDataIssue, ordinal, read_index};
+
+/// What a read's roots come to: each root its stored data classifies, in
+/// result order, and the failure of the first root that fails otherwise,
+/// by reaching unequal observations of one logical row or an object that
+/// failed to decode for another reason, with only the roots before it
+/// classified.
+#[derive(Debug)]
+pub struct RootOutcomes {
+    pub classified: Box<[ClassifiedRoot]>,
+    pub failure: Option<Error>,
+}
+
+/// A root a read kept whose stored data contradicts the model, which no
+/// object stands for: its index among the roots the read kept, and what
+/// its stored data was found to be.
+#[derive(Debug, Clone)]
+pub struct ClassifiedRoot {
+    pub ordinal: u32,
+    pub issues: Arc<[StoredDataIssue]>,
+}
+
+/// Each of core's stored-data issue codes a Rust read reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StoredDataIssueCode {
+    AttributeNull,
+    LeafUndecodable,
+    FamilyTagUnknown,
+    PrimaryKeyNull,
+    PrimaryKeyUndecodable,
+}
+
+impl StoredDataIssueCode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::AttributeNull => "stored-data-attribute-null",
+            Self::LeafUndecodable => "stored-data-leaf-undecodable",
+            Self::FamilyTagUnknown => "stored-data-family-tag-unknown",
+            Self::PrimaryKeyNull => "stored-data-primary-key-null",
+            Self::PrimaryKeyUndecodable => "stored-data-primary-key-undecodable",
+        }
+    }
+
+    /// What the stored row was found to hold, spelling no stored value.
+    fn found(self) -> &'static str {
+        match self {
+            Self::AttributeNull => "holds a null, which it does not admit",
+            Self::LeafUndecodable => "holds a value outside its declared type",
+            Self::FamilyTagUnknown => "holds a tag that names no concrete subtype the read selects",
+            Self::PrimaryKeyNull => "holds a null, which a primary key does not admit",
+            Self::PrimaryKeyUndecodable => "holds a primary key outside its declared type",
+        }
+    }
+}
+
+impl StoredDataIssue {
+    /// The issue of a row of `template`'s statement whose tag, `tag`, names
+    /// no concrete the read selects, reported at its family's root; none
+    /// where the provider could not read the tag.
+    pub(super) fn family_tag_unknown(
+        model: &DomainModel,
+        template: &StatementTemplate,
+        tag: Option<Value>,
+    ) -> Self {
+        let family = model
+            .entity_by_id(template.concretes()[0].entity)
+            .family_root();
+        Self {
+            code: StoredDataIssueCode::FamilyTagUnknown,
+            entity: family.identity().clone(),
+            field: None,
+            key: None,
+            rejected: tag,
+        }
+    }
+
+    /// The issue of `member` in a row of `entity` whose key values are
+    /// `key`, whose stored value `invalid` says the member does not admit.
+    pub(super) fn invalid_cell(
+        entity: EntityMetadata<'_>,
+        member: MemberPosition,
+        key: Option<Arc<[Value]>>,
+        invalid: &InvalidCell,
+    ) -> Self {
+        let attribute = entity.member(member);
+        let code = match (invalid, attribute.is_primary_key()) {
+            (InvalidCell::Null, false) => StoredDataIssueCode::AttributeNull,
+            (InvalidCell::Null, true) => StoredDataIssueCode::PrimaryKeyNull,
+            (_, false) => StoredDataIssueCode::LeafUndecodable,
+            (_, true) => StoredDataIssueCode::PrimaryKeyUndecodable,
+        };
+        Self {
+            code,
+            entity: entity.identity().clone(),
+            field: Some(Arc::from(attribute.name())),
+            key,
+            rejected: invalid.rejected(),
+        }
+    }
+
+    /// The issue's code, one of core's stored-data issue codes.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        self.code.as_str()
+    }
+
+    /// The entity the issue is reported at: the affected object's concrete,
+    /// or for a family tag its family's root.
+    #[must_use]
+    pub fn entity(&self) -> &EntityIdentity {
+        &self.entity
+    }
+
+    /// The field whose stored value the issue is about; none for a family
+    /// tag.
+    #[must_use]
+    pub fn field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
+    /// The key values of the object the issue is about, in key order: an
+    /// included object where a relationship reached it from the root. None
+    /// for a family tag, or where the object's key is what the issue is
+    /// about.
+    #[must_use]
+    pub fn key(&self) -> Option<&[Value]> {
+        self.key.as_deref()
+    }
+
+    /// The stored value the issue rejected, which is diagnosis only; none
+    /// where the provider could not read the cell as its declared type.
+    #[must_use]
+    pub fn rejected_value(&self) -> Option<&Value> {
+        self.rejected.as_ref()
+    }
+
+    /// The [`ErrorKind::InvalidData`] error a read refusing the issue's
+    /// object fails with, coded as the issue is.
+    pub(super) fn refusal(&self) -> Error {
+        Error::new(ErrorKind::InvalidData, self.code(), self.to_string())
+    }
+}
+
+/// What the issue found, spelling no stored value.
+impl std::fmt::Display for StoredDataIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let found = self.code.found();
+        match (&self.field, &self.key) {
+            (None, _) => write!(formatter, "a row of the {} family {found}", self.entity),
+            (Some(field), Some(key)) => write!(
+                formatter,
+                "{} {:?}: the field {field} {found}",
+                self.entity, key
+            ),
+            (Some(field), None) => write!(
+                formatter,
+                "a row of {}: the field {field} {found}",
+                self.entity
+            ),
+        }
+    }
+}
+
+impl std::fmt::Debug for StoredDataIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StoredDataIssue")
+            .field("code", &self.code.as_str())
+            .field("entity", &self.entity)
+            .field("field", &self.field)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a stored cell is no value of the field reading it: a null where
+/// the field is not nullable, a float that is not finite, or a cell the
+/// provider could not read as the field's declared type.
+pub(super) enum InvalidCell {
+    Null,
+    NotFinite(Value),
+    Unreadable(CellError),
+}
+
+impl InvalidCell {
+    /// The stored value the cell was found to hold, where one was read.
+    fn rejected(&self) -> Option<Value> {
+        match self {
+            Self::Null => Some(Value::Null),
+            Self::NotFinite(value) => Some(value.clone()),
+            Self::Unreadable(_) => None,
+        }
+    }
+}
+
+impl FetchedGraph {
+    /// The first root that reaches unequal observations of one logical row,
+    /// and the refusal of its first such row. Unequal observations that
+    /// only separate roots reach stand, each in its own root's graph.
+    pub(super) fn conflicting_root(
+        &self,
+        conflicts: &[FetchedRowConflict],
+    ) -> Result<Option<(u32, Error)>, Error> {
+        if conflicts.is_empty() {
+            return Ok(None);
+        }
+        let grouped: HashMap<ObjectLocation, usize> = conflicts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, conflict)| {
+                conflict
+                    .objects
+                    .iter()
+                    .map(move |&location| (location, index))
+            })
+            .collect();
+        for root in 0..self.position_entries[0].len() {
+            let mut reached: Vec<Vec<ObjectLocation>> =
+                conflicts.iter().map(|_| Vec::new()).collect();
+            self.reached(root, |location| {
+                if let Some(&index) = grouped.get(&location) {
+                    reached[index].push(location);
+                }
+            });
+            let conflicting = reached
+                .into_iter()
+                .enumerate()
+                .find_map(|(index, mut objects)| {
+                    objects.sort_unstable_by_key(|object| ordinal(*object));
+                    objects.dedup();
+                    (objects.len() > 1).then_some((index, objects))
+                });
+            if let Some((index, objects)) = conflicting {
+                return Ok(Some((root, self.conflict(&conflicts[index], &objects)?)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The outcomes [`resolve_roots`](Self::resolve_roots) answers.
+    pub(super) fn root_outcomes(
+        &mut self,
+        undecoded: Vec<(ObjectLocation, Error)>,
+    ) -> RootOutcomes {
+        let fetched = std::mem::take(&mut self.classified_roots);
+        let tagged = std::mem::take(&mut self.tagged_entries);
+        let conflict = self.first_conflict.take();
+        if undecoded.is_empty() && tagged.is_empty() && conflict.is_none() {
+            return RootOutcomes {
+                classified: fetched,
+                failure: None,
+            };
+        }
+        let undecoded: HashMap<ObjectLocation, Result<Vec<StoredDataIssue>, Error>> = undecoded
+            .into_iter()
+            .map(|(location, error)| {
+                let issues = self.object_row(location).stored_data_issues();
+                (
+                    location,
+                    Some(issues)
+                        .filter(|issues| !issues.is_empty())
+                        .ok_or(error),
+                )
+            })
+            .collect();
+        let roots = self.position_entries[0].len();
+        let examined = conflict.as_ref().map_or(roots, |(root, _)| *root);
+        let mut tagged = tagged.into_iter().peekable();
+        let mut kept = Vec::new();
+        let mut classified = Vec::new();
+        let mut failure = None;
+        for root in 0..examined {
+            let mut issues = tagged
+                .next_if(|(entry, _)| *entry == root)
+                .map_or_default(|(_, issues)| issues);
+            let mut failed = None;
+            if !undecoded.is_empty() {
+                let mut seen = HashSet::new();
+                self.reached(root, |location| match undecoded.get(&location) {
+                    Some(Ok(found)) if seen.insert(location) => {
+                        issues.extend(found.iter().cloned());
+                    }
+                    Some(Err(error)) if failed.is_none() => failed = Some(error),
+                    _ => {}
+                });
+            }
+            match (issues.is_empty(), failed) {
+                (false, _) => classified.push((root, issues)),
+                (true, Some(error)) => {
+                    failure = Some((root, error.clone()));
+                    break;
+                }
+                (true, None) => kept.push(root),
+            }
+        }
+        let failure = failure.or(conflict);
+        if read_index(kept.len()) < roots {
+            self.position_entries[0] = self.position_entries[0].picked(&kept);
+        }
+        let ordinals: Vec<u32> = entry_ordinals(&fetched).take(roots as usize).collect();
+        let failing = failure
+            .as_ref()
+            .map_or(u32::MAX, |(root, _)| ordinals[*root as usize]);
+        let mut classified: Vec<ClassifiedRoot> = fetched
+            .into_vec()
+            .into_iter()
+            .filter(|root| root.ordinal < failing)
+            .chain(classified.into_iter().map(|(root, issues)| ClassifiedRoot {
+                ordinal: ordinals[root as usize],
+                issues: issues.into(),
+            }))
+            .collect();
+        classified.sort_unstable_by_key(|root| root.ordinal);
+        RootOutcomes {
+            classified: classified.into(),
+            failure: failure.map(|(_, error)| error),
+        }
+    }
+
+    /// The refusal of a logical row whose unequal observations are decoded
+    /// to the objects `objects`, naming its family and key, what the two of
+    /// them first in stored-value order disagree on and where each was
+    /// fetched, and none of their values. Which two it names is independent
+    /// of the order rows arrive in and of the order Include Paths are
+    /// stated in.
+    fn conflict(
+        &self,
+        conflict: &FetchedRowConflict,
+        objects: &[ObjectLocation],
+    ) -> Result<Error, Error> {
+        let mut ordered = Vec::with_capacity(objects.len());
+        for location in objects {
+            let concrete_rows = &self.concrete_rows[location.arena as usize];
+            let entity = self.model.entity_by_id(concrete_rows.entity);
+            let fetched = concrete_rows.at(location.object);
+            let rows = &self.fetch_rows[fetched.fetch as usize];
+            let stored = (0..entity.attributes().count())
+                .map(|member| {
+                    rows.stored(
+                        &self.model,
+                        fetched.row as usize,
+                        MemberPosition::new(member),
+                    )
+                    .map_err(cell_refusal)
+                })
+                .collect::<Result<Vec<_>, _>>();
+            ordered.push((
+                format!("{} {:?}", entity.identity(), stored?),
+                fetched.fetch,
+                fetched.row,
+            ));
+        }
+        ordered.sort_unstable();
+        let [left, right] = [&ordered[0], &ordered[1]].map(|(_, fetch, row)| RowLocation {
+            fetch: *fetch,
+            row: *row,
+        });
+        let members = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
+        let family = self
+            .model
+            .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
+            .family_root();
+        let mut fetched = [(left.fetch, left.row), (right.fetch, right.row)];
+        fetched.sort_unstable();
+        let [(left_fetch, left_row), (right_fetch, right_row)] = fetched;
+        Ok(Error::new(
+            ErrorKind::InvalidData,
+            "snapshot-fetched-row-conflict",
+            format!(
+                "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a fetch and its row's \
+                 ordinal there, hold unequal stored values for {members}",
+                family.identity(),
+                conflict.key,
+                left_fetch,
+                left_row,
+                right_fetch,
+                right_row,
+            ),
+        ))
+    }
+}
+
+/// The ordinal of each entry of a root position, in entry order: each
+/// ordinal among the roots a read kept that `classified`, the roots its
+/// fetches classified in result order, does not hold.
+fn entry_ordinals(classified: &[ClassifiedRoot]) -> impl Iterator<Item = u32> + '_ {
+    let mut skipped = classified.iter().map(|root| root.ordinal).peekable();
+    (0..u32::MAX).filter(move |ordinal| skipped.next_if_eq(ordinal).is_none())
+}

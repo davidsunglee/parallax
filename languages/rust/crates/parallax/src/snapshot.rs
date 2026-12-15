@@ -3,6 +3,9 @@
 //! the handles and lists into it, and the snapshot container for both
 //! representations.
 
+mod arena;
+mod wire;
+
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -15,16 +18,20 @@ use std::sync::Arc;
 use parallax_core::{
     AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
     EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow,
-    IncludeTree, MemberPosition, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue,
-    TreePositionEntries, Value, Version, WIRE_TYPE_KEY,
+    IncludeTree, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue, TemporalBound,
+    TemporalInterval, TemporalIntervals, TemporalPin, Timestamp, TreePositionEntries, Version,
 };
 
 use crate::database::Root;
 use crate::entity::{Accessed, Entity, Tokens};
 use crate::family::AbstractEntity;
-use crate::framework_owned::{FrameworkOwned, Versioned};
+use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
 use crate::read::{MemberReader, MemberWriter};
 use crate::write::{Edit, WireDraft, WriteLicense};
+use arena::ObjectArena;
+
+pub(crate) use arena::{AnyObjectArena, PartialArena};
+pub use wire::{WireMember, WireObject};
 
 /// The Wire representation, whose nodes are rows in member order.
 #[derive(Debug, Clone, Copy)]
@@ -66,9 +73,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     #[doc(hidden)]
     fn object_as(object: &Self::SnapshotObject, row: TypeId) -> Option<(&dyn Any, &dyn Any)>;
 
-    /// Each member's canonical Wire value, in member order.
+    /// The object's canonical Wire row: each member's value, and its
+    /// milestone's intervals where its entity has an As-Of Axis.
     #[doc(hidden)]
-    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> Box<[Value]>;
+    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow;
 
     /// A row holding at least what a write through `object` carries: its
     /// key members and its framework-owned ones.
@@ -108,8 +116,8 @@ impl<T: Entity> Representation for T {
             .map(|fields| (fields, framework_owned as &dyn Any))
     }
 
-    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        written(object, MemberWriter::all(entity)).wire()
+    fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow {
+        written(object, MemberWriter::all(entity)).row()
     }
 
     fn source<'r>(
@@ -132,7 +140,7 @@ fn written<'m, T: Entity>(
     (fields, framework_owned): &(T, T::FrameworkOwned),
     writer: MemberWriter<'m>,
 ) -> MemberWriter<'m> {
-    let mut writer = writer.owning(framework_owned.values());
+    let mut writer = framework_owned.write(writer);
     fields.encode(&mut writer);
     writer
 }
@@ -154,11 +162,8 @@ impl Representation for Wire {
         (read_as == TypeId::of::<EntityRow>()).then_some((row, row))
     }
 
-    fn wire(row: &EntityRow, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        (0..entity.attributes().count())
-            .map(|member| row.get(MemberPosition::new(member)).cloned())
-            .map(|value| value.unwrap_or(Value::Null))
-            .collect()
+    fn wire(row: &EntityRow, _: EntityMetadata<'_>) -> EntityRow {
+        row.clone()
     }
 
     fn source<'r>(row: &'r EntityRow, _: EntityMetadata<'_>) -> Cow<'r, EntityRow> {
@@ -167,140 +172,6 @@ impl Representation for Wire {
 
     fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredMembers {
         AuthoredMembers::ByName(draft.into_members())
-    }
-}
-
-/// One concrete entity's objects a read published, each decoded once,
-/// whatever tree positions hold entries for it, as one representation
-/// decoded them. Public only so that the representation's hidden items can
-/// name it; the module is private.
-pub struct AnyObjectArena {
-    entity: EntityId,
-    objects: Box<dyn UntypedArena>,
-}
-
-/// An arena's objects, whatever representation decoded them.
-trait UntypedArena: Any + Send + Sync {
-    /// Each member's canonical Wire value of the object at `object`.
-    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]>;
-
-    /// The object at `object` as the type `row` reads it, and its
-    /// framework-owned values.
-    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)>;
-
-    /// A row holding what a write through the object at `object` carries.
-    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow>;
-
-    /// Whether every object reads as the type `row`. Its objects are of one
-    /// concrete, so the first answers for all.
-    fn reads_as(&self, row: TypeId) -> bool;
-}
-
-struct ObjectArena<R: Representation>(Vec<R::SnapshotObject>);
-
-impl<R: Representation> UntypedArena for ObjectArena<R> {
-    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        R::wire(&self.0[object as usize], entity)
-    }
-
-    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
-        R::object_as(&self.0[object as usize], row)
-    }
-
-    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
-        R::source(&self.0[object as usize], entity)
-    }
-
-    fn reads_as(&self, row: TypeId) -> bool {
-        self.0
-            .first()
-            .is_none_or(|object| R::object_as(object, row).is_some())
-    }
-}
-
-/// An arena some of whose rows did not decode, which holds no object for
-/// one. No root a read delivers reaches such a row.
-struct PartialObjectArena<R: Representation>(Vec<Option<R::SnapshotObject>>);
-
-impl<R: Representation> PartialObjectArena<R> {
-    fn object(&self, object: u32) -> &R::SnapshotObject {
-        let held = self.0[object as usize].as_ref();
-        held.unwrap_or_else(|| unreachable!("no delivered root reaches a row that did not decode"))
-    }
-}
-
-impl<R: Representation> UntypedArena for PartialObjectArena<R> {
-    fn wire(&self, object: u32, entity: EntityMetadata<'_>) -> Box<[Value]> {
-        R::wire(self.object(object), entity)
-    }
-
-    fn object_as(&self, object: u32, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
-        R::object_as(self.object(object), row)
-    }
-
-    fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
-        R::source(self.object(object), entity)
-    }
-
-    fn reads_as(&self, row: TypeId) -> bool {
-        let first = self.0.iter().flatten().next();
-        first.is_none_or(|object| R::object_as(object, row).is_some())
-    }
-}
-
-/// The arena of an object for each row of one concrete's rows that
-/// decodes, and each other row's index among them and failure. Public only
-/// so that the representation's hidden items can name it; the module is
-/// private.
-pub struct PartialArena {
-    arena: AnyObjectArena,
-    undecoded: Vec<(u32, Error)>,
-}
-
-impl PartialArena {
-    /// The arena of each row of `rows` that decodes as `R`, by the decoder
-    /// a whole arena's rows are decoded by.
-    fn decoded<R: Representation>(rows: FetchedConcreteRows<'_>) -> Self {
-        let decoded: Vec<Result<R::SnapshotObject, Error>> = rows.rows().map(R::decode).collect();
-        let undecoded = decoded
-            .iter()
-            .enumerate()
-            .filter_map(|(object, decoded)| {
-                let error = decoded.as_ref().err()?;
-                Some((u32::try_from(object).unwrap_or(u32::MAX), error.clone()))
-            })
-            .collect();
-        let objects = decoded.into_iter().map(Result::ok).collect();
-        Self {
-            arena: AnyObjectArena {
-                entity: rows.entity(),
-                objects: Box::new(PartialObjectArena::<R>(objects)),
-            },
-            undecoded,
-        }
-    }
-}
-
-impl AnyObjectArena {
-    /// The arena of an object for each row `rows` holds, each decoded as
-    /// `R`; where a row does not decode, the arena of each row that does,
-    /// its rows decoded again so that the whole arena's pays nothing for
-    /// them.
-    pub(crate) fn decoded<R: Representation>(
-        rows: FetchedConcreteRows<'_>,
-    ) -> Result<Self, PartialArena> {
-        rows.rows()
-            .map(R::decode)
-            .collect::<Result<_, _>>()
-            .map(|objects| Self::of::<R>(rows.entity(), objects))
-            .map_err(|_| PartialArena::decoded::<R>(rows))
-    }
-
-    fn of<R: Representation>(entity: EntityId, objects: Vec<R::SnapshotObject>) -> Self {
-        Self {
-            entity,
-            objects: Box::new(ObjectArena::<R>(objects)),
-        }
     }
 }
 
@@ -400,48 +271,6 @@ impl SnapshotGraph {
             .iter()
             .filter(|arena| concretes.contains(&arena.entity))
             .all(|arena| arena.objects.reads_as(row))
-    }
-
-    /// The Wire value of the tree position's entry at `entry`: its
-    /// object's attributes, then each relationship the position includes
-    /// that is loaded at the entry.
-    fn wire(&self, tree_position: u32, entry: u32) -> WireObject {
-        let location = self.location(tree_position, entry);
-        let arena = self.arena(location);
-        let entity = self.model.entity_by_id(arena.entity);
-        let values = arena.objects.wire(location.object, entity);
-        let entries = &self.position_entries[tree_position as usize];
-        let related = self
-            .includes
-            .included(tree_position)
-            .enumerate()
-            .filter(|(index, _)| entries.related_entries(*index).loaded(entry))
-            .map(|(index, included)| {
-                let targets = entries.related_entries(index);
-                let related = if included.to_many {
-                    Related::Many(
-                        targets
-                            .many(entry)
-                            .iter()
-                            .map(|&target| self.wire(included.tree_position, target))
-                            .collect(),
-                    )
-                } else {
-                    Related::One(
-                        targets
-                            .one(entry)
-                            .map(|target| Box::new(self.wire(included.tree_position, target))),
-                    )
-                };
-                (Arc::clone(&included.name), related)
-            })
-            .collect();
-        WireObject {
-            model: self.model.clone(),
-            entity: entity.id(),
-            values,
-            related,
-        }
     }
 }
 
@@ -890,9 +719,9 @@ impl<R: Representation> Node<R> {
             .object_as(self.tree_position, self.entry, TypeId::of::<R::Row>())
     }
 
-    /// Each member's canonical Wire value of the node's object, as its
-    /// concrete entity holds them.
-    fn wire_values(&self) -> Box<[Value]> {
+    /// The canonical Wire row of the node's object, as its concrete entity
+    /// holds it.
+    fn wire_row(&self) -> EntityRow {
         let location = self.snapshot.location(self.tree_position, self.entry);
         let arena = self.snapshot.arena(location);
         arena.objects.wire(location.object, self.entity())
@@ -1083,6 +912,13 @@ impl<R: Representation> Node<R> {
 }
 
 impl Node<Wire> {
+    /// Where the read of the node's row stood on each dimension its entity
+    /// declares; none for an entity with no As-Of Axis.
+    #[must_use]
+    pub fn temporal_pin(&self) -> Option<TemporalPin> {
+        self.snapshot.includes.pin(self.tree_position)
+    }
+
     /// What the to-one relationship named `relationship` reaches: `None`
     /// for a loaded relationship with no target.
     ///
@@ -1135,6 +971,75 @@ impl<T: Entity> Node<T> {
         path: impl FnOnce(&T::Paths<T>) -> P,
     ) -> Result<P::Loaded, Unloaded> {
         path(&<T::Paths<T> as Tokens>::SCOPE).view(self)
+    }
+
+    /// The milestone's intervals, of an entity whose header declares a
+    /// temporality.
+    fn intervals(&self) -> &TemporalIntervals
+    where
+        T::FrameworkOwned: Temporal,
+    {
+        let owned = self.object_as().1.downcast_ref::<T::FrameworkOwned>();
+        owned.map_or_else(|| unreachable!(), Temporal::intervals)
+    }
+
+    /// When the milestone the read observed began in Transaction Time.
+    #[must_use]
+    pub fn tx_start(&self) -> Timestamp
+    where
+        T::FrameworkOwned: Temporal,
+    {
+        self.intervals().tx_interval().start()
+    }
+
+    /// When the milestone the read observed ended in Transaction Time:
+    /// [`TemporalBound::Infinity`] while it is current.
+    #[must_use]
+    pub fn tx_end(&self) -> TemporalBound
+    where
+        T::FrameworkOwned: Temporal,
+    {
+        self.intervals().tx_interval().end()
+    }
+
+    /// When the milestone the read observed began in Valid Time.
+    #[must_use]
+    pub fn valid_start(&self) -> Timestamp
+    where
+        T::FrameworkOwned: Bitemporal,
+    {
+        self.valid_interval().start()
+    }
+
+    /// When the milestone the read observed ends in Valid Time:
+    /// [`TemporalBound::Infinity`] where it holds on.
+    #[must_use]
+    pub fn valid_end(&self) -> TemporalBound
+    where
+        T::FrameworkOwned: Bitemporal,
+    {
+        self.valid_interval().end()
+    }
+
+    fn valid_interval(&self) -> TemporalInterval
+    where
+        T::FrameworkOwned: Bitemporal,
+    {
+        let valid = self.intervals().valid_interval();
+        valid.unwrap_or_else(|| unreachable!("a bitemporal milestone has a Valid-Time interval"))
+    }
+
+    /// Where the read of the node's object stood on each dimension its
+    /// entity declares, which a read of another entity reads at through
+    /// `at_pin`. Two reads at different points that select the same
+    /// milestone report different pins.
+    #[must_use]
+    pub fn temporal_pin(&self) -> TemporalPin
+    where
+        T::FrameworkOwned: Temporal,
+    {
+        let pin = self.snapshot.includes.pin(self.tree_position);
+        pin.unwrap_or_else(|| unreachable!("a temporal read stands at a pin"))
     }
 
     /// The version the read observed, of an entity whose header declares an
@@ -1190,13 +1095,11 @@ impl<R: Representation> Clone for Node<R> {
 impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entity = self.entity();
-        let values = self.wire_values();
-        entity
-            .attributes()
-            .zip(&values)
+        let row = self.wire_row();
+        wire::members(entity, &row)
             .fold(
                 &mut formatter.debug_struct(&entity.identity().to_string()),
-                |node, (attribute, value)| node.field(attribute.name(), value),
+                |node, (name, member)| node.field(name, &member),
             )
             .finish_non_exhaustive()
     }
@@ -1288,106 +1191,5 @@ impl From<Unloaded> for Error {
             "relationship-unloaded",
             unloaded.to_string(),
         )
-    }
-}
-
-/// An entity's canonical Wire value: each attribute's name and value, in
-/// member order, then each relationship its read included at the node's
-/// path, under the relationship's name.
-#[derive(Clone)]
-pub struct WireObject {
-    model: DomainModel,
-    entity: EntityId,
-    /// Each attribute's value, in member order.
-    values: Box<[Value]>,
-    related: Box<[(Arc<str>, Related)]>,
-}
-
-#[derive(Clone)]
-enum Related {
-    One(Option<Box<WireObject>>),
-    Many(Vec<WireObject>),
-}
-
-/// One member of a [`WireObject`]: an attribute's value, or what an
-/// included relationship reaches.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WireMember<'w> {
-    Value(&'w Value),
-    /// A to-one relationship's target, or `None` where it has none.
-    Object(Option<&'w WireObject>),
-    /// A to-many relationship's targets, in its declared order.
-    List(&'w [WireObject]),
-}
-
-impl WireObject {
-    /// The value of the attribute named `attribute`.
-    #[must_use]
-    pub fn get(&self, attribute: &str) -> Option<&Value> {
-        self.model
-            .entity_by_id(self.entity)
-            .attributes()
-            .zip(&self.values)
-            .find_map(|(member, value)| (member.name() == attribute).then_some(value))
-    }
-
-    /// The member named `name`: an attribute, or a relationship the read
-    /// included.
-    #[must_use]
-    pub fn member(&self, name: &str) -> Option<WireMember<'_>> {
-        self.iter()
-            .find_map(|(member, value)| (member == name).then_some(value))
-    }
-
-    /// Each member's name and value: the attributes in member order, then
-    /// the concrete entity's canonical name under `_type` on a node of an
-    /// inheritance family, then the included relationships.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, WireMember<'_>)> {
-        let entity = self.model.entity_by_id(self.entity);
-        let attributes = entity
-            .attributes()
-            .zip(&self.values)
-            .map(|(attribute, value)| (attribute.name(), WireMember::Value(value)));
-        let wire_type = entity
-            .wire_type()
-            .map(|wire_type| (WIRE_TYPE_KEY, WireMember::Value(wire_type)));
-        let related = self.related.iter().map(|(name, related)| {
-            let member = match related {
-                Related::One(target) => WireMember::Object(target.as_deref()),
-                Related::Many(targets) => WireMember::List(targets),
-            };
-            (&**name, member)
-        });
-        attributes.chain(wire_type).chain(related)
-    }
-}
-
-impl PartialEq for WireObject {
-    fn eq(&self, other: &Self) -> bool {
-        self.iter().eq(other.iter())
-    }
-}
-
-impl fmt::Debug for WireObject {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_map().entries(self.iter()).finish()
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for WireObject {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.iter())
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for WireMember<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Value(value) => value.serialize(serializer),
-            Self::Object(target) => target.serialize(serializer),
-            Self::List(targets) => serializer.collect_seq(targets.iter()),
-        }
     }
 }

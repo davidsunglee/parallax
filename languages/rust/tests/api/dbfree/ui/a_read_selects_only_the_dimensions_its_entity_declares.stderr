@@ -1,0 +1,103 @@
+error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:26:21
+   |
+26 |     let _ = db.find(Price::all());
+   |                ---- ^^^^^^^^^^^^ not a query
+   |                |
+   |                required by a bound introduced by this call
+   |
+   = help: the trait `Query` is not implemented for `TypedQuery<Price, ValidTimeUnselected>`
+   = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
+   = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
+help: the trait `Query` is implemented for `TypedQuery<T>`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity> Query for TypedQuery<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Readable::find`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | pub trait Readable: sealed::ReadSource {
+   |     /// Every row `query` selects, read when the request is awaited.
+   |     fn find<Q: Query>(&self, query: Q) -> Find<'_, Self, Q>
+   |                ^^^^^ required by this bound in `Readable::find`
+
+error[E0277]: `TypedQuery<Price, ValidTimeUnselected>` is not a query
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:27:21
+   |
+27 |     let _ = db.find(Price::all().tx_time(AsOf(june)));
+   |                ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a query
+   |                |
+   |                required by a bound introduced by this call
+   |
+   = help: the trait `Query` is not implemented for `TypedQuery<Price, ValidTimeUnselected>`
+   = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
+   = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
+help: the trait `Query` is implemented for `TypedQuery<T>`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity> Query for TypedQuery<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Readable::find`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | pub trait Readable: sealed::ReadSource {
+   |     /// Every row `query` selects, read when the request is awaited.
+   |     fn find<Q: Query>(&self, query: Q) -> Find<'_, Self, Q>
+   |                ^^^^^ required by this bound in `Readable::find`
+
+error[E0599]: the method `valid_time` exists for struct `TypedQuery<Balance>`, but its trait bounds were not satisfied
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:28:28
+   |
+28 |     let _ = Balance::all().valid_time(Latest);
+   |                            ^^^^^^^^^^ method cannot be called on `TypedQuery<Balance>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct TransactionTimeIntervals(TemporalIntervals);
+   | ----------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::TransactionTimeIntervals: parallax::__private::Bitemporal`
+
+error[E0599]: the method `tx_time` exists for struct `TypedQuery<Wallet>`, but its trait bounds were not satisfied
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:29:27
+   |
+29 |     let _ = Wallet::all().tx_time(Latest);
+   |                           ^^^^^^^ method cannot be called on `TypedQuery<Wallet>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct UnversionedNontemporal;
+   | --------------------------------- doesn't satisfy `_: Temporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::UnversionedNontemporal: parallax::__private::Temporal`
+
+error[E0599]: the method `at_pin` exists for struct `TypedQuery<Wallet>`, but its trait bounds were not satisfied
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:30:27
+   |
+30 |     let _ = Wallet::all().at_pin(pin);
+   |                           ^^^^^^ method cannot be called on `TypedQuery<Wallet>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct UnversionedNontemporal;
+   | --------------------------------- doesn't satisfy `_: Temporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::UnversionedNontemporal: parallax::__private::Temporal`
+
+error[E0308]: mismatched types
+  --> ui/a_read_selects_only_the_dimensions_its_entity_declares.rs:31:42
+   |
+31 |     let _ = Price::all().valid_time(AsOf(Latest));
+   |                                     ---- ^^^^^^ expected `Timestamp`, found `Latest`
+   |                                     |
+   |                                     arguments to this struct are incorrect
+   |
+note: tuple struct defined here
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | pub struct AsOf(pub Timestamp);
+   |            ^^^^

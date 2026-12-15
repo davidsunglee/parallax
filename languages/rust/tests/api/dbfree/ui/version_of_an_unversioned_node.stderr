@@ -4,7 +4,7 @@ error[E0277]: `version()` and `if_version` read an explicit version, and this en
 13 |     let _ = wallet.version();
    |                    ^^^^^^^ an entity without `optimistic_locking(..)`
    |
-   = help: the trait `parallax::__private::Versioned` is not implemented for `parallax::__private::Unversioned`
+   = help: the trait `parallax::__private::Versioned` is not implemented for `parallax::__private::UnversionedNontemporal`
    = note: an entity declares its version in its header: `optimistic_locking(version: i64)`
 note: required by a bound in `Node::<T>::version`
   --> $WORKSPACE/crates/parallax/src/snapshot.rs

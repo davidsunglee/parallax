@@ -3,8 +3,10 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::SubtypeSelection;
-use crate::model::{EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection};
-use crate::predicate::{Path, Predicate, PredicateScope, Reading};
+use crate::model::{
+    EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection, TemporalDimension,
+};
+use crate::predicate::{Operand, Path, Predicate, PredicateScope, Reading};
 
 /// The query a reader states, clause by clause, before it is resolved
 /// against a model.
@@ -22,29 +24,102 @@ pub struct ObjectQuery {
     pub narrow_to: Option<SubtypeSelection>,
     /// The Include Paths, a set whose order and repetition mean nothing.
     pub includes: Vec<IncludePath>,
-    /// The first clause the query states that Parallax reads and does not
-    /// build yet, which resolution refuses once the rest is diagnosed.
-    pub unbuilt: Option<UnbuiltClause>,
+    /// The Temporal Selection of each dimension the query names, an instant
+    /// as its author gave it.
+    pub temporal: TemporalSelections<Operand>,
 }
 
-/// A clause the canonical query document admits and Parallax does not
-/// build yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnbuiltClause {
-    /// `temporal`: a Temporal Selection.
-    TemporalSelection,
+/// What a read selects on one As-Of Axis, each instant an `At`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemporalSelection<At> {
+    /// The current milestone: the one whose interval is still open.
+    Latest,
+    /// The milestone whose half-open interval holds the instant.
+    AsOf(At),
+    /// Every milestone whose interval overlaps the half-open window from
+    /// the first instant to the second.
+    Range(At, At),
+    /// Every milestone, with no condition on the dimension.
+    History,
 }
 
-impl UnbuiltClause {
-    pub(crate) fn refusal(self) -> Error {
-        let clause = match self {
-            Self::TemporalSelection => "the Temporal Selection `temporal`",
-        };
-        Error::new(
-            ErrorKind::Usage,
-            "query-feature-unsupported",
-            format!("the query states {clause}, which Parallax does not execute yet"),
-        )
+/// The Temporal Selection of each dimension, of which a query names one for
+/// every As-Of Axis its entity declares and no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TemporalSelections<At> {
+    pub valid: Option<TemporalSelection<At>>,
+    pub tx: Option<TemporalSelection<At>>,
+}
+
+impl<At> Default for TemporalSelections<At> {
+    fn default() -> Self {
+        Self {
+            valid: None,
+            tx: None,
+        }
+    }
+}
+
+impl<At> TemporalSelection<At> {
+    /// The same selection, each instant as `at` gives it.
+    #[must_use]
+    pub fn map<B>(self, mut at: impl FnMut(At) -> B) -> TemporalSelection<B> {
+        match self {
+            Self::Latest => TemporalSelection::Latest,
+            Self::AsOf(instant) => TemporalSelection::AsOf(at(instant)),
+            Self::Range(start, end) => TemporalSelection::Range(at(start), at(end)),
+            Self::History => TemporalSelection::History,
+        }
+    }
+
+    /// The same selection, each instant as `at` gives it, or `at`'s first
+    /// error.
+    pub(crate) fn try_map<B, E>(
+        self,
+        mut at: impl FnMut(At) -> Result<B, E>,
+    ) -> Result<TemporalSelection<B>, E> {
+        Ok(match self {
+            Self::Latest => TemporalSelection::Latest,
+            Self::AsOf(instant) => TemporalSelection::AsOf(at(instant)?),
+            Self::Range(start, end) => TemporalSelection::Range(at(start)?, at(end)?),
+            Self::History => TemporalSelection::History,
+        })
+    }
+}
+
+impl<At> TemporalSelections<At> {
+    /// The selection the query names for `dimension`.
+    #[must_use]
+    pub fn get(&self, dimension: TemporalDimension) -> Option<&TemporalSelection<At>> {
+        match dimension {
+            TemporalDimension::ValidTime => self.valid.as_ref(),
+            TemporalDimension::TransactionTime => self.tx.as_ref(),
+        }
+    }
+
+    /// Each dimension the selections name, in canonical order.
+    pub(crate) fn dimensions(&self) -> impl Iterator<Item = TemporalDimension> + '_ {
+        TemporalDimension::ALL
+            .into_iter()
+            .filter(|&dimension| self.get(dimension).is_some())
+    }
+
+    /// The same selections, each instant as `at` gives it.
+    #[must_use]
+    pub fn map<B>(self, mut at: impl FnMut(At) -> B) -> TemporalSelections<B> {
+        TemporalSelections {
+            valid: self.valid.map(|selection| selection.map(&mut at)),
+            tx: self.tx.map(|selection| selection.map(&mut at)),
+        }
+    }
+
+    /// The selections with the instants left out: what a statement's text
+    /// depends on.
+    pub(crate) fn shape(&self) -> TemporalSelections<()>
+    where
+        At: Copy,
+    {
+        (*self).map(|_| ())
     }
 }
 
@@ -58,7 +133,7 @@ impl ObjectQuery {
             limit: None,
             narrow_to: None,
             includes: Vec::new(),
-            unbuilt: None,
+            temporal: TemporalSelections::default(),
         }
     }
 }

@@ -50,6 +50,9 @@ pub(crate) enum VersionSource {
     Unversioned,
     /// The explicit version member.
     Explicit(MemberPosition),
+    /// The Transaction-Time start member its family root's axis derives:
+    /// each milestone's own start versions it.
+    TransactionTime(MemberPosition),
 }
 
 /// Every entity's version source, by entity.
@@ -64,12 +67,18 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> ConcurrencyFacet {
         version_sources: candidate
             .entities()
             .map(|entity| {
-                entity
+                let explicit = entity
                     .attributes()
                     .position(|attribute| attribute.optimistic_locking())
-                    .map_or(VersionSource::Unversioned, |position| {
-                        VersionSource::Explicit(MemberPosition::new(position))
-                    })
+                    .map(|position| VersionSource::Explicit(MemberPosition::new(position)));
+                let transaction_time = || {
+                    let axis = entity.as_of_axis(TemporalDimension::TransactionTime)?;
+                    let start = entity.member_named(axis.start().name())?;
+                    Some(VersionSource::TransactionTime(start))
+                };
+                explicit
+                    .or_else(transaction_time)
+                    .unwrap_or(VersionSource::Unversioned)
             })
             .collect(),
     }
@@ -85,7 +94,7 @@ impl EntityMetadata<'_, Accepted> {
     pub fn version_member(&self) -> Option<MemberPosition> {
         match self.version_source() {
             VersionSource::Explicit(version) => Some(version),
-            VersionSource::Unversioned => None,
+            VersionSource::Unversioned | VersionSource::TransactionTime(_) => None,
         }
     }
 }
@@ -107,7 +116,7 @@ impl EntityMetadata<'_, Accepted> {
     /// locking fallback where it does not.
     pub(crate) fn effective_strategy(&self, preference: Concurrency) -> Concurrency {
         match self.version_source() {
-            VersionSource::Explicit(_) => preference,
+            VersionSource::Explicit(_) | VersionSource::TransactionTime(_) => preference,
             VersionSource::Unversioned => Concurrency::Locking,
         }
     }

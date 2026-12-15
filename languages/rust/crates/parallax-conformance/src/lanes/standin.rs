@@ -21,7 +21,7 @@ use std::time::Duration;
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
     Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError, PortFuture,
-    Release, ResultSet, ResultSetRow, Statement, TaskId, TransactionEnd, TxnMode,
+    Release, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
 };
 
 /// One row a case states: each attribute's value by its name.
@@ -134,7 +134,7 @@ fn carried(statement: &Statement) -> usize {
         .iter()
         .filter_map(|bind| match bind {
             Bind::Array(_, values) => Some(values.len()),
-            Bind::Scalar(_) => None,
+            Bind::Scalar(_) | Bind::TemporalBound(_) => None,
         })
         .max()
         .unwrap_or(1)
@@ -241,6 +241,18 @@ impl ResultSetRow for AnsweredRow {
         self.0.get(column).cloned().ok_or_else(|| {
             CellError::new(column, neutral_type, "the stand-in answered no such column")
         })
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        match self.value(column, NeutralType::Timestamp)? {
+            Value::Timestamp(instant) => Ok(Some(TemporalBound::At(instant))),
+            Value::Null => Ok(None),
+            _ => Err(CellError::new(
+                column,
+                NeutralType::Timestamp,
+                "the stand-in answered no axis end",
+            )),
+        }
     }
 }
 

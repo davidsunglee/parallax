@@ -16,7 +16,7 @@ use parallax_core::{
     FetchedGraph, IncludePath, Location, NeutralType, ObjectLocation, ObjectQuery, Path,
     PortConnection, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
     Release, ResultSet, ResultSetRow, RootOutcomes, Runtime, Statement, StoredDataIssue, TaskId,
-    TransactionEnd, TreePositionEntries, TxnMode, Value, form_model,
+    TemporalBound, TransactionEnd, TreePositionEntries, TxnMode, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -114,6 +114,14 @@ impl ResultSetRow for Cells {
         readable
             .then(|| value.clone())
             .ok_or_else(|| CellError::new(column, neutral_type, "not a value of the type"))
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::Timestamp,
+            "not a value of the type",
+        ))
     }
 }
 

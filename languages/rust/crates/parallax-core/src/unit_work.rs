@@ -276,7 +276,7 @@ pub(crate) enum Buffered<'e> {
     /// Nothing proves the stored state the write starts from: the stored row
     /// is read under the shared lock, and the write offered again once
     /// [`UnitOfWork::proved`] holds what that read found.
-    Unproven(Acquisition<'e>),
+    Unproven(Box<Acquisition<'e>>),
 }
 
 /// A stated target's stored state to read, as the buffer stood when its
@@ -490,10 +490,10 @@ impl UnitOfWork {
         };
         let proved = prepared.proved_at.is_some() && prepared.proved_at == self.settled();
         if prepared.participates && !proved && !stands_in() {
-            return Ok(Buffered::Unproven(Acquisition {
+            return Ok(Buffered::Unproven(Box::new(Acquisition {
                 prepared,
                 at: self.settled(),
-            }));
+            })));
         }
         self.apply(prepared.write, join);
         Ok(Buffered::Joined)

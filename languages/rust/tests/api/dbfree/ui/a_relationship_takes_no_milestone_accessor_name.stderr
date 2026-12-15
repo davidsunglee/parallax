@@ -1,0 +1,17 @@
+error: `tx_start` is a method every node handle has, so no relationship takes the name
+  --> ui/a_relationship_takes_no_milestone_accessor_name.rs:13:24
+   |
+13 | #[parallax(one_to_many(tx_start: Order, join(id = customer_id)))]
+   |                        ^^^^^^^^
+
+error: `tx_end` is a method every node handle has, so no relationship takes the name
+  --> ui/a_relationship_takes_no_milestone_accessor_name.rs:21:24
+   |
+21 | #[parallax(one_to_many(tx_end: Order, join(id = customer_id)))]
+   |                        ^^^^^^
+
+error: `temporal_pin` is a method every node handle has, so no relationship takes the name
+  --> ui/a_relationship_takes_no_milestone_accessor_name.rs:29:24
+   |
+29 | #[parallax(one_to_many(temporal_pin: Order, join(id = customer_id)))]
+   |                        ^^^^^^^^^^^^
