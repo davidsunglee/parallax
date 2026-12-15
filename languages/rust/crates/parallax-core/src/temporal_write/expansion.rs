@@ -1,5 +1,6 @@
-//! Expansion: what a temporal write does to the milestones it reaches, and
-//! the stamps of every milestone it opens.
+//! Expansion: what a temporal write does to the milestones it reaches and
+//! to the pending opening it edits, and the stamps of every milestone it
+//! opens.
 
 use crate::error::{Error, ErrorKind, TemporalConflict};
 use crate::model::{EntityMetadata, MemberPosition, TemporalDimension};
@@ -12,6 +13,7 @@ use crate::value::{EntityRow, ObjectKey};
 use crate::value_types::Timestamp;
 
 use super::NewLineage;
+use super::merging::{Produced, runs};
 use super::transform::{CoverageTransform, Successor};
 
 /// The code of a close the attempt's Transaction Instant cannot follow.
@@ -63,28 +65,59 @@ pub(crate) enum ExpansionRole {
     Validation,
 }
 
-/// What one predecessor comes to.
-enum Disposition<'t> {
-    /// Kept as it stands, with no statement.
-    Kept,
-    /// Kept as it stands, proven by a guard.
-    Guarded,
-    /// The attempt's own row, revised in place by the members its one
-    /// successor assigns.
-    Revised(&'t EntityRow),
-    /// The attempt's own row, removed with no successor.
-    Removed,
-    /// Closed, its successors opened.
-    Closed(Vec<Successor<'t>>),
+/// The still-pending insertion a write edits: the row it opens and the
+/// lineage it opens it over.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PendingOpening<'r> {
+    pub(crate) row: &'r EntityRow,
+    pub(crate) lineage: NewLineage,
 }
 
-/// The steps and effects of `write` over `predecessors`, validated
-/// observations first: every close, guard and removal, then every
-/// revision, then every opening. A predecessor the write leaves as it was is
-/// kept, needing no statement where the attempt opened it or holds its
-/// shared lock, and a guard otherwise. Of the others, the attempt's own row
-/// is revised in place or removed, and any other closed, its successors
-/// opened.
+/// What becomes of one reached predecessor.
+#[derive(Debug)]
+enum Disposal {
+    /// Closed at the attempt's instant.
+    Close,
+    /// Kept as it stands, proven by a guard.
+    Guard,
+    /// The attempt's own row, removed.
+    Remove,
+    /// The attempt's own row, its address kept for this row, which it is
+    /// revised in place into where they differ.
+    Keep(EntityRow),
+}
+
+/// A predecessor the write settles a statement or a piece for.
+struct Reached<'r> {
+    row: &'r EntityRow,
+    starting: TemporalIntervals,
+    disposal: Disposal,
+}
+
+/// A row the write leaves current, opened or revised in place, with each
+/// reached predecessor's part of it: the whole row on a
+/// Transaction-Time-only object.
+struct Left {
+    row: EntityRow,
+    parts: Vec<(usize, Option<TemporalInterval>)>,
+    /// Whether an owned predecessor keeps its address for the row, as it
+    /// stands or revised in place, rather than the row opened.
+    kept: bool,
+}
+
+/// The steps and effects of `write` over the pending opening it edits, if
+/// any, and over `predecessors`, validated observations first.
+///
+/// A predecessor the transform does not reach is left alone. One it leaves
+/// as it was is kept, needing no statement where the attempt opened it or
+/// holds its shared lock, and a guard otherwise. Any other is closed where
+/// the attempt did not open it, and otherwise revised in place into its
+/// piece that keeps its address, or removed where none does. The rows the
+/// write produces then merge where they continue one another (`merging`):
+/// an owned predecessor whose own piece ends a merged run is revised into
+/// all of it, and every other owned predecessor a run absorbed is removed.
+/// Steps run every close, guard and removal, then every revision, then
+/// every opening in Valid-Time order.
 ///
 /// # Errors
 ///
@@ -94,16 +127,24 @@ enum Disposition<'t> {
 pub(crate) fn expand(
     entity: EntityMetadata<'_>,
     write: &TemporalWrite<'_>,
+    opening: Option<PendingOpening<'_>>,
     predecessors: &[Predecessor<'_>],
 ) -> Result<SettledWrite, Error> {
-    let transaction =
-        axis_members(entity).find(|axis| axis.dimension == TemporalDimension::TransactionTime);
-    let tx_end = transaction.unwrap_or_else(|| unreachable!()).end;
-    let on_shortfall = if write.gate.is_some() {
-        Shortfall::OptimisticLockConflict
-    } else {
-        Shortfall::StaleWrite
-    };
+    let mut produced = opening
+        .into_iter()
+        .flat_map(|opening| {
+            write
+                .transform
+                .successors(opening.lineage.valid)
+                .into_iter()
+                .map(move |successor| (opening, successor))
+        })
+        .map(|(opening, successor)| Produced {
+            row: piece(opening.row, successor, write.instant),
+            reached: None,
+            keeps: false,
+        })
+        .collect::<Vec<_>>();
     let ordered = predecessors
         .iter()
         .filter(|predecessor| predecessor.role == ExpansionRole::Validation)
@@ -112,63 +153,272 @@ pub(crate) fn expand(
                 .iter()
                 .filter(|predecessor| predecessor.role == ExpansionRole::Coverage),
         );
+    let mut reached = Vec::new();
+    for predecessor in ordered {
+        let starting = milestone(predecessor.row);
+        let Some((disposal, pieces)) = disposition(write, predecessor, starting) else {
+            continue;
+        };
+        let index = reached.len();
+        let kept = pieces.kept;
+        produced.extend(
+            pieces
+                .successors
+                .into_iter()
+                .enumerate()
+                .map(|(place, successor)| Produced {
+                    row: piece(predecessor.row, successor, write.instant),
+                    reached: Some(index),
+                    keeps: kept == Some(place),
+                }),
+        );
+        reached.push(Reached {
+            row: predecessor.row,
+            starting,
+            disposal,
+        });
+    }
+    let left = realized(entity, produced, &mut reached);
+    settled(entity, write, &reached, &left)
+}
+
+/// The pieces a predecessor's disposition produces, and which of them keeps
+/// the owned predecessor's address.
+#[derive(Default)]
+struct Pieces<'t> {
+    successors: Vec<Successor<'t>>,
+    kept: Option<usize>,
+}
+
+/// What `write` does to `predecessor`, stored at `starting`, and the
+/// pieces it produces; none where the write leaves it alone with no
+/// statement. A validated predecessor produces none.
+fn disposition<'t>(
+    write: &TemporalWrite<'t>,
+    predecessor: &Predecessor<'_>,
+    starting: TemporalIntervals,
+) -> Option<(Disposal, Pieces<'t>)> {
+    let coverage = starting.valid_interval();
+    let successors = match predecessor.role {
+        ExpansionRole::Validation => Vec::new(),
+        ExpansionRole::Coverage => {
+            if !write.transform.reaches(coverage) {
+                return None;
+            }
+            let successors = write.transform.successors(coverage);
+            if unchanged(predecessor.row, coverage, &successors) {
+                let guarded = !predecessor.owned && write.gate.is_some();
+                return guarded.then(|| (Disposal::Guard, Pieces::default()));
+            }
+            successors
+        }
+    };
+    let end = coverage.map(|coverage| coverage.end());
+    let kept = successors
+        .iter()
+        .position(|successor| successor.coverage.map(|coverage| coverage.end()) == end)
+        .filter(|_| predecessor.owned);
+    let disposal = if predecessor.owned {
+        Disposal::Remove
+    } else {
+        Disposal::Close
+    };
+    Some((disposal, Pieces { successors, kept }))
+}
+
+/// Whether `successors` leave the milestone stored as `row` over
+/// `coverage` as it was: together they cover all of it, each meeting the
+/// next, and each member one assigns already holds its value there.
+fn unchanged(
+    row: &EntityRow,
+    coverage: Option<TemporalInterval>,
+    successors: &[Successor<'_>],
+) -> bool {
+    let extent = |successor: &Successor<'_>| successor.coverage.unwrap_or_else(|| unreachable!());
+    let whole = match (coverage, successors.first(), successors.last()) {
+        (None, Some(_), _) => successors.len() == 1,
+        (Some(coverage), Some(first), Some(last)) => {
+            extent(first).start() == coverage.start()
+                && extent(last).end() == coverage.end()
+                && successors
+                    .windows(2)
+                    .all(|pair| extent(&pair[0]).meets(extent(&pair[1])))
+        }
+        _ => false,
+    };
+    whole
+        && successors.iter().all(|successor| {
+            successor.assigned.is_none_or(|assigned| {
+                assigned
+                    .present()
+                    .all(|(member, value)| row.get(member) == Some(value))
+            })
+        })
+}
+
+/// The intervals of the stored milestone `row`.
+fn milestone(row: &EntityRow) -> TemporalIntervals {
+    *row.intervals().unwrap_or_else(|| unreachable!())
+}
+
+/// The row `successor` opens of the state stored as `of`: that state with
+/// the successor's assignments overlaid, current in Transaction Time from
+/// the attempt's instant over the successor's Valid Time.
+fn piece(of: &EntityRow, successor: Successor<'_>, instant: &dyn Fn() -> Timestamp) -> EntityRow {
+    let mut row = of.clone();
+    successor
+        .assigned
+        .into_iter()
+        .for_each(|assigned| row.overlay(assigned));
+    stamped(row, successor.coverage, instant())
+}
+
+/// The rows `produced` leave current once merged, each kept at the address
+/// of the owned predecessor whose own piece ends it, which ends where that
+/// predecessor ends, or opened. An owned predecessor stays removed unless
+/// its own piece ends a run.
+fn realized(
+    entity: EntityMetadata<'_>,
+    produced: Vec<Produced>,
+    reached: &mut [Reached<'_>],
+) -> Vec<Left> {
+    runs(entity, produced)
+        .into_iter()
+        .map(|run| {
+            let parts = run
+                .iter()
+                .filter_map(|member| member.reached.map(|index| (index, member.valid())))
+                .collect();
+            let start = run[0].valid().map(|valid| valid.start());
+            let edge = run.into_iter().last().unwrap_or_else(|| unreachable!());
+            let row = merged(edge.row, start);
+            let kept = edge.reached.filter(|_| edge.keeps);
+            if let Some(own) = kept {
+                reached[own].disposal = Disposal::Keep(row.clone());
+            }
+            Left {
+                row,
+                parts,
+                kept: kept.is_some(),
+            }
+        })
+        .collect()
+}
+
+/// `row`, the last row of a run, over the run's Valid Time from `start`.
+fn merged(row: EntityRow, start: Option<Timestamp>) -> EntityRow {
+    let Some((start, intervals)) = start.zip(row.intervals().copied()) else {
+        return row;
+    };
+    let valid = intervals
+        .valid_interval()
+        .map(|valid| TemporalInterval::new(start, valid.end()));
+    row.with_intervals(Some(TemporalIntervals::new(intervals.tx_interval(), valid)))
+}
+
+/// What revising the attempt's own row stored as `own` in place into
+/// `into` assigns: each member whose value differs, and the Valid-Time
+/// start where it moves; none where nothing does.
+fn revision(own: &EntityRow, into: &EntityRow) -> Option<(EntityRow, Option<TemporalIntervals>)> {
+    let assigned: EntityRow = into
+        .present()
+        .filter(|&(member, value)| own.get(member) != Some(value))
+        .map(|(member, value)| (member, value.clone()))
+        .collect();
+    let valid_start = |row: &EntityRow| {
+        row.intervals()
+            .and_then(TemporalIntervals::valid_interval)
+            .map(|valid| valid.start())
+    };
+    let moved = (valid_start(own) != valid_start(into))
+        .then(|| *into.intervals().unwrap_or_else(|| unreachable!()));
+    (assigned.present().next().is_some() || moved.is_some()).then_some((assigned, moved))
+}
+
+/// The steps and effects of the write once each reached predecessor's
+/// disposal and the rows it leaves are settled.
+fn settled(
+    entity: EntityMetadata<'_>,
+    write: &TemporalWrite<'_>,
+    reached: &[Reached<'_>],
+    left: &[Left],
+) -> Result<SettledWrite, Error> {
+    let axis = |dimension| axis_members(entity).find(|axis| axis.dimension == dimension);
+    let transaction = TemporalDimension::TransactionTime;
+    let tx_end = axis(transaction).unwrap_or_else(|| unreachable!()).end;
+    let valid_start = axis(TemporalDimension::ValidTime).map(|axis| axis.start);
+    let on_shortfall = if write.gate.is_some() {
+        Shortfall::OptimisticLockConflict
+    } else {
+        Shortfall::StaleWrite
+    };
+    let step = |own: &Reached<'_>| MilestoneStep {
+        key: write.key.clone(),
+        starting: own.starting,
+        gate: write.gate,
+        on_shortfall,
+    };
     let mut effects = Vec::new();
     let mut revisions = Vec::new();
-    let mut openings = Vec::new();
-    let mut opened = Vec::new();
     let mut removed = Vec::new();
-    let mut derived = Vec::new();
-    for predecessor in ordered {
-        let intervals = predecessor.row.intervals();
-        let starting = *intervals.unwrap_or_else(|| unreachable!());
-        let target = MilestoneTarget::of(write.key.clone(), &starting);
-        let state = ObjectStateKey::milestone(write.key.clone(), &starting);
-        let step = MilestoneStep {
-            key: write.key.clone(),
-            starting,
-            gate: write.gate,
-            on_shortfall,
-        };
-        match disposition(write, predecessor) {
-            Disposition::Kept => {}
-            Disposition::Guarded => effects.push(PlannedStep::guard(step)),
-            Disposition::Revised(assigned) => {
-                let mut revised = predecessor.row.clone();
-                revised.overlay(assigned);
-                revisions.push(PlannedStep::revision(
-                    step,
-                    changed(predecessor.row, assigned),
-                ));
-                derived.push(Derivation::new(state, vec![revised]));
-            }
-            Disposition::Removed => {
-                effects.push(PlannedStep::removal(step));
-                removed.push(target);
-                derived.push(Derivation::new(state, Vec::new()));
-            }
-            Disposition::Closed(successors) => {
+    for own in reached {
+        match &own.disposal {
+            Disposal::Close => {
                 let instant = (write.instant)();
-                let stored = starting.tx_interval().start();
+                let stored = own.starting.tx_interval().start();
                 if instant <= stored {
                     return Err(conflict(entity, write.key, instant, stored));
                 }
-                effects.push(PlannedStep::close(step, tx_end, instant));
-                let rows: Vec<EntityRow> = successors
-                    .into_iter()
-                    .map(|successor| successor_row(predecessor.row, successor, instant))
-                    .collect();
-                for row in &rows {
-                    let intervals = *row.intervals().unwrap_or_else(|| unreachable!());
-                    opened.push((
-                        MilestoneTarget::of(write.key.clone(), &intervals),
-                        intervals,
-                    ));
-                    openings.push(PlannedStep::insert(write.key.clone(), row.clone()));
-                }
-                derived.push(Derivation::new(state, rows));
+                effects.push(PlannedStep::close(step(own), tx_end, instant));
+            }
+            Disposal::Guard => effects.push(PlannedStep::guard(step(own))),
+            Disposal::Remove => {
+                effects.push(PlannedStep::removal(step(own)));
+                removed.push(MilestoneTarget::of(write.key.clone(), &own.starting));
+            }
+            Disposal::Keep(into) => {
+                revisions.extend(revision(own.row, into).map(|(assigned, moved)| {
+                    let start = || valid_start.unwrap_or_else(|| unreachable!());
+                    let moved = moved.map(|intervals| (start(), intervals));
+                    PlannedStep::revision(step(own), assigned, moved)
+                }));
             }
         }
     }
+    let opened = left
+        .iter()
+        .map(|left| {
+            let intervals = left.row.intervals().unwrap_or_else(|| unreachable!());
+            (
+                MilestoneTarget::of(write.key.clone(), intervals),
+                *intervals,
+            )
+        })
+        .collect();
+    let openings = left
+        .iter()
+        .filter(|left| !left.kept)
+        .map(|left| PlannedStep::insert(write.key.clone(), left.row.clone()));
+    let derived = reached
+        .iter()
+        .enumerate()
+        .filter(|(_, own)| !matches!(own.disposal, Disposal::Guard))
+        .map(|(index, own)| {
+            let rows = left
+                .iter()
+                .flat_map(|left| {
+                    left.parts
+                        .iter()
+                        .filter(move |(part, _)| *part == index)
+                        .map(move |(_, share)| (left.row.clone(), *share))
+                })
+                .collect();
+            Derivation::new(
+                ObjectStateKey::milestone(write.key.clone(), &own.starting),
+                rows,
+            )
+        })
+        .collect();
     let steps = effects
         .into_iter()
         .chain(revisions)
@@ -178,72 +428,6 @@ pub(crate) fn expand(
         steps,
         WriteEffects::temporal(opened, removed, derived),
     ))
-}
-
-/// The members of `assigned` whose values differ from the ones the
-/// milestone stored as `row` holds: what a revision of it assigns.
-fn changed(row: &EntityRow, assigned: &EntityRow) -> EntityRow {
-    assigned
-        .present()
-        .filter(|&(member, value)| row.get(member) != Some(value))
-        .map(|(member, value)| (member, value.clone()))
-        .collect()
-}
-
-/// What `write` does to `predecessor`.
-fn disposition<'t>(write: &TemporalWrite<'t>, predecessor: &Predecessor<'_>) -> Disposition<'t> {
-    let successors = match predecessor.role {
-        ExpansionRole::Coverage => write.transform.successors(),
-        ExpansionRole::Validation => Vec::new(),
-    };
-    let unchanged =
-        predecessor.role == ExpansionRole::Coverage && unchanged(predecessor.row, &successors);
-    match (unchanged, predecessor.owned) {
-        (true, owned) if owned || write.gate.is_none() => Disposition::Kept,
-        (true, _) => Disposition::Guarded,
-        (false, true) => match successors.as_slice() {
-            [
-                Successor {
-                    assigned: Some(assigned),
-                },
-            ] => Disposition::Revised(assigned),
-            _ => Disposition::Removed,
-        },
-        (false, false) => Disposition::Closed(successors),
-    }
-}
-
-/// Whether `successors` leave the milestone stored as `row` as it was:
-/// one successor covering all of it, each member it assigns already holding
-/// its value there.
-fn unchanged(row: &EntityRow, successors: &[Successor<'_>]) -> bool {
-    match successors {
-        [successor] => successor.assigned.is_none_or(|assigned| {
-            assigned
-                .present()
-                .all(|(member, value)| row.get(member) == Some(value))
-        }),
-        _ => false,
-    }
-}
-
-/// The row `successor` opens of the milestone stored as `predecessor`: its
-/// state with the successor's assignments overlaid, current in Transaction
-/// Time from `instant` over the predecessor's Valid Time.
-fn successor_row(
-    predecessor: &EntityRow,
-    successor: Successor<'_>,
-    instant: Timestamp,
-) -> EntityRow {
-    let valid = predecessor
-        .intervals()
-        .and_then(TemporalIntervals::valid_interval);
-    let mut row = predecessor.clone();
-    successor
-        .assigned
-        .into_iter()
-        .for_each(|assigned| row.overlay(assigned));
-    stamped(row, valid, instant)
 }
 
 fn conflict(

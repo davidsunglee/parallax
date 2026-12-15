@@ -7,8 +7,11 @@ use crate::model::{DomainModel, EntityMetadata, IndexMetadata};
 use crate::planned_step::{
     EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
 };
-use crate::temporal_write::{ExpansionRole, Predecessor, TemporalWrite, expand, opening};
-use crate::value::ObjectKey;
+use crate::supported::unsupported;
+use crate::temporal_write::{
+    ExpansionRole, PendingOpening, Predecessor, TemporalWrite, expand, opening,
+};
+use crate::value::{EntityRow, ObjectKey};
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
@@ -18,15 +21,19 @@ use super::{Change, PendingWrite, TemporalChange, UnitOfWork};
 impl UnitOfWork {
     /// Settles every buffered write into the flush's Write Plan, draining
     /// the buffer. Each surviving update's version advance is derived
-    /// first, and a refusal of one leaves the buffer as it was, so the
+    /// first, and each temporal write's reach judged against the coverage
+    /// it holds; a refusal of either leaves the buffer as it was, so the
     /// caller may supersede the update with a delete. Only once coalescing
     /// has left the writes that survive is `instant` read, and only where
     /// one of them opens or closes a milestone, each of which takes it.
     ///
     /// # Errors
     ///
-    /// `version-exhausted` as above, and the `temporal-conflict` of a close
-    /// `instant` cannot follow, which leaves the buffer drained.
+    /// `version-exhausted` as above; `entity-shape-unsupported` where a
+    /// temporal write reaches Valid Time no milestone it holds covers, or
+    /// replaces past the window of the pending opening it edits; and the
+    /// `temporal-conflict` of a close `instant` cannot follow, which leaves
+    /// the buffer drained.
     pub(crate) fn plan(
         &mut self,
         model: &DomainModel,
@@ -36,6 +43,16 @@ impl UnitOfWork {
             let entity = model.entity_by_id(write.key.entity());
             if write.change == Change::Update && write.temporal.is_none() {
                 advance(entity, write)?;
+            }
+            if write
+                .temporal
+                .as_ref()
+                .is_some_and(|temporal| temporal.uncovered(write.opens))
+            {
+                return Err(unsupported(entity).noting(
+                    "a temporal write reaching Valid Time that no milestone its source holds \
+                     covers is not supported yet: read the object where the write reaches",
+                ));
             }
             write.hands_unique_value = hands_unique_value(entity, write);
         }
@@ -291,13 +308,15 @@ fn groups(phase: Vec<Unit>, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) -
 }
 
 /// The write of an object of `entity` settled. A temporal object's write
-/// a read observed expands over the milestones it observed, each owned
-/// where the attempt opened it and still holds it, at the attempt's
-/// Transaction Instant. Any other write takes one step, its shortfall
-/// classified by its authority and gate and an opening stamped as a
-/// milestone opened at that instant, and publishes the version a versioned
-/// update carries the state it starts from to, the object a deletion
-/// removes, or the milestone an opening stores.
+/// expands over the pending opening it edits, or over the distinct
+/// milestones its sources observed, each owned where the attempt opened it
+/// and still holds it, and each validated where a later one it overlaps
+/// describes its coverage, at the attempt's Transaction Instant. Any other
+/// write takes one step, its shortfall classified by its authority and gate
+/// and an opening stamped as a milestone opened at that instant, and
+/// publishes the version a versioned update carries the state it starts
+/// from to, the object a deletion removes, or the milestone an opening
+/// stores.
 fn settle(
     entity: EntityMetadata<'_>,
     write: PendingWrite,
@@ -314,31 +333,55 @@ fn settle(
         ..
     } = write;
     if let Some(TemporalChange {
-        transform,
-        observed,
+        transform, held, ..
     }) = &temporal
     {
-        let last = observed.len() - 1;
-        let predecessors: Vec<Predecessor<'_>> = observed
-            .iter()
-            .enumerate()
-            .map(|(index, row)| Predecessor {
-                row,
-                role: if index == last {
-                    ExpansionRole::Coverage
-                } else {
-                    ExpansionRole::Validation
-                },
-                owned: ownership.owns(&key, row.intervals().unwrap_or_else(|| unreachable!())),
-            })
-            .collect();
         let write = TemporalWrite {
             key: &key,
             transform,
             gate,
             instant,
         };
-        return expand(entity, &write, &predecessors);
+        if let Some(lineage) = opens {
+            let opening = PendingOpening { row: &row, lineage };
+            return expand(entity, &write, Some(opening), &[]);
+        }
+        let distinct: Vec<&EntityRow> = held
+            .iter()
+            .enumerate()
+            .filter(|&(index, observed)| {
+                !held[index + 1..]
+                    .iter()
+                    .any(|later| later.row.intervals() == observed.row.intervals())
+            })
+            .map(|(_, observed)| &observed.row)
+            .collect();
+        let intervals = |row: &EntityRow| *row.intervals().unwrap_or_else(|| unreachable!());
+        let predecessors: Vec<Predecessor<'_>> = distinct
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let stored = intervals(row);
+                let superseded = distinct[index + 1..].iter().any(|later| {
+                    let later = intervals(later);
+                    later != stored
+                        && match (later.valid_interval(), stored.valid_interval()) {
+                            (Some(later), Some(stored)) => later.overlaps(stored),
+                            _ => true,
+                        }
+                });
+                Predecessor {
+                    row,
+                    role: if superseded {
+                        ExpansionRole::Validation
+                    } else {
+                        ExpansionRole::Coverage
+                    },
+                    owned: ownership.owns(&key, &stored),
+                }
+            })
+            .collect();
+        return expand(entity, &write, None, &predecessors);
     }
     let on_shortfall = authority.shortfall(gate.is_some());
     let step = match change {

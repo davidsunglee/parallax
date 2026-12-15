@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::planned_step::{MilestoneTarget, ObjectStateKey, WriteEffects};
 use crate::provenance::Stamp;
-use crate::temporal_read::TemporalIntervals;
+use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::value::{EntityRow, ObjectKey};
 use crate::version::Version;
 
@@ -20,9 +20,10 @@ pub(super) struct WriteOwnership {
     destroyed: HashMap<ObjectKey, Stamp>,
     opened: HashMap<MilestoneTarget, TemporalIntervals>,
     /// Each change of a milestone state, in completion order: when it
-    /// completed and the states it left in its place, none where it ended
+    /// completed and the states it left in its place, each with the Valid
+    /// Time of the part of it the changed state became, none where it ended
     /// the coverage.
-    derived: HashMap<ObjectStateKey, Vec<(Stamp, Vec<ObjectStateKey>)>>,
+    derived: HashMap<ObjectStateKey, Vec<(Stamp, Vec<Part>)>>,
     /// The complete row of each current milestone the attempt's writes
     /// left, held only until a later write changes it, since a source that
     /// observed what it replaced continues into it.
@@ -59,11 +60,17 @@ impl WriteOwnership {
     }
 
     /// The current rows a source that observed the milestone state `state`
-    /// in a read at `read` continues into: the rows the attempt's writes
-    /// completed since that read left in its place, through any number of
-    /// them, none where they ended its coverage; `None` where no write
-    /// changed it since.
-    pub(super) fn continued(&self, state: &ObjectStateKey, read: Stamp) -> Option<Vec<&EntityRow>> {
+    /// in a read at `read` continues into, each with the Valid Time of its
+    /// part derived from that state, the whole row on a Transaction-Time-only
+    /// object: the rows the attempt's writes completed since that read left
+    /// in its place, through any number of them, each part narrowed by every
+    /// derivation it passed, none where they ended its coverage; `None`
+    /// where no write changed it since.
+    pub(super) fn continued(
+        &self,
+        state: &ObjectStateKey,
+        read: Stamp,
+    ) -> Option<Vec<(&EntityRow, Option<TemporalInterval>)>> {
         let (changed, left) = self
             .derived
             .get(state)?
@@ -71,9 +78,22 @@ impl WriteOwnership {
             .find(|(changed, _)| read < *changed)?;
         Some(
             left.iter()
-                .flat_map(|successor| {
+                .flat_map(|(successor, share)| {
                     self.continued(successor, *changed)
-                        .unwrap_or_else(|| self.held.get(successor).into_iter().collect())
+                        .unwrap_or_else(|| {
+                            self.held
+                                .get(successor)
+                                .map(|row| (row, None))
+                                .into_iter()
+                                .collect()
+                        })
+                        .into_iter()
+                        .filter_map(move |(row, deeper)| match (*share, deeper) {
+                            (Some(outer), Some(inner)) => {
+                                outer.intersection(inner).map(|part| (row, Some(part)))
+                            }
+                            (part, None) | (None, part) => Some((row, part)),
+                        })
                 })
                 .collect(),
         )
@@ -92,23 +112,23 @@ impl WriteOwnership {
                 self.destroyed.insert(key.clone(), completed);
                 self.advanced.retain(|state, _| state.key() != key);
             }
-            self.opened.extend(effects.openings().iter().cloned());
             for removed in effects.removals() {
                 self.opened.remove(removed);
             }
+            self.opened.extend(effects.openings().iter().cloned());
             for derivation in effects.derivations() {
                 self.held.remove(derivation.predecessor());
                 let left = derivation
                     .rows()
                     .iter()
-                    .map(|row| {
+                    .map(|(row, share)| {
                         let intervals = row.intervals().unwrap_or_else(|| unreachable!());
                         let state = ObjectStateKey::milestone(
                             derivation.predecessor().key().clone(),
                             intervals,
                         );
                         self.held.insert(state.clone(), row.clone());
-                        state
+                        (state, *share)
                     })
                     .collect();
                 self.derived
@@ -119,3 +139,7 @@ impl WriteOwnership {
         }
     }
 }
+
+/// A milestone state one change left, with the Valid Time of the part of it
+/// the changed state became: the whole row where none.
+type Part = (ObjectStateKey, Option<TemporalInterval>);

@@ -1,0 +1,72 @@
+//! Merging: the rows one write produces for one object joined where they
+//! continue one another, before any of them is given an address.
+
+use crate::model::{EntityMetadata, MemberPosition};
+use crate::temporal_read::{TemporalInterval, TemporalIntervals, is_endpoint};
+use crate::value::{EntityRow, Value};
+
+/// One row a write produces for its object, complete and stamped: a piece
+/// of the predecessor at `reached` among the write's reached predecessors,
+/// or of the pending opening it composes over where none, and whether it
+/// keeps that owned predecessor's address.
+#[derive(Debug)]
+pub(super) struct Produced {
+    pub(super) row: EntityRow,
+    pub(super) reached: Option<usize>,
+    pub(super) keeps: bool,
+}
+
+impl Produced {
+    pub(super) fn valid(&self) -> Option<TemporalInterval> {
+        self.row
+            .intervals()
+            .and_then(TemporalIntervals::valid_interval)
+    }
+}
+
+/// `produced` as the runs they merge into, in Valid-Time order: two rows
+/// are one run where one starts where the other ends, both stand at one
+/// Transaction-Time interval, and every member each stores beside its key
+/// and endpoints is known and equal. A Transaction-Time-only object's rows
+/// merge with nothing.
+pub(super) fn runs(entity: EntityMetadata<'_>, mut produced: Vec<Produced>) -> Vec<Vec<Produced>> {
+    if produced.iter().any(|produced| produced.valid().is_none()) {
+        return produced
+            .into_iter()
+            .map(|produced| vec![produced])
+            .collect();
+    }
+    produced.sort_by_key(|produced| produced.valid().map(|valid| valid.start()));
+    produced
+        .into_iter()
+        .fold(Vec::<Vec<Produced>>::new(), |mut runs, next| {
+            match runs.last_mut() {
+                Some(run) if continues(entity, &run[run.len() - 1], &next) => run.push(next),
+                _ => runs.push(vec![next]),
+            }
+            runs
+        })
+}
+
+/// Whether `next` continues `previous` as one row.
+fn continues(entity: EntityMetadata<'_>, previous: &Produced, next: &Produced) -> bool {
+    let tx = |produced: &Produced| produced.row.intervals().map(TemporalIntervals::tx_interval);
+    let meets = previous
+        .valid()
+        .zip(next.valid())
+        .is_some_and(|(before, after)| before.meets(after));
+    meets
+        && tx(previous) == tx(next)
+        && known(entity, &previous.row).is_some_and(|state| Some(state) == known(entity, &next.row))
+}
+
+/// The value `row` stores for each member of `entity` beside its key and
+/// endpoints, in member order; none where one is not known until the
+/// database writes it, as a member an insertion left to its default.
+fn known<'r>(entity: EntityMetadata<'_>, row: &'r EntityRow) -> Option<Vec<&'r Value>> {
+    (0..entity.attributes().count())
+        .map(MemberPosition::new)
+        .filter(|&member| !entity.member(member).is_primary_key() && !is_endpoint(entity, member))
+        .map(|member| row.get(member))
+        .collect()
+}

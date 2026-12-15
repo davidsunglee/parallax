@@ -347,13 +347,36 @@ for an inserted one). `until` is optional, and a `Price` insert answers
 `Inserted<Price>`, with no milestone accessors: the milestone it opens is
 stamped at flush.
 
+A write backed by a read starts at the Valid-Time instant the read stood at,
+whatever the start of the row it returned, so to amend from June, read as of
+June:
+
+```rust
+let price = tx.find(Price::filter(|p| p.sku.eq(sku)).valid_time(AsOf(june))).one().await?;
+tx.amend(price.edit(|p| p.amount.set(amount))).until(september).await?;
+// the row read, valid [april, december), becomes [april, june) as it was,
+// [june, september) with the new amount, and [september, december) as it was
+```
+
+A write backed by an inserted object starts at that insertion's
+`valid_from`. Core's
+[Observed writes span their requested extent](../../../core/spec/m-temporal-write.md#observed-writes-span-their-requested-extent)
+governs the split. A source read at Valid-Time `Latest` names no instant to
+start from, and a source an insertion no longer anchors names none either:
+each is refused as `write-instruction-invalid`, as is an `until` that does
+not follow the start. A source read at a finite Transaction-Time instant is
+`transaction-time-pin-read-only`.
+
 A Wire insert takes `.valid_from(..)` and `.until(..)` on any entity, judged
 when it is awaited with core's
 [window rules](../../../core/spec/m-unit-work.md#write-instruction-vocabulary):
 a bitemporal row needs `valid_from`, an entity without Valid Time takes
 neither, `until` needs `valid_from` and must follow it. Each is refused as
 `write-instruction-invalid`. A Wire row stating an endpoint such as `tx_start`
-is refused as `framework-owned-member-assigned`.
+is refused as `framework-owned-member-assigned`. A Wire `amend`, `replace` or
+`terminate` takes both too, judged the same way, and one backed by a read or
+an inserted object refuses `valid_from`, since its source supplies the
+start.
 
 ### What backs a write
 

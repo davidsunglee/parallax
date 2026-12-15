@@ -3,11 +3,13 @@
 //! transform leaves of a milestone it reaches.
 
 use crate::model::MemberPosition;
+use crate::temporal_read::{TemporalBound, TemporalInterval};
 use crate::value::EntityRow;
+use crate::value_types::Timestamp;
 
 /// One object's composed temporal writes: ordered, disjoint Coverage
 /// Segments, each assigning members over its extent or destroying the
-/// coverage there.
+/// coverage there. Outside every segment coverage is carried unchanged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoverageTransform {
     segments: Vec<CoverageSegment>,
@@ -15,16 +17,10 @@ pub(crate) struct CoverageTransform {
 
 #[derive(Debug, Clone, PartialEq)]
 struct CoverageSegment {
-    extent: CoverageExtent,
+    /// Where the segment applies: a Valid-Time window, or every milestone
+    /// of a Transaction-Time-only object where none.
+    extent: Option<TemporalInterval>,
     effect: SegmentEffect,
-}
-
-/// Where a segment applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CoverageExtent {
-    /// Every milestone of the object: a Transaction-Time-only object's one
-    /// extent.
-    WholeObject,
 }
 
 /// What a segment does over its extent.
@@ -47,84 +43,137 @@ impl SegmentEffect {
             Self::Destroy => EntityRow::default(),
         }
     }
+
+    fn assigned(&self) -> Option<&EntityRow> {
+        match self {
+            Self::Assign(row) | Self::Replace(row) => Some(row),
+            Self::Destroy => None,
+        }
+    }
+
+    /// This effect followed by `later` over the same extent: a later
+    /// assignment wins member by member and keeps a replacement one, and a
+    /// later replacement or destruction stands alone. Admission refuses an
+    /// assignment after a destruction it overlaps.
+    fn followed_by(&self, later: &Self) -> Self {
+        let overlaid = |held: &EntityRow, over: &EntityRow| {
+            let mut held = held.clone();
+            held.overlay(over);
+            held
+        };
+        match (self, later) {
+            (Self::Assign(held), Self::Assign(over)) => Self::Assign(overlaid(held, over)),
+            (Self::Replace(held), Self::Assign(over)) => Self::Replace(overlaid(held, over)),
+            _ => later.clone(),
+        }
+    }
 }
 
-/// One piece a transform leaves of a milestone it reaches: carried where it
-/// assigns nothing, changed by the members `assigned` states otherwise.
+/// One piece a transform leaves of a milestone it reaches: its Valid-Time
+/// coverage, none on a Transaction-Time-only object, carried where it
+/// assigns nothing and changed by the members `assigned` states otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Successor<'t> {
+    pub(crate) coverage: Option<TemporalInterval>,
     pub(crate) assigned: Option<&'t EntityRow>,
 }
 
-/// An assignment composed after a destruction it overlaps, which no write
-/// means: no assignment resurrects coverage that is going away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Incompatible;
-
 impl CoverageTransform {
-    /// The transform of a write of a Transaction-Time-only object, which
-    /// does `effect` to the whole object.
-    pub(crate) fn whole(effect: SegmentEffect) -> Self {
+    /// The transform of one write that does `effect` over the Valid-Time
+    /// `window`, or to the whole of a Transaction-Time-only object where
+    /// none.
+    pub(crate) fn over(window: Option<TemporalInterval>, effect: SegmentEffect) -> Self {
         Self {
             segments: vec![CoverageSegment {
-                extent: CoverageExtent::WholeObject,
+                extent: window,
                 effect,
             }],
         }
     }
 
-    /// This transform followed by `later`, in authored order: a later
-    /// assignment wins member by member and keeps a replacement one, and a
-    /// destruction supersedes what it covers.
-    ///
-    /// # Errors
-    ///
-    /// [`Incompatible`] where `later` assigns over coverage this transform
-    /// destroys.
-    pub(crate) fn followed_by(self, later: Self) -> Result<Self, Incompatible> {
-        let composed = self
+    /// This transform followed by `later`, in authored order: where their
+    /// extents overlap, `later`'s effect follows this one's, and outside the
+    /// overlap each keeps its own.
+    pub(crate) fn followed_by(self, later: Self) -> Self {
+        later
             .segments
             .into_iter()
-            .zip(later.segments)
-            .map(|(earlier, later)| {
-                let effect = match (earlier.effect, later.effect) {
-                    (SegmentEffect::Destroy, SegmentEffect::Destroy) => SegmentEffect::Destroy,
-                    (SegmentEffect::Destroy, _) => return Err(Incompatible),
-                    (_, SegmentEffect::Destroy) => SegmentEffect::Destroy,
-                    (SegmentEffect::Assign(mut held), SegmentEffect::Assign(over)) => {
-                        held.overlay(&over);
-                        SegmentEffect::Assign(held)
-                    }
-                    (
-                        SegmentEffect::Assign(mut held) | SegmentEffect::Replace(mut held),
-                        SegmentEffect::Replace(over),
-                    )
-                    | (SegmentEffect::Replace(mut held), SegmentEffect::Assign(over)) => {
-                        held.overlay(&over);
-                        SegmentEffect::Replace(held)
-                    }
-                };
-                Ok(CoverageSegment {
-                    extent: earlier.extent,
+            .fold(self, |composed, segment| composed.then(&segment))
+    }
+
+    fn then(self, later: &CoverageSegment) -> Self {
+        let Some(window) = later.extent else {
+            return Self::over(None, self.segments[0].effect.followed_by(&later.effect));
+        };
+        let mut composed = Vec::new();
+        // Where the part of the window no earlier segment reaches resumes.
+        let mut cursor = TemporalBound::At(window.start());
+        let rest = |composed: &mut Vec<CoverageSegment>, cursor: TemporalBound| {
+            if let Some(stretch) = cursor
+                .instant()
+                .and_then(|from| TemporalInterval::nonempty(from, window.end()))
+            {
+                composed.push(CoverageSegment {
+                    extent: Some(stretch),
+                    effect: later.effect.clone(),
+                });
+            }
+        };
+        for segment in self.segments {
+            let extent = segment.extent.unwrap_or_else(|| unreachable!());
+            let Some(overlap) = extent.intersection(window) else {
+                if window.end() <= TemporalBound::At(extent.start()) {
+                    rest(&mut composed, cursor);
+                    cursor = window.end();
+                }
+                composed.push(segment);
+                continue;
+            };
+            let piece = |start: Timestamp, end: TemporalBound, effect: SegmentEffect| {
+                TemporalInterval::nonempty(start, end).map(|extent| CoverageSegment {
+                    extent: Some(extent),
                     effect,
                 })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self { segments: composed })
+            };
+            composed.extend(piece(
+                extent.start(),
+                TemporalBound::At(window.start()),
+                segment.effect.clone(),
+            ));
+            composed.extend(cursor.instant().and_then(|from| {
+                piece(
+                    from,
+                    TemporalBound::At(overlap.start()),
+                    later.effect.clone(),
+                )
+            }));
+            composed.push(CoverageSegment {
+                extent: Some(overlap),
+                effect: segment.effect.followed_by(&later.effect),
+            });
+            composed.extend(
+                window
+                    .end()
+                    .instant()
+                    .and_then(|end| piece(end, extent.end(), segment.effect.clone())),
+            );
+            cursor = overlap.end();
+        }
+        rest(&mut composed, cursor);
+        Self { segments: composed }
     }
 
     /// Whether some segment assigns `member`.
     pub(crate) fn assigns(&self, member: MemberPosition) -> bool {
         self.segments.iter().any(|segment| {
-            matches!(
-                &segment.effect,
-                SegmentEffect::Assign(assigned) | SegmentEffect::Replace(assigned)
-                    if assigned.members().contains(member)
-            )
+            segment
+                .effect
+                .assigned()
+                .is_some_and(|assigned| assigned.members().contains(member))
         })
     }
 
-    /// Whether the transform destroys every extent it names, as a
+    /// Whether every segment destroys the coverage it names, as a
     /// termination does.
     pub(crate) fn destroys(&self) -> bool {
         self.segments
@@ -132,20 +181,79 @@ impl CoverageTransform {
             .all(|segment| segment.effect == SegmentEffect::Destroy)
     }
 
-    /// The successors the transform leaves of a milestone it reaches, in
-    /// Valid-Time order: none where it destroys the milestone.
-    pub(crate) fn successors(&self) -> Vec<Successor<'_>> {
+    /// Each segment's Valid-Time extent, none for a Transaction-Time-only
+    /// object's, and whether it replaces.
+    pub(crate) fn extents(&self) -> impl Iterator<Item = (Option<TemporalInterval>, bool)> + '_ {
+        self.segments.iter().map(|segment| {
+            (
+                segment.extent,
+                matches!(segment.effect, SegmentEffect::Replace(_)),
+            )
+        })
+    }
+
+    /// Whether some segment reaches a milestone covering `coverage`, none
+    /// on a Transaction-Time-only object.
+    pub(crate) fn reaches(&self, coverage: Option<TemporalInterval>) -> bool {
         self.segments
             .iter()
-            .filter_map(|segment| match (segment.extent, &segment.effect) {
-                (CoverageExtent::WholeObject, SegmentEffect::Destroy) => None,
-                (
-                    CoverageExtent::WholeObject,
-                    SegmentEffect::Assign(assigned) | SegmentEffect::Replace(assigned),
-                ) => Some(Successor {
-                    assigned: Some(assigned),
-                }),
+            .any(|segment| match (segment.extent, coverage) {
+                (Some(extent), Some(coverage)) => extent.overlaps(coverage),
+                _ => true,
             })
-            .collect()
+    }
+
+    /// The nonempty pieces a milestone covering `coverage` becomes, in
+    /// Valid-Time order, none on a Transaction-Time-only object: carried
+    /// outside every segment, changed where one assigns, and absent where
+    /// one destroys.
+    pub(crate) fn successors(&self, coverage: Option<TemporalInterval>) -> Vec<Successor<'_>> {
+        let Some(coverage) = coverage else {
+            return self
+                .segments
+                .iter()
+                .filter_map(|segment| segment.effect.assigned())
+                .map(|assigned| Successor {
+                    coverage: None,
+                    assigned: Some(assigned),
+                })
+                .collect();
+        };
+        let carried = |start: Timestamp, end: TemporalBound| {
+            TemporalInterval::nonempty(start, end).map(|piece| Successor {
+                coverage: Some(piece),
+                assigned: None,
+            })
+        };
+        let (mut successors, cursor) = self
+            .segments
+            .iter()
+            .filter_map(|segment| {
+                let overlap = segment.extent.unwrap_or_else(|| unreachable!());
+                overlap
+                    .intersection(coverage)
+                    .map(|overlap| (overlap, segment.effect.assigned()))
+            })
+            .fold(
+                (Vec::new(), TemporalBound::At(coverage.start())),
+                |(mut successors, cursor), (overlap, assigned)| {
+                    successors.extend(
+                        cursor
+                            .instant()
+                            .and_then(|from| carried(from, TemporalBound::At(overlap.start()))),
+                    );
+                    successors.extend(assigned.map(|assigned| Successor {
+                        coverage: Some(overlap),
+                        assigned: Some(assigned),
+                    }));
+                    (successors, overlap.end())
+                },
+            );
+        successors.extend(
+            cursor
+                .instant()
+                .and_then(|from| carried(from, coverage.end())),
+        );
+        successors
     }
 }

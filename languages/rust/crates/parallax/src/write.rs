@@ -283,8 +283,14 @@ pub enum WriteLicense<R: Representation> {
 
 impl<R: Representation> WriteLicense<R> {
     /// Admits a write under this license on `context`'s attempt, doing what
-    /// `intent` says to the object the license addresses.
-    async fn write(self, context: &TxnContext, intent: WriteIntent<'_>) -> Result<(), Error> {
+    /// `intent` says to the object the license addresses over the
+    /// Valid-Time `window` the request states.
+    async fn write(
+        self,
+        context: &TxnContext,
+        window: Window,
+        intent: WriteIntent<'_>,
+    ) -> Result<(), Error> {
         let root = context.root();
         match self {
             Self::SourceBacked(node) => {
@@ -293,7 +299,12 @@ impl<R: Representation> WriteLicense<R> {
                 let source = Source::new(node.root(), node.origin(), node.entity(), &carried, pin);
                 context
                     .attempt()
-                    .write(root.runtime(), WriteEvidence::Source(source), intent)
+                    .write(
+                        root.runtime(),
+                        WriteEvidence::Source(source),
+                        window,
+                        intent,
+                    )
                     .await
             }
             Self::CallerConditioned(StatedTarget {
@@ -310,7 +321,7 @@ impl<R: Representation> WriteLicense<R> {
                 };
                 context
                     .attempt()
-                    .write(root.runtime(), evidence, intent)
+                    .write(root.runtime(), evidence, window, intent)
                     .await
             }
         }
@@ -490,6 +501,9 @@ impl<R: Representation> Replacement<R> {
 
 type Pending<'t, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 't>>;
 
+/// The Valid-Time start and end a request states.
+type Window = (Option<Timestamp>, Option<Timestamp>);
+
 /// The state of an insertion of a bitemporal entity that states no
 /// Valid-Time start yet, which cannot be awaited: give the start with
 /// `.valid_from(..)`.
@@ -508,7 +522,7 @@ pub struct Insert<'t, P, S = Ready> {
     context: &'t TxnContext,
     payload: P,
     /// The Valid-Time start and end the request states.
-    window: (Option<Timestamp>, Option<Timestamp>),
+    window: Window,
     state: PhantomData<fn() -> S>,
 }
 
@@ -565,6 +579,7 @@ impl Insert<'_, WireRow, Ready> {
 pub struct Amend<'t, R: Representation> {
     context: &'t TxnContext,
     edit: Edit<R>,
+    window: Window,
 }
 
 /// A replacement not yet admitted, which awaiting admits.
@@ -572,6 +587,7 @@ pub struct Amend<'t, R: Representation> {
 pub struct Replace<'t, R: Representation> {
     context: &'t TxnContext,
     replacement: Replacement<R>,
+    window: Window,
 }
 
 /// A deletion not yet admitted, which awaiting admits.
@@ -586,7 +602,48 @@ pub struct Delete<'t, R: Representation> {
 pub struct Terminate<'t, R: Representation> {
     context: &'t TxnContext,
     license: WriteLicense<R>,
+    window: Window,
 }
+
+/// Bounds a write of an existing object's Valid Time: offered on a
+/// bitemporal entity's struct, and on a Wire write, whose entity the write
+/// judges when it is awaited.
+macro_rules! valid_time_window {
+    ($request:ident) => {
+        impl<T: Entity> $request<'_, T>
+        where
+            T::FrameworkOwned: Bitemporal,
+        {
+            /// The write ending before `instant`, which follows the
+            /// Valid-Time instant its source stands at, rather than
+            /// reaching without end.
+            pub fn until(mut self, instant: Timestamp) -> Self {
+                self.window.1 = Some(instant);
+                self
+            }
+        }
+
+        impl $request<'_, Wire> {
+            /// The write starting at `instant`, which only a write its
+            /// source does not start may state.
+            pub fn valid_from(mut self, instant: Timestamp) -> Self {
+                self.window.0 = Some(instant);
+                self
+            }
+
+            /// The write ending before `instant`, which its entity must
+            /// declare Valid Time for and which follows the write's start.
+            pub fn until(mut self, instant: Timestamp) -> Self {
+                self.window.1 = Some(instant);
+                self
+            }
+        }
+    };
+}
+
+valid_time_window!(Amend);
+valid_time_window!(Replace);
+valid_time_window!(Terminate);
 
 /// A representation that carries non-temporal objects, which `delete`
 /// removes: a non-temporal entity's struct, or a Wire row, whose entity the
@@ -644,6 +701,7 @@ impl TxnContext {
         Amend {
             context: self,
             edit,
+            window: (None, None),
         }
     }
 
@@ -657,6 +715,7 @@ impl TxnContext {
         Replace {
             context: self,
             replacement: replacement.into(),
+            window: (None, None),
         }
     }
 
@@ -680,6 +739,7 @@ impl TxnContext {
         Terminate {
             context: self,
             license: license.into_license(),
+            window: (None, None),
         }
     }
 
@@ -765,7 +825,7 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
             let Edit { license, draft } = self.edit;
             let intent =
                 WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
-            license.write(self.context, intent).await
+            license.write(self.context, self.window, intent).await
         })
     }
 }
@@ -779,7 +839,7 @@ impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
             let Replacement { license, row } = self.replacement;
             let root = self.context.root();
             let intent = WriteIntent::Replace(Box::new(move |entity| row(root, entity)));
-            license.write(self.context, intent).await
+            license.write(self.context, self.window, intent).await
         })
     }
 }
@@ -789,7 +849,11 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { self.license.write(self.context, WriteIntent::Delete).await })
+        Box::pin(async move {
+            self.license
+                .write(self.context, (None, None), WriteIntent::Delete)
+                .await
+        })
     }
 }
 
@@ -800,7 +864,7 @@ impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
             self.license
-                .write(self.context, WriteIntent::Terminate)
+                .write(self.context, self.window, WriteIntent::Terminate)
                 .await
         })
     }

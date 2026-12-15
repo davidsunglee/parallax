@@ -235,6 +235,11 @@ impl<'w> core::marker::UnsafeUnpin for parallax::WireMember<'w>
 impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireMember<'w>
 impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireMember<'w>
 pub struct parallax::Amend<'t, R: parallax::Representation>
+impl parallax::Amend<'_, parallax::Wire>
+pub fn parallax::Amend<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Amend<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+impl<T: parallax::Entity> parallax::Amend<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Amend<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Amend<'t, R>
 pub type parallax::Amend<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Amend<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
@@ -874,6 +879,11 @@ impl core::marker::UnsafeUnpin for parallax::RegistrationIssue
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::RegistrationIssue
 impl core::panic::unwind_safe::UnwindSafe for parallax::RegistrationIssue
 pub struct parallax::Replace<'t, R: parallax::Representation>
+impl parallax::Replace<'_, parallax::Wire>
+pub fn parallax::Replace<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Replace<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+impl<T: parallax::Entity> parallax::Replace<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Replace<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Replace<'t, R>
 pub type parallax::Replace<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Replace<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
@@ -1037,6 +1047,11 @@ impl<R> core::marker::UnsafeUnpin for parallax::StatedTarget<R>
 impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::StatedTarget<R>
 impl<R> core::panic::unwind_safe::UnwindSafe for parallax::StatedTarget<R>
 pub struct parallax::Terminate<'t, R: parallax::Representation>
+impl parallax::Terminate<'_, parallax::Wire>
+pub fn parallax::Terminate<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Terminate<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+impl<T: parallax::Entity> parallax::Terminate<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Terminate<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Terminate<'t, R>
 pub type parallax::Terminate<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Terminate<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>

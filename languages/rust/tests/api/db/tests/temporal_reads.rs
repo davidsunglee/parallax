@@ -594,14 +594,9 @@ async fn a_stored_start_at_infinity_is_no_milestone_s() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bitemporal_object_and_a_flushed_insertion_are_not_yet_written() {
+async fn a_flushed_insertion_is_not_yet_written_through() {
     let database = database().await;
     let db = connect(&database).await.using_database_login();
-    let price = db
-        .find(Price::filter(|p| p.id.eq(1)).valid_time(AsOf(at("2024-03-01T00:00:00Z"))))
-        .one()
-        .await
-        .unwrap();
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
     db.transact(async |tx| {
         let inserted = tx
@@ -614,10 +609,6 @@ async fn a_bitemporal_object_and_a_flushed_insertion_are_not_yet_written() {
         tx.find(Balance::filter(|b| b.id.eq(3))).one().await?;
         assert_eq!(
             failure(tx.amend(inserted.edit(|b| b.amount.set(1))).await),
-            unsupported
-        );
-        assert_eq!(
-            failure(tx.amend(price.edit(|p| p.amount.set(1))).await),
             unsupported
         );
         Ok::<_, parallax::Error>(())
