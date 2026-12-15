@@ -24,7 +24,7 @@ note: required by a bound in `parallax::write::<impl TxnContext>::delete`
    |         L::Target: NontemporalRepresentation,
    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::delete`
 
-error[E0277]: this method reads, selects or ends a milestone, and the entity is not temporal
+error[E0277]: this method reads, selects, states or ends a milestone, and the entity is not temporal
   --> ui/a_removal_fits_its_entity_s_temporal_profile.rs:20:26
    |
 20 |     let _ = tx.terminate(wallet).await;
@@ -45,7 +45,7 @@ note: required by a bound in `parallax::write::<impl TxnContext>::terminate`
    |
    | impl TxnContext {
 ...
-   |     pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target>
+   |     pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target, L::Start>
    |     where
    |         L::Target: TemporalRepresentation,
    |                    ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::terminate`

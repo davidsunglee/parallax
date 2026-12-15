@@ -18,9 +18,10 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     /// where the entity is bitemporal.
     type Selection;
 
-    /// The state an insertion of the entity starts in: one that needs its
-    /// Valid-Time start where the entity is bitemporal.
-    type InsertStart;
+    /// The state a request stating its own Valid-Time start begins in, an
+    /// insertion's or a stated target's: one that needs that start where
+    /// the entity is bitemporal.
+    type ValidFromState;
 
     /// The values `entity`'s framework-owned members hold in a row:
     /// `value` reads a member's, and `intervals` are the milestone's where
@@ -43,7 +44,8 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
 /// Transaction-Time axis, which every temporal entity has.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "this method reads, selects or ends a milestone, and the entity is not temporal",
+    message = "this method reads, selects, states or ends a milestone, and the entity is not \
+               temporal",
     label = "an entity without `temporality = transaction_time` or `bitemporal`",
     note = "an entity declares its temporality in its header: `temporality = bitemporal`"
 )]
@@ -96,7 +98,7 @@ impl sealed::Sealed for UnversionedNontemporal {}
 
 impl FrameworkOwned for UnversionedNontemporal {
     type Selection = ValidTimeSelected;
-    type InsertStart = Ready;
+    type ValidFromState = Ready;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -121,7 +123,7 @@ impl sealed::Sealed for ExplicitVersion {}
 
 impl FrameworkOwned for ExplicitVersion {
     type Selection = ValidTimeSelected;
-    type InsertStart = Ready;
+    type ValidFromState = Ready;
 
     fn of(
         entity: EntityMetadata<'_>,
@@ -165,7 +167,7 @@ impl sealed::Sealed for TransactionTimeIntervals {}
 
 impl FrameworkOwned for TransactionTimeIntervals {
     type Selection = ValidTimeSelected;
-    type InsertStart = Ready;
+    type ValidFromState = Ready;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -190,7 +192,7 @@ impl sealed::Sealed for BitemporalIntervals {}
 
 impl FrameworkOwned for BitemporalIntervals {
     type Selection = ValidTimeUnselected;
-    type InsertStart = NeedsValidFrom;
+    type ValidFromState = NeedsValidFrom;
 
     fn of(
         _: EntityMetadata<'_>,

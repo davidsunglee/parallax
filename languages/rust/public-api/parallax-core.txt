@@ -931,6 +931,27 @@ impl core::marker::Unpin for parallax_core::StatedKey
 impl core::marker::UnsafeUnpin for parallax_core::StatedKey
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StatedKey
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::StatedKey
+pub enum parallax_core::StatedRevision
+pub parallax_core::StatedRevision::TxStart(parallax_core::Timestamp)
+pub parallax_core::StatedRevision::Version(parallax_core::Version)
+impl core::clone::Clone for parallax_core::StatedRevision
+pub fn parallax_core::StatedRevision::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::StatedRevision
+impl core::cmp::PartialEq for parallax_core::StatedRevision
+pub fn parallax_core::StatedRevision::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::StatedRevision
+pub fn parallax_core::StatedRevision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::StatedRevision
+impl core::marker::StructuralPartialEq for parallax_core::StatedRevision
+impl core::marker::Forget for parallax_core::StatedRevision
+impl core::marker::Freeze for parallax_core::StatedRevision
+impl core::marker::Move for parallax_core::StatedRevision
+impl core::marker::Send for parallax_core::StatedRevision
+impl core::marker::Sync for parallax_core::StatedRevision
+impl core::marker::Unpin for parallax_core::StatedRevision
+impl core::marker::UnsafeUnpin for parallax_core::StatedRevision
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StatedRevision
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::StatedRevision
 pub enum parallax_core::StorageLayout
 pub parallax_core::StorageLayout::Columns
 pub parallax_core::StorageLayout::Document
@@ -1225,7 +1246,7 @@ pub parallax_core::WriteEvidence::Source(parallax_core::Source<'e>)
 pub parallax_core::WriteEvidence::Stated
 pub parallax_core::WriteEvidence::Stated::entity: parallax_core::EntityMetadata<'e>
 pub parallax_core::WriteEvidence::Stated::key: parallax_core::StatedKey
-pub parallax_core::WriteEvidence::Stated::version: parallax_core::Version
+pub parallax_core::WriteEvidence::Stated::revision: parallax_core::StatedRevision
 impl<'e> core::fmt::Debug for parallax_core::WriteEvidence<'e>
 pub fn parallax_core::WriteEvidence<'e>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'e> core::marker::Forget for parallax_core::WriteEvidence<'e>

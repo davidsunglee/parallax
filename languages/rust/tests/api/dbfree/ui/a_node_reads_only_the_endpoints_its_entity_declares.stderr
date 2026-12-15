@@ -1,4 +1,4 @@
-error[E0277]: this method reads, selects or ends a milestone, and the entity is not temporal
+error[E0277]: this method reads, selects, states or ends a milestone, and the entity is not temporal
   --> ui/a_node_reads_only_the_endpoints_its_entity_declares.rs:19:20
    |
 19 |     let _ = wallet.tx_start();
@@ -16,7 +16,7 @@ note: required by a bound in `Node::<T>::tx_start`
    |         T::FrameworkOwned: Temporal,
    |                            ^^^^^^^^ required by this bound in `Node::<T>::tx_start`
 
-error[E0277]: this method reads, selects or ends a milestone, and the entity is not temporal
+error[E0277]: this method reads, selects, states or ends a milestone, and the entity is not temporal
   --> ui/a_node_reads_only_the_endpoints_its_entity_declares.rs:20:20
    |
 20 |     let _ = wallet.temporal_pin();

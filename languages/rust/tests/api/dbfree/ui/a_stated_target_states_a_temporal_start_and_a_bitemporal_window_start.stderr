@@ -1,0 +1,111 @@
+error[E0277]: this method reads, selects, states or ends a milestone, and the entity is not temporal
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:29:13
+   |
+29 |     let _ = Wallet::if_tx_start(1, seen);
+   |             ^^^^^^ an entity without `temporality = transaction_time` or `bitemporal`
+   |
+   = help: the trait `parallax::__private::Temporal` is not implemented for `parallax::__private::UnversionedNontemporal`
+   = note: an entity declares its temporality in its header: `temporality = bitemporal`
+note: required by a bound in `if_tx_start`
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   | pub trait StatedTargets: ConcreteEntity {
+...
+   |     fn if_tx_start(
+...
+   |         Self::FrameworkOwned: Temporal,
+   |                               ^^^^^^^^ required by this bound in `StatedTargets::if_tx_start`
+
+error[E0277]: `Amend<'_, Price, NeedsValidFrom>` is not a future
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:30:77
+   |
+30 |     let _ = tx.amend(Price::if_tx_start(1, seen).edit(|p| p.amount.set(1))).await;
+   |                                                                             ^^^^^ `Amend<'_, Price, NeedsValidFrom>` is not a future
+   |
+   = help: the trait `Future` is not implemented for `Amend<'_, Price, NeedsValidFrom>`
+   = note: Amend<'_, Price, NeedsValidFrom> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is implemented for `Amend<'_, R>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Amend<'_, Price, NeedsValidFrom>` to implement `IntoFuture`
+help: remove the `.await`
+   |
+30 -     let _ = tx.amend(Price::if_tx_start(1, seen).edit(|p| p.amount.set(1))).await;
+30 +     let _ = tx.amend(Price::if_tx_start(1, seen).edit(|p| p.amount.set(1)));
+   |
+
+error[E0277]: `Replace<'_, Price, NeedsValidFrom>` is not a future
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:31:86
+   |
+31 |     let _ = tx.replace(Price::if_tx_start(1, seen).with(Price { id: 1, amount: 1 })).await;
+   |                                                                                      ^^^^^ `Replace<'_, Price, NeedsValidFrom>` is not a future
+   |
+   = help: the trait `Future` is not implemented for `Replace<'_, Price, NeedsValidFrom>`
+   = note: Replace<'_, Price, NeedsValidFrom> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is implemented for `Replace<'_, R>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Replace<'_, Price, NeedsValidFrom>` to implement `IntoFuture`
+help: remove the `.await`
+   |
+31 -     let _ = tx.replace(Price::if_tx_start(1, seen).with(Price { id: 1, amount: 1 })).await;
+31 +     let _ = tx.replace(Price::if_tx_start(1, seen).with(Price { id: 1, amount: 1 }));
+   |
+
+error[E0277]: `Terminate<'_, Price, NeedsValidFrom>` is not a future
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:32:55
+   |
+32 |     let _ = tx.terminate(Price::if_tx_start(1, seen)).await;
+   |                                                       ^^^^^ `Terminate<'_, Price, NeedsValidFrom>` is not a future
+   |
+   = help: the trait `Future` is not implemented for `Terminate<'_, Price, NeedsValidFrom>`
+   = note: Terminate<'_, Price, NeedsValidFrom> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is implemented for `Terminate<'_, R>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Terminate<'_, Price, NeedsValidFrom>` to implement `IntoFuture`
+help: remove the `.await`
+   |
+32 -     let _ = tx.terminate(Price::if_tx_start(1, seen)).await;
+32 +     let _ = tx.terminate(Price::if_tx_start(1, seen));
+   |
+
+error[E0599]: no method named `until` found for struct `Terminate<'_, Price, NeedsValidFrom>` in the current scope
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:33:55
+   |
+33 |     let _ = tx.terminate(Price::if_tx_start(1, seen)).until(september);
+   |                                                       ^^^^^ method not found in `Terminate<'_, Price, NeedsValidFrom>`
+   |
+   = note: the method was found for
+           - `Terminate<'_, T>`
+           - `Terminate<'_, Wire>`
+
+error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Balance>` in the current scope
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:34:57
+   |
+34 |     let _ = tx.terminate(Balance::if_tx_start(1, seen)).valid_from(june);
+   |                                                         ^^^^^^^^^^ method not found in `Terminate<'_, Balance>`
+   |
+   = note: the method was found for
+           - `Terminate<'_, Wire>`
+           - `Terminate<'t, T, NeedsValidFrom>`
+
+error[E0599]: the method `until` exists for struct `Amend<'_, Balance>`, but its trait bounds were not satisfied
+  --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:35:79
+   |
+35 |     let _ = tx.amend(Balance::if_tx_start(1, seen).edit(|b| b.amount.set(1))).until(september);
+   |                                                                               ^^^^^ method cannot be called on `Amend<'_, Balance>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct TransactionTimeIntervals(Option<TemporalIntervals>);
+   | ----------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::TransactionTimeIntervals: parallax::__private::Bitemporal`

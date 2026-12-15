@@ -59,6 +59,15 @@ impl WriteOwnership {
             == Some(intervals)
     }
 
+    /// Whether a write of the attempt that completed after `read` changed
+    /// the milestone state `state`, whatever it left in its place; a write
+    /// that kept it unchanged did not.
+    pub(super) fn changed_since(&self, state: &ObjectStateKey, read: Stamp) -> bool {
+        self.derived
+            .get(state)
+            .is_some_and(|changes| changes.iter().any(|(changed, _)| read < *changed))
+    }
+
     /// The current rows a source that observed the milestone state `state`
     /// in a read at `read` continues into, each with the Valid Time of its
     /// part derived from that state, the whole row on a Transaction-Time-only

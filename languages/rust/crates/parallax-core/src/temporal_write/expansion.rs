@@ -45,19 +45,57 @@ pub(crate) struct TemporalWrite<'w> {
     pub(crate) instant: &'w dyn Fn() -> Timestamp,
 }
 
-/// A stored milestone a temporal write reaches: its complete row, why the
-/// write reaches it, and whether the attempt's record of the rows it opened
-/// holds it at its address and intervals.
+/// A stored milestone a temporal write reaches: what the write holds of
+/// it, why the write reaches it, and whether the attempt's record of the
+/// rows it opened holds it at its address and intervals.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Predecessor<'r> {
-    pub(crate) row: &'r EntityRow,
+    pub(crate) state: PredecessorState<'r>,
     pub(crate) role: ExpansionRole,
     pub(crate) owned: bool,
+}
+
+/// What a write holds of a predecessor.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PredecessorState<'r> {
+    /// Its complete stored row.
+    Row(&'r EntityRow),
+    /// The current milestone of a Transaction-Time-only object a readless
+    /// stated target names by the start its caller states, and no row: a
+    /// termination needs no cell of it but its key and that start.
+    StatedStart(TemporalIntervals),
+}
+
+impl<'r> PredecessorState<'r> {
+    fn intervals(self) -> TemporalIntervals {
+        match self {
+            Self::Row(row) => milestone(row),
+            Self::StatedStart(intervals) => intervals,
+        }
+    }
+
+    /// The stored row, which a readless stated target holds none of.
+    fn stored(self) -> Option<&'r EntityRow> {
+        match self {
+            Self::Row(row) => Some(row),
+            Self::StatedStart(_) => None,
+        }
+    }
+
+    /// The stored row a successor carries the cells of: a readless stated
+    /// target only terminates, producing no successor.
+    fn row(self) -> &'r EntityRow {
+        let stored = self.stored();
+        stored.unwrap_or_else(|| unreachable!("a readless target has no successor"))
+    }
 }
 
 /// Why a write reaches a predecessor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpansionRole {
+    /// The milestone a stated target's condition names, which the write
+    /// transforms first, its gate the caller's precondition.
+    Starting,
     /// The write's transform applies to it.
     Coverage,
     /// An earlier observation of coverage a later one describes, which the
@@ -89,7 +127,8 @@ enum Disposal {
 
 /// A predecessor the write settles a statement or a piece for.
 struct Reached<'r> {
-    row: &'r EntityRow,
+    state: PredecessorState<'r>,
+    role: ExpansionRole,
     starting: TemporalIntervals,
     disposal: Disposal,
 }
@@ -108,7 +147,8 @@ struct Left {
 }
 
 /// The steps and effects of `write` over the pending opening it edits, if
-/// any, over `predecessors`, validated observations first, and over the
+/// any, over `predecessors`, the milestones its conditions start from
+/// first in the order given, then validated observations, and over the
 /// `gaps` a replacement opens where no coverage stands.
 ///
 /// A predecessor the transform does not reach is left alone. One it leaves
@@ -150,17 +190,20 @@ pub(crate) fn expand(
             gap: false,
         })
         .collect::<Vec<_>>();
-    let ordered = predecessors
-        .iter()
-        .filter(|predecessor| predecessor.role == ExpansionRole::Validation)
-        .chain(
-            predecessors
-                .iter()
-                .filter(|predecessor| predecessor.role == ExpansionRole::Coverage),
-        );
+    let ordered = [
+        ExpansionRole::Starting,
+        ExpansionRole::Validation,
+        ExpansionRole::Coverage,
+    ]
+    .into_iter()
+    .flat_map(|role| {
+        predecessors
+            .iter()
+            .filter(move |predecessor| predecessor.role == role)
+    });
     let mut reached = Vec::new();
     for predecessor in ordered {
-        let starting = milestone(predecessor.row);
+        let starting = predecessor.state.intervals();
         let Some((disposal, pieces)) = disposition(write, predecessor, starting) else {
             continue;
         };
@@ -172,14 +215,15 @@ pub(crate) fn expand(
                 .into_iter()
                 .enumerate()
                 .map(|(place, successor)| Produced {
-                    row: piece(predecessor.row, successor, write.instant),
+                    row: piece(predecessor.state.row(), successor, write.instant),
                     reached: Some(index),
                     keeps: kept == Some(place),
                     gap: false,
                 }),
         );
         reached.push(Reached {
-            row: predecessor.row,
+            state: predecessor.state,
+            role: predecessor.role,
             starting,
             disposal,
         });
@@ -225,12 +269,13 @@ fn disposition<'t>(
     let coverage = starting.valid_interval();
     let successors = match predecessor.role {
         ExpansionRole::Validation => Vec::new(),
-        ExpansionRole::Coverage => {
+        ExpansionRole::Starting | ExpansionRole::Coverage => {
             if !write.transform.reaches(coverage) {
                 return None;
             }
             let successors = write.transform.successors(coverage);
-            if unchanged(predecessor.row, coverage, &successors) {
+            let stored = predecessor.state.stored();
+            if stored.is_some_and(|row| unchanged(row, coverage, &successors)) {
                 let guarded = !predecessor.owned && write.gate.is_some();
                 return guarded.then(|| (Disposal::Guard, Pieces::default()));
             }
@@ -373,16 +418,15 @@ fn settled(
     let transaction = TemporalDimension::TransactionTime;
     let tx_end = axis(transaction).unwrap_or_else(|| unreachable!()).end;
     let valid_start = axis(TemporalDimension::ValidTime).map(|axis| axis.start);
-    let on_shortfall = if write.gate.is_some() {
-        Shortfall::OptimisticLockConflict
-    } else {
-        Shortfall::StaleWrite
-    };
     let step = |own: &Reached<'_>| MilestoneStep {
         key: write.key.clone(),
         starting: own.starting,
         gate: write.gate,
-        on_shortfall,
+        on_shortfall: match (write.gate, own.role) {
+            (Some(_), ExpansionRole::Starting) => Shortfall::FailedPrecondition,
+            (Some(_), _) => Shortfall::OptimisticLockConflict,
+            (None, _) => Shortfall::StaleWrite,
+        },
     };
     let mut effects = Vec::new();
     let mut revisions = Vec::new();
@@ -403,7 +447,7 @@ fn settled(
                 removed.push(MilestoneTarget::of(write.key.clone(), &own.starting));
             }
             Disposal::Keep(into) => {
-                revisions.extend(revision(own.row, into).map(|(assigned, moved)| {
+                revisions.extend(revision(own.state.row(), into).map(|(assigned, moved)| {
                     let start = || valid_start.unwrap_or_else(|| unreachable!());
                     let moved = moved.map(|intervals| (start(), intervals));
                     PlannedStep::revision(step(own), assigned, moved)

@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, MemberPosition, PersistenceMode, SequencedKey, Temporality};
 use crate::planned_step::{ObjectStateKey, PlannedStep, Shortfall};
-use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId};
+use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::write_target;
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
@@ -83,13 +83,39 @@ pub enum WriteEvidence<'e> {
     /// An object a read or an insertion of this attempt published.
     Source(Source<'e>),
     /// The object of `entity` whose key is `key`, as it stands at the
-    /// `version` its caller states, which no read of this attempt need have
+    /// `revision` its caller states, which no read of this attempt need have
     /// observed.
     Stated {
         entity: EntityMetadata<'e>,
         key: StatedKey,
-        version: Version,
+        revision: StatedRevision,
     },
+}
+
+/// The revision a stated target's caller last observed its object at: a
+/// versioned object's version, or the Transaction-Time start of a temporal
+/// object's current milestone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedRevision {
+    Version(Version),
+    TxStart(Timestamp),
+}
+
+impl StatedRevision {
+    /// The authority a write under the revision holds, and what it
+    /// observed: a temporal target observed no milestone of its own.
+    fn authority(self) -> (WriteAuthority, Option<Observed>) {
+        match self {
+            Self::Version(version) => (WriteAuthority::VersionConditioned(version), None),
+            Self::TxStart(start) => (
+                WriteAuthority::TxStartConditioned(start),
+                Some(Observed {
+                    held: Vec::new(),
+                    scope: None,
+                }),
+            ),
+        }
+    }
 }
 
 /// The key value a stated target names its object by, as the surface it
@@ -180,6 +206,10 @@ enum WriteAuthority {
     /// The version its caller states the object stands at, which never
     /// changes: no read or completed write of this attempt replaces it.
     VersionConditioned(Version),
+    /// The Transaction-Time start its caller states a temporal object's
+    /// current milestone stands at where the write's window starts, which
+    /// never changes either.
+    TxStartConditioned(Timestamp),
 }
 
 impl WriteAuthority {
@@ -188,13 +218,24 @@ impl WriteAuthority {
     fn version(self) -> Option<Version> {
         match self {
             Self::StateObserved(version) | Self::VersionConditioned(version) => Some(version),
-            Self::UnversionedLocked => None,
+            Self::UnversionedLocked | Self::TxStartConditioned(_) => None,
             Self::InsertionAuthorized(_, version) => version,
         }
     }
 
     fn is_conditioned(self) -> bool {
-        matches!(self, Self::VersionConditioned(_))
+        matches!(
+            self,
+            Self::VersionConditioned(_) | Self::TxStartConditioned(_)
+        )
+    }
+
+    /// The Transaction-Time start a stated target's caller states.
+    fn stated_start(self) -> Option<Timestamp> {
+        match self {
+            Self::TxStartConditioned(start) => Some(start),
+            _ => None,
+        }
     }
 
     /// The insertion that licenses the write, where one does.
@@ -261,13 +302,47 @@ struct PendingWrite {
 
 /// The composed writes of one temporal object: what they do to its
 /// coverage, each milestone their sources observed in the order their
-/// writes were authored, and what each write claims. Writes an insertion
-/// authorized observed none: they edit its pending opening.
+/// writes were authored, what each write claims, and each starting row a
+/// Locking stated target's acquisition retained, in the order their calls
+/// read them. Writes an insertion authorized observed none: they edit its
+/// pending opening.
 #[derive(Debug, Clone)]
 struct TemporalChange {
     transform: CoverageTransform,
     held: Vec<Held>,
     claims: Vec<Claim>,
+    retained: Vec<Retained>,
+}
+
+/// The current milestone a Locking stated target's acquisition read whole
+/// under the shared lock, kept with its write as data, not evidence: its
+/// coverage reuses it while no write of the attempt completed since `read`
+/// has changed that milestone.
+#[derive(Debug, Clone)]
+struct Retained {
+    row: EntityRow,
+    read: Stamp,
+}
+
+/// A stated target's condition: the milestone holding its window's start,
+/// its current one on a Transaction-Time-only object, stands at the
+/// Transaction-Time start its caller states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Condition {
+    window: Option<TemporalInterval>,
+    start: Timestamp,
+}
+
+impl Condition {
+    /// Whether the stored milestone at `intervals` holds the condition's
+    /// window start, which any current milestone of an object without
+    /// Valid Time does.
+    fn reaches(self, intervals: &TemporalIntervals) -> bool {
+        match (self.window, intervals.valid_interval()) {
+            (Some(window), Some(valid)) => valid.contains(window.start()),
+            _ => true,
+        }
+    }
 }
 
 /// A milestone a source observed, complete, with the Valid Time of the part
@@ -281,21 +356,47 @@ struct Held {
 /// What one write of a temporal object claims: its Valid-Time window, none
 /// on a Transaction-Time-only object, whether it destroys coverage, the
 /// milestone state its source observed, none for a write an insertion
-/// authorized, and whether an insertion authorized it, so that it starts at
-/// that insertion's anchor.
+/// authorized or its caller stated, whether an insertion authorized it, so
+/// that it starts at that insertion's anchor, the Transaction-Time start a
+/// stated target's caller requires of the milestone holding the window's
+/// start, and the intervals of each milestone its source holds.
 #[derive(Debug, Clone, PartialEq)]
 struct Claim {
     window: Option<TemporalInterval>,
     destroys: bool,
     scope: Option<ObjectStateKey>,
     anchored: bool,
+    condition: Option<Timestamp>,
+    held: Vec<TemporalIntervals>,
 }
 
 impl Claim {
-    /// Whether `arriving` composes after this intent: no assignment follows
-    /// a destruction sharing its scope or window, and a destruction sharing
-    /// either with this intent states exactly its window.
+    /// Whether `arriving` composes after this intent. Between writes no
+    /// caller stated, no assignment follows a destruction sharing its scope
+    /// or window, and a destruction sharing either with this intent states
+    /// exactly its window. Where a caller stated either, the two compose
+    /// over one window only from one starting state, no assignment
+    /// following a destruction, and over disjoint windows only where
+    /// neither's source holds the other's start at another
+    /// Transaction-Time start than its caller states; never over any other
+    /// overlapping window.
     fn admits(&self, arriving: &Self) -> bool {
+        if self.condition.is_none() && arriving.condition.is_none() {
+            return self.observed_admits(arriving);
+        }
+        match (self.window, arriving.window) {
+            (held, window) if held == window => {
+                (!self.destroys || arriving.destroys)
+                    && arriving
+                        .starting(window)
+                        .is_some_and(|start| self.starting(window) == Some(start))
+            }
+            (Some(held), Some(window)) if held.overlaps(window) => false,
+            _ => self.agrees(arriving) && arriving.agrees(self),
+        }
+    }
+
+    fn observed_admits(&self, arriving: &Self) -> bool {
         let same_scope = arriving.scope.is_some() && self.scope == arriving.scope;
         let overlapping = match (self.window, arriving.window) {
             (Some(held), Some(arriving)) => held.overlaps(arriving),
@@ -307,6 +408,36 @@ impl Claim {
         } else {
             !(self.destroys && shared)
         }
+    }
+
+    /// The Transaction-Time start the write requires of the milestone
+    /// holding `window`'s start, its current one where none: its caller's,
+    /// or that of the milestone its source holds there; none for a write an
+    /// insertion authorized.
+    fn starting(&self, window: Option<TemporalInterval>) -> Option<Timestamp> {
+        self.condition
+            .or_else(|| self.held_at(window).map(|held| held.tx_interval().start()))
+    }
+
+    /// The milestone the write's source holds where `window` starts.
+    fn held_at(&self, window: Option<TemporalInterval>) -> Option<&TemporalIntervals> {
+        self.held
+            .iter()
+            .find(|held| match (window, held.valid_interval()) {
+                (Some(window), Some(valid)) => valid.contains(window.start()),
+                _ => true,
+            })
+    }
+
+    /// Whether `other`'s source holds no milestone where this write's
+    /// window starts at another Transaction-Time start than its caller
+    /// states, which no current coverage could satisfy.
+    fn agrees(&self, other: &Self) -> bool {
+        self.condition.is_none_or(|stated| {
+            other
+                .held_at(self.window)
+                .is_none_or(|held| held.tx_interval().start() == stated)
+        })
     }
 }
 
@@ -335,8 +466,34 @@ impl TemporalChange {
                 transform: self.transform.clone().followed_by(later.transform.clone()),
                 held,
                 claims: self.claims.iter().chain(&later.claims).cloned().collect(),
+                retained: self
+                    .retained
+                    .iter()
+                    .chain(&later.retained)
+                    .cloned()
+                    .collect(),
             }
         })
+    }
+
+    /// The distinct conditions the change's stated targets require, in the
+    /// order their callers stated them: writes over one window compose
+    /// only from one starting state, so each condition is one operation's.
+    fn conditions(&self) -> Vec<Condition> {
+        self.claims
+            .iter()
+            .filter_map(|claim| {
+                claim.condition.map(|start| Condition {
+                    window: claim.window,
+                    start,
+                })
+            })
+            .fold(Vec::new(), |mut conditions, condition| {
+                if !conditions.contains(&condition) {
+                    conditions.push(condition);
+                }
+                conditions
+            })
     }
 
     fn change(&self) -> Change {
@@ -516,6 +673,18 @@ impl<'e> Acquisition<'e> {
     /// The key values of the object whose row is read.
     pub(crate) fn key(&self) -> &[Value] {
         self.prepared.write.key.values()
+    }
+
+    /// The Valid-Time instant a bitemporal target's row is read at: the
+    /// start of its window.
+    pub(crate) fn valid_from(&self) -> Option<Timestamp> {
+        self.prepared
+            .write
+            .temporal
+            .as_ref()
+            .and_then(|temporal| temporal.claims.first())
+            .and_then(|claim| claim.window)
+            .map(|window| window.start())
     }
 }
 
@@ -748,21 +917,16 @@ impl UnitOfWork {
             WriteEvidence::Stated {
                 entity,
                 key,
-                version,
+                revision,
             } => {
                 let (key, judged) = keyed(
                     entity,
-                    || conditioned(entity, key),
+                    || conditioned(entity, key, revision),
                     || window(entity, named, valid_from, until),
                     intent,
                 )?;
-                (
-                    entity,
-                    key,
-                    judged,
-                    WriteAuthority::VersionConditioned(version),
-                    None,
-                )
+                let (authority, observed) = revision.authority();
+                (entity, key, judged, authority, observed)
             }
         };
         let Some(KeyedChange {
@@ -781,6 +945,11 @@ impl UnitOfWork {
                     destroys: effect == SegmentEffect::Destroy,
                     scope,
                     anchored: matches!(authority, WriteAuthority::InsertionAuthorized(..)),
+                    condition: authority.stated_start(),
+                    held: held
+                        .iter()
+                        .filter_map(|held| held.row.intervals().copied())
+                        .collect(),
                 };
                 let transform = CoverageTransform::over(window, effect);
                 (
@@ -789,6 +958,7 @@ impl UnitOfWork {
                         transform,
                         held,
                         claims: vec![claim],
+                        retained: Vec::new(),
                     }),
                 )
             }
@@ -941,15 +1111,8 @@ impl UnitOfWork {
     /// change in flight when its read was asked for and none taken since.
     pub(crate) fn buffer<'e>(&mut self, prepared: Prepared<'e>) -> Result<Buffered<'e>, Error> {
         let join = self.join(prepared.entity, &prepared.write)?;
-        let stands_in = || {
-            self.pending.iter().any(|pending| {
-                pending.key == prepared.write.key
-                    && pending.change != Change::Insert
-                    && pending.authority.version() == prepared.write.authority.version()
-            })
-        };
         let proved = prepared.proved_at.is_some() && prepared.proved_at == self.settled();
-        if prepared.participates && !proved && !stands_in() {
+        if prepared.participates && !proved && !self.stands_in(&prepared.write) {
             return Ok(Buffered::Unproven(Box::new(Acquisition {
                 prepared,
                 at: self.settled(),
@@ -959,35 +1122,80 @@ impl UnitOfWork {
         Ok(Buffered::Joined)
     }
 
+    /// Whether a pending write of the stored state `write` starts from
+    /// proves that state: a write of the same version, or a write of the
+    /// temporal object over exactly `write`'s window, which composition
+    /// admitted only from the same starting milestone. A write over
+    /// another window starts elsewhere.
+    fn stands_in(&self, write: &PendingWrite) -> bool {
+        self.pending
+            .iter()
+            .filter(|pending| pending.key == write.key && pending.change != Change::Insert)
+            .any(|pending| match (&pending.temporal, &write.temporal) {
+                (Some(pending), Some(arriving)) => pending.claims.iter().any(|held| {
+                    arriving
+                        .claims
+                        .iter()
+                        .any(|claim| claim.window == held.window)
+                }),
+                _ => pending.authority.version() == write.authority.version(),
+            })
+    }
+
     /// The write `acquisition` asked for, offered again once the read of its
-    /// stored row found `stored`: the version that row stands at, or none
-    /// where no row stands.
+    /// stored row found `stored`, the one row standing where its caller
+    /// addresses it: a temporal target's current milestone holding its
+    /// window's start, which the write retains as its starting row.
     ///
     /// # Errors
     ///
     /// `write-precondition-failed` of kind [`ErrorKind::Precondition`] where
-    /// no row stands at the version the caller states.
+    /// no row stands at the revision the caller states.
     pub(crate) fn proved(
         acquisition: Acquisition<'_>,
-        stored: Option<Version>,
+        stored: Option<EntityRow>,
     ) -> Result<Prepared<'_>, Error> {
-        let Acquisition { prepared, at } = acquisition;
-        let stated = prepared.write.authority.version();
-        if stored != stated {
-            let stated = stated.map_or(0, Version::get);
-            let found = stored.map_or_else(
-                || "no row stands".to_owned(),
-                |stored| format!("its row stands at version {stored}"),
-            );
-            return Err(Error::new(
-                ErrorKind::Precondition,
-                WRITE_PRECONDITION_FAILED,
-                format!(
-                    "the {} of key {} is written under version {stated}, its caller's, and {found}",
-                    prepared.entity.identity(),
-                    prepared.write.key,
-                ),
-            ));
+        let valid_from = acquisition.valid_from();
+        let Acquisition { mut prepared, at } = acquisition;
+        let (entity, key) = (prepared.entity, &prepared.write.key);
+        match prepared.write.authority {
+            WriteAuthority::TxStartConditioned(stated) => {
+                let start = stored
+                    .as_ref()
+                    .and_then(EntityRow::intervals)
+                    .map(|intervals| intervals.tx_interval().start());
+                let row = stored
+                    .filter(|_| start == Some(stated))
+                    .ok_or_else(|| stated_start_failed(entity, key, stated, valid_from, start))?;
+                let temporal = prepared.write.temporal.as_mut();
+                let change = temporal.unwrap_or_else(|| unreachable!("a target composes a change"));
+                change.retained.push(Retained {
+                    row,
+                    read: Stamp::now(),
+                });
+            }
+            authority => {
+                let stated = authority.version();
+                let stored = stored.and_then(|row| {
+                    entity
+                        .version_member()
+                        .and_then(|version| row.get(version))
+                        .and_then(Version::of)
+                });
+                if stored != stated {
+                    let stated = stated.map_or(0, Version::get);
+                    let found = stored.map_or_else(
+                        || "no row stands".to_owned(),
+                        |stored| format!("its row stands at version {stored}"),
+                    );
+                    return Err(precondition_failed(
+                        entity,
+                        key,
+                        &format!("version {stated}"),
+                        &found,
+                    ));
+                }
+            }
         }
         Ok(Prepared {
             proved_at: at,
@@ -1421,21 +1629,35 @@ fn profiled(entity: EntityMetadata<'_>, intent: &WriteIntent<'_>) -> Result<(), 
 }
 
 /// The object a stated target of `entity` names by `key`, refused where
-/// `entity` has no version its caller could state.
-fn conditioned(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ObjectKey, Error> {
+/// `entity` has no revision of the kind its caller states: an explicit
+/// version, or a temporal milestone's Transaction-Time start.
+fn conditioned(
+    entity: EntityMetadata<'_>,
+    key: StatedKey,
+    revision: StatedRevision,
+) -> Result<ObjectKey, Error> {
     let key = address(entity, key)?;
-    if entity.version_member().is_none() {
-        return Err(Error::new(
-            ErrorKind::Usage,
-            "write-instruction-invalid",
-            format!(
-                "{} has no version a caller could state, so no write can tell a change since \
-                 its caller's read: write it through a read of this transaction instead",
-                entity.identity()
-            ),
-        ));
-    }
-    Ok(key)
+    let temporal = entity.temporality() != Temporality::Nontemporal;
+    let why = match revision {
+        StatedRevision::Version(_) if entity.version_member().is_some() => return Ok(key),
+        StatedRevision::TxStart(_) if temporal => return Ok(key),
+        StatedRevision::Version(_) if temporal => {
+            "has no version a caller could state: a stated target of a temporal object states \
+             the Transaction-Time start of its current milestone"
+        }
+        StatedRevision::Version(_) => {
+            "has no version a caller could state, so no write can tell a change since its \
+             caller's read: write it through a read of this transaction instead"
+        }
+        StatedRevision::TxStart(_) => {
+            "is not temporal, so it has no Transaction-Time start a caller could state"
+        }
+    };
+    Err(Error::new(
+        ErrorKind::Usage,
+        "write-instruction-invalid",
+        format!("{} {why}", entity.identity()),
+    ))
 }
 
 /// Refuses a write to an entity whose persistence mode admits no write.
@@ -1536,6 +1758,54 @@ fn missing_target(entity: EntityMetadata<'_>, key: &ObjectKey) -> Error {
 
 const WRITE_PRECONDITION_FAILED: &str = "write-precondition-failed";
 
+/// The refusal of a write of the object `key` of `entity` whose caller
+/// states the revision `stated` and whose stored row `found` describes: the
+/// caller's failed precondition, which re-running the transaction states
+/// again.
+fn precondition_failed(
+    entity: EntityMetadata<'_>,
+    key: &ObjectKey,
+    stated: &str,
+    found: &str,
+) -> Error {
+    Error::new(
+        ErrorKind::Precondition,
+        WRITE_PRECONDITION_FAILED,
+        format!(
+            "the {} of key {key} is written under {stated}, its caller's, and {found}",
+            entity.identity(),
+        ),
+    )
+}
+
+/// The failed precondition of a stated target of the temporal object `key`
+/// whose caller states the Transaction-Time start `stated` for the current
+/// milestone holding `valid_from`, its one current milestone where none,
+/// and whose milestone there starts at `found` in Transaction Time, where
+/// one stands.
+fn stated_start_failed(
+    entity: EntityMetadata<'_>,
+    key: &ObjectKey,
+    stated: Timestamp,
+    valid_from: Option<Timestamp>,
+    found: Option<Timestamp>,
+) -> Error {
+    let milestone = valid_from.map_or_else(
+        || "current milestone".to_owned(),
+        |instant| format!("current milestone holding Valid-Time instant {instant}"),
+    );
+    let found = found.map_or_else(
+        || format!("no {milestone} stands"),
+        |start| format!("its {milestone} starts at {start} in Transaction Time"),
+    );
+    precondition_failed(
+        entity,
+        key,
+        &format!("Transaction-Time start {stated}"),
+        &found,
+    )
+}
+
 /// Holds `steps`, which own one affected-row count, to what they expect
 /// together, classifying a shortfall as their first step's authority and
 /// gate say: a gated step's is a detected concurrent write, which a later
@@ -1566,10 +1836,17 @@ pub(crate) fn enforce(
             Shortfall::StaleWrite => classified(ErrorKind::Conflict, "stale-write"),
             Shortfall::MissingTarget => classified(ErrorKind::Conflict, "missing-target"),
             Shortfall::FailedPrecondition => {
-                classified(ErrorKind::Precondition, WRITE_PRECONDITION_FAILED).noting(&format!(
-                    "its caller states version {}",
-                    first.starting_version().map_or(0, Version::get)
-                ))
+                let stated = first.starting_tx_start().map_or_else(
+                    || {
+                        format!(
+                            "version {}",
+                            first.starting_version().map_or(0, Version::get)
+                        )
+                    },
+                    |start| format!("Transaction-Time start {start}"),
+                );
+                classified(ErrorKind::Precondition, WRITE_PRECONDITION_FAILED)
+                    .noting(&format!("its caller states {stated}"))
             }
         }),
         std::cmp::Ordering::Greater => {
