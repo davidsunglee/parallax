@@ -5,7 +5,7 @@ grading: state
 compileEligibility:
   mode: run-only
   reason: query-result-dependent
-  note: "state-graded: each group is abandoned after its refusals, so no flush runs and no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+  note: "state-graded: the refusals leave no golden statement to compile against, and the reinsertion is graded on what its commit stores (m-case-format 'State-graded scenarios')"
 given:
   fixtures: true
 when:
@@ -57,14 +57,14 @@ when:
           entity: parallax.compatibility.CardPayment
           row: { id: 2 }
           expectError: write-evidence-already-claimed
-      note: "the card payment's removal is pending before a cash payment's insertion of its family key, and repeating the removal through the read is refused too"
+      note: "the card payment's removal is pending before a cash payment's reinsertion of its family key, which runs after it; repeating the removal through the read is refused too"
 then:
   units:
     stored: { outcome: rolledBack }
-    removed: { outcome: rolledBack }
+    removed: { outcome: committed }
   tableState:
     px:
       payment:
         - { id: 1, kind: card, amount: "100.00", card_network: Visa, tendered: null }
-        - { id: 2, kind: card, amount: "50.00", card_network: Amex, tendered: null }
+        - { id: 2, kind: cash, amount: "60.00", card_network: null, tendered: "60.00" }
         - { id: 3, kind: cash, amount: "20.00", card_network: null, tendered: "25.00" }

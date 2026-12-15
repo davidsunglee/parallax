@@ -13,8 +13,8 @@ from parallax.core._execution._unit_work._errors import (
     WriteEvidenceCode,
 )
 from parallax.core._execution._unit_work.claims import (
+    ClaimOutcome,
     ClaimScope,
-    ClaimVerdict,
     SettledEvidence,
     WriteIntent,
     claimed_object,
@@ -104,8 +104,8 @@ __all__ = [
     "WRITE_PRECONDITION_FAILED",
     "AdmittedWrite",
     "BufferOutcome",
+    "ClaimOutcome",
     "ClaimScope",
-    "ClaimVerdict",
     "Clock",
     "DatabaseLoginActor",
     "FlushTrigger",

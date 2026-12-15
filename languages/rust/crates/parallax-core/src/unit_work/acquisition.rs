@@ -428,10 +428,10 @@ impl AcquisitionSpan {
     /// `run`, an unbroken run of deferred writes, as the spans it forms, in
     /// order: each ends at the bound, before a write of another entity or
     /// lock decision, and before a write of an object it holds, as
-    /// `same_row` judges.
+    /// `same_object` judges.
     pub(super) fn formed(
         run: Vec<DeferredWrite>,
-        same_row: &impl Fn(&ObjectKey, &ObjectKey) -> bool,
+        same_object: &impl Fn(&ObjectKey, &ObjectKey) -> bool,
     ) -> impl Iterator<Item = Self> {
         run.into_iter()
             .fold(Vec::<Self>::new(), |mut spans, write| {
@@ -446,7 +446,7 @@ impl AcquisitionSpan {
                             && !span
                                 .writes
                                 .iter()
-                                .any(|held| same_row(&held.key, &write.key)) =>
+                                .any(|held| same_object(&held.key, &write.key)) =>
                     {
                         span.writes.push(write);
                     }

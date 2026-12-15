@@ -5,7 +5,7 @@ grading: state
 compileEligibility:
   mode: run-only
   reason: query-result-dependent
-  note: "state-graded: each group is abandoned after its refusals, so no flush runs and no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+  note: "state-graded: the refusals leave no golden statement to compile against, and the reinsertion is graded on what its commit stores (m-case-format 'State-graded scenarios')"
 given:
   fixtures: true
 when:
@@ -73,14 +73,14 @@ when:
           entity: parallax.compatibility.Account
           row: { id: 2 }
           expectError: write-evidence-already-claimed
-      note: "the stored row's removal is pending before the insertion of its key, and repeating the removal through the read is refused too, cancelling nothing"
+      note: "the stored row's removal is pending before the reinsertion of its key, which runs after it; repeating the removal through the read is refused too, cancelling nothing"
 then:
   units:
     stored: { outcome: rolledBack }
-    removed: { outcome: rolledBack }
+    removed: { outcome: committed }
   tableState:
     px:
       account:
         - { id: 1, owner: Ada, balance: "100.00", version: 1 }
-        - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+        - { id: 2, owner: Hopper, balance: "7.00", version: 1 }
         - { id: 3, owner: Grace, balance: "10.00", version: 1 }

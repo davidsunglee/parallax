@@ -2350,9 +2350,18 @@ _INDEPENDENT_OPENING_REASON: Final[str] = (
 
 _BESIDE_PENDING_INSERTION_REASON: Final[str] = (
     "a state-graded sequence of reads' writes refused beside a pending insertion of their "
-    "key, run through the public verbs by the run conformance lane and checked for "
-    "consistency by the reference harness; each refusal is the error its verb raises, so a "
-    "story here would repeat the case without adding developer surface"
+    "key, and a committed reinsertion of a removed key, run through the public verbs by the "
+    "run conformance lane and checked for consistency by the reference harness; each "
+    "refusal is the error its verb raises, so a story here would repeat the case without "
+    "adding developer surface"
+)
+
+_REINSERTION_REASON: Final[str] = (
+    "a buffered sequence that removes stored rows and inserts their keys again, graded on "
+    "what it stores or the order it sends by the run and compile conformance lanes and "
+    "checked by the reference harness; its developer spelling is a removal and an insert, "
+    "which stories already show, and `tests/api/test_reinsertion.py` writes it against a "
+    "real foreign key, so a story here would add no developer surface"
 )
 
 _NULL_TARGET_KEY_REASON: Final[str] = (
@@ -2513,6 +2522,10 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     **dict.fromkeys(
         (f"m-unit-work-{number:03d}" for number in range(121, 126)),
         _BESIDE_PENDING_INSERTION_REASON,
+    ),
+    **dict.fromkeys(
+        (f"m-unit-work-{number:03d}" for number in range(126, 129)),
+        _REINSERTION_REASON,
     ),
     "m-unit-work-073": _UNIQUE_VALUE_HAND_OFF_REASON,
     "m-unit-work-043": _TARGET_REPLACEMENT_TWIN_REASON,

@@ -21,9 +21,16 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.planned_step.keys import ObjectKey
 
 __all__ = [
+    "FamilyKey",
+    "family_key",
     "object_key",
     "resolve_object_key",
 ]
+
+type FamilyKey = tuple[AttributeIdentity, object]
+"""One object by its Inheritance Family's key: the family's primary-key
+Attribute and the value it holds, so two Entities of one family sharing a key
+value name one object and two unrelated Entities never do."""
 
 
 def object_key(
@@ -65,6 +72,16 @@ def resolve_object_key(
     (row,) = instruction.rows
     value = row.cell(attribute)
     return _identity(entity, attribute.name, _UNSTATED if value is row.selection.absent else value)
+
+
+def family_key(key: ObjectKey, families: inheritance.InheritanceFacet) -> FamilyKey:
+    """The object ``key`` names, by its Inheritance Family's key, whichever
+    concrete Entity of that family ``key`` names."""
+    position = families.entity(key.entity)
+    if position is None:  # pragma: no cover - the facet covers every accepted Entity
+        raise ValueError(f"{key.entity.canonical}: the model declares no such entity")
+    ((_, value),) = key.primary_key
+    return (position.primary_key.identity, value)
 
 
 _UNSTATED: Final = object()

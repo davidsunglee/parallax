@@ -858,10 +858,11 @@ class ComposedBitemporalOpening:
 
 @dataclass(frozen=True, slots=True)
 class PostRemovalInsert:
-    """An insert of an object whose earlier insertion an earlier pending write
-    removes completely, which executes only after everything authored before
-    it: an insert ordinarily runs ahead of every removal, and this one must
-    follow the one that clears its way."""
+    """A reinsertion: an insert of an object, by its Inheritance Family's key,
+    of which an earlier pending write removes a stored row or any coverage,
+    or whose pending opening composition ended. It executes only after
+    everything authored before it: an insert ordinarily runs ahead of every
+    removal, and this one must follow the one that clears its way."""
 
     insert: KeyedInsert | ComposedBitemporalOpening
 

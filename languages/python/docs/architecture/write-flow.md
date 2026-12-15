@@ -276,7 +276,10 @@ everything it opened is removed, or a later insertion of the object supersedes i
               │   insert                   open_insertion issues an InsertionIdentity,
               │                            superseding an earlier insertion's; a repeat
               │                            of a standing insertion → UsageError
-              │                            (write-value-already-stored)
+              │                            (write-value-already-stored); an insert of
+              │                            an object a pending write removes any of,
+              │                            by family key, is a reinsertion
+              │                            (→ PostRemovalInsert)
               │   insertion-authorized     resolve_insertion_authorized_write: refused
               │     write                  once that insertion no longer stands; takes
               │                            the claim scope its stored row has
@@ -354,10 +357,12 @@ allocator checks the live definition the statement returns before handing out th
 block. The answered value carries no Read Evidence, and no flush writes into it.
 
 `PostRemovalInsert` is not something admission builds while composing. It is the marker
-`composed_writes` wraps around an insert, or an opening composed over one, whose
-object's earlier insertion in this attempt the pending writes remove completely, so
-ordering can run it after that removal. State that existed before the attempt is never
-removed and reinserted this way.
+`composed_writes` wraps around a reinsertion: an insert, or an opening composed over
+one, of an object, by its family's key, of which a pending write removes a stored row,
+any Bitemporal coverage, or an earlier insertion, so ordering runs it after every write
+authored before it. Whether an insertion repeats one still standing is a separate
+question, answered per concrete Entity by `open_insertion` from the objects the pending
+writes remove whole.
 
 ### Symbols
 

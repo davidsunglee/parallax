@@ -22,8 +22,8 @@ from parallax.core.internal.planned_step.keys import (
 from parallax.core.internal.temporal_read import TimeInterval
 
 __all__ = [
+    "ClaimOutcome",
     "ClaimScope",
-    "ClaimVerdict",
     "SettledEvidence",
     "WriteIntent",
     "admits",
@@ -155,7 +155,7 @@ def claimed_object(scope: ClaimScope) -> ObjectKey:
     return scope if isinstance(scope, ObjectKey) else scope.object
 
 
-type ClaimVerdict = Literal["admit", "coalesce", "supersede", "deduplicate", "incompatible"]
+type ClaimOutcome = Literal["admit", "coalesce", "supersede", "deduplicate", "incompatible"]
 """What an arriving intent becomes against the intent a buffer already holds.
 
 ``admit`` — nothing claimed this scope yet. ``coalesce`` — the two assignments
@@ -186,7 +186,7 @@ def keyed_intent(instruction: PreparedKeyedInstruction) -> WriteIntent | None:
     return intent if window is None else WriteIntent(intent.kind, window)
 
 
-def admits(held: WriteIntent | None, arriving: WriteIntent) -> ClaimVerdict:
+def admits(held: WriteIntent | None, arriving: WriteIntent) -> ClaimOutcome:
     """What ``arriving`` becomes against the ``held`` claim at one scope, or
     against ``None`` where nothing claims that scope yet.
 

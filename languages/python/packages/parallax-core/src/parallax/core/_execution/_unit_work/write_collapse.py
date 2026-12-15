@@ -32,8 +32,8 @@ def collapse_writes(
     """Collapse adjacent compatible admitted writes, after no-op removal.
 
     A same-shape update run collapses only when every assigned value is uniform
-    across the whole run. Ineligible writes, including removal-dependent
-    inserts, remain barriers. Row order and distinct source evidence survive.
+    across the whole run. Ineligible writes, including
+    reinsertions, remain barriers. Row order and distinct source evidence survive.
     """
     result: list[OrderedWrite | PostRemovalInsert] = []
     candidates: list[KeyedInsert | LicensedWrite[UnversionedLocked]] = []

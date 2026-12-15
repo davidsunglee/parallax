@@ -468,7 +468,7 @@ class SourceRegistry:
         self,
         insert: KeyedInsert,
         *,
-        pending_removal: CoverageTransform | None,
+        pending_composition: CoverageTransform | None,
         removes_object: bool,
         insertion_advice: KeyedWriteRefusalAdvice | None,
     ) -> tuple[InsertionIdentity, bool]:
@@ -478,7 +478,7 @@ class SourceRegistry:
         (:meth:`~parallax.core._execution._unit_work._write_ownership.WriteOwnership.open_insertion`)."""
         return self._ownership.open_insertion(
             insert,
-            pending_removal=pending_removal,
+            pending_composition=pending_composition,
             removes_object=removes_object,
             insertion_advice=insertion_advice,
         )

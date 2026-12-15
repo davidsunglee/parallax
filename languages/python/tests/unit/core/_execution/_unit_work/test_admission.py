@@ -380,7 +380,8 @@ def test_discard_drops_the_buffer_and_leaves_the_registrys_insertions_alone() ->
 
 def _stored_insertion_across_two_rows() -> WriteAdmission:
     registry = source_registry(POSITION)
-    admission = _admitted(_position_insert(), registry=registry)
+    admission = _admitted(registry=registry)
+    admission.admit_insert(_position_insert(), insertion_advice=_OPENER)
     admission.drain_planned()
     split = TemporalRowCoordinates(ENTITY, (1,), (Finite(instant=JUN), PLANNED_INFINITY))
     tail = TemporalRowCoordinates(ENTITY, (1,), OPEN_BITEMPORAL_ENDS)
@@ -405,8 +406,8 @@ def test_a_composed_removal_reaches_the_whole_insertion_only_with_every_row(
     earlier: bool,
 ) -> None:
     # The later rectangle is destroyed first and the earlier one after it;
-    # only both together remove what the insertion opened, so only then does
-    # its next insertion follow the removal.
+    # only both together remove what the insertion opened, so only then is
+    # its next insertion no repeat.
     admission = _stored_insertion_across_two_rows()
     later = retained(rectangle(JUN, INFINITY, "1.00", tx_start=_INSERTED_AT))
     earlier_rectangle = retained(rectangle(FEB, JUN, "1.00", tx_start=_INSERTED_AT))
@@ -416,9 +417,12 @@ def test_a_composed_removal_reaches_the_whole_insertion_only_with_every_row(
             admission,
             observed_write("terminateUntil", earlier_rectangle, valid_from=FEB, until=JUN),
         )
-    _admit(admission, _position_insert())
-    reinsertion = admission.composed_writes()[-1]
-    assert isinstance(reinsertion, PostRemovalInsert) is earlier
+    if not earlier:
+        with pytest.raises(UsageError, match="amend the opener"):
+            admission.admit_insert(_position_insert(), insertion_advice=None)
+        return
+    admission.admit_insert(_position_insert(), insertion_advice=None)
+    assert isinstance(admission.composed_writes()[-1], PostRemovalInsert)
 
 
 # --------------------------------------------------------------------------- #
@@ -932,6 +936,17 @@ def test_a_read_authorized_write_beside_a_pending_insert_is_refused_and_changes_
     admission = _admitted(opening, meta=meta)
     _refused(admission, write())
     assert admission.composed_writes() == (opening,)
+
+
+def test_a_read_authorized_write_is_refused_only_while_an_insert_of_its_key_is_pending() -> None:
+    admission = _admitted(meta=_ACCOUNT)
+    nine = admission.admit_insert(_account_insert(9), insertion_advice=None)
+    _refused(admission, _account_observed(9, 3))
+    admission.admit_insert(_account_insert(10), insertion_advice=None)
+    _refused(admission, _account_observed(10, 3))
+    _admit(admission, _account_delete_through(nine))
+    _admit(admission, _account_observed(9, 3))
+    _refused(admission, _account_observed(10, 3))
 
 
 def test_a_target_beside_writes_of_other_states_of_its_object_is_refused() -> None:

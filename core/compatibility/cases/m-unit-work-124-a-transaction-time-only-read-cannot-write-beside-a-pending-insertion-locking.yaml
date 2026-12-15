@@ -5,7 +5,7 @@ grading: state
 compileEligibility:
   mode: run-only
   reason: query-result-dependent
-  note: "state-graded: each group is abandoned after its refusals, so no flush runs and no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+  note: "state-graded: the refusals leave no golden statement to compile against, and the reinsertion is graded on what its commit stores (m-case-format 'State-graded scenarios')"
 given:
   fixtures: true
 when:
@@ -84,15 +84,16 @@ when:
           row: { id: 2 }
           at: "2024-11-01T00:00:00.000000Z"
           expectError: write-evidence-already-claimed
-      note: "the stored milestone's close is pending before the insertion of its key, and repeating the termination through the read is refused too, cancelling nothing"
+      note: "the stored milestone's close is pending before the reinsertion of its key, which runs after it; repeating the termination through the read is refused too, cancelling nothing"
 then:
   units:
     stored: { outcome: rolledBack }
-    removed: { outcome: rolledBack }
+    removed: { outcome: committed }
   tableState:
     px:
       balance:
         - { bal_id: 1, acct_num: A, val: "100.00", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-06-01T00:00:00.000000Z" }
         - { bal_id: 1, acct_num: A, val: "150.00", in_z: "2024-06-01T00:00:00.000000Z", out_z: infinity }
-        - { bal_id: 2, acct_num: B, val: "200.00", in_z: "2024-02-01T00:00:00.000000Z", out_z: infinity }
+        - { bal_id: 2, acct_num: B, val: "200.00", in_z: "2024-02-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+        - { bal_id: 2, acct_num: H, val: "7.00", in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }
         - { bal_id: 3, acct_num: C, val: "50.00", in_z: "2024-03-01T00:00:00.000000Z", out_z: "2024-08-01T00:00:00.000000Z" }

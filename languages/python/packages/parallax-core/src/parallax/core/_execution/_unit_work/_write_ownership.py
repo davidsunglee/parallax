@@ -515,7 +515,7 @@ class WriteOwnership:
         self,
         insert: KeyedInsert,
         *,
-        pending_removal: CoverageTransform | None,
+        pending_composition: CoverageTransform | None,
         removes_object: bool,
         insertion_advice: KeyedWriteRefusalAdvice | None,
     ) -> tuple[InsertionIdentity, bool]:
@@ -529,7 +529,7 @@ class WriteOwnership:
         is pending. It is refused with the advice the standing insertion's
         opener supplied, and admitted where that opener supplied none.
         ``removes_object`` is whether a pending write removes a Non-Temporal or
-        Transaction-Time-Only object whole, and ``pending_removal`` what the
+        Transaction-Time-Only object whole, and ``pending_composition`` what the
         pending writes of a Bitemporal object do to its existing coverage. Once
         they remove everything the object's admissions left stored, or once
         composition ended its pending opening, the insert is a first opening
@@ -546,7 +546,7 @@ class WriteOwnership:
             if window is not None:
                 self._addresses[_address(target)] = record
             return identity, False
-        removed = self._removed_whole(record, pending_removal, removes_object)
+        removed = self._removed_whole(record, pending_composition, removes_object)
         if not removed and (record.pending_state == "opening" or record.has_stored_coverage):
             advice = record.insertion_advice
             if advice is not None:
@@ -671,7 +671,7 @@ class WriteOwnership:
     def _removed_whole(
         self,
         record: InsertionRecord,
-        pending_removal: CoverageTransform | None,
+        pending_composition: CoverageTransform | None,
         removes_object: bool,
     ) -> bool:
         """Whether the pending writes of ``record``'s object remove everything
@@ -690,9 +690,9 @@ class WriteOwnership:
             return False
         if record.valid_time_window is None:
             return removes_object
-        if pending_removal is None:
+        if pending_composition is None:
             return False
-        return self._removal_window(record).first_uncovered(_destroyed(pending_removal)) is None
+        return self._removal_window(record).first_uncovered(_destroyed(pending_composition)) is None
 
     def _removal_window(self, record: InsertionRecord) -> TimeInterval:
         """The Valid Time a removal of everything a Bitemporal ``record``'s

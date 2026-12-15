@@ -15,7 +15,7 @@ use crate::version::Version;
 
 use super::acquisition::{AcquisitionSpan, DeferredWrite};
 use super::ownership::WriteOwnership;
-use super::{Change, PendingWrite, UnitOfWork, same_row};
+use super::{Change, PendingWrite, UnitOfWork, same_family_object};
 
 impl UnitOfWork {
     /// Settles every buffered write into the flush's Write Plan, draining
@@ -47,8 +47,8 @@ impl UnitOfWork {
             write.hands_unique_value = hands_unique_value(entity, write);
         }
         let units = memberships(self.pending.drain(..));
-        let same_row = |left: &ObjectKey, right: &ObjectKey| {
-            same_row(model.entity_by_id(left.entity()), left, right)
+        let same_object = |left: &ObjectKey, right: &ObjectKey| {
+            same_family_object(model.entity_by_id(left.entity()), left, right)
         };
         let mut planned = Planned::default();
         for phase in phases(units, |unit| {
@@ -56,11 +56,11 @@ impl UnitOfWork {
         }) {
             for unit in phase {
                 match settled(model, unit, (&instant, &self.ownership))? {
-                    Settlement::Now(unit) => planned.settled(unit, same_row),
+                    Settlement::Now(unit) => planned.settled(unit, same_object),
                     Settlement::Deferred(write) => planned.deferred(*write),
                 }
             }
-            planned.close_phase(same_row);
+            planned.close_phase(same_object);
         }
         let plan = WritePlan {
             entries: planned.entries,
@@ -206,8 +206,8 @@ impl Planned {
     /// `unit` joins the open group once the run of deferred writes before
     /// it closes; a group that cannot take as many more writes, or already
     /// writes one of the unit's objects, closes first.
-    fn settled(&mut self, unit: SettledUnit, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
-        self.close_run(&same_row);
+    fn settled(&mut self, unit: SettledUnit, same_object: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
+        self.close_run(&same_object);
         let held = self
             .group
             .iter()
@@ -217,7 +217,7 @@ impl Planned {
             .group
             .iter()
             .flat_map(|held| &held.keys)
-            .any(|held| unit.keys.iter().any(|key| same_row(key, held)));
+            .any(|held| unit.keys.iter().any(|key| same_object(key, held)));
         if held + unit.writes.len() > WRITES_PER_GROUP || shares {
             self.close_group();
         }
@@ -232,15 +232,15 @@ impl Planned {
     }
 
     /// A mutation phase ends: no group or span crosses it.
-    fn close_phase(&mut self, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
-        self.close_run(&same_row);
+    fn close_phase(&mut self, same_object: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
+        self.close_run(&same_object);
         self.close_group();
     }
 
-    fn close_run(&mut self, same_row: &impl Fn(&ObjectKey, &ObjectKey) -> bool) {
+    fn close_run(&mut self, same_object: &impl Fn(&ObjectKey, &ObjectKey) -> bool) {
         let run = std::mem::take(&mut self.run);
         self.entries
-            .extend(AcquisitionSpan::formed(run, same_row).map(PlanEntry::Span));
+            .extend(AcquisitionSpan::formed(run, same_object).map(PlanEntry::Span));
     }
 
     fn close_group(&mut self) {
