@@ -14,13 +14,13 @@ pub(crate) fn literal(value: &Value) -> JsonValue {
     to_value(value).expect("a managed value serializes to a scalar")
 }
 
-/// An axis end as a case spells it: an instant's literal, or `infinity`.
+/// An axis endpoint as a case spells it: an instant's literal, or `infinity`.
 #[expect(
     clippy::expect_used,
-    reason = "an axis end serializes to a string, which every tree holds"
+    reason = "an axis endpoint serializes to a string, which every tree holds"
 )]
 pub(crate) fn bound(bound: TemporalBound) -> JsonValue {
-    to_value(&bound).expect("an axis end serializes to a scalar")
+    to_value(&bound).expect("an axis endpoint serializes to a scalar")
 }
 
 /// The managed value the authored literal `literal` spells for a member

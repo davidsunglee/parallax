@@ -75,7 +75,7 @@ pub(super) fn put_timestamp(
     Ok(IsNull::No)
 }
 
-/// An axis end, the open end as Postgres's `infinity`.
+/// An axis endpoint, the open end as Postgres's `infinity`.
 pub(super) fn put_temporal_bound(
     bound: TemporalBound,
     ty: &Type,

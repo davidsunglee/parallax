@@ -211,8 +211,9 @@ pub enum Bind {
     /// Values of one Neutral Type in order, a null among them binding SQL
     /// NULL, which the adapter binds as one array of that type's elements.
     Array(NeutralType, Vec<Value>),
-    /// An As-Of Axis's end, compared with or written to an end column,
-    /// which the adapter binds as its dialect stores the open end.
+    /// An As-Of Axis endpoint, compared with an end column or written to a
+    /// start or end column: a start always an instant, an end an instant or
+    /// the open end, which the adapter binds as its dialect stores it.
     TemporalBound(TemporalBound),
     /// As-Of Axis endpoints in order, one for each row a statement carries,
     /// which the adapter binds as one array of its dialect's timestamps,
