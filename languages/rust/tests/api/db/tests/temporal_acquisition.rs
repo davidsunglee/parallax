@@ -686,15 +686,16 @@ async fn a_replacement_through_a_pending_insertion_opens_past_its_window() {
     );
 }
 
-/// Inserts span 8 over January to March, then replaces it through May and
-/// terminates it through May, which removes all the insertion opened while
-/// the termination still reaches the stored coverage past its window.
+/// Inserts span `id` over January to March, then replaces it through May
+/// and terminates it through May, which removes all the insertion opened
+/// while the termination still reaches the stored coverage past its window.
 async fn insert_and_remove_past_its_window(
     tx: &parallax::TxnContext,
+    id: i64,
 ) -> Result<(), parallax::Error> {
     let inserted = tx
         .insert(Span {
-            id: 8,
+            id,
             amount: 1,
             label: "p".to_owned(),
         })
@@ -711,10 +712,13 @@ async fn insert_and_remove_past_its_window(
     Ok(())
 }
 
-/// Inserts span 8 afresh over January to April.
-async fn reinsert(tx: &parallax::TxnContext) -> Result<parallax::Inserted<Span>, parallax::Error> {
+/// Inserts span `id` afresh over January to April.
+async fn reinsert(
+    tx: &parallax::TxnContext,
+    id: i64,
+) -> Result<parallax::Inserted<Span>, parallax::Error> {
     tx.insert(Span {
-        id: 8,
+        id,
         amount: 4,
         label: "r".to_owned(),
     })
@@ -728,8 +732,8 @@ async fn a_reinsertion_after_a_removal_past_its_window_takes_edits_of_its_own_op
     let database = database().await;
     let db = connect(&database).await;
     db.transact(async |tx| {
-        insert_and_remove_past_its_window(tx).await?;
-        let reinserted = reinsert(tx).await?;
+        insert_and_remove_past_its_window(tx, 8).await?;
+        let reinserted = reinsert(tx, 8).await?;
         tx.amend(reinserted.edit(|s| s.amount.set(5)))
             .until(month(2))
             .await?;
@@ -760,9 +764,9 @@ async fn a_reinsertion_after_a_removal_past_its_window_follows_every_earlier_wri
     let db = connect(&database).await;
     db.transact(async |tx| {
         let remark = tx.find(Remark::filter(|r| r.id.eq(1))).one().await?;
-        insert_and_remove_past_its_window(tx).await?;
+        insert_and_remove_past_its_window(tx, 8).await?;
         tx.amend(remark.edit(|r| r.text.set("between"))).await?;
-        reinsert(tx).await?;
+        reinsert(tx, 8).await?;
         Ok::<_, parallax::Error>(())
     })
     .await
@@ -775,6 +779,43 @@ async fn a_reinsertion_after_a_removal_past_its_window_follows_every_earlier_wri
     );
     assert_eq!(
         current(&database, "coverage_span", 8).await,
+        ["4 2024-01-01 2024-04-01"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_reinsertion_follows_every_write_authored_before_it_across_an_earlier_one() {
+    let database = database().await;
+    database
+        .query("insert into px.remark (id, text) values (1, 'one')")
+        .await;
+    log_writes(&database, "px.coverage_span").await;
+    database
+        .query(
+            "create trigger log_write after insert or update or delete on px.remark \
+             for each statement execute function px.log_write()",
+        )
+        .await;
+    let db = connect(&database).await;
+    db.transact(async |tx| {
+        let remark = tx.find(Remark::filter(|r| r.id.eq(1))).one().await?;
+        insert_and_remove_past_its_window(tx, 8).await?;
+        insert_and_remove_past_its_window(tx, 9).await?;
+        reinsert(tx, 8).await?;
+        tx.amend(remark.edit(|r| r.text.set("between"))).await?;
+        reinsert(tx, 9).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    let written = logged_writes(&database).await;
+    assert_eq!(
+        tables(&written),
+        ["coverage_span", "remark", "coverage_span"],
+        "the second fresh insertion runs after the update authored before it: {written:?}"
+    );
+    assert_eq!(
+        current(&database, "coverage_span", 9).await,
         ["4 2024-01-01 2024-04-01"]
     );
 }

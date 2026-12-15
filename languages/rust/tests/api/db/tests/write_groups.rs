@@ -177,6 +177,37 @@ async fn replacements_of_deleted_rows_are_inserted_referenced_row_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_later_replacement_of_a_deleted_row_follows_every_write_authored_before_it() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
+        let badges = tx.find(Badge::all().order_by(|b| b.id.asc())).await?;
+        for badge in &badges {
+            tx.delete(&badge).await?;
+        }
+        tx.insert(badge(10, 1, "c")).await?;
+        tx.amend(owner.edit(|o| o.name.set("grace".to_owned())))
+            .await?;
+        tx.insert(badge(11, 1, "d")).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let inserted = "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)";
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            inserted,
+            "update px.wg_owner set name = $1 where id = $2",
+            inserted,
+        ]
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 grace"]);
+    assert_eq!(rows(&database, "wg_badge").await, ["10 1 c", "11 1 d"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_superseding_a_unique_assignment_collapses_with_its_neighbours() {
     let (database, db) = database().await;
     db.transact(async |tx| {
