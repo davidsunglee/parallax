@@ -32,6 +32,7 @@ from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity import Entity as EntityBase
 from parallax.core.internal.read_delivery import InvalidData
 from parallax.snapshot import TxnContext, WireEntity
+from parallax.snapshot._handle._sources import TYPED_KEYED_WRITE_ADVICE, WIRE_KEYED_WRITE_ADVICE
 from parallax.snapshot._handle._typed_writes import TypedKeyedInsertSource, TypedKeyedWriteSource
 from parallax.snapshot._handle._wire_writes import WireKeyedInsertSource, WireKeyedWriteSource
 from parallax.snapshot._inspection import snapshot_state_of, typed_insertion_of
@@ -74,23 +75,6 @@ _INCOMPLETE_CONTACT_ROW: Final[MappingRow] = {
         {"street": "Main", "geo": {"country": "DE", "point": {"lat": 1.0, "lon": 2.0}}}
     ),
 }
-
-_TYPED_ADVICE: Final = KeyedWriteRefusalAdvice(
-    not_stored="write it with `tx.insert(...)`, or amend or replace a value a `find` returned",
-    already_stored="change it with `value.edit(...)` and write it with `tx.amend(...)`",
-    repeated_insert=(
-        "write the change with `tx.amend(inserted.edit(...))`, where `inserted` is the value "
-        "the first insert took"
-    ),
-)
-_WIRE_ADVICE: Final = KeyedWriteRefusalAdvice(
-    not_stored="write it with `tx.insert(...)`, or amend or replace a value a `find` returned",
-    already_stored="write the change with `tx.wire.amend(value, {...})`",
-    repeated_insert=(
-        "write the change with `tx.wire.amend(opened, {...})`, where `opened` is the node "
-        "the first insert answered"
-    ),
-)
 
 
 # --------------------------------------------------------------------------- #
@@ -321,7 +305,7 @@ def _carried_insertion(value: object) -> object:
 
 
 def _advice(representation: Representation) -> KeyedWriteRefusalAdvice:
-    return _TYPED_ADVICE if representation == "typed" else _WIRE_ADVICE
+    return TYPED_KEYED_WRITE_ADVICE if representation == "typed" else WIRE_KEYED_WRITE_ADVICE
 
 
 @pytest.mark.parametrize("row", _SOURCE_ROWS, ids=str)

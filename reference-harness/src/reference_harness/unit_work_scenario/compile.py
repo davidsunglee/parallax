@@ -148,6 +148,17 @@ class Submission:
             and dict(self.key) == dict(key)
         )
 
+    def names_in_family(self, family: Family, entity: Entity, key: Mapping[str, Any]) -> bool:
+        """Whether this submission writes the object ``key`` names under
+        ``entity``'s Inheritance Family's primary key, whichever Entity of that
+        family it names."""
+        return (
+            self.entity is not None
+            and self.key is not None
+            and family.root_of(self.entity.canonical_name) == family.root_of(entity.canonical_name)
+            and dict(self.key) == dict(key)
+        )
+
 
 @dataclass(frozen=True)
 class _GroupedWrite(_Step):
@@ -780,7 +791,8 @@ def _assert_refusal(
         raise CaseFailure(f"{where} states a refusal without naming an object.")
     flushed = (other for flush in flushes for other in flush.flushed)
     if submission.refusal == "write-evidence-already-claimed":
-        if not any(other.names(entity, key) for other in pending):
+        family = Family(case.model.entity_defs)
+        if not any(other.names_in_family(family, entity, key) for other in pending):
             raise CaseFailure(
                 f"{where} is refused as already claimed, but no earlier write of its object "
                 "is pending in its group."

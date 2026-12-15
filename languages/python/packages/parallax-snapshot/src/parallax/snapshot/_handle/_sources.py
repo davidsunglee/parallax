@@ -33,7 +33,10 @@ __all__ = [
 
 TYPED_KEYED_WRITE_ADVICE: Final = KeyedWriteRefusalAdvice(
     not_stored="write it with `tx.insert(...)`, or amend or replace a value a `find` returned",
-    already_stored="change it with `value.edit(...)` and write it with `tx.amend(...)`",
+    already_stored=(
+        "To change the row, change it with `value.edit(...)` and write it with "
+        "`tx.amend(...)`. To replace a row this transaction removed, insert a newly built value."
+    ),
     repeated_insert=(
         "write the change with `tx.amend(inserted.edit(...))`, where `inserted` is the value "
         "the first insert took"
@@ -42,7 +45,11 @@ TYPED_KEYED_WRITE_ADVICE: Final = KeyedWriteRefusalAdvice(
 
 WIRE_KEYED_WRITE_ADVICE: Final = KeyedWriteRefusalAdvice(
     not_stored=TYPED_KEYED_WRITE_ADVICE.not_stored,
-    already_stored="write the change with `tx.wire.amend(value, {...})`",
+    already_stored=(
+        "To change the row, write the change with `tx.wire.amend(value, {...})`. To replace "
+        "a row this transaction removed, insert a newly built mapping with "
+        "`tx.wire.insert(entity_name, {...})`."
+    ),
     repeated_insert=(
         "write the change with `tx.wire.amend(opened, {...})`, where `opened` is the node "
         "the first insert answered"

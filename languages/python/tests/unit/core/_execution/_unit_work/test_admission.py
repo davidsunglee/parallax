@@ -909,50 +909,29 @@ def _account_observed_delete(
 
 
 @pytest.mark.parametrize(
-    ("meta", "insert", "amendment", "member", "value"),
+    ("meta", "insert", "write"),
     [
-        (_ACCOUNT, lambda: _account_insert(9), lambda: _account_observed(9, 3), "owner", "Bo"),
-        (
-            _BALANCE,
-            _balance_insert,
-            lambda: _balance_observed("amend"),
-            "value",
-            Decimal("7.00"),
-        ),
-    ],
-    ids=["non-temporal", "transaction-time-only"],
-)
-def test_a_read_authorized_amendment_still_folds_into_an_ordinary_pending_insert(
-    meta: Metamodel,
-    insert: Callable[[], KeyedInsert],
-    amendment: Callable[[], LicensedWrite[StateObserved | UnversionedLocked]],
-    member: str,
-    value: object,
-) -> None:
-    (folded,) = _admitted(insert(), amendment(), meta=meta).composed_writes()
-    assert isinstance(folded, KeyedInsert)
-    assert folded.instruction.mutation == "insert"
-    assert named_members(folded.instruction.rows[0])[member] == value
-    assert folded.source_evidence == ()
-
-
-@pytest.mark.parametrize(
-    ("meta", "insert", "destruction"),
-    [
+        (_ACCOUNT, lambda: _account_insert(9), lambda: _account_observed(9, 3)),
         (_ACCOUNT, lambda: _account_insert(9), lambda: _account_observed_delete(9, 3)),
+        (_BALANCE, _balance_insert, lambda: _balance_observed("amend")),
         (_BALANCE, _balance_insert, lambda: _balance_observed("terminate")),
     ],
-    ids=["non-temporal", "transaction-time-only"],
+    ids=[
+        "non-temporal-amendment",
+        "non-temporal-deletion",
+        "transaction-time-only-amendment",
+        "transaction-time-only-termination",
+    ],
 )
-def test_a_read_authorized_destruction_still_cancels_an_ordinary_pending_insert(
+def test_a_read_authorized_write_beside_a_pending_insert_is_refused_and_changes_nothing(
     meta: Metamodel,
     insert: Callable[[], KeyedInsert],
-    destruction: Callable[[], LicensedWrite[StateObserved | UnversionedLocked]],
+    write: Callable[[], LicensedWrite[StateObserved | UnversionedLocked]],
 ) -> None:
-    admission = _admitted(insert(), meta=meta)
-    outcome = admit_licensed(admission, destruction())
-    assert outcome is BufferOutcome.CANCELLED_PENDING_INSERT
-    assert admission.composed_writes() == ()
+    opening = insert()
+    admission = _admitted(opening, meta=meta)
+    _refused(admission, write())
+    assert admission.composed_writes() == (opening,)
 
 
 def test_a_target_beside_writes_of_other_states_of_its_object_is_refused() -> None:

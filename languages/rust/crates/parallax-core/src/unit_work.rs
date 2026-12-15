@@ -1320,7 +1320,10 @@ impl UnitOfWork {
     /// and an insertion's pending opening is claimed by its key alone. A
     /// write its caller conditioned claims its object whole: it is refused
     /// for an object this attempt inserted, and beside a pending write of
-    /// another state, as a write of another state is beside it.
+    /// another state, as a write of another state is beside it. A write a
+    /// read authorized is refused beside a pending insertion of its family's
+    /// key, except on a Bitemporal object, whose read changes the stored
+    /// coverage beside the opening.
     fn join(&self, entity: EntityMetadata<'_>, write: &PendingWrite) -> Result<Join, Error> {
         let already_claimed = || {
             refusal(
@@ -1337,6 +1340,15 @@ impl UnitOfWork {
                 &write.key,
                 "was inserted by this transaction, so no caller's version describes it: \
                  write it through the inserted object or a read of it",
+            ));
+        }
+        if self.beside_pending_insertion(entity, write) {
+            return Err(refusal(
+                "write-evidence-already-claimed",
+                entity,
+                &write.key,
+                "has an insertion pending in this transaction, which a write a read authorized \
+                 cannot join: write the inserted row through the inserted object",
             ));
         }
         if let Some(temporal) = &write.temporal {
@@ -1417,6 +1429,18 @@ impl UnitOfWork {
             (Some((index, Change::Delete)), Change::Delete) => Ok(Join::Repeat(index)),
             (Some(_), _) => Err(already_claimed()),
         }
+    }
+
+    /// Whether `write` is a write a read authorized, of an object that is
+    /// not Bitemporal, beside a pending insertion of its family's key.
+    fn beside_pending_insertion(&self, entity: EntityMetadata<'_>, write: &PendingWrite) -> bool {
+        matches!(
+            write.authority,
+            WriteAuthority::StateObserved(_) | WriteAuthority::UnversionedLocked
+        ) && entity.temporality() != Temporality::Bitemporal
+            && self.pending.iter().any(|pending| {
+                pending.change == Change::Insert && same_row(entity, &pending.key, &write.key)
+            })
     }
 
     /// Buffers `write` as `join` says. A write that folds into a pending

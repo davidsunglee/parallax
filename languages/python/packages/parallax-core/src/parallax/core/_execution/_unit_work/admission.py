@@ -116,12 +116,13 @@ class WriteAdmission:
     retires — is ``registry``'s, which this asks through its named
     transitions. Composition follows authored order:
 
-    * an amendment or replacement of an object whose insert is still pending
-      folds into that insert, and a destructive write of it cancels the pair; a
-      Bitemporal opening instead composes over its coverage only the writes its
-      own insertion authorized
+    * an amendment or replacement its insertion authorized of an object whose
+      insert is still pending folds into that insert, and such a destructive
+      write cancels the pair; a Bitemporal opening composes over its coverage,
+      and a write a read authorized changes the coverage that read observed
+      beside it
       (:class:`~parallax.core._execution._unit_work.write_items.ComposedBitemporalOpening`),
-      and a write a read authorized changes the coverage that read observed;
+      while one beside any other pending insert of its family's key is refused;
     * writes claiming one non-temporal scope coalesce by the claim algebra
       (:func:`~parallax.core._execution._unit_work.claims.admits`), a
       target write keeping its condition through every overwrite and
@@ -197,14 +198,18 @@ class WriteAdmission:
         the buffer, composing it there — all of it, or nothing.
 
         A write an insertion authorized is admitted only while that authority
-        stands. An arriving keyed intent a held claim cannot absorb is refused
-        (``write-evidence-already-claimed``). The outcome reports whether
+        stands. A write a read authorized is refused
+        (``write-evidence-already-claimed``) beside a pending Non-Temporal or
+        Transaction-Time-Only insertion of its family's key, as is an arriving
+        keyed intent a held claim cannot absorb. The outcome reports whether
         ``item``, a destructive write leaving nothing of its object's
         still-pending insert and reaching no stored coverage past it,
         cancelled that pair.
         """
         if is_licensed_by(item, InsertionAuthorized):
             item = self._resolve_insertion(item)
+        elif self._beside_pending_insertion(item):
+            raise _beside_pending_insertion(item.object_key)
         if (
             is_licensed_by(item, StateObserved) or is_licensed_by(item, InsertionAuthorized)
         ) and self._is_temporal(item.target):
@@ -328,23 +333,43 @@ class WriteAdmission:
 
     def _folded(self, item: LicensedWrite[SourceBacked]) -> BufferOutcome | None:
         """What folding ``item`` into its object's still-pending insert did, or
-        ``None`` where it writes existing state instead: a Bitemporal opening
-        takes only a write its own insertion authorized.
+        ``None`` where it writes existing state instead: an insert takes only
+        a write its own insertion authorized, and a write a read authorized
+        beside a pending Non-Temporal or Transaction-Time-Only insert was
+        already refused.
 
         An object's indexed insert is still pending unless composition ended
         it as a Bitemporal opening, and only a write that opening's insertion
         authorized could fold there: that authority ended with it, so such a
         write was already refused.
         """
+        if not is_licensed_by(item, InsertionAuthorized):
+            return None
         key = item.object_key
         position = self._pending_insert_position(key)
         if position is None:
             return None
-        if not self._is_bitemporal(item.target):
-            return self._fold_non_bitemporal_opening(item, key, position)
-        if is_licensed_by(item, InsertionAuthorized):
+        if self._is_bitemporal(item.target):
             return self._fold_bitemporal_opening(item, key, position)
-        return None
+        return self._fold_non_bitemporal_opening(item, key, position)
+
+    def _beside_pending_insertion(self, item: LicensedWrite[SourceBacked]) -> bool:
+        """Whether ``item``, a write a read authorized, addresses a
+        Non-Temporal or Transaction-Time-Only object whose family's key has an
+        insertion pending, of any concrete Entity of that family."""
+        if (
+            self._first_insert_key is None and self._pending_insert_positions is None
+        ) or self._is_bitemporal(item.target):
+            return False
+        key = item.object_key
+        view = self._families.entity(key.entity)
+        root = None if view is None else self._families.entity(view.root)
+        if root is None:  # pragma: no cover - the facet covers every accepted Entity
+            raise ValueError(f"{key.entity.canonical}: the model declares no such entity")
+        return any(
+            self._pending_insert_position(ObjectKey(entity, key.primary_key)) is not None
+            for entity in root.concrete_subtypes
+        )
 
     def composed_writes(self) -> tuple[ComposedWrite, ...]:
         """The buffer's composed writes, in authored order, with every
@@ -546,12 +571,12 @@ class WriteAdmission:
         return BufferOutcome.BUFFERED
 
     def _fold_non_bitemporal_opening(
-        self, item: LicensedWrite[SourceBacked], key: ObjectKey, position: int
+        self, item: LicensedWrite[InsertionAuthorized], key: ObjectKey, position: int
     ) -> BufferOutcome:
-        """Fold a write into its object's still-pending Non-Temporal or
-        Transaction-Time-Only insert at ``position``, which takes an
-        amendment's values in place and is cancelled by any destruction, which
-        removes all of it."""
+        """Fold a write its insertion authorized into that insertion's
+        still-pending Non-Temporal or Transaction-Time-Only insert at
+        ``position``, which takes an amendment's values in place and is
+        cancelled by any destruction, which removes all of it."""
         composition = self._registry.apply_insertion_composition(
             key, arriving=item, proposed_opening=None
         )
@@ -1014,6 +1039,16 @@ def _coalesced(
     bounded = base.mutation.endswith("Until")
     return derive_keyed_instruction(
         base, (merged,), mutation="replaceUntil" if bounded else "replace", assigns=assigns
+    )
+
+
+def _beside_pending_insertion(key: ObjectKey) -> UsageError:
+    return write_evidence_refusal(
+        WRITE_EVIDENCE_ALREADY_CLAIMED,
+        key,
+        "this transaction has a pending insert of this object's key, and a write a read "
+        "authorized changes neither the row that read observed nor the one the insert "
+        "opens; write the inserted row through the value the insert took",
     )
 
 
