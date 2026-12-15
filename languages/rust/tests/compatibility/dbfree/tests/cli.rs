@@ -118,6 +118,8 @@ fn describe_reports_the_effective_claim() {
             "m-relationship",
             "m-snapshot-read",
             "m-sql",
+            "m-temporal-read",
+            "m-temporal-write",
             "m-unit-work",
             "m-write-payload",
             "m-planned-step",
