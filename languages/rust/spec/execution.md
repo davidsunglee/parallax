@@ -308,18 +308,21 @@ value a Wire row takes:
 tx.amend(Wire::if_version("sales.Order", 42_i64, seen).edit(|o| o.set("status", "approved"))).await?;
 tx.delete(Wire::if_version("sales.Order", 42_i64, seen)).await?;
 tx.replace(Wire::if_version("sales.Order", 42_i64, seen).with(replacement_row)).await?;
+tx.terminate(Wire::if_tx_start("credit.CreditLimit", 7_i64, seen_at)).await?;
 ```
 
 - A Wire target is judged when the write is awaited: an unknown entity is
   `entity-not-in-model`, a key of another type or a null key is refused as a
-  Wire row's value is, an entity without an explicit version is
-  `write-instruction-invalid`, and an abstract position of an inheritance
-  family is `abstract-write-target`.
+  Wire row's value is, `if_version` on an entity without an explicit
+  version, `if_tx_start` on a non-temporal one and a write of a bitemporal
+  one that states no `valid_from` are `write-instruction-invalid`, and an
+  abstract position of an inheritance family is `abstract-write-target`.
 - Core's [Target writes](../../../core/spec/m-unit-work.md#target-writes)
   governs gate timing, empty edits and evidence conflicts. A failed
   precondition is `write-precondition-failed` of kind `Precondition`.
-  For versioned rows the failure surfaces at the awaited call under
-  Locking or with a [write effect](#errors) at flush under Optimistic.
+  Under Locking it surfaces at the awaited call. Under Optimistic it
+  surfaces at flush, with a [write effect](#errors) where the gated
+  statement refused the write.
 - `replace` accepts an edit or a stated target's `with(row)`.
   [Core](../../../core/spec/m-unit-work.md#source-authorized-replacement)
   defines how omitted members are completed or refused

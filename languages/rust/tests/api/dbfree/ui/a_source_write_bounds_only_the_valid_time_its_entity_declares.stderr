@@ -4,7 +4,9 @@ error[E0599]: no method named `valid_from` found for struct `Amend<'_, Price>` i
 38 |     let _ = tx.amend(read.edit(|p| p.amount.set(1))).valid_from(june);
    |                                                      ^^^^^^^^^^ method not found in `Amend<'_, Price>`
    |
-   = note: the method was found for `Amend<'_, Wire>`
+   = note: the method was found for
+           - `Amend<'_, Wire>`
+           - `Amend<'t, T, NeedsValidFrom>`
 
 error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Price>` in the current scope
   --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:39:36
@@ -12,7 +14,9 @@ error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Price
 39 |     let _ = tx.terminate(inserted).valid_from(june);
    |                                    ^^^^^^^^^^ method not found in `Terminate<'_, Price>`
    |
-   = note: the method was found for `Terminate<'_, Wire>`
+   = note: the method was found for
+           - `Terminate<'_, Wire>`
+           - `Terminate<'t, T, NeedsValidFrom>`
 
 error[E0599]: no method named `valid_from` found for struct `Replace<'_, Price>` in the current scope
   --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:40:56
@@ -20,7 +24,9 @@ error[E0599]: no method named `valid_from` found for struct `Replace<'_, Price>`
 40 |     let _ = tx.replace(read.edit(|p| p.amount.set(1))).valid_from(june);
    |                                                        ^^^^^^^^^^ method not found in `Replace<'_, Price>`
    |
-   = note: the method was found for `Replace<'_, Wire>`
+   = note: the method was found for
+           - `Replace<'_, Wire>`
+           - `Replace<'t, T, NeedsValidFrom>`
 
 error[E0599]: the method `until` exists for struct `Amend<'_, Balance>`, but its trait bounds were not satisfied
   --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:41:57

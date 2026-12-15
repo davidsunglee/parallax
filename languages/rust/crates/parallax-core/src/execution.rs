@@ -33,7 +33,6 @@ use crate::unit_work::{
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
-use crate::version::Version;
 use crate::write_payload::{member_bound, member_value, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
@@ -661,7 +660,12 @@ impl TxnAttempt {
                 Buffered::Unproven(acquisition) => *acquisition,
             };
             let stored = self
-                .acquire(runtime, acquisition.entity(), acquisition.key())
+                .acquire(
+                    runtime,
+                    acquisition.entity(),
+                    acquisition.key(),
+                    acquisition.valid_from(),
+                )
                 .await?;
             buffered = self
                 .healthy_unit_of_work()?
@@ -669,17 +673,19 @@ impl TxnAttempt {
         }
     }
 
-    /// The version the stored row of `entity` keyed `key` stands at, read
-    /// under the shared lock on the attempt's connection, or none where no
-    /// row stands. How many rows the read found is judged before any of
-    /// them.
+    /// The stored row of `entity` keyed `key`, read whole under the shared
+    /// lock on the attempt's connection, or none where no row stands: a
+    /// temporal entity's current milestone, the one holding `valid_from`
+    /// where the entity has Valid Time. How many rows the read found is
+    /// judged before any of them, and only a unique row's stored data.
     async fn acquire(
         &self,
         runtime: &Runtime,
         entity: EntityMetadata<'_>,
         key: &[Value],
-    ) -> Result<Option<Version>, Error> {
-        let plan = ReadPlan::addressed(entity, key)?;
+        valid_from: Option<Timestamp>,
+    ) -> Result<Option<EntityRow>, Error> {
+        let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let fetched = self
             .in_flight(
                 runtime.read(self.connection(), &plan, self.preference()),
@@ -707,11 +713,7 @@ impl TxnAttempt {
                 ),
             ));
         }
-        let row = row.entity_row()?;
-        Ok(entity
-            .version_member()
-            .and_then(|version| row.get(version))
-            .and_then(Version::of))
+        row.entity_row().map(Some)
     }
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
@@ -766,7 +768,7 @@ impl TxnAttempt {
     async fn cover(&self, runtime: &Runtime, span: AcquisitionSpan) -> Result<(), Error> {
         let model = runtime.model();
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
-        let mut acquiring = span.begin();
+        let mut acquiring = self.written().begin(span);
         loop {
             let ready = self.written().bound(model, &mut acquiring, &instant)?;
             if let Some(group) = ready {

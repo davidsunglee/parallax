@@ -10,7 +10,7 @@ use crate::error::{Error, ErrorKind};
 use crate::inheritance::{ConcreteSelection, Narrowing, resolve};
 use crate::model::{
     DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition, RelationshipMetadata,
-    Spelled, TemporalDimension,
+    Spelled, TemporalDimension, Temporality,
 };
 use crate::navigate::navigated;
 use crate::object_query::{
@@ -275,8 +275,14 @@ impl ReadPlan {
     }
 
     /// The plan reading the one row of `entity` whose key members hold
-    /// `key`, in declaration order.
-    pub(crate) fn addressed(entity: EntityMetadata<'_>, key: &[Value]) -> Result<Self, Error> {
+    /// `key`, in declaration order: a temporal entity's current milestone,
+    /// at the Valid-Time instant `valid_from` where the entity has Valid
+    /// Time.
+    pub(crate) fn addressed(
+        entity: EntityMetadata<'_>,
+        key: &[Value],
+        valid_from: Option<Timestamp>,
+    ) -> Result<Self, Error> {
         let addressed = entity
             .key_members()
             .zip(key)
@@ -286,7 +292,20 @@ impl ReadPlan {
                 operand: Operand::Managed(value.clone()),
             })
             .collect();
-        Self::new(entity, ObjectQuery::filtered(Predicate::And(addressed)))
+        let temporal = TemporalSelections {
+            valid: valid_from.map(|instant| {
+                TemporalSelection::AsOf(Operand::Managed(Value::Timestamp(instant)))
+            }),
+            tx: (entity.temporality() != Temporality::Nontemporal)
+                .then_some(TemporalSelection::Latest),
+        };
+        Self::new(
+            entity,
+            ObjectQuery {
+                temporal,
+                ..ObjectQuery::filtered(Predicate::And(addressed))
+            },
+        )
     }
 
     /// The one flat read of the current coverage `terms` name, of the

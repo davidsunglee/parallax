@@ -13,7 +13,8 @@ use crate::temporal_read::{TemporalBound, TemporalInterval};
 use crate::value_types::Timestamp;
 
 pub(crate) use expansion::{
-    ExpansionRole, PendingOpening, Predecessor, TEMPORAL_CONFLICT, TemporalWrite, expand, opening,
+    ExpansionRole, PendingOpening, Predecessor, PredecessorState, TEMPORAL_CONFLICT, TemporalWrite,
+    expand, opening,
 };
 pub(crate) use transform::{CoverageTransform, SegmentEffect};
 

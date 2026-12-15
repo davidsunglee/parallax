@@ -1,16 +1,20 @@
 use super::{Acquiring, AcquisitionSpan, DeferredWrite, PARTS_PER_READ, WRITES_PER_SPAN};
+use crate::error::ErrorKind;
 use crate::form_model;
 use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, MemberPosition,
     PrimaryKeyGeneration, Temporality,
 };
 use crate::neutral_type::NeutralType;
+use crate::planned_step::{Derivation, ObjectStateKey, Shortfall, StepKind, WriteEffects};
 use crate::provenance::AttemptId;
+use crate::provenance::Stamp;
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals,
 };
 use crate::temporal_write::{CoverageTransform, SegmentEffect};
-use crate::unit_work::{Anchor, UnitOfWork};
+use crate::unit_work::ownership::WriteOwnership;
+use crate::unit_work::{Anchor, Condition, Retained, UnitOfWork};
 use crate::value::{EntityRow, ObjectKey, Value};
 use crate::value_types::Timestamp;
 
@@ -59,6 +63,9 @@ fn deferred(key: ObjectKey, windows: Vec<TemporalInterval>, locked: bool) -> Def
         transform: CoverageTransform::over(Some(days(1, None)), SegmentEffect::Destroy),
         gate: (!locked).then_some(MemberPosition::new(0)),
         held: Vec::new(),
+        conditions: Vec::new(),
+        retained: Vec::new(),
+        stated: None,
         anchor: None,
         opening: None,
         alone: false,
@@ -179,7 +186,7 @@ fn parts_pack_in_write_order_and_an_object_s_windows_continue_in_the_next_read()
             deferred(key(&model, &PRICE, 3), windows(2), true),
         ],
     };
-    let mut acquiring = span.begin();
+    let mut acquiring = span.begin(&WriteOwnership::default());
     assert_eq!(
         acquiring
             .waiting
@@ -219,7 +226,7 @@ fn a_read_s_rows_go_to_the_object_their_own_key_names_once_and_ready_writes_lead
             deferred(key(&model, &PRICE, 3), vec![days(2, None)], true),
         ],
     };
-    let mut acquiring = span.begin();
+    let mut acquiring = span.begin(&WriteOwnership::default());
     assert!(
         acquiring.ready().is_empty(),
         "nothing is ready before its read"
@@ -268,7 +275,7 @@ fn a_ready_prefix_binds_every_write_before_any_runs_and_stops_at_its_first_refus
         },
         writes: vec![anchored(1, 2), anchored(2, 2), anchored(3, 2)],
     };
-    let mut acquiring = span.begin();
+    let mut acquiring = span.begin(&WriteOwnership::default());
     acquiring.next_read();
     acquiring.received(
         entity,
@@ -288,5 +295,178 @@ fn a_ready_prefix_binds_every_write_before_any_runs_and_stops_at_its_first_refus
         ),
         ("missing-target", Some((1, 0))),
         "the second write's anchor is uncovered, so the group holding the first runs nothing"
+    );
+}
+
+/// A milestone of `entity`'s object `id` over `valid`, current in
+/// Transaction Time from `known`.
+fn known_from(
+    model: &DomainModel,
+    entity: &EntityIdentity,
+    id: i64,
+    valid: TemporalInterval,
+    known: u32,
+) -> EntityRow {
+    milestone(model, entity, id, valid)
+        .with_intervals(Some(TemporalIntervals::new(days(known, None), Some(valid))))
+}
+
+#[test]
+fn a_span_reuses_each_still_current_starting_row_and_reads_what_a_changed_one_held() {
+    let model = model();
+    let key = key(&model, &PRICE, 1);
+    let changed = milestone(&model, &PRICE, 1, days(1, Some(10)));
+    let current = milestone(&model, &PRICE, 1, days(10, None));
+    let read = Stamp::now();
+    let mut ownership = WriteOwnership::default();
+    ownership.complete([&WriteEffects::temporal(
+        Vec::new(),
+        Vec::new(),
+        vec![Derivation::new(
+            ObjectStateKey::milestone(key.clone(), changed.intervals().unwrap()),
+            Vec::new(),
+        )],
+    )]);
+    let retained = [changed, current.clone()]
+        .into_iter()
+        .map(|row| Retained { row, read })
+        .collect();
+    let span = AcquisitionSpan {
+        read: CoverageReadKey {
+            entity: model.entity(&PRICE).unwrap().id(),
+            locked: true,
+        },
+        writes: vec![DeferredWrite {
+            retained,
+            ..deferred(key.clone(), vec![days(1, None)], true)
+        }],
+    };
+    let mut acquiring = span.begin(&ownership);
+    assert_eq!(acquiring.waiting[0].acquired, [current]);
+    assert_eq!(
+        acquiring.next_read().map(|(_, terms)| terms),
+        Some(vec![CoverageTerm {
+            key,
+            windows: Some(vec![days(1, Some(10))]),
+        }]),
+        "only what the changed row held is read"
+    );
+}
+
+#[test]
+fn a_span_whose_starting_rows_cover_every_window_reads_nothing() {
+    let model = model();
+    let key = key(&model, &PRICE, 1);
+    let span = AcquisitionSpan {
+        read: CoverageReadKey {
+            entity: model.entity(&PRICE).unwrap().id(),
+            locked: true,
+        },
+        writes: vec![DeferredWrite {
+            retained: vec![Retained {
+                row: milestone(&model, &PRICE, 1, days(1, None)),
+                read: Stamp::now(),
+            }],
+            ..deferred(key, vec![days(2, None)], true)
+        }],
+    };
+    let mut acquiring = span.begin(&WriteOwnership::default());
+    assert_eq!(acquiring.ready().len(), 1, "the write is ready at once");
+    assert!(acquiring.next_read().is_none());
+}
+
+/// A deferred termination of price 1 whose callers state each of
+/// `conditions`, a window's start and a Transaction-Time start in days,
+/// gated where `locked` is false.
+fn conditioned(model: &DomainModel, conditions: &[(u32, u32)], locked: bool) -> DeferredWrite {
+    DeferredWrite {
+        conditions: conditions
+            .iter()
+            .map(|&(from, start)| Condition {
+                window: Some(days(from, None)),
+                start: day(start),
+            })
+            .collect(),
+        ..deferred(key(model, &PRICE, 1), vec![days(2, None)], locked)
+    }
+}
+
+#[test]
+fn one_starting_milestone_holding_several_stated_starts_is_closed_once_as_their_precondition() {
+    let model = model();
+    let entity = model.entity(&PRICE).unwrap();
+    let stored = [
+        known_from(&model, &PRICE, 1, days(20, None), 1),
+        known_from(&model, &PRICE, 1, days(1, Some(20)), 1),
+    ];
+    let shortfalls = |locked| {
+        let (steps, _) = conditioned(&model, &[(2, 1), (6, 1)], locked)
+            .bind(entity, &stored, &WriteOwnership::default(), &|| day(40))
+            .unwrap()
+            .into_parts();
+        steps
+            .iter()
+            .map(|step| (step.kind(), step.on_shortfall()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shortfalls(false),
+        [
+            (StepKind::Close, Shortfall::FailedPrecondition),
+            (StepKind::Close, Shortfall::OptimisticLockConflict),
+        ],
+        "the starting milestone closes first, under its caller's precondition, and a later \
+         one under its own gate"
+    );
+    assert_eq!(
+        shortfalls(true),
+        [
+            (StepKind::Close, Shortfall::StaleWrite),
+            (StepKind::Close, Shortfall::StaleWrite),
+        ]
+    );
+}
+
+#[test]
+fn a_stated_start_no_current_milestone_stands_at_fails_its_caller_s_precondition_before_any_step() {
+    let model = model();
+    let entity = model.entity(&PRICE).unwrap();
+    let stored = || [known_from(&model, &PRICE, 1, days(1, Some(20)), 1)];
+    let refusal = |conditions: &[(u32, u32)]| {
+        let refused = conditioned(&model, conditions, false)
+            .bind(entity, &stored(), &WriteOwnership::default(), &|| day(40))
+            .unwrap_err();
+        (refused.kind(), refused.code(), refused.to_string())
+    };
+    let (kind, code, revised) = refusal(&[(2, 1), (6, 3)]);
+    assert_eq!(
+        (kind, code),
+        (ErrorKind::Precondition, "write-precondition-failed")
+    );
+    assert!(revised.contains("in Transaction Time"), "{revised}");
+    let (kind, _, missing) = refusal(&[(25, 1)]);
+    assert_eq!(kind, ErrorKind::Precondition);
+    assert!(
+        missing.contains("no current milestone holding"),
+        "{missing}"
+    );
+}
+
+#[test]
+fn under_locking_two_current_milestones_holding_one_stated_start_are_cardinality_corruption() {
+    let model = model();
+    let entity = model.entity(&PRICE).unwrap();
+    let overlapping = [
+        known_from(&model, &PRICE, 1, days(1, None), 1),
+        known_from(&model, &PRICE, 1, days(2, Some(5)), 1),
+    ];
+    let refused = conditioned(&model, &[(3, 1)], true)
+        .bind(entity, &overlapping, &WriteOwnership::default(), &|| {
+            day(40)
+        })
+        .unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (ErrorKind::Internal, "cardinality-corruption")
     );
 }

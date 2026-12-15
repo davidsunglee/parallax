@@ -5,22 +5,25 @@
 
 use std::collections::VecDeque;
 
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
-use crate::planned_step::SettledWrite;
+use crate::planned_step::{ObjectStateKey, SettledWrite};
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals, uncovered,
 };
 use crate::temporal_write::{
-    CoverageTransform, ExpansionRole, NewLineage, PendingOpening, Predecessor, TemporalWrite,
-    expand,
+    CoverageTransform, ExpansionRole, NewLineage, PendingOpening, Predecessor, PredecessorState,
+    TemporalWrite, expand,
 };
 use crate::value::{EntityRow, ObjectKey};
 use crate::value_types::Timestamp;
 
 use super::ownership::WriteOwnership;
 use super::planning::{SettledUnit, WriteGroup};
-use super::{Anchor, PendingWrite, TemporalChange, UnitOfWork, missing_target};
+use super::{
+    Anchor, Condition, PendingWrite, Retained, TemporalChange, UnitOfWork, missing_target,
+    stated_start_failed,
+};
 
 /// The most deferred writes one acquisition span holds: how many objects'
 /// coverage is read ahead of their writes' turns.
@@ -34,16 +37,22 @@ const PARTS_PER_READ: usize = 64;
 /// One object's composed temporal write as planning settled it, before any
 /// step exists: what it does to the object's coverage, the member its
 /// closes gate on, the milestones its sources observed, each in the role
-/// its expansion takes it in, where an insertion that authorized it
-/// requires current coverage, the pending opening it edits, whether it
-/// keeps statements of its own, and the parts of its window none of those
-/// rows covers, which its acquisition span reads.
+/// its expansion takes it in, the conditions its stated targets' callers
+/// state, in the order they stated them, the starting rows their Locking
+/// acquisitions retained, the milestone a readless stated target names by
+/// its stated start alone, where an insertion that authorized it requires
+/// current coverage, the pending opening it edits, whether it keeps
+/// statements of its own, and the parts of its window none of those rows
+/// covers, which its acquisition span reads.
 #[derive(Debug)]
 pub(crate) struct DeferredWrite {
     key: ObjectKey,
     transform: CoverageTransform,
     gate: Option<MemberPosition>,
     held: Vec<(EntityRow, ExpansionRole)>,
+    conditions: Vec<Condition>,
+    retained: Vec<Retained>,
+    stated: Option<TemporalIntervals>,
     anchor: Option<Anchor>,
     opening: Option<(EntityRow, NewLineage)>,
     alone: bool,
@@ -53,7 +62,11 @@ pub(crate) struct DeferredWrite {
 impl DeferredWrite {
     /// The temporal `write` as settled data: each distinct milestone its
     /// sources observed, the last observation of each, validated alone
-    /// where a later distinct one it overlaps describes its coverage.
+    /// where a later distinct one it overlaps describes its coverage. A
+    /// gated termination of a Transaction-Time-only object its caller
+    /// stated, which nothing else observed, needs no cell of its current
+    /// milestone but its key and that start, so it settles on the start
+    /// its caller states and reads nothing.
     pub(super) fn of(write: PendingWrite) -> Self {
         let alone = write.keeps_place();
         let PendingWrite {
@@ -66,8 +79,12 @@ impl DeferredWrite {
         } = write;
         let change = temporal.unwrap_or_else(|| unreachable!("a temporal write composes a change"));
         let anchor = opens.is_none().then(|| change.anchor()).flatten();
+        let conditions = change.conditions();
         let TemporalChange {
-            transform, held, ..
+            transform,
+            held,
+            retained,
+            ..
         } = change;
         let intervals = |row: &EntityRow| *row.intervals().unwrap_or_else(|| unreachable!());
         let distinct: Vec<EntityRow> = held
@@ -102,12 +119,30 @@ impl DeferredWrite {
             })
             .collect();
         let opening = opens.map(|lineage| (row, lineage));
-        let uncovered = Self::missing(&key, &transform, &held, opening.as_ref());
+        let readless = gate.is_some()
+            && transform.window().is_none()
+            && transform.destroys()
+            && held.is_empty()
+            && anchor.is_none()
+            && opening.is_none();
+        let stated = conditions.first().filter(|_| readless).map(|condition| {
+            TemporalIntervals::new(
+                TemporalInterval::new(condition.start, TemporalBound::Infinity),
+                None,
+            )
+        });
+        let uncovered = stated
+            .is_none()
+            .then(|| Self::missing(&key, &transform, &held, opening.as_ref(), &[]))
+            .flatten();
         Self {
             key,
             transform,
             gate,
             held,
+            conditions,
+            retained,
+            stated,
             anchor,
             opening,
             alone,
@@ -116,30 +151,67 @@ impl DeferredWrite {
     }
 
     /// The coverage `transform` needs that neither the `held` rows its
-    /// expansion covers nor a pending `opening`'s window holds: the
-    /// ordered stretches of its Valid-Time window, or a
-    /// Transaction-Time-only object's current milestone where nothing is
-    /// held; none where nothing remains to read.
+    /// expansion covers, the starting rows it `reused`, nor a pending
+    /// `opening`'s window holds: the ordered stretches of its Valid-Time
+    /// window, or a Transaction-Time-only object's current milestone where
+    /// nothing is held; none where nothing remains to read.
     fn missing(
         key: &ObjectKey,
         transform: &CoverageTransform,
         held: &[(EntityRow, ExpansionRole)],
         opening: Option<&(EntityRow, NewLineage)>,
+        reused: &[EntityRow],
     ) -> Option<CoverageTerm> {
         let term = |windows| CoverageTerm {
             key: key.clone(),
             windows,
         };
         let Some(window) = transform.window() else {
-            return (held.is_empty() && opening.is_none()).then(|| term(None));
+            return (held.is_empty() && opening.is_none() && reused.is_empty()).then(|| term(None));
         };
         let covered = held
             .iter()
             .filter(|(_, role)| *role == ExpansionRole::Coverage)
-            .filter_map(|(row, _)| valid(row))
+            .map(|(row, _)| row)
+            .chain(reused)
+            .filter_map(valid)
             .chain(opening.and_then(|(_, lineage)| lineage.valid()));
         let missing = uncovered(covered, window);
         (!missing.is_empty()).then(|| term(Some(missing)))
+    }
+
+    /// The write at its span's turn, taking each distinct starting row its
+    /// stated targets retained that no write of the attempt completed since
+    /// its read has changed: those it reuses as coverage, which leave
+    /// uncovered only what none of its rows holds. A stale one is dropped
+    /// unread.
+    fn reusing(mut self, ownership: &WriteOwnership) -> (Self, Vec<EntityRow>) {
+        let reused = std::mem::take(&mut self.retained)
+            .into_iter()
+            .filter(|retained| {
+                let intervals = milestone(&retained.row);
+                let state = ObjectStateKey::milestone(self.key.clone(), intervals);
+                !ownership.changed_since(&state, retained.read)
+            })
+            .fold(Vec::<EntityRow>::new(), |mut reused, retained| {
+                if !reused
+                    .iter()
+                    .any(|row| row.intervals() == retained.row.intervals())
+                {
+                    reused.push(retained.row);
+                }
+                reused
+            });
+        if !reused.is_empty() {
+            self.uncovered = Self::missing(
+                &self.key,
+                &self.transform,
+                &self.held,
+                self.opening.as_ref(),
+                &reused,
+            );
+        }
+        (self, reused)
     }
 
     /// Whether the write waits for a coverage read.
@@ -189,21 +261,42 @@ impl DeferredWrite {
         {
             return Err(missing_target(entity, &self.key));
         }
-        let owned = |row: &EntityRow| ownership.owns(&self.key, milestone(row));
+        let starts = self.starts(entity, &coverage, acquired)?;
+        let owned = |intervals: &TemporalIntervals| ownership.owns(&self.key, intervals);
+        let row = |row, role| Predecessor {
+            state: PredecessorState::Row(row),
+            role,
+            owned: owned(milestone(row)),
+        };
         let predecessors: Vec<Predecessor<'_>> = self
-            .held
+            .stated
             .iter()
-            .filter(|(_, role)| *role == ExpansionRole::Validation)
-            .map(|(row, role)| Predecessor {
-                row,
-                role: *role,
-                owned: owned(row),
+            .map(|intervals| Predecessor {
+                state: PredecessorState::StatedStart(*intervals),
+                role: ExpansionRole::Starting,
+                owned: owned(intervals),
             })
-            .chain(coverage.iter().map(|row| Predecessor {
-                row,
-                role: ExpansionRole::Coverage,
-                owned: owned(row),
-            }))
+            .chain(
+                starts
+                    .iter()
+                    .map(|start| row(start, ExpansionRole::Starting)),
+            )
+            .chain(
+                self.held
+                    .iter()
+                    .filter(|(_, role)| *role == ExpansionRole::Validation)
+                    .map(|(held, role)| row(held, *role)),
+            )
+            .chain(
+                coverage
+                    .iter()
+                    .filter(|covered| {
+                        !starts
+                            .iter()
+                            .any(|start| start.intervals() == covered.intervals())
+                    })
+                    .map(|covered| row(covered, ExpansionRole::Coverage)),
+            )
             .collect();
         let covered: Vec<TemporalInterval> = coverage
             .iter()
@@ -226,6 +319,89 @@ impl DeferredWrite {
             lineage: *lineage,
         });
         expand(entity, &write, opening, &predecessors, &gaps)
+    }
+
+    /// The distinct milestones of `coverage` the write's conditions start
+    /// from, in the order their callers stated them, once each is shown to
+    /// stand at its caller's Transaction-Time start; one milestone may hold
+    /// several starts. A readless write's milestone is the stated start
+    /// itself, which its gate judges. Under the Locking strategy every row of `coverage`
+    /// is current, so more than one holding a condition's start is
+    /// Cardinality Corruption; under Optimistic only the rows `acquired`
+    /// for the write are current evidence, a held one being left to its own
+    /// gate.
+    ///
+    /// # Errors
+    ///
+    /// `cardinality-corruption` of kind [`ErrorKind::Internal`] as above,
+    /// judged for every condition first, and then the first condition no
+    /// milestone of `coverage` stands at, `write-precondition-failed` of
+    /// kind [`ErrorKind::Precondition`].
+    fn starts<'r>(
+        &self,
+        entity: EntityMetadata<'_>,
+        coverage: &[&'r EntityRow],
+        acquired: &[EntityRow],
+    ) -> Result<Vec<&'r EntityRow>, Error> {
+        if self.stated.is_some() {
+            return Ok(Vec::new());
+        }
+        let current: Vec<&EntityRow> = if self.gate.is_some() {
+            acquired.iter().collect()
+        } else {
+            coverage.to_vec()
+        };
+        if let Some((condition, count)) = self
+            .conditions
+            .iter()
+            .map(|condition| {
+                let count = current
+                    .iter()
+                    .filter(|row| condition.reaches(milestone(row)))
+                    .count();
+                (condition, count)
+            })
+            .find(|&(_, count)| count > 1)
+        {
+            return Err(Error::new(
+                ErrorKind::Internal,
+                "cardinality-corruption",
+                format!(
+                    "{count} current milestones of the {} of key {} hold the Transaction-Time \
+                     start {} its caller states",
+                    entity.identity(),
+                    self.key,
+                    condition.start,
+                ),
+            ));
+        }
+        self.conditions
+            .iter()
+            .try_fold(Vec::<&EntityRow>::new(), |mut starts, condition| {
+                let holding = coverage
+                    .iter()
+                    .copied()
+                    .find(|row| condition.reaches(milestone(row)));
+                let found = holding.map(|row| milestone(row).tx_interval().start());
+                let start = holding
+                    .filter(|_| found == Some(condition.start))
+                    .ok_or_else(|| {
+                        stated_start_failed(
+                            entity,
+                            &self.key,
+                            condition.start,
+                            condition.window.map(|window| window.start()),
+                            found,
+                        )
+                    })?;
+                if !starts
+                    .iter()
+                    .any(|held| held.intervals() == start.intervals())
+                {
+                    starts.push(start);
+                }
+                Ok(starts)
+            })
     }
 }
 
@@ -288,17 +464,20 @@ impl AcquisitionSpan {
         self.writes.len()
     }
 
-    /// The span at its turn: every write's uncovered parts packed, in write
-    /// order and a bitemporal object's in Valid-Time order, into coverage
-    /// reads of at most [`PARTS_PER_READ`] parts each. A current milestone
-    /// is never split, and an object's windows that do not fit continue in
-    /// the next read.
-    pub(crate) fn begin(self) -> Acquiring {
+    /// The span at its turn, under the attempt's `ownership` as its
+    /// completed groups left it: each write first reuses its still-current
+    /// starting rows, then every write's uncovered parts are packed, in
+    /// write order and a bitemporal object's in Valid-Time order, into
+    /// coverage reads of at most [`PARTS_PER_READ`] parts each. A current
+    /// milestone is never split, and an object's windows that do not fit
+    /// continue in the next read.
+    fn begin(self, ownership: &WriteOwnership) -> Acquiring {
         let mut packed = Packed::default();
         let waiting = self
             .writes
             .into_iter()
-            .map(|mut write| {
+            .map(|write| {
+                let (mut write, reused) = write.reusing(ownership);
                 let after = write.uncovered.take().map_or(0, |term| {
                     let parts: Vec<Option<TemporalInterval>> = term.windows.map_or_else(
                         || vec![None],
@@ -313,7 +492,7 @@ impl AcquisitionSpan {
                 Waiting {
                     write,
                     after,
-                    acquired: Vec::new(),
+                    acquired: reused,
                 }
             })
             .collect();
@@ -428,6 +607,12 @@ impl Acquiring {
 }
 
 impl UnitOfWork {
+    /// `span` at its turn, judged against what the attempt's completed
+    /// groups left, as [`AcquisitionSpan::begin`] begins it.
+    pub(crate) fn begin(&self, span: AcquisitionSpan) -> Acquiring {
+        span.begin(&self.ownership)
+    }
+
     /// The leading writes of `acquiring` whose coverage is read, each bound
     /// over what it holds and was read for it under the ownership the
     /// attempt's completed groups left, as one Write Group; none where the

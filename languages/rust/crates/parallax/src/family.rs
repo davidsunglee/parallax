@@ -3,11 +3,11 @@
 
 use std::marker::PhantomData;
 
-use parallax_core::Version;
+use parallax_core::{StatedRevision, Timestamp, Version};
 
 use crate::entity::Entity;
 use crate::field_type::KeyFieldType;
-use crate::framework_owned::Versioned;
+use crate::framework_owned::{FrameworkOwned, Temporal, Versioned};
 use crate::snapshot::Node;
 use crate::write::StatedTarget;
 
@@ -88,8 +88,10 @@ impl<T: Entity> IsA<T> for T {
     }
 }
 
-/// The stated targets of a concrete entity whose header declares an
-/// explicit version, which every such entity takes from this trait.
+/// The stated targets of a concrete entity: by its explicit version, where
+/// its header or its family root's declares one, and by its current
+/// milestone's Transaction-Time start, where it is temporal. Every concrete
+/// entity takes them from this trait.
 pub trait StatedTargets: ConcreteEntity {
     /// The object whose key is `key`, under the `version` its caller last
     /// observed: a stated target, which a write takes in place of an object
@@ -100,7 +102,24 @@ pub trait StatedTargets: ConcreteEntity {
         Self::FrameworkOwned: Versioned,
         Self::Key: KeyFieldType,
     {
-        StatedTarget::typed(&key, version)
+        StatedTarget::typed(&key, StatedRevision::Version(version))
+    }
+
+    /// The temporal object whose key is `key`, under the Transaction-Time
+    /// start `tx_start` its caller last observed its current milestone at,
+    /// as [`Node::tx_start`] answers it: a stated target. A write of a
+    /// bitemporal object states its `valid_from` before it is awaited, and
+    /// the milestone its caller names is the one holding that instant.
+    #[must_use]
+    fn if_tx_start(
+        key: Self::Key,
+        tx_start: Timestamp,
+    ) -> StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState>
+    where
+        Self::FrameworkOwned: Temporal,
+        Self::Key: KeyFieldType,
+    {
+        StatedTarget::typed(&key, StatedRevision::TxStart(tx_start))
     }
 }
 

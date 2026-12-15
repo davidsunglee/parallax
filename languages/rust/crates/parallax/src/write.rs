@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, Timestamp,
-    Value, Version, WriteEvidence, WriteIntent,
+    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey,
+    StatedRevision, Timestamp, Value, Version, WriteEvidence, WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
@@ -185,7 +185,7 @@ impl<T: ConcreteEntity> sealed::InsertPayload for T {}
 
 impl<T: ConcreteEntity> InsertPayload for T {
     type Target = T;
-    type Start = <T::FrameworkOwned as FrameworkOwned>::InsertStart;
+    type Start = <T::FrameworkOwned as FrameworkOwned>::ValidFromState;
 
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
         EntityReference::of::<T>().resolve(root)
@@ -237,6 +237,11 @@ pub trait IntoWriteLicense: sealed::IntoWriteLicense {
     /// The representation of the object.
     type Target: Representation;
 
+    /// The state a write of the object starts in: [`NeedsValidFrom`] for a
+    /// stated target of a bitemporal entity's struct, which states its own
+    /// Valid-Time start, and [`Ready`] for any other.
+    type Start;
+
     #[doc(hidden)]
     fn into_license(self) -> WriteLicense<Self::Target>;
 }
@@ -245,6 +250,7 @@ impl<R: Representation> sealed::IntoWriteLicense for &Node<R> {}
 
 impl<R: Representation> IntoWriteLicense for &Node<R> {
     type Target = R;
+    type Start = Ready;
 
     fn into_license(self) -> WriteLicense<R> {
         WriteLicense::SourceBacked(self.clone())
@@ -255,19 +261,21 @@ impl<R: Representation> sealed::IntoWriteLicense for &Inserted<R> {}
 
 impl<R: Representation> IntoWriteLicense for &Inserted<R> {
     type Target = R;
+    type Start = Ready;
 
     fn into_license(self) -> WriteLicense<R> {
         WriteLicense::SourceBacked(self.0.clone())
     }
 }
 
-impl<R: Representation> sealed::IntoWriteLicense for StatedTarget<R> {}
+impl<R: Representation, S> sealed::IntoWriteLicense for StatedTarget<R, S> {}
 
-impl<R: Representation> IntoWriteLicense for StatedTarget<R> {
+impl<R: Representation, S> IntoWriteLicense for StatedTarget<R, S> {
     type Target = R;
+    type Start = S;
 
     fn into_license(self) -> WriteLicense<R> {
-        WriteLicense::CallerConditioned(self)
+        self.license()
     }
 }
 
@@ -277,7 +285,7 @@ impl<R: Representation> IntoWriteLicense for StatedTarget<R> {
 pub enum WriteLicense<R: Representation> {
     /// An object a read or an insertion of the attempt published.
     SourceBacked(Node<R>),
-    /// An object its caller addresses under the version it states.
+    /// An object its caller addresses under the revision it states.
     CallerConditioned(StatedTarget<R>),
 }
 
@@ -310,14 +318,14 @@ impl<R: Representation> WriteLicense<R> {
             Self::CallerConditioned(StatedTarget {
                 entity,
                 key,
-                version,
+                revision,
                 ..
             }) => {
                 let entity = entity.resolve(root)?;
                 let evidence = WriteEvidence::Stated {
                     entity,
                     key,
-                    version,
+                    revision,
                 };
                 context
                     .attempt()
@@ -328,42 +336,56 @@ impl<R: Representation> WriteLicense<R> {
     }
 }
 
-/// An object its caller addresses by key under the version it last
-/// observed, which this transaction need not have read: what `edit` and
-/// `with` build a write from, and what `delete` takes.
-pub struct StatedTarget<R: Representation> {
+/// An object its caller addresses by key under the revision it last
+/// observed, its version or its current milestone's Transaction-Time
+/// start, which this transaction need not have read: what `edit` and
+/// `with` build a write from, and what `delete` and `terminate` take. `S`
+/// is the state a write of it starts in, [`NeedsValidFrom`] for a
+/// bitemporal entity's struct.
+pub struct StatedTarget<R: Representation, S = Ready> {
     entity: EntityReference,
     key: StatedKey,
-    version: Version,
-    representation: PhantomData<fn() -> R>,
+    revision: StatedRevision,
+    representation: PhantomData<fn() -> (R, S)>,
 }
 
-impl<T: ConcreteEntity> StatedTarget<T> {
-    /// The object of `T` whose key is `key`, under `version`.
-    pub(crate) fn typed<K: KeyFieldType>(key: &K, version: Version) -> Self {
+impl<T: ConcreteEntity, S> StatedTarget<T, S> {
+    /// The object of `T` whose key is `key`, under `revision`.
+    pub(crate) fn typed<K: KeyFieldType>(key: &K, revision: StatedRevision) -> Self {
         let codec = K::CODEC.unwrap_or_else(|| unreachable!("a key type crosses the port"));
         Self {
             entity: EntityReference::of::<T>(),
             key: StatedKey::Typed(codec.encode(key)),
-            version,
+            revision,
             representation: PhantomData,
         }
     }
 }
 
-impl<R: Representation> StatedTarget<R> {
+impl<R: Representation, S> StatedTarget<R, S> {
+    /// The license a write of the object takes, which no longer needs its
+    /// state.
+    fn license(self) -> WriteLicense<R> {
+        WriteLicense::CallerConditioned(StatedTarget {
+            entity: self.entity,
+            key: self.key,
+            revision: self.revision,
+            representation: PhantomData,
+        })
+    }
+
     /// An edit of the object: what `assign` assigns to a draft, which
     /// `amend` writes, and `replace` writes with every member the draft
     /// leaves unassigned reset.
-    pub fn edit(self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
-        Edit::new(WriteLicense::CallerConditioned(self), assign)
+    pub fn edit(self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R, S> {
+        Edit::new(self.license(), assign)
     }
 
     /// A replacement of the object by `row`, a struct or a [`WireRow`] of
     /// its entity, which states its whole writable state.
-    pub fn with<P: InsertPayload<Target = R> + 'static>(self, row: P) -> Replacement<R> {
+    pub fn with<P: InsertPayload<Target = R> + 'static>(self, row: P) -> Replacement<R, S> {
         Replacement {
-            license: WriteLicense::CallerConditioned(self),
+            license: self.license(),
             row: Box::new(move |root, entity| {
                 let stated = row.entity(root)?;
                 if stated.identity() != entity.identity() {
@@ -379,6 +401,7 @@ impl<R: Representation> StatedTarget<R> {
                 }
                 Ok(row.payload(entity))
             }),
+            state: PhantomData,
         }
     }
 }
@@ -402,10 +425,28 @@ impl Wire {
         key: impl Into<WireKey>,
         version: Version,
     ) -> StatedTarget<Wire> {
+        Self::stated(entity.into(), key.into(), StatedRevision::Version(version))
+    }
+
+    /// The temporal object of the entity of the canonical name `entity`
+    /// whose key is `key`, under the Transaction-Time start `tx_start` its
+    /// caller last observed its current milestone at. A write of a
+    /// bitemporal object states its `valid_from`, where that milestone is
+    /// the one holding it.
+    #[must_use]
+    pub fn if_tx_start(
+        entity: impl Into<String>,
+        key: impl Into<WireKey>,
+        tx_start: Timestamp,
+    ) -> StatedTarget<Wire> {
+        Self::stated(entity.into(), key.into(), StatedRevision::TxStart(tx_start))
+    }
+
+    fn stated(entity: String, key: WireKey, revision: StatedRevision) -> StatedTarget<Wire> {
         StatedTarget {
-            entity: EntityReference::Named(entity.into()),
-            key: StatedKey::Wire(key.into().0),
-            version,
+            entity: EntityReference::Named(entity),
+            key: StatedKey::Wire(key.0),
+            revision,
             representation: PhantomData,
         }
     }
@@ -450,27 +491,44 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
 }
 
 /// An edit of an object this attempt read or inserted, or of a stated
-/// target: the members a draft assigns, which `amend` writes.
-pub struct Edit<R: Representation> {
+/// target: the members a draft assigns, which `amend` writes. `S` is the
+/// state its write starts in, as its stated target's.
+pub struct Edit<R: Representation, S = Ready> {
     license: WriteLicense<R>,
     draft: R::Draft,
+    state: PhantomData<fn() -> S>,
 }
 
-impl<R: Representation> Edit<R> {
+impl<R: Representation, S> Edit<R, S> {
     pub(crate) fn new(license: WriteLicense<R>, assign: impl FnOnce(&mut R::Draft)) -> Self {
         let mut draft = R::Draft::default();
         assign(&mut draft);
-        Self { license, draft }
+        Self {
+            license,
+            draft,
+            state: PhantomData,
+        }
+    }
+
+    /// The edit once its write states its Valid-Time start.
+    fn ready(self) -> Edit<R> {
+        Edit {
+            license: self.license,
+            draft: self.draft,
+            state: PhantomData,
+        }
     }
 }
 
 /// What `replace` writes: an object's whole writable state, under the
-/// license that addresses it.
-pub struct Replacement<R: Representation> {
+/// license that addresses it. `S` is the state its write starts in, as its
+/// stated target's.
+pub struct Replacement<R: Representation, S = Ready> {
     license: WriteLicense<R>,
     /// The payload stating that state, given the entity the license
     /// addresses.
     row: Box<ReplacementRow>,
+    state: PhantomData<fn() -> S>,
 }
 
 type ReplacementRow =
@@ -478,8 +536,8 @@ type ReplacementRow =
 
 /// An edit replaces with what its draft assigns, and resets every writable
 /// member the draft leaves unassigned.
-impl<T: ConcreteEntity> From<Edit<T>> for Replacement<T> {
-    fn from(edit: Edit<T>) -> Self {
+impl<T: ConcreteEntity, S> From<Edit<T, S>> for Replacement<T, S> {
+    fn from(edit: Edit<T, S>) -> Self {
         Self::of(edit)
     }
 }
@@ -490,11 +548,12 @@ impl From<Edit<Wire>> for Replacement<Wire> {
     }
 }
 
-impl<R: Representation> Replacement<R> {
-    fn of(Edit { license, draft }: Edit<R>) -> Self {
+impl<R: Representation, S> Replacement<R, S> {
+    fn of(Edit { license, draft, .. }: Edit<R, S>) -> Self {
         Self {
             license,
             row: Box::new(move |_, entity| Ok(R::assignments(draft, entity))),
+            state: PhantomData,
         }
     }
 }
@@ -504,9 +563,9 @@ type Pending<'t, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 't>
 /// The Valid-Time start and end a request states.
 type Window = (Option<Timestamp>, Option<Timestamp>);
 
-/// The state of an insertion of a bitemporal entity that states no
-/// Valid-Time start yet, which cannot be awaited: give the start with
-/// `.valid_from(..)`.
+/// The state of an insertion or a stated-target write of a bitemporal
+/// entity that states no Valid-Time start yet, which cannot be awaited:
+/// give the start with `.valid_from(..)`.
 #[derive(Debug, Clone, Copy)]
 pub enum NeedsValidFrom {}
 
@@ -574,19 +633,23 @@ impl Insert<'_, WireRow, Ready> {
     }
 }
 
-/// An amendment not yet admitted, which awaiting admits.
+/// An amendment not yet admitted, which awaiting admits once it is
+/// [`Ready`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Amend<'t, R: Representation> {
+pub struct Amend<'t, R: Representation, S = Ready> {
     context: &'t TxnContext,
-    edit: Edit<R>,
+    edit: Edit<R, S>,
     window: Window,
 }
 
-/// A replacement not yet admitted, which awaiting admits.
+/// A replacement not yet admitted, which awaiting admits once it is
+/// [`Ready`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Replace<'t, R: Representation> {
+pub struct Replace<'t, R: Representation, S = Ready> {
     context: &'t TxnContext,
-    replacement: Replacement<R>,
+    replacement: Replacement<R, S>,
     window: Window,
 }
 
@@ -597,17 +660,20 @@ pub struct Delete<'t, R: Representation> {
     license: WriteLicense<R>,
 }
 
-/// A termination not yet admitted, which awaiting admits.
+/// A termination not yet admitted, which awaiting admits once it is
+/// [`Ready`]: a stated target of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Terminate<'t, R: Representation> {
+pub struct Terminate<'t, R: Representation, S = Ready> {
     context: &'t TxnContext,
     license: WriteLicense<R>,
     window: Window,
+    state: PhantomData<fn() -> S>,
 }
 
 /// Bounds a write of an existing object's Valid Time: offered on a
-/// bitemporal entity's struct, and on a Wire write, whose entity the write
-/// judges when it is awaited.
+/// bitemporal entity's struct once the write is [`Ready`], and on a Wire
+/// write, whose entity the write judges when it is awaited.
 macro_rules! valid_time_window {
     ($request:ident) => {
         impl<T: Entity> $request<'_, T>
@@ -615,8 +681,8 @@ macro_rules! valid_time_window {
             T::FrameworkOwned: Bitemporal,
         {
             /// The write ending before `instant`, which follows the
-            /// Valid-Time instant its source stands at, rather than
-            /// reaching without end.
+            /// Valid-Time instant it starts at, the one its source stands
+            /// at or its `valid_from`, rather than reaching without end.
             pub fn until(mut self, instant: Timestamp) -> Self {
                 self.window.1 = Some(instant);
                 self
@@ -624,8 +690,9 @@ macro_rules! valid_time_window {
         }
 
         impl $request<'_, Wire> {
-            /// The write starting at `instant`, which only a write its
-            /// source does not start may state.
+            /// The write starting at `instant`, which only a stated
+            /// target's write may state, since a source supplies the start
+            /// of the write it backs.
             pub fn valid_from(mut self, instant: Timestamp) -> Self {
                 self.window.0 = Some(instant);
                 self
@@ -644,6 +711,60 @@ macro_rules! valid_time_window {
 valid_time_window!(Amend);
 valid_time_window!(Replace);
 valid_time_window!(Terminate);
+
+impl<'t, T: Entity> Amend<'t, T, NeedsValidFrom>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The stated target's amendment starting at `instant`, inside the
+    /// current milestone whose Transaction-Time start its caller states,
+    /// and reaching until [`until`](Amend::until) or without end.
+    pub fn valid_from(self, instant: Timestamp) -> Amend<'t, T> {
+        Amend {
+            context: self.context,
+            edit: self.edit.ready(),
+            window: (Some(instant), None),
+        }
+    }
+}
+
+impl<'t, T: Entity> Replace<'t, T, NeedsValidFrom>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The stated target's replacement starting at `instant`, inside the
+    /// current milestone whose Transaction-Time start its caller states,
+    /// and reaching until [`until`](Replace::until) or without end.
+    pub fn valid_from(self, instant: Timestamp) -> Replace<'t, T> {
+        let Replacement { license, row, .. } = self.replacement;
+        Replace {
+            context: self.context,
+            replacement: Replacement {
+                license,
+                row,
+                state: PhantomData,
+            },
+            window: (Some(instant), None),
+        }
+    }
+}
+
+impl<'t, T: Entity> Terminate<'t, T, NeedsValidFrom>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The stated target's termination starting at `instant`, inside the
+    /// current milestone whose Transaction-Time start its caller states,
+    /// and reaching until [`until`](Terminate::until) or without end.
+    pub fn valid_from(self, instant: Timestamp) -> Terminate<'t, T> {
+        Terminate {
+            context: self.context,
+            license: self.license,
+            window: (Some(instant), None),
+            state: PhantomData,
+        }
+    }
+}
 
 /// A representation that carries non-temporal objects, which `delete`
 /// removes: a non-temporal entity's struct, or a Wire row, whose entity the
@@ -696,8 +817,10 @@ impl TxnContext {
         }
     }
 
-    /// Writes the members `edit` assigns to the object it edits.
-    pub fn amend<R: Representation>(&self, edit: Edit<R>) -> Amend<'_, R> {
+    /// Writes the members `edit` assigns to the object it edits. A stated
+    /// target of a bitemporal entity's struct is written once its
+    /// Valid-Time start is given.
+    pub fn amend<R: Representation, S>(&self, edit: Edit<R, S>) -> Amend<'_, R, S> {
         Amend {
             context: self,
             edit,
@@ -707,11 +830,12 @@ impl TxnContext {
 
     /// Writes the whole writable state `replacement` states, an edit of an
     /// object or a stated target's [`with`](StatedTarget::with), to the
-    /// object it addresses.
-    pub fn replace<R: Representation>(
+    /// object it addresses. A stated target of a bitemporal entity's
+    /// struct is written once its Valid-Time start is given.
+    pub fn replace<R: Representation, S>(
         &self,
-        replacement: impl Into<Replacement<R>>,
-    ) -> Replace<'_, R> {
+        replacement: impl Into<Replacement<R, S>>,
+    ) -> Replace<'_, R, S> {
         Replace {
             context: self,
             replacement: replacement.into(),
@@ -730,9 +854,11 @@ impl TxnContext {
         }
     }
 
-    /// Ends the current milestone of the temporal object `license` is,
-    /// opening none after it: the object's history stays readable.
-    pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target>
+    /// Ends the current milestone of the temporal object `license` is or
+    /// addresses, opening none after it: the object's history stays
+    /// readable. A stated target of a bitemporal entity's struct is ended
+    /// once its Valid-Time start is given.
+    pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target, L::Start>
     where
         L::Target: TemporalRepresentation,
     {
@@ -740,6 +866,7 @@ impl TxnContext {
             context: self,
             license: license.into_license(),
             window: (None, None),
+            state: PhantomData,
         }
     }
 
@@ -822,7 +949,7 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let Edit { license, draft } = self.edit;
+            let Edit { license, draft, .. } = self.edit;
             let intent =
                 WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
             license.write(self.context, self.window, intent).await
@@ -836,7 +963,7 @@ impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let Replacement { license, row } = self.replacement;
+            let Replacement { license, row, .. } = self.replacement;
             let root = self.context.root();
             let intent = WriteIntent::Replace(Box::new(move |entity| row(root, entity)));
             license.write(self.context, self.window, intent).await

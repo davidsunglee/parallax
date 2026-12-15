@@ -59,10 +59,10 @@ note: required by a bound in `parallax::write::<impl TxnContext>::replace`
    |
    | impl TxnContext {
 ...
-   |     pub fn replace<R: Representation>(
+   |     pub fn replace<R: Representation, S>(
    |         &self,
-   |         replacement: impl Into<Replacement<R>>,
-   |                           ^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
+   |         replacement: impl Into<Replacement<R, S>>,
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
 
 error[E0277]: `OnlinePayment` is no concrete entity's struct, so no write names it
   --> ui/an_abstract_entity_takes_no_write_that_names_it.rs:29:16
@@ -85,10 +85,10 @@ note: required by a bound in `parallax::write::<impl TxnContext>::replace`
    |
    | impl TxnContext {
 ...
-   |     pub fn replace<R: Representation>(
+   |     pub fn replace<R: Representation, S>(
    |         &self,
-   |         replacement: impl Into<Replacement<R>>,
-   |                           ^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
+   |         replacement: impl Into<Replacement<R, S>>,
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::replace`
 
 error[E0599]: `Payment` is no concrete entity's struct, so no write names it
   --> ui/an_abstract_entity_takes_no_write_that_names_it.rs:30:22
