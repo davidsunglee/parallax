@@ -18,11 +18,10 @@ use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::options::optimistic_retries;
+use super::reads::{Delivered, Delivery};
 use super::recording::Purpose;
 use super::writes::{self, Evidence, Write};
-use super::{
-    Call, Context, Delivered, Delivery, Emission, Failure, Ran, concrete_of, count, object,
-};
+use super::{Call, Context, Emission, Failure, Ran, concrete_of, count, object};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 

@@ -8,7 +8,7 @@ use crate::object_query::TemporalSelection;
 use crate::port::Bind;
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalBound;
-use crate::value::Value;
+use crate::value::{StoredValue, Value};
 
 /// What one `?` binds.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +50,16 @@ pub(crate) enum ReadInput {
     ParentKey,
     /// The instant the read's as-of selection on this dimension stands at.
     Coordinate(TemporalDimension),
+    /// The start or the end of the window the read's range selection on
+    /// this dimension scans.
+    Window(TemporalDimension, WindowBound),
+}
+
+/// One bound of a range selection's half-open window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowBound {
+    Start,
+    End,
 }
 
 /// What a write's submitter supplies, from the steps the statement submits.
@@ -72,9 +82,7 @@ pub(crate) trait InputSupplier<Input> {
     /// The As-Of Axis endpoint `input` supplies at each row, where it
     /// supplies endpoints, which no value space holds; none where it
     /// supplies values.
-    fn temporal_bounds(&self, _input: &Input) -> Option<Vec<TemporalBound>> {
-        None
-    }
+    fn temporal_bounds(&self, input: &Input) -> Option<Vec<TemporalBound>>;
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -135,12 +143,8 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
                     .saturating_add(self.plan.root_offset()),
             ),
             ReadInput::Carrier(term) => {
-                #[expect(clippy::expect_used, reason = "only a continuing page renders a seek")]
-                let after = self
-                    .plan
-                    .continuation()
-                    .expect("a seek follows a continuation");
-                after.coordinate[term].clone()
+                let value = self.carrier(term).value().cloned();
+                value.unwrap_or_else(|| unreachable!("a bound carrier binds as a bound"))
             }
             ReadInput::ParentKey => self.parent_keys[row].clone(),
             ReadInput::Coordinate(dimension) => {
@@ -148,6 +152,37 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
                 let instant = selection.and_then(TemporalSelection::as_of);
                 Value::Timestamp(*instant.unwrap_or_else(|| unreachable!("an as-of selection")))
             }
+            ReadInput::Window(dimension, bound) => {
+                let window = self.plan.temporal_selection(dimension);
+                let window = window.and_then(TemporalSelection::range);
+                let (start, end) = window.unwrap_or_else(|| unreachable!("a range selection"));
+                Value::Timestamp(*match bound {
+                    WindowBound::Start => start,
+                    WindowBound::End => end,
+                })
+            }
         }
+    }
+
+    /// A continuation carrier that holds an axis end, as the bound it is.
+    fn temporal_bounds(&self, input: &ReadInput) -> Option<Vec<TemporalBound>> {
+        match *input {
+            ReadInput::Carrier(term) => {
+                self.carrier(term).temporal_bound().map(|bound| vec![bound])
+            }
+            _ => None,
+        }
+    }
+}
+
+impl ReadInputs<'_> {
+    /// The carrier of the continuation's coordinate for the term at `term`.
+    fn carrier(&self, term: usize) -> &StoredValue {
+        #[expect(clippy::expect_used, reason = "only a continuing page renders a seek")]
+        let after = self
+            .plan
+            .continuation()
+            .expect("a seek follows a continuation");
+        &after.coordinate[term]
     }
 }

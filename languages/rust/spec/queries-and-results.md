@@ -261,7 +261,12 @@ Price::all().at_pin(limit.temporal_pin());                            // where a
 
 [Selections](../../../core/spec/m-temporal-read.md#selections) owns what each
 selects, and [Latest and Now](../../../core/spec/m-temporal-read.md#latest-and-now)
-what an omitted axis selects.
+what an omitted axis selects. A range or `History` on any axis reads each
+milestone as its own root, at its
+[milestone pin](../../../core/spec/m-snapshot-read.md#the-whole-graph-pin), in Continuation
+Order. Includes on such a read are core's staged
+`snapshot-history-includes`, which this binding refuses with
+`query-feature-unsupported`.
 
 Core's Pin, where a read stood, is `TemporalPin` in Rust, unrelated to
 `std::pin::Pin`. A temporal node's `temporal_pin()` reports it, and its

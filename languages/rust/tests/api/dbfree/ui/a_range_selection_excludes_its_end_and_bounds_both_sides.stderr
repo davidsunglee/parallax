@@ -1,0 +1,95 @@
+error[E0277]: `std::ops::RangeInclusive<parallax::Timestamp>` is no Temporal Selection
+  --> ui/a_range_selection_excludes_its_end_and_bounds_both_sides.rs:13:36
+   |
+13 |     let _ = Balance::all().tx_time(january..=june);
+   |                            ------- ^^^^^^^^^^^^^^ not a selection of one dimension
+   |                            |
+   |                            required by a bound introduced by this call
+   |
+   = help: the trait `TemporalSelection` is not implemented for `std::ops::RangeInclusive<parallax::Timestamp>`
+   = note: a dimension takes `AsOf(instant)`, `Latest`, `start..end` or `History`: a range names both its bounds and excludes its end
+help: the following other types implement trait `TemporalSelection`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl TemporalSelection for AsOf {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AsOf`
+...
+   | impl TemporalSelection for Latest {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `parallax::Latest`
+...
+   | impl TemporalSelection for std::ops::Range<Timestamp> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::ops::Range<parallax::Timestamp>`
+...
+   | impl TemporalSelection for History {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `History`
+note: required by a bound in `TypedQuery::<T, V>::tx_time`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity, V> TypedQuery<T, V>
+...
+   |     pub fn tx_time(self, selection: impl TemporalSelection) -> Self {
+   |                                          ^^^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T, V>::tx_time`
+
+error[E0277]: `std::ops::RangeFrom<parallax::Timestamp>` is no Temporal Selection
+  --> ui/a_range_selection_excludes_its_end_and_bounds_both_sides.rs:14:36
+   |
+14 |     let _ = Balance::all().tx_time(january..);
+   |                            ------- ^^^^^^^^^ not a selection of one dimension
+   |                            |
+   |                            required by a bound introduced by this call
+   |
+   = help: the trait `TemporalSelection` is not implemented for `std::ops::RangeFrom<parallax::Timestamp>`
+   = note: a dimension takes `AsOf(instant)`, `Latest`, `start..end` or `History`: a range names both its bounds and excludes its end
+help: the following other types implement trait `TemporalSelection`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl TemporalSelection for AsOf {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AsOf`
+...
+   | impl TemporalSelection for Latest {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `parallax::Latest`
+...
+   | impl TemporalSelection for std::ops::Range<Timestamp> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::ops::Range<parallax::Timestamp>`
+...
+   | impl TemporalSelection for History {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `History`
+note: required by a bound in `TypedQuery::<T, V>::tx_time`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity, V> TypedQuery<T, V>
+...
+   |     pub fn tx_time(self, selection: impl TemporalSelection) -> Self {
+   |                                          ^^^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T, V>::tx_time`
+
+error[E0277]: `RangeTo<parallax::Timestamp>` is no Temporal Selection
+  --> ui/a_range_selection_excludes_its_end_and_bounds_both_sides.rs:15:36
+   |
+15 |     let _ = Balance::all().tx_time(..june);
+   |                            ------- ^^^^^^ not a selection of one dimension
+   |                            |
+   |                            required by a bound introduced by this call
+   |
+   = help: the trait `TemporalSelection` is not implemented for `RangeTo<parallax::Timestamp>`
+   = note: a dimension takes `AsOf(instant)`, `Latest`, `start..end` or `History`: a range names both its bounds and excludes its end
+help: the following other types implement trait `TemporalSelection`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl TemporalSelection for AsOf {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `AsOf`
+...
+   | impl TemporalSelection for Latest {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `parallax::Latest`
+...
+   | impl TemporalSelection for std::ops::Range<Timestamp> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `std::ops::Range<parallax::Timestamp>`
+...
+   | impl TemporalSelection for History {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `History`
+note: required by a bound in `TypedQuery::<T, V>::tx_time`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity, V> TypedQuery<T, V>
+...
+   |     pub fn tx_time(self, selection: impl TemporalSelection) -> Self {
+   |                                          ^^^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T, V>::tx_time`

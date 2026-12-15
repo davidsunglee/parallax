@@ -1,11 +1,11 @@
 mod common;
 
-use common::{TestDatabase, binding, failure};
+use common::{TestDatabase, binding, drained, drained_checked, failure, locked};
 use futures_util::TryStreamExt as _;
 use parallax::prelude::*;
 use parallax::{
-    AsOf, Concurrency, Database, ErrorKind, Latest, TemporalBound, TemporalCoordinate, Timestamp,
-    Wire, WireMember, WireQuery,
+    AsOf, Concurrency, Database, ErrorKind, History, Latest, Node, TemporalBound,
+    TemporalCoordinate, Timestamp, Wire, WireMember, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::PostgresAdapter;
@@ -486,21 +486,17 @@ async fn a_wire_query_is_completed_against_its_entity_s_axes_when_it_is_read() {
             "{instant}"
         );
     }
-    let scan = document(json!({ "transaction-time": { "history": {} } }));
-    assert_eq!(
-        failure(db.find(scan).await),
-        (ErrorKind::Usage, "query-feature-unsupported")
-    );
-    let by_end: WireQuery = serde_json::from_value(json!({
+    let scan_with_includes: WireQuery = serde_json::from_value(json!({
         "target": "Balance",
         "predicate": { "true": {} },
-        "temporal": { "transaction-time": { "asOf": "latest" } },
-        "orderBy": [{ "attr": "Balance.txEnd" }],
+        "temporal": { "transaction-time": { "history": {} } },
+        "includes": [{ "segments": [{ "rel": "Balance.holder" }] }],
     }))
     .unwrap();
     assert_eq!(
-        failure(db.find(by_end).await),
-        (ErrorKind::Usage, "query-feature-unsupported")
+        failure(db.find(scan_with_includes).await),
+        (ErrorKind::Usage, "query-feature-unsupported"),
+        "a milestone set's includes are the staged snapshot-history-includes"
     );
     let now: Result<WireQuery, _> = serde_json::from_value(document_json(
         &json!({ "transaction-time": { "asOf": "now" } }),
@@ -650,4 +646,323 @@ async fn a_temporal_entity_is_read_and_inserted_only_standing_alone() {
     })
     .await
     .unwrap_err();
+}
+
+/// Each milestone a read delivered, as its object's key and amount and the
+/// Transaction-Time start of the pin it stands at.
+fn milestones(
+    nodes: impl IntoIterator<Item = Node<Balance>>,
+) -> Vec<(i64, i64, TemporalCoordinate)> {
+    nodes
+        .into_iter()
+        .map(|balance| (balance.id, balance.amount, balance.temporal_pin().tx_time()))
+        .collect()
+}
+
+fn on(spelled: &str) -> TemporalCoordinate {
+    TemporalCoordinate::At(at(spelled))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_reads_every_milestone_as_a_root_standing_at_its_own_start() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let read = async |query: parallax::TypedQuery<Balance>| {
+        milestones(db.find(query).await.unwrap().iter())
+    };
+    let every = [
+        (1, 100, on("2024-01-01T00:00:00Z")),
+        (1, 150, on("2024-06-01T00:00:00Z")),
+        (2, 70, on("2024-02-01T00:00:00Z")),
+    ];
+    assert_eq!(
+        read(Balance::all().tx_time(History)).await,
+        every,
+        "a milestone set reads in the Continuation Order: key, then start"
+    );
+    assert_eq!(
+        read(Balance::all().tx_time(History).limit(2)).await,
+        every[..2],
+        "a cap counts milestones"
+    );
+    let window = |start: &str, end: &str| at(start)..at(end);
+    assert_eq!(
+        read(Balance::all().tx_time(window("2024-01-15T00:00:00Z", "2024-02-15T00:00:00Z"))).await,
+        [every[0], every[2]],
+        "a range reads each milestone its window overlaps"
+    );
+    assert_eq!(
+        read(Balance::all().tx_time(window("2024-06-01T00:00:00Z", "2024-07-01T00:00:00Z"))).await,
+        [every[1], every[2]],
+        "a milestone ending at the window's start lies outside it"
+    );
+    assert_eq!(
+        read(Balance::all().tx_time(window("2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z"))).await,
+        [every[0]],
+        "and so does one starting at its end"
+    );
+    let first = db
+        .find(Balance::filter(|b| b.id.eq(1)).tx_time(History))
+        .await
+        .unwrap()
+        .iter()
+        .next()
+        .unwrap();
+    assert_eq!(
+        (first.tx_start(), first.tx_end()),
+        (
+            at("2024-01-01T00:00:00Z"),
+            TemporalBound::At(at("2024-06-01T00:00:00Z"))
+        )
+    );
+    let again = db
+        .find(Balance::filter(|b| b.id.eq(1)).at_pin(first.temporal_pin()))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(
+        (again.amount, again.temporal_pin()),
+        (100, first.temporal_pin()),
+        "a milestone pin selects its milestone alone"
+    );
+    let wire = db
+        .find(Wire::query("Balance").eq("id", 1_i64).tx_time(History))
+        .await
+        .unwrap();
+    assert_eq!(
+        wire.iter()
+            .map(|row| row.temporal_pin().map(|pin| pin.tx_time()))
+            .collect::<Vec<_>>(),
+        [Some(every[0].2), Some(every[1].2)],
+        "a Wire root stands at its own start as a Typed one does"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_set_pinned_on_one_axis_stands_each_root_at_all_its_starts() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let read = async |query: parallax::TypedQuery<Price>| {
+        db.find(query)
+            .await
+            .unwrap()
+            .iter()
+            .map(|price| {
+                let pin = price.temporal_pin();
+                (price.amount, pin.valid_time(), pin.tx_time())
+            })
+            .collect::<Vec<_>>()
+    };
+    let (december, january, july) = (
+        on("2023-12-01T00:00:00Z"),
+        on("2024-01-01T00:00:00Z"),
+        on("2024-07-01T00:00:00Z"),
+    );
+    assert_eq!(
+        read(
+            Price::all()
+                .valid_time(AsOf(at("2024-03-01T00:00:00Z")))
+                .tx_time(History)
+        )
+        .await,
+        [(9, Some(january), december), (10, Some(january), january)],
+        "a pinned axis's start stands in the pin and orders the set"
+    );
+    assert_eq!(
+        read(Price::all().valid_time(History)).await,
+        [(10, Some(january), january), (12, Some(july), january)],
+        "an omitted Transaction Time reads the latest beside a scan"
+    );
+    assert_eq!(
+        read(
+            Price::all()
+                .valid_time(at("2024-06-01T00:00:00Z")..at("2024-08-01T00:00:00Z"))
+                .tx_time(History)
+        )
+        .await,
+        [
+            (9, Some(january), december),
+            (10, Some(january), january),
+            (12, Some(july), january)
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_and_streams_of_a_milestone_set_lose_no_milestone_of_a_repeated_key() {
+    let database = database().await;
+    let root = connect(&database).await;
+    let db = root.using_database_login();
+    let every = || Balance::all().tx_time(History);
+    let expected = vec![
+        (1, 100, on("2024-01-01T00:00:00Z")),
+        (1, 150, on("2024-06-01T00:00:00Z")),
+        (2, 70, on("2024-02-01T00:00:00Z")),
+    ];
+    let mut paged = Vec::new();
+    for offset in 0..3 {
+        let page = db.page(every(), 1).offset(offset).await.unwrap();
+        assert_eq!(page.has_next(), offset < 2, "{offset}");
+        paged.extend(milestones(page.iter()));
+    }
+    assert_eq!(paged, expected);
+    for size in [1, 2, 3] {
+        let (streamed, error) = drained(&mut db.stream(every()).page_size(size)).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(milestones(streamed), expected, "pages of {size}");
+    }
+    let (sorted, _) = drained(&mut db.stream(every().order_by(|b| b.id.asc())).page_size(1)).await;
+    assert_eq!(
+        milestones(sorted),
+        expected,
+        "a start follows an authored key"
+    );
+    database
+        .query("create extension if not exists pgrowlocks")
+        .await;
+    let locking = root
+        .with_concurrency_preference(Concurrency::Locking)
+        .using_database_login();
+    let database = &database;
+    let (page, held) = locking
+        .transact(async |tx| {
+            let page = tx.page(every(), 1).offset(1).await?;
+            let read = milestones(page.iter());
+            Ok::<_, parallax::Error>((read, locked(database, "balance").await))
+        })
+        .await
+        .unwrap();
+    assert_eq!(page, expected[1..2]);
+    assert_eq!(
+        held,
+        [1, 2],
+        "a locking page holds its milestone and the lookahead, joined back on each \
+         milestone's physical key, and never its object's earlier row"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_ordered_by_an_end_seeks_past_finite_and_open_ends_alike() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let ordered = |attribute: &str, direction: &str| -> WireQuery {
+        serde_json::from_value(json!({
+            "target": "Balance",
+            "predicate": { "true": {} },
+            "temporal": { "transaction-time": { "history": {} } },
+            "orderBy": [{ "attr": attribute, "direction": direction }],
+        }))
+        .unwrap()
+    };
+    let amounts = |rows: Vec<Node<Wire>>| -> Vec<Option<parallax::Value>> {
+        rows.iter()
+            .map(|row| row.to_wire().get("amount").cloned())
+            .collect()
+    };
+    let int = |amount| Some(parallax::Value::Int64(amount));
+    for (attribute, direction, expected) in [
+        ("Balance.txEnd", "asc", [int(100), int(150), int(70)]),
+        ("Balance.txEnd", "desc", [int(150), int(70), int(100)]),
+        ("Balance.txStart", "asc", [int(100), int(70), int(150)]),
+    ] {
+        let eager = db.find(ordered(attribute, direction)).await.unwrap();
+        assert_eq!(
+            amounts(eager.iter().collect()),
+            expected,
+            "{attribute} {direction}"
+        );
+        for size in [1, 2] {
+            let (streamed, error) =
+                drained(&mut db.stream(ordered(attribute, direction)).page_size(size)).await;
+            assert!(error.is_none(), "{error:?}");
+            assert_eq!(
+                amounts(streamed),
+                expected,
+                "{attribute} {direction}, pages of {size}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_milestone_set_refuses_its_includes_and_an_empty_window_before_any_row_is_read() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    database
+        .query("drop table px.balance, px.price, px.holder, px.asset")
+        .await;
+    let june = at("2024-06-01T00:00:00Z");
+    assert_eq!(
+        failure(
+            db.find(
+                Balance::all()
+                    .tx_time(History)
+                    .include(BalanceFields::holder)
+            )
+            .await
+        ),
+        (ErrorKind::Usage, "query-feature-unsupported")
+    );
+    assert_eq!(
+        failure(db.find(Balance::all().tx_time(june..june)).await),
+        (ErrorKind::Usage, "query-clause-invalid")
+    );
+    let range = |start: &str, end: &str| {
+        serde_json::from_value::<WireQuery>(document_json(&json!({
+            "transaction-time": { "asOfRange": { "start": start, "end": end } }
+        })))
+    };
+    assert_eq!(
+        failure(
+            db.find(range("2024-06-01T00:00:00Z", "infinity").unwrap())
+                .await
+        ),
+        (ErrorKind::Usage, "neutral-literal-type-mismatch"),
+        "a window's bounds are finite instants"
+    );
+    for bound in ["latest", "now"] {
+        let refused = range("2024-06-01T00:00:00Z", bound).unwrap_err();
+        assert!(refused.to_string().contains("finite instant"), "{refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checked_milestone_sets_keep_each_valid_root_beside_an_undecodable_edge() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    database
+        .query(
+            "do $$ declare dropped record; begin \
+             for dropped in select conname from pg_constraint \
+             where conrelid = 'px.balance'::regclass and contype in ('p', 'c', 'x') loop \
+             execute format('alter table px.balance drop constraint %I', dropped.conname); \
+             end loop; end $$; \
+             alter table px.balance alter column in_z drop not null, \
+             alter column out_z drop not null; \
+             update px.balance set in_z = null where id = 1 and amount = 100; \
+             update px.balance set out_z = null where id = 2",
+        )
+        .await;
+    let outcome = |root: Result<Node<Balance>, parallax::InvalidRoot>| {
+        root.map(|balance| (balance.id, balance.amount))
+            .map_err(|invalid| invalid.issues()[0].code())
+    };
+    let expected = [
+        Ok((1, 150)),
+        Err("stored-data-attribute-null"),
+        Err("stored-data-attribute-null"),
+    ];
+    let every = || Balance::all().tx_time(History);
+    let checked = db.find(every()).checked().await.unwrap();
+    assert_eq!(checked.iter().map(outcome).collect::<Vec<_>>(), expected);
+    for size in [1, 2] {
+        let (streamed, error) =
+            drained_checked(&mut db.stream(every()).page_size(size).checked()).await;
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(
+            streamed.into_iter().map(outcome).collect::<Vec<_>>(),
+            expected,
+            "a seek past a null start or end keeps going: pages of {size}"
+        );
+    }
 }

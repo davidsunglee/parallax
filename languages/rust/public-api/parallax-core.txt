@@ -2086,7 +2086,7 @@ pub fn parallax_core::IncludeTree::concretes(&self, u32) -> &[parallax_core::Ent
 pub fn parallax_core::IncludeTree::entity(&self, u32) -> parallax_core::EntityId
 pub fn parallax_core::IncludeTree::flat(parallax_core::EntityMetadata<'_>) -> Self
 pub fn parallax_core::IncludeTree::included(&self, u32) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = &parallax_core::IncludedRelationship>
-pub fn parallax_core::IncludeTree::pin(&self, u32) -> core::option::Option<parallax_core::TemporalPin>
+pub fn parallax_core::IncludeTree::pin(&self, u32, core::option::Option<&parallax_core::TemporalIntervals>) -> core::option::Option<parallax_core::TemporalPin>
 impl core::cmp::Eq for parallax_core::IncludeTree
 impl core::cmp::PartialEq for parallax_core::IncludeTree
 pub fn parallax_core::IncludeTree::eq(&self, &Self) -> bool

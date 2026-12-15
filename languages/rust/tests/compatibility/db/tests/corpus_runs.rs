@@ -17,7 +17,7 @@ use goldens::{Read, emitted, get, root, sequence, stated, text};
 use parallax_conformance::Adapter;
 use parallax_core::{
     DomainModel, EntityMetadata, NeutralType, NullPlacement, Numeric, RelationshipMetadata,
-    SortDirection, entity_named,
+    SortDirection, TemporalDimension, entity_named,
 };
 use parallax_fixture_db::provisioner;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
@@ -192,6 +192,66 @@ fn same_graph(
     };
     let expected = roots(Graph::Stated, stated);
     expected.is_some() && observed.and_then(|graph| roots(Graph::Published, graph)) == expected
+}
+
+/// Whether a read of a target observed the graph or graphs a case states.
+type Graphs = fn(EntityMetadata<'_>, &JsonValue, Option<&JsonValue>, &JsonValue) -> bool;
+
+/// Whether a milestone-set read observed each `{pin, graph}` entry `stated`
+/// states, in its order: the same pin, the same graph as a whole read or a
+/// window compares one, and every observed root of the entry standing at
+/// its pin, its start on each declared dimension the pin's instant there.
+fn same_graphs(
+    target: EntityMetadata<'_>,
+    read: &JsonValue,
+    observed: Option<&JsonValue>,
+    stated: &JsonValue,
+) -> bool {
+    let (JsonValue::Sequence(stated), Some(JsonValue::Sequence(observed))) = (stated, observed)
+    else {
+        return false;
+    };
+    stated.len() == observed.len()
+        && stated.iter().zip(observed).all(|(stated, observed)| {
+            let pin = get(observed, "pin");
+            pin.is_some()
+                && pin.map(canonical) == get(stated, "pin").map(canonical)
+                && get(stated, "graph")
+                    .is_some_and(|graph| same_graph(target, read, get(observed, "graph"), graph))
+                && stands_at(target, pin, get(observed, "graph"))
+        })
+}
+
+/// Whether every root of `graph` holds the instant `pin` states for each
+/// dimension `target` declares in that dimension's start, and `pin` states
+/// no other dimension.
+fn stands_at(
+    target: EntityMetadata<'_>,
+    pin: Option<&JsonValue>,
+    graph: Option<&JsonValue>,
+) -> bool {
+    let (Some(JsonValue::Mapping(pin)), Some(graph)) = (pin, graph) else {
+        return false;
+    };
+    let Some(JsonValue::Sequence(roots)) = get(graph, target.identity().name()) else {
+        return false;
+    };
+    let starts: Vec<_> = target
+        .as_of_axes()
+        .map(|axis| {
+            let spelling = match axis.dimension() {
+                TemporalDimension::ValidTime => "valid-time",
+                TemporalDimension::TransactionTime => "transaction-time",
+            };
+            (pin.get(spelling), axis.start().name())
+        })
+        .collect();
+    pin.iter().len() == starts.len()
+        && roots.iter().all(|root| {
+            starts
+                .iter()
+                .all(|(instant, start)| instant.is_some() && get(root, start) == *instant)
+        })
 }
 
 /// The model the case at `path` reads.
@@ -554,16 +614,20 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
             &format!("rows: observed {:?}", observed("rows")),
         );
     }
-    if let Some(stated_graph) = get(&then, "graph") {
-        let model = model(path, case);
-        let read = get(case, "when").unwrap();
-        let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
-        let target = entity_named(&model, target)
-            .unwrap_or_else(|error| panic!("{}: its target is refused: {error}", path.display()));
-        check(
-            same_graph(target, read, observed("graph"), stated_graph),
-            &format!("graph: observed {:?}", observed("graph")),
-        );
+    let graded: [(&str, Graphs); 2] = [("graph", same_graph), ("graphs", same_graphs)];
+    for (key, agrees) in graded {
+        if let Some(stated) = get(&then, key) {
+            let model = model(path, case);
+            let read = get(case, "when").unwrap();
+            let target = text(get(read, "objectQuery").and_then(|query| get(query, "target")));
+            let target = entity_named(&model, target).unwrap_or_else(|error| {
+                panic!("{}: its target is refused: {error}", path.display())
+            });
+            check(
+                agrees(target, read, observed(key), stated),
+                &format!("{key}: observed {:?}", observed(key)),
+            );
+        }
     }
     let issues = |stated: Option<&JsonValue>| stated.map(canonical);
     check(
@@ -963,4 +1027,104 @@ fn child_order_follows_the_relationship_even_when_the_golden_is_unordered() {
     let first = "[{notesDescNullsFirst: [{resolvedOn: null}, {resolvedOn: 2024-02-02}]}]";
     assert!(agrees_on_graph("", last, first));
     assert!(!agrees_on_graph("", last, last));
+}
+
+/// A history read of invoice line 1000 graded with only its observed
+/// milestone graphs changed.
+fn agrees_on_graphs(delivery: &str, observed: &str) -> bool {
+    let case = parse_yaml(&format!(
+        "model: models/invoice.yaml
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.InvoiceLine
+    temporal: {{transaction-time: {{history: {{}}}}}}
+  {delivery}
+then:
+  graphs: {STATED_MILESTONES}"
+    ))
+    .unwrap();
+    let envelope = parse_yaml(&format!(
+        "observations: {{databaseCalls: 1, graphs: {observed}}}"
+    ))
+    .unwrap();
+    disagreements(Path::new("read"), &case, &envelope).is_empty()
+}
+
+const STATED_MILESTONES: &str = "[
+    {pin: {transaction-time: '2024-01-01T00:00:00.000000Z'},
+     graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '50.00',
+       txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}]}},
+    {pin: {transaction-time: '2024-04-01T00:00:00.000000Z'},
+     graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '75.00',
+       txStart: '2024-04-01T00:00:00.000000Z', txEnd: infinity}]}}]";
+
+#[test]
+fn milestone_graphs_agree_only_with_their_pins_contents_and_order() {
+    let early = |amount: &str| {
+        format!(
+            "{{pin: {{transaction-time: '2024-01-01T00:00:00.000000Z'}}, \
+             graph: {{InvoiceLine: [{{id: 1000, invoiceId: 100, amount: '{amount}', \
+             txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}}]}}}}"
+        )
+    };
+    let late = |pin: &str, start: &str| {
+        format!(
+            "{{pin: {{transaction-time: '{pin}'}}, \
+             graph: {{InvoiceLine: [{{id: 1000, invoiceId: 100, amount: '75.00', \
+             txStart: '{start}', txEnd: infinity}}]}}}}"
+        )
+    };
+    let april = "2024-04-01T00:00:00.000000Z";
+    let may = "2024-05-01T00:00:00.000000Z";
+    for delivery in ["", "page: {size: 2, offset: 0}", "stream: {batchSize: 1}"] {
+        let observed = |entries: &[String]| format!("[{}]", entries.join(", "));
+        assert!(agrees_on_graphs(delivery, STATED_MILESTONES), "{delivery}");
+        for (changed, what) in [
+            (observed(&[early("50.00"), late(april, april)]), "agrees"),
+            (
+                observed(&[early("51.00"), late(april, april)]),
+                "changed contents",
+            ),
+            (observed(&[early("50.00"), late(may, april)]), "changed pin"),
+            (
+                observed(&[early("50.00"), late(may, may)]),
+                "changed pin and start",
+            ),
+            (observed(&[early("50.00")]), "missing pin"),
+            (
+                observed(&[late(april, april), early("50.00")]),
+                "reordered pins",
+            ),
+            (observed(&[]), "no pins"),
+        ] {
+            assert_eq!(
+                agrees_on_graphs(delivery, &changed),
+                what == "agrees",
+                "{what} {delivery}"
+            );
+        }
+    }
+    let unpinned = "[{pin: {transaction-time: '2024-04-01T00:00:00.000000Z'}, \
+        graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '50.00', \
+        txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}]}}]";
+    let case = parse_yaml(&format!(
+        "model: models/invoice.yaml
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.InvoiceLine
+    temporal: {{transaction-time: {{history: {{}}}}}}
+then:
+  graphs: {unpinned}"
+    ))
+    .unwrap();
+    let envelope = parse_yaml(&format!(
+        "observations: {{databaseCalls: 1, graphs: {unpinned}}}"
+    ))
+    .unwrap();
+    assert!(
+        !disagreements(Path::new("read"), &case, &envelope).is_empty(),
+        "a root whose start is not its entry's pin disagrees even with a golden stating it"
+    );
 }

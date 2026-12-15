@@ -7,14 +7,15 @@ use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration,
     Temporality,
 };
+use crate::model::{NullPlacement, SortDirection};
 use crate::neutral_type::NeutralType;
-use crate::object_query::{ObjectQuery, TemporalSelection, TemporalSelections};
+use crate::object_query::{ObjectQuery, SortKey, TemporalSelection, TemporalSelections};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate};
-use crate::read_planning::ReadPlan;
+use crate::read_planning::{Continuation, ReadPlan};
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape};
 use crate::temporal_read::TemporalBound;
-use crate::value::Value;
+use crate::value::{StoredValue, Value};
 use crate::value_types::Timestamp;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
@@ -156,10 +157,8 @@ fn a_point_selection_holds_its_instant_in_a_half_open_interval_valid_time_first(
     );
 }
 
-/// Planning refuses a scan until it is executed, so the shape is the
-/// first place a History selection reaches.
 #[test]
-fn a_history_selection_leaves_its_dimension_unconditioned() {
+fn a_history_leaves_its_dimension_unconditioned_and_orders_by_key_then_every_start() {
     let model = model();
     let plan = planned(
         &model,
@@ -167,25 +166,153 @@ fn a_history_selection_leaves_its_dimension_unconditioned() {
         query(
             Predicate::Constant(true),
             Some(at("2024-03-01T00:00:00Z")),
-            TemporalSelection::Latest,
+            TemporalSelection::History,
         ),
     );
-    let mut shape = StatementShape::read(&plan, ReadLock::None);
-    let StatementShape::Read { temporal, .. } = &mut shape else {
-        panic!("a read plan renders a read")
-    };
-    temporal.tx = Some(TemporalSelection::History);
     assert_eq!(
-        rendered_as(&model, &plan, &shape),
+        rendered(&model, &plan, ReadLock::None),
         (
             "select t0.id, t0.label, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.price t0 \
-             where t0.from_z <= ? and t0.thru_z > ?"
+             where t0.from_z <= ? and t0.thru_z > ? \
+             order by t0.id asc, t0.from_z asc, t0.in_z asc"
                 .to_owned(),
             vec![
                 timestamp("2024-03-01T00:00:00Z"),
                 timestamp("2024-03-01T00:00:00Z"),
             ]
+        ),
+        "a pinned axis's start orders a milestone set too"
+    );
+}
+
+#[test]
+fn a_range_overlaps_its_window_binding_the_end_first_and_pages_in_continuation_order() {
+    let model = model();
+    let range = TemporalSelection::Range(
+        Operand::Managed(Value::Timestamp(instant("2024-03-01T00:00:00Z"))),
+        Operand::Managed(Value::Timestamp(instant("2024-07-01T00:00:00Z"))),
+    );
+    let page = planned(
+        &model,
+        &PRICE,
+        query(label_is("A"), Some(range), TemporalSelection::Latest),
+    )
+    .paged(1, 0)
+    .unwrap();
+    assert_eq!(
+        rendered(&model, &page, ReadLock::None),
+        (
+            "select t0.id, t0.label, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.price t0 \
+             where t0.label = ? and t0.from_z < ? and t0.thru_z > ? and t0.out_z = ? \
+             order by t0.id asc, t0.from_z asc, t0.in_z asc limit ? offset ?"
+                .to_owned(),
+            vec![
+                Bind::Scalar(Value::String("A".into())),
+                timestamp("2024-07-01T00:00:00Z"),
+                timestamp("2024-03-01T00:00:00Z"),
+                Bind::TemporalBound(TemporalBound::Infinity),
+                Bind::Scalar(Value::Int64(2)),
+                Bind::Scalar(Value::Int64(0)),
+            ]
         )
+    );
+}
+
+#[test]
+fn an_authored_sort_key_over_a_start_is_not_appended_again() {
+    let model = model();
+    let plan = planned(
+        &model,
+        &BALANCE,
+        ObjectQuery {
+            order_by: vec![SortKey {
+                attribute: Path::member("txStart"),
+                direction: SortDirection::Descending,
+                nulls: NullPlacement::default(),
+            }],
+            ..query(Predicate::Constant(true), None, TemporalSelection::History)
+        },
+    );
+    assert_eq!(
+        rendered(&model, &plan, ReadLock::None).0,
+        "select t0.id, t0.label, t0.in_z, t0.out_z from px.balance t0 \
+         order by t0.in_z desc, t0.id asc"
+    );
+}
+
+#[test]
+fn a_locking_page_of_milestones_joins_back_on_each_milestone_s_physical_key() {
+    let model = model();
+    let page = planned(
+        &model,
+        &BALANCE,
+        query(Predicate::Constant(true), None, TemporalSelection::History),
+    )
+    .paged(1, 1)
+    .unwrap();
+    assert_eq!(
+        rendered(&model, &page, ReadLock::Shared).0,
+        "select t0.id, t0.label, t0.in_z, t0.out_z \
+         from (select t0.id, t0.out_z from px.balance t0 \
+         order by t0.id asc, t0.in_z asc limit ? offset ?) p \
+         join px.balance t0 on p.id = t0.id and p.out_z = t0.out_z \
+         order by t0.id asc, t0.in_z asc for share of t0"
+    );
+}
+
+#[test]
+fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
+    let model = model();
+    let by_end = ObjectQuery {
+        order_by: vec![SortKey {
+            attribute: Path::member("txEnd"),
+            direction: SortDirection::Ascending,
+            nulls: NullPlacement::default(),
+        }],
+        ..query(Predicate::Constant(true), None, TemporalSelection::History)
+    };
+    let after = |end: StoredValue| {
+        planned(&model, &BALANCE, by_end.clone())
+            .streamed(1)
+            .unwrap()
+            .continued(Continuation {
+                delivered: 1,
+                coordinate: Box::new([
+                    end,
+                    StoredValue::Value(Value::Int64(1)),
+                    StoredValue::Value(Value::Timestamp(instant("2024-01-01T00:00:00Z"))),
+                ]),
+            })
+    };
+    let (text, binds) = rendered(
+        &model,
+        &after(StoredValue::TemporalBound(TemporalBound::Infinity)),
+        ReadLock::None,
+    );
+    assert!(
+        text.contains("order by t0.out_z asc, t0.id asc, t0.in_z asc"),
+        "{text}"
+    );
+    assert_eq!(binds[0], Bind::TemporalBound(TemporalBound::Infinity));
+    let june = instant("2024-06-01T00:00:00Z");
+    let (_, binds) = rendered(
+        &model,
+        &after(StoredValue::TemporalBound(TemporalBound::At(june))),
+        ReadLock::None,
+    );
+    assert_eq!(
+        binds[0],
+        Bind::TemporalBound(TemporalBound::At(june)),
+        "a finite end binds as a bound too"
+    );
+    let null_end = after(StoredValue::Value(Value::Null));
+    let (text, binds) = rendered(&model, &null_end, ReadLock::None);
+    assert!(text.contains("t0.out_z is null"), "{text}");
+    assert!(
+        !binds
+            .iter()
+            .any(|bind| matches!(bind, Bind::TemporalBound(_))),
+        "a null end binds no bound: {binds:?}"
     );
 }
 

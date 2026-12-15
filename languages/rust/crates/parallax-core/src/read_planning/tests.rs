@@ -3,7 +3,7 @@ use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
 use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate};
-use crate::value::Value;
+use crate::value::{StoredValue, Value};
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
@@ -163,7 +163,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
             0 => first,
             delivered => first.continued(Continuation {
                 delivered,
-                coordinate: Box::new([Value::Int64(9)]),
+                coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
             }),
         };
         (plan.root_rows(), plan.reads_roots(), plan.kept(usize::MAX))
@@ -178,11 +178,11 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
             .unwrap()
             .continued(Continuation {
                 delivered: 2,
-                coordinate: Box::new([Value::Int64(9)]),
+                coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
             })
             .continuation()
             .map(|after| after.coordinate.clone()),
-        Some(Box::from([Value::Int64(9)])),
+        Some(Box::from([StoredValue::Value(Value::Int64(9))])),
         "a carrier binds back as it was read"
     );
     assert_eq!(
@@ -202,7 +202,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     assert_eq!(
         paged.clone().continued(Continuation {
             delivered: 2,
-            coordinate: Box::new([Value::Int64(9)]),
+            coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
         }),
         paged,
         "a continuation leaves a page the page it was"

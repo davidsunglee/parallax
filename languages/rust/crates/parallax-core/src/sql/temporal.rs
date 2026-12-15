@@ -3,7 +3,7 @@
 //! of an axis's endpoints they are written from.
 
 use super::text::{Row, Text};
-use super::{Placeholder, ReadInput};
+use super::{Placeholder, ReadInput, WindowBound};
 use crate::model::TemporalDimension;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 
@@ -29,7 +29,10 @@ pub(super) fn temporal_terms<'t>(
             match selections.get(dimension)? {
                 TemporalSelection::Latest => Some(open(text, &end)),
                 TemporalSelection::AsOf(()) => Some(containing(text, (&start, &end), dimension)),
-                TemporalSelection::Range(..) | TemporalSelection::History => None,
+                TemporalSelection::Range((), ()) => {
+                    Some(overlapping(text, (&start, &end), dimension))
+                }
+                TemporalSelection::History => None,
             }
         })
         .collect()
@@ -46,6 +49,22 @@ fn open(text: &Text<'_>, end: &str) -> String {
 fn containing(text: &Text<'_>, (start, end): (&str, &str), dimension: TemporalDimension) -> String {
     let instant = || text.placeholder(Placeholder::Scalar(ReadInput::Coordinate(dimension)));
     format!("{start} <= {} and {end} > {}", instant(), instant())
+}
+
+/// The term of a row whose half-open interval on `dimension` overlaps the
+/// range selection's window: its start before the window's end, its end
+/// after the window's start, binding the window's end first.
+fn overlapping(
+    text: &Text<'_>,
+    (start, end): (&str, &str),
+    dimension: TemporalDimension,
+) -> String {
+    let bound = |bound| text.placeholder(Placeholder::Scalar(ReadInput::Window(dimension, bound)));
+    format!(
+        "{start} < {} and {end} > {}",
+        bound(WindowBound::End),
+        bound(WindowBound::Start)
+    )
 }
 
 #[cfg(test)]

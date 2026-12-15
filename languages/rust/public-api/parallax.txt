@@ -257,7 +257,7 @@ impl core::fmt::Debug for parallax::AsOf
 pub fn parallax::AsOf::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for parallax::AsOf
 impl core::marker::StructuralPartialEq for parallax::AsOf
-impl parallax::PointSelection for parallax::AsOf
+impl parallax::TemporalSelection for parallax::AsOf
 impl core::marker::Forget for parallax::AsOf
 impl core::marker::Freeze for parallax::AsOf
 impl core::marker::Move for parallax::AsOf
@@ -534,6 +534,26 @@ impl<'r, S, Q> core::marker::Unpin for parallax::FindOptional<'r, S, Q> where Q:
 impl<'r, S, Q> core::marker::UnsafeUnpin for parallax::FindOptional<'r, S, Q> where Q: core::marker::UnsafeUnpin
 impl<'r, S, Q> core::panic::unwind_safe::RefUnwindSafe for parallax::FindOptional<'r, S, Q> where Q: core::panic::unwind_safe::RefUnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
 impl<'r, S, Q> core::panic::unwind_safe::UnwindSafe for parallax::FindOptional<'r, S, Q> where Q: core::panic::unwind_safe::UnwindSafe, S: core::panic::unwind_safe::RefUnwindSafe
+pub struct parallax::History
+impl core::clone::Clone for parallax::History
+pub fn parallax::History::clone(&self) -> Self
+impl core::cmp::Eq for parallax::History
+impl core::cmp::PartialEq for parallax::History
+pub fn parallax::History::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax::History
+pub fn parallax::History::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax::History
+impl core::marker::StructuralPartialEq for parallax::History
+impl parallax::TemporalSelection for parallax::History
+impl core::marker::Forget for parallax::History
+impl core::marker::Freeze for parallax::History
+impl core::marker::Move for parallax::History
+impl core::marker::Send for parallax::History
+impl core::marker::Sync for parallax::History
+impl core::marker::Unpin for parallax::History
+impl core::marker::UnsafeUnpin for parallax::History
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::History
+impl core::panic::unwind_safe::UnwindSafe for parallax::History
 pub struct parallax::IgnoringCase<S>
 impl<S> parallax::IgnoringCase<S>
 pub fn parallax::IgnoringCase<S>::contains<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where S: Within<O>
@@ -638,7 +658,7 @@ impl core::fmt::Debug for parallax::Latest
 pub fn parallax::Latest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for parallax::Latest
 impl core::marker::StructuralPartialEq for parallax::Latest
-impl parallax::PointSelection for parallax::Latest
+impl parallax::TemporalSelection for parallax::Latest
 impl core::marker::Forget for parallax::Latest
 impl core::marker::Freeze for parallax::Latest
 impl core::marker::Move for parallax::Latest
@@ -1112,10 +1132,10 @@ impl<State> core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModelBuil
 impl<State> core::panic::unwind_safe::UnwindSafe for parallax::TypedModelBuilder<State> where State: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::TypedQuery<T, V>
 impl<T: parallax::Entity, V> parallax::TypedQuery<T, V> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::TypedQuery<T, V>::valid_time(self, impl parallax::PointSelection) -> parallax::TypedQuery<T>
+pub fn parallax::TypedQuery<T, V>::valid_time(self, impl parallax::TemporalSelection) -> parallax::TypedQuery<T>
 impl<T: parallax::Entity, V> parallax::TypedQuery<T, V> where <T as parallax::Entity>::FrameworkOwned: Temporal
 pub fn parallax::TypedQuery<T, V>::at_pin(self, parallax_core::temporal_read::TemporalPin) -> parallax::TypedQuery<T>
-pub fn parallax::TypedQuery<T, V>::tx_time(self, impl parallax::PointSelection) -> Self
+pub fn parallax::TypedQuery<T, V>::tx_time(self, impl parallax::TemporalSelection) -> Self
 impl<T: parallax::Entity, V> parallax::TypedQuery<T, V>
 pub fn parallax::TypedQuery<T, V>::include<P: core::convert::Into<parallax::IncludePath<T>>>(self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Fields) -> P) -> Self
 pub fn parallax::TypedQuery<T, V>::include_for<U: parallax::IsA<T>>(self, impl parallax::IncludePathFrom<U>) -> Self
@@ -1235,8 +1255,8 @@ impl parallax::WireQuery
 pub fn parallax::WireQuery::at_pin(self, parallax_core::temporal_read::TemporalPin) -> Self
 pub fn parallax::WireQuery::eq(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::value::Value>) -> Self
 pub fn parallax::WireQuery::is_in<V: core::convert::Into<parallax_core::value::Value>>(self, impl core::convert::Into<alloc::string::String>, impl core::iter::traits::collect::IntoIterator<Item = V>) -> Self
-pub fn parallax::WireQuery::tx_time(self, impl parallax::PointSelection) -> Self
-pub fn parallax::WireQuery::valid_time(self, impl parallax::PointSelection) -> Self
+pub fn parallax::WireQuery::tx_time(self, impl parallax::TemporalSelection) -> Self
+pub fn parallax::WireQuery::valid_time(self, impl parallax::TemporalSelection) -> Self
 impl core::clone::Clone for parallax::WireQuery
 pub fn parallax::WireQuery::clone(&self) -> Self
 impl core::fmt::Debug for parallax::WireQuery
@@ -1375,9 +1395,6 @@ impl<R: parallax::Representation> parallax::IntoWriteLicense for parallax::State
 pub type parallax::StatedTarget<R>::Target = R
 pub trait parallax::IsA<P: parallax::Entity>: parallax::Entity
 impl<T: parallax::Entity> parallax::IsA<T> for T
-pub trait parallax::PointSelection: parallax::read::point_selection::Sealed
-impl parallax::PointSelection for parallax::AsOf
-impl parallax::PointSelection for parallax::Latest
 pub trait parallax::Query: parallax::read::sealed::IntoReadPlan + core::marker::Send
 pub type parallax::Query::Target: parallax::Representation
 impl parallax::Query for parallax::WireQuery
@@ -1408,4 +1425,9 @@ pub trait parallax::StatedTargets: parallax::ConcreteEntity
 pub fn parallax::StatedTargets::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 impl<T: parallax::ConcreteEntity> parallax::StatedTargets for T
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
+pub trait parallax::TemporalSelection: parallax::read::temporal_selection::Sealed
+impl parallax::TemporalSelection for core::ops::range::Range<parallax_core::value_types::timestamp::Timestamp>
+impl parallax::TemporalSelection for parallax::AsOf
+impl parallax::TemporalSelection for parallax::History
+impl parallax::TemporalSelection for parallax::Latest
 pub trait parallax::ValueObject: core::marker::Sized + 'static
