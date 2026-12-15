@@ -1,6 +1,6 @@
 use super::ordinal_counts;
 use crate::neutral_type::NeutralType;
-use crate::port::{CellError, ResultSet, ResultSetRow};
+use crate::port::{CellError, NativeCell, ResultSet, ResultSetRow};
 use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
@@ -36,6 +36,10 @@ impl ResultSetRow for Row {
             NeutralType::Timestamp,
             "not a bigint",
         ))
+    }
+
+    fn native(&self, _: usize) -> Option<NativeCell> {
+        None
     }
 }
 

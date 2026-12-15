@@ -966,3 +966,63 @@ async fn checked_milestone_sets_keep_each_valid_root_beside_an_undecodable_edge(
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checked_milestone_streams_seek_past_endpoints_no_milestone_holds() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    database
+        .query(
+            "do $$ declare dropped record; begin \
+             for dropped in select conname from pg_constraint \
+             where conrelid = 'px.balance'::regclass and contype in ('c', 'x') loop \
+             execute format('alter table px.balance drop constraint %I', dropped.conname); \
+             end loop; end $$; \
+             update px.balance set out_z = '-infinity' where id = 1 and amount = 100; \
+             update px.balance set in_z = 'infinity' where id = 2",
+        )
+        .await;
+    let outcome = |root: Result<Node<Wire>, parallax::InvalidRoot>| {
+        root.map(|row| row.to_wire().get("amount").cloned())
+            .map_err(|invalid| invalid.issues()[0].code())
+    };
+    let undecodable = || Err("stored-data-leaf-undecodable");
+    let expected = [
+        undecodable(),
+        Ok(Some(parallax::Value::Int64(150))),
+        undecodable(),
+    ];
+    let ordered = |order: &serde_json::Value| -> WireQuery {
+        let mut document = json!({
+            "target": "Balance",
+            "predicate": { "true": {} },
+            "temporal": { "transaction-time": { "history": {} } },
+        });
+        if !order.is_null() {
+            document["orderBy"] = order.clone();
+        }
+        serde_json::from_value(document).unwrap()
+    };
+    for order in [
+        serde_json::Value::Null,
+        json!([{ "attr": "Balance.txEnd", "direction": "asc" }]),
+    ] {
+        let checked = db.find(ordered(&order)).checked().await.unwrap();
+        assert_eq!(
+            checked.iter().map(outcome).collect::<Vec<_>>(),
+            expected,
+            "{order}"
+        );
+        for size in [1, 2] {
+            let (streamed, error) =
+                drained_checked(&mut db.stream(ordered(&order)).page_size(size).checked()).await;
+            assert!(error.is_none(), "{order}, pages of {size}: {error:?}");
+            assert_eq!(
+                streamed.into_iter().map(outcome).collect::<Vec<_>>(),
+                expected,
+                "a seek past a negative infinite end and an infinite start keeps going: \
+                 {order}, pages of {size}"
+            );
+        }
+    }
+}

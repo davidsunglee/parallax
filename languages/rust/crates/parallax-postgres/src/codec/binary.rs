@@ -4,7 +4,7 @@
 use std::error::Error;
 
 use bytes::{Buf, BufMut, BytesMut};
-use parallax_core::{Date, Numeric, TemporalBound, Time, Timestamp, Uuid};
+use parallax_core::{Date, NativeCell, Numeric, TemporalBound, Time, Timestamp, Uuid};
 use tokio_postgres::types::{FromSql, IsNull, Kind, Type};
 
 type Failure = Box<dyn Error + Sync + Send>;
@@ -162,6 +162,32 @@ pub(super) fn put_numeric(
     for group in kept {
         out.put_i16(*group);
     }
+    Ok(IsNull::No)
+}
+
+/// A cell of any type, as the server encoded it.
+pub(super) struct Encoded<'r>(pub(super) &'r [u8]);
+
+impl<'r> FromSql<'r> for Encoded<'r> {
+    fn from_sql(_: &Type, raw: &'r [u8]) -> Result<Self, Failure> {
+        Ok(Self(raw))
+    }
+
+    fn accepts(_: &Type) -> bool {
+        true
+    }
+}
+
+/// `cell` as the server encoded it, refusing a parameter of another type.
+pub(super) fn put_native(
+    cell: &NativeCell,
+    ty: &Type,
+    out: &mut BytesMut,
+) -> Result<IsNull, Failure> {
+    if ty.oid() != cell.type_id() {
+        return Err(format!("a cell of type {} cannot bind as {ty}", cell.type_id()).into());
+    }
+    out.put_slice(cell.bytes());
     Ok(IsNull::No)
 }
 

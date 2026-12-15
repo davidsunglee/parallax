@@ -71,9 +71,9 @@ enum DeliveredRoots {
 
 /// Where a stream resumes: how many roots it delivered, and the coordinate
 /// the database evaluated for the last of them, one carrier for each
-/// Continuation Order term, an axis end's as a bound. A carrier is never
-/// decoded or admitted; it is compared only by its own equality and bound
-/// back as it was read.
+/// Continuation Order term, an axis end's as a bound and one the provider
+/// cannot read as its member's type undecoded. A carrier is never admitted;
+/// it is compared only by its own equality and bound back as it was read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Continuation {
     pub(crate) delivered: u64,

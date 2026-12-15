@@ -305,6 +305,46 @@ async fn axis_ends_bound_as_one_array_keep_their_order_and_the_open_end() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cell_no_value_holds_binds_back_undecoded_as_its_own_server_type_only() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.acquire().await.unwrap();
+    let mut matched = Vec::new();
+    for literal in [
+        "'infinity'::timestamptz",
+        "'-infinity'::date",
+        "'NaN'::numeric",
+    ] {
+        let fetched = lease
+            .execute_rows(&Statement::new(
+                format!("select {literal}, null::date"),
+                Vec::new(),
+            ))
+            .await
+            .unwrap();
+        let row = fetched.row(0);
+        assert_eq!(row.native(1), None, "a null has no undecoded form");
+        let cell = row.native(0).unwrap();
+        let compared = Statement::new(format!("select {literal} = ?"), vec![Bind::Native(cell)]);
+        let rows = lease.execute_rows(&compared).await.unwrap();
+        matched.push(rows.row(0).value(0, NeutralType::Boolean).unwrap());
+    }
+    assert_eq!(matched, vec![Value::Boolean(true); 3]);
+    let infinity = lease
+        .execute_rows(&Statement::new(
+            "select 'infinity'::timestamptz",
+            Vec::new(),
+        ))
+        .await
+        .unwrap()
+        .row(0)
+        .native(0)
+        .unwrap();
+    let other_type = Statement::new("select ?::date", vec![Bind::Native(infinity)]);
+    assert!(lease.execute_rows(&other_type).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stored_numeric_wider_than_any_inline_coefficient_reads_exactly() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();

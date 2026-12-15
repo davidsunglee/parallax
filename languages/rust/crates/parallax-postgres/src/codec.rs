@@ -5,14 +5,14 @@ use std::fmt::Write as _;
 
 use bytes::BytesMut;
 use parallax_core::{
-    Bind, CellError, DatabaseError, NativeFailure, NeutralType, ResultSet, ResultSetRow,
-    TemporalBound, Value,
+    Bind, CellError, DatabaseError, NativeCell, NativeFailure, NeutralType, ResultSet,
+    ResultSetRow, TemporalBound, Value,
 };
 use tokio_postgres::error::DbError;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
 
 use crate::DIALECT;
-use binary::Cell;
+use binary::{Cell, Encoded};
 
 mod binary;
 
@@ -52,6 +52,7 @@ pub(crate) enum Parameter<'v> {
     Array(NeutralType, &'v [Value]),
     TemporalBound(TemporalBound),
     TemporalBounds(&'v [TemporalBound]),
+    Native(&'v NativeCell),
 }
 
 impl<'v> Parameter<'v> {
@@ -61,6 +62,7 @@ impl<'v> Parameter<'v> {
             Bind::Array(element, values) => Self::Array(*element, values),
             Bind::TemporalBound(bound) => Self::TemporalBound(*bound),
             Bind::TemporalBounds(bounds) => Self::TemporalBounds(bounds),
+            Bind::Native(cell) => Self::Native(cell),
         }
     }
 }
@@ -82,6 +84,7 @@ impl ToSql for Parameter<'_> {
                     binary::put_temporal_bound(*bound, ty, out)
                 })
             }
+            Self::Native(cell) => binary::put_native(cell, ty, out),
         }
     }
 
@@ -195,6 +198,12 @@ impl ResultSetRow for Row {
             .try_get::<_, Option<Cell<TemporalBound>>>(column)
             .map(|cell| cell.map(|Cell(bound)| bound))
             .map_err(|error| CellError::new(column, NeutralType::Timestamp, error.to_string()))
+    }
+
+    fn native(&self, column: usize) -> Option<NativeCell> {
+        let type_id = self.0.columns().get(column)?.type_().oid();
+        let encoded = self.0.try_get::<_, Option<Encoded<'_>>>(column).ok()??;
+        Some(NativeCell::new(type_id, encoded.0))
     }
 }
 

@@ -348,7 +348,7 @@ fn event_model() -> TypedModel {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_stops_at_a_coordinate_it_cannot_read_after_the_roots_before_it() {
+async fn a_stream_seeks_past_a_coordinate_it_cannot_read_as_its_field_s_type() {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database
         .create_tables(event_model().domain_model(), binding())
@@ -366,25 +366,22 @@ async fn a_stream_stops_at_a_coordinate_it_cannot_read_after_the_roots_before_it
     let event_id = |event: &Node<Event>| event.id;
     let checked = db.find(by_instant()).checked().await.unwrap();
     let undecodable = issue("stored-data-leaf-undecodable", "Event", "at", Some(3));
-    assert_eq!(
-        outcomes(&checked, event_id),
-        [Ok(1), Ok(2), Ok(4), Err(undecodable)],
-        "an eager read captures no coordinate, so it classifies event 3"
-    );
-    let unreadable = Some((ErrorKind::InvalidData, "stored-value-invalid"));
+    let expected = vec![Ok(1), Ok(2), Ok(4), Err(undecodable)];
+    assert_eq!(outcomes(&checked, event_id), expected);
+    let refused = Some((ErrorKind::InvalidData, "stored-data-leaf-undecodable"));
     for size in [1, 3, 9] {
         let (roots, ended) = drained(&mut db.stream(by_instant()).page_size(size)).await;
         let ids: Vec<i64> = roots.iter().map(event_id).collect();
         assert_eq!(
             (ids, ending(ended)),
-            (vec![1, 2, 4], unreadable),
+            (vec![1, 2, 4], refused),
             "pages of {size}"
         );
         let checked = db.stream(by_instant()).page_size(size).checked();
         let (roots, ended) = drained_checked(&mut { checked }).await;
         assert_eq!(
             (outcomes(roots, event_id), ending(ended)),
-            (vec![Ok(1), Ok(2), Ok(4)], unreadable),
+            (expected.clone(), None),
             "pages of {size}"
         );
     }
