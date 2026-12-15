@@ -676,6 +676,11 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "repeat the mirrored `balance` family's"
         ),
         "buffered-sequence-layout-twin-columns": _BUFFERED_SEQUENCE_TWIN,
+        "buffered-sequence-scalar": (
+            "no mirror authored; its one Bitemporal Entity is the buffered-sequence twins' "
+            "`SequenceSpan` without its Value Object, repeating the mirrored `position` "
+            "declaration"
+        ),
         "bytes-cell": (
             "no mirror authored; its one `bytes` Attribute is the mapping the mirrored "
             "`scalars` family already declares, and what it adds is a stored value that "
@@ -956,6 +961,11 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
         ),
         "unchanged-milestone-layout-twin-columns": _UNCHANGED_MILESTONE_TWIN,
         "unchanged-milestone-layout-twin-document": _UNCHANGED_MILESTONE_TWIN,
+        "unchanged-milestone-scalar": (
+            "no mirror authored; its Bitemporal and Transaction-Time-Only Entities are the "
+            "unchanged-milestone twins' without their Value Object, repeating the mirrored "
+            "`position` and `balance` declarations"
+        ),
         "write-transparency-layout-twin-columns": (
             "no mirror authored; this production descriptor is the Columns twin of the "
             "cross-layout Value Object write proof, and the twin-layout gate compares its "

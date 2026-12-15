@@ -2317,6 +2317,13 @@ _UNCHANGED_MILESTONE_REASON: Final[str] = (
     "unchanged-milestone suite, so a story here would add no developer surface"
 )
 
+_SCALAR_TWIN_COPY_REASON: Final[str] = (
+    "a copy of a Columns layout-twin case on a model without its Value Object, graded by the "
+    "run or rejected conformance lane and checked for consistency by the reference harness; "
+    "its developer spellings are those of the twin it repeats, so a story here would add no "
+    "developer surface"
+)
+
 _SHARED_COVERAGE_REASON: Final[str] = (
     "a layout-twin flush whose deferred writes share or do not share their coverage reads, "
     "graded per twin by the run conformance lane and checked for consistency by the reference "
@@ -2514,6 +2521,9 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     ),
     **dict.fromkeys(
         (f"m-unit-work-{number:03d}" for number in range(90, 96)), _NULL_TARGET_KEY_REASON
+    ),
+    **dict.fromkeys(
+        (f"m-unit-work-{number:03d}" for number in range(112, 121)), _SCALAR_TWIN_COPY_REASON
     ),
     # -- buffered sequences, state-graded ------------------------------------ #
     **dict.fromkeys(
