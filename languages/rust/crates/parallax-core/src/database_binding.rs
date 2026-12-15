@@ -1,13 +1,19 @@
 //! Database Binding: where one deployment places a model's tables and
 //! sequences, and the offline resolution that places every mapping owner and
-//! every logical allocator of a model or refuses.
+//! every logical allocator of a model, naming each temporal table's
+//! constraints, or refuses.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use sha2::{Digest, Sha256};
+
 use crate::dialect::Dialect;
-use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, KeySequence};
+use crate::model::{
+    DomainModel, EntityId, EntityIdentity, EntityMetadata, KeySequence, TemporalDimension,
+};
 use crate::neutral_type::NeutralType;
+use crate::storage_layout::{AxisColumns, ColumnPosition, Table, TemporalConstraints};
 
 /// A location's qualifier: the components that place a table or a sequence,
 /// in the backend's order, each a raw identifier.
@@ -159,13 +165,15 @@ impl fmt::Display for BindingRefusal {
 
 impl std::error::Error for BindingRefusal {}
 
-/// One mapping owner's physical table: its qualifier, its local name, and
-/// its reference in SQL, each component quoted alone.
+/// One mapping owner's physical table: its qualifier, its local name, its
+/// reference in SQL, each component quoted alone, and the names its temporal
+/// constraints take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTable {
     qualifier: Vec<String>,
     name: String,
     reference: String,
+    temporal_constraint_names: Option<TemporalConstraintNames>,
 }
 
 impl ResolvedTable {
@@ -184,6 +192,75 @@ impl ResolvedTable {
     #[must_use]
     pub fn sql_reference(&self) -> &str {
         &self.reference
+    }
+
+    /// The names of the table's [`TemporalConstraints`], where its layout
+    /// has them.
+    #[must_use]
+    pub fn temporal_constraint_names(&self) -> Option<&TemporalConstraintNames> {
+        self.temporal_constraint_names.as_ref()
+    }
+}
+
+/// The names a temporal table's history constraints and primary key take on
+/// one physical table, each derived from its definition and the table's raw
+/// local name, so a qualifier-only move keeps every name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemporalConstraintNames {
+    primary_key: String,
+    valid_check: Option<String>,
+    transaction_check: String,
+    exclusion: String,
+}
+
+impl TemporalConstraintNames {
+    #[must_use]
+    pub fn primary_key(&self) -> &str {
+        &self.primary_key
+    }
+
+    /// The name of the interval check on the axis of `dimension`, where the
+    /// table has that axis.
+    #[must_use]
+    pub fn interval_check(&self, dimension: TemporalDimension) -> Option<&str> {
+        match dimension {
+            TemporalDimension::ValidTime => self.valid_check.as_deref(),
+            TemporalDimension::TransactionTime => Some(&self.transaction_check),
+        }
+    }
+
+    #[must_use]
+    pub fn exclusion(&self) -> &str {
+        &self.exclusion
+    }
+
+    /// The names `constraints` and `layout`'s primary key take on the
+    /// physical table whose raw local name is `table`.
+    fn of(table: &str, layout: &Table, constraints: &TemporalConstraints) -> Self {
+        let columns = |positions: &[ColumnPosition]| -> Vec<&str> {
+            positions
+                .iter()
+                .map(|&position| layout.column(position).name())
+                .collect()
+        };
+        let range = |axis: AxisColumns| columns(&[axis.start(), axis.end()]);
+        let check = |axis: AxisColumns| {
+            let kind = match axis.dimension() {
+                TemporalDimension::ValidTime => "valid",
+                TemporalDimension::TransactionTime => "tx",
+            };
+            constraint_name(table, kind, &[("lt", range(axis))])
+        };
+        let exclusion: Vec<(&str, Vec<&str>)> = [("eq", columns(constraints.logical_key()))]
+            .into_iter()
+            .chain(constraints.axes().map(|axis| ("overlap", range(axis))))
+            .collect();
+        Self {
+            primary_key: constraint_name(table, "pk", &[("unique", columns(layout.primary_key()))]),
+            valid_check: constraints.valid().map(check),
+            transaction_check: check(constraints.transaction()),
+            exclusion: constraint_name(table, "excl", &exclusion),
+        }
     }
 }
 
@@ -246,6 +323,96 @@ impl ResolvedBinding {
 
 /// The longest identifier component Postgres keeps whole, in bytes.
 const MAX_IDENTIFIER_BYTES: usize = 63;
+
+/// The bytes every constraint name fits, whatever the dialect.
+const CONSTRAINT_NAME_BYTES: usize = 63;
+const CONSTRAINT_FINGERPRINT_VERSION: &str = "pxc-1";
+const EMPTY_TABLE_PREFIX: &str = "table";
+const FINGERPRINT_BYTES: usize = 16;
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+/// `<head>_<readable prefix>_<fingerprint>` within `limit` bytes: the name
+/// Parallax derives for a physical object it creates. The fingerprint is the
+/// first 128 bits of SHA-256 over `fingerprinted`, each field behind its
+/// byte length as four big-endian bytes, in lowercase hexadecimal. The
+/// readable prefix is `readable_input`'s ASCII letters, lowercased, and
+/// digits, each run of anything else one underscore, cut to what the head
+/// and the fingerprint leave, trimmed of underscores at either end after the
+/// cut, and `empty_prefix` where nothing remains.
+pub fn derived_name<'f>(
+    head: &str,
+    readable_input: &str,
+    empty_prefix: &str,
+    limit: usize,
+    fingerprinted: impl IntoIterator<Item = &'f str>,
+) -> String {
+    let fingerprint = fingerprint(fingerprinted);
+    let prefix = readable(readable_input);
+    let budget = limit.saturating_sub(head.len() + fingerprint.len() + 2);
+    let kept = Some(prefix[..budget.min(prefix.len())].trim_matches('_'))
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or(empty_prefix);
+    format!("{head}_{kept}_{fingerprint}")
+}
+
+/// The readable input's ASCII letters and digits, lowercased, each run of
+/// anything else one underscore, and none at either end.
+fn readable(text: &str) -> String {
+    text.split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a fingerprinted field is an identifier, far shorter than 4 GiB"
+)]
+fn fingerprint<'f>(fields: impl IntoIterator<Item = &'f str>) -> String {
+    let digest = fields
+        .into_iter()
+        .fold(Sha256::new(), |digest, field| {
+            digest
+                .chain_update((field.len() as u32).to_be_bytes())
+                .chain_update(field.as_bytes())
+        })
+        .finalize();
+    digest
+        .iter()
+        .take(FINGERPRINT_BYTES)
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .map(|nibble| char::from(HEX_DIGITS[usize::from(nibble)]))
+        .collect()
+}
+
+/// The name `pxc_<kind>_…` of the constraint of `kind` on the physical table
+/// whose raw local name is `table`, over its operand groups, each a
+/// semantics and its columns.
+fn constraint_name(table: &str, kind: &str, groups: &[(&str, Vec<&str>)]) -> String {
+    let group_count = groups.len().to_string();
+    let operand_counts: Vec<String> = groups
+        .iter()
+        .map(|(_, operands)| operands.len().to_string())
+        .collect();
+    let fields =
+        [CONSTRAINT_FINGERPRINT_VERSION, table, kind, &group_count]
+            .into_iter()
+            .chain(groups.iter().zip(&operand_counts).flat_map(
+                |((semantics, operands), count)| {
+                    [*semantics, count.as_str()]
+                        .into_iter()
+                        .chain(operands.iter().copied())
+                },
+            ));
+    derived_name(
+        &format!("pxc_{kind}"),
+        table,
+        EMPTY_TABLE_PREFIX,
+        CONSTRAINT_NAME_BYTES,
+        fields,
+    )
+}
 
 fn path(segments: &[&str]) -> Vec<String> {
     segments.iter().map(|&segment| segment.to_owned()).collect()
@@ -611,10 +778,16 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         BindingIssue::new("binding-table-unresolved", entry_path),
     )?;
     let reference = relation.reference(binding.backend);
+    let temporal_constraint_names = owner.owned_table().and_then(|layout| {
+        layout
+            .temporal_constraints()
+            .map(|constraints| TemporalConstraintNames::of(&relation.name, layout, constraints))
+    });
     Ok(ResolvedTable {
         qualifier: relation.qualifier,
         name: relation.name,
         reference,
+        temporal_constraint_names,
     })
 }
 

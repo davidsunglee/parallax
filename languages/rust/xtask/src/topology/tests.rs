@@ -28,7 +28,7 @@ struct Fixture {
 }
 
 /// The external packages the binding page lists for `parallax-core`.
-const CORE_EXTERNALS: [&str; 4] = ["jiff", "rust_decimal", "serde", "uuid"];
+const CORE_EXTERNALS: [&str; 5] = ["jiff", "rust_decimal", "serde", "sha2", "uuid"];
 
 fn replace_once(text: &mut String, old: &str, new: &str) {
     assert_eq!(text.matches(old).count(), 1, "`{old}` occurs exactly once");
@@ -357,7 +357,7 @@ fn an_external_package_no_row_lists_fails() {
         [Violation::ExternalDependencies {
             artifact: "parallax-core".to_owned(),
             declared: names(&CORE_EXTERNALS),
-            manifest: names(&["jiff", "regex", "rust_decimal", "serde", "uuid"]),
+            manifest: names(&["jiff", "regex", "rust_decimal", "serde", "sha2", "uuid"]),
         }]
     );
 }
@@ -465,7 +465,14 @@ fn a_restricted_package_outside_its_grantees_fails() {
             Violation::ExternalDependencies {
                 artifact: "parallax-core".to_owned(),
                 declared: names(&CORE_EXTERNALS),
-                manifest: names(&["jiff", "rust_decimal", "serde", "tokio-postgres", "uuid"]),
+                manifest: names(&[
+                    "jiff",
+                    "rust_decimal",
+                    "serde",
+                    "sha2",
+                    "tokio-postgres",
+                    "uuid",
+                ]),
             },
         ]
     );
@@ -844,8 +851,8 @@ fn a_crate_depending_on_a_fixture_crate_without_a_grant_fails() {
     repository.depend("parallax-core", "parallax-fixture-db", None);
     replace_once(
         &mut repository.page,
-        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | (none) |",
-        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-fixture-db` |",
+        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `sha2`, `uuid` | (none) |",
+        "| `parallax_core` | `jiff`, `rust_decimal`, `serde`, `sha2`, `uuid` | `parallax-fixture-db` |",
     );
 
     assert_eq!(

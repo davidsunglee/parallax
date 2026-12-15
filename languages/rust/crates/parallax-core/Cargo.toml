@@ -9,6 +9,7 @@ publish.workspace = true
 jiff = { workspace = true, optional = true }
 rust_decimal = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+sha2.workspace = true
 uuid = { workspace = true, optional = true }
 
 # Each supported type crate, behind a feature of its own name.

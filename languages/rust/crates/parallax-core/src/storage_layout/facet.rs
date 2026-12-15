@@ -8,7 +8,8 @@ use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
     Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId,
-    EntityMetadata, InheritanceMetadata, MemberPosition, Multiplicity, Name, ValueObjectId,
+    EntityMetadata, InheritanceMetadata, MemberPosition, Multiplicity, Name, TemporalDimension,
+    ValueObjectId,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
@@ -88,6 +89,69 @@ impl Column {
 pub struct Table {
     mapping_owner: EntityId,
     columns: Box<[Column]>,
+    primary_key: Box<[ColumnPosition]>,
+    temporal_constraints: Option<TemporalConstraints>,
+}
+
+/// The columns one As-Of Axis of a temporal table's family root occupies in
+/// the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxisColumns {
+    dimension: TemporalDimension,
+    start: ColumnPosition,
+    end: ColumnPosition,
+}
+
+impl AxisColumns {
+    #[must_use]
+    pub fn dimension(self) -> TemporalDimension {
+        self.dimension
+    }
+
+    #[must_use]
+    pub fn start(self) -> ColumnPosition {
+        self.start
+    }
+
+    #[must_use]
+    pub fn end(self) -> ColumnPosition {
+        self.end
+    }
+}
+
+/// A temporal table's history constraints: each axis's interval check, and
+/// the exclusion refusing two rows of one logical key that overlap on every
+/// axis at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemporalConstraints {
+    logical_key: Box<[ColumnPosition]>,
+    valid: Option<AxisColumns>,
+    transaction: AxisColumns,
+}
+
+impl TemporalConstraints {
+    /// The primary key's columns without the axis ends, in key order: the
+    /// columns the exclusion compares for equality, never the tag.
+    #[must_use]
+    pub fn logical_key(&self) -> &[ColumnPosition] {
+        &self.logical_key
+    }
+
+    #[must_use]
+    pub fn valid(&self) -> Option<AxisColumns> {
+        self.valid
+    }
+
+    #[must_use]
+    pub fn transaction(&self) -> AxisColumns {
+        self.transaction
+    }
+
+    /// Each axis, in canonical order: Valid Time, where declared, then
+    /// Transaction Time.
+    pub fn axes(&self) -> impl Iterator<Item = AxisColumns> + use<> {
+        self.valid.into_iter().chain([self.transaction])
+    }
 }
 
 impl Table {
@@ -101,6 +165,20 @@ impl Table {
     #[must_use]
     pub fn columns(&self) -> &[Column] {
         &self.columns
+    }
+
+    /// The physical primary key: the columns of the family's derived
+    /// primary-key index, in its order.
+    #[must_use]
+    pub fn primary_key(&self) -> &[ColumnPosition] {
+        &self.primary_key
+    }
+
+    /// The history constraints, where the family the table stores declares
+    /// an As-Of Axis.
+    #[must_use]
+    pub fn temporal_constraints(&self) -> Option<&TemporalConstraints> {
+        self.temporal_constraints.as_ref()
     }
 
     #[must_use]
@@ -508,6 +586,7 @@ pub(crate) fn compile<'m>(
                 row_owner.mapping(mapping_owner, &claims),
             )
         }));
+        let (primary_key, temporal_constraints) = keys(owner.group.root, &claims);
         let columns = claims
             .into_iter()
             .map(|claim| Column {
@@ -525,6 +604,8 @@ pub(crate) fn compile<'m>(
             Table {
                 mapping_owner,
                 columns,
+                primary_key,
+                temporal_constraints,
             },
         );
     }
@@ -549,6 +630,58 @@ fn owns_rows(entity: &Entity<'_>) -> bool {
         entity.inheritance(),
         None | Some(InheritanceMetadata::ConcreteSubtype { .. })
     )
+}
+
+/// The table's physical primary key, the columns `claims` give the
+/// attributes of `root`'s derived primary-key index, and its history
+/// constraints, where `root` declares an As-Of Axis. Each axis selects the
+/// columns of the root's own endpoint attributes, so every table of a family
+/// carries the root's axes over its own columns.
+fn keys(
+    root: Entity<'_>,
+    claims: &[Claim],
+) -> (Box<[ColumnPosition]>, Option<TemporalConstraints>) {
+    let columns: HashMap<AttributeId, ColumnPosition> = claims
+        .iter()
+        .enumerate()
+        .filter_map(|(position, claim)| match claim.contributor {
+            Contributor::Attribute(id) => Some((id, ColumnPosition(position))),
+            _ => None,
+        })
+        .collect();
+    let column = |attribute: AttributeMetadata<'_>| columns.get(&attribute.id()).copied();
+    let primary_key: Box<[ColumnPosition]> = root
+        .primary_key_index()
+        .into_iter()
+        .flat_map(|index| index.attributes())
+        .filter_map(column)
+        .collect();
+    let axes: Vec<AxisColumns> = root
+        .declared_as_of_axes()
+        .filter_map(|axis| {
+            Some(AxisColumns {
+                dimension: axis.dimension(),
+                start: column(axis.start())?,
+                end: column(axis.end())?,
+            })
+        })
+        .collect();
+    let on = |dimension: TemporalDimension| {
+        axes.iter()
+            .copied()
+            .find(|axis| axis.dimension == dimension)
+    };
+    let constraints =
+        on(TemporalDimension::TransactionTime).map(|transaction| TemporalConstraints {
+            logical_key: primary_key
+                .iter()
+                .copied()
+                .filter(|key| axes.iter().all(|axis| axis.end != *key))
+                .collect(),
+            valid: on(TemporalDimension::ValidTime),
+            transaction,
+        });
+    (primary_key, constraints)
 }
 
 /// What an attribute's own column stores.

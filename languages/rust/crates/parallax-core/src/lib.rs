@@ -44,7 +44,8 @@ pub use cache::LruCache;
 pub use concurrency::Concurrency;
 pub use database_binding::{
     Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding,
-    ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, resolve,
+    ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, TemporalConstraintNames,
+    derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, WriteEffect};
 pub use execution::{Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
@@ -59,7 +60,10 @@ pub use read_delivery::{
     RootOutcomes, StoredDataIssue, StreamAfterPage, TreePositionEntries,
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
-pub use storage_layout::{Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table};
+pub use storage_layout::{
+    AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table,
+    TemporalConstraints,
+};
 pub use unit_work::{
     AuthoredMembers, DeferredPayload, KeyedChange, Opening, Source, StatedKey, WriteEvidence,
     WriteIntent, judge_keyed,
