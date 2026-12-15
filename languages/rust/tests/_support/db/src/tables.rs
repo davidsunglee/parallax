@@ -151,9 +151,9 @@ fn uniqueness(index: IndexMetadata<'_>) -> &'static str {
     }
 }
 
-/// The attributes behind the columns of `index`'s entry on `entity`'s table:
-/// its components, then, on a temporal table, the axis ends of the primary
-/// key in key order, which no component may name.
+/// The attributes behind the columns of `index`'s entry on a table of
+/// `entity`'s family: its components, then, on a temporal table, the axis
+/// ends of the primary key in key order, which no component may name.
 fn index_attributes<'m>(
     entity: EntityMetadata<'m>,
     index: IndexMetadata<'m>,
@@ -207,11 +207,48 @@ fn physical_index_name(
     )
 }
 
-/// Every authored index of `entity`, ordered by its Physical Index Name.
-fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<String> {
-    let mut indices: Vec<(String, String)> = entity
-        .authored_indices()
-        .map(|index| {
+/// The entities whose authored indices `owner`'s table carries: each entity
+/// whose rows it stores, and every ancestor of one, in model order.
+fn declaring_entities<'m>(
+    model: &'m DomainModel,
+    owner: EntityMetadata<'m>,
+) -> Vec<EntityMetadata<'m>> {
+    let stored: Vec<EntityMetadata<'m>> = model
+        .entities()
+        .filter(|entity| {
+            entity
+                .mapping()
+                .is_some_and(|mapping| mapping.table().mapping_owner() == owner.id())
+        })
+        .collect();
+    let lineage = |entity: EntityMetadata<'m>| {
+        std::iter::successors(Some(entity), |entity| {
+            entity
+                .inheritance()
+                .and_then(|inheritance| inheritance.parent())
+        })
+    };
+    model
+        .entities()
+        .filter(|entity| {
+            stored
+                .iter()
+                .any(|&row_owner| lineage(row_owner).any(|ancestor| ancestor.id() == entity.id()))
+        })
+        .collect()
+}
+
+/// Every authored index `owner`'s table carries, ordered by its Physical
+/// Index Name.
+fn create_indices<'m>(
+    model: &'m DomainModel,
+    owner: EntityMetadata<'m>,
+    table: &ResolvedTable,
+) -> Vec<String> {
+    let mut indices: Vec<(String, String)> = declaring_entities(model, owner)
+        .into_iter()
+        .flat_map(|entity| entity.authored_indices().map(move |index| (entity, index)))
+        .map(|(entity, index)| {
             let attributes = index_attributes(entity, index);
             let name = physical_index_name(entity, index, &attributes, table.name());
             let columns: Vec<String> = attributes
@@ -244,8 +281,8 @@ fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<Stri
 /// exclusion's prerequisite, where a table carries one, then each key
 /// sequence, before the tables drawing from it, then each mapping owner's
 /// table with its columns in table order, its primary key and its history
-/// constraints, then its authored indices, tables in (local name, qualifier)
-/// order.
+/// constraints, then the authored indices it carries, tables in (local name,
+/// qualifier) order.
 ///
 /// # Panics
 ///
@@ -260,7 +297,7 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
             let table = resolved.table(entity)?;
             let statements = [create_table(layout, table)]
                 .into_iter()
-                .chain(create_indices(entity, table))
+                .chain(create_indices(model, entity, table))
                 .collect();
             Some((table.name(), table.qualifier(), statements))
         })
