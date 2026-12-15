@@ -15,9 +15,11 @@ use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, MemberPosition, PersistenceMode, SequencedKey, Temporality};
 use crate::planned_step::{ObjectStateKey, PlannedStep, Shortfall};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId};
-use crate::supported::{insertion_target, unsupported, write_target};
-use crate::temporal_read::{TemporalCoordinate, TemporalPin};
-use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage};
+use crate::supported::{unsupported, write_target};
+use crate::temporal_read::{
+    TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
+};
+use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
 use crate::value::{EntityRow, MemberMask, ObjectKey, Value};
 use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
@@ -144,6 +146,18 @@ impl Opening {
     }
 }
 
+impl WriteIntent<'_> {
+    /// The verb a diagnostic names the write by.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Amend(_) => "amend",
+            Self::Replace(_) => "replace",
+            Self::Delete => "delete",
+            Self::Terminate => "terminate",
+        }
+    }
+}
+
 pub type DeferredPayload<'p> =
     Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredMembers, Error> + Send + 'p>;
 
@@ -212,9 +226,9 @@ struct PendingWrite {
     /// The member the write's gate compares: the version member, or a
     /// temporal object's Transaction-Time start.
     gate: Option<MemberPosition>,
-    /// The members the write states beside its key, each with its value;
-    /// none for a write of a temporal object a read observed, whose
-    /// transform holds them.
+    /// The members the write states beside its key, each with its value:
+    /// an insertion's opening, or a non-temporal object's write; none for
+    /// any other write of a temporal object, whose transform holds them.
     row: EntityRow,
     authority: WriteAuthority,
     /// The lineage an insertion of a temporal entity opens, which planning
@@ -229,43 +243,97 @@ struct PendingWrite {
     /// other than the primary key, whose value one object may hand another,
     /// so that it keeps its authored place as a barrier does.
     hands_unique_value: bool,
-    /// What the composed writes of a temporal object a read observed do to
-    /// it, and the milestones they observed.
+    /// What the composed writes of a temporal object do to it, and the
+    /// milestones they observed; for an insertion of a temporal entity,
+    /// what the writes it authorized do to its pending opening, where any.
     temporal: Option<TemporalChange>,
 }
 
-/// The composed writes of one temporal object a read observed: what they
-/// do to its coverage, and each milestone they observed, complete and in
-/// the order their writes were authored, the last the one the transform
-/// applies to and each earlier one retired.
-#[derive(Debug)]
+/// The composed writes of one temporal object: what they do to its
+/// coverage, each milestone their sources observed in the order their
+/// writes were authored, and what each write claims. Writes an insertion
+/// authorized observed none: they edit its pending opening.
+#[derive(Debug, Clone)]
 struct TemporalChange {
     transform: CoverageTransform,
-    observed: Vec<EntityRow>,
+    held: Vec<Held>,
+    claims: Vec<Claim>,
+}
+
+/// A milestone a source observed, complete, with the Valid Time of the part
+/// of it the source holds: the whole row where none.
+#[derive(Debug, Clone)]
+struct Held {
+    row: EntityRow,
+    share: Option<TemporalInterval>,
+}
+
+impl Held {
+    fn coverage(&self) -> Option<TemporalInterval> {
+        self.share.or_else(|| {
+            self.row
+                .intervals()
+                .and_then(TemporalIntervals::valid_interval)
+        })
+    }
+}
+
+/// What one write of a temporal object claims: its Valid-Time window, none
+/// on a Transaction-Time-only object, whether it destroys coverage, and the
+/// milestone state its source observed, none for a write an insertion
+/// authorized.
+#[derive(Debug, Clone, PartialEq)]
+struct Claim {
+    window: Option<TemporalInterval>,
+    destroys: bool,
+    scope: Option<ObjectStateKey>,
+}
+
+impl Claim {
+    /// Whether `arriving` composes after this intent: no assignment follows
+    /// a destruction sharing its scope or window, and a destruction sharing
+    /// either with this intent states exactly its window.
+    fn admits(&self, arriving: &Self) -> bool {
+        let same_scope = arriving.scope.is_some() && self.scope == arriving.scope;
+        let overlapping = match (self.window, arriving.window) {
+            (Some(held), Some(arriving)) => held.overlaps(arriving),
+            _ => true,
+        };
+        let shared = same_scope || overlapping;
+        if arriving.destroys {
+            !shared || self.window == arriving.window
+        } else {
+            !(self.destroys && shared)
+        }
+    }
 }
 
 impl TemporalChange {
-    /// This change followed by `later`'s, its observations after this one's.
-    fn followed_by(&self, later: &Self) -> Result<Self, crate::temporal_write::Incompatible> {
-        let transform = self
-            .transform
-            .clone()
-            .followed_by(later.transform.clone())?;
-        let observed = self
-            .observed
+    /// This change followed by `later`'s, its observations after this
+    /// one's; none where a write of `later` does not compose after one of
+    /// this change.
+    fn followed_by(&self, later: &Self) -> Option<Self> {
+        let admitted = later
+            .claims
             .iter()
-            .filter(|kept| {
-                !later
-                    .observed
-                    .iter()
-                    .any(|row| row.intervals() == kept.intervals())
-            })
-            .chain(&later.observed)
-            .cloned()
-            .collect();
-        Ok(Self {
-            transform,
-            observed,
+            .all(|arriving| self.claims.iter().all(|held| held.admits(arriving)));
+        admitted.then(|| {
+            let held = self
+                .held
+                .iter()
+                .filter(|kept| {
+                    !later.held.iter().any(|held| {
+                        held.row.intervals() == kept.row.intervals() && held.share == kept.share
+                    })
+                })
+                .chain(&later.held)
+                .cloned()
+                .collect();
+            Self {
+                transform: self.transform.clone().followed_by(later.transform.clone()),
+                held,
+                claims: self.claims.iter().chain(&later.claims).cloned().collect(),
+            }
         })
     }
 
@@ -276,6 +344,34 @@ impl TemporalChange {
             Change::Update
         }
     }
+
+    /// Whether the change reaches Valid Time that no milestone it holds
+    /// covers, or, editing the pending opening of `lineage`, replaces past
+    /// that opening's window.
+    fn uncovered(&self, lineage: Option<NewLineage>) -> bool {
+        let extents = || self.transform.extents();
+        match lineage.and_then(NewLineage::valid) {
+            Some(opening) => extents().any(|(extent, replaces)| {
+                replaces && extent.is_some_and(|extent| extent.end() > opening.end())
+            }),
+            None if lineage.is_some() => false,
+            None => {
+                let parts: Vec<TemporalInterval> =
+                    self.held.iter().filter_map(Held::coverage).collect();
+                extents()
+                    .filter_map(|(extent, _)| extent)
+                    .any(|extent| !covers(parts.iter().copied(), extent))
+            }
+        }
+    }
+}
+
+/// What a write of a temporal object starts from, as
+/// [`UnitOfWork::observed`] finds it.
+#[derive(Debug)]
+struct Observed {
+    held: Vec<Held>,
+    scope: Option<ObjectStateKey>,
 }
 
 impl PendingWrite {
@@ -283,8 +379,8 @@ impl PendingWrite {
         self.barrier || self.hands_unique_value
     }
 
-    /// Whether the write assigns `member`, through its row or, for a
-    /// temporal object a read observed, its transform.
+    /// Whether the write assigns `member`, through its row or its
+    /// transform.
     fn assigns(&self, member: MemberPosition) -> bool {
         self.temporal.as_ref().map_or_else(
             || self.row.members().contains(member),
@@ -323,8 +419,9 @@ enum Verb {
 enum Join {
     /// It opens a pending write of its own.
     Open,
-    /// It deletes an object whose insertion is still pending, which cancels
-    /// that insertion.
+    /// It deletes an object whose insertion is still pending, or destroys
+    /// all of the coverage that insertion opens, which cancels that
+    /// insertion.
     CancelOpening(usize),
     /// Its stated members fold over the pending write's.
     Overlay(usize),
@@ -333,7 +430,8 @@ enum Join {
     /// It deletes an object whose deletion is already pending.
     Repeat(usize),
     /// It composes after the pending write of the temporal object it
-    /// writes, the two becoming this change.
+    /// writes, or the pending opening of the insertion that authorized it,
+    /// the two becoming this change.
     Compose(usize, TemporalChange),
 }
 
@@ -387,10 +485,6 @@ impl<'e> Acquisition<'e> {
 #[derive(Debug, Clone, Copy)]
 struct Standing {
     authority: InsertionAuthority,
-    #[expect(
-        dead_code,
-        reason = "every write the insertion authorizes starts at its anchor"
-    )]
     anchor: Option<Timestamp>,
 }
 
@@ -466,7 +560,7 @@ impl UnitOfWork {
         payload: impl FnOnce() -> AuthoredMembers,
     ) -> Result<Opening, Error> {
         writable(entity)?;
-        insertion_target(entity)?;
+        write_target(entity)?;
         let lineage = lineage(entity, valid_from, until)?;
         let payload = payload();
         let allocated = entity.sequenced_key().map(|key| key.attribute().name());
@@ -524,62 +618,91 @@ impl UnitOfWork {
     }
 
     /// Judges a write of an existing object under the attempt's concurrency
-    /// `preference`: a source's provenance and where its read stood, then
-    /// the write itself as [`judge_keyed`] judges it, a stated target's
-    /// revision judged between its key and its payload, then the evidence a
-    /// source holds, which for a temporal object a read observed is the
-    /// milestone the read observed, or the rows this attempt's completed
-    /// writes left in its place. An amendment that assigns nothing comes to
-    /// nothing once its evidence is admitted.
+    /// `preference`, over the Valid-Time window `[valid_from, until)` its
+    /// author stated: a source's provenance, where its read stood and the
+    /// Valid-Time start it licenses, then the write itself as
+    /// [`judge_keyed`] judges it with its window after its profile, a
+    /// stated target's revision judged between its key and its payload,
+    /// then the evidence a source holds, which for a temporal object a read
+    /// observed is the milestone the read observed, or the rows this
+    /// attempt's completed writes left in its place. An amendment that
+    /// assigns nothing comes to nothing once its evidence is admitted.
     pub(crate) fn prepare<'e>(
         &self,
         root: RootId,
         preference: Concurrency,
         evidence: WriteEvidence<'e>,
+        (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
     ) -> Result<Option<Prepared<'e>>, Error> {
         let verb = match intent {
             WriteIntent::Amend(_) | WriteIntent::Replace(_) => Verb::Amend,
             WriteIntent::Delete | WriteIntent::Terminate => Verb::Delete,
         };
-        let (entity, key, change, authority, observed) = match evidence {
+        let named = intent.name();
+        let (entity, key, judged, authority, observed) = match evidence {
             WriteEvidence::Source(source) => {
                 let entity = source.entity;
                 let key = ObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
                 self.provenance(root, source, &key, verb)?;
                 pinned(entity, source.pin)?;
-                let (key, change) = keyed(entity, || Ok(key), intent)?;
+                let start = self.source_start(source, &key, valid_from)?;
+                let (key, judged) = keyed(
+                    entity,
+                    || Ok(key),
+                    || window(entity, named, start, until),
+                    intent,
+                )?;
                 let authority = self.admit(root, source, &key)?;
                 let observed = self.observed(source, &key)?;
-                (entity, key, change, authority, observed)
+                (entity, key, judged, authority, observed)
             }
             WriteEvidence::Stated {
                 entity,
                 key,
                 version,
             } => {
-                let (key, change) = keyed(entity, || conditioned(entity, key), intent)?;
+                let (key, judged) = keyed(
+                    entity,
+                    || conditioned(entity, key),
+                    || window(entity, named, valid_from, until),
+                    intent,
+                )?;
                 (
                     entity,
                     key,
-                    change,
+                    judged,
                     WriteAuthority::VersionConditioned(version),
                     None,
                 )
             }
         };
-        let Some(KeyedChange { change, effect }) = change else {
+        let Some(KeyedChange {
+            change,
+            effect,
+            window,
+        }) = judged
+        else {
             return Ok(None);
         };
         let gate = gate(entity, preference);
         let (row, temporal) = match observed {
-            Some(observed) => (
-                EntityRow::default(),
-                Some(TemporalChange {
-                    transform: CoverageTransform::whole(effect),
-                    observed,
-                }),
-            ),
+            Some(Observed { held, scope }) => {
+                let claim = Claim {
+                    window,
+                    destroys: effect == SegmentEffect::Destroy,
+                    scope,
+                };
+                let transform = CoverageTransform::over(window, effect);
+                (
+                    EntityRow::default(),
+                    Some(TemporalChange {
+                        transform,
+                        held,
+                        claims: vec![claim],
+                    }),
+                )
+            }
             None => (effect.into_row(), None),
         };
         Ok(Some(Prepared {
@@ -600,17 +723,74 @@ impl UnitOfWork {
         }))
     }
 
-    /// The milestones a write of the temporal object `key` that `source`
-    /// licenses starts from: the complete row a read
-    /// observed, or the rows this attempt's completed writes left in its
-    /// place since that read; none for a non-temporal object, or one whose
-    /// insertion is still to flush, whose pending opening the write folds
-    /// into.
-    fn observed(
+    /// The Valid-Time start of a write `source` licenses of the object
+    /// `key`: on a bitemporal entity, the anchor of the standing insertion
+    /// that published it, or the finite Valid-Time instant its read stood
+    /// at; none on any other.
+    ///
+    /// # Errors
+    ///
+    /// `write-instruction-invalid` of kind [`ErrorKind::Usage`] where the
+    /// write restates a start as `valid_from`, where its source was read at
+    /// Valid-Time Latest, and where the insertion that published it no
+    /// longer stands.
+    fn source_start(
         &self,
         source: Source<'_>,
         key: &ObjectKey,
-    ) -> Result<Option<Vec<EntityRow>>, Error> {
+        valid_from: Option<Timestamp>,
+    ) -> Result<Option<Timestamp>, Error> {
+        let entity = source.entity;
+        let refused = |why: &str| {
+            Error::new(
+                ErrorKind::Usage,
+                "write-instruction-invalid",
+                format!("{}: {why}", entity.family_root().identity()),
+            )
+        };
+        if valid_from.is_some() {
+            return Err(refused(
+                "a write through a read or inserted object starts where its source stands, so it \
+                 takes no valid_from: read the object at the Valid-Time instant to start from",
+            ));
+        }
+        if entity.temporality() != Temporality::Bitemporal {
+            return Ok(None);
+        }
+        if let Origin::Inserted(authority) = source.origin {
+            return self
+                .standing
+                .get(key)
+                .filter(|standing| standing.authority == authority)
+                .and_then(|standing| standing.anchor)
+                .map(Some)
+                .ok_or_else(|| {
+                    refused(
+                        "the write starts where its source was inserted, and no insertion this \
+                         transaction admitted anchors it any longer",
+                    )
+                });
+        }
+        // A read of a bitemporal entity always selects its Valid Time.
+        match source.pin.and_then(|pin| pin.valid_time()) {
+            Some(TemporalCoordinate::At(instant)) => Ok(Some(instant)),
+            _ => Err(refused(
+                "the write starts where its source was read, and this source was read at \
+                 Valid-Time Latest, which selects the open-ended milestone rather than naming an \
+                 instant to start from; read the object at a finite Valid-Time instant and \
+                 write what that read returns",
+            )),
+        }
+    }
+
+    /// What a write of the temporal object `key` that `source` licenses
+    /// starts from: each milestone it holds, complete, with the part of it
+    /// the source holds, which is the row a read observed or the rows this
+    /// attempt's completed writes left in its place since that read, none
+    /// where the insertion that published the source is still to flush,
+    /// whose pending opening the write edits; and the milestone state its
+    /// source observed. None for a non-temporal object.
+    fn observed(&self, source: Source<'_>, key: &ObjectKey) -> Result<Option<Observed>, Error> {
         let entity = source.entity;
         if entity.temporality() == Temporality::Nontemporal {
             return Ok(None);
@@ -623,7 +803,10 @@ impl UnitOfWork {
                 .iter()
                 .any(|pending| pending.key == *key && pending.change == Change::Insert);
             return if pending {
-                Ok(None)
+                Ok(Some(Observed {
+                    held: Vec::new(),
+                    scope: None,
+                }))
             } else {
                 Err(unsupported(entity).noting(
                     "a write through an object this transaction inserted and has flushed \
@@ -633,19 +816,44 @@ impl UnitOfWork {
         };
         let intervals = source.row.intervals().unwrap_or_else(|| unreachable!());
         let state = ObjectStateKey::milestone(key.clone(), intervals);
-        let observed = match self.ownership.continued(&state, read.read_at()) {
-            None => vec![source.row.clone()],
-            Some(rows) if rows.is_empty() => {
-                return Err(refusal(
-                    "write-evidence-consumed",
-                    entity,
-                    key,
-                    "was terminated by this transaction after the value was read",
-                ));
+        let held = match self.ownership.continued(&state, read.read_at()) {
+            None => vec![Held {
+                row: source.row.clone(),
+                share: None,
+            }],
+            Some(rows) => {
+                let held: Vec<Held> = rows
+                    .into_iter()
+                    .map(|(row, share)| Held {
+                        row: row.clone(),
+                        share,
+                    })
+                    .collect();
+                let pin = source.pin.and_then(|pin| match pin.valid_time() {
+                    Some(TemporalCoordinate::At(instant)) => Some(instant),
+                    _ => None,
+                });
+                let survives = pin.map_or(!held.is_empty(), |pin| {
+                    held.iter()
+                        .filter_map(Held::coverage)
+                        .any(|coverage| coverage.contains(pin))
+                });
+                if !survives {
+                    return Err(refusal(
+                        "write-evidence-consumed",
+                        entity,
+                        key,
+                        "was terminated by this transaction where the value was read, after the \
+                         read",
+                    ));
+                }
+                held
             }
-            Some(rows) => rows.into_iter().cloned().collect(),
         };
-        Ok(Some(observed))
+        Ok(Some(Observed {
+            held,
+            scope: Some(state),
+        }))
     }
 
     /// Joins a prepared write to what the buffer holds for its object, or
@@ -843,18 +1051,33 @@ impl UnitOfWork {
             ));
         }
         if let Some(temporal) = &write.temporal {
-            let held = self
+            let Some(index) = self
                 .pending
                 .iter()
-                .rposition(|pending| pending.key == write.key);
-            return match held.map(|index| (index, self.pending[index].temporal.as_ref())) {
-                None => Ok(Join::Open),
-                Some((index, Some(pending))) => pending
-                    .followed_by(temporal)
-                    .map(|composed| Join::Compose(index, composed))
-                    .map_err(|_| already_claimed()),
-                Some((_, None)) => Err(already_claimed()),
+                .rposition(|pending| pending.key == write.key)
+            else {
+                return Ok(Join::Open);
             };
+            let pending = &self.pending[index];
+            let opening = pending.change == Change::Insert;
+            let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
+            let composed = match &pending.temporal {
+                _ if opening && !authorized => None,
+                Some(held) => held.followed_by(temporal),
+                // Only a pending opening holds no change yet.
+                None => Some(temporal.clone()),
+            }
+            .ok_or_else(already_claimed)?;
+            let cancels = opening
+                && composed
+                    .transform
+                    .successors(pending.opens.and_then(NewLineage::valid))
+                    .is_empty();
+            return Ok(if cancels {
+                Join::CancelOpening(index)
+            } else {
+                Join::Compose(index, composed)
+            });
         }
         let rival = self.pending.iter().any(|pending| {
             pending.key == write.key
@@ -891,10 +1114,19 @@ impl UnitOfWork {
 
     /// Buffers `write` as `join` says. A write that folds into a pending
     /// one passes on its caller's condition, so a gated shortfall of the
-    /// folded write is that caller's failed precondition.
+    /// folded write is that caller's failed precondition. The insertion of
+    /// the object stops standing where the write deletes or terminates it,
+    /// unless it destroys only part of what its pending opening opens.
     fn apply(&mut self, write: PendingWrite, join: Join) {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
-        let (key, change) = (write.key.clone(), write.change);
+        let key = write.key.clone();
+        let edits_opening = matches!(
+            join,
+            Join::Compose(index, _) if self.pending[index].change == Change::Insert
+        );
+        let lapses = matches!(join, Join::CancelOpening(_))
+            || (write.change == Change::Delete && !edits_opening);
+        let change = write.change;
         let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
             pending.barrier |= authorized;
             if authority.is_conditioned() {
@@ -937,11 +1169,13 @@ impl UnitOfWork {
             }
             Join::Compose(index, composed) => {
                 let pending = &mut self.pending[index];
-                pending.change = composed.change();
+                if pending.change != Change::Insert {
+                    pending.change = composed.change();
+                }
                 pending.temporal = Some(composed);
             }
         }
-        if change == Change::Delete {
+        if lapses {
             self.standing.remove(&key);
         }
     }
@@ -989,12 +1223,13 @@ fn pinned(entity: EntityMetadata<'_>, pin: Option<TemporalPin>) -> Result<(), Er
 }
 
 /// What a judged write of an existing object asks of it: the change it
-/// makes, and what it does to the object, which states the members it
-/// assigns beside the object's key.
+/// makes, what it does to the object, which states the members it assigns
+/// beside the object's key, and the Valid-Time window it does it over.
 #[derive(Debug)]
 pub struct KeyedChange {
     change: Change,
     effect: SegmentEffect,
+    window: Option<TemporalInterval>,
 }
 
 /// Judges a write of the object of `entity` that `key` names against the
@@ -1013,19 +1248,22 @@ pub fn judge_keyed(
     key: StatedKey,
     intent: WriteIntent<'_>,
 ) -> Result<Option<KeyedChange>, Error> {
-    keyed(entity, || address(entity, key), intent).map(|(_, change)| change)
+    keyed(entity, || address(entity, key), || Ok(None), intent).map(|(_, change)| change)
 }
 
-/// Judges a write of an existing object of `entity`: its target, then the
-/// object `addressed` names, then what `intent` asks of it.
+/// Judges a write of an existing object of `entity`: its target and
+/// profile, then the Valid-Time window `windowed` judges, then the object
+/// `addressed` names, then what `intent` asks of it.
 fn keyed(
     entity: EntityMetadata<'_>,
     addressed: impl FnOnce() -> Result<ObjectKey, Error>,
+    windowed: impl FnOnce() -> Result<Option<TemporalInterval>, Error>,
     intent: WriteIntent<'_>,
 ) -> Result<(ObjectKey, Option<KeyedChange>), Error> {
     writable(entity)?;
     write_target(entity)?;
     profiled(entity, &intent)?;
+    let window = windowed()?;
     let key = addressed()?;
     let key_name = Some(entity.primary_key().name());
     let change = match intent {
@@ -1037,6 +1275,7 @@ fn keyed(
             assigns.then_some(KeyedChange {
                 change: Change::Update,
                 effect: SegmentEffect::Assign(row),
+                window,
             })
         }
         WriteIntent::Replace(payload) => {
@@ -1046,6 +1285,7 @@ fn keyed(
             Some(KeyedChange {
                 change: Change::Update,
                 effect: SegmentEffect::Replace(row),
+                window,
             })
         }
         WriteIntent::Delete | WriteIntent::Terminate => {
@@ -1053,6 +1293,7 @@ fn keyed(
             Some(KeyedChange {
                 change: Change::Delete,
                 effect: SegmentEffect::Destroy,
+                window,
             })
         }
     };

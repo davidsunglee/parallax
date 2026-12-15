@@ -607,7 +607,10 @@ impl TxnAttempt {
     }
 
     /// Admits and buffers a write of an existing object, licensed by
-    /// `evidence`, that does what `intent` says. A source is admitted and
+    /// `evidence`, that does what `intent` says over the Valid-Time window
+    /// `[valid_from, until)` its author stated: a source's write starts
+    /// where its source stands, so it states no `valid_from`, and a window
+    /// open where `until` is absent. A source is admitted and
     /// buffered only while no change a flush took is still to complete, so
     /// its write starts from the state those changes leave. A stated target
     /// under the Locking strategy first participates in its object's stored
@@ -626,6 +629,7 @@ impl TxnAttempt {
         &self,
         runtime: &Runtime,
         evidence: WriteEvidence<'_>,
+        window: (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
         let source = matches!(evidence, WriteEvidence::Source(_));
@@ -640,6 +644,7 @@ impl TxnAttempt {
                 runtime.id(),
                 self.options.concurrency_preference,
                 evidence,
+                window,
                 intent,
             )?;
             Poll::Ready(prepared.map(|prepared| unit.buffer(prepared)).transpose())
@@ -977,7 +982,7 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
     }
 
     /// Each step's endpoint, where `input` names an As-Of Axis endpoint of
-    /// the milestones the steps open or close.
+    /// the milestones the steps open, close or address.
     fn temporal_bounds(&self, input: &WriteInput) -> Option<Vec<TemporalBound>> {
         match *input {
             WriteInput::Member(member) => self

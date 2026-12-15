@@ -3418,7 +3418,7 @@ pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime,
 pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredMembers) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
+pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
 impl core::ops::drop::Drop for parallax_core::TxnAttempt
 pub fn parallax_core::TxnAttempt::drop(&mut self)
 impl core::marker::Forget for parallax_core::TxnAttempt

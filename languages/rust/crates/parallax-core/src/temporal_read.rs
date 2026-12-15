@@ -79,6 +79,48 @@ impl TemporalInterval {
     pub const fn end(&self) -> TemporalBound {
         self.end
     }
+
+    /// `[start, end)`; none where it holds no instant.
+    pub(crate) fn nonempty(start: Timestamp, end: TemporalBound) -> Option<Self> {
+        (TemporalBound::At(start) < end).then_some(Self { start, end })
+    }
+
+    /// The instants both intervals hold; none where they share none.
+    pub(crate) fn intersection(self, other: Self) -> Option<Self> {
+        Self::nonempty(self.start.max(other.start), self.end.min(other.end))
+    }
+
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.intersection(other).is_some()
+    }
+
+    pub(crate) fn contains(self, instant: Timestamp) -> bool {
+        self.start <= instant && TemporalBound::At(instant) < self.end
+    }
+
+    /// Whether `next` starts where this interval ends.
+    pub(crate) fn meets(self, next: Self) -> bool {
+        self.end == TemporalBound::At(next.start)
+    }
+}
+
+/// Whether `parts` together hold every instant of `window`.
+pub(crate) fn covers(
+    parts: impl IntoIterator<Item = TemporalInterval>,
+    window: TemporalInterval,
+) -> bool {
+    let mut parts: Vec<TemporalInterval> = parts.into_iter().collect();
+    parts.sort_by_key(|part| part.start);
+    let reached = parts
+        .into_iter()
+        .fold(TemporalBound::At(window.start), |reached, part| {
+            if TemporalBound::At(part.start) <= reached {
+                reached.max(part.end)
+            } else {
+                reached
+            }
+        });
+    reached >= window.end
 }
 
 /// A stored milestone's intervals: Transaction Time always, and Valid Time

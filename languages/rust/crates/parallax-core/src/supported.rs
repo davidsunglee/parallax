@@ -1,10 +1,9 @@
 //! What this build reads and writes: an entity whose rows are one table's
 //! columns of scalar values, a member of an inheritance family storing its
-//! concrete subtypes' rows so. A temporal entity it reads wherever a read
-//! reaches it and inserts, and a Transaction-Time one it also writes.
+//! concrete subtypes' rows so, under any temporal profile.
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
+use crate::model::{EntityMetadata, Multiplicity, StorageLayout};
 
 /// Refuses an entity a read cannot reach, as its root or through a
 /// relationship, itself or through a concrete whose rows it decodes: one
@@ -17,21 +16,11 @@ pub(crate) fn readable(entity: EntityMetadata<'_>) -> Result<(), Error> {
         .map_err(|_| unsupported(entity))
 }
 
-/// Refuses an entity an insertion cannot name: one whose rows are not one
+/// Refuses an entity a write cannot name: one whose rows are not one
 /// table's columns of scalar values. A family member's writes the family's
 /// own protocol judges.
-pub(crate) fn insertion_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    columns(entity)
-}
-
-/// Refuses an entity a write of an existing object cannot name: a
-/// bitemporal one, or one whose rows are not one table's columns of scalar
-/// values.
 pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
-    columns(entity)?;
-    (entity.temporality() != Temporality::Bitemporal)
-        .then_some(())
-        .ok_or_else(|| unsupported(entity))
+    columns(entity)
 }
 
 /// Refuses an entity whose rows are not one table's columns of scalar

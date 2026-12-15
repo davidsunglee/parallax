@@ -70,15 +70,20 @@ impl MilestoneTarget {
 }
 
 /// What a settled write left of one milestone it changed: the state it
-/// found, and each current row the write left in its place, complete.
+/// found, and each current row the write left in its place, complete, with
+/// the Valid Time of the part of it that state became: the whole row on a
+/// Transaction-Time-only object, where none.
 #[derive(Debug)]
 pub(crate) struct Derivation {
     predecessor: ObjectStateKey,
-    rows: Vec<EntityRow>,
+    rows: Vec<(EntityRow, Option<TemporalInterval>)>,
 }
 
 impl Derivation {
-    pub(crate) fn new(predecessor: ObjectStateKey, rows: Vec<EntityRow>) -> Self {
+    pub(crate) fn new(
+        predecessor: ObjectStateKey,
+        rows: Vec<(EntityRow, Option<TemporalInterval>)>,
+    ) -> Self {
         Self { predecessor, rows }
     }
 
@@ -86,7 +91,7 @@ impl Derivation {
         &self.predecessor
     }
 
-    pub(crate) fn rows(&self) -> &[EntityRow] {
+    pub(crate) fn rows(&self) -> &[(EntityRow, Option<TemporalInterval>)] {
         &self.rows
     }
 }
@@ -354,10 +359,19 @@ impl PlannedStep {
     }
 
     /// A revision in place of the milestone `target` names, assigning what
-    /// `assigned` states.
-    pub(crate) fn revision(target: MilestoneStep, assigned: EntityRow) -> Self {
-        let stated = assigned.members().clone();
-        target.step(StepKind::TemporalRevision, stated, assigned)
+    /// `assigned` states and, where `moved` names it, its Valid-Time start
+    /// member the start of the intervals it moves the milestone to.
+    pub(crate) fn revision(
+        target: MilestoneStep,
+        assigned: EntityRow,
+        moved: Option<(MemberPosition, TemporalIntervals)>,
+    ) -> Self {
+        let stated = moved.map_or_else(
+            || assigned.members().clone(),
+            |(start, _)| assigned.members().union(&std::iter::once(start).collect()),
+        );
+        let row = assigned.with_intervals(moved.map(|(_, intervals)| intervals));
+        target.step(StepKind::TemporalRevision, stated, row)
     }
 
     /// A removal of the milestone `target` names.
@@ -440,13 +454,17 @@ pub(crate) struct MilestoneStep {
 }
 
 impl MilestoneStep {
+    /// A step whose row carries the intervals it leaves the milestone at:
+    /// `row`'s, or the starting ones where it moves no endpoint. Their
+    /// Valid-Time end, which no step moves, is the one the address compares.
     fn step(self, kind: StepKind, stated: MemberMask, row: EntityRow) -> PlannedStep {
+        let intervals = row.intervals().copied().unwrap_or(self.starting);
         PlannedStep {
             key: self.key,
             kind,
             gate: self.gate,
             stated,
-            row,
+            row: row.with_intervals(Some(intervals)),
             starting: Some(StartingState::Intervals(self.starting)),
             on_shortfall: self.on_shortfall,
         }

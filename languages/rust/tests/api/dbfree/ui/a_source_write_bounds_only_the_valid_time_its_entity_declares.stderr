@@ -1,0 +1,65 @@
+error[E0599]: no method named `valid_from` found for struct `Amend<'_, Price>` in the current scope
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:38:54
+   |
+38 |     let _ = tx.amend(read.edit(|p| p.amount.set(1))).valid_from(june);
+   |                                                      ^^^^^^^^^^ method not found in `Amend<'_, Price>`
+   |
+   = note: the method was found for `Amend<'_, Wire>`
+
+error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Price>` in the current scope
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:39:36
+   |
+39 |     let _ = tx.terminate(inserted).valid_from(june);
+   |                                    ^^^^^^^^^^ method not found in `Terminate<'_, Price>`
+   |
+   = note: the method was found for `Terminate<'_, Wire>`
+
+error[E0599]: no method named `valid_from` found for struct `Replace<'_, Price>` in the current scope
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:40:56
+   |
+40 |     let _ = tx.replace(read.edit(|p| p.amount.set(1))).valid_from(june);
+   |                                                        ^^^^^^^^^^ method not found in `Replace<'_, Price>`
+   |
+   = note: the method was found for `Replace<'_, Wire>`
+
+error[E0599]: the method `until` exists for struct `Amend<'_, Balance>`, but its trait bounds were not satisfied
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:41:57
+   |
+41 |     let _ = tx.amend(balance.edit(|b| b.amount.set(1))).until(june);
+   |                                                         ^^^^^ method cannot be called on `Amend<'_, Balance>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct TransactionTimeIntervals(Option<TemporalIntervals>);
+   | ----------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::TransactionTimeIntervals: parallax::__private::Bitemporal`
+
+error[E0599]: the method `until` exists for struct `Terminate<'_, Balance>`, but its trait bounds were not satisfied
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:42:35
+   |
+42 |     let _ = tx.terminate(balance).until(june);
+   |                                   ^^^^^ method cannot be called on `Terminate<'_, Balance>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct TransactionTimeIntervals(Option<TemporalIntervals>);
+   | ----------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::TransactionTimeIntervals: parallax::__private::Bitemporal`
+
+error[E0599]: the method `until` exists for struct `Amend<'_, Wallet>`, but its trait bounds were not satisfied
+  --> ui/a_source_write_bounds_only_the_valid_time_its_entity_declares.rs:43:57
+   |
+43 |     let _ = tx.amend(wallet.edit(|w| w.balance.set(1))).until(june);
+   |                                                         ^^^^^ method cannot be called on `Amend<'_, Wallet>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct UnversionedNontemporal;
+   | --------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::UnversionedNontemporal: parallax::__private::Bitemporal`

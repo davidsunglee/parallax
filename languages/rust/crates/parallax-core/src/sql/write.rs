@@ -182,8 +182,8 @@ impl<'c> WrittenColumns<'c> {
 /// present columns and every As-Of Axis endpoint, which each opened
 /// milestone states, a shared table's tag column among them, an update's
 /// assigned ones, and the key columns that address rows, followed by a
-/// shared table's tag guard, a milestone's axis ends and then a gated
-/// write's gate column.
+/// shared table's tag guard, a milestone's Valid-Time end and open
+/// Transaction-Time end, and then a gated write's gate column.
 pub(super) fn render_write(
     write: Write<'_>,
     model: &DomainModel,
@@ -283,14 +283,24 @@ fn render_address(
     let gated = gate.map_or(WrittenColumns(Vec::new()), |gate| {
         WrittenColumns::of(entity, dialect, |member| member == gate)
     });
+    let milestone = matches!(target, Address::Milestone { .. });
     let mut compared: Vec<String> = [
         scalar(&keys, &WriteInput::Member, placeholders),
         scalar(&tag, &WriteInput::Member, placeholders),
+        milestone
+            .then(|| {
+                scalar(
+                    &valid_end(entity, dialect),
+                    &WriteInput::Member,
+                    placeholders,
+                )
+            })
+            .flatten(),
     ]
     .into_iter()
     .flatten()
     .collect();
-    if matches!(target, Address::Milestone { .. }) {
+    if milestone {
         compared.push(open(&transaction_end(entity, dialect), |placeholder| {
             placeholders.push(placeholder);
             "?"
@@ -298,6 +308,16 @@ fn render_address(
     }
     compared.extend(scalar(&gated, &|_| WriteInput::Starting, placeholders));
     compared.join(" and ")
+}
+
+/// The column holding the Valid-Time end of `entity`'s milestones, alone,
+/// which a milestone's address compares with the end it starts from; no
+/// column on an entity without Valid Time.
+fn valid_end<'e>(entity: EntityMetadata<'e>, dialect: &Dialect) -> WrittenColumns<'e> {
+    let end = axis_members(entity)
+        .find(|axis| axis.dimension == TemporalDimension::ValidTime)
+        .map(|axis| axis.end);
+    WrittenColumns::of(entity, dialect, |member| Some(member) == end)
 }
 
 /// The column holding the Transaction-Time end of `entity`'s milestones,
@@ -312,14 +332,15 @@ fn transaction_end<'e>(entity: EntityMetadata<'e>, dialect: &Dialect) -> Cow<'e,
 
 /// A grouped effect: an update making the `assigned` assignments, or a
 /// deletion, of the rows a source of one row per effect joins on the whole
-/// key and, for current `milestone`s, on their open Transaction-Time end,
-/// returning the source ordinal of each row it changed or removed. The
-/// source's columns are the key column, then the gate's starting value,
-/// then each assigned column in table order; the assignments read each
-/// from its source column, the version advance last, while a guard assigns
-/// its columns their own values. A shared table's tag guard follows the
-/// key's join, then the open end, binding once after the tag, and the
-/// gate's comparison follows them.
+/// key and, for current `milestone`s, on the Valid-Time end each starts
+/// from and their open Transaction-Time end, returning the source ordinal
+/// of each row it changed or removed. The source's columns are the key
+/// column, then a milestone's Valid-Time end, then the gate's starting
+/// value, then each assigned column in table order; the assignments read
+/// each from its source column, the version advance last, while a guard
+/// assigns its columns their own values. A shared table's tag guard
+/// follows the key's join, then the Valid-Time end's, then the open end,
+/// binding once after the tag, and the gate's comparison follows them.
 pub(super) fn render_grouped(
     model: &DomainModel,
     entity: EntityMetadata<'_>,
@@ -330,6 +351,11 @@ pub(super) fn render_grouped(
     let dialect = binding.dialect();
     let table = table_reference(model, entity, binding);
     let keys = WrittenColumns::keys(entity, dialect);
+    let ends = if milestone {
+        valid_end(entity, dialect)
+    } else {
+        WrittenColumns(Vec::new())
+    };
     let gated = gate.map_or(WrittenColumns(Vec::new()), |gate| {
         WrittenColumns::of(entity, dialect, |member| member == gate)
     });
@@ -342,6 +368,12 @@ pub(super) fn render_grouped(
     let mut placeholders = Vec::new();
     let arrays: Vec<String> = [
         keys.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Member,
+            &mut placeholders,
+        ),
+        ends.parameters(
             (entity, dialect),
             Form::Array,
             WriteInput::Member,
@@ -388,6 +420,9 @@ pub(super) fn render_grouped(
     for (column, parameter) in tag.0.iter().map(|(column, _)| column).zip(&guarded) {
         let _ = write!(predicate, " and t.{column} = {parameter}");
     }
+    if let Some((column, _)) = ends.0.first() {
+        let _ = write!(predicate, " and t.{column} = v.c{}", keys.len() + 1);
+    }
     if milestone {
         let end = open(
             &format!("t.{}", transaction_end(entity, dialect)),
@@ -399,9 +434,13 @@ pub(super) fn render_grouped(
         let _ = write!(predicate, " and {end}");
     }
     if let Some((column, _)) = gated.0.first() {
-        let _ = write!(predicate, " and t.{column} = v.c{}", keys.len() + 1);
+        let _ = write!(
+            predicate,
+            " and t.{column} = v.c{}",
+            keys.len() + ends.len() + 1
+        );
     }
-    let first = keys.len() + gated.len() + 1;
+    let first = keys.len() + ends.len() + gated.len() + 1;
     let sql = match grouped_assignments((entity, dialect), assigned, &valued, first) {
         Some(assignments) => format!(
             "update {table} t set {assignments} from {source} where {predicate} returning v.ord"

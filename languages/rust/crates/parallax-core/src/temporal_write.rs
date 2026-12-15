@@ -4,6 +4,7 @@
 //! reaches into steps.
 
 mod expansion;
+mod merging;
 mod transform;
 
 use crate::error::{Error, ErrorKind};
@@ -12,9 +13,9 @@ use crate::temporal_read::{TemporalBound, TemporalInterval};
 use crate::value_types::Timestamp;
 
 pub(crate) use expansion::{
-    ExpansionRole, Predecessor, TEMPORAL_CONFLICT, TemporalWrite, expand, opening,
+    ExpansionRole, PendingOpening, Predecessor, TEMPORAL_CONFLICT, TemporalWrite, expand, opening,
 };
-pub(crate) use transform::{CoverageTransform, Incompatible, SegmentEffect};
+pub(crate) use transform::{CoverageTransform, SegmentEffect};
 
 /// A new lineage an insertion of a temporal entity opens, before the
 /// attempt's Transaction Instant is known: the Valid-Time window its author
@@ -25,6 +26,12 @@ pub(crate) struct NewLineage {
 }
 
 impl NewLineage {
+    /// The Valid-Time window the lineage opens over; none on a
+    /// Transaction-Time entity.
+    pub(crate) fn valid(self) -> Option<TemporalInterval> {
+        self.valid
+    }
+
     /// The Valid-Time start every write the insertion authorizes starts at:
     /// its anchor, on a bitemporal entity.
     pub(crate) fn anchor(self) -> Option<Timestamp> {
@@ -38,16 +45,32 @@ impl NewLineage {
 ///
 /// # Errors
 ///
-/// `write-instruction-invalid` of kind [`ErrorKind::Usage`], judged in this
-/// order: an `until` on an entity without Valid Time, an `until` without
-/// `valid_from`, a bitemporal insertion without `valid_from`, a
-/// `valid_from` on an entity without Valid Time, and a window whose `until`
-/// is not after its `valid_from`.
+/// As [`window`] judges the window of an insert.
 pub(crate) fn lineage(
     entity: EntityMetadata<'_>,
     valid_from: Option<Timestamp>,
     until: Option<Timestamp>,
 ) -> Result<Option<NewLineage>, Error> {
+    let valid = window(entity, "insert", valid_from, until)?;
+    Ok((entity.temporality() != Temporality::Nontemporal).then_some(NewLineage { valid }))
+}
+
+/// The Valid-Time window `[valid_from, until)` a `verb` of `entity` states,
+/// open where `until` is absent; none for an entity without Valid Time.
+///
+/// # Errors
+///
+/// `write-instruction-invalid` of kind [`ErrorKind::Usage`], judged in this
+/// order: an `until` on an entity without Valid Time, an `until` without
+/// `valid_from`, a bitemporal write without `valid_from`, a `valid_from` on
+/// an entity without Valid Time, and a window whose `until` is not after
+/// its `valid_from`.
+pub(crate) fn window(
+    entity: EntityMetadata<'_>,
+    verb: &str,
+    valid_from: Option<Timestamp>,
+    until: Option<Timestamp>,
+) -> Result<Option<TemporalInterval>, Error> {
     let temporality = entity.temporality();
     let bitemporal = temporality == Temporality::Bitemporal;
     let root = entity.family_root().identity();
@@ -58,30 +81,26 @@ pub(crate) fn lineage(
     };
     match (valid_from, until) {
         (_, Some(_)) if !bitemporal => Err(refused(format!(
-            "{root}: {} insert takes no until, since it declares no Valid Time to bound",
+            "{root}: {} {verb} takes no until, since it declares no Valid Time to bound",
             profile()
         ))),
         (None, Some(_)) => Err(refused(format!(
-            "{root}: a bounded insert states its window as a pair, and valid_from is absent"
+            "{root}: a bounded {verb} states its window as a pair, and valid_from is absent"
         ))),
         (None, None) if bitemporal => Err(refused(format!(
-            "{root}: a bitemporal insert requires valid_from, its own Valid-Time start"
+            "{root}: a bitemporal {verb} requires valid_from, its own Valid-Time start"
         ))),
         (Some(_), None) if !bitemporal => Err(refused(format!(
-            "{root}: {} insert takes no valid_from, since it declares no Valid Time",
+            "{root}: {} {verb} takes no valid_from, since it declares no Valid Time",
             profile()
         ))),
         (Some(start), Some(end)) if end <= start => Err(refused(format!(
-            "{root}: an insert requires valid_from < until, and states [{start}, {end})"
+            "{root}: {verb} requires valid_from < until, and states [{start}, {end})"
         ))),
-        (Some(start), until) => Ok(Some(NewLineage {
-            valid: Some(TemporalInterval::new(
-                start,
-                until.map_or(TemporalBound::Infinity, TemporalBound::At),
-            )),
-        })),
-        (None, None) => {
-            Ok((temporality != Temporality::Nontemporal).then_some(NewLineage { valid: None }))
-        }
+        (Some(start), until) => Ok(Some(TemporalInterval::new(
+            start,
+            until.map_or(TemporalBound::Infinity, TemporalBound::At),
+        ))),
+        (None, None) => Ok(None),
     }
 }
