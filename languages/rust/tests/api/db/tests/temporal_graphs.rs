@@ -119,6 +119,33 @@ pub struct LoanRate {
     pub spread: i64,
 }
 
+#[derive(Entity, Debug)]
+#[parallax(table = "contract", temporality = bitemporal)]
+#[parallax(one_to_many(schedules: Schedule, join(id = contract_id)))]
+pub struct Contract {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "schedule", temporality = transaction_time)]
+#[parallax(one_to_many(installments: Installment, join(id = schedule_id)))]
+pub struct Schedule {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub contract_id: i64,
+    pub stage: String,
+}
+
+#[derive(Entity, Debug)]
+#[parallax(table = "installment", temporality = bitemporal)]
+pub struct Installment {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub schedule_id: i64,
+    pub amount: i64,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Policy>()
@@ -133,6 +160,9 @@ fn model() -> TypedModel {
         .entity::<Rate>()
         .entity::<DepositRate>()
         .entity::<LoanRate>()
+        .entity::<Contract>()
+        .entity::<Schedule>()
+        .entity::<Installment>()
         .build()
         .unwrap()
 }
@@ -150,7 +180,10 @@ const JULY: &str = "2024-07-01T00:00:00Z";
 /// to 900. Lease 100 was recorded at 12mo and changed in March to 24mo,
 /// and note 1000 is about it. Portfolio 1 holds bond 1 at 100 and stock 2
 /// at 200 until June and 250 from then on. Sheet 1 holds loan rate 2 since
-/// January, and deposit rate 1 since February.
+/// January, and deposit rate 1 since February. Contract 1's schedule 50
+/// was recorded as a draft and finalized in March; its installment 500 holds
+/// 10 until June and 20 from then on, and its first 10 was corrected in
+/// March to 15.
 async fn database() -> TestDatabase {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database
@@ -182,7 +215,16 @@ async fn database() -> TestDatabase {
              insert into px.deposit_rate (id, sheet_id, grade, from_z, thru_z, in_z, out_z) values \
              (1, 1, 'A', '2024-01-01Z', 'infinity', '2024-02-01Z', 'infinity'); \
              insert into px.loan_rate (id, sheet_id, spread, from_z, thru_z, in_z, out_z) values \
-             (2, 1, 125, '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity')",
+             (2, 1, 125, '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity'); \
+             insert into px.contract (id, from_z, thru_z, in_z, out_z) values \
+             (1, '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity'); \
+             insert into px.schedule (id, contract_id, stage, in_z, out_z) values \
+             (50, 1, 'draft', '2024-01-01Z', '2024-03-01Z'), \
+             (50, 1, 'final', '2024-03-01Z', 'infinity'); \
+             insert into px.installment (id, schedule_id, amount, from_z, thru_z, in_z, out_z) values \
+             (500, 50, 10, '2024-01-01Z', '2024-06-01Z', '2024-01-01Z', '2024-03-01Z'), \
+             (500, 50, 15, '2024-01-01Z', '2024-06-01Z', '2024-03-01Z', 'infinity'), \
+             (500, 50, 20, '2024-06-01Z', 'infinity', '2024-01-01Z', 'infinity')",
         )
         .await;
     database
@@ -265,6 +307,50 @@ async fn an_include_reads_each_related_milestone_where_its_root_stood() {
     assert_eq!(
         stood(policy.temporal_pin()),
         (Some(on(JULY)), TemporalCoordinate::Latest)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_include_past_a_transaction_time_only_hop_reads_where_the_root_stood() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let reached = async |query: parallax::TypedQuery<Contract>| {
+        let contract = db
+            .find(query.include(|c| c.schedules().installments()))
+            .one()
+            .await
+            .unwrap();
+        let schedules = contract.schedules().unwrap();
+        let schedule = schedules.iter().next().unwrap();
+        assert_eq!(
+            stood(schedule.temporal_pin()),
+            (None, contract.temporal_pin().tx_time()),
+            "the Transaction-Time-only node stands at the root's Transaction Time alone"
+        );
+        let installments = schedule.installments().unwrap();
+        let installment = installments.iter().next().unwrap();
+        assert_eq!(installment.temporal_pin(), contract.temporal_pin());
+        (schedule.stage.clone(), installment.amount)
+    };
+    let stage = |stage: &str, amount: i64| (stage.to_owned(), amount);
+    assert_eq!(
+        reached(Contract::all().valid_time(AsOf(at(FEBRUARY)))).await,
+        stage("final", 15)
+    );
+    assert_eq!(
+        reached(Contract::all().valid_time(AsOf(at(JULY)))).await,
+        stage("final", 20),
+        "the root's Valid Time reaches past the hop that has none"
+    );
+    assert_eq!(
+        reached(
+            Contract::all()
+                .valid_time(AsOf(at(FEBRUARY)))
+                .tx_time(AsOf(at(FEBRUARY)))
+        )
+        .await,
+        stage("draft", 10),
+        "a past Transaction Time reaches both levels as they were recorded then"
     );
 }
 
