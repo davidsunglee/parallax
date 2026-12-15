@@ -6,7 +6,7 @@ mod key_allocation;
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -26,12 +26,14 @@ use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
+use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
     AuthoredMembers, Buffered, Opening, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
+use crate::value_types::Timestamp;
 use crate::version::Version;
-use crate::write_payload::{member_value, observed_version};
+use crate::write_payload::{member_bound, member_value, observed_version};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -39,9 +41,45 @@ use key_allocation::{Allocation, KeyAllocator};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Edition(NonZeroU64);
 
+/// The clock a database root reads Transaction Instants from.
+///
+/// Parallax calls `now` at most once per transaction attempt: when a flush
+/// first plans a temporal write that survives coalescing, never for an
+/// attempt that only reads or writes non-temporal entities. Every milestone
+/// the attempt opens or closes takes that one instant, across a flush a
+/// read forces and the commit's alike, and a replay reads the clock afresh.
+///
+/// A clock that answers one instant twice makes the second attempt's
+/// write to the same object a Temporal Conflict, since a milestone closes
+/// only at an instant after it opened. A test's clock steps:
+///
+/// ```
+/// use std::sync::atomic::{AtomicI64, Ordering};
+///
+/// use parallax_core::{Clock, Timestamp};
+///
+/// let next = AtomicI64::new(1_704_067_200_000_000);
+/// let clock = move || {
+///     let micros = next.fetch_add(1_000_000, Ordering::Relaxed);
+///     Timestamp::from_unix_microseconds(micros).unwrap()
+/// };
+/// assert!(clock.now() < clock.now());
+/// ```
+pub trait Clock: Send + Sync + 'static {
+    /// The current instant.
+    fn now(&self) -> Timestamp;
+}
+
+impl<F: Fn() -> Timestamp + Send + Sync + 'static> Clock for F {
+    fn now(&self) -> Timestamp {
+        self()
+    }
+}
+
 /// What a database root owns: the open port, the model it serves, the
-/// binding placed over that model, the statements rendered for it, and the
-/// keys it reserved from its key sequences.
+/// binding placed over that model, the statements rendered for it, the
+/// keys it reserved from its key sequences, and the clock its attempts
+/// read their Transaction Instants from.
 pub struct Runtime {
     id: RootId,
     port: Box<dyn DatabasePort>,
@@ -50,6 +88,7 @@ pub struct Runtime {
     statements: StatementCache,
     keys: KeyAllocator,
     edition: Edition,
+    clock: Box<dyn Clock>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -85,8 +124,9 @@ impl Runtime {
         .await
     }
 
-    /// Places `model` as `binding` says, then opens `adapter`. Nothing is
-    /// acquired unless the binding places the whole model.
+    /// Places `model` as `binding` says, then opens `adapter`, reading
+    /// Transaction Instants from `clock`. Nothing is acquired unless the
+    /// binding places the whole model.
     ///
     /// # Errors
     ///
@@ -97,6 +137,7 @@ impl Runtime {
         model: DomainModel,
         binding: &Binding,
         statement_cache_capacity: usize,
+        clock: Box<dyn Clock>,
     ) -> Result<Self, Error> {
         let capacity = NonZeroUsize::new(statement_cache_capacity).ok_or_else(|| {
             Error::new(
@@ -115,6 +156,7 @@ impl Runtime {
             statements: StatementCache::new(capacity),
             keys: KeyAllocator::default(),
             edition: Edition(NonZeroU64::MIN),
+            clock,
         })
     }
 
@@ -294,12 +336,14 @@ impl TxnOptions {
 }
 
 /// One attempt: a connection inside a transaction it began, the options it
-/// began with, and what doomed the attempt, if anything has. Dropping it
-/// before it ends rolls the transaction back in the background.
+/// began with, its Transaction Instant once a flush read it, and what doomed
+/// the attempt, if anything has. Dropping it before it ends rolls the
+/// transaction back in the background.
 pub struct TxnAttempt {
     connection: Option<Box<dyn PortConnection>>,
     access: Access,
     options: TxnOptions,
+    instant: OnceLock<Timestamp>,
     doomed: Mutex<Option<Error>>,
 }
 
@@ -348,6 +392,7 @@ impl TxnAttempt {
                 }
             },
             options: options.clone(),
+            instant: OnceLock::new(),
             doomed: Mutex::new(None),
         })
     }
@@ -457,25 +502,29 @@ impl TxnAttempt {
         Ok((fetched, origin))
     }
 
-    /// Judges an insertion of `payload` into `entity`: its target, then
-    /// every member it states. A key its key sequence allocates may be
-    /// absent. `payload` is built only once `entity` is admitted as a
-    /// target, since a shape Parallax does not support may have no encoding.
+    /// Judges an insertion of `payload` into `entity` over the Valid-Time
+    /// window `[valid_from, until)`, open where `until` is absent: its
+    /// target, then the window, then every member it states. A key its key
+    /// sequence allocates may be absent. `payload` is built only once
+    /// `entity` is admitted as a target, since a shape Parallax does not
+    /// support may have no encoding.
     ///
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error for an insertion the attempt does not
-    /// admit or whose payload holds a value Parallax cannot store, or why
-    /// the attempt is doomed.
+    /// admit, a window its entity's temporality does not admit or that is
+    /// not ordered, and a payload holding a value Parallax cannot store, or
+    /// why the attempt is doomed.
     pub fn open(
         &self,
         entity: EntityMetadata<'_>,
+        (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
         payload: impl FnOnce() -> AuthoredMembers,
     ) -> Result<Opening, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        UnitOfWork::open(entity, payload)
+        UnitOfWork::open(entity, (valid_from, until), payload)
     }
 
     /// Buffers the insertion `opening` judged, answering the row it opens
@@ -665,8 +714,9 @@ impl TxnAttempt {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
+        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
         let plan = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model())?,
+            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model(), instant)?,
             _ => return Ok(()),
         };
         self.in_flight(self.run(runtime, &plan), |_| true).await
@@ -678,7 +728,7 @@ impl TxnAttempt {
                 self.submit(runtime, group.steps(span), span.is_membership())
                     .await?;
             }
-            self.written().completed(runtime.model(), group);
+            self.written().completed(group);
         }
         Ok(())
     }
@@ -872,6 +922,19 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
         match *input {
             WriteInput::Member(member) => member_value(self.entity, step, member),
             WriteInput::ObservedVersion => observed_version(self.entity, step),
+        }
+    }
+
+    /// Each step's endpoint, where `input` names an As-Of Axis endpoint of
+    /// the milestones the steps open.
+    fn temporal_bounds(&self, input: &WriteInput) -> Option<Vec<TemporalBound>> {
+        match *input {
+            WriteInput::Member(member) => self
+                .steps
+                .iter()
+                .map(|step| member_bound(self.entity, step, member))
+                .collect(),
+            WriteInput::ObservedVersion => None,
         }
     }
 }

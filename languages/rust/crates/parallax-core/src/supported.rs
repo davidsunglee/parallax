@@ -1,7 +1,8 @@
 //! What this build reads and writes: an entity whose rows are one table's
 //! columns of scalar values, a member of an inheritance family storing its
 //! concrete subtypes' rows so. A temporal entity it reads standing alone, at
-//! a point on each axis, and writes not at all.
+//! a point on each axis, and inserts standing alone, writing it no other
+//! way.
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Multiplicity, StorageLayout, Temporality};
@@ -15,8 +16,7 @@ pub(crate) fn read_root(entity: EntityMetadata<'_>) -> Result<(), Error> {
         .concretes()
         .try_for_each(columns)
         .map_err(|_| unsupported(entity))?;
-    let standalone = entity.inheritance().is_none();
-    (nontemporal(entity) || standalone)
+    temporal_alone(entity)
         .then_some(())
         .ok_or_else(|| unsupported(entity))
 }
@@ -36,9 +36,19 @@ pub(crate) fn read_reached(
         .ok_or_else(|| unsupported(reached))
 }
 
-/// Refuses an entity a write cannot name: a temporal one, or one
-/// [`read_root`] refuses. A family member's writes the family's own
-/// protocol judges.
+/// Refuses an entity an insertion cannot name: a temporal one in an
+/// inheritance family, or one whose rows are not one table's columns of
+/// scalar values. A family member's writes the family's own protocol
+/// judges.
+pub(crate) fn insertion_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
+    columns(entity)?;
+    temporal_alone(entity)
+        .then_some(())
+        .ok_or_else(|| unsupported(entity))
+}
+
+/// Refuses an entity a write of an existing object cannot name: a temporal
+/// one, or one whose rows are not one table's columns of scalar values.
 pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
     columns(entity)?;
     nontemporal(entity)
@@ -48,6 +58,12 @@ pub(crate) fn write_target(entity: EntityMetadata<'_>) -> Result<(), Error> {
 
 fn nontemporal(entity: EntityMetadata<'_>) -> bool {
     entity.temporality() == Temporality::Nontemporal
+}
+
+/// Whether `entity` is non-temporal or stands in no inheritance family, as
+/// every temporal entity this build reads or inserts does.
+fn temporal_alone(entity: EntityMetadata<'_>) -> bool {
+    nontemporal(entity) || entity.inheritance().is_none()
 }
 
 /// Refuses an entity whose rows are not one table's columns of scalar

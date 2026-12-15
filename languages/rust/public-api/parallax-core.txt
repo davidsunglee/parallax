@@ -68,6 +68,7 @@ pub enum parallax_core::Bind
 pub parallax_core::Bind::Array(parallax_core::NeutralType, alloc::vec::Vec<parallax_core::Value>)
 pub parallax_core::Bind::Scalar(parallax_core::Value)
 pub parallax_core::Bind::TemporalBound(parallax_core::TemporalBound)
+pub parallax_core::Bind::TemporalBounds(alloc::vec::Vec<parallax_core::TemporalBound>)
 impl core::clone::Clone for parallax_core::Bind
 pub fn parallax_core::Bind::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Bind
@@ -2859,7 +2860,7 @@ pub fn parallax_core::Runtime::current_task(&self) -> core::option::Option<paral
 pub fn parallax_core::Runtime::edition(&self) -> parallax_core::Edition
 pub fn parallax_core::Runtime::id(&self) -> parallax_core::RootId
 pub fn parallax_core::Runtime::model(&self) -> &parallax_core::DomainModel
-pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize) -> core::result::Result<Self, parallax_core::Error>
+pub async fn parallax_core::Runtime::open(&dyn parallax_core::DatabaseAdapter, parallax_core::DomainModel, &parallax_core::Binding, usize, alloc::boxed::Box<dyn parallax_core::Clock>) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::Runtime::read(&self, &dyn parallax_core::PortConnection, &parallax_core::ReadPlan, core::option::Option<parallax_core::Concurrency>) -> core::result::Result<parallax_core::FetchedGraph, parallax_core::Error>
 pub async fn parallax_core::Runtime::run_txn<T, E: parallax_core::TransactionError, B>(&self, parallax_core::AccessMode, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt, core::result::Result<T, E>)>
 impl core::fmt::Debug for parallax_core::Runtime
@@ -3366,7 +3367,7 @@ pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
 pub async fn parallax_core::TxnAttempt::insert(&self, &parallax_core::Runtime, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
-pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, impl core::ops::function::FnOnce() -> parallax_core::AuthoredMembers) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
+pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredMembers) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
@@ -3577,6 +3578,10 @@ impl core::marker::UnsafeUnpin for parallax_core::WriteEffect
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WriteEffect
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::WriteEffect
 pub const parallax_core::WIRE_TYPE_KEY: &str
+pub trait parallax_core::Clock: core::marker::Send + core::marker::Sync + 'static
+pub fn parallax_core::Clock::now(&self) -> parallax_core::Timestamp
+impl<F: core::ops::function::Fn() -> parallax_core::Timestamp + core::marker::Send + core::marker::Sync + 'static> parallax_core::Clock for F
+pub fn F::now(&self) -> parallax_core::Timestamp
 pub trait parallax_core::CredentialSource: core::marker::Send + core::marker::Sync + 'static
 pub fn parallax_core::CredentialSource::password(&self) -> impl core::future::future::Future<Output = core::result::Result<parallax_core::Password, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
 pub trait parallax_core::DatabaseAdapter: core::marker::Send + core::marker::Sync

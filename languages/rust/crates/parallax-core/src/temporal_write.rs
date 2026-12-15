@@ -1,0 +1,82 @@
+//! Temporal writes: the Valid-Time window a write states, judged against
+//! its entity's temporality, and the expansion that stamps every milestone
+//! a write opens.
+
+mod expansion;
+
+use crate::error::{Error, ErrorKind};
+use crate::model::{EntityMetadata, Temporality};
+use crate::temporal_read::{TemporalBound, TemporalInterval};
+use crate::value_types::Timestamp;
+
+pub(crate) use expansion::opening;
+
+/// A new lineage an insertion of a temporal entity opens, before the
+/// attempt's Transaction Instant is known: the Valid-Time window its author
+/// stated, on a bitemporal entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NewLineage {
+    valid: Option<TemporalInterval>,
+}
+
+impl NewLineage {
+    /// The Valid-Time start every write the insertion authorizes starts at:
+    /// its anchor, on a bitemporal entity.
+    pub(crate) fn anchor(self) -> Option<Timestamp> {
+        self.valid.map(|valid| valid.start())
+    }
+}
+
+/// The lineage an insertion of `entity` opens over the Valid-Time window
+/// `[valid_from, until)` its author stated, open where `until` is absent;
+/// none for an entity with no As-Of Axis.
+///
+/// # Errors
+///
+/// `write-instruction-invalid` of kind [`ErrorKind::Usage`], judged in this
+/// order: an `until` on an entity without Valid Time, an `until` without
+/// `valid_from`, a bitemporal insertion without `valid_from`, a
+/// `valid_from` on an entity without Valid Time, and a window whose `until`
+/// is not after its `valid_from`.
+pub(crate) fn lineage(
+    entity: EntityMetadata<'_>,
+    valid_from: Option<Timestamp>,
+    until: Option<Timestamp>,
+) -> Result<Option<NewLineage>, Error> {
+    let temporality = entity.temporality();
+    let bitemporal = temporality == Temporality::Bitemporal;
+    let root = entity.family_root().identity();
+    let refused = |why: String| Error::new(ErrorKind::Usage, "write-instruction-invalid", why);
+    let profile = || match temporality {
+        Temporality::Nontemporal => "a non-temporal",
+        _ => "a Transaction-Time",
+    };
+    match (valid_from, until) {
+        (_, Some(_)) if !bitemporal => Err(refused(format!(
+            "{root}: {} insert takes no until, since it declares no Valid Time to bound",
+            profile()
+        ))),
+        (None, Some(_)) => Err(refused(format!(
+            "{root}: a bounded insert states its window as a pair, and valid_from is absent"
+        ))),
+        (None, None) if bitemporal => Err(refused(format!(
+            "{root}: a bitemporal insert requires valid_from, its own Valid-Time start"
+        ))),
+        (Some(_), None) if !bitemporal => Err(refused(format!(
+            "{root}: {} insert takes no valid_from, since it declares no Valid Time",
+            profile()
+        ))),
+        (Some(start), Some(end)) if end <= start => Err(refused(format!(
+            "{root}: an insert requires valid_from < until, and states [{start}, {end})"
+        ))),
+        (Some(start), until) => Ok(Some(NewLineage {
+            valid: Some(TemporalInterval::new(
+                start,
+                until.map_or(TemporalBound::Infinity, TemporalBound::At),
+            )),
+        })),
+        (None, None) => {
+            Ok((temporality != Temporality::Nontemporal).then_some(NewLineage { valid: None }))
+        }
+    }
+}

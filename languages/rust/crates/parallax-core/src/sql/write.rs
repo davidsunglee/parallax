@@ -10,6 +10,7 @@ use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
+use crate::temporal_read::is_endpoint;
 use crate::value::{MemberMask, Value};
 
 /// The kind of write a statement makes, the members it writes, and the rows
@@ -167,7 +168,8 @@ impl<'c> WrittenColumns<'c> {
 }
 
 /// A write names its columns unqualified, in table order: an insert's
-/// present columns, a shared table's tag column among them, an update's
+/// present columns and every As-Of Axis endpoint, which each opened
+/// milestone states, a shared table's tag column among them, an update's
 /// assigned ones, and the key columns that address rows, followed by a
 /// shared table's tag guard and then a gated write's version column.
 pub(super) fn render_write(
@@ -184,7 +186,11 @@ pub(super) fn render_write(
             let written = WrittenColumns::tagged(
                 entity,
                 dialect,
-                |member| entity.member(member).is_primary_key() || stated.contains(member),
+                |member| {
+                    entity.member(member).is_primary_key()
+                        || stated.contains(member)
+                        || is_endpoint(entity, member)
+                },
                 family_tags(entity),
             );
             let form = match rows {

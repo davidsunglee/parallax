@@ -68,6 +68,13 @@ pub(crate) trait InputSupplier<Input> {
 
     /// The value `input` supplies at `row`: the first for a scalar.
     fn value(&self, input: &Input, row: usize) -> Value;
+
+    /// The As-Of Axis endpoint `input` supplies at each row, where it
+    /// supplies endpoints, which no value space holds; none where it
+    /// supplies values.
+    fn temporal_bounds(&self, _input: &Input) -> Option<Vec<TemporalBound>> {
+        None
+    }
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -78,13 +85,19 @@ pub(crate) fn binds<Input>(
     placeholders
         .iter()
         .map(|placeholder| match placeholder {
-            Placeholder::Scalar(input) => Bind::Scalar(supplier.value(input, 0)),
-            Placeholder::Array(element, input) => Bind::Array(
-                *element,
-                (0..supplier.rows(input))
-                    .map(|row| supplier.value(input, row))
-                    .collect(),
-            ),
+            Placeholder::Scalar(input) => match supplier.temporal_bounds(input) {
+                Some(bounds) => Bind::TemporalBound(bounds[0]),
+                None => Bind::Scalar(supplier.value(input, 0)),
+            },
+            Placeholder::Array(element, input) => match supplier.temporal_bounds(input) {
+                Some(bounds) => Bind::TemporalBounds(bounds),
+                None => Bind::Array(
+                    *element,
+                    (0..supplier.rows(input))
+                        .map(|row| supplier.value(input, row))
+                        .collect(),
+                ),
+            },
             Placeholder::Fixed(value) => Bind::Scalar(value.clone()),
             Placeholder::Repeated(element, value, input) => {
                 Bind::Array(*element, vec![value.clone(); supplier.rows(input)])

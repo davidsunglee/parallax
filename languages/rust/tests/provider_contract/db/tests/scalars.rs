@@ -273,6 +273,38 @@ async fn an_axis_end_round_trips_with_the_open_end_as_the_server_s_infinity() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn axis_ends_bound_as_one_array_keep_their_order_and_the_open_end() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.acquire().await.unwrap();
+    let bounds = vec![
+        TemporalBound::At("2024-06-01T00:00:00Z".parse().unwrap()),
+        TemporalBound::Infinity,
+        TemporalBound::At(Timestamp::MIN),
+    ];
+    let statement = Statement::new(
+        "select bound, bound = 'infinity' from unnest(?::timestamptz[]) with ordinality \
+         as bounds(bound, position) order by position",
+        vec![Bind::TemporalBounds(bounds.clone())],
+    );
+    let rows = lease.execute_rows(&statement).await.unwrap();
+    let read: Vec<_> = (0..rows.len())
+        .map(|index| {
+            let row = rows.row(index);
+            (
+                row.temporal_bound(0).unwrap(),
+                row.value(1, NeutralType::Boolean).unwrap(),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = bounds
+        .iter()
+        .map(|bound| (Some(*bound), Value::Boolean(bound.is_infinity())))
+        .collect();
+    assert_eq!(read, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stored_numeric_wider_than_any_inline_coefficient_reads_exactly() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();

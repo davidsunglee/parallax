@@ -1,10 +1,12 @@
 //! Planned steps: what finalized writes do to stored rows, what makes two
-//! writes alike, the spans of steps one statement submits, and the observed
-//! states of the objects they address.
+//! writes alike, the spans of steps one statement submits, the observed
+//! states of the objects they address, and what each settled write's
+//! success publishes.
 
 use std::ops::Range;
 
 use crate::model::{EntityId, MemberPosition};
+use crate::temporal_read::{TemporalBound, TemporalIntervals};
 use crate::value::{EntityRow, MemberMask, ObjectKey};
 use crate::version::Version;
 
@@ -23,6 +25,93 @@ impl ObjectStateKey {
 
     pub(crate) fn key(&self) -> &ObjectKey {
         &self.key
+    }
+}
+
+/// One milestone's address: its object's key and the end of each interval
+/// it holds, without its starts or its members.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MilestoneTarget {
+    key: ObjectKey,
+    tx_end: TemporalBound,
+    valid_end: Option<TemporalBound>,
+}
+
+impl MilestoneTarget {
+    /// The address of the milestone of the object `key` whose intervals
+    /// are `intervals`.
+    pub(crate) fn of(key: ObjectKey, intervals: &TemporalIntervals) -> Self {
+        Self {
+            key,
+            tx_end: intervals.tx_interval().end(),
+            valid_end: intervals.valid_interval().map(|valid| valid.end()),
+        }
+    }
+}
+
+/// What a settled write's success publishes to the attempt: the version
+/// each versioned update left the state it started from at, the objects
+/// keyed deletions removed and the milestones openings stored.
+#[derive(Debug, Default)]
+pub(crate) struct WriteEffects {
+    advanced: Vec<(ObjectStateKey, Version)>,
+    destroyed: Vec<ObjectKey>,
+    opened: Vec<MilestoneTarget>,
+}
+
+impl WriteEffects {
+    /// An update that carried the state `from` to `to`.
+    pub(crate) fn advanced(from: ObjectStateKey, to: Version) -> Self {
+        Self {
+            advanced: vec![(from, to)],
+            ..Self::default()
+        }
+    }
+
+    /// A keyed deletion of the object `key`.
+    pub(crate) fn destroyed(key: ObjectKey) -> Self {
+        Self {
+            destroyed: vec![key],
+            ..Self::default()
+        }
+    }
+
+    /// An opening of the milestone `target` addresses.
+    pub(crate) fn opened(target: MilestoneTarget) -> Self {
+        Self {
+            opened: vec![target],
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn advances(&self) -> &[(ObjectStateKey, Version)] {
+        &self.advanced
+    }
+
+    pub(crate) fn destructions(&self) -> &[ObjectKey] {
+        &self.destroyed
+    }
+
+    pub(crate) fn openings(&self) -> &[MilestoneTarget] {
+        &self.opened
+    }
+}
+
+/// One write fully expanded: the steps it submits and what their success
+/// publishes.
+#[derive(Debug)]
+pub(crate) struct SettledWrite {
+    steps: Vec<PlannedStep>,
+    effects: WriteEffects,
+}
+
+impl SettledWrite {
+    pub(crate) fn new(steps: Vec<PlannedStep>, effects: WriteEffects) -> Self {
+        Self { steps, effects }
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<PlannedStep>, WriteEffects) {
+        (self.steps, self.effects)
     }
 }
 

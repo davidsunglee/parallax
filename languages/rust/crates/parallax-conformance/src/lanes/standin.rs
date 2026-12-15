@@ -134,6 +134,7 @@ fn carried(statement: &Statement) -> usize {
         .iter()
         .filter_map(|bind| match bind {
             Bind::Array(_, values) => Some(values.len()),
+            Bind::TemporalBounds(bounds) => Some(bounds.len()),
             Bind::Scalar(_) | Bind::TemporalBound(_) => None,
         })
         .max()

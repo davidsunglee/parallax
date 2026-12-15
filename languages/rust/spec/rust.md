@@ -84,6 +84,7 @@ from ancestors.
 | A key and a version exchanged | The arguments of `if_version`, a key and then a `Version`: `Order::if_version(seen, id)` is a type error. |
 | `valid_from` on a write that a read or inserted object backs | The write request, which offers `valid_from` only for an insert or a stated target. |
 | A bitemporal insert or stated-target write without `valid_from` | The request the verb returns, which can be awaited only once `.valid_from(..)` is given. The compiler's message names the missing Valid Time start. |
+| `valid_from` or `until` on a struct's insert of an entity that is not bitemporal, or `until` before `valid_from` | The insert request, whose `NeedsValidFrom` state offers only `valid_from` and whose `Ready` state offers `until` only on a bitemporal entity. A Wire insert offers both and is judged when it is awaited ([Valid Time](execution.md#valid-time)). |
 | An endpoint that does not say how it authenticates | `PostgresEndpoint::new`, whose second argument is required. |
 | A relationship named like a reserved `Node<T>` method or a relationship token's method | The derive, against the [reserved names](#what-every-public-type-promises). |
 | A field type Parallax does not support, `Option<Vec<T>>` of a value object among them | The derive, whose generated declaration needs the field's type to implement `FieldType`. |
@@ -179,7 +180,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-sql` | `parallax_core::sql` |
 | `m-storage-layout` | `parallax_core::storage_layout` |
 | `m-temporal-read` | `parallax_core::temporal_read` |
-| `m-temporal-write` | `parallax_core` |
+| `m-temporal-write` | `parallax_core::temporal_write` |
 | `m-unit-work` | `parallax_core::unit_work` |
 | `m-value-object` | `parallax_core` |
 | `m-wire` | `parallax_core` |
@@ -225,8 +226,9 @@ declares.
 | `parallax_core::sql` | `parallax_core::temporal_read` |
 | `parallax_core::storage_layout` | `parallax_core` |
 | `parallax_core::temporal_read` | `parallax_core` |
+| `parallax_core::temporal_write` | `parallax_core` |
 | `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model` |
-| `parallax_core::write_payload` | (none) |
+| `parallax_core::write_payload` | `parallax_core::temporal_read` |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
@@ -293,6 +295,7 @@ crate of its own.
 | `parallax_core::sql` | `parallax_core` | ordinary |
 | `parallax_core::storage_layout` | `parallax_core` | ordinary |
 | `parallax_core::temporal_read` | `parallax_core` | ordinary |
+| `parallax_core::temporal_write` | `parallax_core` | ordinary |
 | `parallax_core::unit_work` | `parallax_core` | ordinary |
 | `parallax_core::write_payload` | `parallax_core` | ordinary |
 

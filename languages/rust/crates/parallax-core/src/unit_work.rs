@@ -1,6 +1,8 @@
 //! The unit of work: one writable attempt's buffered writes, the admission
 //! each keyed write passes at its verb, and the Write Plan a flush runs.
 
+mod ownership;
+mod planning;
 mod preparation;
 
 use std::collections::{HashMap, HashSet};
@@ -10,18 +12,17 @@ use crate::concurrency::Concurrency;
 use crate::edit::follow;
 use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::inheritance::judge_write;
-use crate::model::{
-    DomainModel, EntityMetadata, IndexMetadata, MemberPosition, PersistenceMode, SequencedKey,
-};
-use crate::planned_step::{
-    ChangeKind, EffectShape, EffectSpan, ObjectStateKey, PlannedStep, Shortfall,
-};
-use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
-use crate::supported::write_target;
+use crate::model::{EntityMetadata, MemberPosition, PersistenceMode, SequencedKey};
+use crate::planned_step::{ChangeKind, EffectShape, PlannedStep, Shortfall};
+use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId};
+use crate::supported::{insertion_target, write_target};
+use crate::temporal_write::{NewLineage, lineage};
 use crate::value::{EntityRow, MemberMask, ObjectKey, Value};
-use crate::value_types::ConversionError;
+use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
 
+use ownership::WriteOwnership;
+pub(crate) use planning::{WriteGroup, WritePlan};
 use preparation::{address, assignments, opening, replacement};
 
 /// The value a source-backed write was handed: the root and read or
@@ -104,13 +105,15 @@ pub enum WriteIntent<'p> {
     Delete,
 }
 
-/// An insertion's row once preparation admitted it, and the members beside
-/// its key that its statement writes. A key its key sequence allocates is
-/// absent until the allocation keys the opening.
+/// An insertion's row once preparation admitted it, the members beside its
+/// key that its statement writes, and the lineage it opens on a temporal
+/// entity. A key its key sequence allocates is absent until the allocation
+/// keys the opening.
 #[derive(Debug)]
 pub struct Opening {
     row: EntityRow,
     written: MemberMask,
+    lineage: Option<NewLineage>,
 }
 
 impl Opening {
@@ -190,6 +193,9 @@ struct PendingWrite {
     /// The members the write states beside its key, each with its value.
     row: EntityRow,
     authority: WriteAuthority,
+    /// The lineage an insertion of a temporal entity opens, which planning
+    /// stamps at the attempt's Transaction Instant.
+    opens: Option<NewLineage>,
     /// Whether the write keeps a statement of its own, in its authored
     /// place, whatever its neighbours, for how it was admitted: an insertion
     /// that must follow a pending deletion of its object, or a write its
@@ -298,20 +304,30 @@ impl<'e> Acquisition<'e> {
     }
 }
 
+/// An insertion still standing: the authority it granted, and on a
+/// bitemporal entity the Valid-Time start it was admitted with.
+#[derive(Debug, Clone, Copy)]
+struct Standing {
+    authority: InsertionAuthority,
+    #[expect(
+        dead_code,
+        reason = "every write the insertion authorizes starts at its anchor"
+    )]
+    anchor: Option<Timestamp>,
+}
+
 /// One writable attempt's buffered writes, in the order their verbs admitted
 /// them, with the insertions still standing, every object an insertion of
-/// this attempt opened, the objects whose deletion completed, the version
-/// each completed update left a state at, how many changes flushes took
-/// from the buffer and how many of those completed, and the source writes
-/// waiting for the changes in flight to complete.
+/// this attempt opened, what its completed writes left, how many changes
+/// flushes took from the buffer and how many of those completed, and the
+/// source writes waiting for the changes in flight to complete.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
     pending: Vec<PendingWrite>,
-    standing: HashMap<ObjectKey, InsertionAuthority>,
+    standing: HashMap<ObjectKey, Standing>,
     opened: HashSet<ObjectKey>,
-    deleted: HashMap<ObjectKey, Stamp>,
-    revised: HashMap<ObjectStateKey, Version>,
+    ownership: WriteOwnership,
     planned: u64,
     changes: u64,
     waiting: Vec<Waker>,
@@ -324,8 +340,7 @@ impl UnitOfWork {
             pending: Vec::new(),
             standing: HashMap::new(),
             opened: HashSet::new(),
-            deleted: HashMap::new(),
-            revised: HashMap::new(),
+            ownership: WriteOwnership::default(),
             planned: 0,
             changes: 0,
             waiting: Vec::new(),
@@ -363,19 +378,27 @@ impl UnitOfWork {
         self.waiting.drain(..).for_each(Waker::wake);
     }
 
-    /// Judges an insertion of `payload` into `entity`: its target, then the
+    /// Judges an insertion of `payload` into `entity` over the Valid-Time
+    /// window `[valid_from, until)`: its target, then that window, then the
     /// row it opens, a key its key sequence allocates named among its
     /// members.
     pub(crate) fn open(
         entity: EntityMetadata<'_>,
+        (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
         payload: impl FnOnce() -> AuthoredMembers,
     ) -> Result<Opening, Error> {
-        target(entity)?;
+        writable(entity)?;
+        insertion_target(entity)?;
+        let lineage = lineage(entity, valid_from, until)?;
         let payload = payload();
         let allocated = entity.sequenced_key().map(|key| key.attribute().name());
         family_judged(entity, Some(&payload), allocated)?;
         let (row, written) = opening(entity, payload)?;
-        Ok(Opening { row, written })
+        Ok(Opening {
+            row,
+            written,
+            lineage,
+        })
     }
 
     /// Buffers the insertion `opening` judged, whose key it holds, answering
@@ -385,7 +408,11 @@ impl UnitOfWork {
         entity: EntityMetadata<'_>,
         opening: Opening,
     ) -> Result<(EntityRow, InsertionAuthority), Error> {
-        let Opening { row, written } = opening;
+        let Opening {
+            row,
+            written,
+            lineage,
+        } = opening;
         let key = ObjectKey::of(entity, &row).unwrap_or_else(|| unreachable!());
         if self.standing.contains_key(&key) {
             return Err(refusal(
@@ -396,7 +423,9 @@ impl UnitOfWork {
             ));
         }
         let authority = InsertionAuthority::grant(self.attempt);
-        self.standing.insert(key.clone(), authority);
+        let anchor = lineage.and_then(NewLineage::anchor);
+        self.standing
+            .insert(key.clone(), Standing { authority, anchor });
         self.opened.insert(key.clone());
         let barrier = self
             .pending
@@ -408,6 +437,7 @@ impl UnitOfWork {
             gate: None,
             row: row.clone().without(|member| !written.contains(member)),
             authority: WriteAuthority::InsertionAuthorized(authority, None),
+            opens: lineage,
             barrier,
             hands_unique_value: false,
         });
@@ -467,6 +497,7 @@ impl UnitOfWork {
                 gate,
                 row,
                 authority,
+                opens: None,
                 barrier: false,
                 hands_unique_value: false,
             },
@@ -557,7 +588,7 @@ impl UnitOfWork {
             ));
         }
         match source.origin {
-            Origin::Inserted(authority) if self.standing.get(key) != Some(&authority) => {
+            Origin::Inserted(authority) if self.standing_authority(key) != Some(authority) => {
                 Err(refusal(
                     "write-value-not-stored",
                     source.entity,
@@ -605,12 +636,14 @@ impl UnitOfWork {
                 Err(unavailable())
             }
             Origin::TxnAttempt(evidence) => self
-                .deleted
-                .get(key)
-                .is_none_or(|deleted| !evidence.precedes(*deleted))
+                .ownership
+                .destroyed(key)
+                .is_none_or(|deleted| !evidence.precedes(deleted))
                 .then_some(())
                 .ok_or_else(consumed),
-            Origin::Inserted(authority) if self.standing.get(key) == Some(&authority) => Ok(()),
+            Origin::Inserted(authority) if self.standing_authority(key) == Some(authority) => {
+                Ok(())
+            }
             Origin::Inserted(authority) if authority.attempt() != self.attempt => {
                 Err(unavailable())
             }
@@ -623,7 +656,7 @@ impl UnitOfWork {
             (None, _) => WriteAuthority::UnversionedLocked,
             (Some(_), Origin::Inserted(authority)) => WriteAuthority::InsertionAuthorized(
                 authority,
-                Some(self.reached(key, Version::INITIAL)),
+                Some(self.ownership.reached(key, Version::INITIAL)),
             ),
             (Some(version), _) => {
                 let observed = source
@@ -631,23 +664,15 @@ impl UnitOfWork {
                     .get(version)
                     .and_then(Version::of)
                     .ok_or_else(unavailable)?;
-                WriteAuthority::StateObserved(self.reached(key, observed))
+                WriteAuthority::StateObserved(self.ownership.reached(key, observed))
             }
         };
         Ok(authority)
     }
 
-    /// The version a source that observed `observed` reaches: the one this
-    /// attempt's completed updates carried that state to, through any number
-    /// of them.
-    fn reached(&self, key: &ObjectKey, observed: Version) -> Version {
-        std::iter::successors(Some(observed), |version| {
-            self.revised
-                .get(&ObjectStateKey::new(key.clone(), *version))
-                .copied()
-        })
-        .last()
-        .unwrap_or(observed)
+    /// The authority the standing insertion of the object `key` granted.
+    fn standing_authority(&self, key: &ObjectKey) -> Option<InsertionAuthority> {
+        self.standing.get(key).map(|standing| standing.authority)
     }
 
     /// How `write` joins what the buffer holds for its object, or its
@@ -758,249 +783,15 @@ impl UnitOfWork {
         }
     }
 
-    /// Settle only surviving updates before draining the buffer. A planning
-    /// refusal leaves the caller free to supersede the update with a delete.
-    pub(crate) fn plan(&mut self, model: &DomainModel) -> Result<WritePlan, Error> {
-        for write in &mut self.pending {
-            let entity = model.entity_by_id(write.key.entity());
-            if write.change == ChangeKind::Update {
-                advance(entity, write)?;
-            }
-            write.hands_unique_value = hands_unique_value(entity, write.shape());
-        }
-        let units = memberships(self.pending.drain(..));
-        let same_row = |left: &ObjectKey, right: &ObjectKey| same_row(model, left, right);
-        let groups: Vec<WriteGroup> = phases(
-            units,
-            |unit| model.entity_by_id(unit[0].key.entity()).referential_rank(),
-            same_row,
-        )
-        .into_iter()
-        .flat_map(|phase| groups(phase, same_row))
-        .map(WriteGroup::of)
-        .collect();
-        self.planned += groups
-            .iter()
-            .map(|group| group.steps.len() as u64)
-            .sum::<u64>();
-        Ok(WritePlan { groups })
-    }
-
-    /// Records a Write Group the flush completed: each completed update
-    /// carries the state it started from to the version it wrote, and each
-    /// completed deletion ends every source of its object and every state it
-    /// reached.
-    pub(crate) fn completed(&mut self, model: &DomainModel, group: &WriteGroup) {
-        self.changes += group.steps.len() as u64;
-        let deleted = Stamp::now();
-        for step in &group.steps {
-            match (step.shape().change, step.version()) {
-                (ChangeKind::Update, Some(version)) => {
-                    let produced = model
-                        .entity_by_id(step.entity())
-                        .version_member()
-                        .and_then(|member| step.row().get(member))
-                        .and_then(Version::of);
-                    self.revised.extend(
-                        produced
-                            .map(|next| (ObjectStateKey::new(step.key().clone(), version), next)),
-                    );
-                }
-                (ChangeKind::Delete, _) => {
-                    self.deleted.insert(step.key().clone(), deleted);
-                    self.revised.retain(|state, _| state.key() != step.key());
-                }
-                (ChangeKind::Insert | ChangeKind::Update, _) => {}
-            }
-        }
+    /// Records a Write Group the flush completed, once every one of its
+    /// steps met its count: what each of its writes published.
+    pub(crate) fn completed(&mut self, group: &WriteGroup) {
+        self.changes += group.step_count() as u64;
+        self.ownership.complete(group.effects());
         if self.settled().is_some() {
             self.wake();
         }
     }
-}
-
-/// The most writes one Write Group holds.
-const WRITES_PER_GROUP: usize = 1024;
-
-/// One flush's Write Groups, in the order they run.
-#[derive(Debug)]
-pub(crate) struct WritePlan {
-    groups: Vec<WriteGroup>,
-}
-
-impl WritePlan {
-    pub(crate) fn groups(&self) -> &[WriteGroup] {
-        &self.groups
-    }
-}
-
-/// Writes that run and complete together: one step each, and the spans of
-/// adjacent steps each statement submits.
-#[derive(Debug)]
-pub(crate) struct WriteGroup {
-    steps: Box<[PlannedStep]>,
-    spans: Box<[EffectSpan]>,
-}
-
-impl WriteGroup {
-    /// The group of `units`, in order. A membership and a barrier are each
-    /// a span of their own; any other write joins the span before it where
-    /// that span's writes are of its entity and shape and take another.
-    fn of(units: Vec<Unit>) -> Self {
-        let mut steps: Vec<PlannedStep> = Vec::new();
-        let mut spans: Vec<EffectSpan> = Vec::new();
-        let mut open = false;
-        for unit in units {
-            let start = steps.len();
-            let membership = unit.len() > 1;
-            let alone = membership || unit[0].keeps_place();
-            let like = open && !alone && {
-                let previous = &steps[start - 1];
-                previous.entity() == unit[0].key.entity() && previous.shape() == unit[0].shape()
-            };
-            steps.extend(unit.into_iter().map(step));
-            match spans.last_mut() {
-                Some(span) if like => {
-                    *span = EffectSpan::new(span.steps().start..steps.len(), false);
-                }
-                _ => spans.push(EffectSpan::new(start..steps.len(), membership)),
-            }
-            open = !alone;
-        }
-        Self {
-            steps: steps.into(),
-            spans: spans.into(),
-        }
-    }
-
-    pub(crate) fn spans(&self) -> &[EffectSpan] {
-        &self.spans
-    }
-
-    /// The steps `span` submits.
-    pub(crate) fn steps(&self, span: &EffectSpan) -> &[PlannedStep] {
-        &self.steps[span.steps()]
-    }
-}
-
-/// A buffered write alone, or the writes of one membership, which share one
-/// step's statement and owe one count together.
-type Unit = Vec<PendingWrite>;
-
-/// `writes`, in the order their verbs admitted them, each run of adjacent
-/// writes that collapse with one another one membership, unless it is a run
-/// of updates that do not all assign the same values, whose writes then
-/// stand alone.
-fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
-    writes
-        .fold(Vec::<Unit>::new(), |mut runs, write| {
-            match runs.last_mut() {
-                Some(run) if run[0].collapses_with(&write) => run.push(write),
-                _ => runs.push(vec![write]),
-            }
-            runs
-        })
-        .into_iter()
-        .flat_map(|run| {
-            if run[1..].iter().all(|write| write.row == run[0].row) {
-                vec![run]
-            } else {
-                run.into_iter().map(|write| vec![write]).collect()
-            }
-        })
-        .collect()
-}
-
-/// `units` as mutation phases in flush order: the inserts in ascending
-/// `rank`, then the updates in the order given, then the deletions in
-/// descending rank, each a phase unless empty. An insertion of an object
-/// whose deletion its run still holds opens a later run of phases, so that
-/// deletion precedes it while what follows it orders with it.
-fn phases(
-    units: Vec<Unit>,
-    rank: impl Fn(&Unit) -> u32,
-    same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool,
-) -> Vec<Vec<Unit>> {
-    let mut phases = Vec::new();
-    let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
-        inserts.sort_by_key(&rank);
-        deletes.sort_by_key(|unit| std::cmp::Reverse(rank(unit)));
-        phases.extend(
-            [inserts, updates, deletes]
-                .into_iter()
-                .filter(|phase| !phase.is_empty()),
-        );
-    };
-    let mut region: [Vec<Unit>; 3] = Default::default();
-    for unit in units {
-        let phase = match unit[0].change {
-            ChangeKind::Insert
-                if region[2]
-                    .iter()
-                    .flatten()
-                    .any(|removal| same_row(&removal.key, &unit[0].key)) =>
-            {
-                close(std::mem::take(&mut region));
-                0
-            }
-            ChangeKind::Insert => 0,
-            ChangeKind::Update => 1,
-            ChangeKind::Delete => 2,
-        };
-        region[phase].push(unit);
-    }
-    close(region);
-    phases
-}
-
-/// `phase`'s units as the units of its Write Groups, in order: a group ends
-/// where it holds as many writes as it may, or where the next unit writes a
-/// row it already writes.
-fn groups(phase: Vec<Unit>, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) -> Vec<Vec<Unit>> {
-    phase
-        .into_iter()
-        .fold(Vec::<Vec<Unit>>::new(), |mut groups, unit| {
-            let joins = groups.last().is_some_and(|group| {
-                group.iter().map(Vec::len).sum::<usize>() + unit.len() <= WRITES_PER_GROUP
-                    && !group
-                        .iter()
-                        .flatten()
-                        .any(|held| unit.iter().any(|write| same_row(&write.key, &held.key)))
-            });
-            match groups.last_mut() {
-                Some(group) if joins => group.push(unit),
-                _ => groups.push(vec![unit]),
-            }
-            groups
-        })
-}
-
-/// The step a write settles to, its shortfall classified by its authority
-/// and gate.
-fn step(write: PendingWrite) -> PlannedStep {
-    let PendingWrite {
-        key,
-        change,
-        gate,
-        row,
-        authority,
-        ..
-    } = write;
-    let on_shortfall = authority.shortfall(gate.is_some());
-    PlannedStep::new(key, (change, gate), row, authority.version(), on_shortfall)
-}
-
-/// Whether a write of `shape` to an object of `entity` assigns a member of
-/// a unique key other than the primary key.
-fn hands_unique_value(entity: EntityMetadata<'_>, shape: EffectShape<'_>) -> bool {
-    shape.change == ChangeKind::Update
-        && entity
-            .indices()
-            .filter(IndexMetadata::unique)
-            .flat_map(|index| index.attributes())
-            .filter(|attribute| !attribute.is_primary_key())
-            .filter_map(|attribute| entity.member_named(attribute.name()))
-            .any(|member| shape.stated.contains(member))
 }
 
 /// The version member a write of an existing row of `entity` gates on
@@ -1043,7 +834,8 @@ fn keyed(
     addressed: impl FnOnce() -> Result<ObjectKey, Error>,
     intent: WriteIntent<'_>,
 ) -> Result<(ObjectKey, Option<KeyedChange>), Error> {
-    target(entity)?;
+    writable(entity)?;
+    write_target(entity)?;
     let key = addressed()?;
     let key_name = Some(entity.primary_key().name());
     let change = match intent {
@@ -1094,9 +886,8 @@ fn conditioned(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ObjectKey, 
     Ok(key)
 }
 
-/// Refuses a write to an entity whose persistence mode admits no write, and
-/// then one this build does not write.
-fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
+/// Refuses a write to an entity whose persistence mode admits no write.
+fn writable(entity: EntityMetadata<'_>) -> Result<(), Error> {
     if entity.persistence() == PersistenceMode::ReadOnly {
         return Err(Error::new(
             ErrorKind::Usage,
@@ -1104,7 +895,7 @@ fn target(entity: EntityMetadata<'_>) -> Result<(), Error> {
             format!("{} is read-only and admits no write", entity.identity()),
         ));
     }
-    write_target(entity)
+    Ok(())
 }
 
 /// Judges a write of `members` to `entity` under its family's write
@@ -1128,40 +919,6 @@ fn family_judged(
         authored.into_iter().chain(key).collect()
     });
     judge_write(entity, names.as_deref())
-}
-
-/// Whether `left` and `right` key one stored row: the same key of one
-/// family, whose members' rows share its key space.
-fn same_row(model: &DomainModel, left: &ObjectKey, right: &ObjectKey) -> bool {
-    let root = |key: &ObjectKey| model.entity_by_id(key.entity()).family_root().id();
-    left.values() == right.values() && root(left) == root(right)
-}
-
-/// Derive the assignment from the starting revision even when planning
-/// resumes after another update was refused.
-fn advance(entity: EntityMetadata<'_>, write: &mut PendingWrite) -> Result<(), Error> {
-    let Some(member) = entity.version_member() else {
-        return Ok(());
-    };
-    let start = write.authority.version();
-    let next = start
-        .and_then(Version::next)
-        .and_then(|next| next.value(entity.member(member).neutral_type()))
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::Usage,
-                "version-exhausted",
-                format!(
-                    "the {} observed at version {} has no greater version its member holds",
-                    entity.identity(),
-                    start.map_or(0, Version::get)
-                ),
-            )
-        })?;
-    write
-        .row
-        .overlay(&std::iter::once((member, next)).collect());
-    Ok(())
 }
 
 fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why: &str) -> Error {

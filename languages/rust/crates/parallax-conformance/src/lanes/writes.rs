@@ -11,7 +11,7 @@
 
 use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Node, Readable,
-    TxnContext, Value, Version, Wire, WireDraft, WireRow,
+    Timestamp, TxnContext, Value, Version, Wire, WireDraft, WireRow,
 };
 use parallax_core::{AuthoredMembers, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
@@ -52,6 +52,11 @@ pub(super) struct Write {
     pub(super) on: Option<On>,
     /// The refusal the write's verb is declared to raise at the call.
     pub(super) refusal: Option<String>,
+    /// The Valid-Time window an insertion states.
+    pub(super) valid_from: Option<Timestamp>,
+    pub(super) until: Option<Timestamp>,
+    /// The Clock context the write's attempt runs at.
+    pub(super) at: Option<Timestamp>,
 }
 
 /// The evidence a submission's `on` names (`m-case-format` *Settling against
@@ -120,6 +125,11 @@ impl Write {
             Some(_) => return Err("a write's expectError is not a code".to_owned()),
         };
         let key = key(entity)?.name().to_owned();
+        let (valid_from, until, at) = (
+            instant(fields, "validFrom")?,
+            instant(fields, "until")?,
+            instant(fields, "at")?,
+        );
         rows.into_iter()
             .map(|row| {
                 let (row, observed) = submitted(entity, row)?;
@@ -132,6 +142,9 @@ impl Write {
                     observed,
                     on: on.clone(),
                     refusal: refusal.clone(),
+                    valid_from,
+                    until,
+                    at,
                 })
             })
             .collect()
@@ -161,6 +174,9 @@ impl Write {
             observed,
             on: None,
             refusal: None,
+            valid_from: None,
+            until: None,
+            at: None,
         })
     }
 
@@ -175,6 +191,19 @@ impl Write {
     /// read: a source-backed amendment, replacement or deletion.
     fn owes_a_read(&self) -> bool {
         self.mutation != Mutation::Insert && self.revision.is_none()
+    }
+
+    /// The write's insertion in `tx`, over the Valid-Time window it states.
+    fn insert<'t>(&self, tx: &'t TxnContext) -> parallax::Insert<'t, WireRow> {
+        let insert = tx.insert(self.payload());
+        let insert = match self.valid_from {
+            Some(start) => insert.valid_from(start),
+            None => insert,
+        };
+        match self.until {
+            Some(end) => insert.until(end),
+            None => insert,
+        }
     }
 
     /// The write's row as an insertion or replacement payload.
@@ -192,6 +221,18 @@ impl Write {
             .iter()
             .filter(|(name, _)| *name != self.key)
             .for_each(|(name, value)| draft.set(name.clone(), value.clone()));
+    }
+}
+
+/// The instant `fields` states as `name`, where it states one.
+fn instant(fields: &Mapping, name: &str) -> Result<Option<Timestamp>, Unassembled> {
+    match fields.get(name) {
+        None => Ok(None),
+        Some(JsonValue::String(spelled)) => spelled
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("a write's {name} is no instant")),
+        Some(_) => Err(format!("a write's {name} is not a string")),
     }
 }
 
@@ -264,6 +305,7 @@ pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
     let mut emissions = Vec::new();
     for (index, writes) in entries.iter().enumerate() {
         let mark = context.ledger.mark();
+        context.clock.set(writes.iter().find_map(|write| write.at));
         context
             .own_scope()
             .await?
@@ -594,7 +636,7 @@ pub(super) async fn submit(
     }
     match write.mutation {
         Mutation::Insert => {
-            let inserted = tx.insert(write.payload()).await?;
+            let inserted = write.insert(tx).await?;
             evidence
                 .inserted
                 .push((pointer, write.entity.clone(), inserted));

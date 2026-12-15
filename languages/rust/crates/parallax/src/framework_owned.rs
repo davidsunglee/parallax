@@ -4,6 +4,7 @@
 use parallax_core::{EntityMetadata, Error, MemberPosition, TemporalIntervals, Value, Version};
 
 use crate::read::{MemberWriter, ValidTimeSelected, ValidTimeUnselected};
+use crate::write::{NeedsValidFrom, Ready};
 
 mod sealed {
     pub trait Sealed {}
@@ -17,9 +18,13 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     /// where the entity is bitemporal.
     type Selection;
 
+    /// The state an insertion of the entity starts in: one that needs its
+    /// Valid-Time start where the entity is bitemporal.
+    type InsertStart;
+
     /// The values `entity`'s framework-owned members hold in a row:
     /// `value` reads a member's, and `intervals` are the milestone's where
-    /// the entity has an As-Of Axis.
+    /// the entity has an As-Of Axis and the row is a stored milestone's.
     ///
     /// # Errors
     ///
@@ -43,7 +48,9 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     note = "an entity declares its temporality in its header: `temporality = bitemporal`"
 )]
 pub trait Temporal: FrameworkOwned {
-    fn intervals(&self) -> &TemporalIntervals;
+    /// The stored milestone's intervals; none for an object this attempt
+    /// inserted, which no flush writes into.
+    fn intervals(&self) -> Option<&TemporalIntervals>;
 }
 
 /// Temporal framework-owned values that hold a Valid-Time interval.
@@ -76,6 +83,7 @@ impl sealed::Sealed for UnversionedNontemporal {}
 
 impl FrameworkOwned for UnversionedNontemporal {
     type Selection = ValidTimeSelected;
+    type InsertStart = Ready;
 
     fn of(
         _: EntityMetadata<'_>,
@@ -100,6 +108,7 @@ impl sealed::Sealed for ExplicitVersion {}
 
 impl FrameworkOwned for ExplicitVersion {
     type Selection = ValidTimeSelected;
+    type InsertStart = Ready;
 
     fn of(
         entity: EntityMetadata<'_>,
@@ -127,43 +136,40 @@ impl Versioned for ExplicitVersion {
     }
 }
 
-/// A milestone's Transaction-Time interval.
+/// A stored milestone's Transaction-Time interval, which an inserted
+/// object holds none of.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-pub struct TransactionTimeIntervals(TemporalIntervals);
+pub struct TransactionTimeIntervals(Option<TemporalIntervals>);
 
-/// A milestone's Transaction-Time and Valid-Time intervals.
+/// A stored milestone's Transaction-Time and Valid-Time intervals, which an
+/// inserted object holds none of.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-pub struct BitemporalIntervals(TemporalIntervals);
-
-/// The intervals of a milestone of `entity`, which the derive names a
-/// temporal flavour for.
-fn held(entity: EntityMetadata<'_>, intervals: Option<TemporalIntervals>) -> TemporalIntervals {
-    intervals.unwrap_or_else(|| unreachable!("{} has an As-Of Axis", entity.identity()))
-}
+pub struct BitemporalIntervals(Option<TemporalIntervals>);
 
 impl sealed::Sealed for TransactionTimeIntervals {}
 
 impl FrameworkOwned for TransactionTimeIntervals {
     type Selection = ValidTimeSelected;
+    type InsertStart = Ready;
 
     fn of(
-        entity: EntityMetadata<'_>,
+        _: EntityMetadata<'_>,
         _: impl FnMut(MemberPosition) -> Result<Value, Error>,
         intervals: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
-        Ok(Self(held(entity, intervals)))
+        Ok(Self(intervals))
     }
 
     fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
-        writer.owning(None, Some(self.0))
+        writer.owning(None, self.0)
     }
 }
 
 impl Temporal for TransactionTimeIntervals {
-    fn intervals(&self) -> &TemporalIntervals {
-        &self.0
+    fn intervals(&self) -> Option<&TemporalIntervals> {
+        self.0.as_ref()
     }
 }
 
@@ -171,23 +177,24 @@ impl sealed::Sealed for BitemporalIntervals {}
 
 impl FrameworkOwned for BitemporalIntervals {
     type Selection = ValidTimeUnselected;
+    type InsertStart = NeedsValidFrom;
 
     fn of(
-        entity: EntityMetadata<'_>,
+        _: EntityMetadata<'_>,
         _: impl FnMut(MemberPosition) -> Result<Value, Error>,
         intervals: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
-        Ok(Self(held(entity, intervals)))
+        Ok(Self(intervals))
     }
 
     fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
-        writer.owning(None, Some(self.0))
+        writer.owning(None, self.0)
     }
 }
 
 impl Temporal for BitemporalIntervals {
-    fn intervals(&self) -> &TemporalIntervals {
-        &self.0
+    fn intervals(&self) -> Option<&TemporalIntervals> {
+        self.0.as_ref()
     }
 }
 

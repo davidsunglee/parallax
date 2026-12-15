@@ -316,7 +316,14 @@ fn fetched(
         [],
         [],
     );
-    let runtime = ready(Runtime::open(&Unconnected, model.clone(), &binding, 1)).unwrap();
+    let runtime = ready(Runtime::open(
+        &Unconnected,
+        model.clone(),
+        &binding,
+        1,
+        Box::new(parallax_core::Timestamp::now),
+    ))
+    .unwrap();
     ready(runtime.read(connection, plan, None))
 }
 

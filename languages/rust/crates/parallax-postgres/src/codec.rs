@@ -51,6 +51,7 @@ pub(crate) enum Parameter<'v> {
     Scalar(&'v Value),
     Array(NeutralType, &'v [Value]),
     TemporalBound(TemporalBound),
+    TemporalBounds(&'v [TemporalBound]),
 }
 
 impl<'v> Parameter<'v> {
@@ -59,6 +60,7 @@ impl<'v> Parameter<'v> {
             Bind::Scalar(value) => Self::Scalar(value),
             Bind::Array(element, values) => Self::Array(*element, values),
             Bind::TemporalBound(bound) => Self::TemporalBound(*bound),
+            Bind::TemporalBounds(bounds) => Self::TemporalBounds(bounds),
         }
     }
 }
@@ -75,6 +77,11 @@ impl ToSql for Parameter<'_> {
                 binary::put_array(&server_type(element), values, ty, out, scalar)
             }
             Self::TemporalBound(bound) => binary::put_temporal_bound(bound, ty, out),
+            Self::TemporalBounds(bounds) => {
+                binary::put_array(&Type::TIMESTAMPTZ, bounds, ty, out, |bound, ty, out| {
+                    binary::put_temporal_bound(*bound, ty, out)
+                })
+            }
         }
     }
 
