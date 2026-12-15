@@ -480,12 +480,55 @@ impl<'e> Acquisition<'e> {
     }
 }
 
-/// An insertion still standing: the authority it granted, and on a
-/// bitemporal entity the Valid-Time start it was admitted with.
-#[derive(Debug, Clone, Copy)]
+/// An insertion still standing: the authority it granted, the lineage it
+/// opened, and the parts of that lineage's Valid-Time window the writes
+/// buffered since destroy.
+#[derive(Debug, Clone)]
 struct Standing {
     authority: InsertionAuthority,
-    anchor: Option<Timestamp>,
+    lineage: Option<NewLineage>,
+    destroyed: Vec<TemporalInterval>,
+}
+
+impl Standing {
+    /// The Valid-Time start every write the insertion authorizes starts
+    /// at, on a bitemporal entity.
+    fn anchor(&self) -> Option<Timestamp> {
+        self.lineage.and_then(NewLineage::anchor)
+    }
+
+    /// Whether `write` leaves nothing of what the insertion opened, noting
+    /// what of it the write destroys: a removal of part of a bitemporal
+    /// insertion's window, or of an interior gap, removes nothing until
+    /// the writes buffered beside it destroy the rest.
+    fn removed_by(&mut self, write: &PendingWrite, edits_opening: bool) -> bool {
+        let window = self.lineage.and_then(NewLineage::valid);
+        let (Some(window), Some(temporal)) = (window, &write.temporal) else {
+            return write.change == Change::Delete && !edits_opening;
+        };
+        // A write of the pending opening reaches all of it, and one a read
+        // authorized only the rows it holds.
+        let reached: Vec<TemporalInterval> = if temporal.held.is_empty() {
+            vec![window]
+        } else {
+            temporal
+                .held
+                .iter()
+                .filter_map(|held| {
+                    held.row
+                        .intervals()
+                        .and_then(TemporalIntervals::valid_interval)
+                })
+                .collect()
+        };
+        self.destroyed
+            .extend(temporal.transform.destroyed().flat_map(|extent| {
+                reached
+                    .iter()
+                    .filter_map(move |row| row.intersection(extent))
+            }));
+        covers(self.destroyed.iter().copied(), window)
+    }
 }
 
 /// One writable attempt's buffered writes, in the order their verbs admitted
@@ -595,9 +638,14 @@ impl UnitOfWork {
             ));
         }
         let authority = InsertionAuthority::grant(self.attempt);
-        let anchor = lineage.and_then(NewLineage::anchor);
-        self.standing
-            .insert(key.clone(), Standing { authority, anchor });
+        self.standing.insert(
+            key.clone(),
+            Standing {
+                authority,
+                lineage,
+                destroyed: Vec::new(),
+            },
+        );
         self.opened.insert(key.clone());
         let barrier = self
             .pending
@@ -762,7 +810,7 @@ impl UnitOfWork {
                 .standing
                 .get(key)
                 .filter(|standing| standing.authority == authority)
-                .and_then(|standing| standing.anchor)
+                .and_then(Standing::anchor)
                 .map(Some)
                 .ok_or_else(|| {
                     refused(
@@ -1115,8 +1163,8 @@ impl UnitOfWork {
     /// Buffers `write` as `join` says. A write that folds into a pending
     /// one passes on its caller's condition, so a gated shortfall of the
     /// folded write is that caller's failed precondition. The insertion of
-    /// the object stops standing where the write deletes or terminates it,
-    /// unless it destroys only part of what its pending opening opens.
+    /// the object stops standing once the writes buffered for it remove
+    /// everything it opened.
     fn apply(&mut self, write: PendingWrite, join: Join) {
         let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let key = write.key.clone();
@@ -1125,7 +1173,10 @@ impl UnitOfWork {
             Join::Compose(index, _) if self.pending[index].change == Change::Insert
         );
         let lapses = matches!(join, Join::CancelOpening(_))
-            || (write.change == Change::Delete && !edits_opening);
+            || self
+                .standing
+                .get_mut(&key)
+                .is_some_and(|standing| standing.removed_by(&write, edits_opening));
         let change = write.change;
         let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
             pending.barrier |= authorized;
