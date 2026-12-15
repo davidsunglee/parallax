@@ -7,12 +7,11 @@ use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
-use crate::neutral_type::NeutralType;
 use crate::port::{CellError, PortError, ResultSetRow};
 use crate::temporal_read::{
-    self, TemporalBound, TemporalInterval, TemporalIntervals, axis_members, is_endpoint,
+    self, TemporalBound, TemporalInterval, TemporalIntervals, is_end, is_endpoint,
 };
-use crate::value::{EntityRow, Value};
+use crate::value::{EntityRow, StoredValue, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
@@ -158,9 +157,11 @@ impl<'f> FetchedRow<'f> {
         self.row.value(self.cells[member.index()], neutral_type)
     }
 
-    /// Whether `member` is the end of one of the entity's As-Of Axes.
-    fn is_end(&self, member: MemberPosition) -> bool {
-        axis_members(self.entity).any(|axis| axis.end == member)
+    /// What the row's cell holds for `member`, an axis end as a bound,
+    /// validated no further: what two observations of one logical row are
+    /// compared by.
+    pub(super) fn stored_value(&self, member: MemberPosition) -> Result<StoredValue, CellError> {
+        stored_cell(self.row, self.cells[member.index()], (self.entity, member))
     }
 
     /// The end `member` holds, where it is one an axis admits.
@@ -190,7 +191,7 @@ impl<'f> FetchedRow<'f> {
     /// Whether `member`'s stored value is one it admits, an axis end's as
     /// a bound.
     fn admitted(&self, member: MemberPosition) -> Result<(), InvalidCell> {
-        if self.is_end(member) {
+        if is_end(self.entity, member) {
             self.bound(member).map(drop)
         } else {
             self.validated(member).map(drop)
@@ -231,18 +232,26 @@ impl<'f> FetchedRow<'f> {
     /// Whether the provider reads every member's stored value, so that the
     /// row compares with another observation of its logical row.
     pub(super) fn readable(&self) -> bool {
-        (0..self.cells.len()).all(|member| self.stored(MemberPosition::new(member)).is_ok())
+        (0..self.cells.len()).all(|member| self.stored_value(MemberPosition::new(member)).is_ok())
     }
 }
 
-/// The value of `row`'s cell at `cell`, read as `neutral_type`.
-pub(super) fn read_cell(
+/// What `row`'s cell at `cell` holds for `member` of `entity`, read as the
+/// member's declared type and never admitted: an As-Of Axis end as a bound,
+/// or a null where it holds none.
+pub(super) fn stored_cell(
     row: &dyn ResultSetRow,
     cell: usize,
-    neutral_type: NeutralType,
-) -> Result<Value, Error> {
-    row.value(cell, neutral_type)
-        .map_err(|error| Error::from(PortError::Cell(error)))
+    (entity, member): (EntityMetadata<'_>, MemberPosition),
+) -> Result<StoredValue, CellError> {
+    if is_end(entity, member) {
+        Ok(row
+            .temporal_bound(cell)?
+            .map_or(StoredValue::Value(Value::Null), StoredValue::TemporalBound))
+    } else {
+        row.value(cell, entity.member(member).neutral_type())
+            .map(StoredValue::Value)
+    }
 }
 
 /// The error a fetch fails with for a cell the provider cannot read that

@@ -1,5 +1,6 @@
 use super::{
-    TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, complete,
+    TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalStance,
+    complete,
 };
 use crate::form_model;
 use crate::model::{
@@ -78,19 +79,35 @@ fn a_scan_decodes_each_instant_it_holds_and_completes_as_authored() {
 }
 
 #[test]
-fn a_point_read_is_pinned_and_a_scan_is_not() {
-    let june = instant("2024-06-01T00:00:00Z");
-    let pinned = TemporalPin::pinned(&TemporalSelections {
+fn a_point_read_stands_at_one_pin_and_each_milestone_of_a_scan_at_its_own_start() {
+    let (march, june) = (
+        instant("2024-03-01T00:00:00Z"),
+        instant("2024-06-01T00:00:00Z"),
+    );
+    let milestone = TemporalIntervals::new(
+        TemporalInterval::new(june, TemporalBound::Infinity),
+        Some(TemporalInterval::new(march, TemporalBound::At(june))),
+    );
+    let stance = |selections| TemporalStance::of(&selections);
+    let pinned = stance(TemporalSelections {
         valid: Some(TemporalSelection::AsOf(june)),
         tx: Some(TemporalSelection::Latest),
     })
+    .unwrap()
+    .pin(Some(&milestone))
     .unwrap();
     assert_eq!(pinned.valid_time(), Some(TemporalCoordinate::At(june)));
-    assert_eq!(pinned.tx_time(), TemporalCoordinate::Latest);
-    let audit = TemporalPin::pinned(&TemporalSelections {
+    assert_eq!(
+        pinned.tx_time(),
+        TemporalCoordinate::Latest,
+        "a point read's pin is its selections', whatever milestone it read"
+    );
+    let audit = stance(TemporalSelections {
         valid: None,
         tx: Some(TemporalSelection::AsOf(june)),
     })
+    .unwrap()
+    .pin(None)
     .unwrap();
     assert_eq!(audit.valid_time(), None);
     for scan in [
@@ -99,13 +116,24 @@ fn a_point_read_is_pinned_and_a_scan_is_not() {
             tx: Some(TemporalSelection::Latest),
         },
         TemporalSelections {
-            valid: None,
-            tx: Some(TemporalSelection::Range(june, june)),
+            valid: Some(TemporalSelection::AsOf(june)),
+            tx: Some(TemporalSelection::Range(march, june)),
         },
-        TemporalSelections::default(),
     ] {
-        assert_eq!(TemporalPin::pinned(&scan), None, "{scan:?}");
+        let stance = stance(scan).unwrap();
+        assert_eq!(stance, TemporalStance::Milestones, "{scan:?}");
+        let pin = stance.pin(Some(&milestone)).unwrap();
+        assert_eq!(
+            (pin.valid_time(), pin.tx_time()),
+            (
+                Some(TemporalCoordinate::At(march)),
+                TemporalCoordinate::At(june)
+            ),
+            "every start, a pinned axis's too: {scan:?}"
+        );
+        assert_eq!(stance.pin(None), None);
     }
+    assert_eq!(stance(TemporalSelections::default()), None);
 }
 
 #[test]

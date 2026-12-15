@@ -115,13 +115,6 @@ impl TemporalIntervals {
 
     /// Core's Edge: the milestone's start on every declared dimension,
     /// which selects it alone.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a milestone-set root's pin and a temporal observation read it"
-        )
-    )]
     pub(crate) fn edge(&self) -> TemporalEdge {
         TemporalEdge {
             tx: self.tx.start,
@@ -159,6 +152,12 @@ pub(crate) fn axis_members(entity: EntityMetadata<'_>) -> impl Iterator<Item = A
 /// Whether `member` of `entity` is an endpoint of one of its As-Of Axes.
 pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, member: MemberPosition) -> bool {
     axis_members(entity).any(|axis| axis.start == member || axis.end == member)
+}
+
+/// Whether `member` of `entity` is the end of one of its As-Of Axes, which
+/// a cell holds as a bound.
+pub(crate) fn is_end(entity: EntityMetadata<'_>, member: MemberPosition) -> bool {
+    axis_members(entity).any(|axis| axis.end == member)
 }
 
 /// The intervals of a milestone of `entity`, each As-Of Axis's as
@@ -211,6 +210,15 @@ impl TemporalPin {
         self.valid
     }
 
+    /// A milestone pin: where a milestone-set read's root stood, its own
+    /// start on every dimension it declares.
+    pub(crate) fn milestone(edge: TemporalEdge) -> Self {
+        Self {
+            tx: TemporalCoordinate::At(edge.tx),
+            valid: edge.valid.map(TemporalCoordinate::At),
+        }
+    }
+
     /// The Pin of a read that `selections` pin on every dimension; none
     /// where they scan one, or select none.
     pub(crate) fn pinned(selections: &TemporalSelections<Timestamp>) -> Option<Self> {
@@ -240,6 +248,35 @@ impl TemporalPin {
             valid: declares(TemporalDimension::ValidTime)
                 .then(|| selection(self.valid.unwrap_or(TemporalCoordinate::Latest))),
             tx: Some(selection(self.tx)),
+        }
+    }
+}
+
+/// Where a read of one tree position's objects stood: at the one Pin its
+/// selections hold, or for a milestone-set read, each object at its own
+/// milestone pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TemporalStance {
+    Pinned(TemporalPin),
+    Milestones,
+}
+
+impl TemporalStance {
+    /// Where a read selecting `selections` stands: none for a read that
+    /// selects no dimension.
+    pub(crate) fn of(selections: &TemporalSelections<Timestamp>) -> Option<Self> {
+        TemporalPin::pinned(selections)
+            .map(Self::Pinned)
+            .or_else(|| selections.scans().then_some(Self::Milestones))
+    }
+
+    /// Where the read stood for an object whose milestone holds
+    /// `intervals`: none for a milestone-set read of an object it published
+    /// no intervals for.
+    pub(crate) fn pin(self, intervals: Option<&TemporalIntervals>) -> Option<TemporalPin> {
+        match self {
+            Self::Pinned(pin) => Some(pin),
+            Self::Milestones => intervals.map(|intervals| TemporalPin::milestone(intervals.edge())),
         }
     }
 }
@@ -295,8 +332,8 @@ pub(crate) fn complete(
     let decoded = |dimension: TemporalDimension| {
         move |selection: TemporalSelection<Operand>| {
             let decoded = selection.try_map(|operand| instant(entity, dimension, operand))?;
-            match decoded {
-                TemporalSelection::Range(start, end) if start >= end => Err(Error::new(
+            match decoded.range().filter(|(start, end)| start >= end) {
+                Some((start, end)) => Err(Error::new(
                     ErrorKind::Usage,
                     "query-clause-invalid",
                     format!(
@@ -306,7 +343,7 @@ pub(crate) fn complete(
                         entity.identity()
                     ),
                 )),
-                decoded => Ok(decoded),
+                None => Ok(decoded),
             }
         }
     };

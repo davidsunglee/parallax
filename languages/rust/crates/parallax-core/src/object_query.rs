@@ -80,6 +80,20 @@ impl<At> TemporalSelection<At> {
         }
     }
 
+    /// The window a range selection scans, its start and its end; none for
+    /// any other.
+    pub(crate) const fn range(&self) -> Option<(&At, &At)> {
+        match self {
+            Self::Range(start, end) => Some((start, end)),
+            Self::Latest | Self::AsOf(_) | Self::History => None,
+        }
+    }
+
+    /// Whether the selection scans milestones rather than pinning one.
+    pub(crate) const fn scans(&self) -> bool {
+        matches!(self, Self::Range(..) | Self::History)
+    }
+
     /// The same selection, each instant as `at` gives it, or `at`'s first
     /// error.
     pub(crate) fn try_map<B, E>(
@@ -103,6 +117,15 @@ impl<At> TemporalSelections<At> {
             TemporalDimension::ValidTime => self.valid.as_ref(),
             TemporalDimension::TransactionTime => self.tx.as_ref(),
         }
+    }
+
+    /// Whether a read at the selections is a milestone set: one that scans
+    /// milestones on some dimension.
+    pub(crate) fn scans(&self) -> bool {
+        [&self.valid, &self.tx]
+            .into_iter()
+            .flatten()
+            .any(TemporalSelection::scans)
     }
 
     /// Each dimension the selections name, in canonical order.

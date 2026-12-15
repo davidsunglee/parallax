@@ -1,6 +1,7 @@
 //! Row grouping: a read's fetched rows filed under the concrete entity
 //! whose objects they decode to, each logical row once where its stored
-//! values agree, and the logical rows observed unequally.
+//! values agree, and the logical rows observed unequally. A logical row is
+//! one milestone: its family, its key and its start on each As-Of Axis.
 
 use std::collections::HashMap;
 
@@ -8,7 +9,8 @@ use crate::WIRE_TYPE_KEY;
 use crate::error::Error;
 use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
 use crate::read_planning::ReadPlan;
-use crate::value::{ObjectKey, Value};
+use crate::temporal_read::TemporalEdge;
+use crate::value::{ObjectKey, StoredValue, Value};
 
 use super::rows::cell_refusal;
 use super::{FetchRows, IndexList, ObjectLocation, ObjectLocations, ordinal, read_index};
@@ -64,6 +66,10 @@ pub(super) struct FetchedRowConflict {
     pub(super) objects: Vec<ObjectLocation>,
 }
 
+/// What identifies a logical row within its family: its key, and for a
+/// milestone its Edge, so that two milestones of one object never collapse.
+type LogicalRow = (ObjectKey, Option<TemporalEdge>);
+
 /// Each concrete entity's rows, in the order the read first reached it,
 /// where each fetch's rows are as objects, and the logical rows observed
 /// unequally.
@@ -90,7 +96,8 @@ struct PendingArena {
 /// rows are its logical rows, keyed as its root's key members are: equal
 /// stored values of one concrete are one object, every unequal observation
 /// of one row is an object of its own concrete, and each such row is a
-/// possible conflict.
+/// possible conflict. A milestone is a logical row of its own, keyed by its
+/// Edge beside its key.
 pub(super) fn group_by_concrete(
     model: &DomainModel,
     plan: &ReadPlan,
@@ -135,7 +142,7 @@ pub(super) fn group_by_concrete(
         }
         let root = model.entity_by_id(family);
         let keyed_rows = fetches.len() > 1;
-        let mut keyed: HashMap<ObjectKey, Vec<ObjectLocation>> = HashMap::new();
+        let mut keyed: HashMap<LogicalRow, Vec<ObjectLocation>> = HashMap::new();
         for fetch in fetches {
             let rows = &fetch_rows[fetch as usize];
             let declared = single(fetch).map(|concrete| arena_of(&mut arenas, concrete));
@@ -157,7 +164,7 @@ pub(super) fn group_by_concrete(
             keyed
                 .into_iter()
                 .filter(|(_, objects)| objects.len() > 1)
-                .map(|(key, objects)| FetchedRowConflict { key, objects }),
+                .map(|((key, _), objects)| FetchedRowConflict { key, objects }),
         );
     }
     conflicts.sort_by_key(|conflict| ordinal(conflict.objects[0]));
@@ -178,20 +185,22 @@ pub(super) fn group_by_concrete(
     })
 }
 
-/// The key of the row at `row` among `rows`, keyed as its family's root,
-/// `root`, keys it, where the row is compared with the other observations
-/// of its logical row: none for a row whose key holds a null or one of
-/// whose members the provider cannot read. Such a row is an object of its
-/// own, and decoding it finds what its stored data holds.
+/// The logical row the row at `row` among `rows` is, keyed as its family's
+/// root, `root`, keys it, where the row is compared with the other
+/// observations of its logical row: none for a row whose key holds a null,
+/// one of whose members the provider cannot read, or a milestone whose
+/// intervals its axes do not admit. Such a row is an object of its own, and
+/// decoding it finds what its stored data holds.
 fn compared_key(
     model: &DomainModel,
     root: EntityMetadata<'_>,
     rows: &FetchRows,
     row: usize,
-) -> Option<ObjectKey> {
+) -> Option<LogicalRow> {
     let fetched = rows.fetched_row(model, row);
     let key = ObjectKey::read(root, |member| fetched.stored(member)).ok()?;
-    (!key.values().contains(&Value::Null) && fetched.readable()).then_some(key)
+    let edge = fetched.intervals().ok()?.map(|intervals| intervals.edge());
+    (!key.values().contains(&Value::Null) && fetched.readable()).then_some((key, edge))
 }
 
 /// Where the row at `fetched` is as an object: an object of its concrete
@@ -275,7 +284,7 @@ pub(super) fn differing<'m>(
     let compared = unlike.map_or(entity.attributes().count(), |_| 0);
     let value = |location: RowLocation, member| {
         rows(location)
-            .stored(model, location.row as usize, member)
+            .stored_value(model, location.row as usize, member)
             .map_err(cell_refusal)
     };
     unlike
@@ -295,10 +304,10 @@ pub(super) fn differing<'m>(
 
 /// Whether two stored values of one member are the same stored value: a
 /// float that is not a number is the same as another such float.
-fn same_stored(left: &Value, right: &Value) -> bool {
-    let not_a_number = |value: &Value| {
-        matches!(value, Value::Float32(float) if float.is_nan())
-            || matches!(value, Value::Float64(float) if float.is_nan())
+fn same_stored(left: &StoredValue, right: &StoredValue) -> bool {
+    let not_a_number = |value: &StoredValue| {
+        matches!(value, StoredValue::Value(Value::Float32(float)) if float.is_nan())
+            || matches!(value, StoredValue::Value(Value::Float64(float)) if float.is_nan())
     };
     left == right || (not_a_number(left) && not_a_number(right))
 }

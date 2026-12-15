@@ -43,9 +43,9 @@ pub use parallax_core::{
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
-    AsOf, Find, FindChecked, FindOne, FindOptional, IncludePathFrom, Latest, Page, PageChecked,
-    PointSelection, Predicate, Query, Readable, TypedQuery, ValidTimeSelected, ValidTimeUnselected,
-    WireQuery,
+    AsOf, Find, FindChecked, FindOne, FindOptional, History, IncludePathFrom, Latest, Page,
+    PageChecked, Predicate, Query, Readable, TemporalSelection, TypedQuery, ValidTimeSelected,
+    ValidTimeUnselected, WireQuery,
 };
 pub use snapshot::{
     InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,

@@ -19,9 +19,9 @@ use crate::planned_step::{ChangeKind, PlannedStep};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
 pub(crate) use crate::storage_layout::MappedConcrete;
-use crate::value::{MemberMask, Value};
+use crate::value::{MemberMask, StoredValue, Value};
 pub(crate) use placeholder::{
-    InputSupplier, Placeholder, ReadInput, ReadInputs, WriteInput, binds,
+    InputSupplier, Placeholder, ReadInput, ReadInputs, WindowBound, WriteInput, binds,
 };
 use read::{Clauses, render_read};
 use write::{Write, render_grouped, render_write};
@@ -118,13 +118,9 @@ impl StatementShape {
     pub(crate) fn read(plan: &ReadPlan, lock: ReadLock) -> Self {
         let window = if plan.streamed_delivery() {
             Window::Stream {
-                seek: plan.continuation().map(|after| {
-                    after
-                        .coordinate
-                        .iter()
-                        .map(|carrier| *carrier == Value::Null)
-                        .collect()
-                }),
+                seek: plan
+                    .continuation()
+                    .map(|after| after.coordinate.iter().map(StoredValue::is_null).collect()),
             }
         } else if plan.paged_delivery() {
             Window::LimitOffset

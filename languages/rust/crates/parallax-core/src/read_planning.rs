@@ -22,8 +22,8 @@ use crate::predicate::{
 };
 use crate::relationship::RelationshipNavigation;
 use crate::supported::{read_reached, read_root};
-use crate::temporal_read::{self, TemporalPin};
-use crate::value::Value;
+use crate::temporal_read::{self, TemporalIntervals, TemporalPin, TemporalStance, axis_members};
+use crate::value::{StoredValue, Value};
 use crate::value_types::Timestamp;
 
 /// An object query over one entity, resolved: its include tree, the
@@ -41,9 +41,10 @@ pub struct ReadPlan {
     /// which every temporal term of its statements binds.
     temporal: TemporalSelections<Timestamp>,
     delivered_roots: DeliveredRoots,
-    /// The queried entity's primary key member, the Continuation Order's
-    /// last term.
-    key: MemberPosition,
+    /// The terms the Continuation Order appends to the query's Sort Keys:
+    /// the queried entity's primary key, then for a milestone set each
+    /// As-Of Axis start, all ascending.
+    appended_order: Arc<[MemberSortKey]>,
     /// Whether the queried position is dormant: the model composes no
     /// concrete subtype at or below it, so no row can be one of its roots.
     dormant: bool,
@@ -70,12 +71,13 @@ enum DeliveredRoots {
 
 /// Where a stream resumes: how many roots it delivered, and the coordinate
 /// the database evaluated for the last of them, one carrier for each
-/// Continuation Order term. A carrier is never decoded or admitted; it is
-/// compared only by its own equality and bound back as it was read.
+/// Continuation Order term, an axis end's as a bound. A carrier is never
+/// decoded or admitted; it is compared only by its own equality and bound
+/// back as it was read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Continuation {
     pub(crate) delivered: u64,
-    pub(crate) coordinate: Box<[Value]>,
+    pub(crate) coordinate: Box<[StoredValue]>,
 }
 
 /// The window a page's root statement reads: `rows` roots after the first
@@ -164,7 +166,7 @@ impl ReadPlan {
         let limit = cap(query.limit)?;
         let paths = canonical(&query.includes, entity, &selection)?;
         let temporal = temporal_read::complete(entity, query.temporal)?;
-        staged(entity, &temporal, &sort_keys)?;
+        staged(&temporal, &paths)?;
         read_root(entity)?;
         resolution
             .reached
@@ -185,16 +187,20 @@ impl ReadPlan {
             temporal: temporal.shape(),
         };
         let (fetches, includes) = planned(root, &paths);
-        let key = entity.key_members().next();
-        Ok(Self {
-            includes: Arc::new(includes.pinned(TemporalPin::pinned(&temporal))),
+        let plan = Self {
+            includes: Arc::new(includes.standing(TemporalStance::of(&temporal))),
             fetches: fetches.into(),
             limit,
             operands: resolution.binds,
+            appended_order: appended_order(entity, &temporal),
             temporal,
             delivered_roots: DeliveredRoots::All,
-            key: key.unwrap_or_else(|| unreachable!()),
             dormant,
+        };
+        Ok(if plan.temporal.scans() {
+            plan.continuation_ordered()
+        } else {
+            plan
         })
     }
 
@@ -214,9 +220,11 @@ impl ReadPlan {
 
     /// The plan reading one page: the `size` roots after the first `offset`
     /// in the Continuation Order, which is the query's Sort Keys followed
-    /// by the primary key ascending, unless a Sort Key already orders by
-    /// it. The query's cap bounds the page's window, and only the roots
-    /// the page keeps reach any tree position below the root.
+    /// by the primary key ascending and, for a milestone set, each As-Of
+    /// Axis start ascending, Valid Time first, each unless a Sort Key
+    /// already orders by it. The query's cap bounds the page's window, and
+    /// only the roots the page keeps reach any tree position below the
+    /// root.
     ///
     /// # Errors
     ///
@@ -281,19 +289,23 @@ impl ReadPlan {
     }
 
     /// The plan whose root statement orders by the Continuation Order: the
-    /// query's Sort Keys, then the primary key ascending unless a Sort Key
-    /// already orders by it.
+    /// query's Sort Keys, then each term it appends that no Sort Key
+    /// already orders by. A milestone set reads in that order however it
+    /// is delivered.
     fn continuation_ordered(self) -> Self {
         let root = self.root_fetch();
-        let sort_keys = if root.sort_keys.iter().any(|key| key.member == self.key) {
-            Arc::clone(&root.sort_keys)
-        } else {
-            root.sort_keys
-                .iter()
-                .copied()
-                .chain([MemberSortKey::ascending(self.includes.entity(0), self.key)])
-                .collect()
-        };
+        let ordered = |member| root.sort_keys.iter().any(|key| key.member == member);
+        let sort_keys = root
+            .sort_keys
+            .iter()
+            .copied()
+            .chain(
+                self.appended_order
+                    .iter()
+                    .copied()
+                    .filter(|term| !ordered(term.member)),
+            )
+            .collect();
         let fetches = std::iter::once(Fetch {
             request: Some(TreePositionFetch {
                 sort_keys,
@@ -763,7 +775,7 @@ fn assembled(
                 parent,
                 arrived_by,
                 children,
-                pin: None,
+                stance: None,
             }
         })
         .collect::<Vec<_>>();
@@ -887,37 +899,41 @@ fn included_fetch(
     }
 }
 
-/// Refuses what a read of `entity` asks and this build does not execute
-/// yet: a scan of milestones on any dimension, and an order by an axis end,
-/// which no seek carries yet.
-fn staged(
+/// The terms the Continuation Order of a read of `entity` at `temporal`
+/// appends to its Sort Keys: the primary key, and for a milestone set each
+/// As-Of Axis start in canonical rank, pinned axes too, all ascending.
+fn appended_order(
     entity: EntityMetadata<'_>,
     temporal: &TemporalSelections<Timestamp>,
-    sort_keys: &[MemberSortKey],
+) -> Arc<[MemberSortKey]> {
+    let starts = axis_members(entity)
+        .filter(|_| temporal.scans())
+        .map(|axis| axis.start);
+    entity
+        .key_members()
+        .take(1)
+        .chain(starts)
+        .map(|member| MemberSortKey::ascending(entity.id(), member))
+        .collect()
+}
+
+/// Refuses what a read asks and this build does not execute yet: includes
+/// beside a selection that scans milestones, the staged feature
+/// `snapshot-history-includes`.
+fn staged(
+    temporal: &TemporalSelections<Timestamp>,
+    paths: &[ResolvedPath<'_>],
 ) -> Result<(), Error> {
-    let scans = [temporal.valid, temporal.tx]
-        .into_iter()
-        .flatten()
-        .any(|selection| {
-            matches!(
-                selection,
-                TemporalSelection::Range(..) | TemporalSelection::History
-            )
-        });
-    let ends = sort_keys.iter().any(|key| {
-        let name = entity.entity_by_id(key.entity).member(key.member).name();
-        entity.as_of_axes().any(|axis| axis.end().name() == name)
-    });
-    let feature = match (scans, ends) {
-        (true, _) => "a Temporal Selection that scans milestones",
-        (_, true) => "a Sort Key over an As-Of Axis's end",
-        (false, false) => return Ok(()),
-    };
-    Err(Error::new(
-        ErrorKind::Usage,
-        "query-feature-unsupported",
-        format!("the query states {feature}, which Parallax does not execute yet"),
-    ))
+    if temporal.scans() && !paths.is_empty() {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "query-feature-unsupported",
+            "the query includes relationships beside a Temporal Selection that scans \
+             milestones, the feature snapshot-history-includes, which Parallax does not \
+             execute yet",
+        ));
+    }
+    Ok(())
 }
 
 /// An index among a read's tree positions or fetches, which a read holds
@@ -952,7 +968,7 @@ struct TreePosition {
     children: Box<[IncludedRelationship]>,
     /// Where the read of the position's objects stood on each dimension
     /// their entity declares; none for an entity with no As-Of Axis.
-    pin: Option<TemporalPin>,
+    stance: Option<TemporalStance>,
 }
 
 /// One relationship a tree position includes: the key its objects are
@@ -982,22 +998,31 @@ impl IncludeTree {
             parent: None,
             arrived_by: None,
             children: Box::default(),
-            pin: None,
+            stance: None,
         }]))
     }
 
-    /// This tree with its root read where `pin` stood.
-    fn pinned(mut self, pin: Option<TemporalPin>) -> Self {
-        self.0[0].pin = pin;
+    /// This tree with its root read where `stance` says.
+    fn standing(mut self, stance: Option<TemporalStance>) -> Self {
+        self.0[0].stance = stance;
         self
     }
 
-    /// Where the read of the tree position's objects stood on each
-    /// dimension their entity declares: core's Pin, which a read at another
-    /// point selecting the same stored row still answers differently.
+    /// Where the read of an object at the tree position stood on each
+    /// dimension its entity declares, its milestone holding `intervals`:
+    /// core's Pin, which a read at another point selecting the same stored
+    /// row still answers differently. Each root of a milestone-set read
+    /// stands at its own milestone pin. None for an entity with no As-Of
+    /// Axis.
     #[must_use]
-    pub fn pin(&self, tree_position: u32) -> Option<TemporalPin> {
-        self.tree_position(tree_position).pin
+    pub fn pin(
+        &self,
+        tree_position: u32,
+        intervals: Option<&TemporalIntervals>,
+    ) -> Option<TemporalPin> {
+        self.tree_position(tree_position)
+            .stance
+            .and_then(|stance| stance.pin(intervals))
     }
 
     /// The entity whose objects the tree position holds.

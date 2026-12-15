@@ -18,9 +18,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{
-    AttributeMetadata, DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition,
-};
+use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, CellError, PortConnection, ResultSet, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
@@ -28,10 +26,10 @@ use crate::sql::{
     MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
     Window, binds,
 };
-use crate::value::{KeyValue, Value};
+use crate::value::{KeyValue, StoredValue, Value};
 use classification::StoredDataIssueCode;
 use grouping::{ConcreteRows, GroupedRows, RowLocation, group_by_concrete};
-use rows::{cell_refusal, read_cell};
+use rows::{cell_refusal, stored_cell};
 
 pub use classification::{ClassifiedRoot, RootOutcomes};
 pub use rows::{FetchedConcreteRows, FetchedRow};
@@ -92,17 +90,18 @@ impl Answer {
 
     /// The coordinate the database evaluated for the row at `row`, one
     /// carrier for each member `ordered` names, read from the cells
-    /// capturing them as each member's type reads and never admitted.
+    /// capturing them as each member's type reads, an axis end as a bound,
+    /// and never admitted.
     fn coordinate(
         &self,
-        ordered: &[AttributeMetadata<'_>],
+        ordered: &[(EntityMetadata<'_>, MemberPosition)],
         row: usize,
-    ) -> Result<Box<[Value]>, Error> {
+    ) -> Result<Box<[StoredValue]>, Error> {
         let row = self.rows.row(row);
         ordered
             .iter()
             .zip(self.template.capture_cells())
-            .map(|(attribute, &cell)| read_cell(row, cell, attribute.neutral_type()))
+            .map(|(&member, &cell)| stored_cell(row, cell, member).map_err(cell_refusal))
             .collect()
     }
 }
@@ -251,6 +250,17 @@ impl FetchRows {
         member: MemberPosition,
     ) -> Result<Value, CellError> {
         self.fetched_row(model, row).stored(member)
+    }
+
+    /// What the row at `row` holds for `member`, an axis end as a bound,
+    /// read as its concrete declares it and validated no further.
+    fn stored_value(
+        &self,
+        model: &DomainModel,
+        row: usize,
+        member: MemberPosition,
+    ) -> Result<StoredValue, CellError> {
+        self.fetched_row(model, row).stored_value(member)
     }
 }
 
@@ -796,11 +806,11 @@ fn streamed(
     root: &Answer,
     preceding: u64,
 ) -> (usize, StreamAfterPage<Continuation>) {
-    let ordered: Vec<AttributeMetadata<'_>> = plan
+    let ordered: Vec<(EntityMetadata<'_>, MemberPosition)> = plan
         .root_fetch()
         .sort_keys
         .iter()
-        .map(|key| model.entity_by_id(key.entity).member(key.member))
+        .map(|key| (model.entity_by_id(key.entity), key.member))
         .collect();
     let mut coordinates = Vec::with_capacity(root.len());
     let mut unreadable = None;
@@ -819,7 +829,9 @@ fn streamed(
         let kept = tied - 1;
         let order = ordered
             .iter()
-            .map(|attribute| format!("{}.{}", attribute.entity(), attribute.name()))
+            .map(|(entity, member)| {
+                format!("{}.{}", entity.identity(), entity.member(*member).name())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let refusal = Error::new(

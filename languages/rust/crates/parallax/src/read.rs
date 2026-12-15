@@ -7,8 +7,8 @@ use std::pin::Pin;
 use parallax_core::{
     AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedGraph, FetchedRow, IncludePath, MemberPosition, ObjectQuery, Operand, Origin, Path,
-    ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelection,
-    TemporalSelections, Timestamp, Value,
+    ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
+    Value,
 };
 
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
@@ -438,14 +438,21 @@ impl<T, V> TypedQuery<T, V> {
     }
 }
 
-/// A Temporal Selection at one point of a dimension: [`AsOf`] an instant,
-/// or [`Latest`].
-pub trait PointSelection: point_selection::Sealed {
+/// What a read selects on one dimension: [`AsOf`] an instant, [`Latest`],
+/// every milestone overlapping `start..end`, which excludes its end, or
+/// [`History`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no Temporal Selection",
+    label = "not a selection of one dimension",
+    note = "a dimension takes `AsOf(instant)`, `Latest`, `start..end` or `History`: a range \
+            names both its bounds and excludes its end"
+)]
+pub trait TemporalSelection: temporal_selection::Sealed {
     #[doc(hidden)]
-    fn selection(self) -> TemporalSelection<Timestamp>;
+    fn selection(self) -> parallax_core::TemporalSelection<Timestamp>;
 }
 
-mod point_selection {
+mod temporal_selection {
     pub trait Sealed {}
 }
 
@@ -457,18 +464,39 @@ pub struct AsOf(pub Timestamp);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Latest;
 
-impl point_selection::Sealed for AsOf {}
-impl point_selection::Sealed for Latest {}
+/// Every milestone, whatever its interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct History;
 
-impl PointSelection for AsOf {
-    fn selection(self) -> TemporalSelection<Timestamp> {
-        TemporalSelection::AsOf(self.0)
+impl temporal_selection::Sealed for AsOf {}
+impl temporal_selection::Sealed for Latest {}
+impl temporal_selection::Sealed for std::ops::Range<Timestamp> {}
+impl temporal_selection::Sealed for History {}
+
+impl TemporalSelection for AsOf {
+    fn selection(self) -> parallax_core::TemporalSelection<Timestamp> {
+        parallax_core::TemporalSelection::AsOf(self.0)
     }
 }
 
-impl PointSelection for Latest {
-    fn selection(self) -> TemporalSelection<Timestamp> {
-        TemporalSelection::Latest
+impl TemporalSelection for Latest {
+    fn selection(self) -> parallax_core::TemporalSelection<Timestamp> {
+        parallax_core::TemporalSelection::Latest
+    }
+}
+
+/// Every milestone whose interval overlaps the window from `start` up to
+/// and excluding `end`. A window whose start is not before its end is
+/// refused when the read is awaited.
+impl TemporalSelection for std::ops::Range<Timestamp> {
+    fn selection(self) -> parallax_core::TemporalSelection<Timestamp> {
+        parallax_core::TemporalSelection::Range(self.start, self.end)
+    }
+}
+
+impl TemporalSelection for History {
+    fn selection(self) -> parallax_core::TemporalSelection<Timestamp> {
+        parallax_core::TemporalSelection::History
     }
 }
 
@@ -476,11 +504,13 @@ impl<T: Entity, V> TypedQuery<T, V>
 where
     T::FrameworkOwned: Temporal,
 {
-    /// The query reading each object's milestone that `selection` selects
+    /// The query reading each object's milestones that `selection` selects
     /// in Transaction Time, in place of any it selected there. A query that
-    /// selects none reads the latest.
+    /// selects none reads the latest. A range or [`History`] reads every
+    /// milestone it selects as a root of its own, in the Continuation
+    /// Order, and includes nothing.
     #[must_use]
-    pub fn tx_time(self, selection: impl PointSelection) -> Self {
+    pub fn tx_time(self, selection: impl TemporalSelection) -> Self {
         let temporal = TemporalSelections {
             tx: Some(selection.selection()),
             ..self.temporal
@@ -503,10 +533,10 @@ impl<T: Entity, V> TypedQuery<T, V>
 where
     T::FrameworkOwned: Bitemporal,
 {
-    /// The query reading each object's milestone that `selection` selects
+    /// The query reading each object's milestones that `selection` selects
     /// in Valid Time, in place of any it selected there.
     #[must_use]
-    pub fn valid_time(self, selection: impl PointSelection) -> TypedQuery<T> {
+    pub fn valid_time(self, selection: impl TemporalSelection) -> TypedQuery<T> {
         let temporal = TemporalSelections {
             valid: Some(selection.selection()),
             ..self.temporal
@@ -605,8 +635,8 @@ impl WireQuery {
     /// as `set` places it, in place of any it held there.
     fn selecting(
         self,
-        selection: impl PointSelection,
-        set: impl FnOnce(&mut TemporalSelections<Operand>, TemporalSelection<Operand>),
+        selection: impl TemporalSelection,
+        set: impl FnOnce(&mut TemporalSelections<Operand>, parallax_core::TemporalSelection<Operand>),
     ) -> Self {
         let mut temporal = self.query.temporal.clone();
         set(
@@ -669,22 +699,22 @@ impl WireQuery {
         })
     }
 
-    /// The rows of each object's milestone that `selection` selects in
+    /// The rows of each object's milestones that `selection` selects in
     /// Valid Time, in place of any it selected there; refused when the read
     /// is awaited where the entity declares no Valid Time.
     #[must_use]
-    pub fn valid_time(self, selection: impl PointSelection) -> Self {
+    pub fn valid_time(self, selection: impl TemporalSelection) -> Self {
         self.selecting(selection, |temporal, selection| {
             temporal.valid = Some(selection);
         })
     }
 
-    /// The rows of each object's milestone that `selection` selects in
+    /// The rows of each object's milestones that `selection` selects in
     /// Transaction Time, in place of any it selected there; refused when
     /// the read is awaited where the entity is not temporal. A query of a
     /// temporal entity that selects none reads the latest.
     #[must_use]
-    pub fn tx_time(self, selection: impl PointSelection) -> Self {
+    pub fn tx_time(self, selection: impl TemporalSelection) -> Self {
         self.selecting(selection, |temporal, selection| {
             temporal.tx = Some(selection);
         })

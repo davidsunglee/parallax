@@ -913,10 +913,13 @@ impl<R: Representation> Node<R> {
 
 impl Node<Wire> {
     /// Where the read of the node's row stood on each dimension its entity
-    /// declares; none for an entity with no As-Of Axis.
+    /// declares, a root of a history or range read at its own milestone's
+    /// start on each; none for an entity with no As-Of Axis.
     #[must_use]
     pub fn temporal_pin(&self) -> Option<TemporalPin> {
-        self.snapshot.includes.pin(self.tree_position)
+        self.snapshot
+            .includes
+            .pin(self.tree_position, EntityRow::intervals(self))
     }
 
     /// What the to-one relationship named `relationship` reaches: `None`
@@ -1033,13 +1036,17 @@ impl<T: Entity> Node<T> {
     /// Where the read of the node's object stood on each dimension its
     /// entity declares, which a read of another entity reads at through
     /// `at_pin`. Two reads at different points that select the same
-    /// milestone report different pins.
+    /// milestone report different pins, and each root of a history or
+    /// range read stands at its own milestone's start on each.
     #[must_use]
     pub fn temporal_pin(&self) -> TemporalPin
     where
         T::FrameworkOwned: Temporal,
     {
-        let pin = self.snapshot.includes.pin(self.tree_position);
+        let pin = self
+            .snapshot
+            .includes
+            .pin(self.tree_position, Some(self.intervals()));
         pin.unwrap_or_else(|| unreachable!("a temporal read stands at a pin"))
     }
 

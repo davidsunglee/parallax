@@ -16,7 +16,7 @@ use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier, StringMatch};
 use crate::read_planning::{Continuation, ReadPlan};
-use crate::value::Value;
+use crate::value::{StoredValue, Value};
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
 
@@ -271,7 +271,7 @@ fn streamed(model: &DomainModel, query: ObjectQuery, coordinate: Option<Vec<Valu
         None => first,
         Some(coordinate) => first.continued(Continuation {
             delivered: 2,
-            coordinate: coordinate.into(),
+            coordinate: coordinate.into_iter().map(StoredValue::Value).collect(),
         }),
     }
 }
@@ -2255,7 +2255,9 @@ fn a_union_stream_page_seeks_in_each_branch_and_reads_the_null_tail_in_a_branch_
     );
     let after = first.continued(Continuation {
         delivered: 2,
-        coordinate: [Value::Int64(100), Value::Int64(4)].into(),
+        coordinate: [Value::Int64(100), Value::Int64(4)]
+            .map(StoredValue::Value)
+            .into(),
     });
     let seek = "t0.folder_id >= ? and (t0.folder_id > ? or t0.folder_id is null or \
          (t0.folder_id = ? and (t0.id > ? or t0.id is null)))";
@@ -2644,7 +2646,9 @@ fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_
     );
     let after = first.continued(Continuation {
         delivered: 3,
-        coordinate: [Value::String("Cleo".into()), Value::Int64(2)].into(),
+        coordinate: [Value::String("Cleo".into()), Value::Int64(2)]
+            .map(StoredValue::Value)
+            .into(),
     });
     let seek = " where t0.name >= ? and (t0.name > ? or t0.name is null or \
          (t0.name = ? and (t0.id > ? or t0.id is null)))";
@@ -2673,7 +2677,9 @@ fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_
     });
     let after = descending.streamed(3).unwrap().continued(Continuation {
         delivered: 3,
-        coordinate: [Value::String("Dot".into()), Value::Int64(5)].into(),
+        coordinate: [Value::String("Dot".into()), Value::Int64(5)]
+            .map(StoredValue::Value)
+            .into(),
     });
     let (sql, binds) = locked(&model, &after);
     let candidates = &sql[..sql.find(") select u.id, u.name").unwrap()];
