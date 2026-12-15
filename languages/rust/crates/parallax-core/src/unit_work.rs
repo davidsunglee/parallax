@@ -246,7 +246,7 @@ struct PendingWrite {
     opens: Option<NewLineage>,
     /// Whether the write keeps a statement of its own, in its authored
     /// place, whatever its neighbours, for how it was admitted: an insertion
-    /// that must follow a pending removal of its object, or a write of a
+    /// that must follow a pending removal of its row, or a write of a
     /// non-temporal object its insertion authorized.
     barrier: bool,
     /// Whether the write is an update assigning a member of a unique key
@@ -688,10 +688,9 @@ impl UnitOfWork {
         self.opened.insert(key.clone());
         // An earlier insertion of the object still pending no longer stands,
         // so the writes composed into its opening remove all it opened.
-        let barrier = self
-            .pending
-            .iter()
-            .any(|pending| pending.key == key && pending.change != Change::Update);
+        let barrier = self.pending.iter().any(|pending| {
+            pending.change != Change::Update && same_row(entity, &pending.key, &key)
+        });
         self.pending.push(PendingWrite {
             key,
             change: Change::Insert,
@@ -1472,6 +1471,14 @@ fn family_judged(
         authored.into_iter().chain(key).collect()
     });
     judge_write(entity, names.as_deref())
+}
+
+/// Whether `left` and `right` key one stored row: the same key of one
+/// family, whose members' rows share its key space. `entity` is any entity
+/// of their model.
+fn same_row(entity: EntityMetadata<'_>, left: &ObjectKey, right: &ObjectKey) -> bool {
+    let root = |key: &ObjectKey| entity.entity_by_id(key.entity()).family_root().id();
+    left.values() == right.values() && root(left) == root(right)
 }
 
 fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why: &str) -> Error {
