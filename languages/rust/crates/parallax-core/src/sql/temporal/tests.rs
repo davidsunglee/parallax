@@ -518,7 +518,8 @@ fn cover() -> DomainModel {
 }
 
 /// Bitemporal instruments sharing one table under a tag, bitemporal rates
-/// taking a table per concrete, and a sheet holding rates.
+/// taking a table per concrete, and a sheet holding rates and reaching a
+/// bond and a deposit rate by references each concrete declares unique.
 fn families() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -546,7 +547,9 @@ fn families() -> DomainModel {
                     tag_column: Cow::Borrowed("kind"),
                 },
             ))),
-        concrete(BOND, None, INSTRUMENT, Some("bond"), number("coupon")),
+        concrete(BOND, None, INSTRUMENT, Some("bond"), number("coupon"))
+            .attributes([number("sheetId")])
+            .indices([IndexDeclaration::new("bond_sheet", ["sheetId"], true)]),
         concrete(
             EntityIdentity::new(None, "Stock"),
             None,
@@ -566,7 +569,9 @@ fn families() -> DomainModel {
             RATE,
             None,
             text("grade"),
-        ),
+        )
+        .attributes([number("ownerId")])
+        .indices([IndexDeclaration::new("deposit_owner", ["ownerId"], true)]),
         concrete(
             EntityIdentity::new(None, "LoanRate"),
             Some("loan_rate"),
@@ -578,14 +583,32 @@ fn families() -> DomainModel {
             .table(Some("sheet"))
             .temporality(Some(Temporality::Bitemporal))
             .attributes([key(), text("name")])
-            .relationships([RelationshipDeclaration::defining(
-                "rates",
-                Cardinality::OneToMany,
-                "id",
-                EntityReference::Exact(RATE),
-                "sheetId",
-                false,
-            )]),
+            .relationships([
+                RelationshipDeclaration::defining(
+                    "rates",
+                    Cardinality::OneToMany,
+                    "id",
+                    EntityReference::Exact(RATE),
+                    "sheetId",
+                    false,
+                ),
+                RelationshipDeclaration::defining(
+                    "bond",
+                    Cardinality::OneToOne,
+                    "id",
+                    EntityReference::Exact(BOND),
+                    "sheetId",
+                    false,
+                ),
+                RelationshipDeclaration::defining(
+                    "deposit",
+                    Cardinality::OneToOne,
+                    "id",
+                    EntityReference::Exact(DEPOSIT_RATE),
+                    "ownerId",
+                    false,
+                ),
+            ]),
     ])
     .unwrap()
 }
@@ -1041,5 +1064,34 @@ fn a_navigation_from_a_scanned_axis_reads_its_target_at_latest_there() {
                 timestamp(MARCH),
             ]
         )
+    );
+}
+
+#[test]
+fn a_unique_key_a_concrete_subtype_declares_proves_one_row_of_its_table() {
+    let model = families();
+    let read = |subject: &str, value: Value| {
+        let plan = planned(
+            &model,
+            &SHEET,
+            query(
+                compared(subject, value),
+                Some(TemporalSelection::Latest),
+                TemporalSelection::Latest,
+            ),
+        );
+        navigated(&model, &plan).0
+    };
+    assert_eq!(
+        read("Sheet.bond.price", Value::Int64(5)),
+        "px.sheet t0 left join px.instrument t1 on t1.sheet_id = t0.id \
+         and t1.thru_z = ? and t1.out_z = ? and t1.kind = ? \
+         where t1.price = ? and t0.thru_z = ? and t0.out_z = ?"
+    );
+    assert_eq!(
+        read("Sheet.deposit.grade", Value::String("A".into())),
+        "px.sheet t0 left join px.deposit_rate t1 on t1.owner_id = t0.id \
+         and t1.thru_z = ? and t1.out_z = ? \
+         where t1.grade = ? and t0.thru_z = ? and t0.out_z = ?"
     );
 }
