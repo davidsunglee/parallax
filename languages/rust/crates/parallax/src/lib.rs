@@ -92,7 +92,7 @@ pub mod __private {
     };
     pub use crate::read::{MemberReader, MemberWriter};
     pub use crate::typed_model::StructType;
-    pub use crate::write::{Deletable, Terminable};
+    pub use crate::write::{NontemporalRepresentation, TemporalRepresentation};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,
         ValueObjectDeclaration,

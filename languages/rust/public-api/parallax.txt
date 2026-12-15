@@ -1096,11 +1096,11 @@ impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::ToOne<S, T> where 
 pub struct parallax::TxnContext(_)
 impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
-pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: Deletable
+pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: NontemporalRepresentation
 pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P, <P as parallax::InsertPayload>::Start>
 pub fn parallax::TxnContext::next_key<T: parallax::Entity>(&self) -> parallax::NextKey<'_, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
 pub fn parallax::TxnContext::replace<R: parallax::Representation>(&self, impl core::convert::Into<parallax::Replacement<R>>) -> parallax::Replace<'_, R>
-pub fn parallax::TxnContext::terminate<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Terminate<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: Terminable
+pub fn parallax::TxnContext::terminate<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Terminate<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: TemporalRepresentation
 impl parallax::TxnContext
 pub fn parallax::TxnContext::options(&self) -> &parallax_core::execution::TxnOptions
 impl core::marker::Forget for parallax::TxnContext

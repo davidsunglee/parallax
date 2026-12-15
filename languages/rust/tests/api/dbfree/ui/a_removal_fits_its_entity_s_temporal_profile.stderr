@@ -8,12 +8,12 @@ error[E0277]: `delete` removes a non-temporal object's row, and this entity is t
    |
    = help: the trait `parallax::__private::Nontemporal` is not implemented for `parallax::__private::TransactionTimeIntervals`
    = note: a temporal object keeps its history: `terminate` ends its current milestone
-help: the trait `parallax::__private::Deletable` is implemented for `Wire`
+help: the trait `parallax::__private::NontemporalRepresentation` is implemented for `Wire`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl Deletable for Wire {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^
-   = note: required for `Balance` to implement `parallax::__private::Deletable`
+   | impl NontemporalRepresentation for Wire {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Balance` to implement `parallax::__private::NontemporalRepresentation`
 note: required by a bound in `parallax::write::<impl TxnContext>::delete`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
@@ -21,8 +21,8 @@ note: required by a bound in `parallax::write::<impl TxnContext>::delete`
 ...
    |     pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target>
    |     where
-   |         L::Target: Deletable,
-   |                    ^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::delete`
+   |         L::Target: NontemporalRepresentation,
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::delete`
 
 error[E0277]: this method reads, selects or ends a milestone, and the entity is not temporal
   --> ui/a_removal_fits_its_entity_s_temporal_profile.rs:20:26
@@ -34,12 +34,12 @@ error[E0277]: this method reads, selects or ends a milestone, and the entity is 
    |
    = help: the trait `parallax::__private::Temporal` is not implemented for `parallax::__private::UnversionedNontemporal`
    = note: an entity declares its temporality in its header: `temporality = bitemporal`
-help: the trait `parallax::__private::Terminable` is implemented for `Wire`
+help: the trait `parallax::__private::TemporalRepresentation` is implemented for `Wire`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl Terminable for Wire {}
-   | ^^^^^^^^^^^^^^^^^^^^^^^^
-   = note: required for `Wallet` to implement `parallax::__private::Terminable`
+   | impl TemporalRepresentation for Wire {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Wallet` to implement `parallax::__private::TemporalRepresentation`
 note: required by a bound in `parallax::write::<impl TxnContext>::terminate`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
@@ -47,5 +47,5 @@ note: required by a bound in `parallax::write::<impl TxnContext>::terminate`
 ...
    |     pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target>
    |     where
-   |         L::Target: Terminable,
-   |                    ^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::terminate`
+   |         L::Target: TemporalRepresentation,
+   |                    ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `parallax::write::<impl TxnContext>::terminate`

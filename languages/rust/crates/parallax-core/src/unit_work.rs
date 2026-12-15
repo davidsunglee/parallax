@@ -283,6 +283,15 @@ impl PendingWrite {
         self.barrier || self.hands_unique_value
     }
 
+    /// Whether the write assigns `member`, through its row or, for a
+    /// temporal object a read observed, its transform.
+    fn assigns(&self, member: MemberPosition) -> bool {
+        self.temporal.as_ref().map_or_else(
+            || self.row.members().contains(member),
+            |temporal| temporal.transform.assigns(member),
+        )
+    }
+
     /// Whether `next` joins this write's membership when it follows it: two
     /// updates or deletions of one non-temporal entity and one shape,
     /// neither of which is a barrier or starts from a version.
@@ -559,12 +568,7 @@ impl UnitOfWork {
                 )
             }
         };
-        let Some(KeyedChange {
-            change,
-            row,
-            effect,
-        }) = change
-        else {
+        let Some(KeyedChange { change, effect }) = change else {
             return Ok(None);
         };
         let gate = gate(entity, preference);
@@ -576,7 +580,7 @@ impl UnitOfWork {
                     observed,
                 }),
             ),
-            None => (row, None),
+            None => (effect.into_row(), None),
         };
         Ok(Some(Prepared {
             entity,
@@ -985,12 +989,11 @@ fn pinned(entity: EntityMetadata<'_>, pin: Option<TemporalPin>) -> Result<(), Er
 }
 
 /// What a judged write of an existing object asks of it: the change it
-/// makes, the members that change states beside the object's key, and
-/// what it does to a temporal object's coverage.
+/// makes, and what it does to the object, which states the members it
+/// assigns beside the object's key.
 #[derive(Debug)]
 pub struct KeyedChange {
     change: Change,
-    row: EntityRow,
     effect: SegmentEffect,
 }
 
@@ -1031,10 +1034,9 @@ fn keyed(
             family_judged(entity, Some(&payload), key_name)?;
             let row = assignments(entity, payload)?;
             let assigns = row.present().next().is_some();
-            assigns.then(|| KeyedChange {
+            assigns.then_some(KeyedChange {
                 change: Change::Update,
-                effect: SegmentEffect::Assign(row.clone()),
-                row,
+                effect: SegmentEffect::Assign(row),
             })
         }
         WriteIntent::Replace(payload) => {
@@ -1043,15 +1045,13 @@ fn keyed(
             let row = replacement(entity, &key, payload)?;
             Some(KeyedChange {
                 change: Change::Update,
-                effect: SegmentEffect::Replace(row.clone()),
-                row,
+                effect: SegmentEffect::Replace(row),
             })
         }
         WriteIntent::Delete | WriteIntent::Terminate => {
             family_judged(entity, None, key_name)?;
             Some(KeyedChange {
                 change: Change::Delete,
-                row: EntityRow::default(),
                 effect: SegmentEffect::Destroy,
             })
         }
