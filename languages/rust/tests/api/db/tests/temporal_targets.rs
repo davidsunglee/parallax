@@ -526,7 +526,9 @@ async fn a_stated_target_of_an_object_this_attempt_inserted_is_refused_even_once
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// A single-threaded runtime polls the connection's driver only while the
+/// test awaits, so how far each poll gets never depends on the driver's timing.
+#[tokio::test(flavor = "current_thread")]
 async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
     let database = database().await;
     let db = connect(&database, Concurrency::Locking).await;
@@ -562,7 +564,9 @@ impl Wake for Woken {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// A single-threaded runtime polls the connection's driver only while the
+/// test awaits, so how far each poll gets never depends on the driver's timing.
+#[tokio::test(flavor = "current_thread")]
 async fn a_locking_acquisition_a_flush_overtakes_keeps_none_of_the_row_it_read_first() {
     let database = database().await;
     let db = connect(&database, Concurrency::Locking).await;
