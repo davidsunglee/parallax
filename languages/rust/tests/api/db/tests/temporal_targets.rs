@@ -1,13 +1,17 @@
 mod common;
 
 use std::future::IntoFuture;
+use std::pin::pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Wake, Waker};
 
 use common::{AppError, TestDatabase, binding, failure, log_writes, logged_writes, stored_rows};
 use parallax::prelude::*;
 use parallax::{AsOf, Concurrency, Database, ErrorKind, ScopedDatabase, Timestamp, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::PostgresAdapter;
+use tokio::sync::Notify;
 
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "quote", temporality = bitemporal)]
@@ -546,6 +550,94 @@ async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
         .unwrap();
     assert_eq!(stated, PRECONDITION);
     assert_eq!(tallies(&database, 1).await, ["200 2025-01-01"]);
+}
+
+/// Notifies whoever awaits it each time the future it wakes asks to be
+/// polled again.
+struct Woken(Notify);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_acquisition_a_flush_overtakes_keeps_none_of_the_row_it_read_first() {
+    let database = database().await;
+    let db = connect(&database, Concurrency::Locking).await;
+    db.transact(async |tx| {
+        let tally = tx.find(Tally::filter(|t| t.id.eq(1))).one().await?;
+        tx.amend(tally.edit(|t| t.amount.set(5))).await?;
+        tx.find(Note::all()).await?;
+        let opened = at("2025-01-01T00:00:00Z");
+        let mut stated = pin!(
+            tx.amend(Tally::if_tx_start(1, opened).edit(|t| t.amount.set(5)))
+                .into_future()
+        );
+        let woken = Arc::new(Woken(Notify::new()));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut context = Context::from_waker(&waker);
+        assert!(stated.as_mut().poll(&mut context).is_pending());
+        woken.0.notified().await;
+        assert!(
+            stated.as_mut().poll(&mut context).is_pending(),
+            "the read is asked for once its statement is prepared, and left unanswered"
+        );
+        tx.amend(tally.edit(|t| t.amount.set(200))).await?;
+        tx.find(Note::all()).await?;
+        stated.await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        tallies(&database, 1).await,
+        ["5 2025-01-01"],
+        "the amendment compares against the row the read that proved it found, not the row \
+         the overtaken read found"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_coverage_read_finding_a_second_milestone_at_a_stated_start_is_corruption() {
+    let database = database().await;
+    database
+        .query(
+            "do $$ declare excluded text; begin \
+             select conname into excluded from pg_constraint \
+             where conrelid = 'px.quote'::regclass and contype = 'x'; \
+             execute format('alter table px.quote drop constraint %I', excluded); \
+             end $$",
+        )
+        .await;
+    let db = connect(&database, Concurrency::Locking).await;
+    let refused = db
+        .transact(async |tx| {
+            tx.amend(Quote::if_tx_start(1, month(1)).edit(|q| q.amount.set(7)))
+                .valid_from(month(3))
+                .until(month(9))
+                .await?;
+            database
+                .query(
+                    "insert into px.quote (id, amount, label, from_z, thru_z, in_z, out_z) \
+                     values (1, 999, 'a', '2024-03-01Z', '2024-09-01Z', '2024-01-01Z', \
+                     'infinity')",
+                )
+                .await;
+            Ok::<_, parallax::Error>(())
+        })
+        .await;
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.code()),
+        (ErrorKind::Internal, "cardinality-corruption")
+    );
+    assert!(
+        refused.to_string().contains("2 current milestones"),
+        "the milestone its call retained and the one its coverage read found both hold the \
+         stated start: {refused}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

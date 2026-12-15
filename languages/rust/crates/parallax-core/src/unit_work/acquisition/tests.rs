@@ -451,22 +451,3 @@ fn a_stated_start_no_current_milestone_stands_at_fails_its_caller_s_precondition
         "{missing}"
     );
 }
-
-#[test]
-fn under_locking_two_current_milestones_holding_one_stated_start_are_cardinality_corruption() {
-    let model = model();
-    let entity = model.entity(&PRICE).unwrap();
-    let overlapping = [
-        known_from(&model, &PRICE, 1, days(1, None), 1),
-        known_from(&model, &PRICE, 1, days(2, Some(5)), 1),
-    ];
-    let refused = conditioned(&model, &[(3, 1)], true)
-        .bind(entity, &overlapping, &WriteOwnership::default(), &|| {
-            day(40)
-        })
-        .unwrap_err();
-    assert_eq!(
-        (refused.kind(), refused.code()),
-        (ErrorKind::Internal, "cardinality-corruption")
-    );
-}

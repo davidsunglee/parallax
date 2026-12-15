@@ -316,8 +316,8 @@ struct TemporalChange {
 
 /// The current milestone a Locking stated target's acquisition read whole
 /// under the shared lock, kept with its write as data, not evidence: its
-/// coverage reuses it while no write of the attempt completed since `read`
-/// has changed that milestone.
+/// coverage reuses it while no write of the attempt that completed after
+/// `read`, when that read was asked for, has changed that milestone.
 #[derive(Debug, Clone)]
 struct Retained {
     row: EntityRow,
@@ -658,11 +658,12 @@ pub(crate) enum Buffered<'e> {
 }
 
 /// A stated target's stored state to read, as the buffer stood when its
-/// read was asked for.
+/// read was asked for, and when that was.
 #[derive(Debug)]
 pub(crate) struct Acquisition<'e> {
     prepared: Prepared<'e>,
     at: Option<u64>,
+    asked: Stamp,
 }
 
 impl<'e> Acquisition<'e> {
@@ -1116,6 +1117,7 @@ impl UnitOfWork {
             return Ok(Buffered::Unproven(Box::new(Acquisition {
                 prepared,
                 at: self.settled(),
+                asked: Stamp::now(),
             })));
         }
         self.apply(prepared.write, join);
@@ -1156,7 +1158,11 @@ impl UnitOfWork {
         stored: Option<EntityRow>,
     ) -> Result<Prepared<'_>, Error> {
         let valid_from = acquisition.valid_from();
-        let Acquisition { mut prepared, at } = acquisition;
+        let Acquisition {
+            mut prepared,
+            at,
+            asked,
+        } = acquisition;
         let (entity, key) = (prepared.entity, &prepared.write.key);
         match prepared.write.authority {
             WriteAuthority::TxStartConditioned(stated) => {
@@ -1169,10 +1175,7 @@ impl UnitOfWork {
                     .ok_or_else(|| stated_start_failed(entity, key, stated, valid_from, start))?;
                 let temporal = prepared.write.temporal.as_mut();
                 let change = temporal.unwrap_or_else(|| unreachable!("a target composes a change"));
-                change.retained.push(Retained {
-                    row,
-                    read: Stamp::now(),
-                });
+                change.retained.push(Retained { row, read: asked });
             }
             authority => {
                 let stated = authority.version();
