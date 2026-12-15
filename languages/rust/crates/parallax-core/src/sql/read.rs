@@ -836,7 +836,7 @@ fn render_branch<'m>(
         continued,
         tail,
     } = branch;
-    let text = Text::new(model, binding);
+    let text = Text::new(model, binding).reading_at(*clauses.temporal);
     let root = text.row(entity);
     let (joins, rows) = text.joins(clauses.predicate, root);
     let cells = match projection {
@@ -892,8 +892,8 @@ fn render_branch<'m>(
 }
 
 /// The conditions of a branch reading `root`, conjoined in order: the user
-/// predicate over its scope's `rows`, the Temporal Selections' terms, the
-/// parent keys an included position matches, the seek past where a stream
+/// predicate over its scope's `rows`, the parent keys an included position
+/// matches, the Temporal Selections' terms, the seek past where a stream
 /// `continued`, and the tag test of the concretes a `guard` selects.
 fn conditions<'t>(
     text: &Text<'t>,
@@ -910,8 +910,14 @@ fn conditions<'t>(
         };
         text.top(predicate, &scoped)
     });
+    let parent_keys = clauses.parent_keys.map(|member| {
+        let element = root.entity.member(member).neutral_type();
+        let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
+        text.membership(&text.column(root, member), element, placeholder)
+    });
     let temporal = temporal_terms(text, root, *clauses.temporal);
     let conjoined = guard.is_some()
+        || parent_keys.is_some()
         || !temporal.is_empty()
         || matches!(continued, Continued::After(_) | Continued::NullTail);
     let condition = condition.map(|condition| {
@@ -920,11 +926,6 @@ fn conditions<'t>(
         } else {
             condition
         }
-    });
-    let parent_keys = clauses.parent_keys.map(|member| {
-        let element = root.entity.member(member).neutral_type();
-        let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
-        text.membership(&text.column(root, member), element, placeholder)
     });
     let seek = match continued {
         Continued::Start => None,
@@ -940,8 +941,8 @@ fn conditions<'t>(
     let guard = guard.map(|guard| text.tag_test(root, guard));
     condition
         .into_iter()
-        .chain(temporal)
         .chain(parent_keys)
+        .chain(temporal)
         .chain(seek)
         .chain(guard)
         .collect()

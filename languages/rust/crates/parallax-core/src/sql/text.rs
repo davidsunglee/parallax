@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
+use super::temporal::temporal_terms;
 use super::{Placeholder, ReadInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
@@ -12,7 +13,7 @@ use crate::model::{
     DomainModel, EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection,
 };
 use crate::neutral_type::NeutralType;
-use crate::object_query::MemberSortKey;
+use crate::object_query::{MemberSortKey, TemporalSelections};
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
 use crate::relationship::RelationshipNavigation;
 
@@ -322,12 +323,14 @@ impl<'m> ScopeRows<'m> {
     }
 }
 
-/// What a read's text is written from: the model, its binding, the aliases
+/// What a read's text is written from: the model, its binding, the
+/// Temporal Selections of the row whose predicate it writes, the aliases
 /// handed out so far, the text it joins verbatim, and the placeholder of
 /// each `?` written so far, the predicate's operands counted among them.
 pub(super) struct Text<'t> {
     model: &'t DomainModel,
     binding: &'t ResolvedBinding,
+    temporal: TemporalSelections<()>,
     aliases: Cell<usize>,
     verbatim: RefCell<Vec<Cow<'t, str>>>,
     placeholders: RefCell<Vec<Placeholder<ReadInput>>>,
@@ -339,11 +342,24 @@ impl<'t> Text<'t> {
         Self {
             model,
             binding,
+            temporal: TemporalSelections::default(),
             aliases: Cell::new(0),
             verbatim: RefCell::default(),
             placeholders: RefCell::default(),
             operands: Cell::new(0),
         }
+    }
+
+    /// This text writing the predicate of a row read at `temporal`, from
+    /// which every row the predicate reaches derives its own selections.
+    pub(super) fn reading_at(self, temporal: TemporalSelections<()>) -> Self {
+        Self { temporal, ..self }
+    }
+
+    /// The temporal terms of `row`, a row the predicate reaches, at the
+    /// selections the read reaches its entity at.
+    fn reached_terms(&self, row: Row<'t>) -> Vec<String> {
+        temporal_terms(self, row, self.temporal.reached(row.entity))
     }
 
     /// The `?` of `placeholder`, which this text binds next.
@@ -632,14 +648,19 @@ impl<'t> Text<'t> {
                     .concretes()
                     .map(|concrete| concrete.id())
                     .collect();
-                let guard = tag_guard(target.entity, &concretes, false)
-                    .map(|guard| format!(" and {}", self.tag_test(target, &guard)));
+                let terms: Vec<String> =
+                    std::iter::once(self.correlation(join.navigation, target, from))
+                        .chain(self.reached_terms(target))
+                        .chain(
+                            tag_guard(target.entity, &concretes, false)
+                                .map(|guard| self.tag_test(target, &guard)),
+                        )
+                        .collect();
                 let _ = write!(
                     text,
-                    " left join {} on {}{}",
+                    " left join {} on {}",
                     self.source(target),
-                    self.correlation(join.navigation, target, from),
-                    guard.unwrap_or_default()
+                    terms.join(" and ")
                 );
                 text
             });
@@ -647,21 +668,29 @@ impl<'t> Text<'t> {
     }
 
     /// The `on` terms of the join `join` and every join it continues from,
-    /// in join order.
+    /// in join order: each one's correlation and its temporal terms.
     fn joined_through(&self, scoped: &Scoped<'_, 't>, join: usize) -> String {
         let mut chain = Vec::new();
         let mut next = Some(join);
         while let Some(index) = next {
-            let join = scoped.joined.joins[index];
-            chain.push(self.correlation(
-                join.navigation,
-                scoped.rows.joins[index],
-                scoped.rows.reached(join.from),
-            ));
-            next = join.from;
+            chain.push(index);
+            next = scoped.joined.joins[index].from;
         }
-        chain.reverse();
-        chain.join(" and ")
+        chain
+            .into_iter()
+            .rev()
+            .flat_map(|index| {
+                let join = scoped.joined.joins[index];
+                let target = scoped.rows.joins[index];
+                std::iter::once(self.correlation(
+                    join.navigation,
+                    target,
+                    scoped.rows.reached(join.from),
+                ))
+                .chain(self.reached_terms(target))
+            })
+            .collect::<Vec<_>>()
+            .join(" and ")
     }
 
     /// `shape` as one term of a junction, where a constant reads as a
@@ -1038,9 +1067,10 @@ impl<'t> Text<'t> {
             Reach::Row => at(rows.rows.row),
             Reach::Joined(join) => at(rows.rows.joins[*join]),
             Reach::Navigations { from, navigations } => {
-                let confined = from.map(|join| self.joined_through(rows, join));
+                let confined = from.map(|join| move || self.joined_through(rows, join));
+                let confined = confined.as_ref().map(|terms| terms as &dyn Fn() -> String);
                 let from = rows.rows.reached(*from);
-                self.scalar(from, navigations, confined.as_deref(), at, absence)
+                self.scalar(from, navigations, confined, at, absence)
             }
         };
         self.operands.set(start + binds);
@@ -1048,13 +1078,15 @@ impl<'t> Text<'t> {
     }
 
     /// The correlated scalar subquery of the first of `navigations` from
-    /// `from`, selecting what the rest answer at the row the last reaches. A
-    /// subquery confined to a join repeats the join's terms after its own.
+    /// `from`, selecting what the rest answer at the row the last reaches,
+    /// each candidate after its correlation at its temporal terms. A
+    /// subquery confined to a join repeats the join's terms after its own,
+    /// written where each candidate binds them.
     fn scalar(
         &self,
         from: Row<'t>,
         navigations: &[RelationshipNavigation],
-        confined: Option<&str>,
+        confined: Option<&dyn Fn() -> String>,
         at: &dyn Fn(Row<'t>) -> String,
         absence: Absence<'_>,
     ) -> String {
@@ -1077,7 +1109,8 @@ impl<'t> Text<'t> {
                 end = end.max(self.operands.get());
                 let terms: Vec<String> =
                     std::iter::once(self.correlation(*navigation, target, from))
-                        .chain(confined.map(str::to_owned))
+                        .chain(self.reached_terms(target))
+                        .chain(confined.map(|confined| confined()))
                         .chain(guard.map(|guard| self.tag_test(target, &guard)))
                         .collect();
                 format!(
@@ -1097,9 +1130,10 @@ impl<'t> Text<'t> {
 
     /// A correlated `exists` of a related row of `navigation` from `from`,
     /// of the concretes `candidates` selects or of any concrete of its
-    /// target, making `condition` true or, `counterexample`, not true: one
-    /// `exists` of a shared table, or the grouped disjunction of one per
-    /// selected concrete's table. None where it selects no concrete.
+    /// target, making `condition` true or, `counterexample`, not true, at
+    /// its temporal terms: one `exists` of a shared table, or the grouped
+    /// disjunction of one per selected concrete's table. None where it
+    /// selects no concrete.
     fn exists(
         &self,
         navigation: RelationshipNavigation,
@@ -1133,6 +1167,7 @@ impl<'t> Text<'t> {
                 });
                 let terms: Vec<String> = std::iter::once(correlation)
                     .chain(interior)
+                    .chain(self.reached_terms(target))
                     .chain(guard.map(|guard| self.tag_test(target, &guard)))
                     .collect();
                 format!(

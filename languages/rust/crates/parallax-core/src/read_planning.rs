@@ -21,7 +21,7 @@ use crate::predicate::{
     PredicateShape, Resolution,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::supported::{read_reached, read_root};
+use crate::supported::readable;
 use crate::temporal_read::{self, TemporalIntervals, TemporalPin, TemporalStance, axis_members};
 use crate::value::{StoredValue, Value};
 use crate::value_types::Timestamp;
@@ -102,7 +102,10 @@ pub(crate) struct TreePositionFetch {
     /// The navigation's target member, for an included position.
     pub(crate) parent_keys: Option<MemberPosition>,
     pub(crate) sort_keys: Arc<[MemberSortKey]>,
-    /// The Temporal Selections its rows are read at, instants left out.
+    /// The Temporal Selections its rows are read at, instants left out,
+    /// from which each row its predicate reaches derives its own. Only the
+    /// root's fetch holds a predicate, so those are always derived from the
+    /// root's selections.
     pub(crate) temporal: TemporalSelections<()>,
 }
 
@@ -167,28 +170,26 @@ impl ReadPlan {
         let paths = canonical(&query.includes, entity, &selection)?;
         let temporal = temporal_read::complete(entity, query.temporal)?;
         staged(&temporal, &paths)?;
-        read_root(entity)?;
+        readable(entity)?;
         resolution
             .reached
             .iter()
-            .try_for_each(|&reached| read_reached(entity, entity.entity_by_id(reached)))?;
+            .try_for_each(|&reached| readable(entity.entity_by_id(reached)))?;
         paths
             .iter()
             .flat_map(|path| &path.navigations)
-            .try_for_each(|navigation| {
-                read_reached(entity, navigation.followed.relationship.target())
-            })?;
+            .try_for_each(|navigation| readable(navigation.followed.relationship.target()))?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
             selection,
-            predicate: navigated(predicate, entity),
+            predicate: navigated(predicate, entity, temporal.shape()),
             parent_keys: None,
             sort_keys,
             temporal: temporal.shape(),
         };
-        let (fetches, includes) = planned(root, &paths);
+        let (fetches, includes) = planned(root, &paths, &temporal);
         let plan = Self {
-            includes: Arc::new(includes.standing(TemporalStance::of(&temporal))),
+            includes: Arc::new(includes.standing(entity, &temporal)),
             fetches: fetches.into(),
             limit,
             operands: resolution.binds,
@@ -663,7 +664,11 @@ struct PendingTreePosition<'m> {
 /// Fetches and positions are each numbered breadth first, so each comes
 /// after its parent and those one navigation deeper than another's follow
 /// it together.
-fn planned(root: TreePositionFetch, paths: &[ResolvedPath<'_>]) -> (Vec<Fetch>, IncludeTree) {
+fn planned(
+    root: TreePositionFetch,
+    paths: &[ResolvedPath<'_>],
+    temporal: &TemporalSelections<Timestamp>,
+) -> (Vec<Fetch>, IncludeTree) {
     let pending = pending(paths);
     let mut order: Vec<usize> = (0..pending.len()).collect();
     order.sort_by_key(|&fetch| pending[fetch].depth);
@@ -715,8 +720,9 @@ fn planned(root: TreePositionFetch, paths: &[ResolvedPath<'_>]) -> (Vec<Fetch>, 
             } = &pending[fetch];
             let request = match arrival {
                 None => root.take(),
-                Some((_, navigation)) => (!back_reference)
-                    .then(|| included_fetch(navigation, navigation_selection(navigation))),
+                Some((_, navigation)) => (!back_reference).then(|| {
+                    included_fetch(navigation, navigation_selection(navigation), temporal)
+                }),
             };
             Fetch {
                 tree_position: placed[fetch],
@@ -867,11 +873,13 @@ fn view_key(navigation: &SegmentNavigation<'_>) -> String {
 
 /// What a fetch asks for what `navigation` reaches from its parent fetch's
 /// entries, of the concretes `selection` names: the rows whose target member
-/// holds one of the values the parent objects' source member holds, ordered
-/// as the relationship declares.
+/// holds one of the values the parent objects' source member holds, at the
+/// selections the root's `temporal` reach them at, ordered as the
+/// relationship declares.
 fn included_fetch(
     navigation: &SegmentNavigation<'_>,
     selection: ConcreteSelection,
+    temporal: &TemporalSelections<Timestamp>,
 ) -> TreePositionFetch {
     let PathNavigation {
         relationship,
@@ -895,7 +903,7 @@ fn included_fetch(
         predicate: JoinedPredicate::unjoined(PredicateShape::Constant(true)),
         parent_keys: Some(navigation.target_member()),
         sort_keys,
-        temporal: TemporalSelections::default(),
+        temporal: temporal.reached(target).shape(),
     }
 }
 
@@ -1002,9 +1010,24 @@ impl IncludeTree {
         }]))
     }
 
-    /// This tree with its root read where `stance` says.
-    fn standing(mut self, stance: Option<TemporalStance>) -> Self {
-        self.0[0].stance = stance;
+    /// This tree with each position read where a read of `root` at
+    /// `temporal` stands: the root at its own selections, and every other
+    /// position at those the root's reach its entity at.
+    fn standing(
+        mut self,
+        root: EntityMetadata<'_>,
+        temporal: &TemporalSelections<Timestamp>,
+    ) -> Self {
+        self.0
+            .iter_mut()
+            .enumerate()
+            .for_each(|(tree_position, position)| {
+                position.stance = if tree_position == 0 {
+                    TemporalStance::of(temporal)
+                } else {
+                    TemporalStance::of(&temporal.reached(root.entity_by_id(position.entity)))
+                };
+            });
         self
     }
 

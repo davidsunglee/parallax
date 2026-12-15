@@ -243,11 +243,14 @@ impl TemporalPin {
             TemporalCoordinate::Latest => TemporalSelection::Latest,
             TemporalCoordinate::At(instant) => TemporalSelection::AsOf(instant),
         };
-        let declares = |dimension| entity.temporality().dimensions().contains(&dimension);
-        TemporalSelections {
-            valid: declares(TemporalDimension::ValidTime)
-                .then(|| selection(self.valid.unwrap_or(TemporalCoordinate::Latest))),
+        let stood = TemporalSelections {
+            valid: self.valid.map(selection),
             tx: Some(selection(self.tx)),
+        };
+        let reached = stood.reached(entity);
+        TemporalSelections {
+            tx: reached.tx.or(stood.tx),
+            ..reached
         }
     }
 }
@@ -296,6 +299,30 @@ impl<At> TemporalSelections<At> {
                 .tx
                 .or(pinned.tx)
                 .or_else(|| temporal.then_some(TemporalSelection::Latest)),
+        }
+    }
+
+    /// The selections a read standing at these reaches `entity` at, through
+    /// a relationship or an include: on each dimension the entity declares,
+    /// as of the instant these hold there, else Latest, so a dimension one
+    /// entity on the way lacks still reaches the next; none for an entity
+    /// with no As-Of Axis.
+    pub(crate) fn reached(&self, entity: EntityMetadata<'_>) -> Self
+    where
+        At: Copy,
+    {
+        let declared = entity.temporality().dimensions();
+        let on = |dimension| {
+            declared.contains(&dimension).then(|| {
+                let instant = self.get(dimension).and_then(TemporalSelection::as_of);
+                instant.map_or(TemporalSelection::Latest, |&instant| {
+                    TemporalSelection::AsOf(instant)
+                })
+            })
+        };
+        Self {
+            valid: on(TemporalDimension::ValidTime),
+            tx: on(TemporalDimension::TransactionTime),
         }
     }
 }

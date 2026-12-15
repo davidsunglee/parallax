@@ -7,13 +7,20 @@
 use std::sync::Arc;
 
 use crate::model::EntityMetadata;
+use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::{Field, Join, JoinedPredicate, PredicateShape, Reach};
 use crate::relationship::RelationshipNavigation;
+use crate::temporal_read::axis_members;
 
-/// `condition`, resolved at the row of `entity`, with each to-one navigation it
-/// reads there shared as a join wherever navigation may share it.
-pub(crate) fn navigated(condition: PredicateShape, entity: EntityMetadata<'_>) -> JoinedPredicate {
-    Scope::new(entity, true).planned(condition)
+/// `condition`, resolved at the row of `entity` that a read at `temporal`
+/// selects, with each to-one navigation it reads there shared as a join
+/// wherever navigation may share it.
+pub(crate) fn navigated(
+    condition: PredicateShape,
+    entity: EntityMetadata<'_>,
+    temporal: TemporalSelections<()>,
+) -> JoinedPredicate {
+    Scope::new(entity, true, temporal).planned(condition)
 }
 
 /// One lexical scope's row under planning: the joins its operations share,
@@ -23,14 +30,18 @@ struct Scope<'m> {
     /// Whether the scope's own operations may share joins, and so may the
     /// scopes its quantifiers and matches open at a row it reads.
     sharing: bool,
+    /// The root's Temporal Selections, which every row the read reaches
+    /// derives its own from.
+    temporal: TemporalSelections<()>,
     joins: Vec<Join>,
 }
 
 impl<'m> Scope<'m> {
-    fn new(entity: EntityMetadata<'m>, sharing: bool) -> Self {
+    fn new(entity: EntityMetadata<'m>, sharing: bool, temporal: TemporalSelections<()>) -> Self {
         Self {
             entity,
             sharing,
+            temporal,
             joins: Vec::new(),
         }
     }
@@ -90,7 +101,7 @@ impl<'m> Scope<'m> {
                     quantifier,
                     condition: condition.map(|condition| {
                         Arc::new(
-                            Scope::new(self.target(navigation), sharing)
+                            Scope::new(self.target(navigation), sharing, self.temporal)
                                 .planned(condition.predicate.clone()),
                         )
                     }),
@@ -112,7 +123,10 @@ impl<'m> Scope<'m> {
                 reach: self.share(reach, condition.as_deref()),
                 condition: condition.map(|condition| {
                     let target = self.entity.entity_by_id(target);
-                    Arc::new(Scope::new(target, false).planned(condition.predicate.clone()))
+                    Arc::new(
+                        Scope::new(target, false, self.temporal)
+                            .planned(condition.predicate.clone()),
+                    )
                 }),
                 target,
                 concretes,
@@ -176,7 +190,7 @@ impl<'m> Scope<'m> {
                 Presence {
                     condition: condition.map(|condition| {
                         Arc::new(
-                            Scope::new(self.target(navigation), sharing)
+                            Scope::new(self.target(navigation), sharing, self.temporal)
                                 .planned(condition.predicate.clone()),
                         )
                     }),
@@ -263,23 +277,42 @@ impl<'m> Scope<'m> {
     }
 
     /// Whether `navigation` reaches at most one row: its target's rows are
-    /// one table's, and its correlation fixes every column of a unique key
-    /// of that table, which a strict equality never matches with a null.
+    /// one table's, and at the selections the read reaches them at either
+    /// its correlation fixes the family's logical primary key, which one
+    /// coordinate on every As-Of Axis narrows to one milestone, or its
+    /// correlation and the open end of each axis read at Latest fix every
+    /// column of a unique key of that table, which on a temporal table ends
+    /// with every axis end. A strict equality never matches a null.
     fn proven(&self, navigation: RelationshipNavigation) -> bool {
         let target = self.target(navigation);
         if !target.reads_one_table() || target.concretes().next().is_none() {
             return false;
         }
+        let root = target.family_root();
         let correlated = target.member(navigation.target_member()).name();
-        target.family_root().indices().any(|index| {
-            index.unique() && {
-                let mut attributes = index.attributes();
-                attributes
-                    .next()
-                    .is_some_and(|attribute| attribute.name() == correlated)
-                    && attributes.next().is_none()
-            }
-        })
+        let reached = self.temporal.reached(target);
+        let ends: Vec<(&str, bool)> = axis_members(target)
+            .map(|axis| {
+                let latest = reached.get(axis.dimension) == Some(&TemporalSelection::Latest);
+                (target.member(axis.end).name(), latest)
+            })
+            .collect();
+        let fixed = |name: &str| {
+            name == correlated || ends.iter().any(|&(end, latest)| latest && end == name)
+        };
+        let keyed = root
+            .key_members()
+            .map(|member| root.member(member).name())
+            .eq([correlated]);
+        keyed
+            || root.indices().any(|index| {
+                index.unique()
+                    && index
+                        .attributes()
+                        .map(|attribute| attribute.name())
+                        .chain(ends.iter().map(|&(end, _)| end))
+                        .all(fixed)
+            })
     }
 
     fn target(&self, navigation: RelationshipNavigation) -> EntityMetadata<'m> {
