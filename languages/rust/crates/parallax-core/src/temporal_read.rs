@@ -11,8 +11,8 @@ use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::Operand;
 use crate::value_types::Timestamp;
 
-/// An interval's end: an instant, or the open end of a milestone that is
-/// still current, which no value space holds.
+/// An interval's endpoint: an instant, or the open end of a milestone that
+/// is still current, which no value space holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TemporalBound {
     At(Timestamp),
