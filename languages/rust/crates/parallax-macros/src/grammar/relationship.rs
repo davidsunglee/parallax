@@ -13,7 +13,7 @@ use super::{member_name, nonempty};
 
 /// The method names a node handle reserves, which a relationship's accessor
 /// would hide.
-const RESERVED: [&str; 7] = [
+const RESERVED: [&str; 10] = [
     "version",
     "edit",
     "to_wire",
@@ -21,6 +21,9 @@ const RESERVED: [&str; 7] = [
     "view",
     "valid_start",
     "valid_end",
+    "tx_start",
+    "tx_end",
+    "temporal_pin",
 ];
 
 /// The method names a relationship's token or a family member's tokens

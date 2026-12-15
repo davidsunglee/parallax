@@ -290,7 +290,7 @@ fn a_malformed_narrowing_or_temporal_clause_fails_as_the_deserializers_error() {
 }
 
 #[test]
-fn a_narrowing_reads_into_the_query_and_a_temporal_selection_is_recorded_unbuilt() {
+fn a_narrowing_and_a_temporal_selection_read_into_the_query() {
     for document in [
         r#"{ "target": "Animal", "predicate": { "true": {} }, "narrowTo": ["zoo.Dog", "Cat", "Cat"] }"#,
         r#"{ "target": "Animal", "predicate": { "and": { "operands": [{ "true": {} }, { "not": { "operand": { "narrow": { "to": ["Dog"], "operand": { "true": {} } } } } }] } } }"#,
@@ -299,7 +299,7 @@ fn a_narrowing_reads_into_the_query_and_a_temporal_selection_is_recorded_unbuilt
     ] {
         let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));
         assert!(
-            format!("{query:?}").contains("unbuilt: None"),
+            format!("{query:?}").contains(UNSELECTED),
             "{document}: {query:?}"
         );
     }
@@ -313,19 +313,35 @@ fn a_narrowing_reads_into_the_query_and_a_temporal_selection_is_recorded_unbuilt
             && narrowed.contains(r#"narrow_to: Some(SubtypeSelection { alternatives: ["Dog"] })"#),
         "{narrowed}"
     );
-    for document in [
-        r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
-        r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
+    for (document, selections) in [
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
+            r#"temporal: TemporalSelections { valid: Some(Range(Serialized(String("2024-01-01T00:00:00Z")), Serialized(String("2025-01-01T00:00:00Z")))), tx: None }"#,
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
+            "temporal: TemporalSelections { valid: Some(Latest), tx: Some(History) }",
+        ),
+        (
+            r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "transaction-time": { "asOf": "2024-06-01T00:00:00Z" } } }"#,
+            r#"temporal: TemporalSelections { valid: None, tx: Some(AsOf(Serialized(String("2024-06-01T00:00:00Z")))) }"#,
+        ),
     ] {
         let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));
         assert!(
-            format!("{query:?}").contains("unbuilt: Some(TemporalSelection)"),
+            format!("{query:?}").contains(selections),
             "{document}: {query:?}"
         );
     }
-    let built = read(r#"{ "target": "Wallet", "predicate": { "true": {} } }"#).unwrap();
-    assert!(format!("{built:?}").contains("unbuilt: None"), "{built:?}");
+    let unselected = read(r#"{ "target": "Wallet", "predicate": { "true": {} } }"#).unwrap();
+    assert!(
+        format!("{unselected:?}").contains(UNSELECTED),
+        "{unselected:?}"
+    );
 }
+
+/// A query's Temporal Selections where its document names none.
+const UNSELECTED: &str = "temporal: TemporalSelections { valid: None, tx: None }";
 
 #[test]
 fn a_limit_reads_its_integral_value_however_the_number_is_written() {

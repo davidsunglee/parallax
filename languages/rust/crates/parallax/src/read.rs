@@ -7,7 +7,8 @@ use std::pin::Pin;
 use parallax_core::{
     AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedGraph, FetchedRow, IncludePath, MemberPosition, ObjectQuery, Operand, Origin, Path,
-    ReadPlan, SubtypeSelection, Value,
+    ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelection,
+    TemporalSelections, Timestamp, Value,
 };
 
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
@@ -16,7 +17,7 @@ use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
 use crate::field_type::FieldType;
-use crate::framework_owned::FrameworkOwned;
+use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal};
 use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::SnapshotStream;
 use crate::write::Assignment;
@@ -61,7 +62,11 @@ impl<'f> MemberReader<'f> {
 
     /// The values of the row's framework-owned members.
     pub(crate) fn framework_owned<F: FrameworkOwned>(&self) -> Result<F, Error> {
-        F::of(self.row.entity(), |member| self.row.value(member))
+        F::of(
+            self.row.entity(),
+            |member| self.row.value(member),
+            self.row.intervals()?,
+        )
     }
 }
 
@@ -74,8 +79,11 @@ impl<'f> MemberReader<'f> {
 pub struct MemberWriter<'m> {
     entity: EntityMetadata<'m>,
     kept: Kept,
-    /// The framework-owned values not yet written, in member order.
-    owned: std::vec::IntoIter<Value>,
+    /// The explicit version beside a struct, written at its member.
+    version: Option<Value>,
+    /// The milestone intervals beside a struct, which the row holds apart
+    /// from its members.
+    intervals: Option<TemporalIntervals>,
     /// Each member's value, or why Parallax cannot store the value it was
     /// given, beside the place its author stated it: a draft's assignment
     /// where it was first made, and a struct's every field at once, so its
@@ -97,16 +105,23 @@ impl<'m> MemberWriter<'m> {
         Self {
             entity,
             kept: Kept::Every,
-            owned: Vec::new().into_iter(),
+            version: None,
+            intervals: None,
             values: Vec::new(),
         }
     }
 
-    /// The writer writing `owned`, the framework-owned values beside a
-    /// struct, at their members' positions.
-    pub(crate) fn owning(self, owned: &[Value]) -> Self {
+    /// The writer writing the framework-owned values beside a struct: its
+    /// explicit `version` at the version member, and its milestone's
+    /// `intervals` on the row.
+    pub(crate) fn owning(
+        self,
+        version: Option<&Value>,
+        intervals: Option<TemporalIntervals>,
+    ) -> Self {
         Self {
-            owned: Vec::from(owned).into_iter(),
+            version: version.cloned(),
+            intervals,
             ..self
         }
     }
@@ -135,16 +150,21 @@ impl<'m> MemberWriter<'m> {
     }
 
     /// Writes each framework-owned member next with the value the writer
-    /// holds for it, or passes over it where it holds none.
+    /// holds for it, or passes over it where it holds none: an As-Of Axis's
+    /// endpoint the row's intervals hold.
     fn pass_owned(&mut self) {
+        let version = self.entity.version_member();
         while self
             .entity
             .attributes()
             .nth(self.values.len())
             .is_some_and(|attribute| attribute.framework_owned())
         {
+            let member = MemberPosition::new(self.values.len());
             let kept = self.kept();
-            let value = self.owned.next().filter(|_| kept);
+            let value = (version == Some(member) && kept)
+                .then(|| self.version.clone())
+                .flatten();
             self.values.push(value.map(|value| (0, Ok(value))));
         }
     }
@@ -174,15 +194,10 @@ impl<'m> MemberWriter<'m> {
     /// it. A struct a snapshot holds was read or admitted, so each of its
     /// values converts.
     pub(crate) fn row(self) -> EntityRow {
-        self.canonical().collect()
-    }
-
-    /// Each member's value, as [`row`](Self::row) holds it, with an absent
-    /// member's as null.
-    pub(crate) fn wire(self) -> Box<[Value]> {
+        let intervals = self.intervals;
         self.canonical()
-            .map(|value| value.unwrap_or(Value::Null))
-            .collect()
+            .collect::<EntityRow>()
+            .with_intervals(intervals)
     }
 
     fn canonical(mut self) -> impl Iterator<Item = Option<Value>> + use<'m> {
@@ -375,26 +390,132 @@ where
     type Path = P;
 }
 
-/// A Typed query over the entity `T`, which reads its structs.
-pub struct TypedQuery<T> {
+/// A Typed query over the entity `T`, which reads its structs. `V` says
+/// whether the query selects Valid Time, which a read of a bitemporal entity
+/// must before it reads.
+pub struct TypedQuery<T, V = ValidTimeSelected> {
     predicate: Predicate<T>,
     order_by: Vec<parallax_core::SortKey>,
     limit: Option<u64>,
     includes: Vec<IncludePath>,
+    temporal: TemporalSelections<Timestamp>,
+    pinned: Option<TemporalPin>,
+    selection: PhantomData<fn() -> V>,
 }
 
-impl<T> TypedQuery<T> {
+/// The state of a Typed query that selects Valid Time where its entity
+/// declares it, which a reader reads.
+pub struct ValidTimeSelected;
+
+/// The state of a Typed query over a bitemporal entity that selects no
+/// Valid Time yet, which no reader reads.
+pub struct ValidTimeUnselected;
+
+impl<T, V> TypedQuery<T, V> {
     pub(crate) fn new(predicate: Predicate<T>) -> Self {
         Self {
             predicate,
             order_by: Vec::new(),
             limit: None,
             includes: Vec::new(),
+            temporal: TemporalSelections::default(),
+            pinned: None,
+            selection: PhantomData,
+        }
+    }
+
+    /// The same query in the Valid-Time state `W`.
+    fn selected<W>(self, temporal: TemporalSelections<Timestamp>) -> TypedQuery<T, W> {
+        TypedQuery {
+            predicate: self.predicate,
+            order_by: self.order_by,
+            limit: self.limit,
+            includes: self.includes,
+            temporal,
+            pinned: self.pinned,
+            selection: PhantomData,
         }
     }
 }
 
-impl<T: Entity> TypedQuery<T> {
+/// A Temporal Selection at one point of a dimension: [`AsOf`] an instant,
+/// or [`Latest`].
+pub trait PointSelection: point_selection::Sealed {
+    #[doc(hidden)]
+    fn selection(self) -> TemporalSelection<Timestamp>;
+}
+
+mod point_selection {
+    pub trait Sealed {}
+}
+
+/// The milestone whose interval holds the instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsOf(pub Timestamp);
+
+/// The milestone that is current: the one whose interval is still open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Latest;
+
+impl point_selection::Sealed for AsOf {}
+impl point_selection::Sealed for Latest {}
+
+impl PointSelection for AsOf {
+    fn selection(self) -> TemporalSelection<Timestamp> {
+        TemporalSelection::AsOf(self.0)
+    }
+}
+
+impl PointSelection for Latest {
+    fn selection(self) -> TemporalSelection<Timestamp> {
+        TemporalSelection::Latest
+    }
+}
+
+impl<T: Entity, V> TypedQuery<T, V>
+where
+    T::FrameworkOwned: Temporal,
+{
+    /// The query reading each object's milestone that `selection` selects
+    /// in Transaction Time, in place of any it selected there. A query that
+    /// selects none reads the latest.
+    #[must_use]
+    pub fn tx_time(self, selection: impl PointSelection) -> Self {
+        let temporal = TemporalSelections {
+            tx: Some(selection.selection()),
+            ..self.temporal
+        };
+        self.selected(temporal)
+    }
+
+    /// The query reading where `pin` stood, a pin another read reports, on
+    /// every dimension the entity declares, in place of every selection it
+    /// held: the latest on one the pin does not hold.
+    #[must_use]
+    pub fn at_pin(self, pin: TemporalPin) -> TypedQuery<T> {
+        let mut pinned = self.selected(TemporalSelections::default());
+        pinned.pinned = Some(pin);
+        pinned
+    }
+}
+
+impl<T: Entity, V> TypedQuery<T, V>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The query reading each object's milestone that `selection` selects
+    /// in Valid Time, in place of any it selected there.
+    #[must_use]
+    pub fn valid_time(self, selection: impl PointSelection) -> TypedQuery<T> {
+        let temporal = TemporalSelections {
+            valid: Some(selection.selection()),
+            ..self.temporal
+        };
+        self.selected(temporal)
+    }
+}
+
+impl<T: Entity, V> TypedQuery<T, V> {
     /// The query ordered by the Sort Keys `keys` builds from the field
     /// tokens, most significant first, in place of any ordering it held.
     /// No key is added to break a tie.
@@ -451,17 +572,52 @@ impl<T: Entity> TypedQuery<T> {
 pub struct WireQuery {
     entity: String,
     query: ObjectQuery,
+    /// Whether the query was authored by its methods, and so reads the
+    /// latest in Transaction Time where it selects none, or is a canonical
+    /// document, which names every selection itself.
+    fluent: bool,
+    pinned: Option<TemporalPin>,
 }
 
 impl WireQuery {
-    pub(crate) fn of(entity: String, query: ObjectQuery) -> Self {
-        Self { entity, query }
+    /// The canonical document of `query` over `entity`.
+    #[cfg(feature = "serde")]
+    pub(crate) fn document(entity: String, query: ObjectQuery) -> Self {
+        Self {
+            entity,
+            query,
+            fluent: false,
+            pinned: None,
+        }
     }
 
     fn filtered(self, predicate: parallax_core::Predicate) -> Self {
         Self {
             query: ObjectQuery {
                 predicate,
+                ..self.query
+            },
+            ..self
+        }
+    }
+
+    /// The query with the Temporal Selection `selection` on one dimension,
+    /// as `set` places it, in place of any it held there.
+    fn selecting(
+        self,
+        selection: impl PointSelection,
+        set: impl FnOnce(&mut TemporalSelections<Operand>, TemporalSelection<Operand>),
+    ) -> Self {
+        let mut temporal = self.query.temporal.clone();
+        set(
+            &mut temporal,
+            selection
+                .selection()
+                .map(|instant| Operand::Managed(Value::Timestamp(instant))),
+        );
+        Self {
+            query: ObjectQuery {
+                temporal,
                 ..self.query
             },
             ..self
@@ -474,10 +630,12 @@ impl Wire {
     /// `sales.Order`, or `Order` where one namespace declares it.
     #[must_use]
     pub fn query(entity: impl Into<String>) -> WireQuery {
-        WireQuery::of(
-            entity.into(),
-            ObjectQuery::filtered(parallax_core::Predicate::Constant(true)),
-        )
+        WireQuery {
+            entity: entity.into(),
+            query: ObjectQuery::filtered(parallax_core::Predicate::Constant(true)),
+            fluent: true,
+            pinned: None,
+        }
     }
 }
 
@@ -509,6 +667,43 @@ impl WireQuery {
                 .collect(),
             negated: false,
         })
+    }
+
+    /// The rows of each object's milestone that `selection` selects in
+    /// Valid Time, in place of any it selected there; refused when the read
+    /// is awaited where the entity declares no Valid Time.
+    #[must_use]
+    pub fn valid_time(self, selection: impl PointSelection) -> Self {
+        self.selecting(selection, |temporal, selection| {
+            temporal.valid = Some(selection);
+        })
+    }
+
+    /// The rows of each object's milestone that `selection` selects in
+    /// Transaction Time, in place of any it selected there; refused when
+    /// the read is awaited where the entity is not temporal. A query of a
+    /// temporal entity that selects none reads the latest.
+    #[must_use]
+    pub fn tx_time(self, selection: impl PointSelection) -> Self {
+        self.selecting(selection, |temporal, selection| {
+            temporal.tx = Some(selection);
+        })
+    }
+
+    /// The rows where `pin` stood on every dimension the entity declares,
+    /// in place of every selection the query held: the latest on one the
+    /// pin does not hold. Refused when the read is awaited where the entity
+    /// is not temporal.
+    #[must_use]
+    pub fn at_pin(self, pin: TemporalPin) -> Self {
+        Self {
+            query: ObjectQuery {
+                temporal: TemporalSelections::default(),
+                ..self.query
+            },
+            pinned: Some(pin),
+            ..self
+        }
     }
 }
 
@@ -548,7 +743,9 @@ pub(crate) mod sealed {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a query",
     label = "not a query",
-    note = "a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`"
+    note = "a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`",
+    note = "a read of a bitemporal entity first selects its Valid Time: \
+            `.valid_time(AsOf(instant))` or `.valid_time(Latest)`"
 )]
 pub trait Query: sealed::IntoReadPlan + Send {
     type Target: Representation;
@@ -557,13 +754,16 @@ pub trait Query: sealed::IntoReadPlan + Send {
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
         let entity = EntityReference::of::<T>().resolve(root)?;
+        let managed = |instant| Operand::Managed(Value::Timestamp(instant));
+        let pinned = self.pinned.map(|pin| pin.selections(entity));
+        let temporal = self.temporal.fluent(entity, pinned).map(managed);
         let query = ObjectQuery {
             predicate: self.predicate.into_tree()?,
             order_by: self.order_by,
             limit: self.limit,
             narrow_to: None,
             includes: self.includes,
-            unbuilt: None,
+            temporal,
         };
         ReadPlan::new(entity, query)
     }
@@ -575,9 +775,20 @@ impl<T: Entity> Query for TypedQuery<T> {
 
 impl sealed::IntoReadPlan for WireQuery {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
+        let entity = EntityReference::Named(self.entity).resolve(root)?;
+        let managed = |instant| Operand::Managed(Value::Timestamp(instant));
+        let temporal = if self.fluent {
+            let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
+            self.query.temporal.fluent(entity, pinned)
+        } else {
+            self.query.temporal
+        };
         ReadPlan::new(
-            EntityReference::Named(self.entity).resolve(root)?,
-            self.query,
+            entity,
+            ObjectQuery {
+                temporal,
+                ..self.query
+            },
         )
     }
 }

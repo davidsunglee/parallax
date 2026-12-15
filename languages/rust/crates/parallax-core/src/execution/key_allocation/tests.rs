@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, CellError, PortError, ResultSet, ResultSetRow};
+use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
 const BADGE: EntityIdentity = EntityIdentity::new(Some("gate"), "Badge");
@@ -94,6 +95,14 @@ impl ResultSetRow for Row {
             | (cell @ Value::String(_), NeutralType::String) => Ok(cell.clone()),
             _ => Err(CellError::new(column, neutral_type, "another type")),
         }
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::Timestamp,
+            "no axis end",
+        ))
     }
 }
 

@@ -49,7 +49,7 @@ asynchronous only, runs on tokio and shares the descriptor with Python
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream` and `futures_core::FusedStream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
 | Generated names | A derive generates two tiers of item. An item an application writes is public API and stands beside the struct, named for the entity and one word for what it holds: `OrderFields`, `OrderPaths`, `OrderDraft`, `OrderRelationships`, `PaymentVariant`. `OrderRelationships` is a trait, so a module that calls a relationship accessor imports it beside the struct ([Declarations](declarations.md#relationships)). A helper an application never writes goes inside `const _: () = { .. };` when no item outside it names it, and otherwise stands beside the struct, `#[doc(hidden)]` and named `__<Entity><Word>`. `__OrderTypes` is the one such name a derived struct has. A derive adds no associated item to the struct itself: a concrete entity's `if_version` comes from the prelude's `StatedTargets` trait ([Execution](execution.md#stated-targets)). Both tiers' names are reserved beside each derived struct. Generated paths are absolute and start at `::parallax::`, so an application imports the crate under that name. Generated names and documentation pass the lints an application may deny or forbid, such as `missing_docs` and `non_camel_case_types`, and generated items carry no `#[allow]` or `#[expect]`, which a crate-level `forbid` refuses. |
-| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `view`, `valid_start` and `valid_end`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. `Node<Wire>`'s own `one` and `many` reserve no name, since a Wire row has no application method to hide. A relationship's token has the methods `exists`, `not_exists`, `exists_where`, `not_exists_where`, `any`, `all`, `none`, `is_empty`, `not_empty` and `narrow`, and an inheritance family member's tokens `is_a` and `is_a_where`, which would hide a relationship of the entity they reach, so those names are reserved too. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
+| Reserved names | `Node<T>` reserves the method names `version`, `edit`, `to_wire`, `variant`, `view`, `tx_start`, `tx_end`, `valid_start`, `valid_end` and `temporal_pin`. A method added to `Node<T>` before 1.0 joins the list, and `Inserted<T>` has no method outside it. `Node<Wire>`'s own `one` and `many` reserve no name, since a Wire row has no application method to hide. A relationship's token has the methods `exists`, `not_exists`, `exists_where`, `not_exists_where`, `any`, `all`, `none`, `is_empty`, `not_empty` and `narrow`, and an inheritance family member's tokens `is_a` and `is_a_where`, which would hide a relationship of the entity they reach, so those names are reserved too. A derive refuses a relationship of a reserved name. The version's accessor is `version()` whatever name its header declares ([Declarations](declarations.md#keys-and-versions)), so that name is not checked against this list. A method on the application's struct is hidden when called through a handle that has a method of the same name, and stays reachable on the struct. An operation added to `Node<T>` after 1.0 is an associated function, `Node::op(&node)`, so it hides no application method. |
 
 ## Compile-time refusals
 
@@ -67,8 +67,9 @@ from ancestors.
 | `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
 | A predicate inside a relationship's closure that reads a token of another scope | The closure, whose parameter builds predicates of a scope it alone binds ([Queries and results](queries-and-results.md#scope-errors)). |
-| A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)`. |
-| `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |
+| A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)` or `at_pin(..)`. |
+| `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` or `at_pin(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |
+| `tx_start()`, `tx_end()` or `temporal_pin()` of a node of an entity that is not temporal, or `valid_start()` or `valid_end()` of one that is not bitemporal | `Node<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
@@ -177,7 +178,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-snapshot-read` | `parallax` |
 | `m-sql` | `parallax_core::sql` |
 | `m-storage-layout` | `parallax_core::storage_layout` |
-| `m-temporal-read` | `parallax_core` |
+| `m-temporal-read` | `parallax_core::temporal_read` |
 | `m-temporal-write` | `parallax_core` |
 | `m-unit-work` | `parallax_core::unit_work` |
 | `m-value-object` | `parallax_core` |
@@ -208,7 +209,7 @@ declares.
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
 | `parallax_core::edit` | `parallax_core` |
-| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model` |
+| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read` |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout` |
 | `parallax_core::inheritance` | `parallax_core` |
@@ -219,10 +220,11 @@ declares.
 | `parallax_core::planned_step` | (none) |
 | `parallax_core::predicate` | (none) |
 | `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
-| `parallax_core::read_planning` | `parallax_core::model` |
+| `parallax_core::read_planning` | `parallax_core::model`, `parallax_core::temporal_read` |
 | `parallax_core::relationship` | (none) |
-| `parallax_core::sql` | (none) |
+| `parallax_core::sql` | `parallax_core::temporal_read` |
 | `parallax_core::storage_layout` | `parallax_core` |
+| `parallax_core::temporal_read` | `parallax_core` |
 | `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model` |
 | `parallax_core::write_payload` | (none) |
 | `parallax_descriptor` | `parallax_yaml_json` |
@@ -290,6 +292,7 @@ crate of its own.
 | `parallax_core::relationship` | `parallax_core` | ordinary |
 | `parallax_core::sql` | `parallax_core` | ordinary |
 | `parallax_core::storage_layout` | `parallax_core` | ordinary |
+| `parallax_core::temporal_read` | `parallax_core` | ordinary |
 | `parallax_core::unit_work` | `parallax_core` | ordinary |
 | `parallax_core::write_payload` | `parallax_core` | ordinary |
 

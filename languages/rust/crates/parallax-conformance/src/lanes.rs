@@ -61,6 +61,7 @@ impl Emission {
                     Bind::Array(_, values) => {
                         JsonValue::Sequence(values.iter().map(wire::literal).collect())
                     }
+                    Bind::TemporalBound(bound) => wire::bound(*bound),
                 })
                 .collect(),
         }

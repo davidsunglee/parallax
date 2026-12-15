@@ -475,7 +475,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
             type Draft = ProductDraft;
-            type FrameworkOwned = ::parallax::__private::Unversioned;
+            type FrameworkOwned = ::parallax::__private::UnversionedNontemporal;
             type KeyGeneration = ::parallax::__private::ApplicationAssigned;
             type Key = i64;
 
@@ -1368,7 +1368,7 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
             type Draft = OrderDraft;
-            type FrameworkOwned = ::parallax::__private::Unversioned;
+            type FrameworkOwned = ::parallax::__private::UnversionedNontemporal;
             type KeyGeneration = ::parallax::__private::ApplicationAssigned;
             type Key = i64;
 

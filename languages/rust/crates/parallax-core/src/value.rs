@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
+use crate::temporal_read::{TemporalBound, TemporalIntervals, axis_members};
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
 /// A managed value: core's carrier for one cell or one bind at the database
@@ -40,6 +41,14 @@ impl Value {
                 Self::Numeric(rescaled.unwrap_or(numeric))
             }
             (value, _) => value.zero_positive(),
+        }
+    }
+
+    /// The instant a Timestamp value holds; none for any other value.
+    pub(crate) const fn timestamp(&self) -> Option<Timestamp> {
+        match *self {
+            Self::Timestamp(instant) => Some(instant),
+            _ => None,
         }
     }
 
@@ -246,7 +255,8 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
 }
 
 /// One entity's data, each member present or absent: a value for each
-/// present member, in member order. A read row has every member present; a
+/// present member, in member order. A read row has every member present but
+/// its As-Of Axes' endpoints, which a stored milestone's intervals hold; a
 /// write's row holds only the members it states.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntityRow {
@@ -255,6 +265,17 @@ pub struct EntityRow {
     /// How many members the row spans: as many as it was collected from
     /// positionally, else up to its last present member.
     span: usize,
+    /// A stored milestone's intervals; none for a row of an entity with no
+    /// As-Of Axis and for a row no read or flush answered.
+    intervals: Option<TemporalIntervals>,
+}
+
+/// What a row holds for one member: a value, or one of its milestone's
+/// endpoints, a start as an instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RowValue<'r> {
+    Value(&'r Value),
+    TemporalBound(TemporalBound),
 }
 
 impl EntityRow {
@@ -266,10 +287,41 @@ impl EntityRow {
         (0..self.span).map(|member| self.get(MemberPosition::new(member)))
     }
 
-    /// The value of `member`, if it is present.
+    /// The value of `member`, if it is present. An endpoint of an As-Of
+    /// Axis is never present: [`EntityRow::row_value`] reads it.
     #[must_use]
     pub fn get(&self, member: MemberPosition) -> Option<&Value> {
         self.present.rank(member).map(|index| &self.values[index])
+    }
+
+    /// The stored milestone's intervals, where the row holds one.
+    #[must_use]
+    pub fn intervals(&self) -> Option<&TemporalIntervals> {
+        self.intervals.as_ref()
+    }
+
+    /// What the row holds for `member` of `entity`: a present member's
+    /// value, or the endpoint of the milestone's interval it names.
+    #[must_use]
+    pub fn row_value(
+        &self,
+        entity: EntityMetadata<'_>,
+        member: MemberPosition,
+    ) -> Option<RowValue<'_>> {
+        let endpoint = axis_members(entity).find_map(|axis| {
+            let interval = || self.intervals?.interval(axis.dimension);
+            if axis.start == member {
+                Some(interval().map(|interval| TemporalBound::At(interval.start())))
+            } else if axis.end == member {
+                Some(interval().map(|interval| interval.end()))
+            } else {
+                None
+            }
+        });
+        match endpoint {
+            Some(bound) => bound.map(RowValue::TemporalBound),
+            None => self.get(member).map(RowValue::Value),
+        }
     }
 }
 
@@ -282,6 +334,14 @@ impl EntityRow {
     /// Each present member and its value, in member order.
     pub(crate) fn present(&self) -> impl Iterator<Item = (MemberPosition, &Value)> {
         self.present.members().zip(&self.values)
+    }
+
+    /// This row holding the stored milestone's `intervals`: what a struct's
+    /// framework-owned values give the row it writes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_intervals(self, intervals: Option<TemporalIntervals>) -> Self {
+        Self { intervals, ..self }
     }
 
     /// This row with `member` present, holding `value`.
@@ -304,16 +364,19 @@ impl EntityRow {
             present,
             values,
             span,
+            intervals: over.intervals.or(self.intervals),
         };
     }
 
     /// This row without each member `drop` names.
     pub(crate) fn without(self, drop: impl Fn(MemberPosition) -> bool) -> Self {
+        let intervals = self.intervals;
         self.present
             .members()
             .zip(self.values)
             .filter(|(member, _)| !drop(*member))
-            .collect()
+            .collect::<Self>()
+            .with_intervals(intervals)
     }
 }
 
@@ -346,6 +409,7 @@ impl FromIterator<(MemberPosition, Value)> for EntityRow {
             present: members.values().map(|(member, _)| *member).collect(),
             span: members.keys().next_back().map_or(0, |last| last + 1),
             values: members.into_values().map(|(_, value)| value).collect(),
+            intervals: None,
         }
     }
 }

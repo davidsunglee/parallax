@@ -91,7 +91,7 @@ enum State<'r, R: Representation> {
     /// A page whose roots are being handed out, and what follows it.
     Ready {
         roots: CheckedIter<R>,
-        after_page: StreamAfterPage<ReadPlan>,
+        after_page: Box<StreamAfterPage<ReadPlan>>,
     },
     /// A page being read.
     Fetching(PageFuture<'r>),
@@ -204,7 +204,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                         return Poll::Ready(Ok(Some(root)));
                     }
                     drop(roots);
-                    match after_page {
+                    match *after_page {
                         StreamAfterPage::Continues(plan) => {
                             self.state = State::Fetching(self.source.page(plan));
                         }
@@ -227,7 +227,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                         Ok((page, after_page)) => {
                             self.state = State::Ready {
                                 roots: page.iter(),
-                                after_page,
+                                after_page: Box::new(after_page),
                             };
                         }
                         Err(failure) => return Poll::Ready(Err(failure)),

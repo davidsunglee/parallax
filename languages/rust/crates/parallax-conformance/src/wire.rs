@@ -2,7 +2,7 @@
 //! connection, each through core's one Wire codec.
 
 use parallax::{NeutralType, Value};
-use parallax_core::Literal;
+use parallax_core::{Literal, TemporalBound};
 use parallax_yaml_json::{Integer, JsonValue, to_value};
 
 /// The canonical literal of `value`, through its one `Serialize`.
@@ -12,6 +12,15 @@ use parallax_yaml_json::{Integer, JsonValue, to_value};
 )]
 pub(crate) fn literal(value: &Value) -> JsonValue {
     to_value(value).expect("a managed value serializes to a scalar")
+}
+
+/// An axis end as a case spells it: an instant's literal, or `infinity`.
+#[expect(
+    clippy::expect_used,
+    reason = "an axis end serializes to a string, which every tree holds"
+)]
+pub(crate) fn bound(bound: TemporalBound) -> JsonValue {
+    to_value(&bound).expect("an axis end serializes to a scalar")
 }
 
 /// The managed value the authored literal `literal` spells for a member

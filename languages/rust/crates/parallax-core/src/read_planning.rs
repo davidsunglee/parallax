@@ -10,18 +10,21 @@ use crate::error::{Error, ErrorKind};
 use crate::inheritance::{ConcreteSelection, Narrowing, resolve};
 use crate::model::{
     DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition, RelationshipMetadata,
-    Spelled,
+    Spelled, TemporalDimension,
 };
 use crate::navigate::navigated;
-use crate::object_query::{IncludePath, MemberSortKey, ObjectQuery, cap, ordering};
-use crate::port::Bind;
+use crate::object_query::{
+    IncludePath, MemberSortKey, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
+};
 use crate::predicate::{
-    Comparison, JoinedPredicate, Operand, Path, Predicate, PredicateScope, PredicateShape,
-    Resolution,
+    Comparison, JoinedPredicate, Operand, OperandValue, Path, Predicate, PredicateScope,
+    PredicateShape, Resolution,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::supported::read_root;
+use crate::supported::{read_reached, read_root};
+use crate::temporal_read::{self, TemporalPin};
 use crate::value::Value;
+use crate::value_types::Timestamp;
 
 /// An object query over one entity, resolved: its include tree, the
 /// fetches that fill it, and the values its root statement binds apart from
@@ -33,7 +36,10 @@ pub struct ReadPlan {
     /// parent, and the fetches of one depth together.
     fetches: Arc<[Fetch]>,
     limit: Option<u64>,
-    operands: Vec<Bind>,
+    operands: Vec<OperandValue>,
+    /// The root's Temporal Selection of each dimension its entity declares,
+    /// which every temporal term of its statements binds.
+    temporal: TemporalSelections<Timestamp>,
     delivered_roots: DeliveredRoots,
     /// The queried entity's primary key member, the Continuation Order's
     /// last term.
@@ -94,6 +100,8 @@ pub(crate) struct TreePositionFetch {
     /// The navigation's target member, for an included position.
     pub(crate) parent_keys: Option<MemberPosition>,
     pub(crate) sort_keys: Arc<[MemberSortKey]>,
+    /// The Temporal Selections its rows are read at, instants left out.
+    pub(crate) temporal: TemporalSelections<()>,
 }
 
 /// One fetch filling a tree position: the statement reading what one
@@ -152,35 +160,38 @@ impl ReadPlan {
         let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
         let mut resolution = Resolution::default();
         let predicate = query.predicate.resolve(&position, &mut resolution)?;
-        let sort_keys = ordering(query.order_by, &position)?.into();
+        let sort_keys: Arc<[MemberSortKey]> = ordering(query.order_by, &position)?.into();
         let limit = cap(query.limit)?;
         let paths = canonical(&query.includes, entity, &selection)?;
-        if let Some(clause) = query.unbuilt {
-            return Err(clause.refusal());
-        }
+        let temporal = temporal_read::complete(entity, query.temporal)?;
+        staged(entity, &temporal, &sort_keys)?;
         read_root(entity)?;
         resolution
             .reached
             .iter()
-            .try_for_each(|&reached| read_root(entity.entity_by_id(reached)))?;
+            .try_for_each(|&reached| read_reached(entity, entity.entity_by_id(reached)))?;
         paths
             .iter()
             .flat_map(|path| &path.navigations)
-            .try_for_each(|navigation| read_root(navigation.followed.relationship.target()))?;
+            .try_for_each(|navigation| {
+                read_reached(entity, navigation.followed.relationship.target())
+            })?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
             selection,
             predicate: navigated(predicate, entity),
             parent_keys: None,
             sort_keys,
+            temporal: temporal.shape(),
         };
         let (fetches, includes) = planned(root, &paths);
         let key = entity.key_members().next();
         Ok(Self {
-            includes: Arc::new(includes),
+            includes: Arc::new(includes.pinned(TemporalPin::pinned(&temporal))),
             fetches: fetches.into(),
             limit,
             operands: resolution.binds,
+            temporal,
             delivered_roots: DeliveredRoots::All,
             key: key.unwrap_or_else(|| unreachable!()),
             dormant,
@@ -404,8 +415,17 @@ impl ReadPlan {
 
     /// The predicate's operands, one for each placeholder its text writes,
     /// in text order.
-    pub(crate) fn operands(&self) -> &[Bind] {
+    pub(crate) fn operands(&self) -> &[OperandValue] {
         &self.operands
+    }
+
+    /// The root's Temporal Selection on `dimension`, which a temporal term
+    /// over that dimension binds.
+    pub(crate) fn temporal_selection(
+        &self,
+        dimension: TemporalDimension,
+    ) -> Option<&TemporalSelection<Timestamp>> {
+        self.temporal.get(dimension)
     }
 
     /// How many roots the root statement reads: the cap, or a page's
@@ -743,6 +763,7 @@ fn assembled(
                 parent,
                 arrived_by,
                 children,
+                pin: None,
             }
         })
         .collect::<Vec<_>>();
@@ -862,7 +883,41 @@ fn included_fetch(
         predicate: JoinedPredicate::unjoined(PredicateShape::Constant(true)),
         parent_keys: Some(navigation.target_member()),
         sort_keys,
+        temporal: TemporalSelections::default(),
     }
+}
+
+/// Refuses what a read of `entity` asks and this build does not execute
+/// yet: a scan of milestones on any dimension, and an order by an axis end,
+/// which no seek carries yet.
+fn staged(
+    entity: EntityMetadata<'_>,
+    temporal: &TemporalSelections<Timestamp>,
+    sort_keys: &[MemberSortKey],
+) -> Result<(), Error> {
+    let scans = [temporal.valid, temporal.tx]
+        .into_iter()
+        .flatten()
+        .any(|selection| {
+            matches!(
+                selection,
+                TemporalSelection::Range(..) | TemporalSelection::History
+            )
+        });
+    let ends = sort_keys.iter().any(|key| {
+        let name = entity.entity_by_id(key.entity).member(key.member).name();
+        entity.as_of_axes().any(|axis| axis.end().name() == name)
+    });
+    let feature = match (scans, ends) {
+        (true, _) => "a Temporal Selection that scans milestones",
+        (_, true) => "a Sort Key over an As-Of Axis's end",
+        (false, false) => return Ok(()),
+    };
+    Err(Error::new(
+        ErrorKind::Usage,
+        "query-feature-unsupported",
+        format!("the query states {feature}, which Parallax does not execute yet"),
+    ))
 }
 
 /// An index among a read's tree positions or fetches, which a read holds
@@ -895,6 +950,9 @@ struct TreePosition {
     /// position; none for the root.
     arrived_by: Option<RelationshipNavigation>,
     children: Box<[IncludedRelationship]>,
+    /// Where the read of the position's objects stood on each dimension
+    /// their entity declares; none for an entity with no As-Of Axis.
+    pin: Option<TemporalPin>,
 }
 
 /// One relationship a tree position includes: the key its objects are
@@ -924,7 +982,22 @@ impl IncludeTree {
             parent: None,
             arrived_by: None,
             children: Box::default(),
+            pin: None,
         }]))
+    }
+
+    /// This tree with its root read where `pin` stood.
+    fn pinned(mut self, pin: Option<TemporalPin>) -> Self {
+        self.0[0].pin = pin;
+        self
+    }
+
+    /// Where the read of the tree position's objects stood on each
+    /// dimension their entity declares: core's Pin, which a read at another
+    /// point selecting the same stored row still answers differently.
+    #[must_use]
+    pub fn pin(&self, tree_position: u32) -> Option<TemporalPin> {
+        self.tree_position(tree_position).pin
     }
 
     /// The entity whose objects the tree position holds.

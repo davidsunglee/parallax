@@ -350,9 +350,12 @@ pub struct CreditLimit {
 }
 ```
 
-The struct holds no milestone: `price.valid_start()` reads one from the
-handle, and `price.valid_end()` is a `TemporalBound`, an instant or
-[temporal infinity](../../../core/spec/m-core.md#temporal-infinity).
+The struct holds no milestone: the handle reads its endpoints.
+`price.tx_start()` and, on a bitemporal entity, `price.valid_start()` are
+`Timestamp`s. `price.tx_end()` and `price.valid_end()` are `TemporalBound`s, an
+instant or [temporal infinity](../../../core/spec/m-core.md#temporal-infinity).
+`price.temporal_pin()` is where the read stood
+([Queries and results](queries-and-results.md#temporal-selection)).
 
 [Compile-time refusals](rust.md#compile-time-refusals) specify which
 operations each temporality supports.

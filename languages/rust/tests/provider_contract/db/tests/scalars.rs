@@ -1,7 +1,10 @@
 mod common;
 
 use common::{column, database, open};
-use parallax_core::{Date, NeutralType, Numeric, PortError, Time, Timestamp, Uuid, Value};
+use parallax_core::{
+    Bind, Date, NeutralType, Numeric, PortError, Statement, TemporalBound, Time, Timestamp, Uuid,
+    Value,
+};
 
 fn numeric(text: &str) -> Value {
     Value::Numeric(text.parse().unwrap())
@@ -216,6 +219,57 @@ async fn a_stored_value_no_member_of_its_type_holds_is_a_cell_error() {
         .map(|(_, neutral_type)| Some((0, *neutral_type)))
         .collect();
     assert_eq!(refused, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_axis_end_round_trips_with_the_open_end_as_the_server_s_infinity() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.acquire().await.unwrap();
+    let bounds = [
+        TemporalBound::Infinity,
+        TemporalBound::At(Timestamp::MIN),
+        TemporalBound::At(Timestamp::MAX),
+        TemporalBound::At(Timestamp::from_unix_microseconds(-1).unwrap()),
+    ];
+    let mut read = Vec::new();
+    for bound in bounds {
+        let statement = Statement::new(
+            "select ?::timestamptz, ?::timestamptz = 'infinity'",
+            vec![Bind::TemporalBound(bound), Bind::TemporalBound(bound)],
+        );
+        let rows = lease.execute_rows(&statement).await.unwrap();
+        let row = rows.row(0);
+        read.push((
+            row.temporal_bound(0).unwrap(),
+            row.value(1, NeutralType::Boolean).unwrap(),
+        ));
+    }
+    let expected: Vec<_> = bounds
+        .iter()
+        .map(|bound| (Some(*bound), Value::Boolean(bound.is_infinity())))
+        .collect();
+    assert_eq!(read, expected);
+    let stored = |literal: &str| {
+        let statement = Statement::new(format!("select {literal}::timestamptz"), Vec::new());
+        let lease = lease.as_ref();
+        async move {
+            let rows = lease.execute_rows(&statement).await.unwrap();
+            rows.row(0)
+                .temporal_bound(0)
+                .map_err(|error| error.column())
+        }
+    };
+    assert_eq!(stored("null").await, Ok(None));
+    assert_eq!(
+        stored("'2024-06-01T00:00:00Z'").await,
+        Ok(Some(TemporalBound::At(
+            "2024-06-01T00:00:00Z".parse().unwrap()
+        )))
+    );
+    for refused in ["'-infinity'", "'10000-01-01T00:00:00Z'"] {
+        assert_eq!(stored(refused).await, Err(0), "{refused}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

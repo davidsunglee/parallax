@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::dialect::Dialect;
 use crate::neutral_type::NeutralType;
+use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
 pub use error::{
@@ -164,6 +165,15 @@ pub trait ResultSetRow: Send + Sync {
     ///
     /// When the cell cannot be read as `neutral_type`.
     fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError>;
+
+    /// The cell at `column`, an As-Of Axis's end: an instant, the dialect's
+    /// open end, or none for a null.
+    ///
+    /// # Errors
+    ///
+    /// When the cell is no timestamp, or is an end no milestone holds, such
+    /// as the dialect's negative infinity.
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError>;
 }
 
 /// Canonical SQL, with the dialect's `?` placeholders, and its binds in
@@ -201,6 +211,9 @@ pub enum Bind {
     /// Values of one Neutral Type in order, a null among them binding SQL
     /// NULL, which the adapter binds as one array of that type's elements.
     Array(NeutralType, Vec<Value>),
+    /// An As-Of Axis's end, compared with or written to an end column,
+    /// which the adapter binds as its dialect stores the open end.
+    TemporalBound(TemporalBound),
 }
 
 /// What releasing a connection established.

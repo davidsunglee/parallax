@@ -36,14 +36,16 @@ pub use parallax_core::{
     ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection,
-    StorageLayout, StoredDataIssue, Table, TemporalDimension, Temporality, Time, Timestamp,
+    StorageLayout, StoredDataIssue, Table, TemporalBound, TemporalCoordinate, TemporalDimension,
+    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time, Timestamp,
     TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
     Version, WriteEffect,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
-    Find, FindChecked, FindOne, FindOptional, IncludePathFrom, Page, PageChecked, Predicate, Query,
-    Readable, TypedQuery, WireQuery,
+    AsOf, Find, FindChecked, FindOne, FindOptional, IncludePathFrom, Latest, Page, PageChecked,
+    PointSelection, Predicate, Query, Readable, TypedQuery, ValidTimeSelected, ValidTimeUnselected,
+    WireQuery,
 };
 pub use snapshot::{
     InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,
@@ -80,7 +82,10 @@ pub mod __private {
         key_sequence, max_length, member, numeric, read_only, scalar, value_object,
         value_object_member, version, with_members,
     };
-    pub use crate::framework_owned::{ExplicitVersion, FrameworkOwned, Unversioned, Versioned};
+    pub use crate::framework_owned::{
+        Bitemporal, BitemporalIntervals, ExplicitVersion, FrameworkOwned, Temporal,
+        TransactionTimeIntervals, UnversionedNontemporal, Versioned,
+    };
     pub use crate::key_generation::{
         ApplicationAssigned, KeyGeneration, SequenceAllocated, Sequenced,
     };

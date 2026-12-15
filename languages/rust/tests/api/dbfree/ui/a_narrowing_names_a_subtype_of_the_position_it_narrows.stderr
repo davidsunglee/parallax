@@ -72,13 +72,13 @@ help: the trait `IsA<A>` is implemented for `Dog`
    |
 20 | #[derive(Entity)]
    |          ^^^^^^
-note: required by a bound in `TypedQuery::<T>::include_for`
+note: required by a bound in `TypedQuery::<T, V>::include_for`
   --> $WORKSPACE/crates/parallax/src/read.rs
    |
-   | impl<T: Entity> TypedQuery<T> {
+   | impl<T: Entity, V> TypedQuery<T, V> {
 ...
    |     pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
-   |                           ^^^^^^ required by this bound in `TypedQuery::<T>::include_for`
+   |                           ^^^^^^ required by this bound in `TypedQuery::<T, V>::include_for`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Owner` is not `Animal` or one of its subtypes

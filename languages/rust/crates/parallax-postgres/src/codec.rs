@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 
 use bytes::BytesMut;
 use parallax_core::{
-    Bind, CellError, DatabaseError, NativeFailure, NeutralType, ResultSet, ResultSetRow, Value,
+    Bind, CellError, DatabaseError, NativeFailure, NeutralType, ResultSet, ResultSetRow,
+    TemporalBound, Value,
 };
 use tokio_postgres::error::DbError;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
@@ -49,6 +50,7 @@ pub(crate) fn driver_sql(canonical: &str) -> String {
 pub(crate) enum Parameter<'v> {
     Scalar(&'v Value),
     Array(NeutralType, &'v [Value]),
+    TemporalBound(TemporalBound),
 }
 
 impl<'v> Parameter<'v> {
@@ -56,6 +58,7 @@ impl<'v> Parameter<'v> {
         match bind {
             Bind::Scalar(value) => Self::Scalar(value),
             Bind::Array(element, values) => Self::Array(*element, values),
+            Bind::TemporalBound(bound) => Self::TemporalBound(*bound),
         }
     }
 }
@@ -71,6 +74,7 @@ impl ToSql for Parameter<'_> {
             Self::Array(element, values) => {
                 binary::put_array(&server_type(element), values, ty, out, scalar)
             }
+            Self::TemporalBound(bound) => binary::put_temporal_bound(bound, ty, out),
         }
     }
 
@@ -177,6 +181,13 @@ impl ResultSetRow for Row {
             NeutralType::Uuid => self.cell(column, |Cell(value)| Value::Uuid(value)),
         };
         decoded.map_err(|error| CellError::new(column, neutral_type, error.to_string()))
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        self.0
+            .try_get::<_, Option<Cell<TemporalBound>>>(column)
+            .map(|cell| cell.map(|Cell(bound)| bound))
+            .map_err(|error| CellError::new(column, NeutralType::Timestamp, error.to_string()))
     }
 }
 

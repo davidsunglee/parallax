@@ -2,10 +2,12 @@
 //! writes it, and the one loop that resolves them against what the
 //! statement's submitter supplies.
 
-use crate::model::MemberPosition;
+use crate::model::{MemberPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
+use crate::object_query::TemporalSelection;
 use crate::port::Bind;
 use crate::read_planning::ReadPlan;
+use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
 /// What one `?` binds.
@@ -13,6 +15,9 @@ use crate::value::Value;
 pub(crate) enum Placeholder<Input> {
     /// One value the submitter supplies.
     Scalar(Input),
+    /// One As-Of Axis's end the submitter supplies, an instant or the open
+    /// end, compared with an end column.
+    TemporalBound(Input),
     /// One array of elements of this type, cast as the text spells it, with
     /// a value for each row the submitter supplies.
     Array(NeutralType, Input),
@@ -43,6 +48,10 @@ pub(crate) enum ReadInput {
     /// The distinct values the parent's objects of an included tree
     /// position hold for the member its rows are matched on.
     ParentKey,
+    /// The instant the read's selection on this dimension stands at, or a
+    /// null where it selects the latest milestone, whose end is the open
+    /// end.
+    Coordinate(TemporalDimension),
 }
 
 /// What a write's submitter supplies, from the steps the statement submits.
@@ -61,6 +70,15 @@ pub(crate) trait InputSupplier<Input> {
 
     /// The value `input` supplies at `row`: the first for a scalar.
     fn value(&self, input: &Input, row: usize) -> Value;
+
+    /// The axis end `input` supplies: the instant its value holds, or the
+    /// open end where it holds none.
+    fn temporal_bound(&self, input: &Input) -> TemporalBound {
+        let value = self.value(input, 0);
+        value
+            .timestamp()
+            .map_or(TemporalBound::Infinity, TemporalBound::At)
+    }
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -72,6 +90,9 @@ pub(crate) fn binds<Input>(
         .iter()
         .map(|placeholder| match placeholder {
             Placeholder::Scalar(input) => Bind::Scalar(supplier.value(input, 0)),
+            Placeholder::TemporalBound(input) => {
+                Bind::TemporalBound(supplier.temporal_bound(input))
+            }
             Placeholder::Array(element, input) => Bind::Array(
                 *element,
                 (0..supplier.rows(input))
@@ -97,7 +118,7 @@ pub(crate) struct ReadInputs<'p> {
 impl InputSupplier<ReadInput> for ReadInputs<'_> {
     fn rows(&self, input: &ReadInput) -> usize {
         match *input {
-            ReadInput::Operand(operand) => operand_values(&self.plan.operands()[operand]).len(),
+            ReadInput::Operand(operand) => self.plan.operands()[operand].values().len(),
             _ => self.parent_keys.len(),
         }
     }
@@ -105,9 +126,7 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
     fn value(&self, input: &ReadInput, row: usize) -> Value {
         let count = |count: u64| Value::Int64(i64::try_from(count).unwrap_or(i64::MAX));
         match *input {
-            ReadInput::Operand(operand) => {
-                operand_values(&self.plan.operands()[operand])[row].clone()
-            }
+            ReadInput::Operand(operand) => self.plan.operands()[operand].values()[row].clone(),
             ReadInput::RowCount => count(self.plan.root_rows()),
             ReadInput::Offset => count(self.plan.root_offset()),
             ReadInput::Prefix => count(
@@ -124,14 +143,10 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
                 after.coordinate[term].clone()
             }
             ReadInput::ParentKey => self.parent_keys[row].clone(),
+            ReadInput::Coordinate(dimension) => match self.plan.temporal_selection(dimension) {
+                Some(TemporalSelection::AsOf(instant)) => Value::Timestamp(*instant),
+                _ => Value::Null,
+            },
         }
-    }
-}
-
-/// The values a predicate operand binds: one, or its array's.
-fn operand_values(operand: &Bind) -> &[Value] {
-    match operand {
-        Bind::Scalar(value) => std::slice::from_ref(value),
-        Bind::Array(_, values) => values,
     }
 }

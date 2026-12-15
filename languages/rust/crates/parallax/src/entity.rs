@@ -93,13 +93,15 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     /// Every row of the entity.
     #[must_use]
-    fn all() -> TypedQuery<Self> {
+    fn all() -> TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection> {
         TypedQuery::new(Predicate::always())
     }
 
     /// The rows the predicate `select` builds from the field tokens selects.
     #[must_use]
-    fn filter(select: impl FnOnce(&Self::Fields<Self>) -> Predicate<Self>) -> TypedQuery<Self> {
+    fn filter(
+        select: impl FnOnce(&Self::Fields<Self>) -> Predicate<Self>,
+    ) -> TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection> {
         TypedQuery::new(select(&Self::FIELDS))
     }
 }

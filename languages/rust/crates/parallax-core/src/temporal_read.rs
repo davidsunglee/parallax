@@ -1,0 +1,355 @@
+//! Temporal reads: the intervals a milestone holds, the bound that may leave
+//! one open, the Pin a read stood at, and the rules that complete a query's
+//! Temporal Selections against its entity's As-Of Axes.
+
+use std::fmt;
+
+use crate::error::{Error, ErrorKind};
+use crate::model::{EntityMetadata, MemberPosition, TemporalDimension, Temporality};
+use crate::neutral_type::NeutralType;
+use crate::object_query::{TemporalSelection, TemporalSelections};
+use crate::predicate::Operand;
+use crate::value_types::Timestamp;
+
+/// An interval's end: an instant, or the open end of a milestone that is
+/// still current, which no value space holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TemporalBound {
+    At(Timestamp),
+    Infinity,
+}
+
+impl TemporalBound {
+    /// The instant the bound names; none for the open end.
+    #[must_use]
+    pub const fn instant(self) -> Option<Timestamp> {
+        match self {
+            Self::At(instant) => Some(instant),
+            Self::Infinity => None,
+        }
+    }
+
+    /// Whether the bound is the open end.
+    #[must_use]
+    pub const fn is_infinity(self) -> bool {
+        matches!(self, Self::Infinity)
+    }
+}
+
+/// The instant's canonical spelling, or `infinity` for the open end.
+impl fmt::Display for TemporalBound {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(instant) => instant.fmt(formatter),
+            Self::Infinity => formatter.write_str("infinity"),
+        }
+    }
+}
+
+/// The instant as its canonical Wire string, or core's `infinity` literal.
+#[cfg(feature = "serde")]
+impl serde::Serialize for TemporalBound {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::At(instant) => instant.serialize(serializer),
+            Self::Infinity => serializer.serialize_str("infinity"),
+        }
+    }
+}
+
+/// One dimension's half-open interval of a milestone, from its start up to
+/// and excluding its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TemporalInterval {
+    start: Timestamp,
+    end: TemporalBound,
+}
+
+impl TemporalInterval {
+    pub(crate) const fn new(start: Timestamp, end: TemporalBound) -> Self {
+        Self { start, end }
+    }
+
+    #[must_use]
+    pub const fn start(&self) -> Timestamp {
+        self.start
+    }
+
+    #[must_use]
+    pub const fn end(&self) -> TemporalBound {
+        self.end
+    }
+}
+
+/// A stored milestone's intervals: Transaction Time always, and Valid Time
+/// where its entity declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TemporalIntervals {
+    tx: TemporalInterval,
+    valid: Option<TemporalInterval>,
+}
+
+impl TemporalIntervals {
+    pub(crate) const fn new(tx: TemporalInterval, valid: Option<TemporalInterval>) -> Self {
+        Self { tx, valid }
+    }
+
+    #[must_use]
+    pub const fn tx_interval(&self) -> TemporalInterval {
+        self.tx
+    }
+
+    /// The Valid-Time interval; none on an entity of Transaction Time alone.
+    #[must_use]
+    pub const fn valid_interval(&self) -> Option<TemporalInterval> {
+        self.valid
+    }
+
+    /// The interval on `dimension`.
+    pub(crate) fn interval(&self, dimension: TemporalDimension) -> Option<TemporalInterval> {
+        match dimension {
+            TemporalDimension::ValidTime => self.valid,
+            TemporalDimension::TransactionTime => Some(self.tx),
+        }
+    }
+
+    /// Core's Edge: the milestone's start on every declared dimension,
+    /// which selects it alone.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a milestone-set root's pin and a temporal observation read it"
+        )
+    )]
+    pub(crate) fn edge(&self) -> TemporalEdge {
+        TemporalEdge {
+            tx: self.tx.start,
+            valid: self.valid.map(|valid| valid.start),
+        }
+    }
+}
+
+/// A milestone's start on every declared dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TemporalEdge {
+    tx: Timestamp,
+    valid: Option<Timestamp>,
+}
+
+/// One As-Of Axis of an entity, with the members holding its endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AxisMembers {
+    pub(crate) dimension: TemporalDimension,
+    pub(crate) start: MemberPosition,
+    pub(crate) end: MemberPosition,
+}
+
+/// Each As-Of Axis `entity` has, its family root's, in canonical order.
+pub(crate) fn axis_members(entity: EntityMetadata<'_>) -> impl Iterator<Item = AxisMembers> + '_ {
+    entity.as_of_axes().filter_map(move |axis| {
+        Some(AxisMembers {
+            dimension: axis.dimension(),
+            start: entity.member_named(axis.start().name())?,
+            end: entity.member_named(axis.end().name())?,
+        })
+    })
+}
+
+/// Whether `member` of `entity` is an endpoint of one of its As-Of Axes.
+pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, member: MemberPosition) -> bool {
+    axis_members(entity).any(|axis| axis.start == member || axis.end == member)
+}
+
+/// The intervals of a milestone of `entity`, each As-Of Axis's as
+/// `interval` reads it: none for an entity with no As-Of Axis.
+///
+/// # Errors
+///
+/// The first error `interval` answers.
+pub(crate) fn intervals<E>(
+    entity: EntityMetadata<'_>,
+    mut interval: impl FnMut(AxisMembers) -> Result<TemporalInterval, E>,
+) -> Result<Option<TemporalIntervals>, E> {
+    let read = axis_members(entity)
+        .map(|axis| Ok((axis.dimension, interval(axis)?)))
+        .collect::<Result<Vec<_>, E>>()?;
+    let on = |dimension| {
+        read.iter()
+            .find(|(read, _)| *read == dimension)
+            .map(|(_, interval)| *interval)
+    };
+    Ok(on(TemporalDimension::TransactionTime)
+        .map(|tx| TemporalIntervals::new(tx, on(TemporalDimension::ValidTime))))
+}
+
+/// Where a read stood on one dimension: its current milestone, or a finite
+/// instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemporalCoordinate {
+    Latest,
+    At(Timestamp),
+}
+
+/// Where a read stood on each dimension its entity declares: core's Pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TemporalPin {
+    tx: TemporalCoordinate,
+    valid: Option<TemporalCoordinate>,
+}
+
+impl TemporalPin {
+    #[must_use]
+    pub const fn tx_time(&self) -> TemporalCoordinate {
+        self.tx
+    }
+
+    /// Where the read stood in Valid Time; none for an entity of
+    /// Transaction Time alone.
+    #[must_use]
+    pub const fn valid_time(&self) -> Option<TemporalCoordinate> {
+        self.valid
+    }
+
+    /// The Pin of a read that `selections` pin on every dimension; none
+    /// where they scan one, or select none.
+    pub(crate) fn pinned(selections: &TemporalSelections<Timestamp>) -> Option<Self> {
+        let coordinate = |selection: &TemporalSelection<Timestamp>| match *selection {
+            TemporalSelection::Latest => Some(TemporalCoordinate::Latest),
+            TemporalSelection::AsOf(instant) => Some(TemporalCoordinate::At(instant)),
+            TemporalSelection::Range(..) | TemporalSelection::History => None,
+        };
+        let valid = selections.valid.as_ref().map(coordinate);
+        Some(Self {
+            tx: selections.tx.as_ref().and_then(coordinate)?,
+            valid: valid.map_or(Some(None), |valid| valid.map(Some))?,
+        })
+    }
+
+    /// The selections a read of `entity` takes where this pin stood: the
+    /// pin's coordinate on each dimension the entity declares, and Latest
+    /// on one the pin does not hold. A read of an entity with no As-Of Axis
+    /// still names Transaction Time, which its completion refuses.
+    #[must_use]
+    pub fn selections(&self, entity: EntityMetadata<'_>) -> TemporalSelections<Timestamp> {
+        let selection = |coordinate: TemporalCoordinate| match coordinate {
+            TemporalCoordinate::Latest => TemporalSelection::Latest,
+            TemporalCoordinate::At(instant) => TemporalSelection::AsOf(instant),
+        };
+        let declares = |dimension| entity.temporality().dimensions().contains(&dimension);
+        TemporalSelections {
+            valid: declares(TemporalDimension::ValidTime)
+                .then(|| selection(self.valid.unwrap_or(TemporalCoordinate::Latest))),
+            tx: Some(selection(self.tx)),
+        }
+    }
+}
+
+impl<At> TemporalSelections<At> {
+    /// The selections a fluent read of `entity` takes: each dimension's as
+    /// its author named it, else as the pin it was applied at selects it,
+    /// and Latest on Transaction Time where neither names it on a temporal
+    /// entity. A canonical document names every dimension itself.
+    #[must_use]
+    pub fn fluent(self, entity: EntityMetadata<'_>, pinned: Option<Self>) -> Self {
+        let pinned = pinned.unwrap_or_default();
+        let temporal = entity.temporality() != Temporality::Nontemporal;
+        Self {
+            valid: self.valid.or(pinned.valid),
+            tx: self
+                .tx
+                .or(pinned.tx)
+                .or_else(|| temporal.then_some(TemporalSelection::Latest)),
+        }
+    }
+}
+
+/// The selections `authored` names for a read of `entity`, each instant
+/// decoded once as a Timestamp: one for every As-Of Axis the entity
+/// declares and no other.
+///
+/// # Errors
+///
+/// A [`ErrorKind::Usage`] error `temporal-read-dimension-selection-cardinality`
+/// where the selections name a dimension the entity does not declare or
+/// omit one it does, and the codec's refusal of an instant that is no
+/// Timestamp.
+pub(crate) fn complete(
+    entity: EntityMetadata<'_>,
+    authored: TemporalSelections<Operand>,
+) -> Result<TemporalSelections<Timestamp>, Error> {
+    let declared = entity.temporality().dimensions();
+    if !authored.dimensions().eq(declared.iter().copied()) {
+        let named: Vec<String> = authored.dimensions().map(spelled).collect();
+        let declared: Vec<String> = declared.iter().copied().map(spelled).collect();
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "temporal-read-dimension-selection-cardinality",
+            format!(
+                "a read of {} selects in {named:?}, and names exactly one selection for each \
+                 dimension it declares, {declared:?}",
+                entity.identity()
+            ),
+        ));
+    }
+    let decoded = |dimension: TemporalDimension| {
+        move |selection: TemporalSelection<Operand>| {
+            selection.try_map(|operand| instant(entity, dimension, operand))
+        }
+    };
+    Ok(TemporalSelections {
+        valid: authored
+            .valid
+            .map(decoded(TemporalDimension::ValidTime))
+            .transpose()?,
+        tx: authored
+            .tx
+            .map(decoded(TemporalDimension::TransactionTime))
+            .transpose()?,
+    })
+}
+
+/// The Timestamp `operand` gives a selection on `dimension` of `entity`: a
+/// document's literal through the Neutral Wire Codec, or a managed value
+/// as it is.
+fn instant(
+    entity: EntityMetadata<'_>,
+    dimension: TemporalDimension,
+    operand: Operand,
+) -> Result<Timestamp, Error> {
+    let refusal = |code: &'static str, why: &dyn fmt::Display| {
+        Error::new(
+            ErrorKind::Usage,
+            code,
+            format!(
+                "the {} selection of a read of {} holds {why}",
+                spelled(dimension),
+                entity.identity()
+            ),
+        )
+    };
+    let value = match operand {
+        Operand::Managed(value) => value,
+        Operand::Serialized(literal) => {
+            let spelled = format!("{literal:?}");
+            literal
+                .decode(NeutralType::Timestamp)
+                .map_err(|refused| refusal(refused.code(), &format_args!("{spelled}: {refused}")))?
+        }
+    };
+    value
+        .timestamp()
+        .ok_or_else(|| refusal("operand-invalid", &"a value that is no Timestamp"))
+}
+
+/// A dimension as a query document names it.
+fn spelled(dimension: TemporalDimension) -> String {
+    match dimension {
+        TemporalDimension::ValidTime => "valid-time",
+        TemporalDimension::TransactionTime => "transaction-time",
+    }
+    .to_owned()
+}
+
+#[cfg(test)]
+mod tests;

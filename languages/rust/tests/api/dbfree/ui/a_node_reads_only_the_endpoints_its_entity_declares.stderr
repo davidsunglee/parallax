@@ -1,0 +1,53 @@
+error[E0277]: this method reads or selects a milestone, and the entity is not temporal
+  --> ui/a_node_reads_only_the_endpoints_its_entity_declares.rs:19:20
+   |
+19 |     let _ = wallet.tx_start();
+   |                    ^^^^^^^^ an entity without `temporality = transaction_time` or `bitemporal`
+   |
+   = help: the trait `parallax::__private::Temporal` is not implemented for `parallax::__private::UnversionedNontemporal`
+   = note: an entity declares its temporality in its header: `temporality = bitemporal`
+note: required by a bound in `Node::<T>::tx_start`
+  --> $WORKSPACE/crates/parallax/src/snapshot.rs
+   |
+   | impl<T: Entity> Node<T> {
+...
+   |     pub fn tx_start(&self) -> Timestamp
+   |     where
+   |         T::FrameworkOwned: Temporal,
+   |                            ^^^^^^^^ required by this bound in `Node::<T>::tx_start`
+
+error[E0277]: this method reads or selects a milestone, and the entity is not temporal
+  --> ui/a_node_reads_only_the_endpoints_its_entity_declares.rs:20:20
+   |
+20 |     let _ = wallet.temporal_pin();
+   |                    ^^^^^^^^^^^^ an entity without `temporality = transaction_time` or `bitemporal`
+   |
+   = help: the trait `parallax::__private::Temporal` is not implemented for `parallax::__private::UnversionedNontemporal`
+   = note: an entity declares its temporality in its header: `temporality = bitemporal`
+note: required by a bound in `Node::<T>::temporal_pin`
+  --> $WORKSPACE/crates/parallax/src/snapshot.rs
+   |
+   | impl<T: Entity> Node<T> {
+...
+   |     pub fn temporal_pin(&self) -> TemporalPin
+   |     where
+   |         T::FrameworkOwned: Temporal,
+   |                            ^^^^^^^^ required by this bound in `Node::<T>::temporal_pin`
+
+error[E0277]: this method reads or selects Valid Time, and the entity is not bitemporal
+  --> ui/a_node_reads_only_the_endpoints_its_entity_declares.rs:21:21
+   |
+21 |     let _ = balance.valid_end();
+   |                     ^^^^^^^^^ an entity without `temporality = bitemporal`
+   |
+   = help: the trait `parallax::__private::Bitemporal` is not implemented for `parallax::__private::TransactionTimeIntervals`
+   = note: an entity declares Valid Time in its header: `temporality = bitemporal`
+note: required by a bound in `Node::<T>::valid_end`
+  --> $WORKSPACE/crates/parallax/src/snapshot.rs
+   |
+   | impl<T: Entity> Node<T> {
+...
+   |     pub fn valid_end(&self) -> TemporalBound
+   |     where
+   |         T::FrameworkOwned: Bitemporal,
+   |                            ^^^^^^^^^^ required by this bound in `Node::<T>::valid_end`
