@@ -146,19 +146,17 @@ async fn a_reservation_statement_cancelled_inside_its_budget_reports_the_cancell
         NeutralType::String,
     );
     let cancelling = async {
-        eventually("the reservation statement running", || async {
+        eventually("the reservation sleeping in Postgres", || async {
             database
                 .query(&format!(
-                    "select 1 from pg_stat_activity where pid = {pid} and state = 'active'"
+                    "select pg_cancel_backend(pid) from pg_stat_activity \
+                     where pid = {pid} and wait_event = 'PgSleep'"
                 ))
                 .await
-                .len()
-                == 1
+                .first()
+                .is_some_and(|row| row[0].as_deref() == Some("t"))
         })
         .await;
-        database
-            .query(&format!("select pg_cancel_backend({pid})"))
-            .await;
     };
     let (refused, ()) = tokio::join!(sleeping, cancelling);
     let Some(PortError::Database(error)) = refused.err() else {
@@ -170,7 +168,8 @@ async fn a_reservation_statement_cancelled_inside_its_budget_reports_the_cancell
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+// Keep the connection driver from finishing setup within the first poll.
+#[tokio::test]
 async fn a_reservation_connection_still_in_setup_when_the_runtime_closes_is_refused() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
