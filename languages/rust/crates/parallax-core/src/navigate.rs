@@ -304,8 +304,15 @@ impl<'m> Scope<'m> {
             .key_members()
             .map(|member| root.member(member).name())
             .eq([correlated]);
+        // An index names only its declaring entity's own attributes, so the
+        // target and its ancestors declare every one over attributes it has.
+        let lineage = std::iter::successors(Some(target), |entity| {
+            entity
+                .inheritance()
+                .and_then(|inheritance| inheritance.parent())
+        });
         keyed
-            || root.indices().any(|index| {
+            || lineage.flat_map(|entity| entity.indices()).any(|index| {
                 index.unique()
                     && index
                         .attributes()
