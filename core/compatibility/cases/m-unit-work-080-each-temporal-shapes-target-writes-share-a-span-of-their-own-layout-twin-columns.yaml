@@ -1,5 +1,5 @@
 model: models/unchanged-milestone-layout-twin-columns.yaml
-tags: [m-unit-work, m-sql, m-temporal-write, m-concurrency, audit-only, bitemporal, temporal, scenario, target-write, layout-twin, columns, slice-snapshot-1]
+tags: [m-unit-work, m-value-object, m-sql, m-temporal-write, m-concurrency, audit-only, bitemporal, temporal, scenario, target-write, layout-twin, columns, slice-snapshot-1]
 shape: scenario
 compileEligibility:
   mode: run-only
