@@ -153,7 +153,10 @@ impl TestDatabase {
         self.control
             .simple_query(sql)
             .await
-            .unwrap_or_else(|error| failed("the control query failed", error))
+            .unwrap_or_else(|error| match error.as_db_error() {
+                Some(refused) => failed("the control query failed", refused),
+                None => failed("the control query failed", error),
+            })
             .into_iter()
             .filter_map(|message| match message {
                 SimpleQueryMessage::Row(row) => Some(
