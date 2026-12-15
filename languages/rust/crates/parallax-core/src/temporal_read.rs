@@ -229,12 +229,6 @@ pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, member: MemberPosition) ->
     axis_members(entity).any(|axis| axis.start == member || axis.end == member)
 }
 
-/// Whether `member` of `entity` is the end of one of its As-Of Axes, which
-/// a cell holds as a bound.
-pub(crate) fn is_end(entity: EntityMetadata<'_>, member: MemberPosition) -> bool {
-    axis_members(entity).any(|axis| axis.end == member)
-}
-
 /// The intervals of a milestone of `entity`, each As-Of Axis's as
 /// `interval` reads it: none for an entity with no As-Of Axis.
 ///

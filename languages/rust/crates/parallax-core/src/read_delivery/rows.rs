@@ -8,9 +8,7 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
 use crate::port::{CellError, PortError, ResultSetRow};
-use crate::temporal_read::{
-    self, TemporalBound, TemporalInterval, TemporalIntervals, is_end, is_endpoint,
-};
+use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
 use crate::value::{EntityRow, StoredValue, Value};
 use crate::value_types::ConversionError;
 
@@ -191,7 +189,7 @@ impl<'f> FetchedRow<'f> {
     /// Whether `member`'s stored value is one it admits, an axis end's as
     /// a bound.
     fn admitted(&self, member: MemberPosition) -> Result<(), InvalidCell> {
-        if is_end(self.entity, member) {
+        if self.entity.ends_as_of_axis(self.entity.member(member)) {
             self.bound(member).map(drop)
         } else {
             self.validated(member).map(drop)
@@ -244,7 +242,7 @@ pub(super) fn stored_cell(
     cell: usize,
     (entity, member): (EntityMetadata<'_>, MemberPosition),
 ) -> Result<StoredValue, CellError> {
-    if is_end(entity, member) {
+    if entity.ends_as_of_axis(entity.member(member)) {
         Ok(row
             .temporal_bound(cell)?
             .map_or(StoredValue::Value(Value::Null), StoredValue::TemporalBound))

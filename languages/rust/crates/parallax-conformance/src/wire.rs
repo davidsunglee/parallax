@@ -58,12 +58,9 @@ pub(crate) fn cell(
     attribute: AttributeMetadata<'_>,
     literal: &JsonValue,
 ) -> Option<Cell> {
-    let ends_an_axis = entity
-        .as_of_axes()
-        .any(|axis| axis.end().name() == attribute.name());
     match literal {
         JsonValue::Null => Some(Cell::Value(Value::Null)),
-        literal if ends_an_axis => end(literal).map(Cell::End),
+        literal if entity.ends_as_of_axis(attribute) => end(literal).map(Cell::End),
         literal => value(attribute.neutral_type(), literal).map(Cell::Value),
     }
 }

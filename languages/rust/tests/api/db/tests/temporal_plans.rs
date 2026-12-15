@@ -81,12 +81,18 @@ async fn connect(database: &TestDatabase) -> parallax::ScopedDatabase {
 
 /// The statement the database's one adapter session ran last, or is
 /// running while it waits on a lock.
+///
+/// The server keeps a session's query and state from the first read of
+/// `pg_stat_activity` until the control transaction ends, but reads its
+/// wait event live, so each call discards that snapshot and a waiting
+/// statement must also be the active one.
 async fn last_statement(database: &TestDatabase, waiting: bool) -> Option<String> {
+    database.query("select pg_stat_clear_snapshot()").await;
     database
         .query(&format!(
             "select query from pg_stat_activity where datname = current_database() \
              and pid <> pg_backend_pid() and backend_type = 'client backend' \
-             and (wait_event_type = 'Lock') = {waiting}"
+             and (wait_event_type = 'Lock' and state = 'active') is {waiting}"
         ))
         .await
         .into_iter()
