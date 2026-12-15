@@ -732,7 +732,8 @@ async fn a_shared_table_protects_an_object_whatever_its_concrete_and_concrete_ta
 }
 
 /// A table-per-concrete-subtype family whose root declares a unique index,
-/// and a table-per-hierarchy family whose concrete subtype declares one.
+/// and a table-per-hierarchy family whose concrete subtype and dormant
+/// abstract subtype each declare one.
 const FAMILY_INDICES: &str = r"
 entities:
   - name: Rate
@@ -776,11 +777,19 @@ entities:
       - { name: ticker, type: string, maxLength: 8, nullable: true }
     indices:
       - { name: stock_ticker, attributes: [ticker] }
+  - name: Bond
+    namespace: parallax.compatibility
+    inheritance:
+      role: abstract-subtype
+      parent: parallax.compatibility.Instrument
+    attributes:
+      - { name: coupon, type: 'numeric(18,4)', nullable: true }
+    indices:
+      - { name: bond_coupon, attributes: [coupon] }
 ";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_table_of_a_family_carries_the_indices_its_rows_entities_and_their_ancestors_declare()
-{
+async fn each_table_of_a_family_carries_the_indices_of_every_entity_it_stores_columns_for() {
     let model = parallax_descriptor::from_yaml(FAMILY_INDICES).unwrap();
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database.create_tables(&model, default_binding()).await;
@@ -790,7 +799,7 @@ async fn each_table_of_a_family_carries_the_indices_its_rows_entities_and_their_
              where indexname like 'pxi\\_%' order by 1",
         )
         .await;
-    let columns: Vec<(&str, &str)> = held
+    let columns: BTreeSet<(&str, &str)> = held
         .iter()
         .map(|row| {
             let definition = row[2].as_deref().unwrap();
@@ -802,11 +811,12 @@ async fn each_table_of_a_family_carries_the_indices_its_rows_entities_and_their_
         .collect();
     assert_eq!(
         columns,
-        [
+        BTreeSet::from([
             ("deposit_rate", "(amount, out_z, thru_z)"),
+            ("instrument", "(coupon, out_z, thru_z)"),
             ("instrument", "(ticker, out_z, thru_z)"),
             ("loan_rate", "(amount, out_z, thru_z)"),
-        ]
+        ])
     );
     let connection = connection(&database).await;
     let current = "'2026-01-01Z', 'infinity', '2026-01-01Z', 'infinity'";
