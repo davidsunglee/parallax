@@ -22,9 +22,11 @@ pub struct Badge {
     pub code: String,
 }
 
+/// An entity whose rows carry a unique name.
 #[derive(Entity, Debug, Clone)]
 #[parallax(table = "wg_owner")]
 #[parallax(one_to_many(badges: Badge, join(id = owner_id)))]
+#[parallax(index("wg_owner_name", attributes(name), unique))]
 pub struct Owner {
     #[parallax(primary_key)]
     pub id: i64,
@@ -207,12 +209,20 @@ async fn a_later_replacement_of_a_deleted_row_follows_every_write_authored_befor
     assert_eq!(rows(&database, "wg_badge").await, ["10 1 c", "11 1 d"]);
 }
 
-/// Owner 1 and its badges deleted, badge 10 inserted again, then `between`
-/// written over a second owner before owner 1 is inserted again.
-async fn replace_around(between: Verb) -> (TestDatabase, Vec<String>) {
+/// Beside owners 2 `lin` and 3 `kim`, owner 1 and its badges deleted,
+/// badge 10 inserted again under `badge_owner`, then `between` written over
+/// owner 2 before owner 1 is inserted again as `name`.
+async fn replace_around(
+    between: Verb,
+    badge_owner: i64,
+    name: &str,
+) -> (TestDatabase, Vec<String>) {
     let (database, db) = database().await;
     database
-        .query("insert into px.wg_owner (id, name) values (2, 'lin'); delete from px.write_log")
+        .query(
+            "insert into px.wg_owner (id, name) values (2, 'lin'), (3, 'kim'); \
+             delete from px.write_log",
+        )
         .await;
     db.transact(async |tx| {
         let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
@@ -222,7 +232,7 @@ async fn replace_around(between: Verb) -> (TestDatabase, Vec<String>) {
             tx.delete(&badge).await?;
         }
         tx.delete(&owner).await?;
-        tx.insert(badge(10, 1, "c")).await?;
+        tx.insert(badge(10, badge_owner, "c")).await?;
         match between {
             Verb::Amend => {
                 tx.amend(other.edit(|o| o.name.set("grace".to_owned())))
@@ -232,7 +242,7 @@ async fn replace_around(between: Verb) -> (TestDatabase, Vec<String>) {
         }
         tx.insert(Owner {
             id: 1,
-            name: "ada".to_owned(),
+            name: name.to_owned(),
         })
         .await?;
         Ok::<_, AppError>(())
@@ -240,7 +250,10 @@ async fn replace_around(between: Verb) -> (TestDatabase, Vec<String>) {
     .await
     .unwrap();
     let logged = logged_writes(&database).await;
-    assert_eq!(rows(&database, "wg_badge").await, ["10 1 c"]);
+    assert_eq!(
+        rows(&database, "wg_badge").await,
+        [format!("10 {badge_owner} c")]
+    );
     (database, logged)
 }
 
@@ -252,7 +265,7 @@ enum Verb {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_across_an_update() {
-    let (database, logged) = replace_around(Verb::Amend).await;
+    let (database, logged) = replace_around(Verb::Amend, 1, "ada").await;
     assert_eq!(
         logged,
         [
@@ -263,13 +276,16 @@ async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_
             "update px.wg_owner set name = $1 where id = $2",
         ]
     );
-    assert_eq!(rows(&database, "wg_owner").await, ["1 ada", "2 grace"]);
+    assert_eq!(
+        rows(&database, "wg_owner").await,
+        ["1 ada", "2 grace", "3 kim"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_across_a_deletion()
 {
-    let (database, logged) = replace_around(Verb::Delete).await;
+    let (database, logged) = replace_around(Verb::Delete, 1, "ada").await;
     let deleted = "delete from px.wg_owner where id = $1";
     assert_eq!(
         logged,
@@ -281,7 +297,45 @@ async fn a_replacement_of_a_referenced_row_precedes_its_referencing_replacement_
             deleted,
         ]
     );
-    assert_eq!(rows(&database, "wg_owner").await, ["1 ada"]);
+    assert_eq!(rows(&database, "wg_owner").await, ["1 ada", "3 kim"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_follows_an_update_releasing_its_unique_value_past_an_unrelated_replacement()
+{
+    let (database, logged) = replace_around(Verb::Amend, 2, "lin").await;
+    assert_eq!(
+        logged,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            "delete from px.wg_owner where id = $1",
+            "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)",
+            "update px.wg_owner set name = $1 where id = $2",
+            "insert into px.wg_owner(id, name) values ($1, $2)",
+        ]
+    );
+    assert_eq!(
+        rows(&database, "wg_owner").await,
+        ["1 lin", "2 grace", "3 kim"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_follows_a_deletion_releasing_its_unique_value_past_an_unrelated_replacement()
+{
+    let (database, logged) = replace_around(Verb::Delete, 3, "lin").await;
+    let deleted = "delete from px.wg_owner where id = $1";
+    assert_eq!(
+        logged,
+        [
+            "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
+            deleted,
+            "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)",
+            deleted,
+            "insert into px.wg_owner(id, name) values ($1, $2)",
+        ]
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 lin", "3 kim"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
