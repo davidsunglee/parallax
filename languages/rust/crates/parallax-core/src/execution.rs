@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
-use crate::database_binding::{Binding, ResolvedBinding, resolve};
+use crate::database_binding::{Binding, ResolvedBinding, TemporalConstraintNames, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, SequencedKey};
@@ -33,7 +33,7 @@ use crate::unit_work::{
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
 use crate::version::Version;
-use crate::write_payload::{member_bound, member_value, observed_version};
+use crate::write_payload::{member_bound, member_value, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -708,17 +708,24 @@ impl TxnAttempt {
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
     /// Write Group by Write Group, completing each group's writes once every
-    /// one of its steps met its count and before a later group runs. A planning
-    /// refusal leaves the attempt open. Failed or abandoned execution dooms it.
+    /// one of its steps met its count and before a later group runs. A
+    /// planning refusal leaves the attempt open, but for a close the
+    /// attempt's instant cannot follow, which no later flush of the attempt
+    /// could plan either. Failed or abandoned execution dooms it.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
-        let plan = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model(), instant)?,
+        let planned = match self.unit_of_work() {
+            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model(), instant),
             _ => return Ok(()),
         };
+        let plan = planned.inspect_err(|refused| {
+            if refused.as_temporal_conflict().is_some() {
+                self.doom(refused.clone());
+            }
+        })?;
         self.in_flight(self.run(runtime, &plan), |_| true).await
     }
 
@@ -758,12 +765,16 @@ impl TxnAttempt {
             binds(template.write_placeholders(), &inputs),
         );
         let statements = [statement];
+        let overlap = |failure| recognized(failure, runtime, entity);
         if !shape.returns_ordinals() {
-            let affected: Vec<u64> = call(self.connection(), &statements, Pace::InOrder).await?;
+            let affected: Vec<u64> = call(self.connection(), &statements, Pace::InOrder)
+                .await
+                .map_err(overlap)?;
             return enforce(entity, steps, affected[0]);
         }
-        let returned: Vec<Box<dyn ResultSet>> =
-            call(self.connection(), &statements, Pace::InOrder).await?;
+        let returned: Vec<Box<dyn ResultSet>> = call(self.connection(), &statements, Pace::InOrder)
+            .await
+            .map_err(overlap)?;
         ordinal_counts(returned[0].as_ref(), steps.len())?
             .into_iter()
             .zip(steps)
@@ -823,6 +834,46 @@ impl TxnAttempt {
     async fn finish(&mut self, end: TransactionEnd) -> Result<(), Error> {
         let connection = self.connection.take().unwrap_or_else(|| unreachable!());
         connection.finish(end).await.map(drop).map_err(Error::from)
+    }
+}
+
+/// `failure`, a statement writing `entity`'s rows failed with, marked as a
+/// temporal overlap where the database reports it as the dialect's
+/// exclusion violation of the exclusion the binding names on the very
+/// table the statement wrote, and unchanged otherwise.
+fn recognized(failure: Error, runtime: &Runtime, entity: EntityMetadata<'_>) -> Error {
+    let binding = runtime.binding();
+    let table = entity.mapping().and_then(|mapping| {
+        binding.table(
+            runtime
+                .model()
+                .entity_by_id(mapping.table().mapping_owner()),
+        )
+    });
+    let overlap = failure
+        .as_database_error()
+        .zip(table)
+        .is_some_and(|(database, table)| {
+            let exclusion = table
+                .temporal_constraint_names()
+                .map(TemporalConstraintNames::exclusion);
+            let same_table = database.constraint_table().is_some_and(|physical| {
+                physical.name() == table.name()
+                    && table
+                        .qualifier()
+                        .last()
+                        .is_none_or(|schema| schema == physical.schema())
+            });
+            database
+                .native_code()
+                .is_some_and(|code| binding.dialect().reports_exclusion_violation(code))
+                && exclusion.is_some_and(|exclusion| database.constraint() == Some(exclusion))
+                && same_table
+        });
+    if overlap {
+        failure.temporal_overlap()
+    } else {
+        failure
     }
 }
 
@@ -921,12 +972,12 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
         let step = &self.steps[row];
         match *input {
             WriteInput::Member(member) => member_value(self.entity, step, member),
-            WriteInput::ObservedVersion => observed_version(self.entity, step),
+            WriteInput::Starting => starting(self.entity, step),
         }
     }
 
     /// Each step's endpoint, where `input` names an As-Of Axis endpoint of
-    /// the milestones the steps open.
+    /// the milestones the steps open or close.
     fn temporal_bounds(&self, input: &WriteInput) -> Option<Vec<TemporalBound>> {
         match *input {
             WriteInput::Member(member) => self
@@ -934,7 +985,7 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
                 .iter()
                 .map(|step| member_bound(self.entity, step, member))
                 .collect(),
-            WriteInput::ObservedVersion => None,
+            WriteInput::Starting => None,
         }
     }
 

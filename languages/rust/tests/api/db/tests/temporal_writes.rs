@@ -492,8 +492,12 @@ async fn storage_refuses_a_milestone_overlapping_or_duplicating_the_history_it_h
         .unwrap_err();
     let detail = duplicate.as_database_error().unwrap();
     assert_eq!(
-        (duplicate.kind(), detail.native_code()),
-        (ErrorKind::Database, Some("23505"))
+        (
+            duplicate.kind(),
+            detail.native_code(),
+            duplicate.is_temporal_overlap()
+        ),
+        (ErrorKind::Database, Some("23505"), false)
     );
     let overlapping = db
         .transact(async |tx| {
@@ -507,8 +511,12 @@ async fn storage_refuses_a_milestone_overlapping_or_duplicating_the_history_it_h
         .unwrap_err();
     let detail = overlapping.as_database_error().unwrap();
     assert_eq!(
-        (overlapping.kind(), detail.native_code()),
-        (ErrorKind::Database, Some("23P01"))
+        (
+            overlapping.kind(),
+            detail.native_code(),
+            overlapping.is_temporal_overlap()
+        ),
+        (ErrorKind::Database, Some("23P01"), true)
     );
     assert!(
         detail

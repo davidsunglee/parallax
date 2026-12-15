@@ -1,15 +1,20 @@
 //! Temporal writes: the Valid-Time window a write states, judged against
-//! its entity's temporality, and the expansion that stamps every milestone
-//! a write opens.
+//! its entity's temporality, what composed writes do to an object's
+//! coverage, and the expansion of that transform over the milestones it
+//! reaches into steps.
 
 mod expansion;
+mod transform;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Temporality};
 use crate::temporal_read::{TemporalBound, TemporalInterval};
 use crate::value_types::Timestamp;
 
-pub(crate) use expansion::opening;
+pub(crate) use expansion::{
+    ExpansionRole, Predecessor, TEMPORAL_CONFLICT, TemporalWrite, expand, opening,
+};
+pub(crate) use transform::{CoverageTransform, Incompatible, SegmentEffect};
 
 /// A new lineage an insertion of a temporal entity opens, before the
 /// attempt's Transaction Instant is known: the Valid-Time window its author

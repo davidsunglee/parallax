@@ -5,15 +5,15 @@
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, IndexMetadata};
 use crate::planned_step::{
-    ChangeKind, EffectShape, EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep,
-    SettledWrite, WriteEffects,
+    EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
 };
-use crate::temporal_write::opening;
+use crate::temporal_write::{ExpansionRole, Predecessor, TemporalWrite, expand, opening};
 use crate::value::ObjectKey;
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
-use super::{PendingWrite, UnitOfWork};
+use super::ownership::WriteOwnership;
+use super::{Change, PendingWrite, TemporalChange, UnitOfWork};
 
 impl UnitOfWork {
     /// Settles every buffered write into the flush's Write Plan, draining
@@ -21,39 +21,38 @@ impl UnitOfWork {
     /// first, and a refusal of one leaves the buffer as it was, so the
     /// caller may supersede the update with a delete. Only once coalescing
     /// has left the writes that survive is `instant` read, and only where
-    /// one of them opens a lineage, which every milestone the plan opens
-    /// takes.
+    /// one of them opens or closes a milestone, each of which takes it.
+    ///
+    /// # Errors
+    ///
+    /// `version-exhausted` as above, and the `temporal-conflict` of a close
+    /// `instant` cannot follow, which leaves the buffer drained.
     pub(crate) fn plan(
         &mut self,
         model: &DomainModel,
-        instant: impl FnOnce() -> Timestamp,
+        instant: impl Fn() -> Timestamp,
     ) -> Result<WritePlan, Error> {
         for write in &mut self.pending {
             let entity = model.entity_by_id(write.key.entity());
-            if write.change == ChangeKind::Update {
+            if write.change == Change::Update && write.temporal.is_none() {
                 advance(entity, write)?;
             }
-            write.hands_unique_value = hands_unique_value(entity, write.shape());
+            write.hands_unique_value = hands_unique_value(entity, write);
         }
         let units = memberships(self.pending.drain(..));
-        let instant = units
-            .iter()
-            .flatten()
-            .any(|write| write.opens.is_some())
-            .then(instant);
         let same_row = |left: &ObjectKey, right: &ObjectKey| same_row(model, left, right);
-        let groups: Vec<WriteGroup> = phases(
+        let groups = phases(
             units,
             |unit| model.entity_by_id(unit[0].key.entity()).referential_rank(),
             same_row,
         )
         .into_iter()
         .flat_map(|phase| groups(phase, same_row))
-        .map(|units| WriteGroup::of(model, units, instant))
-        .collect();
+        .map(|units| WriteGroup::of(model, units, (&instant, &self.ownership)))
+        .collect::<Result<Vec<WriteGroup>, Error>>()?;
         self.planned += groups
             .iter()
-            .map(|group| group.steps.len() as u64)
+            .map(|group| group.write_count() as u64)
             .sum::<u64>();
         Ok(WritePlan { groups })
     }
@@ -74,9 +73,9 @@ impl WritePlan {
     }
 }
 
-/// Writes that run and complete together: their steps, one each, the spans
-/// of adjacent steps each statement submits, and what each write's success
-/// publishes.
+/// Writes that run and complete together: their steps, every effect before
+/// every insert and each write's own in order, the spans of adjacent steps
+/// each statement submits, and what each write's success publishes.
 #[derive(Debug)]
 pub(crate) struct WriteGroup {
     steps: Box<[PlannedStep]>,
@@ -85,43 +84,53 @@ pub(crate) struct WriteGroup {
 }
 
 impl WriteGroup {
-    /// The group of `units`, in order, each write settled with `instant`,
-    /// the attempt's Transaction Instant where one of the plan's writes
-    /// opens a lineage. A membership and a barrier are each a span of their
-    /// own; any other write joins the span before it where that span's
-    /// writes are of its entity and shape and take another.
-    fn of(model: &DomainModel, units: Vec<Unit>, instant: Option<Timestamp>) -> Self {
-        let mut steps: Vec<PlannedStep> = Vec::new();
-        let mut spans: Vec<EffectSpan> = Vec::new();
-        let mut effects: Vec<WriteEffects> = Vec::new();
-        let mut open = false;
+    /// The group of `units`, in order, each write settled with the
+    /// attempt's Transaction Instant and what its completed writes left. A
+    /// membership and a barrier are each a span of their own; any other
+    /// step joins the span before it where that span's steps are of its
+    /// entity and shape and take another.
+    fn of(
+        model: &DomainModel,
+        units: Vec<Unit>,
+        settled_by: (&dyn Fn() -> Timestamp, &WriteOwnership),
+    ) -> Result<Self, Error> {
+        let mut effects = Laid::default();
+        let mut inserts = Laid::default();
+        let mut published = Vec::new();
         for unit in units {
-            let start = steps.len();
             let membership = unit.len() > 1;
             let alone = membership || unit[0].keeps_place();
-            let like = open && !alone && {
-                let previous = &steps[start - 1];
-                previous.entity() == unit[0].key.entity() && previous.shape() == unit[0].shape()
-            };
+            let (mut opening, mut affecting) = (Vec::new(), Vec::new());
             for write in unit {
                 let entity = model.entity_by_id(write.key.entity());
-                let (settled, published) = settle(entity, write, instant).into_parts();
-                steps.extend(settled);
-                effects.push(published);
+                let (steps, effect) = settle(entity, write, settled_by)?.into_parts();
+                published.push(effect);
+                let (opened, affected): (Vec<_>, Vec<_>) = steps
+                    .into_iter()
+                    .partition(|step| step.kind() == StepKind::Insert);
+                opening.extend(opened);
+                affecting.extend(affected);
             }
-            match spans.last_mut() {
-                Some(span) if like => {
-                    *span = EffectSpan::new(span.steps().start..steps.len(), false);
-                }
-                _ => spans.push(EffectSpan::new(start..steps.len(), membership)),
-            }
-            open = !alone;
+            effects.lay(affecting, membership, alone);
+            inserts.lay(opening, membership, alone);
         }
-        Self {
-            steps: steps.into(),
-            spans: spans.into(),
-            effects: effects.into(),
-        }
+        let offset = effects.steps.len();
+        let spans = effects
+            .spans
+            .into_iter()
+            .chain(inserts.spans.into_iter().map(|span| {
+                let steps = span.steps();
+                EffectSpan::new(
+                    steps.start + offset..steps.end + offset,
+                    span.is_membership(),
+                )
+            }))
+            .collect();
+        Ok(Self {
+            steps: effects.steps.into_iter().chain(inserts.steps).collect(),
+            spans,
+            effects: published.into(),
+        })
     }
 
     pub(crate) fn spans(&self) -> &[EffectSpan] {
@@ -133,8 +142,10 @@ impl WriteGroup {
         &self.steps[span.steps()]
     }
 
-    pub(super) fn step_count(&self) -> usize {
-        self.steps.len()
+    /// How many writes the group settles, each completing with it, whatever
+    /// number of steps it took.
+    pub(super) fn write_count(&self) -> usize {
+        self.effects.len()
     }
 
     /// What the group's success publishes, write by write.
@@ -146,6 +157,50 @@ impl WriteGroup {
 /// A buffered write alone, or the writes of one membership, which share one
 /// step's statement and owe one count together.
 type Unit = Vec<PendingWrite>;
+
+/// Steps of one kind of a group laid out in order, with the spans that
+/// submit them, and whether the last span takes another step.
+#[derive(Default)]
+struct Laid {
+    steps: Vec<PlannedStep>,
+    spans: Vec<EffectSpan>,
+    open: bool,
+}
+
+impl Laid {
+    /// Lays out the steps of one unit: a membership's as one span, and any
+    /// other's each joining the span before it where that span takes
+    /// another step of its entity and shape. A unit standing `alone` joins
+    /// no span before it, and none after it joins its own.
+    fn lay(&mut self, steps: Vec<PlannedStep>, membership: bool, alone: bool) {
+        if steps.is_empty() {
+            return;
+        }
+        if membership {
+            let start = self.steps.len();
+            self.steps.extend(steps);
+            self.spans
+                .push(EffectSpan::new(start..self.steps.len(), true));
+            self.open = false;
+            return;
+        }
+        let mut joins = self.open && !alone;
+        for step in steps {
+            let like = joins
+                && self.steps.last().is_some_and(|previous| {
+                    previous.entity() == step.entity() && previous.shape() == step.shape()
+                });
+            self.steps.push(step);
+            let end = self.steps.len();
+            match self.spans.last_mut() {
+                Some(span) if like => *span = EffectSpan::new(span.steps().start..end, false),
+                _ => self.spans.push(EffectSpan::new(end - 1..end, false)),
+            }
+            joins = true;
+        }
+        self.open = !alone;
+    }
+}
 
 /// `writes`, in the order their verbs admitted them, each run of adjacent
 /// writes that collapse with one another one membership, unless it is a run
@@ -194,7 +249,7 @@ fn phases(
     let mut region: [Vec<Unit>; 3] = Default::default();
     for unit in units {
         let phase = match unit[0].change {
-            ChangeKind::Insert
+            Change::Insert
                 if region[2]
                     .iter()
                     .flatten()
@@ -203,9 +258,9 @@ fn phases(
                 close(std::mem::take(&mut region));
                 0
             }
-            ChangeKind::Insert => 0,
-            ChangeKind::Update => 1,
-            ChangeKind::Delete => 2,
+            Change::Insert => 0,
+            Change::Update => 1,
+            Change::Delete => 2,
         };
         region[phase].push(unit);
     }
@@ -235,16 +290,19 @@ fn groups(phase: Vec<Unit>, same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool) -
         })
 }
 
-/// The write of an object of `entity` settled: its one step, its shortfall
-/// classified by its authority and gate, an opening stamped as a milestone
-/// opened at `instant`, and what its success publishes: the version a
-/// versioned update carries the state it starts from to, the object a
-/// deletion removes, or the milestone an opening stores.
+/// The write of an object of `entity` settled. A temporal object's write
+/// a read observed expands over the milestones it observed, each owned
+/// where the attempt opened it and still holds it, at the attempt's
+/// Transaction Instant. Any other write takes one step, its shortfall
+/// classified by its authority and gate and an opening stamped as a
+/// milestone opened at that instant, and publishes the version a versioned
+/// update carries the state it starts from to, the object a deletion
+/// removes, or the milestone an opening stores.
 fn settle(
     entity: EntityMetadata<'_>,
     write: PendingWrite,
-    instant: Option<Timestamp>,
-) -> SettledWrite {
+    (instant, ownership): (&dyn Fn() -> Timestamp, &WriteOwnership),
+) -> Result<SettledWrite, Error> {
     let PendingWrite {
         key,
         change,
@@ -252,51 +310,93 @@ fn settle(
         row,
         authority,
         opens,
+        temporal,
         ..
     } = write;
-    let row = match opens {
-        Some(lineage) => opening(
-            row,
-            lineage,
-            instant.unwrap_or_else(|| unreachable!("a plan opening a lineage reads its instant")),
+    if let Some(TemporalChange {
+        transform,
+        observed,
+    }) = &temporal
+    {
+        let last = observed.len() - 1;
+        let predecessors: Vec<Predecessor<'_>> = observed
+            .iter()
+            .enumerate()
+            .map(|(index, row)| Predecessor {
+                row,
+                role: if index == last {
+                    ExpansionRole::Coverage
+                } else {
+                    ExpansionRole::Validation
+                },
+                owned: ownership.owns(&key, row.intervals().unwrap_or_else(|| unreachable!())),
+            })
+            .collect();
+        let write = TemporalWrite {
+            key: &key,
+            transform,
+            gate,
+            instant,
+        };
+        return expand(entity, &write, &predecessors);
+    }
+    let on_shortfall = authority.shortfall(gate.is_some());
+    let step = match change {
+        Change::Insert => PlannedStep::insert(
+            key.clone(),
+            match opens {
+                Some(lineage) => opening(row, lineage, instant()),
+                None => row,
+            },
         ),
-        None => row,
+        Change::Update => {
+            PlannedStep::update(key.clone(), gate, row, authority.version(), on_shortfall)
+        }
+        Change::Delete => PlannedStep::delete(key.clone(), gate, authority.version(), on_shortfall),
     };
     let effects = match change {
-        ChangeKind::Insert => row
+        Change::Insert => step
+            .row()
             .intervals()
             .map_or_else(WriteEffects::default, |opened| {
-                WriteEffects::opened(MilestoneTarget::of(key.clone(), opened))
+                WriteEffects::temporal(
+                    vec![(MilestoneTarget::of(key.clone(), opened), *opened)],
+                    Vec::new(),
+                    Vec::new(),
+                )
             }),
-        ChangeKind::Update => authority
+        Change::Update => authority
             .version()
             .zip(
                 entity
                     .version_member()
-                    .and_then(|member| row.get(member))
+                    .and_then(|member| step.row().get(member))
                     .and_then(Version::of),
             )
             .map_or_else(WriteEffects::default, |(start, next)| {
-                WriteEffects::advanced(ObjectStateKey::new(key.clone(), start), next)
+                WriteEffects::advanced(ObjectStateKey::versioned(key.clone(), start), next)
             }),
-        ChangeKind::Delete => WriteEffects::destroyed(key.clone()),
+        Change::Delete => WriteEffects::destroyed(key.clone()),
     };
-    let on_shortfall = authority.shortfall(gate.is_some());
-    let step = PlannedStep::new(key, (change, gate), row, authority.version(), on_shortfall);
-    SettledWrite::new(vec![step], effects)
+    Ok(SettledWrite::new(vec![step], effects))
 }
 
-/// Whether a write of `shape` to an object of `entity` assigns a member of
-/// a unique key other than the primary key.
-fn hands_unique_value(entity: EntityMetadata<'_>, shape: EffectShape<'_>) -> bool {
-    shape.change == ChangeKind::Update
-        && entity
-            .indices()
-            .filter(IndexMetadata::unique)
-            .flat_map(|index| index.attributes())
-            .filter(|attribute| !attribute.is_primary_key())
-            .filter_map(|attribute| entity.member_named(attribute.name()))
-            .any(|member| shape.stated.contains(member))
+/// Whether `write` to an object of `entity` is an update assigning a member
+/// of a unique key other than the primary key, its own or one an ancestor
+/// declares.
+fn hands_unique_value(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool {
+    write.change == Change::Update
+        && std::iter::successors(Some(entity), |entity| {
+            entity
+                .inheritance()
+                .and_then(|inheritance| inheritance.parent())
+        })
+        .flat_map(|declaring| declaring.indices())
+        .filter(IndexMetadata::unique)
+        .flat_map(|index| index.attributes())
+        .filter(|attribute| !attribute.is_primary_key())
+        .filter_map(|attribute| entity.member_named(attribute.name()))
+        .any(|member| write.row.members().contains(member))
 }
 
 /// Whether `left` and `right` key one stored row: the same key of one

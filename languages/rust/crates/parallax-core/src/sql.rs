@@ -15,7 +15,7 @@ use crate::database_binding::ResolvedBinding;
 use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityId, MemberPosition};
 use crate::object_query::{MemberSortKey, TemporalSelections};
-use crate::planned_step::{ChangeKind, PlannedStep};
+use crate::planned_step::{PlannedStep, StepKind};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
 pub(crate) use crate::storage_layout::MappedConcrete;
@@ -49,24 +49,33 @@ pub(crate) enum StatementShape {
         stated: MemberMask,
         rows: Rows,
     },
-    /// Assigns these members of the rows it addresses.
+    /// Assigns members of the rows it addresses.
     Update {
         entity: EntityId,
-        stated: MemberMask,
+        assigned: Assigned,
         address: Address,
     },
     /// Removes the rows it addresses.
     Delete { entity: EntityId, address: Address },
     /// Applies like keyed effects with one source row each, joined to the
-    /// rows they address on the whole key and, where they gate, on the
-    /// version member: an update assigning these members, or a deletion
-    /// where it assigns none. It answers the source row of each row it
-    /// changed or removed.
+    /// rows they address on the whole key, on a milestone's axis ends where
+    /// they address `milestone`s, and where they gate, on the gate member:
+    /// an update making these assignments, or a deletion where it makes
+    /// none. It answers the source row of each row it changed or removed.
     GroupedEffect {
         entity: EntityId,
-        assigned: Option<MemberMask>,
+        assigned: Option<Assigned>,
         gate: Option<MemberPosition>,
+        milestone: bool,
     },
+}
+
+/// What an update assigns: each of these members a value, or each its own
+/// stored value, as a guard proves its row without changing it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Assigned {
+    Values(MemberMask),
+    Itself(MemberMask),
 }
 
 /// The lock a read takes on the rows it selects.
@@ -106,8 +115,12 @@ pub(crate) enum Rows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Address {
     /// The row a key addresses, where the version member a gate names holds
-    /// the version the write observed.
+    /// the version the write starts from.
     Key { gate: Option<MemberPosition> },
+    /// The milestone a key and its end on each As-Of Axis address, where
+    /// the Transaction-Time start member a gate names holds the start the
+    /// write observed.
+    Milestone { gate: Option<MemberPosition> },
     /// The rows a set of keys addresses, bound as an array of the key
     /// column's values: formation accepts an entity of one key member.
     Keys,
@@ -153,30 +166,34 @@ impl StatementShape {
         let first = steps.first().unwrap_or_else(|| unreachable!());
         let (entity, shape) = (first.entity(), first.shape());
         let lone = steps.len() == 1;
-        let address = if lone {
-            Address::Key { gate: shape.gate }
-        } else {
-            Address::Keys
+        let milestone = shape.kind.addresses_milestone();
+        let address = match (lone, milestone) {
+            (true, false) => Address::Key { gate: shape.gate },
+            (true, true) => Address::Milestone { gate: shape.gate },
+            (false, _) => Address::Keys,
         };
-        match shape.change {
-            ChangeKind::Insert => Self::Insert {
+        let assigned = || match shape.kind {
+            StepKind::TemporalGuard => Assigned::Itself(shape.stated.clone()),
+            _ => Assigned::Values(shape.stated.clone()),
+        };
+        match shape.kind {
+            StepKind::Insert => Self::Insert {
                 entity,
                 stated: shape.stated.clone(),
                 rows: if lone { Rows::One } else { Rows::Many },
             },
-            ChangeKind::Update | ChangeKind::Delete if !lone && !membership => {
-                Self::GroupedEffect {
-                    entity,
-                    assigned: (shape.change == ChangeKind::Update).then(|| shape.stated.clone()),
-                    gate: shape.gate,
-                }
-            }
-            ChangeKind::Update => Self::Update {
+            kind if !lone && !membership => Self::GroupedEffect {
                 entity,
-                stated: shape.stated.clone(),
+                assigned: (!kind.removes()).then(assigned),
+                gate: shape.gate,
+                milestone,
+            },
+            kind if kind.removes() => Self::Delete { entity, address },
+            _ => Self::Update {
+                entity,
+                assigned: assigned(),
                 address,
             },
-            ChangeKind::Delete => Self::Delete { entity, address },
         }
     }
 
@@ -308,10 +325,10 @@ fn render(
         ),
         StatementShape::Update {
             entity,
-            stated,
+            assigned,
             address,
         } => render_write(
-            Write::Update(stated, *address),
+            Write::Update(assigned, *address),
             model,
             model.entity_by_id(*entity),
             binding,
@@ -326,12 +343,13 @@ fn render(
             entity,
             assigned,
             gate,
+            milestone,
         } => render_grouped(
             model,
             model.entity_by_id(*entity),
             binding,
             assigned.as_ref(),
-            *gate,
+            (*gate, *milestone),
         ),
     }
 }

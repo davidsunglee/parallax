@@ -43,7 +43,7 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
 /// Transaction-Time axis, which every temporal entity has.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "this method reads or selects a milestone, and the entity is not temporal",
+    message = "this method reads, selects or ends a milestone, and the entity is not temporal",
     label = "an entity without `temporality = transaction_time` or `bitemporal`",
     note = "an entity declares its temporality in its header: `temporality = bitemporal`"
 )]
@@ -52,6 +52,19 @@ pub trait Temporal: FrameworkOwned {
     /// inserted, which no flush writes into.
     fn intervals(&self) -> Option<&TemporalIntervals>;
 }
+
+/// The framework-owned values of an entity with no As-Of Axis.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`delete` removes a non-temporal object's row, and this entity is temporal",
+    label = "an entity with `temporality = transaction_time` or `bitemporal`",
+    note = "a temporal object keeps its history: `terminate` ends its current milestone"
+)]
+pub trait Nontemporal: FrameworkOwned {}
+
+impl Nontemporal for UnversionedNontemporal {}
+
+impl Nontemporal for ExplicitVersion {}
 
 /// Temporal framework-owned values that hold a Valid-Time interval.
 #[doc(hidden)]

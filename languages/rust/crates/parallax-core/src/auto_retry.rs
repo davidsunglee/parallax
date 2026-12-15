@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::db_error::Category;
 use crate::error::{Error, ErrorKind};
-use crate::unit_work::OPTIMISTIC_LOCK_CONFLICT;
+use crate::unit_work::{OPTIMISTIC_LOCK_CONFLICT, TEMPORAL_CONFLICT};
 
 /// The window each wait between attempts is drawn from: a base delay that
 /// doubles with each attempt, and grows with how long the failed attempt
@@ -190,9 +190,10 @@ impl RetryPolicy {
     }
 
     pub(crate) fn retry_eligible(&self, failure: &Error) -> bool {
-        (self.retry_optimistic_conflicts
-            && failure.kind() == ErrorKind::Conflict
-            && failure.code() == OPTIMISTIC_LOCK_CONFLICT)
+        let conflict = |code| failure.kind() == ErrorKind::Conflict && failure.code() == code;
+        (self.retry_optimistic_conflicts && conflict(OPTIMISTIC_LOCK_CONFLICT))
+            || (self.retry_temporal_conflicts && conflict(TEMPORAL_CONFLICT))
+            || (self.retry_exclusion_conflicts && failure.is_temporal_overlap())
             || (self.retry_deadlocks
                 && failure
                     .as_database_error()

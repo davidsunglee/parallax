@@ -272,8 +272,7 @@ fn operand_count(shape: &PredicateShape) -> usize {
 /// Each member of `entity`'s physical primary key with the column storing
 /// it, in key order: the key members, then each axis end, the
 /// Transaction-Time end first. It is the identity of each of its rows, one
-/// milestone of an object, which a locking read and a grouped effect both
-/// match.
+/// milestone of an object, which a locking read matches.
 pub(super) fn key_columns(
     entity: EntityMetadata<'_>,
 ) -> impl Iterator<Item = (MemberPosition, &Column)> + '_ {
@@ -288,9 +287,9 @@ pub(super) fn key_columns(
 }
 
 /// The equality of each key column of `entity`, quoted, joining its rows to
-/// another relation, in key order: the one join a locking read and a grouped
-/// effect take on the whole key. `equate` renders each from its place in the
-/// key, its member and its column.
+/// another relation, in key order: the join a locking read takes on the
+/// whole key. `equate` renders each from its place in the key, its member and
+/// its column.
 pub(super) fn key_join<'c>(
     entity: EntityMetadata<'c>,
     dialect: &Dialect,

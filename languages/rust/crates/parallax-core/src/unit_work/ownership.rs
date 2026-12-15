@@ -1,21 +1,32 @@
 //! Ownership: what the attempt's completed writes left, which judges the
 //! writes admitted after them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::planned_step::{MilestoneTarget, ObjectStateKey, WriteEffects};
 use crate::provenance::Stamp;
-use crate::value::ObjectKey;
+use crate::temporal_read::TemporalIntervals;
+use crate::value::{EntityRow, ObjectKey};
 use crate::version::Version;
 
 /// The one record of what an attempt's completed writes did: the version
 /// each completed update carried a state to, when each object's deletion
-/// completed, and the address of each milestone an opening stored.
+/// completed, the intervals each milestone the attempt opened and still
+/// holds was opened at, and for each milestone state its writes changed,
+/// when and into which states, beside each current row they left.
 #[derive(Debug, Default)]
 pub(super) struct WriteOwnership {
     advanced: HashMap<ObjectStateKey, Version>,
     destroyed: HashMap<ObjectKey, Stamp>,
-    opened: HashSet<MilestoneTarget>,
+    opened: HashMap<MilestoneTarget, TemporalIntervals>,
+    /// Each change of a milestone state, in completion order: when it
+    /// completed and the states it left in its place, none where it ended
+    /// the coverage.
+    derived: HashMap<ObjectStateKey, Vec<(Stamp, Vec<ObjectStateKey>)>>,
+    /// The complete row of each current milestone the attempt's writes
+    /// left, held only until a later write changes it, since a source that
+    /// observed what it replaced continues into it.
+    held: HashMap<ObjectStateKey, EntityRow>,
 }
 
 impl WriteOwnership {
@@ -25,7 +36,7 @@ impl WriteOwnership {
     pub(super) fn reached(&self, key: &ObjectKey, observed: Version) -> Version {
         std::iter::successors(Some(observed), |version| {
             self.advanced
-                .get(&ObjectStateKey::new(key.clone(), *version))
+                .get(&ObjectStateKey::versioned(key.clone(), *version))
                 .copied()
         })
         .last()
@@ -37,9 +48,42 @@ impl WriteOwnership {
         self.destroyed.get(key).copied()
     }
 
+    /// Whether the attempt opened the milestone of the object `key` that
+    /// holds `intervals` and still holds it: its address recorded with
+    /// those very intervals, so no milestone that only shares its address
+    /// is taken for it.
+    pub(super) fn owns(&self, key: &ObjectKey, intervals: &TemporalIntervals) -> bool {
+        self.opened
+            .get(&MilestoneTarget::of(key.clone(), intervals))
+            == Some(intervals)
+    }
+
+    /// The current rows a source that observed the milestone state `state`
+    /// in a read at `read` continues into: the rows the attempt's writes
+    /// completed since that read left in its place, through any number of
+    /// them, none where they ended its coverage; `None` where no write
+    /// changed it since.
+    pub(super) fn continued(&self, state: &ObjectStateKey, read: Stamp) -> Option<Vec<&EntityRow>> {
+        let (changed, left) = self
+            .derived
+            .get(state)?
+            .iter()
+            .find(|(changed, _)| read < *changed)?;
+        Some(
+            left.iter()
+                .flat_map(|successor| {
+                    self.continued(successor, *changed)
+                        .unwrap_or_else(|| self.held.get(successor).into_iter().collect())
+                })
+                .collect(),
+        )
+    }
+
     /// Records what a Write Group's writes published once the whole group
     /// succeeded: each advance, each deletion, which ends every state its
-    /// object reached, and each opened milestone's address.
+    /// object reached, each opened milestone's address and intervals, each
+    /// removed one's address, and each milestone change with the rows it
+    /// left.
     pub(super) fn complete<'e>(&mut self, published: impl IntoIterator<Item = &'e WriteEffects>) {
         let completed = Stamp::now();
         for effects in published {
@@ -49,6 +93,29 @@ impl WriteOwnership {
                 self.advanced.retain(|state, _| state.key() != key);
             }
             self.opened.extend(effects.openings().iter().cloned());
+            for removed in effects.removals() {
+                self.opened.remove(removed);
+            }
+            for derivation in effects.derivations() {
+                self.held.remove(derivation.predecessor());
+                let left = derivation
+                    .rows()
+                    .iter()
+                    .map(|row| {
+                        let intervals = row.intervals().unwrap_or_else(|| unreachable!());
+                        let state = ObjectStateKey::milestone(
+                            derivation.predecessor().key().clone(),
+                            intervals,
+                        );
+                        self.held.insert(state.clone(), row.clone());
+                        state
+                    })
+                    .collect();
+                self.derived
+                    .entry(derivation.predecessor().clone())
+                    .or_default()
+                    .push((completed, left));
+            }
         }
     }
 }

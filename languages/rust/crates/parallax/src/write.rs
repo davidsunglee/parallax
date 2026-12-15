@@ -17,7 +17,7 @@ use crate::database::{EntityReference, Root, TxnContext};
 use crate::entity::Entity;
 use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
-use crate::framework_owned::{Bitemporal, FrameworkOwned};
+use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
 use crate::read::MemberWriter;
 use crate::read::sealed::ReadSource;
@@ -230,8 +230,9 @@ impl InsertPayload for WireRow {
     }
 }
 
-/// What `delete` takes: an object this attempt read, a [`Node`], or one it
-/// inserted, an [`Inserted`], each by reference, or a [`StatedTarget`].
+/// What `delete` and `terminate` take: an object this attempt read, a
+/// [`Node`], or one it inserted, an [`Inserted`], each by reference, or a
+/// [`StatedTarget`].
 pub trait IntoWriteLicense: sealed::IntoWriteLicense {
     /// The representation of the object.
     type Target: Representation;
@@ -288,7 +289,8 @@ impl<R: Representation> WriteLicense<R> {
         match self {
             Self::SourceBacked(node) => {
                 let carried = node.source();
-                let source = Source::new(node.root(), node.origin(), node.entity(), &carried);
+                let pin = node.source_pin(&carried);
+                let source = Source::new(node.root(), node.origin(), node.entity(), &carried, pin);
                 context
                     .attempt()
                     .write(root.runtime(), WriteEvidence::Source(source), intent)
@@ -579,6 +581,42 @@ pub struct Delete<'t, R: Representation> {
     license: WriteLicense<R>,
 }
 
+/// A termination not yet admitted, which awaiting admits.
+#[must_use = "a write runs only when it is awaited"]
+pub struct Terminate<'t, R: Representation> {
+    context: &'t TxnContext,
+    license: WriteLicense<R>,
+}
+
+/// A representation whose objects `delete` removes: a non-temporal
+/// entity's struct, or a Wire row, whose entity the write judges.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`delete` removes a non-temporal object's row, and `{Self}` is temporal",
+    label = "an entity with `temporality = transaction_time` or `bitemporal`",
+    note = "a temporal object keeps its history: `terminate` ends its current milestone"
+)]
+pub trait Deletable: Representation {}
+
+impl Deletable for Wire {}
+
+impl<T: Entity> Deletable for T where T::FrameworkOwned: Nontemporal {}
+
+/// A representation whose objects `terminate` ends: a temporal entity's
+/// struct, or a Wire row, whose entity the write judges.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`terminate` ends a temporal object's current milestone, and `{Self}` is not \
+               temporal",
+    label = "an entity without `temporality = transaction_time` or `bitemporal`",
+    note = "a non-temporal object's row is removed with `delete`"
+)]
+pub trait Terminable: Representation {}
+
+impl Terminable for Wire {}
+
+impl<T: Entity> Terminable for T where T::FrameworkOwned: Temporal {}
+
 /// A key of `T`'s key sequence not yet allocated, which awaiting allocates.
 #[must_use = "a key is allocated only when it is awaited"]
 pub struct NextKey<'t, T> {
@@ -620,9 +658,24 @@ impl TxnContext {
         }
     }
 
-    /// Deletes the object `license` is or addresses.
-    pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target> {
+    /// Deletes the non-temporal object `license` is or addresses.
+    pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target>
+    where
+        L::Target: Deletable,
+    {
         Delete {
+            context: self,
+            license: license.into_license(),
+        }
+    }
+
+    /// Ends the current milestone of the temporal object `license` is,
+    /// opening none after it: the object's history stays readable.
+    pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target>
+    where
+        L::Target: Terminable,
+    {
+        Terminate {
             context: self,
             license: license.into_license(),
         }
@@ -735,5 +788,18 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move { self.license.write(self.context, WriteIntent::Delete).await })
+    }
+}
+
+impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
+    type Output = Result<(), Error>;
+    type IntoFuture = Pending<'t, ()>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            self.license
+                .write(self.context, WriteIntent::Terminate)
+                .await
+        })
     }
 }

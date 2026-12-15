@@ -594,24 +594,16 @@ async fn a_stored_start_at_infinity_is_no_milestone_s() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_temporal_entity_is_inserted_only_standing_alone_and_written_no_other_way() {
+async fn a_bitemporal_object_and_a_flushed_insertion_are_not_yet_written() {
     let database = database().await;
     let db = connect(&database).await.using_database_login();
-    let read = db
-        .find(Balance::filter(|b| b.id.eq(2)))
+    let price = db
+        .find(Price::filter(|p| p.id.eq(1)).valid_time(AsOf(at("2024-03-01T00:00:00Z"))))
         .one()
         .await
         .unwrap();
-    database
-        .query("drop table px.balance, px.price, px.holder, px.asset")
-        .await;
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
     db.transact(async |tx| {
-        let bond = Bond {
-            asset: Asset { id: 3 },
-            coupon: 5,
-        };
-        assert_eq!(failure(tx.insert(bond).await), unsupported);
         let inserted = tx
             .insert(Balance {
                 id: 3,
@@ -619,19 +611,19 @@ async fn a_temporal_entity_is_inserted_only_standing_alone_and_written_no_other_
                 amount: 0,
             })
             .await?;
+        tx.find(Balance::filter(|b| b.id.eq(3))).one().await?;
         assert_eq!(
             failure(tx.amend(inserted.edit(|b| b.amount.set(1))).await),
             unsupported
         );
         assert_eq!(
-            failure(tx.amend(read.edit(|b| b.amount.set(1))).await),
+            failure(tx.amend(price.edit(|p| p.amount.set(1))).await),
             unsupported
         );
-        assert_eq!(failure(tx.delete(&read).await), unsupported);
         Ok::<_, parallax::Error>(())
     })
     .await
-    .unwrap_err();
+    .unwrap();
 }
 
 /// Each milestone a read delivered, as its object's key and amount and the

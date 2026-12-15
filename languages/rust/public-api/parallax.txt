@@ -52,6 +52,7 @@ pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
 pub use parallax::Table
 pub use parallax::TemporalBound
+pub use parallax::TemporalConflict
 pub use parallax::TemporalCoordinate
 pub use parallax::TemporalDimension
 pub use parallax::TemporalInterval
@@ -1035,6 +1036,20 @@ impl<R> core::marker::Unpin for parallax::StatedTarget<R>
 impl<R> core::marker::UnsafeUnpin for parallax::StatedTarget<R>
 impl<R> core::panic::unwind_safe::RefUnwindSafe for parallax::StatedTarget<R>
 impl<R> core::panic::unwind_safe::UnwindSafe for parallax::StatedTarget<R>
+pub struct parallax::Terminate<'t, R: parallax::Representation>
+impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Terminate<'t, R>
+pub type parallax::Terminate<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
+pub type parallax::Terminate<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
+pub fn parallax::Terminate<'t, R>::into_future(self) -> Self::IntoFuture
+impl<'t, R> core::marker::Forget for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::Freeze for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::Move for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::Send for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::Sync for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::Unpin for parallax::Terminate<'t, R>
+impl<'t, R> core::marker::UnsafeUnpin for parallax::Terminate<'t, R>
+impl<'t, R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Terminate<'t, R>
+impl<'t, R> !core::panic::unwind_safe::UnwindSafe for parallax::Terminate<'t, R>
 pub struct parallax::ToMany<S, T: parallax::Entity>
 impl<S, T: parallax::Entity> parallax::ToMany<S, T>
 pub fn parallax::ToMany<S, T>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::Scope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, T>>) -> parallax::Predicate<O> where S: Within<O>
@@ -1081,10 +1096,11 @@ impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::ToOne<S, T> where 
 pub struct parallax::TxnContext(_)
 impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
-pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target>
+pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: Deletable
 pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P, <P as parallax::InsertPayload>::Start>
 pub fn parallax::TxnContext::next_key<T: parallax::Entity>(&self) -> parallax::NextKey<'_, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
 pub fn parallax::TxnContext::replace<R: parallax::Representation>(&self, impl core::convert::Into<parallax::Replacement<R>>) -> parallax::Replace<'_, R>
+pub fn parallax::TxnContext::terminate<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Terminate<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: Terminable
 impl parallax::TxnContext
 pub fn parallax::TxnContext::options(&self) -> &parallax_core::execution::TxnOptions
 impl core::marker::Forget for parallax::TxnContext
