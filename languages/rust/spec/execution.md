@@ -39,8 +39,9 @@ let database = Database::connect(adapter, model, binding).await?;
   let database = Database::builder(adapter, model, binding).clock(clock).connect().await?;
   ```
 
-  An attempt calls it at most once, when its first flush plans a temporal
-  write that survives coalescing. A clock that answers one instant to two
+  An attempt calls it at most once, when the first temporal write that
+  survives coalescing settles: as its flush plans, or once the flush has read
+  the coverage that write reaches beyond the rows it holds. A clock that answers one instant to two
   attempts turns the later attempt's change of the earlier one's row into
   a [Temporal Conflict](#errors).
 - The [read routing](../../../core/spec/m-execution.md#read-routing)

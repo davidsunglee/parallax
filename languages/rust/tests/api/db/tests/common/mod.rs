@@ -4,6 +4,7 @@
 )]
 
 use std::fmt;
+use std::future::Future;
 use std::time::Duration;
 
 use parallax::prelude::*;
@@ -173,6 +174,17 @@ pub async fn log_writes(database: &TestDatabase, table: &str) {
              for each statement execute function px.log_write()"
         ))
         .await;
+}
+
+/// Waits until `condition` holds, failing the test after ten seconds.
+pub async fn eventually<F: Future<Output = bool>>(what: &str, mut condition: impl FnMut() -> F) {
+    for _ in 0..200 {
+        if condition().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what} never happened");
 }
 
 /// The text of each statement [`log_writes`] recorded, in the order they ran.

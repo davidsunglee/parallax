@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{
-    AppError, Reading, TestDatabase, Wallet, ada, app_failure, binding, connect, database, model,
-    scope,
+    AppError, Reading, TestDatabase, Wallet, ada, app_failure, binding, connect, database,
+    eventually, model, scope,
 };
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
@@ -15,21 +15,7 @@ use parallax::{Database, ErrorKind, IsolationLevel, ScopedDatabase, Wire};
 use parallax_postgres::PostgresAdapter;
 use tokio::sync::Notify;
 use tokio::task::LocalSet;
-use tokio::time::{sleep, timeout};
-
-/// Waits until `condition` holds, failing the test after ten seconds.
-async fn eventually<F: std::future::Future<Output = bool>>(
-    what: &str,
-    mut condition: impl FnMut() -> F,
-) {
-    for _ in 0..200 {
-        if condition().await {
-            return;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-    panic!("{what} never happened");
-}
+use tokio::time::timeout;
 
 /// Makes each wallet's note read back the isolation level and the read-only
 /// setting of the transaction that reads it.

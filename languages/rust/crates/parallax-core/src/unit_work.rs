@@ -1,6 +1,7 @@
 //! The unit of work: one writable attempt's buffered writes, the admission
 //! each keyed write passes at its verb, and the Write Plan a flush runs.
 
+mod acquisition;
 mod ownership;
 mod planning;
 mod preparation;
@@ -15,7 +16,7 @@ use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, MemberPosition, PersistenceMode, SequencedKey, Temporality};
 use crate::planned_step::{ObjectStateKey, PlannedStep, Shortfall};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId};
-use crate::supported::{unsupported, write_target};
+use crate::supported::write_target;
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
@@ -25,8 +26,9 @@ use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
 
 pub(crate) use crate::temporal_write::TEMPORAL_CONFLICT;
+pub(crate) use acquisition::AcquisitionSpan;
 use ownership::WriteOwnership;
-pub(crate) use planning::{WriteGroup, WritePlan};
+pub(crate) use planning::{PlanEntry, WriteGroup, WritePlan};
 use preparation::{address, assignments, opening, replacement};
 
 /// The value a source-backed write was handed: the root and read or
@@ -236,8 +238,8 @@ struct PendingWrite {
     opens: Option<NewLineage>,
     /// Whether the write keeps a statement of its own, in its authored
     /// place, whatever its neighbours, for how it was admitted: an insertion
-    /// that must follow a pending deletion of its object, or a write its
-    /// object's insertion authorized.
+    /// that must follow a pending deletion of its object, or a write of a
+    /// non-temporal object its insertion authorized.
     barrier: bool,
     /// Whether the write is an update assigning a member of a unique key
     /// other than the primary key, whose value one object may hand another,
@@ -268,25 +270,17 @@ struct Held {
     share: Option<TemporalInterval>,
 }
 
-impl Held {
-    fn coverage(&self) -> Option<TemporalInterval> {
-        self.share.or_else(|| {
-            self.row
-                .intervals()
-                .and_then(TemporalIntervals::valid_interval)
-        })
-    }
-}
-
 /// What one write of a temporal object claims: its Valid-Time window, none
-/// on a Transaction-Time-only object, whether it destroys coverage, and the
+/// on a Transaction-Time-only object, whether it destroys coverage, the
 /// milestone state its source observed, none for a write an insertion
-/// authorized.
+/// authorized, and whether an insertion authorized it, so that it starts at
+/// that insertion's anchor.
 #[derive(Debug, Clone, PartialEq)]
 struct Claim {
     window: Option<TemporalInterval>,
     destroys: bool,
     scope: Option<ObjectStateKey>,
+    anchored: bool,
 }
 
 impl Claim {
@@ -345,23 +339,60 @@ impl TemporalChange {
         }
     }
 
-    /// Whether the change reaches Valid Time that no milestone it holds
-    /// covers, or, editing the pending opening of `lineage`, replaces past
-    /// that opening's window.
-    fn uncovered(&self, lineage: Option<NewLineage>) -> bool {
-        let extents = || self.transform.extents();
-        match lineage.and_then(NewLineage::valid) {
-            Some(opening) => extents().any(|(extent, replaces)| {
-                replaces && extent.is_some_and(|extent| extent.end() > opening.end())
-            }),
-            None if lineage.is_some() => false,
-            None => {
-                let parts: Vec<TemporalInterval> =
-                    self.held.iter().filter_map(Held::coverage).collect();
-                extents()
-                    .filter_map(|(extent, _)| extent)
-                    .any(|extent| !covers(parts.iter().copied(), extent))
-            }
+    /// Where the anchored write starts: the Valid-Time start of its first
+    /// write an insertion authorized, the current milestone itself on a
+    /// Transaction-Time-only object; none where no insertion authorized one.
+    fn anchor(&self) -> Option<Anchor> {
+        self.claims
+            .iter()
+            .find(|claim| claim.anchored)
+            .map(|claim| {
+                claim
+                    .window
+                    .map_or(Anchor::Current, |window| Anchor::At(window.start()))
+            })
+    }
+
+    /// The change, a write the insertion of `lineage` authorized and so
+    /// starting at that opening's start, as an edit of its pending opening:
+    /// an amendment or termination ends where the opening's coverage does,
+    /// as far as the replacements composed over it reach past its window,
+    /// and so reaches no stored coverage a replacement does not.
+    fn editing(self, held: Option<&Self>, lineage: Option<NewLineage>) -> Self {
+        let Some(opening) = lineage.and_then(NewLineage::valid) else {
+            return self;
+        };
+        if self.transform.replaces() {
+            return self;
+        }
+        let reach = held
+            .and_then(|held| held.transform.window())
+            .map_or(opening.end(), |reach| reach.end().max(opening.end()));
+        Self {
+            transform: self.transform.clipped(reach),
+            ..self
+        }
+    }
+}
+
+/// Where a write an insertion authorized requires current coverage once
+/// that insertion has flushed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    /// The object's current milestone: it has no Valid Time.
+    Current,
+    /// A current milestone holding this Valid-Time instant.
+    At(Timestamp),
+}
+
+impl Anchor {
+    /// Whether a current milestone at `intervals` holds the anchor.
+    fn held_by(self, intervals: &TemporalIntervals) -> bool {
+        match self {
+            Self::Current => true,
+            Self::At(start) => intervals
+                .valid_interval()
+                .is_some_and(|valid| valid.contains(start)),
         }
     }
 }
@@ -740,6 +771,7 @@ impl UnitOfWork {
                     window,
                     destroys: effect == SegmentEffect::Destroy,
                     scope,
+                    anchored: matches!(authority, WriteAuthority::InsertionAuthorized(..)),
                 };
                 let transform = CoverageTransform::over(window, effect);
                 (
@@ -835,9 +867,9 @@ impl UnitOfWork {
     /// starts from: each milestone it holds, complete, with the part of it
     /// the source holds, which is the row a read observed or the rows this
     /// attempt's completed writes left in its place since that read, none
-    /// where the insertion that published the source is still to flush,
-    /// whose pending opening the write edits; and the milestone state its
-    /// source observed. None for a non-temporal object.
+    /// where an insertion published the source, whose pending opening the
+    /// write edits or whose coverage its flush reads; and the milestone
+    /// state its source observed. None for a non-temporal object.
     fn observed(&self, source: Source<'_>, key: &ObjectKey) -> Result<Option<Observed>, Error> {
         let entity = source.entity;
         if entity.temporality() == Temporality::Nontemporal {
@@ -846,21 +878,10 @@ impl UnitOfWork {
         // Admission licensed the source, so it is this attempt's read or
         // insertion.
         let Origin::TxnAttempt(read) = source.origin else {
-            let pending = self
-                .pending
-                .iter()
-                .any(|pending| pending.key == *key && pending.change == Change::Insert);
-            return if pending {
-                Ok(Some(Observed {
-                    held: Vec::new(),
-                    scope: None,
-                }))
-            } else {
-                Err(unsupported(entity).noting(
-                    "a write through an object this transaction inserted and has flushed \
-                     is not supported yet: read the object and write what the read returns",
-                ))
-            };
+            return Ok(Some(Observed {
+                held: Vec::new(),
+                scope: None,
+            }));
         };
         let intervals = source.row.intervals().unwrap_or_else(|| unreachable!());
         let state = ObjectStateKey::milestone(key.clone(), intervals);
@@ -883,8 +904,8 @@ impl UnitOfWork {
                 });
                 let survives = pin.map_or(!held.is_empty(), |pin| {
                     held.iter()
-                        .filter_map(Held::coverage)
-                        .any(|coverage| coverage.contains(pin))
+                        .filter_map(|held| held.share)
+                        .any(|share| share.contains(pin))
                 });
                 if !survives {
                     return Err(refusal(
@@ -1099,28 +1120,42 @@ impl UnitOfWork {
             ));
         }
         if let Some(temporal) = &write.temporal {
-            let Some(index) = self
-                .pending
-                .iter()
-                .rposition(|pending| pending.key == write.key)
-            else {
+            let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
+            // Only a write its insertion authorized edits a pending opening;
+            // one a read authorized changes the stored coverage beside it.
+            let index = authorized
+                .then(|| {
+                    self.pending.iter().position(|pending| {
+                        pending.key == write.key && pending.change == Change::Insert
+                    })
+                })
+                .flatten()
+                .or_else(|| {
+                    self.pending.iter().rposition(|pending| {
+                        pending.key == write.key && pending.change != Change::Insert
+                    })
+                });
+            let Some(index) = index else {
                 return Ok(Join::Open);
             };
             let pending = &self.pending[index];
-            let opening = pending.change == Change::Insert;
-            let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
+            let opening = pending.opens;
+            let arriving = temporal.clone().editing(pending.temporal.as_ref(), opening);
             let composed = match &pending.temporal {
-                _ if opening && !authorized => None,
-                Some(held) => held.followed_by(temporal),
+                Some(held) => held.followed_by(&arriving),
                 // Only a pending opening holds no change yet.
-                None => Some(temporal.clone()),
+                None => Some(arriving),
             }
             .ok_or_else(already_claimed)?;
-            let cancels = opening
-                && composed
-                    .transform
-                    .successors(pending.opens.and_then(NewLineage::valid))
-                    .is_empty();
+            let window = opening.and_then(NewLineage::valid);
+            let cancels = pending.change == Change::Insert
+                && composed.transform.successors(window).is_empty()
+                && window.is_none_or(|window| {
+                    composed
+                        .transform
+                        .window()
+                        .is_none_or(|reach| reach.end() <= window.end())
+                });
             return Ok(if cancels {
                 Join::CancelOpening(index)
             } else {
@@ -1194,7 +1229,7 @@ impl UnitOfWork {
                     return;
                 }
                 self.pending.push(PendingWrite {
-                    barrier: authorized,
+                    barrier: authorized && write.temporal.is_none(),
                     ..write
                 });
             }
@@ -1435,6 +1470,49 @@ fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why:
 
 pub(crate) const OPTIMISTIC_LOCK_CONFLICT: &str = "optimistic-lock-conflict";
 
+/// The refusal of a write of the objects of `entity` that `keys` name which
+/// expected one count of rows and affected another, as `kind` and `code`
+/// classify it, with the write effect that records both.
+fn shortfall(
+    entity: EntityMetadata<'_>,
+    keys: &[&ObjectKey],
+    (expected, affected): (u64, u64),
+    (kind, code): (ErrorKind, &'static str),
+) -> Error {
+    let keyed = if keys.len() > 1 { "keys" } else { "key" };
+    let spelled = keys
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Error::new(
+        kind,
+        code,
+        format!(
+            "a write of the {} of {keyed} {spelled} expected {expected} row(s) and affected {affected}",
+            entity.identity(),
+        ),
+    )
+    .with_write_effect(WriteEffect::new(
+        entity.identity().clone(),
+        keys.iter().map(|key| key.values().into()).collect(),
+        expected,
+        affected,
+    ))
+}
+
+/// The refusal of a write of the object `key` of `entity` that an
+/// insertion authorized where no current milestone holds that insertion's
+/// anchor once it is read: the write expected the one row it starts from.
+fn missing_target(entity: EntityMetadata<'_>, key: &ObjectKey) -> Error {
+    shortfall(
+        entity,
+        &[key],
+        (1, 0),
+        (ErrorKind::Conflict, "missing-target"),
+    )
+}
+
 const WRITE_PRECONDITION_FAILED: &str = "write-precondition-failed";
 
 /// Holds `steps`, which own one affected-row count, to what they expect
@@ -1455,28 +1533,9 @@ pub(crate) fn enforce(
         return Ok(());
     };
     let first = steps.first().unwrap_or_else(|| unreachable!());
-    let keys = steps
-        .iter()
-        .map(|step| step.key().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let keyed = if steps.len() > 1 { "keys" } else { "key" };
-    let classified = |kind, code: &'static str| {
-        Error::new(
-            kind,
-            code,
-            format!(
-                "a write of the {} of {keyed} {keys} expected {expected} row(s) and affected {affected}",
-                entity.identity(),
-            ),
-        )
-        .with_write_effect(WriteEffect::new(
-            entity.identity().clone(),
-            steps.iter().map(|step| step.key().values().into()).collect(),
-            expected,
-            affected,
-        ))
-    };
+    let keys: Vec<&ObjectKey> = steps.iter().map(PlannedStep::key).collect();
+    let classified =
+        |kind, code: &'static str| shortfall(entity, &keys, (expected, affected), (kind, code));
     match affected.cmp(&expected) {
         std::cmp::Ordering::Equal => Ok(()),
         std::cmp::Ordering::Less => Err(match first.on_shortfall() {

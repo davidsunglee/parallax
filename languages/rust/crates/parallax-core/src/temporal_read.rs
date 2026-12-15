@@ -5,10 +5,11 @@
 use std::fmt;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityMetadata, MemberPosition, TemporalDimension, Temporality};
+use crate::model::{EntityId, EntityMetadata, MemberPosition, TemporalDimension, Temporality};
 use crate::neutral_type::NeutralType;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::Operand;
+use crate::value::ObjectKey;
 use crate::value_types::Timestamp;
 
 /// An interval's endpoint: an instant, or the open end of a milestone that
@@ -109,18 +110,50 @@ pub(crate) fn covers(
     parts: impl IntoIterator<Item = TemporalInterval>,
     window: TemporalInterval,
 ) -> bool {
+    uncovered(parts, window).is_empty()
+}
+
+/// The stretches of `window` that none of `parts` holds, in order: disjoint
+/// and never adjacent.
+pub(crate) fn uncovered(
+    parts: impl IntoIterator<Item = TemporalInterval>,
+    window: TemporalInterval,
+) -> Vec<TemporalInterval> {
     let mut parts: Vec<TemporalInterval> = parts.into_iter().collect();
     parts.sort_by_key(|part| part.start);
-    let reached = parts
-        .into_iter()
-        .fold(TemporalBound::At(window.start), |reached, part| {
-            if TemporalBound::At(part.start) <= reached {
-                reached.max(part.end)
-            } else {
-                reached
-            }
-        });
-    reached >= window.end
+    let (mut missing, reached) = parts.into_iter().fold(
+        (Vec::new(), TemporalBound::At(window.start)),
+        |(mut missing, reached): (Vec<TemporalInterval>, TemporalBound), part| {
+            missing.extend(reached.instant().and_then(|from| {
+                TemporalInterval::nonempty(from, TemporalBound::At(part.start).min(window.end))
+            }));
+            (missing, reached.max(part.end))
+        },
+    );
+    missing.extend(
+        reached
+            .instant()
+            .and_then(|from| TemporalInterval::nonempty(from, window.end)),
+    );
+    missing
+}
+
+/// Which coverage read an acquisition span's writes share: of the concrete
+/// `entity`, under the shared row lock where `locked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CoverageReadKey {
+    pub(crate) entity: EntityId,
+    pub(crate) locked: bool,
+}
+
+/// One object's uncovered parts a coverage read names: its current
+/// milestones overlapping any of `windows`, ordered, disjoint and never
+/// adjacent, or where none, its one current milestone, the single part of
+/// an object with no Valid Time.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CoverageTerm {
+    pub(crate) key: ObjectKey,
+    pub(crate) windows: Option<Vec<TemporalInterval>>,
 }
 
 /// A stored milestone's intervals: Transaction Time always, and Valid Time

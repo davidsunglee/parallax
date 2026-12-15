@@ -199,3 +199,26 @@ async fn a_deletion_superseding_a_unique_assignment_collapses_with_its_neighbour
     );
     assert_eq!(rows(&database, "wg_badge").await, Vec::<String>::new());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_group_holds_at_most_1024_writes() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        for id in 100..1125 {
+            tx.insert(Owner {
+                id,
+                name: format!("owner {id}"),
+            })
+            .await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await.len(),
+        2,
+        "1,025 inserts of one entity take two groups, so two statements"
+    );
+    assert_eq!(rows(&database, "wg_owner").await.len(), 1026);
+}

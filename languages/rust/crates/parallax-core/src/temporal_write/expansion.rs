@@ -103,10 +103,13 @@ struct Left {
     /// Whether an owned predecessor keeps its address for the row, as it
     /// stands or revised in place, rather than the row opened.
     kept: bool,
+    /// Whether the row opens only gaps a replacement fills.
+    gap: bool,
 }
 
 /// The steps and effects of `write` over the pending opening it edits, if
-/// any, and over `predecessors`, validated observations first.
+/// any, over `predecessors`, validated observations first, and over the
+/// `gaps` a replacement opens where no coverage stands.
 ///
 /// A predecessor the transform does not reach is left alone. One it leaves
 /// as it was is kept, needing no statement where the attempt opened it or
@@ -117,7 +120,7 @@ struct Left {
 /// an owned predecessor whose own piece ends a merged run is revised into
 /// all of it, and every other owned predecessor a run absorbed is removed.
 /// Steps run every close, guard and removal, then every revision, then
-/// every opening in Valid-Time order.
+/// every opening in Valid-Time order, a run of gaps alone after the rest.
 ///
 /// # Errors
 ///
@@ -129,6 +132,7 @@ pub(crate) fn expand(
     write: &TemporalWrite<'_>,
     opening: Option<PendingOpening<'_>>,
     predecessors: &[Predecessor<'_>],
+    gaps: &[(TemporalInterval, &EntityRow)],
 ) -> Result<SettledWrite, Error> {
     let mut produced = opening
         .into_iter()
@@ -143,6 +147,7 @@ pub(crate) fn expand(
             row: piece(opening.row, successor, write.instant),
             reached: None,
             keeps: false,
+            gap: false,
         })
         .collect::<Vec<_>>();
     let ordered = predecessors
@@ -170,6 +175,7 @@ pub(crate) fn expand(
                     row: piece(predecessor.row, successor, write.instant),
                     reached: Some(index),
                     keeps: kept == Some(place),
+                    gap: false,
                 }),
         );
         reached.push(Reached {
@@ -178,6 +184,24 @@ pub(crate) fn expand(
             disposal,
         });
     }
+    let keyed: EntityRow = entity
+        .key_members()
+        .zip(write.key.values())
+        .map(|(member, value)| (member, value.clone()))
+        .collect();
+    produced.extend(gaps.iter().map(|&(gap, state)| Produced {
+        row: piece(
+            &keyed,
+            Successor {
+                coverage: Some(gap),
+                assigned: Some(state),
+            },
+            write.instant,
+        ),
+        reached: None,
+        keeps: false,
+        gap: true,
+    }));
     let left = realized(entity, produced, &mut reached);
     settled(entity, write, &reached, &left)
 }
@@ -290,6 +314,7 @@ fn realized(
                 .filter_map(|member| member.reached.map(|index| (index, member.valid())))
                 .collect();
             let start = run[0].valid().map(|valid| valid.start());
+            let gap = run.iter().all(|member| member.gap);
             let edge = run.into_iter().last().unwrap_or_else(|| unreachable!());
             let row = merged(edge.row, start);
             let kept = edge.reached.filter(|_| edge.keeps);
@@ -300,6 +325,7 @@ fn realized(
                 row,
                 parts,
                 kept: kept.is_some(),
+                gap,
             }
         })
         .collect()
@@ -397,7 +423,8 @@ fn settled(
         .collect();
     let openings = left
         .iter()
-        .filter(|left| !left.kept)
+        .filter(|left| !left.kept && !left.gap)
+        .chain(left.iter().filter(|left| left.gap))
         .map(|left| PlannedStep::insert(write.key.clone(), left.row.clone()));
     let derived = reached
         .iter()
