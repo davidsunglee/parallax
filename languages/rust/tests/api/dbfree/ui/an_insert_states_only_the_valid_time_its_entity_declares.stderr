@@ -1,0 +1,81 @@
+error[E0277]: `Insert<'_, Price, NeedsValidFrom>` is not a future
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:26:40
+   |
+26 |     let _ = tx.insert(Price { id: 1 }).await;
+   |                                        ^^^^^ `Insert<'_, Price, NeedsValidFrom>` is not a future
+   |
+   = help: the trait `Future` is not implemented for `Insert<'_, Price, NeedsValidFrom>`
+   = note: Insert<'_, Price, NeedsValidFrom> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is implemented for `Insert<'_, P>`
+  --> $WORKSPACE/crates/parallax/src/write.rs
+   |
+   | impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: required for `Insert<'_, Price, NeedsValidFrom>` to implement `IntoFuture`
+help: remove the `.await`
+   |
+26 -     let _ = tx.insert(Price { id: 1 }).await;
+26 +     let _ = tx.insert(Price { id: 1 });
+   |
+
+error[E0599]: no method named `until` found for struct `Insert<'_, Price, NeedsValidFrom>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:27:40
+   |
+27 |     let _ = tx.insert(Price { id: 1 }).until(september);
+   |                                        ^^^^^ method not found in `Insert<'_, Price, NeedsValidFrom>`
+   |
+   = note: the method was found for
+           - `Insert<'_, T>`
+           - `Insert<'_, WireRow>`
+
+error[E0599]: no method named `valid_from` found for struct `Insert<'_, Balance>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:28:42
+   |
+28 |     let _ = tx.insert(Balance { id: 1 }).valid_from(june);
+   |                                          ^^^^^^^^^^ method not found in `Insert<'_, Balance>`
+   |
+   = note: the method was found for
+           - `Insert<'_, WireRow>`
+           - `Insert<'t, T, NeedsValidFrom>`
+
+error[E0599]: the method `until` exists for struct `Insert<'_, Wallet>`, but its trait bounds were not satisfied
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:29:41
+   |
+29 |     let _ = tx.insert(Wallet { id: 1 }).until(september);
+   |                                         ^^^^^ method cannot be called on `Insert<'_, Wallet>` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
+   |
+   | pub struct UnversionedNontemporal;
+   | --------------------------------- doesn't satisfy `_: Bitemporal`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::__private::UnversionedNontemporal: parallax::__private::Bitemporal`
+
+error[E0599]: no method named `valid_from` found for struct `Insert<'_, Price>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:30:57
+   |
+30 |     let _ = tx.insert(Price { id: 1 }).valid_from(june).valid_from(june);
+   |                                                         ^^^^^^^^^^ method not found in `Insert<'_, Price>`
+   |
+   = note: the method was found for
+           - `Insert<'_, WireRow>`
+           - `Insert<'t, T, NeedsValidFrom>`
+
+error[E0599]: no method named `tx_start` found for reference `&Inserted<Balance>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:34:21
+   |
+34 |     let _ = balance.tx_start();
+   |                     ^^^^^^^^ method not found in `&Inserted<Balance>`
+
+error[E0599]: no method named `valid_start` found for reference `&Inserted<Price>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:35:19
+   |
+35 |     let _ = price.valid_start();
+   |                   ^^^^^^^^^^^ method not found in `&Inserted<Price>`
+
+error[E0599]: no method named `temporal_pin` found for reference `&Inserted<Balance>` in the current scope
+  --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:36:21
+   |
+36 |     let _ = balance.temporal_pin();
+   |                     ^^^^^^^^^^^^ method not found in `&Inserted<Balance>`

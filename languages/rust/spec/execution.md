@@ -28,6 +28,21 @@ let database = Database::connect(adapter, model, binding).await?;
   `.statement_cache_capacity(n).connect().await?`. The capacity (default
   1024) bounds rendered statements per root and prepared statements per
   connection.
+- The [Transaction Instant](../../../core/spec/m-unit-work.md#the-transaction-instant)
+  comes from the root's `Clock`, `Timestamp::now` unless the builder's
+  `.clock(clock)` replaces it. A closure returning a `Timestamp` is a
+  clock, so a test steps one:
+
+  ```rust
+  let next = Arc::new(AtomicI64::new(start_micros));
+  let clock = move || Timestamp::from_unix_microseconds(next.fetch_add(1, Relaxed)).unwrap();
+  let database = Database::builder(adapter, model, binding).clock(clock).connect().await?;
+  ```
+
+  An attempt calls it at most once, when its first flush plans a temporal
+  write that survives coalescing. A clock that answers one instant to two
+  attempts turns the later attempt's change of the earlier one's row into
+  a Temporal Conflict.
 - The [read routing](../../../core/spec/m-execution.md#read-routing)
   spelling adds an optional reader to the required writer with
   `.reader(endpoint)` on the adapter builder and selects a `ReadPolicy`
@@ -62,7 +77,9 @@ the corresponding method is `with_read_policy`.
 [conflict switch](../../../core/spec/m-auto-retry.md#the-retry-policy)
 with a builder such as `.with_retry_optimistic_conflicts(false)` and read it
 with `.retry_optimistic_conflicts()`. The temporal and exclusion switches
-round-trip on the policy even though Rust does not support temporal writes.
+round-trip on the policy, and neither retries anything yet: Rust classifies
+no Temporal Conflict, and an exclusion failure surfaces as the database
+error it is.
 Override the
 [built-in backoff](../../../core/spec/m-auto-retry.md#the-retry-policy)
 with `.with_backoff(AdaptiveBackoff::new(base, max)?)`. Invalid
@@ -319,7 +336,17 @@ without it cannot be awaited
 backed by an object this transaction read or inserted, which supplies the
 start
 ([Insertion authority](../../../core/spec/m-unit-work.md#insertion-authority)
-for an inserted one). `until` is optional.
+for an inserted one). `until` is optional, and a `Price` insert answers
+`Inserted<Price>`, with no milestone accessors: the milestone it opens is
+stamped at flush.
+
+A Wire insert takes `.valid_from(..)` and `.until(..)` on any entity, judged
+when it is awaited with core's
+[window rules](../../../core/spec/m-unit-work.md#write-instruction-vocabulary):
+a bitemporal row needs `valid_from`, an entity without Valid Time takes
+neither, `until` needs `valid_from` and must follow it. Each is refused as
+`write-instruction-invalid`. A Wire row stating an endpoint such as `tx_start`
+is refused as `framework-owned-member-assigned`.
 
 ### What backs a write
 

@@ -54,7 +54,7 @@ error[E0599]: the method `valid_time` exists for struct `TypedQuery<Balance>`, b
    |
   ::: $WORKSPACE/crates/parallax/src/framework_owned.rs
    |
-   | pub struct TransactionTimeIntervals(TemporalIntervals);
+   | pub struct TransactionTimeIntervals(Option<TemporalIntervals>);
    | ----------------------------------- doesn't satisfy `_: Bitemporal`
    |
    = note: the following trait bounds were not satisfied:

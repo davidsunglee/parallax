@@ -9,15 +9,15 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, Value,
-    Version, WriteEvidence, WriteIntent,
+    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, Timestamp,
+    Value, Version, WriteEvidence, WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
 use crate::entity::Entity;
 use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
-use crate::framework_owned::FrameworkOwned;
+use crate::framework_owned::{Bitemporal, FrameworkOwned};
 use crate::key_generation::Sequenced;
 use crate::read::MemberWriter;
 use crate::read::sealed::ReadSource;
@@ -161,6 +161,11 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     /// The representation of the object the insertion answers.
     type Target: Representation;
 
+    /// The state the insertion starts in: [`NeedsValidFrom`] for a struct
+    /// of a bitemporal entity, and [`Ready`] for any other struct and for a
+    /// Wire row, whose window is judged when it is awaited.
+    type Start;
+
     #[doc(hidden)]
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
@@ -180,6 +185,7 @@ impl<T: ConcreteEntity> sealed::InsertPayload for T {}
 
 impl<T: ConcreteEntity> InsertPayload for T {
     type Target = T;
+    type Start = <T::FrameworkOwned as FrameworkOwned>::InsertStart;
 
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
         EntityReference::of::<T>().resolve(root)
@@ -209,6 +215,7 @@ impl sealed::InsertPayload for WireRow {}
 
 impl InsertPayload for WireRow {
     type Target = Wire;
+    type Start = Ready;
 
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
         EntityReference::Named(self.entity.clone()).resolve(root)
@@ -481,11 +488,74 @@ impl<R: Representation> Replacement<R> {
 
 type Pending<'t, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 't>>;
 
-/// An insertion not yet admitted, which awaiting admits.
+/// The state of an insertion of a bitemporal entity that states no
+/// Valid-Time start yet, which cannot be awaited: give the start with
+/// `.valid_from(..)`.
+#[derive(Debug, Clone, Copy)]
+pub enum NeedsValidFrom {}
+
+/// The state of a request that can be awaited.
+#[derive(Debug, Clone, Copy)]
+pub enum Ready {}
+
+/// An insertion not yet admitted, which awaiting admits once it is
+/// [`Ready`]: an insertion of a bitemporal entity's struct needs its
+/// Valid-Time start first.
 #[must_use = "a write runs only when it is awaited"]
-pub struct Insert<'t, P> {
+pub struct Insert<'t, P, S = Ready> {
     context: &'t TxnContext,
     payload: P,
+    /// The Valid-Time start and end the request states.
+    window: (Option<Timestamp>, Option<Timestamp>),
+    state: PhantomData<fn() -> S>,
+}
+
+impl<'t, P, S> Insert<'t, P, S> {
+    fn with(self, valid_from: Option<Timestamp>, until: Option<Timestamp>) -> Insert<'t, P, Ready> {
+        let (start, end) = self.window;
+        Insert {
+            context: self.context,
+            payload: self.payload,
+            window: (valid_from.or(start), until.or(end)),
+            state: PhantomData,
+        }
+    }
+}
+
+impl<'t, T: ConcreteEntity> Insert<'t, T, NeedsValidFrom>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The insertion opening the object's Valid Time at `instant`, which
+    /// holds until [`until`](Insert::until) or without end.
+    pub fn valid_from(self, instant: Timestamp) -> Insert<'t, T, Ready> {
+        self.with(Some(instant), None)
+    }
+}
+
+impl<T: ConcreteEntity> Insert<'_, T, Ready>
+where
+    T::FrameworkOwned: Bitemporal,
+{
+    /// The insertion ending the object's Valid Time before `instant`,
+    /// which follows its start.
+    pub fn until(self, instant: Timestamp) -> Self {
+        self.with(None, Some(instant))
+    }
+}
+
+impl Insert<'_, WireRow, Ready> {
+    /// The insertion opening the object's Valid Time at `instant`, which
+    /// its entity must declare.
+    pub fn valid_from(self, instant: Timestamp) -> Self {
+        self.with(Some(instant), None)
+    }
+
+    /// The insertion ending the object's Valid Time before `instant`,
+    /// which its entity must declare and which follows its start.
+    pub fn until(self, instant: Timestamp) -> Self {
+        self.with(None, Some(instant))
+    }
 }
 
 /// An amendment not yet admitted, which awaiting admits.
@@ -518,11 +588,14 @@ pub struct NextKey<'t, T> {
 
 impl TxnContext {
     /// Inserts `payload`, a struct or a [`WireRow`], answering the inserted
-    /// object.
-    pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P> {
+    /// object. A bitemporal entity's struct is inserted once its Valid-Time
+    /// start is given.
+    pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P, P::Start> {
         Insert {
             context: self,
             payload,
+            window: (None, None),
+            state: PhantomData,
         }
     }
 
@@ -569,16 +642,23 @@ impl TxnContext {
     }
 }
 
-impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P> {
+impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
     type Output = Result<Inserted<P::Target>, Error>;
     type IntoFuture = Pending<'t, Inserted<P::Target>>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let Self { context, payload } = self;
+            let Self {
+                context,
+                payload,
+                window,
+                ..
+            } = self;
             let root = context.root();
             let entity = payload.entity(root)?;
-            let opening = context.attempt().open(entity, || payload.payload(entity))?;
+            let opening = context
+                .attempt()
+                .open(entity, window, || payload.payload(entity))?;
             let (opened, origin) = context
                 .attempt()
                 .insert(root.runtime(), entity, opening)

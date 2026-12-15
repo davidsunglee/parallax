@@ -244,6 +244,7 @@ fn runtime(script: &Arc<Script>) -> Runtime {
         model,
         &binding,
         1,
+        Box::new(parallax_core::Timestamp::now),
     ))
     .unwrap()
 }

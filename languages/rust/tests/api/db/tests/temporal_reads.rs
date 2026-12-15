@@ -598,9 +598,14 @@ async fn a_stored_start_at_infinity_is_no_milestone_s() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_temporal_entity_is_read_only_standing_alone_and_is_not_written() {
+async fn a_temporal_entity_is_read_and_inserted_only_standing_alone() {
     let database = database().await;
     let db = connect(&database).await.using_database_login();
+    let read = db
+        .find(Balance::filter(|b| b.id.eq(2)))
+        .one()
+        .await
+        .unwrap();
     database
         .query("drop table px.balance, px.price, px.holder, px.asset")
         .await;
@@ -620,16 +625,29 @@ async fn a_temporal_entity_is_read_only_standing_alone_and_is_not_written() {
     assert_eq!(failure(db.find(Asset::all()).await), unsupported);
     assert_eq!(failure(db.find(Bond::all()).await), unsupported);
     db.transact(async |tx| {
+        let bond = Bond {
+            asset: Asset { id: 3 },
+            coupon: 5,
+        };
+        assert_eq!(failure(tx.insert(bond).await), unsupported);
         let inserted = tx
             .insert(Balance {
                 id: 3,
                 account: "C".to_owned(),
                 amount: 0,
             })
-            .await;
-        assert_eq!(failure(inserted), unsupported);
+            .await?;
+        assert_eq!(
+            failure(tx.amend(inserted.edit(|b| b.amount.set(1))).await),
+            unsupported
+        );
+        assert_eq!(
+            failure(tx.amend(read.edit(|b| b.amount.set(1))).await),
+            unsupported
+        );
+        assert_eq!(failure(tx.delete(&read).await), unsupported);
         Ok::<_, parallax::Error>(())
     })
     .await
-    .unwrap();
+    .unwrap_err();
 }

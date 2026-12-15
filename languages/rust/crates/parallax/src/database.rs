@@ -9,9 +9,10 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Binding, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
+    AccessMode, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
     EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan,
-    RetryPolicy, RootId, Runtime, TaskId, TransactionError, TxnAttempt, TxnOptions, entity_named,
+    RetryPolicy, RootId, Runtime, TaskId, Timestamp, TransactionError, TxnAttempt, TxnOptions,
+    entity_named,
 };
 
 use crate::entity::Entity;
@@ -155,6 +156,7 @@ pub struct DatabaseBuilder<A, M> {
     model: M,
     binding: Binding,
     statement_cache_capacity: usize,
+    clock: Box<dyn Clock>,
 }
 
 impl Database {
@@ -183,6 +185,7 @@ impl Database {
             model,
             binding: binding.into(),
             statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
+            clock: Box::new(Timestamp::now),
         }
     }
 
@@ -229,6 +232,15 @@ impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
         }
     }
 
+    /// The clock the root's transaction attempts read their Transaction
+    /// Instants from; the system clock by default.
+    pub fn clock(self, clock: impl Clock) -> Self {
+        Self {
+            clock: Box::new(clock),
+            ..self
+        }
+    }
+
     /// Places the model's tables, then opens the adapter.
     ///
     /// # Errors
@@ -242,6 +254,7 @@ impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
             model,
             &self.binding,
             self.statement_cache_capacity,
+            self.clock,
         )
         .await?;
         Ok(Database(Handle {

@@ -29,9 +29,9 @@ pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
     AdaptiveBackoff, AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase,
-    BindingRefusal, Cardinality, Column, ColumnPosition, ColumnTier, ColumnType, Concurrency,
-    ConversionError, DatabaseError, Date, DomainModel, Edition, EntityIdentity, EntityMapping,
-    EntityMetadata, EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata,
+    BindingRefusal, Cardinality, Clock, Column, ColumnPosition, ColumnTier, ColumnType,
+    Concurrency, ConversionError, DatabaseError, Date, DomainModel, Edition, EntityIdentity,
+    EntityMapping, EntityMetadata, EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata,
     InheritanceStrategy, IsolationLevel, JoinMetadata, KeySequence, MemberPosition, ModelIssue,
     ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
@@ -58,7 +58,8 @@ pub use typed_model::{
 pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
-    NextKey, Replace, Replacement, StatedTarget, WireDraft, WireKey, WireRow,
+    NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, WireDraft, WireKey,
+    WireRow,
 };
 
 /// What a call site needs, less every name another crate a Parallax

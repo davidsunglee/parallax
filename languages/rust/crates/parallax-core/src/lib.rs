@@ -32,6 +32,7 @@ mod sql;
 mod storage_layout;
 mod supported;
 mod temporal_read;
+mod temporal_write;
 mod unit_work;
 mod value;
 mod value_object;
@@ -49,7 +50,7 @@ pub use database_binding::{
     derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, WriteEffect};
-pub use execution::{Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
+pub use execution::{Clock, Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,

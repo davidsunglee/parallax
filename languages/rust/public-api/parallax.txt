@@ -7,6 +7,7 @@ pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
 pub use parallax::Cardinality
+pub use parallax::Clock
 pub use parallax::Column
 pub use parallax::ColumnPosition
 pub use parallax::ColumnTier
@@ -154,6 +155,36 @@ impl core::marker::Unpin for parallax::Empty
 impl core::marker::UnsafeUnpin for parallax::Empty
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Empty
 impl core::panic::unwind_safe::UnwindSafe for parallax::Empty
+pub enum parallax::NeedsValidFrom
+impl core::clone::Clone for parallax::NeedsValidFrom
+pub fn parallax::NeedsValidFrom::clone(&self) -> Self
+impl core::fmt::Debug for parallax::NeedsValidFrom
+pub fn parallax::NeedsValidFrom::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax::NeedsValidFrom
+impl core::marker::Forget for parallax::NeedsValidFrom
+impl core::marker::Freeze for parallax::NeedsValidFrom
+impl core::marker::Move for parallax::NeedsValidFrom
+impl core::marker::Send for parallax::NeedsValidFrom
+impl core::marker::Sync for parallax::NeedsValidFrom
+impl core::marker::Unpin for parallax::NeedsValidFrom
+impl core::marker::UnsafeUnpin for parallax::NeedsValidFrom
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::NeedsValidFrom
+impl core::panic::unwind_safe::UnwindSafe for parallax::NeedsValidFrom
+pub enum parallax::Ready
+impl core::clone::Clone for parallax::Ready
+pub fn parallax::Ready::clone(&self) -> Self
+impl core::fmt::Debug for parallax::Ready
+pub fn parallax::Ready::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax::Ready
+impl core::marker::Forget for parallax::Ready
+impl core::marker::Freeze for parallax::Ready
+impl core::marker::Move for parallax::Ready
+impl core::marker::Send for parallax::Ready
+impl core::marker::Sync for parallax::Ready
+impl core::marker::Unpin for parallax::Ready
+impl core::marker::UnsafeUnpin for parallax::Ready
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Ready
+impl core::panic::unwind_safe::UnwindSafe for parallax::Ready
 pub enum parallax::Wire
 impl parallax::Wire
 pub fn parallax::Wire::if_version(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::version::Version) -> parallax::StatedTarget<parallax::Wire>
@@ -373,6 +404,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax::Database
 impl !core::panic::unwind_safe::UnwindSafe for parallax::Database
 pub struct parallax::DatabaseBuilder<A, M>
 impl<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel> parallax::DatabaseBuilder<A, M>
+pub fn parallax::DatabaseBuilder<A, M>::clock(self, impl parallax_core::execution::Clock) -> Self
 pub async fn parallax::DatabaseBuilder<A, M>::connect(self) -> core::result::Result<parallax::Database, parallax_core::error::Error>
 pub fn parallax::DatabaseBuilder<A, M>::statement_cache_capacity(self, usize) -> Self
 impl<A, M> core::marker::Forget for parallax::DatabaseBuilder<A, M>
@@ -382,8 +414,8 @@ impl<A, M> core::marker::Send for parallax::DatabaseBuilder<A, M> where M: core:
 impl<A, M> core::marker::Sync for parallax::DatabaseBuilder<A, M> where M: core::marker::Sync, A: core::marker::Sync
 impl<A, M> core::marker::Unpin for parallax::DatabaseBuilder<A, M> where M: core::marker::Unpin, A: core::marker::Unpin
 impl<A, M> core::marker::UnsafeUnpin for parallax::DatabaseBuilder<A, M> where A: core::marker::UnsafeUnpin, M: core::marker::UnsafeUnpin
-impl<A, M> core::panic::unwind_safe::RefUnwindSafe for parallax::DatabaseBuilder<A, M> where A: core::panic::unwind_safe::RefUnwindSafe, M: core::panic::unwind_safe::RefUnwindSafe
-impl<A, M> core::panic::unwind_safe::UnwindSafe for parallax::DatabaseBuilder<A, M> where A: core::panic::unwind_safe::UnwindSafe, M: core::panic::unwind_safe::UnwindSafe
+impl<A, M> !core::panic::unwind_safe::RefUnwindSafe for parallax::DatabaseBuilder<A, M>
+impl<A, M> !core::panic::unwind_safe::UnwindSafe for parallax::DatabaseBuilder<A, M>
 pub struct parallax::Delete<'t, R: parallax::Representation>
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Delete<'t, R>
 pub type parallax::Delete<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
@@ -532,20 +564,27 @@ impl<E> core::marker::Unpin for parallax::IncludePath<E>
 impl<E> core::marker::UnsafeUnpin for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::UnwindSafe for parallax::IncludePath<E>
-pub struct parallax::Insert<'t, P>
-impl<'t, P: parallax::InsertPayload + 't> core::future::into_future::IntoFuture for parallax::Insert<'t, P>
-pub type parallax::Insert<'t, P>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>> + core::marker::Send + 't)>>
-pub type parallax::Insert<'t, P>::Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>
-pub fn parallax::Insert<'t, P>::into_future(self) -> Self::IntoFuture
-impl<'t, P> core::marker::Forget for parallax::Insert<'t, P>
-impl<'t, P> core::marker::Freeze for parallax::Insert<'t, P> where P: core::marker::Freeze
-impl<'t, P> core::marker::Move for parallax::Insert<'t, P>
-impl<'t, P> core::marker::Send for parallax::Insert<'t, P> where P: core::marker::Send
-impl<'t, P> core::marker::Sync for parallax::Insert<'t, P> where P: core::marker::Sync
-impl<'t, P> core::marker::Unpin for parallax::Insert<'t, P> where P: core::marker::Unpin
-impl<'t, P> core::marker::UnsafeUnpin for parallax::Insert<'t, P> where P: core::marker::UnsafeUnpin
-impl<'t, P> !core::panic::unwind_safe::RefUnwindSafe for parallax::Insert<'t, P>
-impl<'t, P> !core::panic::unwind_safe::UnwindSafe for parallax::Insert<'t, P>
+pub struct parallax::Insert<'t, P, S>
+impl parallax::Insert<'_, parallax::WireRow, parallax::Ready>
+pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+impl<'t, T: parallax::ConcreteEntity> parallax::Insert<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::Ready>
+impl<T: parallax::ConcreteEntity> parallax::Insert<'_, T, parallax::Ready> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Insert<'_, T, parallax::Ready>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+impl<'t, P: parallax::InsertPayload + 't> core::future::into_future::IntoFuture for parallax::Insert<'t, P, parallax::Ready>
+pub type parallax::Insert<'t, P, parallax::Ready>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>> + core::marker::Send + 't)>>
+pub type parallax::Insert<'t, P, parallax::Ready>::Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>
+pub fn parallax::Insert<'t, P, parallax::Ready>::into_future(self) -> Self::IntoFuture
+impl<'t, P, S> core::marker::Forget for parallax::Insert<'t, P, S>
+impl<'t, P, S> core::marker::Freeze for parallax::Insert<'t, P, S> where P: core::marker::Freeze
+impl<'t, P, S> core::marker::Move for parallax::Insert<'t, P, S>
+impl<'t, P, S> core::marker::Send for parallax::Insert<'t, P, S> where P: core::marker::Send
+impl<'t, P, S> core::marker::Sync for parallax::Insert<'t, P, S> where P: core::marker::Sync
+impl<'t, P, S> core::marker::Unpin for parallax::Insert<'t, P, S> where P: core::marker::Unpin
+impl<'t, P, S> core::marker::UnsafeUnpin for parallax::Insert<'t, P, S> where P: core::marker::UnsafeUnpin
+impl<'t, P, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Insert<'t, P, S>
+impl<'t, P, S> !core::panic::unwind_safe::UnwindSafe for parallax::Insert<'t, P, S>
 pub struct parallax::Inserted<R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::Inserted<R>
 pub fn parallax::Inserted<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
@@ -1023,7 +1062,7 @@ pub struct parallax::TxnContext(_)
 impl parallax::TxnContext
 pub fn parallax::TxnContext::amend<R: parallax::Representation>(&self, parallax::Edit<R>) -> parallax::Amend<'_, R>
 pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target>
-pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P>
+pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P, <P as parallax::InsertPayload>::Start>
 pub fn parallax::TxnContext::next_key<T: parallax::Entity>(&self) -> parallax::NextKey<'_, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
 pub fn parallax::TxnContext::replace<R: parallax::Representation>(&self, impl core::convert::Into<parallax::Replacement<R>>) -> parallax::Replace<'_, R>
 impl parallax::TxnContext
@@ -1223,6 +1262,7 @@ pub fn parallax::WireRow::clone(&self) -> Self
 impl core::fmt::Debug for parallax::WireRow
 pub fn parallax::WireRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax::InsertPayload for parallax::WireRow
+pub type parallax::WireRow::Start = parallax::Ready
 pub type parallax::WireRow::Target = parallax::Wire
 impl core::marker::Forget for parallax::WireRow
 impl core::marker::Freeze for parallax::WireRow
@@ -1309,10 +1349,13 @@ pub type parallax::IncludePathFrom::Path: core::convert::Into<parallax::IncludeP
 impl<U: parallax::Entity, F, P> parallax::IncludePathFrom<U> for F where F: core::ops::function::FnOnce(&<U as parallax::Entity>::Fields) -> P, P: core::convert::Into<parallax::IncludePath<U>>
 pub type F::Path = P
 pub trait parallax::InsertPayload: parallax::write::sealed::InsertPayload + core::marker::Send
+pub type parallax::InsertPayload::Start
 pub type parallax::InsertPayload::Target: parallax::Representation
 impl parallax::InsertPayload for parallax::WireRow
+pub type parallax::WireRow::Start = parallax::Ready
 pub type parallax::WireRow::Target = parallax::Wire
 impl<T: parallax::ConcreteEntity> parallax::InsertPayload for T
+pub type T::Start = <<T as parallax::Entity>::FrameworkOwned as FrameworkOwned>::InsertStart
 pub type T::Target = T
 pub trait parallax::IntoSortKeys<E>: parallax::entity::sealed::Sealed<E>
 impl<E> parallax::IntoSortKeys<E> for (parallax::SortKey<E>)

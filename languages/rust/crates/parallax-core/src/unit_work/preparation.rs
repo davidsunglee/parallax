@@ -3,6 +3,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{AttributeMetadata, EntityMetadata, MemberPosition};
+use crate::temporal_read::is_endpoint;
 use crate::value::{EntityRow, Inadmissible, MemberMask, ObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
@@ -32,12 +33,14 @@ impl Ingress {
 }
 
 /// The complete row an insertion opens, and the members beside its key
-/// that its statement writes. Every member is judged in declaration order, a nullable one Wire
-/// input omits stated empty, and an explicit version opened at its initial
-/// version; the statement writes every member but one the input omits and
-/// the framework does not supply. A key the input omits whose key sequence
-/// allocates it is absent, since a key is supplied or omitted by whether
-/// its member was stated and never by its value.
+/// that its statement writes. Every member is judged in declaration order,
+/// a nullable one Wire input omits stated empty, and an explicit version
+/// opened at its initial version; the statement writes every member but
+/// one the input omits and the framework does not supply. A key the input
+/// omits whose key sequence allocates it is absent, since a key is supplied
+/// or omitted by whether its member was stated and never by its value. An
+/// As-Of Axis endpoint is no part of the row: the milestone the insertion
+/// opens holds it once planning stamps it.
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
     payload: AuthoredMembers,
@@ -48,7 +51,10 @@ pub(super) fn opening(
         .attributes()
         .zip(stated)
         .enumerate()
-        .filter(|(_, (attribute, value))| value.is_some() || attribute.key_sequence().is_none())
+        .filter(|(position, (attribute, value))| {
+            (value.is_some() || attribute.key_sequence().is_none())
+                && !is_endpoint(entity, MemberPosition::new(*position))
+        })
         .map(|(position, (attribute, value))| {
             let value = if attribute.optimistic_locking() {
                 Version::INITIAL.value(attribute.neutral_type()).map(Ok)

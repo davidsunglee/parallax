@@ -974,13 +974,14 @@ impl<T: Entity> Node<T> {
     }
 
     /// The milestone's intervals, of an entity whose header declares a
-    /// temporality.
+    /// temporality: a read publishes each node with its milestone's.
     fn intervals(&self) -> &TemporalIntervals
     where
         T::FrameworkOwned: Temporal,
     {
         let owned = self.object_as().1.downcast_ref::<T::FrameworkOwned>();
-        owned.map_or_else(|| unreachable!(), Temporal::intervals)
+        let intervals = owned.and_then(Temporal::intervals);
+        intervals.unwrap_or_else(|| unreachable!("a read publishes its intervals"))
     }
 
     /// When the milestone the read observed began in Transaction Time.

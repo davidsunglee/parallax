@@ -3,6 +3,7 @@
 //! stand-in for `compile`, and on a port that fails every statement for the
 //! run of a rejected write or query.
 
+mod clock;
 mod conflict;
 mod given;
 mod options;
@@ -31,6 +32,7 @@ use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, to_value};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
+use clock::ScriptedClock;
 use options::Options;
 use recording::{Call, Ledger, Purpose, Recording};
 use standin::{Refusing, Row, Standin, StandinAdapter};
@@ -62,6 +64,9 @@ impl Emission {
                         JsonValue::Sequence(values.iter().map(wire::literal).collect())
                     }
                     Bind::TemporalBound(bound) => wire::bound(*bound),
+                    Bind::TemporalBounds(bounds) => {
+                        JsonValue::Sequence(bounds.iter().copied().map(wire::bound).collect())
+                    }
                 })
                 .collect(),
         }
@@ -134,6 +139,7 @@ pub(crate) struct Context<'c> {
     options: Options,
     connector: Connector,
     scoped: ScopedDatabase,
+    clock: ScriptedClock,
 }
 
 impl Context<'_> {
@@ -704,12 +710,15 @@ async fn connect<A: DatabaseAdapter + 'static>(
     let options = Options::of(case)?;
     let recording = Recording::new(adapter, Arc::clone(&ledger));
     let connected = model.clone();
+    let clock = ScriptedClock::default();
+    let read = clock.clone();
     let connector: Connector = Box::new(move || {
-        Box::pin(Database::connect(
-            recording.clone(),
-            connected.clone(),
-            binding.clone(),
-        ))
+        let read = read.clone();
+        Box::pin(
+            Database::builder(recording.clone(), connected.clone(), binding.clone())
+                .clock(move || read.now())
+                .connect(),
+        )
     });
     let scoped = options.scope(connector().await?);
     Ok(Context {
@@ -721,6 +730,7 @@ async fn connect<A: DatabaseAdapter + 'static>(
         options,
         connector,
         scoped,
+        clock,
     })
 }
 

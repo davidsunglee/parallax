@@ -14,9 +14,9 @@ use crate::write::StatedTarget;
 /// An entity whose rows a write names: one outside any inheritance family,
 /// or a concrete subtype.
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is abstract, so no write names it",
-    label = "an abstract entity of its inheritance family",
-    note = "an insertion, a replacement and a stated target each name a concrete subtype"
+    message = "`{Self}` is no concrete entity's struct, so no write names it",
+    label = "an abstract entity, or no entity's struct",
+    note = "an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object"
 )]
 pub trait ConcreteEntity: Entity {}
 

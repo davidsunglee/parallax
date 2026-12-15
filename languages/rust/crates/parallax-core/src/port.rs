@@ -214,6 +214,10 @@ pub enum Bind {
     /// An As-Of Axis's end, compared with or written to an end column,
     /// which the adapter binds as its dialect stores the open end.
     TemporalBound(TemporalBound),
+    /// As-Of Axis endpoints in order, one for each row a statement carries,
+    /// which the adapter binds as one array of its dialect's timestamps,
+    /// each open end as that dialect stores it.
+    TemporalBounds(Vec<TemporalBound>),
 }
 
 /// What releasing a connection established.
