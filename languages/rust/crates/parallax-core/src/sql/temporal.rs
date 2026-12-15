@@ -27,7 +27,7 @@ pub(super) fn temporal_terms<'t>(
             let start = column(axis.start().name())?;
             let end = column(axis.end().name())?;
             match selections.get(dimension)? {
-                TemporalSelection::Latest => Some(open(text, &end, dimension)),
+                TemporalSelection::Latest => Some(open(text, &end)),
                 TemporalSelection::AsOf(()) => Some(containing(text, (&start, &end), dimension)),
                 TemporalSelection::Range(..) | TemporalSelection::History => None,
             }
@@ -35,11 +35,10 @@ pub(super) fn temporal_terms<'t>(
         .collect()
 }
 
-/// The term of a row whose interval on `dimension` is still open: its end
-/// equal to the open end.
-fn open(text: &Text<'_>, end: &str, dimension: TemporalDimension) -> String {
-    let bound = text.placeholder(Placeholder::TemporalBound(ReadInput::Coordinate(dimension)));
-    format!("{end} = {bound}")
+/// The term of a row whose interval is still open: its end equal to the
+/// open end.
+fn open(text: &Text<'_>, end: &str) -> String {
+    format!("{end} = {}", text.placeholder(Placeholder::OpenEnd))
 }
 
 /// The term of a row whose half-open interval on `dimension` holds the

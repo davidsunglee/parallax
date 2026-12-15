@@ -72,6 +72,14 @@ impl<At> TemporalSelection<At> {
         }
     }
 
+    /// The instant an as-of selection stands at; none for any other.
+    pub(crate) const fn as_of(&self) -> Option<&At> {
+        match self {
+            Self::AsOf(instant) => Some(instant),
+            Self::Latest | Self::Range(..) | Self::History => None,
+        }
+    }
+
     /// The same selection, each instant as `at` gives it, or `at`'s first
     /// error.
     pub(crate) fn try_map<B, E>(

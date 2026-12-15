@@ -214,10 +214,9 @@ impl TemporalPin {
     /// The Pin of a read that `selections` pin on every dimension; none
     /// where they scan one, or select none.
     pub(crate) fn pinned(selections: &TemporalSelections<Timestamp>) -> Option<Self> {
-        let coordinate = |selection: &TemporalSelection<Timestamp>| match *selection {
+        let coordinate = |selection: &TemporalSelection<Timestamp>| match selection {
             TemporalSelection::Latest => Some(TemporalCoordinate::Latest),
-            TemporalSelection::AsOf(instant) => Some(TemporalCoordinate::At(instant)),
-            TemporalSelection::Range(..) | TemporalSelection::History => None,
+            scan_or_as_of => scan_or_as_of.as_of().copied().map(TemporalCoordinate::At),
         };
         let valid = selections.valid.as_ref().map(coordinate);
         Some(Self {
@@ -272,8 +271,9 @@ impl<At> TemporalSelections<At> {
 ///
 /// A [`ErrorKind::Usage`] error `temporal-read-dimension-selection-cardinality`
 /// where the selections name a dimension the entity does not declare or
-/// omit one it does, and the codec's refusal of an instant that is no
-/// Timestamp.
+/// omit one it does, the codec's refusal of an instant that is no
+/// Timestamp, and a `query-clause-invalid` one of a range whose start is
+/// not before its end.
 pub(crate) fn complete(
     entity: EntityMetadata<'_>,
     authored: TemporalSelections<Operand>,
@@ -294,7 +294,20 @@ pub(crate) fn complete(
     }
     let decoded = |dimension: TemporalDimension| {
         move |selection: TemporalSelection<Operand>| {
-            selection.try_map(|operand| instant(entity, dimension, operand))
+            let decoded = selection.try_map(|operand| instant(entity, dimension, operand))?;
+            match decoded {
+                TemporalSelection::Range(start, end) if start >= end => Err(Error::new(
+                    ErrorKind::Usage,
+                    "query-clause-invalid",
+                    format!(
+                        "the {} range of a read of {} scans [{start}, {end}), so its start is \
+                         before its end",
+                        spelled(dimension),
+                        entity.identity()
+                    ),
+                )),
+                decoded => Ok(decoded),
+            }
         }
     };
     Ok(TemporalSelections {

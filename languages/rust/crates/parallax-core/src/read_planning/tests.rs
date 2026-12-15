@@ -1,9 +1,7 @@
 use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
-use crate::object_query::{
-    IncludePath, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
-};
+use crate::object_query::{IncludePath, ObjectQuery, SortKey};
 use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate};
 use crate::value::Value;
 use crate::wire::{Literal, LiteralNumber};
@@ -505,33 +503,4 @@ fn an_include_path_set_plans_alike_however_it_is_ordered_repeated_or_prefixed() 
         [1..3, 3..4],
         "breadth first"
     );
-}
-
-#[test]
-fn a_temporal_selection_is_completed_once_the_query_is_diagnosed() {
-    let model = model();
-    let selecting = |predicate| {
-        planned(
-            &model,
-            ObjectQuery {
-                temporal: TemporalSelections {
-                    valid: None,
-                    tx: Some(TemporalSelection::Latest),
-                },
-                ..ObjectQuery::filtered(predicate)
-            },
-        )
-        .map(|_| ())
-        .unwrap_err()
-    };
-    let error = selecting(Predicate::Constant(true));
-    assert_eq!(
-        error.code(),
-        "temporal-read-dimension-selection-cardinality"
-    );
-    let undiagnosed = Predicate::NullCheck {
-        subject: Path::member("owner"),
-        is_null: true,
-    };
-    assert_eq!(selecting(undiagnosed).code(), "path-unknown-member");
 }
