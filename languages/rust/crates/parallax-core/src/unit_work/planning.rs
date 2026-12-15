@@ -4,7 +4,7 @@
 //! success publishes.
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, IndexMetadata};
+use crate::model::{DomainModel, EntityId, EntityMetadata, IndexMetadata};
 use crate::planned_step::{
     EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
 };
@@ -53,6 +53,7 @@ impl UnitOfWork {
             units,
             |unit| model.entity_by_id(unit[0].key.entity()).referential_rank(),
             same_row,
+            |write, key| references(model, write, key),
         ) {
             for unit in phase {
                 match settled(model, unit, (&instant, &self.ownership))? {
@@ -329,15 +330,17 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
 /// deletion its run still holds opens a later run of phases, and so does an
 /// insertion following a removal of its row, a deletion or an earlier opening
 /// the writes composed into it removed, wherever its run holds that opening,
-/// or an update or a deletion and no insertion ranking after it. Such an
-/// insertion follows everything authored before it while what follows it
-/// orders with it, and it still orders by rank among the insertions of its
-/// run; one an insertion of its run may reference stays there ahead of it,
-/// since a new run would insert the referencing row first.
+/// or an update or a deletion and no insertion that `references` its row.
+/// Such an insertion follows everything authored before it while what
+/// follows it orders with it, and it still orders by rank among the
+/// insertions of its run; one an insertion of its run references stays
+/// there ahead of it, since a new run would insert the referencing row
+/// first.
 fn phases(
     units: Vec<Unit>,
     rank: impl Fn(&Unit) -> u32,
     same_row: impl Fn(&ObjectKey, &ObjectKey) -> bool,
+    references: impl Fn(&PendingWrite, &ObjectKey) -> bool,
 ) -> Vec<Vec<Unit>> {
     let mut phases = Vec::new();
     let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
@@ -363,7 +366,10 @@ fn phases(
                     || unit[0].barrier
                         && (holds_row(&region[0])
                             || (!region[1].is_empty() || !region[2].is_empty())
-                                && region[0].iter().all(|held| rank(held) <= rank(&unit))) =>
+                                && !region[0]
+                                    .iter()
+                                    .flatten()
+                                    .any(|held| references(held, &unit[0].key))) =>
             {
                 close(std::mem::take(&mut region));
                 0
@@ -496,6 +502,38 @@ fn hands_unique_value(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool 
         .filter(|attribute| !attribute.is_primary_key())
         .filter_map(|attribute| entity.member_named(attribute.name()))
         .any(|member| write.assigns(member))
+}
+
+/// Whether the row `write` inserts references the row `key` names: a
+/// relationship either of their entities has, its own or inherited, joins a
+/// member the insertion states to a key member of `key`'s family, and the
+/// two hold one value.
+fn references(model: &DomainModel, write: &PendingWrite, key: &ObjectKey) -> bool {
+    let (held, keyed) = (
+        model.entity_by_id(write.key.entity()),
+        model.entity_by_id(key.entity()),
+    );
+    let root = |entity: EntityId| model.entity_by_id(entity).family_root().id();
+    let joins = |from: EntityMetadata<'_>, to: EntityMetadata<'_>| {
+        from.relationships()
+            .map(|relationship| relationship.navigation())
+            .filter(|navigation| root(navigation.target_entity()) == root(to.id()))
+            .collect::<Vec<_>>()
+    };
+    joins(held, keyed)
+        .into_iter()
+        .map(|navigation| (navigation.source_member(), navigation.target_member()))
+        .chain(
+            joins(keyed, held)
+                .into_iter()
+                .map(|navigation| (navigation.target_member(), navigation.source_member())),
+        )
+        .any(|(stated, keying)| {
+            keyed
+                .key_members()
+                .position(|member| member == keying)
+                .is_some_and(|at| write.row.get(stated) == Some(&key.values()[at]))
+        })
 }
 
 /// Whether `left` and `right` key one stored row: the same key of one
