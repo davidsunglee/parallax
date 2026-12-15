@@ -278,6 +278,13 @@ bitemporal read as `valid_time(..)` does. A nontemporal Typed query has no
 `at_pin`, and a Wire query's read is refused where its entity has no
 dimension the pin names. Core's Edge stays internal.
 
+Every node of a graph stands at the root's coordinates, and its pin holds
+only the dimensions its own entity declares: a Transaction-Time-only node
+reached from a bitemporal root reports no Valid Time, while a bitemporal node
+beyond it reports the root's pin. A later read meant to stand where the whole
+graph stood therefore takes the root's pin, `at_pin(root.temporal_pin())`,
+not the pin of a node reached through an entity with fewer dimensions.
+
 A fluent query of a temporal entity that selects no Transaction Time reads
 `Latest` there, Typed or Wire alike. A query document names every selection
 its entity's axes take and no other, as core's
