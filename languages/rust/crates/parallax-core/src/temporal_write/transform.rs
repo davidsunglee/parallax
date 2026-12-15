@@ -160,7 +160,9 @@ impl CoverageTransform {
             cursor = overlap.end();
         }
         rest(&mut composed, cursor);
-        Self { segments: composed }
+        Self {
+            segments: joined(composed),
+        }
     }
 
     /// Whether some segment assigns `member`.
@@ -179,6 +181,15 @@ impl CoverageTransform {
         self.segments
             .iter()
             .all(|segment| segment.effect == SegmentEffect::Destroy)
+    }
+
+    /// The Valid-Time extent of each segment that destroys the coverage
+    /// there.
+    pub(crate) fn destroyed(&self) -> impl Iterator<Item = TemporalInterval> + '_ {
+        self.segments
+            .iter()
+            .filter(|segment| segment.effect == SegmentEffect::Destroy)
+            .filter_map(|segment| segment.extent)
     }
 
     /// Each segment's Valid-Time extent, none for a Transaction-Time-only
@@ -256,4 +267,27 @@ impl CoverageTransform {
         );
         successors
     }
+}
+
+/// `segments` with each run of adjacent ones that state the same thing
+/// joined into one, since successor merging cannot join rows whose members
+/// are not known until the database writes them.
+fn joined(segments: Vec<CoverageSegment>) -> Vec<CoverageSegment> {
+    segments
+        .into_iter()
+        .fold(Vec::new(), |mut joined: Vec<CoverageSegment>, segment| {
+            match (joined.last_mut(), segment.extent) {
+                (
+                    Some(CoverageSegment {
+                        extent: Some(before),
+                        effect,
+                    }),
+                    Some(after),
+                ) if *effect == segment.effect && before.meets(after) => {
+                    *before = TemporalInterval::new(before.start(), after.end());
+                }
+                _ => joined.push(segment),
+            }
+            joined
+        })
 }

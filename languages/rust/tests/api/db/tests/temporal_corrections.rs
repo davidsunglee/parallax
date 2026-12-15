@@ -16,6 +16,7 @@ pub struct Price {
     pub id: i64,
     pub amount: i64,
     pub currency: String,
+    pub note: Option<String>,
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -368,6 +369,7 @@ async fn edits_of_a_pending_bounded_insertion_split_it_before_it_opens() {
         id,
         amount: 1,
         currency: "EUR".to_owned(),
+        note: None,
     };
     db.transact(async |tx| {
         let amended = tx
@@ -422,6 +424,7 @@ async fn edits_that_change_nothing_open_one_row_and_a_full_termination_none() {
         id,
         amount: 1,
         currency: "EUR".to_owned(),
+        note: None,
     };
     db.transact(async |tx| {
         let cancelled = tx.insert(price(2)).valid_from(month(1)).await?;
@@ -451,6 +454,83 @@ async fn edits_that_change_nothing_open_one_row_and_a_full_termination_none() {
     .unwrap();
     assert_eq!(rows(&database, 2).await, ["1 EUR 2024-01-01 infinity t"]);
     assert_eq!(logged_writes(&database).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_leaving_equal_neighbours_open_one_row_where_the_insertion_left_a_member_unknown() {
+    let database = database().await;
+    let clock = Stepping::default();
+    let db = connect(&database, &clock).await;
+    let price = |id: i64| {
+        Wire::row("Price")
+            .set("id", id)
+            .set("amount", 1_i64)
+            .set("currency", "EUR")
+    };
+    db.transact(async |tx| {
+        for (id, first, second) in [(1, Some(month(6)), None), (2, None, Some(month(6)))] {
+            let inserted = tx
+                .insert(price(id))
+                .valid_from(month(1))
+                .until(month(12))
+                .await?;
+            for until in [first, second] {
+                let amended = tx.amend(inserted.edit(|row| row.set("amount", 10_i64)));
+                match until {
+                    Some(until) => amended.until(until).await?,
+                    None => amended.await?,
+                }
+            }
+        }
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    for id in [1, 2] {
+        assert_eq!(
+            rows(&database, id).await,
+            ["10 EUR 2024-01-01 2024-12-01 t"]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reinsertion_is_refused_until_every_part_of_the_insertion_is_removed() {
+    let database = database().await;
+    let clock = Stepping::default();
+    let db = connect(&database, &clock).await;
+    let price = || Price {
+        id: 1,
+        amount: 1,
+        currency: "EUR".to_owned(),
+        note: None,
+    };
+    let stored = (ErrorKind::Usage, "write-value-already-stored");
+    db.transact(async |tx| {
+        tx.insert(price()).valid_from(month(1)).await?;
+        let interior = tx.find(price_at(1, month(6))).one().await?;
+        tx.terminate(&interior).until(month(9)).await?;
+        let reinserted = tx.insert(price()).valid_from(month(6)).until(month(9));
+        assert_eq!(
+            failure(reinserted.await),
+            stored,
+            "an interior gap removes nothing"
+        );
+        let tail = tx.find(price_at(1, month(9))).one().await?;
+        tx.terminate(&tail).await?;
+        let reinserted = tx.insert(price()).valid_from(month(6));
+        assert_eq!(failure(reinserted.await), stored, "the head survives");
+        let head = tx.find(price_at(1, month(1))).one().await?;
+        tx.terminate(&head).until(month(6)).await?;
+        tx.insert(price())
+            .valid_from(month(3))
+            .until(month(4))
+            .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows(&database, 1).await, ["1 EUR 2024-03-01 2024-04-01 t"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -490,8 +570,8 @@ async fn a_source_writes_again_through_the_rows_its_first_write_left() {
     );
     let revise = "update px.price set from_z = $1 where id = $2 and thru_z = $3 and out_z = $4 \
                   and in_z = $5";
-    let open = "insert into px.price(id, amount, currency, from_z, thru_z, in_z, out_z) values \
-                ($1, $2, $3, $4, $5, $6, $7)";
+    let open = "insert into px.price(id, amount, currency, note, from_z, thru_z, in_z, out_z) \
+                values ($1, $2, $3, $4, $5, $6, $7, $8)";
     assert_eq!(
         logged_writes(&database).await[2..],
         [revise, open, revise, open],
@@ -697,6 +777,7 @@ async fn a_source_states_its_start_only_through_a_finite_current_read() {
                 id: 3,
                 amount: 1,
                 currency: "EUR".to_owned(),
+                note: None,
             })
             .valid_from(month(1))
             .await?;
