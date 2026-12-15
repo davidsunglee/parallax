@@ -457,10 +457,11 @@ async fn plain_writes_around_a_deferred_one_keep_their_order() {
             "coverage_span",
             "coverage_span",
             "coverage_span",
+            "coverage_span",
             "remark",
         ],
         "a settled group runs its effects before its inserts, and the deferred write runs \
-         between the groups on either side: {written:?}"
+         between the groups on either side, closing each row of its object alone: {written:?}"
     );
 }
 
@@ -593,9 +594,9 @@ async fn a_deferred_group_s_failure_rolls_back_and_replays_the_attempt() {
     assert_eq!(attempts.into_inner(), 2);
     assert_eq!(
         logged_writes(&database).await.len(),
-        6,
-        "the concurrent statements and the replay's four remain, and the first attempt's \
-         completed group is rolled back"
+        7,
+        "the concurrent statements and the replay's five remain, one close for each row of \
+         object 1, and the first attempt's completed group is rolled back"
     );
     assert_eq!(
         current(&database, "coverage_span", 1).await,

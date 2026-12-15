@@ -268,7 +268,9 @@ impl Laid {
     /// Lays out the steps of one unit: a membership's as one span, and any
     /// other's each joining the span before it where that span takes
     /// another step of its entity and shape. A unit standing `alone` joins
-    /// no span before it, and none after it joins its own.
+    /// no span before it, and none after it joins its own. Only effects of
+    /// distinct objects group, so an effect never joins a span holding one
+    /// of its own object's, while an insert's rows may share a statement.
     fn lay(&mut self, steps: Vec<PlannedStep>, membership: bool, alone: bool) {
         if steps.is_empty() {
             return;
@@ -286,7 +288,13 @@ impl Laid {
             let like = joins
                 && self.steps.last().is_some_and(|previous| {
                     previous.entity() == step.entity() && previous.shape() == step.shape()
-                });
+                })
+                && (step.kind() == StepKind::Insert
+                    || self.spans.last().is_none_or(|span| {
+                        self.steps[span.steps()]
+                            .iter()
+                            .all(|grouped| grouped.key() != step.key())
+                    }));
             self.steps.push(step);
             let end = self.steps.len();
             match self.spans.last_mut() {
