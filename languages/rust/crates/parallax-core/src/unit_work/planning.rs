@@ -396,7 +396,7 @@ fn hands_unique_value(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool 
         .flat_map(|index| index.attributes())
         .filter(|attribute| !attribute.is_primary_key())
         .filter_map(|attribute| entity.member_named(attribute.name()))
-        .any(|member| write.row.members().contains(member))
+        .any(|member| write.assigns(member))
 }
 
 /// Whether `left` and `right` key one stored row: the same key of one

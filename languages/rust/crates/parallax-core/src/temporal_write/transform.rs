@@ -2,6 +2,7 @@
 //! coverage, decided before any coverage is known, and the successors a
 //! transform leaves of a milestone it reaches.
 
+use crate::model::MemberPosition;
 use crate::value::EntityRow;
 
 /// One object's composed temporal writes: ordered, disjoint Coverage
@@ -35,6 +36,17 @@ pub(crate) enum SegmentEffect {
     Replace(EntityRow),
     /// Destroys the coverage.
     Destroy,
+}
+
+impl SegmentEffect {
+    /// The members the effect states, each with its value: none for a
+    /// destruction.
+    pub(crate) fn into_row(self) -> EntityRow {
+        match self {
+            Self::Assign(row) | Self::Replace(row) => row,
+            Self::Destroy => EntityRow::default(),
+        }
+    }
 }
 
 /// One piece a transform leaves of a milestone it reaches: carried where it
@@ -99,6 +111,17 @@ impl CoverageTransform {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { segments: composed })
+    }
+
+    /// Whether some segment assigns `member`.
+    pub(crate) fn assigns(&self, member: MemberPosition) -> bool {
+        self.segments.iter().any(|segment| {
+            matches!(
+                &segment.effect,
+                SegmentEffect::Assign(assigned) | SegmentEffect::Replace(assigned)
+                    if assigned.members().contains(member)
+            )
+        })
     }
 
     /// Whether the transform destroys every extent it names, as a

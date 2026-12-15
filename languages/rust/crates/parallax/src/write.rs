@@ -588,22 +588,24 @@ pub struct Terminate<'t, R: Representation> {
     license: WriteLicense<R>,
 }
 
-/// A representation whose objects `delete` removes: a non-temporal
-/// entity's struct, or a Wire row, whose entity the write judges.
+/// A representation that carries non-temporal objects, which `delete`
+/// removes: a non-temporal entity's struct, or a Wire row, whose entity the
+/// write judges.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`delete` removes a non-temporal object's row, and `{Self}` is temporal",
     label = "an entity with `temporality = transaction_time` or `bitemporal`",
     note = "a temporal object keeps its history: `terminate` ends its current milestone"
 )]
-pub trait Deletable: Representation {}
+pub trait NontemporalRepresentation: Representation {}
 
-impl Deletable for Wire {}
+impl NontemporalRepresentation for Wire {}
 
-impl<T: Entity> Deletable for T where T::FrameworkOwned: Nontemporal {}
+impl<T: Entity> NontemporalRepresentation for T where T::FrameworkOwned: Nontemporal {}
 
-/// A representation whose objects `terminate` ends: a temporal entity's
-/// struct, or a Wire row, whose entity the write judges.
+/// A representation that carries temporal objects, which `terminate`
+/// ends: a temporal entity's struct, or a Wire row, whose entity the write
+/// judges.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`terminate` ends a temporal object's current milestone, and `{Self}` is not \
@@ -611,11 +613,11 @@ impl<T: Entity> Deletable for T where T::FrameworkOwned: Nontemporal {}
     label = "an entity without `temporality = transaction_time` or `bitemporal`",
     note = "a non-temporal object's row is removed with `delete`"
 )]
-pub trait Terminable: Representation {}
+pub trait TemporalRepresentation: Representation {}
 
-impl Terminable for Wire {}
+impl TemporalRepresentation for Wire {}
 
-impl<T: Entity> Terminable for T where T::FrameworkOwned: Temporal {}
+impl<T: Entity> TemporalRepresentation for T where T::FrameworkOwned: Temporal {}
 
 /// A key of `T`'s key sequence not yet allocated, which awaiting allocates.
 #[must_use = "a key is allocated only when it is awaited"]
@@ -661,7 +663,7 @@ impl TxnContext {
     /// Deletes the non-temporal object `license` is or addresses.
     pub fn delete<L: IntoWriteLicense>(&self, license: L) -> Delete<'_, L::Target>
     where
-        L::Target: Deletable,
+        L::Target: NontemporalRepresentation,
     {
         Delete {
             context: self,
@@ -673,7 +675,7 @@ impl TxnContext {
     /// opening none after it: the object's history stays readable.
     pub fn terminate<L: IntoWriteLicense>(&self, license: L) -> Terminate<'_, L::Target>
     where
-        L::Target: Terminable,
+        L::Target: TemporalRepresentation,
     {
         Terminate {
             context: self,

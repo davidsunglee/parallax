@@ -21,6 +21,15 @@ pub struct Balance {
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "badge", temporality = transaction_time)]
+#[parallax(index("badge_code", attributes(code), unique))]
+pub struct Badge {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub code: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "holder")]
 pub struct Holder {
     #[parallax(primary_key)]
@@ -64,6 +73,7 @@ pub struct Lease {
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Balance>()
+        .entity::<Badge>()
         .entity::<Holder>()
         .entity::<Asset>()
         .entity::<Bond>()
@@ -390,6 +400,41 @@ async fn rows_the_attempt_opened_are_revised_and_removed_in_place() {
         [(1, now(), TemporalBound::Infinity)]
     );
     assert_eq!(clock.calls(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unique_value_handed_between_rows_the_attempt_opened_moves_in_the_order_written() {
+    let database = database().await;
+    log_writes(&database, "px.badge").await;
+    let clock = Counted::default();
+    let db = connect(&database, &clock).await;
+    db.transact(async |tx| {
+        for (id, code) in [(2, "b"), (1, "a")] {
+            tx.insert(Badge {
+                id,
+                code: code.to_owned(),
+            })
+            .await?;
+        }
+        let opened = tx.find(Badge::all().order_by(|b| b.id.asc())).await?;
+        let mut badges = opened.iter();
+        let (one, two) = (badges.next().unwrap(), badges.next().unwrap());
+        tx.amend(one.edit(|b| b.code.set("c".to_owned()))).await?;
+        tx.amend(two.edit(|b| b.code.set("a".to_owned()))).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    let revised = "update px.badge set code = $1 where id = $2 and out_z = $3 and in_z = $4";
+    assert_eq!(logged_writes(&database).await[1..], [revised, revised]);
+    let codes: Vec<_> = db
+        .find(Badge::all().order_by(|b| b.id.asc()))
+        .await
+        .unwrap()
+        .iter()
+        .map(|b| (b.id, b.code.clone()))
+        .collect();
+    assert_eq!(codes, [(1, "c".to_owned()), (2, "a".to_owned())]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
