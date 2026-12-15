@@ -657,34 +657,48 @@ async fn pieces_of_two_held_rows_merge_and_each_source_keeps_only_its_part() {
             "6 USD 2024-09-01 infinity t",
         ]
     );
-    let refused = db
-        .transact(async |tx| {
-            let march = tx.find(price_at(8, month(3))).one().await?;
-            let june = tx.find(price_at(8, month(6))).one().await?;
-            tx.amend(march.edit(|p| p.amount.set(6)))
-                .until(month(5))
-                .await?;
-            tx.amend(june.edit(|p| p.amount.set(9)))
-                .until(month(7))
-                .await?;
-            tx.find(Balance::all()).await?;
-            let merged = tx.find(price_at(8, month(3))).one().await?;
-            assert_eq!(merged.valid_end(), parallax::TemporalBound::At(month(6)));
-            tx.amend(march.edit(|p| p.amount.set(2)))
-                .until(month(6))
-                .await?;
-            Ok::<_, parallax::Error>(())
-        })
-        .await;
+    db.transact(async |tx| {
+        let march = tx.find(price_at(8, month(3))).one().await?;
+        let june = tx.find(price_at(8, month(6))).one().await?;
+        tx.amend(march.edit(|p| p.amount.set(6)))
+            .until(month(5))
+            .await?;
+        tx.amend(june.edit(|p| p.amount.set(9)))
+            .until(month(7))
+            .await?;
+        tx.find(Balance::all()).await?;
+        let merged = tx.find(price_at(8, month(3))).one().await?;
+        assert_eq!(merged.valid_end(), parallax::TemporalBound::At(month(6)));
+        tx.amend(march.edit(|p| p.amount.set(2)))
+            .until(month(6))
+            .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
     assert_eq!(
-        failure(refused),
-        (ErrorKind::Usage, "entity-shape-unsupported"),
-        "the March source holds only the part of the merged row its own row became"
+        stored_rows(
+            &database,
+            "select amount, currency, (from_z at time zone 'UTC')::date, \
+             (thru_z at time zone 'UTC')::date, out_z = 'infinity' from px.price \
+             where id = 8 and out_z = 'infinity' order by from_z"
+        )
+        .await,
+        [
+            "5 EUR 2024-01-01 2024-03-01 t",
+            "2 USD 2024-03-01 2024-06-01 t",
+            "9 USD 2024-06-01 2024-07-01 t",
+            "8 USD 2024-07-01 2024-08-01 t",
+            "7 USD 2024-08-01 2024-09-01 t",
+            "6 USD 2024-09-01 infinity t",
+        ],
+        "the March source holds part of the merged row its own row became, \
+         and the read its flush makes adds nothing it holds"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_write_past_its_held_coverage_is_admitted_and_refused_only_at_its_flush() {
+async fn a_write_past_its_held_coverage_reads_what_it_lacks_at_its_flush() {
     let database = database().await;
     log_writes(&database, "px.price").await;
     let clock = Stepping::default();
@@ -698,33 +712,45 @@ async fn a_write_past_its_held_coverage_is_admitted_and_refused_only_at_its_flus
         .await;
     assert!(matches!(rolled_back, Err(AppError::Declined)));
     assert_eq!(logged_writes(&database).await, Vec::<String>::new());
-    let refused = db
-        .transact(async |tx| {
-            let position = tx.find(price_at(8, month(3))).one().await?;
-            tx.amend(position.edit(|p| p.amount.set(1))).await?;
-            Ok::<_, parallax::Error>(())
-        })
-        .await;
-    assert_eq!(
-        failure(refused),
-        (ErrorKind::Usage, "entity-shape-unsupported")
-    );
-    assert_eq!(logged_writes(&database).await, Vec::<String>::new());
     assert_eq!(clock.calls(), 0);
-    let across_a_gap = db
-        .transact(async |tx| {
-            let april = tx.find(price_at(7, month(4))).one().await?;
-            let june = tx.find(price_at(7, month(6))).one().await?;
-            tx.terminate(&june).until(month(7)).await?;
-            tx.find(Balance::all()).await?;
-            tx.amend(april.edit(|p| p.amount.set(1))).await?;
-            Ok::<_, parallax::Error>(())
-        })
-        .await;
+    db.transact(async |tx| {
+        let position = tx.find(price_at(8, month(3))).one().await?;
+        tx.amend(position.edit(|p| p.amount.set(1))).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
     assert_eq!(
-        failure(across_a_gap),
-        (ErrorKind::Usage, "entity-shape-unsupported"),
-        "the April source holds both parts the termination left, and not the gap between them"
+        rows(&database, 8).await,
+        [
+            "5 EUR 2024-01-01 2024-06-01 f",
+            "6 USD 2024-06-01 infinity f",
+            "5 EUR 2024-01-01 2024-03-01 t",
+            "1 EUR 2024-03-01 2024-06-01 t",
+            "1 USD 2024-06-01 infinity t",
+        ],
+        "the June milestone the source never observed is read and amended"
+    );
+    assert_eq!(clock.calls(), 1);
+    db.transact(async |tx| {
+        let april = tx.find(price_at(7, month(4))).one().await?;
+        let june = tx.find(price_at(7, month(6))).one().await?;
+        tx.terminate(&june).until(month(7)).await?;
+        tx.find(Balance::all()).await?;
+        tx.amend(april.edit(|p| p.amount.set(1))).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&database, 7).await,
+        [
+            "9 EUR 2024-04-01 infinity f",
+            "1 EUR 2024-04-01 2024-06-01 t",
+            "1 EUR 2024-07-01 infinity t",
+        ],
+        "the April source holds both parts the termination left, and the gap between them \
+         is read and left absent"
     );
 }
 

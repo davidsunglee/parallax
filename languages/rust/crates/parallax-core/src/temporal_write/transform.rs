@@ -3,7 +3,7 @@
 //! transform leaves of a milestone it reaches.
 
 use crate::model::MemberPosition;
-use crate::temporal_read::{TemporalBound, TemporalInterval};
+use crate::temporal_read::{TemporalBound, TemporalInterval, uncovered};
 use crate::value::EntityRow;
 use crate::value_types::Timestamp;
 
@@ -192,15 +192,58 @@ impl CoverageTransform {
             .filter_map(|segment| segment.extent)
     }
 
-    /// Each segment's Valid-Time extent, none for a Transaction-Time-only
-    /// object's, and whether it replaces.
-    pub(crate) fn extents(&self) -> impl Iterator<Item = (Option<TemporalInterval>, bool)> + '_ {
-        self.segments.iter().map(|segment| {
-            (
-                segment.extent,
-                matches!(segment.effect, SegmentEffect::Replace(_)),
-            )
-        })
+    /// The Valid-Time window enclosing every segment, from the first's start
+    /// to the last's end; none on a Transaction-Time-only object.
+    pub(crate) fn window(&self) -> Option<TemporalInterval> {
+        let first = self.segments.first()?.extent?;
+        let last = self.segments.last()?.extent?;
+        Some(TemporalInterval::new(first.start(), last.end()))
+    }
+
+    /// The transform with every Valid-Time extent, each starting before
+    /// `end`, ended no later than `end`.
+    pub(crate) fn clipped(self, end: TemporalBound) -> Self {
+        Self {
+            segments: self
+                .segments
+                .into_iter()
+                .map(|segment| CoverageSegment {
+                    extent: segment
+                        .extent
+                        .map(|extent| TemporalInterval::new(extent.start(), extent.end().min(end))),
+                    ..segment
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether some segment states a complete state over its extent.
+    pub(crate) fn replaces(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| matches!(segment.effect, SegmentEffect::Replace(_)))
+    }
+
+    /// The stretches of each replacing segment's Valid-Time extent that
+    /// `coverage` leaves uncovered, in Valid-Time order, each with the
+    /// complete state the replacement opens there; none on a
+    /// Transaction-Time-only object.
+    pub(crate) fn gaps(
+        &self,
+        coverage: &[TemporalInterval],
+    ) -> Vec<(TemporalInterval, &EntityRow)> {
+        self.segments
+            .iter()
+            .filter_map(|segment| match (&segment.effect, segment.extent) {
+                (SegmentEffect::Replace(state), Some(extent)) => Some((extent, state)),
+                _ => None,
+            })
+            .flat_map(|(extent, state)| {
+                uncovered(coverage.iter().copied(), extent)
+                    .into_iter()
+                    .map(move |gap| (gap, state))
+            })
+            .collect()
     }
 
     /// Whether some segment reaches a milestone covering `coverage`, none

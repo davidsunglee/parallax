@@ -28,7 +28,8 @@ use crate::read_planning::ReadPlan;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AuthoredMembers, Buffered, Opening, UnitOfWork, WriteEvidence, WriteIntent, WritePlan, enforce,
+    AcquisitionSpan, AuthoredMembers, Buffered, Opening, PlanEntry, UnitOfWork, WriteEvidence,
+    WriteGroup, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
@@ -712,11 +713,12 @@ impl TxnAttempt {
     }
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
-    /// Write Group by Write Group, completing each group's writes once every
-    /// one of its steps met its count and before a later group runs. A
+    /// entry by entry, completing each Write Group's writes once every one
+    /// of its steps met its count and before anything later runs. A
     /// planning refusal leaves the attempt open, but for a close the
     /// attempt's instant cannot follow, which no later flush of the attempt
-    /// could plan either. Failed or abandoned execution dooms it.
+    /// could plan either. Failed or abandoned execution dooms it, a coverage
+    /// read's and a deferred write's binding included.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
@@ -731,18 +733,64 @@ impl TxnAttempt {
                 self.doom(refused.clone());
             }
         })?;
-        self.in_flight(self.run(runtime, &plan), |_| true).await
+        self.in_flight(self.run(runtime, plan), |_| true).await
     }
 
-    async fn run(&self, runtime: &Runtime, plan: &WritePlan) -> Result<(), Error> {
-        for group in plan.groups() {
-            for span in group.spans() {
-                self.submit(runtime, group.steps(span), span.is_membership())
-                    .await?;
+    async fn run(&self, runtime: &Runtime, plan: WritePlan) -> Result<(), Error> {
+        for entry in plan.into_entries() {
+            match entry {
+                PlanEntry::Group(group) => self.execute(runtime, &group).await?,
+                PlanEntry::Span(span) => self.cover(runtime, span).await?,
             }
-            self.written().completed(group);
         }
         Ok(())
+    }
+
+    /// Submits every span of `group` and completes its writes.
+    async fn execute(&self, runtime: &Runtime, group: &WriteGroup) -> Result<(), Error> {
+        for span in group.spans() {
+            self.submit(runtime, group.steps(span), span.is_membership())
+                .await?;
+        }
+        self.written().completed(group);
+        Ok(())
+    }
+
+    /// Runs `span`'s deferred writes at its turn: whenever its leading
+    /// writes' coverage is read, they bind as one Write Group under the
+    /// unit's ownership as it then stands, which runs and completes before
+    /// the next coverage read, each read with every part its statement
+    /// names. The unit's lock is never held across a statement.
+    async fn cover(&self, runtime: &Runtime, span: AcquisitionSpan) -> Result<(), Error> {
+        let model = runtime.model();
+        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
+        let mut acquiring = span.begin();
+        loop {
+            let ready = self.written().bound(model, &mut acquiring, &instant)?;
+            if let Some(group) = ready {
+                self.execute(runtime, &group).await?;
+                continue;
+            }
+            let Some((read, terms)) = acquiring.next_read() else {
+                return Ok(());
+            };
+            let entity = model.entity_by_id(read.entity);
+            let plan = ReadPlan::coverage(entity, &terms)?;
+            let concurrency = if read.locked {
+                Concurrency::Locking
+            } else {
+                Concurrency::Optimistic
+            };
+            let fetched = runtime
+                .read(self.connection(), &plan, Some(concurrency))
+                .await?;
+            let rows = fetched
+                .concrete_rows()
+                .flat_map(|concrete| concrete.rows())
+                .map(read_delivery::FetchedRow::entity_row)
+                .collect::<Result<Vec<_>, Error>>()?;
+            acquiring.received(entity, rows);
+        }
     }
 
     /// Submits `steps`, a span of one Write Group, as one statement, and

@@ -7,13 +7,15 @@ use crate::value::{EntityRow, Value};
 
 /// One row a write produces for its object, complete and stamped: a piece
 /// of the predecessor at `reached` among the write's reached predecessors,
-/// or of the pending opening it composes over where none, and whether it
-/// keeps that owned predecessor's address.
+/// or, where none and it is no `gap` a replacement opens where nothing is
+/// stored, of the pending opening it composes over; and whether it keeps
+/// that owned predecessor's address.
 #[derive(Debug)]
 pub(super) struct Produced {
     pub(super) row: EntityRow,
     pub(super) reached: Option<usize>,
     pub(super) keeps: bool,
+    pub(super) gap: bool,
 }
 
 impl Produced {

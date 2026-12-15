@@ -18,8 +18,8 @@ use crate::port::{Bind, NativeCell};
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
-use crate::temporal_read::{TemporalBound, TemporalCoordinate};
-use crate::value::{StoredValue, Value};
+use crate::temporal_read::{CoverageTerm, TemporalBound, TemporalCoordinate, TemporalInterval};
+use crate::value::{ObjectKey, StoredValue, Value};
 use crate::value_types::Timestamp;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
@@ -373,6 +373,113 @@ fn one_template_serves_every_instant_and_only_its_binds_differ() {
         StatementShape::read(&latest, ReadLock::None),
         StatementShape::read(&march, ReadLock::None),
         "a selection's kind is the statement's to spell"
+    );
+}
+
+/// A Valid-Time window as its start and its end, none for an open end.
+type Spelled<'s> = (&'s str, Option<&'s str>);
+
+/// The coverage read of the objects `terms` names, each by its key and its
+/// Valid-Time windows, none for a current row.
+fn coverage(
+    model: &DomainModel,
+    entity: &EntityIdentity,
+    terms: &[(i64, Option<&[Spelled<'_>]>)],
+) -> ReadPlan {
+    let entity = model.entity(entity).unwrap();
+    let terms: Vec<CoverageTerm> = terms
+        .iter()
+        .map(|(id, windows)| CoverageTerm {
+            key: ObjectKey::read(entity, |_| Ok::<_, ()>(Value::Int64(*id))).unwrap(),
+            windows: windows.map(|windows| {
+                windows
+                    .iter()
+                    .map(|(start, end)| {
+                        TemporalInterval::new(
+                            instant(start),
+                            end.map_or(TemporalBound::Infinity, |end| {
+                                TemporalBound::At(instant(end))
+                            }),
+                        )
+                    })
+                    .collect()
+            }),
+        })
+        .collect();
+    ReadPlan::coverage(entity, &terms).unwrap()
+}
+
+#[test]
+fn a_transaction_time_coverage_read_keys_one_object_by_equality_and_several_by_membership() {
+    let model = model();
+    let one = coverage(&model, &BALANCE, &[(1, None)]);
+    assert_eq!(
+        rendered(&model, &one, ReadLock::None),
+        (
+            "select t0.id, t0.label, t0.in_z, t0.out_z from px.balance t0 \
+             where t0.id = ? and t0.out_z = ?"
+                .to_owned(),
+            vec![
+                Bind::Scalar(Value::Int64(1)),
+                Bind::TemporalBound(TemporalBound::Infinity),
+            ]
+        )
+    );
+    let several = coverage(&model, &BALANCE, &[(1, None), (2, None)]);
+    assert_eq!(
+        rendered(&model, &several, ReadLock::Shared).0,
+        "select t0.id, t0.label, t0.in_z, t0.out_z from px.balance t0 \
+         where t0.id = any(cast(? as bigint[])) and t0.out_z = ? for share of t0",
+        "a Locking coverage read shares what it reads, in no order"
+    );
+}
+
+#[test]
+fn a_bitemporal_coverage_read_binds_each_window_s_end_comparison_first_and_omits_an_open_upper() {
+    let model = model();
+    let one = coverage(
+        &model,
+        &PRICE,
+        &[(
+            1,
+            Some(&[
+                ("2024-03-01T00:00:00Z", Some("2024-05-01T00:00:00Z")),
+                ("2024-07-01T00:00:00Z", None),
+            ]),
+        )],
+    );
+    assert_eq!(
+        rendered(&model, &one, ReadLock::None),
+        (
+            "select t0.id, t0.label, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.price t0 \
+             where t0.id = ? and ((t0.thru_z > ? and t0.from_z < ?) or t0.thru_z > ?) \
+             and t0.out_z = ?"
+                .to_owned(),
+            vec![
+                Bind::Scalar(Value::Int64(1)),
+                timestamp("2024-03-01T00:00:00Z"),
+                timestamp("2024-05-01T00:00:00Z"),
+                timestamp("2024-07-01T00:00:00Z"),
+                Bind::TemporalBound(TemporalBound::Infinity),
+            ]
+        )
+    );
+    let several = coverage(
+        &model,
+        &PRICE,
+        &[
+            (
+                1,
+                Some(&[("2024-03-01T00:00:00Z", Some("2024-05-01T00:00:00Z"))]),
+            ),
+            (2, Some(&[("2024-06-01T00:00:00Z", None)])),
+        ],
+    );
+    assert_eq!(
+        rendered(&model, &several, ReadLock::None).0,
+        "select t0.id, t0.label, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.price t0 \
+         where ((t0.id = ? and t0.thru_z > ? and t0.from_z < ?) or (t0.id = ? and t0.thru_z > ?)) \
+         and t0.out_z = ?"
     );
 }
 

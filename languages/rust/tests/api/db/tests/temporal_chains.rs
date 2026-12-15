@@ -514,10 +514,7 @@ async fn a_pending_insertion_takes_its_edits_and_its_termination_cancels_it() {
                 amount: 1,
             })
             .await?;
-            assert_eq!(
-                failure(tx.amend(seven.edit(|b| b.amount.set(71))).await),
-                (ErrorKind::Usage, "write-evidence-already-claimed")
-            );
+            tx.amend(seven.edit(|b| b.amount.set(71))).await?;
             Err::<(), _>(AppError::Declined)
         })
         .await;

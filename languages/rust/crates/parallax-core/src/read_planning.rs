@@ -22,8 +22,11 @@ use crate::predicate::{
 };
 use crate::relationship::RelationshipNavigation;
 use crate::supported::readable;
-use crate::temporal_read::{self, TemporalIntervals, TemporalPin, TemporalStance, axis_members};
-use crate::value::{StoredValue, Value};
+use crate::temporal_read::{
+    self, CoverageTerm, TemporalInterval, TemporalIntervals, TemporalPin, TemporalStance,
+    axis_members,
+};
+use crate::value::{ObjectKey, StoredValue, Value};
 use crate::value_types::Timestamp;
 
 /// An object query over one entity, resolved: its include tree, the
@@ -154,6 +157,16 @@ impl ReadPlan {
     /// reaches or a feature it asks for is not one this read path can
     /// deliver yet.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
+        let plan = Self::resolved(entity, query)?;
+        Ok(if plan.temporal.scans() {
+            plan.continuation_ordered()
+        } else {
+            plan
+        })
+    }
+
+    /// The plan of `query` over `entity`, its root in the query's own order.
+    fn resolved(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
         let whole = ConcreteSelection::whole(entity);
         let selection = match &query.narrow_to {
             None => whole,
@@ -188,7 +201,7 @@ impl ReadPlan {
             temporal: temporal.shape(),
         };
         let (fetches, includes) = planned(root, &paths, &temporal);
-        let plan = Self {
+        Ok(Self {
             includes: Arc::new(includes.standing(entity, &temporal)),
             fetches: fetches.into(),
             limit,
@@ -197,11 +210,6 @@ impl ReadPlan {
             temporal,
             delivered_roots: DeliveredRoots::All,
             dormant,
-        };
-        Ok(if plan.temporal.scans() {
-            plan.continuation_ordered()
-        } else {
-            plan
         })
     }
 
@@ -279,6 +287,116 @@ impl ReadPlan {
             })
             .collect();
         Self::new(entity, ObjectQuery::filtered(Predicate::And(addressed)))
+    }
+
+    /// The one flat read of the current coverage `terms` name, of the
+    /// concrete `entity` by its key: each object's current milestones
+    /// overlapping any of its Valid-Time windows, each window's start
+    /// compared before its end and an open end compared not at all; or,
+    /// with no Valid Time, each object's current milestone, by key
+    /// equality for one object and key membership for several. A
+    /// milestone is read whole however little of it a window reaches, in
+    /// no order.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error where the entity is not one this read
+    /// path delivers.
+    pub(crate) fn coverage(
+        entity: EntityMetadata<'_>,
+        terms: &[CoverageTerm],
+    ) -> Result<Self, Error> {
+        let path = |member: MemberPosition| Path::named(entity.member(member).name());
+        let compared = |operator, member, value: Value| Predicate::Compare {
+            operator,
+            subject: path(member),
+            operand: Operand::Managed(value),
+        };
+        let key_path = || Path::named(entity.primary_key().name());
+        let keyed = |key: &ObjectKey| Predicate::Compare {
+            operator: Comparison::Eq,
+            subject: key_path(),
+            operand: Operand::Managed(key.values()[0].clone()),
+        };
+        let valid =
+            axis_members(entity).find(|axis| axis.dimension == TemporalDimension::ValidTime);
+        // Each alternative a junction parenthesized, as only a group renders.
+        let either = |mut alternatives: Vec<Predicate>| {
+            if alternatives.len() == 1 {
+                alternatives.remove(0)
+            } else {
+                Predicate::Or(
+                    alternatives
+                        .into_iter()
+                        .map(|alternative| match alternative {
+                            Predicate::And(_) => Predicate::Group(Box::new(alternative)),
+                            alternative => alternative,
+                        })
+                        .collect(),
+                )
+            }
+        };
+        let conjoined = |mut conjuncts: Vec<Predicate>| {
+            if conjuncts.len() == 1 {
+                conjuncts.remove(0)
+            } else {
+                Predicate::And(conjuncts)
+            }
+        };
+        let predicate = match valid {
+            None => match terms {
+                [term] => keyed(&term.key),
+                terms => Predicate::Membership {
+                    subject: key_path(),
+                    operands: terms
+                        .iter()
+                        .map(|term| Operand::Managed(term.key.values()[0].clone()))
+                        .collect(),
+                    negated: false,
+                },
+            },
+            Some(axis) => {
+                let overlapping = |window: &TemporalInterval| {
+                    let after = compared(
+                        Comparison::GreaterThan,
+                        axis.end,
+                        Value::Timestamp(window.start()),
+                    );
+                    match window.end().instant() {
+                        None => vec![after],
+                        Some(end) => vec![
+                            after,
+                            compared(Comparison::LessThan, axis.start, Value::Timestamp(end)),
+                        ],
+                    }
+                };
+                let object = |term: &CoverageTerm| {
+                    let windows = term.windows.as_deref().unwrap_or_default();
+                    let overlap = match windows {
+                        [window] => overlapping(window),
+                        windows => vec![Predicate::Group(Box::new(either(
+                            windows
+                                .iter()
+                                .map(|window| conjoined(overlapping(window)))
+                                .collect(),
+                        )))],
+                    };
+                    Predicate::And([keyed(&term.key)].into_iter().chain(overlap).collect())
+                };
+                either(terms.iter().map(object).collect())
+            }
+        };
+        let temporal = TemporalSelections {
+            valid: valid.map(|_| TemporalSelection::History),
+            tx: Some(TemporalSelection::Latest),
+        };
+        Self::resolved(
+            entity,
+            ObjectQuery {
+                temporal,
+                ..ObjectQuery::filtered(predicate)
+            },
+        )
     }
 
     /// The plan of the stream page after the root `continuation` names.
