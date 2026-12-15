@@ -1,0 +1,40 @@
+# Logical rows of the scalar unchanged-milestone descriptor: the layout twins' rows
+# without their memo values.
+parallax.compatibility.KeptSpan:
+  - id: 1
+    amount: 100
+    label: a
+    validStart: "2024-01-01T00:00:00.000000Z"
+    validEnd: "2024-04-01T00:00:00.000000Z"
+    txStart: "2023-12-01T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 1
+    amount: 180
+    label: b
+    validStart: "2024-05-01T00:00:00.000000Z"
+    validEnd: "2024-08-01T00:00:00.000000Z"
+    txStart: "2023-12-15T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 1
+    amount: 100
+    label: c
+    validStart: "2024-08-01T00:00:00.000000Z"
+    validEnd: "2024-12-01T00:00:00.000000Z"
+    txStart: "2024-01-02T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 2
+    amount: 100
+    label: d
+    validStart: "2024-01-01T00:00:00.000000Z"
+    validEnd: infinity
+    txStart: "2023-12-01T00:00:00.000000Z"
+    txEnd: infinity
+parallax.compatibility.KeptLog:
+  - id: 1
+    amount: 100
+    txStart: "2023-12-01T00:00:00.000000Z"
+    txEnd: infinity
+  - id: 2
+    amount: 100
+    txStart: "2023-12-01T00:00:00.000000Z"
+    txEnd: infinity

@@ -1,0 +1,31 @@
+# The unchanged-milestone Entities with scalar members only: the same KeptSpan
+# and KeptLog the layout twins declare, without their memo value object. Its cases
+# repeat the twins' column observations, so which milestones a write keeps,
+# guards, revises or closes is graded on a model that needs no value object.
+#
+# Every member name is its Column's name, so a read publishes the same row as the
+# twins' Columns arm.
+entities:
+  - name: KeptSpan
+    namespace: parallax.compatibility
+    table: kept_span
+    temporality: bitemporal
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+      - name: amount
+        type: int64
+      - name: label
+        type: string
+        maxLength: 16
+  - name: KeptLog
+    namespace: parallax.compatibility
+    table: kept_log
+    temporality: transaction-time
+    attributes:
+      - name: id
+        type: int64
+        primaryKey: true
+      - name: amount
+        type: int64

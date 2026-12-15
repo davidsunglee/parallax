@@ -1,0 +1,17 @@
+# The buffered-sequence twins' Bitemporal SequenceSpan with scalar members only,
+# without its memo value object. Its case repeats a twin rejection on a model that
+# needs no value object.
+entity:
+  name: SequenceSpan
+  namespace: parallax.compatibility
+  table: sequence_span
+  temporality: bitemporal
+  attributes:
+    - name: id
+      type: int64
+      primaryKey: true
+    - name: amount
+      type: int64
+    - name: label
+      type: string
+      maxLength: 16
