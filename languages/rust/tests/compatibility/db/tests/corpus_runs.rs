@@ -1128,3 +1128,39 @@ then:
         "a root whose start is not its entry's pin disagrees even with a golden stating it"
     );
 }
+
+#[test]
+fn a_rectangle_split_disagrees_with_a_golden_whose_end_or_history_differs() {
+    let path = cases_starting_with("m-temporal-write-017-").next().unwrap();
+    let authored = fs::read_to_string(&path).unwrap();
+    let adapter = Adapter::load(root())
+        .unwrap()
+        .with_provisioner(provisioner());
+    let envelope = parse_json(&adapter.run(&path, "pg-full").unwrap().to_json()).unwrap();
+    let disagree = |authored: &str| disagreements(&path, &parse_yaml(authored).unwrap(), &envelope);
+    assert_eq!(disagree(&authored), Vec::<String>::new());
+    for (stated, changed, what) in [
+        (
+            "          - [infinity, infinity, infinity]",
+            "          - [infinity, infinity, \"2025-01-01T00:00:00.000000Z\"]",
+            "statements",
+        ),
+        (
+            "          out_z: \"2024-02-15T00:00:00.000000Z\"",
+            "          out_z: infinity",
+            "tableState",
+        ),
+        (
+            "          thru_z: \"2024-03-01T00:00:00.000000Z\"\n          in_z: \"2024-02-15T00:00:00.000000Z\"",
+            "          thru_z: infinity\n          in_z: \"2024-02-15T00:00:00.000000Z\"",
+            "tableState",
+        ),
+    ] {
+        assert_eq!(authored.matches(stated).count(), 1, "{what}: {stated}");
+        let found = disagree(&authored.replacen(stated, changed, 1));
+        assert!(
+            found.iter().any(|found| found.starts_with(what)),
+            "{what}: {found:?}"
+        );
+    }
+}

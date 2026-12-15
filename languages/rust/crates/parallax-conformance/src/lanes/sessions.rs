@@ -126,10 +126,28 @@ impl Authored {
     }
 }
 
-/// The bind `literal` spells for a parameter of type `declared`.
+/// The bind `literal` spells for a parameter of type `declared`. An instant
+/// parameter takes an axis end, `infinity` included, as a bound, since an
+/// authored statement names no axis.
 fn bind(declared: Option<Parameter>, literal: &JsonValue) -> Option<Bind> {
     match (declared?, literal) {
+        (Parameter::Scalar(NeutralType::Timestamp), literal)
+            if !matches!(literal, JsonValue::Null) =>
+        {
+            wire::end(literal).map(Bind::TemporalBound)
+        }
         (Parameter::Scalar(declared), literal) => wire::value(declared, literal).map(Bind::Scalar),
+        (Parameter::Array(NeutralType::Timestamp), JsonValue::Sequence(literals))
+            if !literals
+                .iter()
+                .any(|literal| matches!(literal, JsonValue::Null)) =>
+        {
+            literals
+                .iter()
+                .map(wire::end)
+                .collect::<Option<_>>()
+                .map(Bind::TemporalBounds)
+        }
         (Parameter::Array(element), JsonValue::Sequence(literals)) => literals
             .iter()
             .map(|literal| wire::value(element, literal))
@@ -361,10 +379,16 @@ fn rows_of(
                 .map(|(column, (name, declared))| {
                     let declared = declared
                         .ok_or_else(|| format!("no Neutral Type reads the column {name}"))?;
-                    let value = row
-                        .value(column, declared)
-                        .map_err(|error| failed(PortError::Cell(error)))?;
-                    Ok((name.clone(), wire::literal(&value)))
+                    let literal = match declared {
+                        NeutralType::Timestamp => row
+                            .temporal_bound(column)
+                            .map(|end| end.map_or(JsonValue::Null, wire::bound)),
+                        declared => row
+                            .value(column, declared)
+                            .map(|value| wire::literal(&value)),
+                    }
+                    .map_err(|error| failed(PortError::Cell(error)))?;
+                    Ok((name.clone(), literal))
                 })
                 .collect::<Result<Vec<_>, Failure>>()
                 .map(object)

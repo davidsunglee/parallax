@@ -1,7 +1,7 @@
 //! A case's authored literals and the values read back over the control
 //! connection, each through core's one Wire codec.
 
-use parallax::{NeutralType, Value};
+use parallax::{AttributeMetadata, EntityMetadata, NeutralType, Value};
 use parallax_core::{Literal, TemporalBound};
 use parallax_yaml_json::{Integer, JsonValue, to_value};
 
@@ -21,6 +21,63 @@ pub(crate) fn literal(value: &Value) -> JsonValue {
 )]
 pub(crate) fn bound(bound: TemporalBound) -> JsonValue {
     to_value(&bound).expect("an axis endpoint serializes to a scalar")
+}
+
+/// How a case spells an open axis end.
+const INFINITY: &str = "infinity";
+
+/// One cell of a row a case states or a store holds: an ordinary value, or
+/// an axis end, which may be open and so is no ordinary value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Cell {
+    Value(Value),
+    End(TemporalBound),
+}
+
+impl From<Value> for Cell {
+    fn from(value: Value) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl Cell {
+    /// The cell as a case spells it.
+    pub(crate) fn literal(&self) -> JsonValue {
+        match self {
+            Self::Value(value) => literal(value),
+            Self::End(end) => bound(*end),
+        }
+    }
+}
+
+/// The cell the authored literal `literal` spells for `attribute` of
+/// `entity`: an axis end for an end of one of its As-Of Axes, a null for
+/// every member, or `None` where it spells none.
+pub(crate) fn cell(
+    entity: EntityMetadata<'_>,
+    attribute: AttributeMetadata<'_>,
+    literal: &JsonValue,
+) -> Option<Cell> {
+    let ends_an_axis = entity
+        .as_of_axes()
+        .any(|axis| axis.end().name() == attribute.name());
+    match literal {
+        JsonValue::Null => Some(Cell::Value(Value::Null)),
+        literal if ends_an_axis => end(literal).map(Cell::End),
+        literal => value(attribute.neutral_type(), literal).map(Cell::Value),
+    }
+}
+
+/// The axis end the authored literal `literal` spells: an instant, or
+/// `infinity`.
+pub(crate) fn end(literal: &JsonValue) -> Option<TemporalBound> {
+    match literal {
+        JsonValue::String(text) if text == INFINITY => Some(TemporalBound::Infinity),
+        literal => match value(NeutralType::Timestamp, literal)? {
+            Value::Timestamp(instant) => Some(TemporalBound::At(instant)),
+            _ => None,
+        },
+    }
 }
 
 /// The managed value the authored literal `literal` spells for a member
@@ -64,6 +121,7 @@ pub(crate) fn stored(declared: NeutralType, text: Option<&str>) -> Option<JsonVa
         NeutralType::Bytes => text
             .strip_prefix("\\x")
             .map(|hex| JsonValue::String(hex.to_owned())),
+        NeutralType::Timestamp if text == INFINITY => Some(JsonValue::String(text.to_owned())),
         _ => Literal::String(text.to_owned())
             .decode(declared)
             .ok()
@@ -72,13 +130,15 @@ pub(crate) fn stored(declared: NeutralType, text: Option<&str>) -> Option<JsonVa
 }
 
 /// The SQL selecting `column`, declared `declared`, as text [`stored`]
-/// reads: an instant in UTC and a time of day with six fractional digits,
-/// since the server's own spelling of either follows its session.
+/// reads: an instant in UTC, or `infinity` for an open one, and a time of
+/// day with six fractional digits, since the server's own spelling of
+/// either follows its session.
 pub(crate) fn stored_text(declared: NeutralType, column: &str) -> String {
     match declared {
-        NeutralType::Timestamp => {
-            format!("to_char({column} at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
-        }
+        NeutralType::Timestamp => format!(
+            "case when {column} = 'infinity' then '{INFINITY}' \
+             else to_char({column} at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') end"
+        ),
         NeutralType::Time => format!("to_char({column}::interval, 'HH24:MI:SS.US')"),
         _ => column.to_owned(),
     }

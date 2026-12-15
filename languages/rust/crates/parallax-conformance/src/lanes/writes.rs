@@ -10,8 +10,9 @@
 //! then buffers its writes through the Wire API and commits.
 
 use parallax::{
-    AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Node, Readable,
-    Timestamp, TxnContext, Value, Version, Wire, WireDraft, WireRow,
+    AsOf, AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Inserted, Latest,
+    Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, TxnContext, Value, Version,
+    Wire, WireDraft, WireQuery, WireRow,
 };
 use parallax_core::{AuthoredMembers, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
@@ -19,15 +20,25 @@ use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use super::recording::Purpose;
 use super::{Context, Emission, Failure, Ran, count};
 use crate::corpus::{self, Unassembled};
-use crate::wire;
+use crate::wire::{self, Cell};
 
-/// The verb a write names.
+/// The verb a write names. A bounded form (`amendUntil` and its siblings)
+/// is its verb with the `until` it states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mutation {
     Insert,
     Amend,
     Replace,
     Delete,
+    Terminate,
+}
+
+/// The caller's revision a target write states: a version, or the
+/// Transaction-Time start of the milestone it writes against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Condition {
+    Version(Version),
+    TxStart(Timestamp),
 }
 
 /// The member a write row may name beside its entity's members: the version
@@ -45,14 +56,16 @@ pub(super) struct Write {
     /// Each named member's value, the key's included.
     pub(super) row: Vec<(String, Value)>,
     /// The caller's revision a target write states.
-    pub(super) revision: Option<Version>,
+    pub(super) condition: Option<Condition>,
     /// The version a source-backed write's resolving read is declared to
     /// observe.
     pub(super) observed: Option<Value>,
     pub(super) on: Option<On>,
     /// The refusal the write's verb is declared to raise at the call.
     pub(super) refusal: Option<String>,
-    /// The Valid-Time window an insertion states.
+    /// The Valid-Time window the write states: an insertion's or a target
+    /// write's, or, for a source-backed write, the instant its source is
+    /// read at, which it never restates.
     pub(super) valid_from: Option<Timestamp>,
     pub(super) until: Option<Timestamp>,
     /// The Clock context the write's attempt runs at.
@@ -69,12 +82,57 @@ pub(super) enum On {
     Insert(String),
 }
 
+/// The rows a write submission states: its one `row`, or each of its `rows`.
+fn rows(fields: &Mapping) -> Result<Vec<&Mapping>, Unassembled> {
+    match (fields.get("row"), fields.get("rows")) {
+        (Some(JsonValue::Mapping(row)), None) => Ok(vec![row]),
+        (None, None | Some(JsonValue::Null)) => Ok(Vec::new()),
+        (None, Some(JsonValue::Sequence(rows))) => rows
+            .iter()
+            .map(|row| match row {
+                JsonValue::Mapping(row) => Ok(row),
+                _ => Err("a write row is not a mapping".to_owned()),
+            })
+            .collect(),
+        _ => Err("a write states neither one row nor a list of rows".to_owned()),
+    }
+}
+
+/// The caller's revision a target write states, if any.
+fn condition(fields: &Mapping) -> Result<Option<Condition>, Unassembled> {
+    match (fields.get("ifVersion"), instant(fields, "ifTxStart")?) {
+        (None, None) => Ok(None),
+        (Some(JsonValue::Integer(version)), None) => version
+            .to_string()
+            .parse::<Version>()
+            .map(|version| Some(Condition::Version(version)))
+            .map_err(|_| "a write's ifVersion is no version".to_owned()),
+        (Some(_), None) => Err("a write's ifVersion is not an integer".to_owned()),
+        (None, Some(start)) => Ok(Some(Condition::TxStart(start))),
+        (Some(_), Some(_)) => Err("a write states both ifVersion and ifTxStart".to_owned()),
+    }
+}
+
+/// The evidence a submission's `on` names, if any.
+fn on(fields: &Mapping) -> Result<Option<On>, Unassembled> {
+    match fields.get("on") {
+        None => Ok(None),
+        Some(JsonValue::Integer(step)) => step
+            .as_i64()
+            .and_then(|step| usize::try_from(step).ok())
+            .map(|step| Some(On::Find(step)))
+            .ok_or_else(|| "a write's `on` is no step index".to_owned()),
+        Some(JsonValue::String(pointer)) => Ok(Some(On::Insert(pointer.clone()))),
+        Some(_) => Err("a write's `on` is neither an index nor a pointer".to_owned()),
+    }
+}
+
 impl Write {
     /// The writes the authored submission `fields` makes: one for its `row`,
     /// or one for each of its `rows`. A row naming no `mutation` is a bare
     /// row, an opening of the model's default write root.
     pub(super) fn parse(model: &DomainModel, fields: &Mapping) -> Result<Vec<Self>, Unassembled> {
-        let mutation = match fields.get("mutation") {
+        let (mutation, bounded) = match fields.get("mutation") {
             Some(JsonValue::String(mutation)) => self::mutation(mutation)?,
             Some(_) => return Err("a write's mutation is not a string".to_owned()),
             None if fields.get("entity").is_none() => {
@@ -87,38 +145,9 @@ impl Write {
             _ => return Err("a write names no entity".to_owned()),
         };
         let entity = corpus::entity(model, &name)?;
-        let rows: Vec<&Mapping> = match (fields.get("row"), fields.get("rows")) {
-            (Some(JsonValue::Mapping(row)), None) => vec![row],
-            (None, None | Some(JsonValue::Null)) => Vec::new(),
-            (None, Some(JsonValue::Sequence(rows))) => rows
-                .iter()
-                .map(|row| match row {
-                    JsonValue::Mapping(row) => Ok(row),
-                    _ => Err("a write row is not a mapping".to_owned()),
-                })
-                .collect::<Result<_, _>>()?,
-            _ => return Err("a write states neither one row nor a list of rows".to_owned()),
-        };
-        let revision = match fields.get("ifVersion") {
-            None => None,
-            Some(JsonValue::Integer(version)) => Some(
-                version
-                    .to_string()
-                    .parse::<Version>()
-                    .map_err(|_| "a write's ifVersion is no version".to_owned())?,
-            ),
-            Some(_) => return Err("a write's ifVersion is not an integer".to_owned()),
-        };
-        let on = match fields.get("on") {
-            None => None,
-            Some(JsonValue::Integer(step)) => Some(On::Find(
-                step.as_i64()
-                    .and_then(|step| usize::try_from(step).ok())
-                    .ok_or_else(|| "a write's `on` is no step index".to_owned())?,
-            )),
-            Some(JsonValue::String(pointer)) => Some(On::Insert(pointer.clone())),
-            Some(_) => return Err("a write's `on` is neither an index nor a pointer".to_owned()),
-        };
+        let rows = rows(fields)?;
+        let condition = condition(fields)?;
+        let on = on(fields)?;
         let refusal = match fields.get("expectError") {
             None => None,
             Some(JsonValue::String(code)) => Some(code.clone()),
@@ -130,6 +159,9 @@ impl Write {
             instant(fields, "until")?,
             instant(fields, "at")?,
         );
+        if bounded && until.is_none() {
+            return Err("a bounded write states no until".to_owned());
+        }
         rows.into_iter()
             .map(|row| {
                 let (row, observed) = submitted(entity, row)?;
@@ -138,7 +170,7 @@ impl Write {
                     entity: name.clone(),
                     key: key.clone(),
                     row,
-                    revision,
+                    condition,
                     observed,
                     on: on.clone(),
                     refusal: refusal.clone(),
@@ -170,7 +202,7 @@ impl Write {
             entity: entity.identity().to_string(),
             key: key(entity)?.name().to_owned(),
             row,
-            revision: None,
+            condition: None,
             observed,
             on: None,
             refusal: None,
@@ -190,7 +222,7 @@ impl Write {
     /// Whether the write settles against an existing object it must first
     /// read: a source-backed amendment, replacement or deletion.
     fn owes_a_read(&self) -> bool {
-        self.mutation != Mutation::Insert && self.revision.is_none()
+        self.mutation != Mutation::Insert && self.condition.is_none()
     }
 
     /// The write's insertion in `tx`, over the Valid-Time window it states.
@@ -236,14 +268,20 @@ fn instant(fields: &Mapping, name: &str) -> Result<Option<Timestamp>, Unassemble
     }
 }
 
-pub(super) fn mutation(mutation: &str) -> Result<Mutation, Unassembled> {
-    match mutation {
-        "insert" => Ok(Mutation::Insert),
-        "amend" => Ok(Mutation::Amend),
-        "replace" => Ok(Mutation::Replace),
-        "delete" => Ok(Mutation::Delete),
-        other => Err(format!("Rust runs no {other} write")),
-    }
+/// The verb `mutation` names, and whether it is the verb's bounded form.
+pub(super) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> {
+    let (verb, bounded) = mutation
+        .strip_suffix("Until")
+        .map_or((mutation, false), |verb| (verb, true));
+    let verb = match verb {
+        "insert" => Mutation::Insert,
+        "amend" => Mutation::Amend,
+        "replace" => Mutation::Replace,
+        "delete" if !bounded => Mutation::Delete,
+        "terminate" => Mutation::Terminate,
+        _ => return Err(format!("Rust runs no {mutation} write")),
+    };
+    Ok((verb, bounded))
 }
 
 /// A submitted row's members, and the version it declares observed.
@@ -382,6 +420,7 @@ impl Write {
             Mutation::Amend => WriteIntent::Amend(payload),
             Mutation::Replace => WriteIntent::Replace(payload),
             Mutation::Delete => WriteIntent::Delete,
+            Mutation::Terminate => WriteIntent::Terminate,
             Mutation::Insert => {
                 return Err(Failure::Case(
                     "an insertion writes no existing object".to_owned(),
@@ -441,7 +480,9 @@ impl Write {
 /// *Resolving reads a write owes*): one read per Entity whose existing
 /// objects they write against, every one before the first write, under step
 /// `step`. A row an earlier submission inserts owes none, and neither does a
-/// target write, which states its revision.
+/// target write, which states its revision. A read of an Entity with Valid
+/// Time is pinned at the instant its writes' `validFrom` states, so there is
+/// one read per Entity and instant.
 pub(super) async fn resolving_reads(
     context: &Context<'_>,
     tx: &TxnContext,
@@ -459,29 +500,52 @@ pub(super) async fn resolving_reads(
                         && earlier.key_value() == write.key_value()
                 })
         })
-        .filter_map(|(_, write)| write.key_value().map(|key| (write, key.clone())))
+        .filter_map(|(_, write)| {
+            let pinned = write
+                .valid_from
+                .filter(|_| context.entity(&write.entity).is_ok_and(valid));
+            write.key_value().map(|key| (write, pinned, key.clone()))
+        })
         .fold(
-            Vec::<(&Write, Vec<Value>)>::new(),
-            |mut owed, (write, key)| {
+            Vec::<(&Write, Option<Timestamp>, Vec<Value>)>::new(),
+            |mut owed, (write, pinned, key)| {
                 match owed
                     .iter_mut()
-                    .find(|(first, _)| first.entity == write.entity)
+                    .find(|(first, at, _)| first.entity == write.entity && *at == pinned)
                 {
-                    Some((_, keys)) => keys.push(key),
-                    None => owed.push((write, vec![key])),
+                    Some((_, _, keys)) if keys.contains(&key) => {}
+                    Some((_, _, keys)) => keys.push(key),
+                    None => owed.push((write, pinned, vec![key])),
                 }
                 owed
             },
         );
     let mut evidence = Evidence::new(context.model.clone());
-    for (write, keys) in owed {
-        context.expect_read(context.entity(&write.entity)?, &write.key, &keys);
-        let found = tx
-            .find(Wire::query(write.entity.clone()).is_in(write.key.clone(), keys))
-            .await?;
+    for (write, pinned, keys) in owed {
+        let entity = context.entity(&write.entity)?;
+        context.expect_read(entity, &write.key, &keys);
+        let query = Wire::query(write.entity.clone()).is_in(write.key.clone(), keys);
+        let found = tx.find(current(entity, query, pinned)).await?;
         evidence.read(step, &write.entity, &found.iter().collect::<Vec<_>>())?;
     }
     Ok(evidence)
+}
+
+/// Whether `entity` has Valid Time.
+fn valid(entity: EntityMetadata<'_>) -> bool {
+    entity.as_of_axis(TemporalDimension::ValidTime).is_some()
+}
+
+/// `query` over `entity`'s current milestones: Latest on every As-Of Axis it
+/// declares, but as of `pinned` on Valid Time where the write states one.
+fn current(entity: EntityMetadata<'_>, query: WireQuery, pinned: Option<Timestamp>) -> WireQuery {
+    entity
+        .as_of_axes()
+        .fold(query, |query, axis| match (axis.dimension(), pinned) {
+            (TemporalDimension::ValidTime, Some(instant)) => query.valid_time(AsOf(instant)),
+            (TemporalDimension::ValidTime, None) => query.valid_time(Latest),
+            (TemporalDimension::TransactionTime, _) => query.tx_time(Latest),
+        })
 }
 
 /// What a unit of work holds to write against, in the order it met them:
@@ -530,21 +594,36 @@ impl Evidence {
     }
 
     /// The object `write` settles against: the one its `on` names, else its
-    /// unit's own insert of it, else its unit's latest reading of it. A read
-    /// object stands at the version the write declares observed, where it
-    /// declares one.
+    /// unit's own insert of it, else its unit's latest writable reading of
+    /// it. A read object stands at the Valid-Time instant the write states,
+    /// where it states one, and at the version it declares observed, where
+    /// it declares one.
     fn source(&self, write: &Write) -> Result<Source, Unassembled> {
         let key = write.key_value();
         let names = |object: parallax::WireObject| object.get(&write.key) == key;
+        let pinned = |node: &Node<Wire>| {
+            let pin = node.temporal_pin();
+            write.valid_from.is_none_or(|start| {
+                pin.and_then(|pin| pin.valid_time())
+                    .is_none_or(|valid| valid == TemporalCoordinate::At(start))
+            })
+        };
+        let writable = |node: &Node<Wire>| {
+            node.temporal_pin()
+                .is_none_or(|pin| pin.tx_time() == TemporalCoordinate::Latest)
+        };
         let read = |step: Option<usize>| {
             self.readings
                 .iter()
                 .rev()
                 .filter(|(read, _)| step.is_none_or(|step| *read == step))
                 .find_map(|(_, nodes)| {
-                    nodes
-                        .iter()
-                        .find(|(entity, node)| *entity == write.entity && names(node.to_wire()))
+                    nodes.iter().rev().find(|(entity, node)| {
+                        *entity == write.entity
+                            && names(node.to_wire())
+                            && pinned(node)
+                            && (step.is_some() || writable(node))
+                    })
                 })
                 .map(|(_, node)| Source::Read(node.clone()))
         };
@@ -616,60 +695,130 @@ pub(super) async fn submit(
     evidence: &mut Evidence,
 ) -> Result<(), Failure> {
     let assign = |draft: &mut WireDraft| write.assign(draft);
-    if let Some(revision) = write.revision {
-        let target = || {
-            Wire::if_version(
-                write.entity.clone(),
-                write.key_value().cloned().unwrap_or(Value::Null),
-                revision,
-            )
+    if let Some(condition) = write.condition {
+        let key = write.key_value().cloned().unwrap_or(Value::Null);
+        let target = || match condition {
+            Condition::Version(version) => {
+                Wire::if_version(write.entity.clone(), key.clone(), version)
+            }
+            Condition::TxStart(start) => {
+                Wire::if_tx_start(write.entity.clone(), key.clone(), start)
+            }
+        };
+        let window = Window {
+            valid_from: write.valid_from,
+            until: write.until,
         };
         match write.mutation {
             Mutation::Insert => {
                 return Err(Failure::Case("an insertion states no revision".to_owned()));
             }
-            Mutation::Amend => tx.amend(target().edit(assign)).await?,
-            Mutation::Replace => tx.replace(target().with(write.payload())).await?,
+            Mutation::Amend => window.amend(tx.amend(target().edit(assign))).await?,
+            Mutation::Replace => {
+                window
+                    .replace(tx.replace(target().with(write.payload())))
+                    .await?;
+            }
             Mutation::Delete => tx.delete(target()).await?,
+            Mutation::Terminate => window.terminate(tx.terminate(target())).await?,
         }
         return Ok(());
     }
-    match write.mutation {
-        Mutation::Insert => {
-            let inserted = write.insert(tx).await?;
-            evidence
-                .inserted
-                .push((pointer, write.entity.clone(), inserted));
+    if write.mutation == Mutation::Insert {
+        let inserted = write.insert(tx).await?;
+        evidence
+            .inserted
+            .push((pointer, write.entity.clone(), inserted));
+        return Ok(());
+    }
+    // A source-backed write starts where its source stands, so it states no
+    // start of its own.
+    let window = Window {
+        valid_from: None,
+        until: write.until,
+    };
+    let source = evidence.source(write)?;
+    match (write.mutation, source) {
+        (Mutation::Amend, Source::Read(node)) => window.amend(tx.amend(node.edit(assign))).await?,
+        (Mutation::Amend, Source::Inserted(inserted)) => {
+            window.amend(tx.amend(inserted.edit(assign))).await?;
         }
-        Mutation::Amend => match evidence.source(write)? {
-            Source::Read(node) => tx.amend(node.edit(assign)).await?,
-            Source::Inserted(inserted) => tx.amend(inserted.edit(assign)).await?,
-        },
-        Mutation::Replace => match evidence.source(write)? {
-            Source::Read(node) => tx.replace(node.edit(assign)).await?,
-            Source::Inserted(inserted) => tx.replace(inserted.edit(assign)).await?,
-        },
-        Mutation::Delete => match evidence.source(write)? {
-            Source::Read(node) => tx.delete(&node).await?,
-            Source::Inserted(inserted) => tx.delete(&inserted).await?,
-        },
+        (Mutation::Replace, Source::Read(node)) => {
+            window.replace(tx.replace(node.edit(assign))).await?;
+        }
+        (Mutation::Replace, Source::Inserted(inserted)) => {
+            window.replace(tx.replace(inserted.edit(assign))).await?;
+        }
+        (Mutation::Delete, Source::Read(node)) => tx.delete(&node).await?,
+        (Mutation::Delete, Source::Inserted(inserted)) => tx.delete(&inserted).await?,
+        (Mutation::Terminate, Source::Read(node)) => window.terminate(tx.terminate(&node)).await?,
+        (Mutation::Terminate, Source::Inserted(inserted)) => {
+            window.terminate(tx.terminate(&inserted)).await?;
+        }
+        (Mutation::Insert, _) => unreachable!("an insertion was submitted above"),
     }
     Ok(())
 }
 
-/// A row's authored attribute values, each read as its attribute declares.
+/// The Valid-Time window a Wire write request takes: the start a target
+/// write states and the end any write may state.
+struct Window {
+    valid_from: Option<Timestamp>,
+    until: Option<Timestamp>,
+}
+
+impl Window {
+    fn amend<'t>(&self, request: parallax::Amend<'t, Wire>) -> parallax::Amend<'t, Wire> {
+        let request = match self.valid_from {
+            Some(start) => request.valid_from(start),
+            None => request,
+        };
+        match self.until {
+            Some(end) => request.until(end),
+            None => request,
+        }
+    }
+
+    fn replace<'t>(&self, request: parallax::Replace<'t, Wire>) -> parallax::Replace<'t, Wire> {
+        let request = match self.valid_from {
+            Some(start) => request.valid_from(start),
+            None => request,
+        };
+        match self.until {
+            Some(end) => request.until(end),
+            None => request,
+        }
+    }
+
+    fn terminate<'t>(
+        &self,
+        request: parallax::Terminate<'t, Wire>,
+    ) -> parallax::Terminate<'t, Wire> {
+        let request = match self.valid_from {
+            Some(start) => request.valid_from(start),
+            None => request,
+        };
+        match self.until {
+            Some(end) => request.until(end),
+            None => request,
+        }
+    }
+}
+
+/// A row's authored attribute cells, each read as its attribute declares,
+/// an axis end as a bound.
 pub(super) fn values<'m>(
     entity: EntityMetadata<'m>,
     row: &Mapping,
-) -> Result<Vec<(AttributeMetadata<'m>, Value)>, Unassembled> {
+) -> Result<Vec<(AttributeMetadata<'m>, Cell)>, Unassembled> {
     row.iter()
         .map(|(name, literal)| {
             let attribute = entity
                 .attributes()
                 .find(|attribute| attribute.name() == name)
                 .ok_or_else(|| format!("{} has no attribute {name}", entity.identity()))?;
-            wire::value(attribute.neutral_type(), literal)
-                .map(|value| (attribute, value))
+            wire::cell(entity, attribute, literal)
+                .map(|cell| (attribute, cell))
                 .ok_or_else(|| format!("{name} = {literal:?} is not its declared type"))
         })
         .collect()

@@ -534,9 +534,54 @@ fn a_stored_cell_reads_back_as_its_canonical_literal() {
             string("12:34:56.100000"),
         ),
         (NeutralType::Time, "12:34:56.000000", string("12:34:56")),
+        (NeutralType::Timestamp, "infinity", string("infinity")),
     ] {
         assert_eq!(wire::stored(declared, Some(text)), Some(literal), "{text}");
     }
+    assert_eq!(wire::stored(NeutralType::Int64, Some("infinity")), None);
+}
+
+#[test]
+fn an_axis_end_reads_as_a_bound_and_every_other_instant_as_a_value() {
+    use parallax::{TemporalBound, Timestamp, Value};
+    use parallax_yaml_json::JsonValue;
+
+    let model = parallax_descriptor::from_yaml(
+        "entity:\n  name: Balance\n  namespace: parallax.compatibility\n  table: balance\n  temporality: transaction-time\n  attributes:\n    - { name: id, type: int64, primaryKey: true }\n    - { name: openedAt, type: timestamp }\n",
+    )
+    .unwrap();
+    let entity = model.entities().next().unwrap();
+    let cell = |name: &str, literal: &str| {
+        wire::cell(
+            entity,
+            entity.attribute(name).unwrap(),
+            &JsonValue::String(literal.to_owned()),
+        )
+    };
+    let instant: Timestamp = "2024-01-01T00:00:00Z".parse().unwrap();
+
+    assert_eq!(
+        cell("txEnd", "infinity"),
+        Some(wire::Cell::End(TemporalBound::Infinity))
+    );
+    assert_eq!(
+        cell("txEnd", "2024-01-01T00:00:00.000000Z"),
+        Some(wire::Cell::End(TemporalBound::At(instant)))
+    );
+    assert_eq!(
+        cell("txStart", "2024-01-01T00:00:00.000000Z"),
+        Some(wire::Cell::Value(Value::Timestamp(instant)))
+    );
+    assert_eq!(cell("txStart", "infinity"), None);
+    assert_eq!(cell("openedAt", "infinity"), None);
+    assert_eq!(
+        wire::cell(entity, entity.attribute("txEnd").unwrap(), &JsonValue::Null),
+        Some(wire::Cell::Value(Value::Null))
+    );
+    assert_eq!(
+        wire::Cell::End(TemporalBound::Infinity).literal(),
+        JsonValue::String("infinity".to_owned())
+    );
 }
 
 #[test]

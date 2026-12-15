@@ -165,7 +165,7 @@ impl Context<'_> {
 
     /// Before a lane's read, has the stand-in answer it with `rows`, each
     /// in the order its entity declares its attributes.
-    fn answer(&self, rows: Vec<Vec<parallax::Value>>) {
+    fn answer(&self, rows: Vec<Vec<wire::Cell>>) {
         if let Store::Offline(standin) = &self.store {
             standin.queue(rows);
         }
@@ -174,13 +174,20 @@ impl Context<'_> {
     /// After a committed write, has the stand-in hold what it wrote.
     fn wrote(&self, write: &writes::Write) {
         if let Store::Offline(standin) = &self.store {
-            let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&write.row));
+            let row: Row = write
+                .row
+                .iter()
+                .map(|(name, value)| (name.clone(), wire::Cell::Value(value.clone())))
+                .collect();
+            let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
             match write.mutation {
                 writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
                 writes::Mutation::Amend | writes::Mutation::Replace => {
                     standin.amend(entity, key, rows);
                 }
-                writes::Mutation::Delete => standin.delete(entity, key, rows),
+                writes::Mutation::Delete | writes::Mutation::Terminate => {
+                    standin.delete(entity, key, rows);
+                }
             }
         }
     }
@@ -588,7 +595,7 @@ async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure
 }
 
 /// A row's values keyed by attribute name.
-fn named(row: Vec<(parallax::AttributeMetadata<'_>, parallax::Value)>) -> Row {
+fn named(row: Vec<(parallax::AttributeMetadata<'_>, wire::Cell)>) -> Row {
     row.into_iter()
         .map(|(attribute, value)| (attribute.name().to_owned(), value))
         .collect()
@@ -685,7 +692,7 @@ async fn seed(
                 .map(|column| {
                     (
                         quote(column.name()),
-                        sql_literal(&parallax::Value::from(tag)),
+                        sql_literal(&wire::Cell::Value(parallax::Value::from(tag))),
                     )
                 }),
             _ => None,
@@ -699,7 +706,7 @@ async fn seed(
             };
             let cells = writes::values(entity, row)?
                 .into_iter()
-                .map(|(attribute, value)| (quote(attribute.column()), sql_literal(&value)))
+                .map(|(attribute, cell)| (quote(attribute.column()), sql_literal(&cell)))
                 .chain(tag.clone());
             let (columns, values): (Vec<String>, Vec<String>) = cells.unzip();
             database
@@ -715,16 +722,16 @@ async fn seed(
     Ok(())
 }
 
-/// `value` as a SQL literal the server reads into the column it is
-/// inserted into.
-fn sql_literal(value: &parallax::Value) -> String {
-    match wire::literal(value) {
+/// `cell` as a SQL literal the server reads into the column it is
+/// inserted into, an open axis end as `'infinity'`.
+fn sql_literal(cell: &wire::Cell) -> String {
+    match cell.literal() {
         JsonValue::Null => "null".to_owned(),
         JsonValue::Bool(boolean) => boolean.to_string(),
         JsonValue::Integer(integer) => integer.to_string(),
         JsonValue::Float(float) => float.to_string(),
-        JsonValue::String(text) => match value {
-            parallax::Value::Bytes(_) => format!("'\\x{text}'"),
+        JsonValue::String(text) => match cell {
+            wire::Cell::Value(parallax::Value::Bytes(_)) => format!("'\\x{text}'"),
             _ => format!("'{}'", text.replace('\'', "''")),
         },
         JsonValue::Sequence(_) | JsonValue::Mapping(_) => unreachable!(),

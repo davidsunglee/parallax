@@ -49,6 +49,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 ))
             })?;
             starts.borrow_mut().push(context.ledger.mark());
+            context.clock.set(attempt.write.at);
             let unit = std::slice::from_ref(&attempt.write);
             let mut evidence = writes::resolving_reads(context, tx, 0, unit).await?;
             if !interfered.replace(true) {

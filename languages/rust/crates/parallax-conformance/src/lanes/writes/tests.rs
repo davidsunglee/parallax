@@ -1,7 +1,7 @@
 use parallax::{DomainModel, Value, Version};
 use parallax_yaml_json::{JsonValue, parse_yaml};
 
-use super::{Mutation, Write};
+use super::{Condition, Mutation, Write};
 
 fn model() -> DomainModel {
     parallax_descriptor::from_yaml(
@@ -26,7 +26,10 @@ fn a_row_stating_a_revision_is_a_target_write_owing_no_read() {
     .unwrap();
 
     assert_eq!(write.mutation, Mutation::Replace);
-    assert_eq!(write.revision, Some("1".parse::<Version>().unwrap()));
+    assert_eq!(
+        write.condition,
+        Some(Condition::Version("1".parse::<Version>().unwrap()))
+    );
     assert_eq!(write.key_value(), Some(&Value::Int64(3)));
     assert!(!write.owes_a_read());
 }
@@ -87,5 +90,38 @@ fn a_submission_declares_the_refusal_its_verb_raises() {
     assert!(matches!(
         parse("{ mutation: upsert, entity: parallax.compatibility.Account, row: { id: 1 } }"),
         Err(message) if message.contains("upsert")
+    ));
+}
+
+#[test]
+fn a_bounded_form_is_its_verb_stating_its_until() {
+    let [write] = <[Write; 1]>::try_from(
+        parse("{ mutation: terminateUntil, entity: parallax.compatibility.Account, row: { id: 1 }, ifTxStart: '2024-01-01T00:00:00.000000Z', validFrom: '2024-02-01T00:00:00.000000Z', until: '2024-03-01T00:00:00.000000Z' }")
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(write.mutation, Mutation::Terminate);
+    assert_eq!(
+        write.condition,
+        Some(Condition::TxStart("2024-01-01T00:00:00Z".parse().unwrap()))
+    );
+    assert_eq!(
+        write.valid_from,
+        Some("2024-02-01T00:00:00Z".parse().unwrap())
+    );
+    assert_eq!(write.until, Some("2024-03-01T00:00:00Z".parse().unwrap()));
+    assert!(!write.owes_a_read());
+    assert!(matches!(
+        parse("{ mutation: amendUntil, entity: parallax.compatibility.Account, row: { id: 1 } }"),
+        Err(message) if message.contains("until")
+    ));
+    assert!(matches!(
+        parse("{ mutation: deleteUntil, entity: parallax.compatibility.Account, row: { id: 1 }, until: '2024-03-01T00:00:00.000000Z' }"),
+        Err(message) if message.contains("deleteUntil")
+    ));
+    assert!(matches!(
+        parse("{ mutation: amend, entity: parallax.compatibility.Account, row: { id: 1 }, ifVersion: 1, ifTxStart: '2024-01-01T00:00:00.000000Z' }"),
+        Err(message) if message.contains("both")
     ));
 }

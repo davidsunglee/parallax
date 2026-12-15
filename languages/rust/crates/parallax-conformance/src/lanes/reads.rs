@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use parallax::{InvalidRoot, Node, Readable, TemporalCoordinate, Timestamp, Wire, WireQuery};
+use parallax::{
+    InvalidRoot, Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
+};
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
@@ -12,7 +14,50 @@ use super::{Context, Emission, Failure, Ran, concrete_of, count, object};
 use crate::corpus::Unassembled;
 use crate::wire;
 
+/// The key naming Transaction Time in an Object Query's `temporal`.
+const TRANSACTION_TIME: &str = "transaction-time";
+
 impl Context<'_> {
+    /// The Object Query document an alternate authoring encoding normalizes
+    /// to: an omitted Transaction Time on a target that has one becomes
+    /// explicit Latest, the one default authoring applies (`m-object-query`).
+    fn authored(&self, encoding: &JsonValue) -> Result<JsonValue, Unassembled> {
+        let JsonValue::Mapping(document) = encoding else {
+            return Err("an equivalent encoding is not a mapping".to_owned());
+        };
+        let Some(JsonValue::String(target)) = document.get("target") else {
+            return Err("an equivalent encoding names no target".to_owned());
+        };
+        let transaction = self
+            .entity(target)?
+            .as_of_axis(TemporalDimension::TransactionTime)
+            .is_some();
+        let temporal = match document.get("temporal") {
+            None => None,
+            Some(JsonValue::Mapping(temporal)) => Some(temporal),
+            Some(_) => return Ok(encoding.clone()),
+        };
+        if !transaction || temporal.is_some_and(|temporal| temporal.get(TRANSACTION_TIME).is_some())
+        {
+            return Ok(encoding.clone());
+        }
+        let latest = object([("asOf", JsonValue::String("latest".to_owned()))]);
+        let temporal = object(
+            temporal
+                .into_iter()
+                .flat_map(Mapping::iter)
+                .map(|(dimension, selection)| (dimension.to_owned(), selection.clone()))
+                .chain([(TRANSACTION_TIME.to_owned(), latest)]),
+        );
+        Ok(object(
+            document
+                .iter()
+                .filter(|(member, _)| *member != "temporal")
+                .map(|(member, value)| (member.to_owned(), value.clone()))
+                .chain([("temporal".to_owned(), temporal)]),
+        ))
+    }
+
     /// What a read published of the roots `roots`, in the shape the case
     /// states it: each milestone pin's graph where the case states graphs,
     /// as `delivery` groups them; the graph of each root's Wire value under
@@ -216,7 +261,7 @@ pub(super) async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
             .collect()
     };
     for (index, encoding) in encodings.iter().enumerate() {
-        let (target, query) = super::query(encoding)?;
+        let (target, query) = super::query(&context.authored(encoding)?)?;
         let (presented, publishing) = read_once(context, &target, query, delivery).await?;
         if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
