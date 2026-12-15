@@ -521,6 +521,18 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
             .map(move |index| IndexMetadata { model, index })
     }
 
+    /// The derived primary-key index of the family's key, which its root
+    /// declares: the key's attributes, then each axis end, the
+    /// Transaction-Time end first.
+    #[must_use]
+    pub fn primary_key_index(&self) -> Option<IndexMetadata<'m>> {
+        let model = self.model;
+        let root = model.entity(self.data().root);
+        root.indices[..root.authored_from]
+            .first()
+            .map(|index| IndexMetadata { model, index })
+    }
+
     /// The derived or authored index of this name.
     #[must_use]
     pub fn index(&self, name: &str) -> Option<IndexMetadata<'m>> {

@@ -425,6 +425,7 @@ dependencies = [
  "jiff",
  "rust_decimal",
  "serde",
+ "sha2",
  "uuid",
 ]
 
@@ -443,7 +444,6 @@ version = "0.0.0"
 dependencies = [
  "parallax-core",
  "parallax-postgres",
- "sha2",
  "tokio",
  "tokio-postgres",
 ]

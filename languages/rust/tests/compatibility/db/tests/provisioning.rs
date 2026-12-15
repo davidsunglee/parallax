@@ -1,14 +1,21 @@
 //! The fixture's provisioning graded against the corpus: for each provisioning
 //! case the binding claims, the statements the fixture creates tables with are
-//! the shipped schema generator's, and they provision a live database.
+//! the shipped schema generator's, and they provision a live database. The
+//! temporal schema-delta goldens grade the history constraints and the names
+//! production resolves for them, which the live database then enforces.
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use parallax_conformance::Adapter;
-use parallax_core::{DomainModel, EntityIdentity};
-use parallax_fixture_db::{PINNED_POSTGRES, provisioner, provisioning_statements};
-use parallax_postgres::{PostgresBinding, PostgresTable};
+use parallax_core::{
+    Bind, Category, DatabaseAdapter, DatabaseError, DomainModel, EntityIdentity, PortConnection,
+    PortError, Statement, TemporalConstraintNames, TemporalDimension, resolve,
+};
+use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner, provisioning_statements};
+use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
 use parallax_yaml_json::{JsonValue, Mapping, parse_json, parse_yaml};
 
 /// The tags every provisioning case carries for the generator itself, which
@@ -57,20 +64,36 @@ fn texts(value: &JsonValue) -> Vec<&str> {
     items.iter().map(text).collect()
 }
 
+fn model(path: &str) -> DomainModel {
+    parallax_descriptor::from_yaml(&fs::read_to_string(compatibility(path)).unwrap())
+        .unwrap_or_else(|error| panic!("{path} is refused: {error}"))
+}
+
 struct Case {
     name: String,
     document: JsonValue,
 }
 
 impl Case {
+    /// The corpus case whose file is named `name`, whatever the claim
+    /// selects.
+    fn named(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            document: read(&format!("cases/{name}.yaml")),
+        }
+    }
+
     fn evolve(&self) -> &JsonValue {
         get(get(&self.document, "when"), "evolve")
     }
 
     fn model(&self) -> DomainModel {
-        let later = text(get(self.evolve(), "later"));
-        parallax_descriptor::from_yaml(&fs::read_to_string(compatibility(later)).unwrap())
-            .unwrap_or_else(|error| panic!("{}: {later} is refused: {error}", self.name))
+        model(text(get(self.evolve(), "later")))
+    }
+
+    fn earlier_model(&self) -> DomainModel {
+        model(text(get(self.evolve(), "earlier")))
     }
 
     /// The case's later Postgres binding, else the corpus default.
@@ -235,5 +258,453 @@ async fn the_statements_provision_a_live_database() {
         let mut created = case.created_indices();
         created.sort_unstable();
         assert_eq!(held, created, "{}", case.name);
+    }
+}
+
+const TEMPORAL_TABLE_ARRIVES: &str =
+    "m-schema-delta-010-a-temporal-table-arrives-with-its-constraints";
+const TEMPORAL_PROVISIONING: &str =
+    "m-schema-delta-011-temporal-authored-indices-end-with-the-axis-ends";
+
+fn corpus_identity(name: &str) -> EntityIdentity {
+    identity(&format!("parallax.compatibility.{name}"))
+}
+
+fn default_binding() -> PostgresBinding {
+    PostgresBinding::default().default_schema("px")
+}
+
+/// The names production resolves for `entity`'s table under `binding`.
+fn names(model: &DomainModel, binding: PostgresBinding, entity: &str) -> TemporalConstraintNames {
+    let resolved = resolve(&binding.into(), model).unwrap();
+    let entity = model.entity(&corpus_identity(entity)).unwrap();
+    resolved
+        .table(entity)
+        .and_then(|table| table.temporal_constraint_names())
+        .unwrap_or_else(|| panic!("{} has no temporal constraint names", entity.identity()))
+        .clone()
+}
+
+/// Every name, with the kind Postgres records for it, that the `pxc_`
+/// constraints in `statements` take: `p` a key, `c` a check, `x` an
+/// exclusion.
+fn named_constraints<'s>(
+    statements: impl IntoIterator<Item = &'s str>,
+) -> BTreeSet<(String, String)> {
+    statements
+        .into_iter()
+        .flat_map(|statement| {
+            statement
+                .split("constraint ")
+                .skip(1)
+                .map(|clause| {
+                    let (name, definition) = clause.split_once(' ').unwrap();
+                    let kind = match definition.split(' ').next().unwrap() {
+                        "primary" => "p",
+                        "check" => "c",
+                        "exclude" => "x",
+                        other => panic!("no kind for `{other}`"),
+                    };
+                    (name.to_owned(), kind.to_owned())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Every `pxc_` constraint the live database holds, with its kind.
+async fn held_constraints(database: &TestDatabase) -> BTreeSet<(String, String)> {
+    database
+        .query("select conname, contype from pg_constraint where conname like 'pxc\\_%'")
+        .await
+        .into_iter()
+        .map(|row| (row[0].clone().unwrap(), row[1].clone().unwrap()))
+        .collect()
+}
+
+#[test]
+fn the_fixture_provisions_temporal_tables_with_the_golden_statements() {
+    let provisioning = Case::named(TEMPORAL_PROVISIONING);
+    assert_eq!(
+        provisioning_statements(&provisioning.model(), provisioning.binding()),
+        provisioning.statements(),
+        "{}",
+        provisioning.name
+    );
+    let arrival = Case::named(TEMPORAL_TABLE_ARRIVES);
+    let earlier = provisioning_statements(&arrival.earlier_model(), arrival.binding());
+    let added: Vec<String> = provisioning_statements(&arrival.model(), arrival.binding())
+        .into_iter()
+        .filter(|statement| !earlier.contains(statement))
+        .collect();
+    assert_eq!(added, arrival.statements(), "{}", arrival.name);
+}
+
+#[test]
+fn production_resolves_the_golden_constraint_names() {
+    let case = Case::named(TEMPORAL_PROVISIONING);
+    let model = case.model();
+    let resolved: BTreeSet<(String, String)> = [("Assignment", true), ("Handle", false)]
+        .into_iter()
+        .flat_map(|(entity, bitemporal)| {
+            let names = names(&model, default_binding(), entity);
+            assert_eq!(
+                names.interval_check(TemporalDimension::ValidTime).is_some(),
+                bitemporal,
+                "{entity}"
+            );
+            [
+                (names.primary_key().to_owned(), "p"),
+                (names.exclusion().to_owned(), "x"),
+            ]
+            .into_iter()
+            .chain(
+                [
+                    TemporalDimension::ValidTime,
+                    TemporalDimension::TransactionTime,
+                ]
+                .into_iter()
+                .filter_map(|dimension| names.interval_check(dimension))
+                .map(|name| (name.to_owned(), "c")),
+            )
+            .map(|(name, kind)| (name, kind.to_owned()))
+            .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(resolved, named_constraints(case.statements()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_temporal_statements_provision_a_live_database() {
+    let case = Case::named(TEMPORAL_PROVISIONING);
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&case.model(), case.binding()).await;
+    let indices: Vec<String> = database
+        .query("select indexname from pg_indexes where indexname like 'pxi\\_%' order by 1")
+        .await
+        .into_iter()
+        .filter_map(|row| row.into_iter().next().flatten())
+        .collect();
+    let mut created = case.created_indices();
+    created.sort_unstable();
+    assert_eq!(
+        (held_constraints(&database).await, indices),
+        (
+            named_constraints(case.statements()),
+            created.into_iter().map(str::to_owned).collect()
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_qualifier_move_keeps_every_name_and_a_table_name_changes_each() {
+    let model = model("models/temporal-authored-index.yaml");
+    let placed =
+        |table: PostgresTable| default_binding().entity(corpus_identity("Assignment"), table);
+    let original = names(&model, default_binding(), "Assignment");
+    let moved = names(
+        &model,
+        placed(PostgresTable::default().schema("elsewhere")),
+        "Assignment",
+    );
+    let renamed_binding = || placed(PostgresTable::default().name("renamed"));
+    let renamed = names(&model, renamed_binding(), "Assignment");
+    let all = |names: &TemporalConstraintNames| {
+        [
+            names.primary_key().to_owned(),
+            names
+                .interval_check(TemporalDimension::ValidTime)
+                .unwrap()
+                .to_owned(),
+            names
+                .interval_check(TemporalDimension::TransactionTime)
+                .unwrap()
+                .to_owned(),
+            names.exclusion().to_owned(),
+        ]
+    };
+    assert_eq!(moved, original);
+    assert!(
+        all(&renamed)
+            .iter()
+            .zip(all(&original))
+            .all(|(renamed, original)| *renamed != original && renamed.contains("_renamed_")),
+        "{renamed:?}"
+    );
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&model, renamed_binding()).await;
+    let held: BTreeSet<String> = held_constraints(&database)
+        .await
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| name.contains("_renamed_"))
+        .collect();
+    assert_eq!(held, all(&renamed).into_iter().collect());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_table_name_cuts_only_the_readable_prefix() {
+    let model = model("models/temporal-authored-index.yaml");
+    let table = format!("{}_{}", "a".repeat(20), "b".repeat(42));
+    assert_eq!(table.len(), 63);
+    let binding = || {
+        default_binding().entity(
+            corpus_identity("Assignment"),
+            PostgresTable::default().name(&table),
+        )
+    };
+    let names = names(&model, binding(), "Assignment");
+    let shapes = [
+        (names.primary_key(), "pxc_pk_aaaaaaaaaaaaaaaaaaaa_bb_"),
+        (
+            names.interval_check(TemporalDimension::ValidTime).unwrap(),
+            "pxc_valid_aaaaaaaaaaaaaaaaaaaa_",
+        ),
+        (
+            names
+                .interval_check(TemporalDimension::TransactionTime)
+                .unwrap(),
+            "pxc_tx_aaaaaaaaaaaaaaaaaaaa_bb_",
+        ),
+        (names.exclusion(), "pxc_excl_aaaaaaaaaaaaaaaaaaaa_"),
+    ];
+    for (name, prefix) in shapes {
+        let fingerprint = name
+            .strip_prefix(prefix)
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            name.len() <= 63
+                && fingerprint.len() == 32
+                && fingerprint
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "{name}"
+        );
+    }
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&model, binding()).await;
+    let held: BTreeSet<String> = held_constraints(&database)
+        .await
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        shapes.iter().all(|(name, _)| held.contains(*name)),
+        "{held:?}"
+    );
+}
+
+/// A connection through the shipped adapter to `database`.
+async fn connection(database: &TestDatabase) -> Box<dyn PortConnection> {
+    let port = PostgresAdapter::builder(database.endpoint())
+        .build()
+        .open(NonZeroUsize::new(4).unwrap())
+        .await
+        .unwrap();
+    port.acquire().await.unwrap()
+}
+
+/// What inserting `values` into `table` answers: the rows it wrote, or the
+/// database's refusal.
+async fn insert(
+    connection: &dyn PortConnection,
+    table: &str,
+    values: &str,
+) -> Result<u64, DatabaseError> {
+    let statement = Statement::new(
+        format!("insert into {table} values {values}"),
+        Vec::<Bind>::new(),
+    );
+    connection
+        .execute_count(&statement)
+        .await
+        .map_err(|error| match error {
+            PortError::Database(error) => error,
+            other => panic!("the insert failed outside the database: {other}"),
+        })
+}
+
+/// A violated constraint's name and table, and the failure's category and
+/// native code.
+type Violation<'e> = (
+    Option<&'e str>,
+    Option<(&'e str, &'e str)>,
+    Option<Category>,
+    Option<&'e str>,
+);
+
+fn violation(refusal: &DatabaseError) -> Violation<'_> {
+    (
+        refusal.constraint(),
+        refusal
+            .constraint_table()
+            .map(|table| (table.schema(), table.name())),
+        refusal.category(),
+        refusal.native_code(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bitemporal_history_admits_meeting_and_disjoint_rows_and_refuses_overlaps() {
+    let model = model("models/temporal-authored-index.yaml");
+    let named = names(&model, default_binding(), "Assignment");
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&model, default_binding()).await;
+    let connection = connection(&database).await;
+    let row = |id: u8, code: &str, valid: (&str, &str), tx: (&str, &str)| {
+        format!(
+            "({id}, '{code}', 'label', 1, '{}', '{}', '{}', '{}')",
+            valid.0, valid.1, tx.0, tx.1
+        )
+    };
+    let (january, march, june, september) =
+        ("2026-01-01Z", "2026-03-01Z", "2026-06-01Z", "2026-09-01Z");
+    let admitted = [
+        row(1, "a", (january, june), (january, "infinity")),
+        row(1, "b", (june, "infinity"), (january, "infinity")),
+        row(1, "c", (january, june), ("2025-01-01Z", january)),
+        row(2, "d", (january, june), (january, "infinity")),
+    ];
+    for values in &admitted {
+        assert_eq!(
+            insert(connection.as_ref(), "px.assignment", values).await,
+            Ok(1),
+            "{values}"
+        );
+    }
+    let refused = |values: String| {
+        let connection = connection.as_ref();
+        async move {
+            insert(connection, "px.assignment", &values)
+                .await
+                .unwrap_err()
+        }
+    };
+    let overlap = refused(row(1, "e", (march, september), (march, "2026-12-01Z"))).await;
+    let empty_valid = refused(row(3, "f", (june, june), (january, "infinity"))).await;
+    let empty_tx = refused(row(3, "g", (january, june), (june, june))).await;
+    let table = Some(("px", "assignment"));
+    assert_eq!(
+        [
+            violation(&overlap),
+            violation(&empty_valid),
+            violation(&empty_tx)
+        ],
+        [
+            (
+                Some(named.exclusion()),
+                table,
+                Some(Category::ConstraintViolation),
+                Some("23P01")
+            ),
+            (
+                named.interval_check(TemporalDimension::ValidTime),
+                table,
+                Some(Category::ConstraintViolation),
+                Some("23514")
+            ),
+            (
+                named.interval_check(TemporalDimension::TransactionTime),
+                table,
+                Some(Category::ConstraintViolation),
+                Some("23514")
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transaction_time_history_admits_meeting_rows_and_refuses_overlaps() {
+    let model = model("models/temporal-authored-index.yaml");
+    let named = names(&model, default_binding(), "Handle");
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&model, default_binding()).await;
+    let connection = connection(&database).await;
+    let row =
+        |code: &str, tx: (&str, &str)| format!("(1, '{code}', 'label', '{}', '{}')", tx.0, tx.1);
+    for values in [
+        row("a", ("2026-01-01Z", "2026-06-01Z")),
+        row("b", ("2026-06-01Z", "infinity")),
+    ] {
+        assert_eq!(
+            insert(connection.as_ref(), "px.handle", &values).await,
+            Ok(1),
+            "{values}"
+        );
+    }
+    let overlap = insert(
+        connection.as_ref(),
+        "px.handle",
+        &row("c", ("2026-03-01Z", "2026-04-01Z")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        violation(&overlap),
+        (
+            Some(named.exclusion()),
+            Some(("px", "handle")),
+            Some(Category::ConstraintViolation),
+            Some("23P01")
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_table_protects_an_object_whatever_its_concrete_and_concrete_tables_each_their_own()
+ {
+    let instrument = model("models/instrument.yaml");
+    let statements = provisioning_statements(&instrument, default_binding());
+    let shared = names(&instrument, default_binding(), "Instrument");
+    assert!(
+        statements
+            .iter()
+            .any(|statement| statement.contains(&format!(
+                "constraint {} exclude using gist (id with =, tstzrange(from_z, thru_z) with &&, \
+             tstzrange(in_z, out_z) with &&)",
+                shared.exclusion()
+            ))),
+        "{statements:?}"
+    );
+    let rate = model("models/rate.yaml");
+    let [deposit, loan] =
+        ["DepositRate", "LoanRate"].map(|entity| names(&rate, default_binding(), entity));
+    assert_ne!(deposit.exclusion(), loan.exclusion());
+
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&instrument, default_binding()).await;
+    database.create_tables(&rate, default_binding()).await;
+    let connection = connection(&database).await;
+    let current = "'2026-01-01Z', 'infinity', '2026-01-01Z', 'infinity'";
+    let bond = format!("(1, 'bond', 1.00, 0.05, null, {current})");
+    let stock =
+        "(1, 'stock', 1.00, null, 'PX', '2026-01-01Z', '2026-12-01Z', '2026-01-01Z', 'infinity')";
+    assert_eq!(
+        insert(connection.as_ref(), "px.instrument", &bond).await,
+        Ok(1)
+    );
+    let shared_overlap = insert(connection.as_ref(), "px.instrument", stock)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        violation(&shared_overlap),
+        (
+            Some(shared.exclusion()),
+            Some(("px", "instrument")),
+            Some(Category::ConstraintViolation),
+            Some("23P01")
+        )
+    );
+    for table in ["px.deposit_rate", "px.loan_rate"] {
+        assert_eq!(
+            insert(
+                connection.as_ref(),
+                table,
+                &format!("(1, 1.00, null, {current})")
+            )
+            .await,
+            Ok(1),
+            "{table}"
+        );
     }
 }

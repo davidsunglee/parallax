@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use parallax_core::{
-    Binding, Column, ColumnTier, ColumnType, DomainModel, EntityMetadata, IndexMetadata,
-    KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table, Temporality, resolve,
+    AttributeMetadata, Binding, Column, ColumnPosition, ColumnType, DomainModel, EntityMetadata,
+    IndexMetadata, KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table, derived_name,
+    resolve,
 };
-use sha2::{Digest, Sha256};
 
 use crate::failed;
 
@@ -15,11 +15,12 @@ use crate::failed;
 /// does not publish.
 const IDENTIFIER_BYTES: usize = 63;
 
+/// What `m-dialect` requires before any table carrying an exclusion.
+const EXCLUSION_PREREQUISITE: &str = "create extension if not exists btree_gist";
+
 const INDEX_NAMESPACE: &str = "pxi";
 const FINGERPRINT_VERSION: &str = "pxi-1";
-const FINGERPRINT_BYTES: usize = 16;
 const EMPTY_PREFIX: &str = "index";
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 fn resolved(model: &DomainModel, binding: &Binding) -> ResolvedBinding {
     let resolved = resolve(binding, model)
@@ -74,21 +75,71 @@ fn column(column: &Column) -> String {
     )
 }
 
-/// The statement creating `layout`'s table where `table` places it, its
-/// primary key its identity columns.
+/// The statement creating `layout`'s table where `table` places it: its
+/// columns, its primary key, and, on a temporal table, the key under its
+/// derived name, each axis's interval check and the exclusion.
 fn create_table(layout: &Table, table: &ResolvedTable) -> String {
-    let columns = layout.columns().iter().map(column);
-    let key: Vec<String> = layout
-        .columns()
-        .iter()
-        .filter(|column| column.tier() == ColumnTier::Identity)
-        .map(|column| quote(column.name()))
-        .collect();
-    let key_clause = (!key.is_empty()).then(|| format!("primary key ({})", key.join(", ")));
+    let name = |position: ColumnPosition| quote(layout.column(position).name());
+    let names = |positions: &[ColumnPosition]| {
+        positions
+            .iter()
+            .map(|&position| name(position))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let temporal = layout
+        .temporal_constraints()
+        .zip(table.temporal_constraint_names());
+    let constraint = |constraint: &str| format!("constraint {} ", quote(constraint));
+    let key = (!layout.primary_key().is_empty()).then(|| {
+        format!(
+            "{}primary key ({})",
+            temporal.map_or_else(String::new, |(_, named)| constraint(named.primary_key())),
+            names(layout.primary_key())
+        )
+    });
+    let history = temporal.into_iter().flat_map(|(constraints, named)| {
+        let checks = constraints.axes().map(move |axis| {
+            format!(
+                "{}check ({} < {})",
+                named
+                    .interval_check(axis.dimension())
+                    .map_or_else(String::new, constraint),
+                name(axis.start()),
+                name(axis.end())
+            )
+        });
+        let ranges = constraints.axes().map(|axis| {
+            format!(
+                "tstzrange({}, {}) with &&",
+                name(axis.start()),
+                name(axis.end())
+            )
+        });
+        let operands: Vec<String> = constraints
+            .logical_key()
+            .iter()
+            .map(|&position| format!("{} with =", name(position)))
+            .chain(ranges)
+            .collect();
+        let exclusion = format!(
+            "{}exclude using gist ({})",
+            constraint(named.exclusion()),
+            operands.join(", ")
+        );
+        checks.chain([exclusion]).collect::<Vec<_>>()
+    });
     format!(
         "create table {} ({})",
         table.sql_reference(),
-        columns.chain(key_clause).collect::<Vec<_>>().join(", ")
+        layout
+            .columns()
+            .iter()
+            .map(column)
+            .chain(key)
+            .chain(history)
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -100,26 +151,35 @@ fn uniqueness(index: IndexMetadata<'_>) -> &'static str {
     }
 }
 
-/// The readable input's letters and digits, lowercased, each run of anything
-/// else one underscore, and none at either end.
-fn readable(text: &str) -> String {
-    text.split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join("_")
+/// The attributes behind the columns of `index`'s entry on `entity`'s table:
+/// its components, then, on a temporal table, the axis ends of the primary
+/// key in key order, which no component may name.
+fn index_attributes<'m>(
+    entity: EntityMetadata<'m>,
+    index: IndexMetadata<'m>,
+) -> Vec<AttributeMetadata<'m>> {
+    let ends = entity
+        .primary_key_index()
+        .into_iter()
+        .flat_map(|key| key.attributes())
+        .filter(|attribute| !attribute.is_primary_key());
+    index.attributes().chain(ends).collect()
 }
 
-/// The first 128 bits of SHA-256 over the definition's facts, each field
-/// length-prefixed so the digest is a function of the field sequence rather
-/// than of a joined string.
-fn fingerprint(entity: EntityMetadata<'_>, index: IndexMetadata<'_>, table: &str) -> String {
+/// The Physical Index Name of `index` on the table whose raw local name is
+/// `table`, over the attributes behind its entry's columns.
+fn physical_index_name(
+    entity: EntityMetadata<'_>,
+    index: IndexMetadata<'_>,
+    attributes: &[AttributeMetadata<'_>],
+    table: &str,
+) -> String {
     let identity = entity.identity();
-    let attributes: Vec<String> = index
-        .attributes()
+    let qualified: Vec<String> = attributes
+        .iter()
         .map(|attribute| format!("{}.{}", attribute.entity(), attribute.name()))
         .collect();
-    let count = attributes.len().to_string();
+    let count = qualified.len().to_string();
     let fields = [
         FINGERPRINT_VERSION,
         table,
@@ -129,47 +189,22 @@ fn fingerprint(entity: EntityMetadata<'_>, index: IndexMetadata<'_>, table: &str
         &count,
     ]
     .into_iter()
-    .chain(attributes.iter().map(String::as_str))
+    .chain(qualified.iter().map(String::as_str))
     .chain([uniqueness(index)]);
-    let digest = fields
-        .fold(Sha256::new(), |digest, field| {
-            let length = u32::try_from(field.len())
-                .unwrap_or_else(|_| failed("a fingerprinted field is too long", field));
-            digest
-                .chain_update(length.to_be_bytes())
-                .chain_update(field.as_bytes())
-        })
-        .finalize();
-    digest
-        .iter()
-        .take(FINGERPRINT_BYTES)
-        .flat_map(|byte| [byte >> 4, byte & 0x0f])
-        .map(|nibble| char::from(HEX_DIGITS[usize::from(nibble)]))
-        .collect()
-}
-
-/// The Physical Index Name of `index` on the table whose raw local name is
-/// `table`, its readable prefix cut to what the identifier limit leaves.
-fn physical_index_name(
-    entity: EntityMetadata<'_>,
-    index: IndexMetadata<'_>,
-    table: &str,
-) -> String {
-    let fingerprint = fingerprint(entity, index, table);
-    let prefix = readable(
-        &[
-            table,
-            &entity.identity().to_string(),
-            index.name(),
-            uniqueness(index),
-        ]
-        .join(" "),
-    );
-    let budget = IDENTIFIER_BYTES.saturating_sub(format!("{INDEX_NAMESPACE}__{fingerprint}").len());
-    let kept = Some(prefix[..budget.min(prefix.len())].trim_matches('_'))
-        .filter(|kept| !kept.is_empty())
-        .unwrap_or(EMPTY_PREFIX);
-    format!("{INDEX_NAMESPACE}_{kept}_{fingerprint}")
+    let readable = [
+        table,
+        &identity.to_string(),
+        index.name(),
+        uniqueness(index),
+    ]
+    .join(" ");
+    derived_name(
+        INDEX_NAMESPACE,
+        &readable,
+        EMPTY_PREFIX,
+        IDENTIFIER_BYTES,
+        fields,
+    )
 }
 
 /// Every authored index of `entity`, ordered by its Physical Index Name.
@@ -177,9 +212,10 @@ fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<Stri
     let mut indices: Vec<(String, String)> = entity
         .authored_indices()
         .map(|index| {
-            let name = physical_index_name(entity, index, table.name());
-            let columns: Vec<String> = index
-                .attributes()
+            let attributes = index_attributes(entity, index);
+            let name = physical_index_name(entity, index, &attributes, table.name());
+            let columns: Vec<String> = attributes
+                .iter()
                 .map(|attribute| quote(attribute.column()))
                 .collect();
             let statement = format!(
@@ -204,16 +240,17 @@ fn create_indices(entity: EntityMetadata<'_>, table: &ResolvedTable) -> Vec<Stri
 }
 
 /// The statements that create `model`'s tables where `binding` places them,
-/// as the shipped schema generator provisions a model from nothing: each key
+/// as the shipped schema generator provisions a model from nothing: the
+/// exclusion's prerequisite, where a table carries one, then each key
 /// sequence, before the tables drawing from it, then each mapping owner's
-/// table with its columns in table order and its primary key, then its
-/// authored indices, tables in (local name, qualifier) order.
+/// table with its columns in table order, its primary key and its history
+/// constraints, then its authored indices, tables in (local name, qualifier)
+/// order.
 ///
 /// # Panics
 ///
 /// If `binding` does not place `model` in Postgres, or the model needs what
-/// the fixture does not provision: a temporal table, or a column that
-/// holds a document.
+/// the fixture does not provision: a column that holds a document.
 pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>) -> Vec<String> {
     let resolved = resolved(model, &binding.into());
     let mut tables: Vec<(&str, &[String], Vec<String>)> = model
@@ -221,12 +258,6 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
         .filter_map(|entity| {
             let layout = entity.owned_table()?;
             let table = resolved.table(entity)?;
-            if entity.temporality() != Temporality::Nontemporal {
-                failed(
-                    "the fixture provisions no temporal table",
-                    entity.identity(),
-                );
-            }
             let statements = [create_table(layout, table)]
                 .into_iter()
                 .chain(create_indices(entity, table))
@@ -235,8 +266,14 @@ pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>)
         })
         .collect();
     tables.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
-    create_sequences(model, &resolved)
+    let prerequisite = model
+        .entities()
+        .filter_map(|entity| entity.owned_table())
+        .any(|layout| layout.temporal_constraints().is_some())
+        .then(|| EXCLUSION_PREREQUISITE.to_owned());
+    prerequisite
         .into_iter()
+        .chain(create_sequences(model, &resolved))
         .chain(tables.into_iter().flat_map(|(_, _, statements)| statements))
         .collect()
 }

@@ -352,7 +352,7 @@ Test packages under the test root are workspace members and no artifact.
 
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
-| `parallax-core` (the common runtime) | production | `parallax_core` | `jiff`, `rust_decimal`, `serde`, `uuid` | (none) | `parallax_core`: the engine the other crates build on |
+| `parallax-core` (the common runtime) | production | `parallax_core` | `jiff`, `rust_decimal`, `serde`, `sha2`, `uuid` | (none) | `parallax_core`: the engine the other crates build on |
 | `parallax` (snapshot lifecycle extension) | production | `parallax` | `futures-core`, `jiff`, `rust_decimal`, `serde`, `uuid` | `parallax-core`, `parallax-macros` | `parallax`: the API an application calls, and the derives it re-exports |
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
@@ -365,8 +365,9 @@ Test packages under the test root are workspace members and no artifact.
   first-party crate and no driver, which is all §7 allows it: its row is
   empty, no edge of its modules leaves the scope, and the restricted table
   does not name it. Its external dependencies are the optional type and serde
-  crates the table lists for it. Cargo builds a crate against only the
-  packages its manifest declares, so the manifest is the proof.
+  crates the table lists for it, and `sha2`, which fingerprints the names a
+  binding derives for a table's constraints. Cargo builds a crate against
+  only the packages its manifest declares, so the manifest is the proof.
 - **Lifecycle extension manifest proof.** `parallax` declares `parallax-core`
   and `parallax-macros` and nothing else first-party. No sibling lifecycle
   crate exists, and §7 grants it neither an adapter nor the driver.

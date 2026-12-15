@@ -1281,6 +1281,29 @@ impl<'m> core::marker::Unpin for parallax_core::AttributeMetadata<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::AttributeMetadata<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::AttributeMetadata<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::AttributeMetadata<'m>
+pub struct parallax_core::AxisColumns
+impl parallax_core::AxisColumns
+pub fn parallax_core::AxisColumns::dimension(self) -> parallax_core::TemporalDimension
+pub fn parallax_core::AxisColumns::end(self) -> parallax_core::ColumnPosition
+pub fn parallax_core::AxisColumns::start(self) -> parallax_core::ColumnPosition
+impl core::clone::Clone for parallax_core::AxisColumns
+pub fn parallax_core::AxisColumns::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::AxisColumns
+impl core::cmp::PartialEq for parallax_core::AxisColumns
+pub fn parallax_core::AxisColumns::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::AxisColumns
+pub fn parallax_core::AxisColumns::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for parallax_core::AxisColumns
+impl core::marker::StructuralPartialEq for parallax_core::AxisColumns
+impl core::marker::Forget for parallax_core::AxisColumns
+impl core::marker::Freeze for parallax_core::AxisColumns
+impl core::marker::Move for parallax_core::AxisColumns
+impl core::marker::Send for parallax_core::AxisColumns
+impl core::marker::Sync for parallax_core::AxisColumns
+impl core::marker::Unpin for parallax_core::AxisColumns
+impl core::marker::UnsafeUnpin for parallax_core::AxisColumns
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AxisColumns
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::AxisColumns
 pub struct parallax_core::Binding
 impl parallax_core::Binding
 pub fn parallax_core::Binding::new(&'static parallax_core::Dialect, &'static str, core::option::Option<parallax_core::Location>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::Location)>, impl core::iter::traits::collect::IntoIterator<Item = (parallax_core::EntityIdentity, parallax_core::TableOverride)>, impl core::iter::traits::collect::IntoIterator<Item = (alloc::string::String, parallax_core::SequenceOverride)>) -> Self
@@ -1788,6 +1811,7 @@ pub fn parallax_core::EntityMetadata<'m, S>::indices(&self) -> impl core::iter::
 pub fn parallax_core::EntityMetadata<'m, S>::inheritance(&self) -> core::option::Option<parallax_core::InheritanceMetadata<'m, S>>
 pub fn parallax_core::EntityMetadata<'m, S>::member(&self, parallax_core::MemberPosition) -> parallax_core::AttributeMetadata<'m>
 pub fn parallax_core::EntityMetadata<'m, S>::persistence(&self) -> parallax_core::PersistenceMode
+pub fn parallax_core::EntityMetadata<'m, S>::primary_key_index(&self) -> core::option::Option<parallax_core::IndexMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m, S>::relationship(&self, &str) -> core::option::Option<parallax_core::RelationshipMetadata<'m, S>>
 pub fn parallax_core::EntityMetadata<'m, S>::relationships(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::RelationshipMetadata<'m, S>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::storage(&self) -> &'m parallax_core::StorageLayout
@@ -2650,6 +2674,7 @@ impl parallax_core::ResolvedTable
 pub fn parallax_core::ResolvedTable::name(&self) -> &str
 pub fn parallax_core::ResolvedTable::qualifier(&self) -> &[alloc::string::String]
 pub fn parallax_core::ResolvedTable::sql_reference(&self) -> &str
+pub fn parallax_core::ResolvedTable::temporal_constraint_names(&self) -> core::option::Option<&parallax_core::TemporalConstraintNames>
 impl core::clone::Clone for parallax_core::ResolvedTable
 pub fn parallax_core::ResolvedTable::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::ResolvedTable
@@ -2925,6 +2950,8 @@ impl parallax_core::Table
 pub fn parallax_core::Table::column(&self, parallax_core::ColumnPosition) -> &parallax_core::Column
 pub fn parallax_core::Table::columns(&self) -> &[parallax_core::Column]
 pub fn parallax_core::Table::mapping_owner(&self) -> parallax_core::EntityId
+pub fn parallax_core::Table::primary_key(&self) -> &[parallax_core::ColumnPosition]
+pub fn parallax_core::Table::temporal_constraints(&self) -> core::option::Option<&parallax_core::TemporalConstraints>
 impl core::clone::Clone for parallax_core::Table
 pub fn parallax_core::Table::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Table
@@ -2985,6 +3012,51 @@ impl core::marker::Unpin for parallax_core::TaskId
 impl core::marker::UnsafeUnpin for parallax_core::TaskId
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TaskId
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::TaskId
+pub struct parallax_core::TemporalConstraintNames
+impl parallax_core::TemporalConstraintNames
+pub fn parallax_core::TemporalConstraintNames::exclusion(&self) -> &str
+pub fn parallax_core::TemporalConstraintNames::interval_check(&self, parallax_core::TemporalDimension) -> core::option::Option<&str>
+pub fn parallax_core::TemporalConstraintNames::primary_key(&self) -> &str
+impl core::clone::Clone for parallax_core::TemporalConstraintNames
+pub fn parallax_core::TemporalConstraintNames::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::TemporalConstraintNames
+impl core::cmp::PartialEq for parallax_core::TemporalConstraintNames
+pub fn parallax_core::TemporalConstraintNames::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::TemporalConstraintNames
+pub fn parallax_core::TemporalConstraintNames::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::TemporalConstraintNames
+impl core::marker::Forget for parallax_core::TemporalConstraintNames
+impl core::marker::Freeze for parallax_core::TemporalConstraintNames
+impl core::marker::Move for parallax_core::TemporalConstraintNames
+impl core::marker::Send for parallax_core::TemporalConstraintNames
+impl core::marker::Sync for parallax_core::TemporalConstraintNames
+impl core::marker::Unpin for parallax_core::TemporalConstraintNames
+impl core::marker::UnsafeUnpin for parallax_core::TemporalConstraintNames
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TemporalConstraintNames
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TemporalConstraintNames
+pub struct parallax_core::TemporalConstraints
+impl parallax_core::TemporalConstraints
+pub fn parallax_core::TemporalConstraints::axes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AxisColumns> + use<>
+pub fn parallax_core::TemporalConstraints::logical_key(&self) -> &[parallax_core::ColumnPosition]
+pub fn parallax_core::TemporalConstraints::transaction(&self) -> parallax_core::AxisColumns
+pub fn parallax_core::TemporalConstraints::valid(&self) -> core::option::Option<parallax_core::AxisColumns>
+impl core::clone::Clone for parallax_core::TemporalConstraints
+pub fn parallax_core::TemporalConstraints::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::TemporalConstraints
+impl core::cmp::PartialEq for parallax_core::TemporalConstraints
+pub fn parallax_core::TemporalConstraints::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::TemporalConstraints
+pub fn parallax_core::TemporalConstraints::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::TemporalConstraints
+impl core::marker::Forget for parallax_core::TemporalConstraints
+impl core::marker::Freeze for parallax_core::TemporalConstraints
+impl core::marker::Move for parallax_core::TemporalConstraints
+impl core::marker::Send for parallax_core::TemporalConstraints
+impl core::marker::Sync for parallax_core::TemporalConstraints
+impl core::marker::Unpin for parallax_core::TemporalConstraints
+impl core::marker::UnsafeUnpin for parallax_core::TemporalConstraints
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::TemporalConstraints
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::TemporalConstraints
 pub struct parallax_core::Time(_)
 impl parallax_core::Time
 pub const parallax_core::Time::MAX: Self
@@ -3342,6 +3414,7 @@ pub trait parallax_core::TransactionError: core::convert::From<parallax_core::Er
 pub fn parallax_core::TransactionError::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
 impl parallax_core::TransactionError for parallax_core::Error
 pub fn parallax_core::Error::parallax_error(&self) -> core::option::Option<&parallax_core::Error>
+pub fn parallax_core::derived_name<'f>(&str, &str, &str, usize, impl core::iter::traits::collect::IntoIterator<Item = &'f str>) -> alloc::string::String
 pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> core::result::Result<parallax_core::EntityMetadata<'m>, parallax_core::Error>
 pub fn parallax_core::is_entity_spelling(&str) -> bool
 pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_core::StatedKey, parallax_core::WriteIntent<'_>) -> core::result::Result<core::option::Option<parallax_core::KeyedChange>, parallax_core::Error>
