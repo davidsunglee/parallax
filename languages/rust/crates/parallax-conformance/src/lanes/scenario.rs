@@ -371,6 +371,10 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
 /// less the reads that resolve its sources, acquire its targets or read a
 /// flush's coverage, which are counted and never authored. A find's own
 /// reads follow everything its Flush presented.
+///
+/// The port reports no Flush boundary, so the Flush is taken to end at its
+/// last non-read call. A Flush that ends in coverage reads, or presents no
+/// DML at all, has those reads attributed to the find.
 fn step_emissions<'s>(
     index: usize,
     fields: &Mapping,
