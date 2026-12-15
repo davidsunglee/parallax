@@ -326,10 +326,12 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
 /// `units` as mutation phases in flush order: the inserts in ascending
 /// `rank`, then the updates in the order given, then the deletions in
 /// descending rank, each a phase unless empty. An insertion of a row whose
-/// removal its run still holds, a deletion or an earlier opening the writes
-/// composed into it removed, opens a later run of phases, so that the removal
-/// and everything authored before it precede it while what follows it orders
-/// with it.
+/// deletion its run still holds opens a later run of phases, and so does an
+/// insertion following a removal of its row, a deletion or an earlier opening
+/// the writes composed into it removed, wherever its run holds an update, a
+/// deletion or that opening. Such an insertion follows everything authored
+/// before it while what follows it orders with it, and it still orders by
+/// rank among the insertions of its run.
 fn phases(
     units: Vec<Unit>,
     rank: impl Fn(&Unit) -> u32,
@@ -347,13 +349,19 @@ fn phases(
     };
     let mut region: [Vec<Unit>; 3] = Default::default();
     for unit in units {
+        let holds_row = |units: &[Unit]| {
+            units
+                .iter()
+                .flatten()
+                .any(|write| same_row(&write.key, &unit[0].key))
+        };
         let phase = match unit[0].change {
             Change::Insert
-                if region[0]
-                    .iter()
-                    .chain(&region[2])
-                    .flatten()
-                    .any(|removal| same_row(&removal.key, &unit[0].key)) =>
+                if holds_row(&region[2])
+                    || unit[0].barrier
+                        && (!region[1].is_empty()
+                            || !region[2].is_empty()
+                            || holds_row(&region[0])) =>
             {
                 close(std::mem::take(&mut region));
                 0
