@@ -614,7 +614,7 @@ async fn bitemporal_history_admits_meeting_and_disjoint_rows_and_refuses_overlap
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn transaction_time_history_admits_meeting_rows_and_refuses_overlaps() {
+async fn transaction_time_history_admits_meeting_rows_and_refuses_overlaps_and_empty_intervals() {
     let model = model("models/temporal-authored-index.yaml");
     let named = names(&model, default_binding(), "Handle");
     let database = provisioner().provision(&PINNED_POSTGRES).await;
@@ -632,21 +632,29 @@ async fn transaction_time_history_admits_meeting_rows_and_refuses_overlaps() {
             "{values}"
         );
     }
-    let overlap = insert(
-        connection.as_ref(),
-        "px.handle",
-        &row("c", ("2026-03-01Z", "2026-04-01Z")),
-    )
-    .await
-    .unwrap_err();
+    let refused = |values: String| {
+        let connection = connection.as_ref();
+        async move { insert(connection, "px.handle", &values).await.unwrap_err() }
+    };
+    let overlap = refused(row("c", ("2026-03-01Z", "2026-04-01Z"))).await;
+    let empty = refused(row("d", ("2026-09-01Z", "2026-09-01Z"))).await;
+    let table = Some(("px", "handle"));
     assert_eq!(
-        violation(&overlap),
-        (
-            Some(named.exclusion()),
-            Some(("px", "handle")),
-            Some(Category::ConstraintViolation),
-            Some("23P01")
-        )
+        [violation(&overlap), violation(&empty)],
+        [
+            (
+                Some(named.exclusion()),
+                table,
+                Some(Category::ConstraintViolation),
+                Some("23P01")
+            ),
+            (
+                named.interval_check(TemporalDimension::TransactionTime),
+                table,
+                Some(Category::ConstraintViolation),
+                Some("23514")
+            ),
+        ]
     );
 }
 
@@ -695,16 +703,135 @@ async fn a_shared_table_protects_an_object_whatever_its_concrete_and_concrete_ta
             Some("23P01")
         )
     );
-    for table in ["px.deposit_rate", "px.loan_rate"] {
+    let overlapping = "(1, 1.00, null, '2026-03-01Z', '2026-09-01Z', '2026-03-01Z', 'infinity')";
+    for (table, named) in [("deposit_rate", &deposit), ("loan_rate", &loan)] {
+        let qualified = format!("px.{table}");
         assert_eq!(
             insert(
                 connection.as_ref(),
-                table,
+                &qualified,
                 &format!("(1, 1.00, null, {current})")
             )
             .await,
             Ok(1),
             "{table}"
+        );
+        let overlap = insert(connection.as_ref(), &qualified, overlapping)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            violation(&overlap),
+            (
+                Some(named.exclusion()),
+                Some(("px", table)),
+                Some(Category::ConstraintViolation),
+                Some("23P01")
+            )
+        );
+    }
+}
+
+/// A table-per-concrete-subtype family whose root declares a unique index,
+/// and a table-per-hierarchy family whose concrete subtype declares one.
+const FAMILY_INDICES: &str = r"
+entities:
+  - name: Rate
+    namespace: parallax.compatibility
+    inheritance: { role: root, strategy: table-per-concrete-subtype }
+    temporality: bitemporal
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: amount, type: 'numeric(18,2)' }
+    indices:
+      - { name: rate_amount, attributes: [amount], unique: true }
+  - name: DepositRate
+    namespace: parallax.compatibility
+    table: deposit_rate
+    inheritance: { role: concrete-subtype, parent: parallax.compatibility.Rate }
+    attributes:
+      - { name: grade, type: string, maxLength: 8, nullable: true }
+  - name: LoanRate
+    namespace: parallax.compatibility
+    table: loan_rate
+    inheritance: { role: concrete-subtype, parent: parallax.compatibility.Rate }
+    attributes:
+      - { name: spread, type: 'numeric(18,2)', nullable: true }
+  - name: Instrument
+    namespace: parallax.compatibility
+    table: instrument
+    inheritance:
+      role: root
+      strategy: table-per-hierarchy
+      tag: { column: kind }
+    temporality: bitemporal
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+  - name: Stock
+    namespace: parallax.compatibility
+    inheritance:
+      role: concrete-subtype
+      parent: parallax.compatibility.Instrument
+      tagValue: stock
+    attributes:
+      - { name: ticker, type: string, maxLength: 8, nullable: true }
+    indices:
+      - { name: stock_ticker, attributes: [ticker] }
+";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_table_of_a_family_carries_the_indices_its_rows_entities_and_their_ancestors_declare()
+{
+    let model = parallax_descriptor::from_yaml(FAMILY_INDICES).unwrap();
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&model, default_binding()).await;
+    let held = database
+        .query(
+            "select tablename, indexname, indexdef from pg_indexes \
+             where indexname like 'pxi\\_%' order by 1",
+        )
+        .await;
+    let columns: Vec<(&str, &str)> = held
+        .iter()
+        .map(|row| {
+            let definition = row[2].as_deref().unwrap();
+            (
+                row[0].as_deref().unwrap(),
+                &definition[definition.rfind('(').unwrap()..],
+            )
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("deposit_rate", "(amount, out_z, thru_z)"),
+            ("instrument", "(ticker, out_z, thru_z)"),
+            ("loan_rate", "(amount, out_z, thru_z)"),
+        ]
+    );
+    let connection = connection(&database).await;
+    let current = "'2026-01-01Z', 'infinity', '2026-01-01Z', 'infinity'";
+    for row in held
+        .iter()
+        .filter(|row| row[0].as_deref() != Some("instrument"))
+    {
+        let (table, index) = (row[0].as_deref().unwrap(), row[1].as_deref());
+        let qualified = format!("px.{table}");
+        let same_amount = |id: u8| format!("({id}, 1.00, null, {current})");
+        assert_eq!(
+            insert(connection.as_ref(), &qualified, &same_amount(1)).await,
+            Ok(1)
+        );
+        let duplicate = insert(connection.as_ref(), &qualified, &same_amount(2))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            violation(&duplicate),
+            (
+                index,
+                Some(("px", table)),
+                Some(Category::UniqueViolation),
+                Some("23505")
+            )
         );
     }
 }
