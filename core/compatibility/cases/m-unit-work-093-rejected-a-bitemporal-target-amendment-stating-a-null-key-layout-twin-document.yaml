@@ -1,5 +1,5 @@
 model: models/buffered-sequence-layout-twin-document.yaml
-tags: [m-unit-work, m-pk-gen, m-temporal-write, write, rejected, target-write, bitemporal, temporal, layout-twin, document, slice-snapshot-1]
+tags: [m-unit-work, m-pk-gen, m-temporal-write, write, rejected, target-write, bitemporal, temporal, layout-twin, document-layout, slice-snapshot-1]
 shape: rejected
 when:
   write:
