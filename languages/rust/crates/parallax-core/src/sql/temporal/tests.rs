@@ -1,20 +1,24 @@
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
 use crate::database_binding::{Binding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
-    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration,
-    Temporality,
+    AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
+    EntityReference, IndexDeclaration, Inheritance, InheritanceStrategy, PrimaryKeyGeneration,
+    RelationshipDeclaration, Temporality,
 };
 use crate::model::{NullPlacement, SortDirection};
 use crate::neutral_type::NeutralType;
-use crate::object_query::{ObjectQuery, SortKey, TemporalSelection, TemporalSelections};
+use crate::object_query::{
+    IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
+};
 use crate::port::{Bind, NativeCell};
-use crate::predicate::{Comparison, Operand, Path, Predicate};
+use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
-use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape};
-use crate::temporal_read::TemporalBound;
+use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
+use crate::temporal_read::{TemporalBound, TemporalCoordinate};
 use crate::value::{StoredValue, Value};
 use crate::value_types::Timestamp;
 
@@ -419,6 +423,622 @@ fn a_locking_page_joins_back_on_the_whole_physical_key() {
                 Bind::TemporalBound(TemporalBound::Infinity),
                 Bind::Scalar(Value::Int64(3)),
                 Bind::Scalar(Value::Int64(0)),
+            ]
+        )
+    );
+}
+
+const POLICY: EntityIdentity = EntityIdentity::new(None, "Policy");
+const COVERAGE: EntityIdentity = EntityIdentity::new(None, "Coverage");
+const AGENT: EntityIdentity = EntityIdentity::new(None, "Agent");
+const DESK: EntityIdentity = EntityIdentity::new(None, "Desk");
+const INSTRUMENT: EntityIdentity = EntityIdentity::new(None, "Instrument");
+const BOND: EntityIdentity = EntityIdentity::new(None, "Bond");
+const RATE: EntityIdentity = EntityIdentity::new(None, "Rate");
+const DEPOSIT_RATE: EntityIdentity = EntityIdentity::new(None, "DepositRate");
+const SHEET: EntityIdentity = EntityIdentity::new(None, "Sheet");
+
+/// Bitemporal policies holding bitemporal coverages, each policy reaching
+/// its agent of Transaction Time alone by a unique reference that is not
+/// the agent's key, and each coverage and nontemporal desk reaching an
+/// agent by its key.
+fn cover() -> DomainModel {
+    let key = || {
+        AttributeDeclaration::new("id", NeutralType::Int64, None)
+            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+    };
+    let number = |name| AttributeDeclaration::new(name, NeutralType::Int64, None).nullable(true);
+    let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
+    let defining = |name, cardinality, source, target, attribute| {
+        RelationshipDeclaration::defining(
+            name,
+            cardinality,
+            source,
+            EntityReference::Exact(target),
+            attribute,
+            false,
+        )
+    };
+    form_model(vec![
+        EntityDeclaration::new(POLICY)
+            .table(Some("policy"))
+            .temporality(Some(Temporality::Bitemporal))
+            .attributes([key(), text("name")])
+            .relationships([
+                defining(
+                    "coverages",
+                    Cardinality::OneToMany,
+                    "id",
+                    COVERAGE,
+                    "policyId",
+                ),
+                defining("agent", Cardinality::OneToOne, "id", AGENT, "policyId"),
+            ]),
+        EntityDeclaration::new(COVERAGE)
+            .table(Some("coverage"))
+            .temporality(Some(Temporality::Bitemporal))
+            .attributes([
+                key(),
+                number("policyId"),
+                number("agentId"),
+                number("amount"),
+            ])
+            .relationships([
+                RelationshipDeclaration::reverse(
+                    "policy",
+                    EntityReference::Exact(POLICY),
+                    "coverages",
+                ),
+                defining("agent", Cardinality::ManyToOne, "agentId", AGENT, "id"),
+            ]),
+        EntityDeclaration::new(AGENT)
+            .table(Some("agent"))
+            .temporality(Some(Temporality::TransactionTime))
+            .attributes([key(), number("policyId"), text("code")])
+            .indices([IndexDeclaration::new("agent_policy", ["policyId"], true)])
+            .relationships([defining(
+                "policy",
+                Cardinality::ManyToOne,
+                "policyId",
+                POLICY,
+                "id",
+            )]),
+        EntityDeclaration::new(DESK)
+            .table(Some("desk"))
+            .attributes([key(), number("agentId")])
+            .relationships([defining(
+                "agent",
+                Cardinality::ManyToOne,
+                "agentId",
+                AGENT,
+                "id",
+            )]),
+    ])
+    .unwrap()
+}
+
+/// Bitemporal instruments sharing one table under a tag, bitemporal rates
+/// taking a table per concrete, and a sheet holding rates.
+fn families() -> DomainModel {
+    let key = || {
+        AttributeDeclaration::new("id", NeutralType::Int64, None)
+            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
+    };
+    let number = |name| AttributeDeclaration::new(name, NeutralType::Int64, None).nullable(true);
+    let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
+    let concrete =
+        |identity, table: Option<&'static str>, parent, tag: Option<&'static str>, attribute| {
+            EntityDeclaration::new(identity)
+                .table(table)
+                .attributes([attribute])
+                .inheritance(Some(Inheritance::ConcreteSubtype {
+                    parent: EntityReference::Exact(parent),
+                    tag_value: tag.map(Cow::Borrowed),
+                }))
+        };
+    form_model(vec![
+        EntityDeclaration::new(INSTRUMENT)
+            .table(Some("instrument"))
+            .temporality(Some(Temporality::Bitemporal))
+            .attributes([key(), number("price")])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerHierarchy {
+                    tag_column: Cow::Borrowed("kind"),
+                },
+            ))),
+        concrete(BOND, None, INSTRUMENT, Some("bond"), number("coupon")),
+        concrete(
+            EntityIdentity::new(None, "Stock"),
+            None,
+            INSTRUMENT,
+            Some("stock"),
+            text("ticker"),
+        ),
+        EntityDeclaration::new(RATE)
+            .temporality(Some(Temporality::Bitemporal))
+            .attributes([key(), number("sheetId")])
+            .inheritance(Some(Inheritance::Root(
+                InheritanceStrategy::TablePerConcreteSubtype,
+            ))),
+        concrete(
+            DEPOSIT_RATE,
+            Some("deposit_rate"),
+            RATE,
+            None,
+            text("grade"),
+        ),
+        concrete(
+            EntityIdentity::new(None, "LoanRate"),
+            Some("loan_rate"),
+            RATE,
+            None,
+            number("spread"),
+        ),
+        EntityDeclaration::new(SHEET)
+            .table(Some("sheet"))
+            .temporality(Some(Temporality::Bitemporal))
+            .attributes([key(), text("name")])
+            .relationships([RelationshipDeclaration::defining(
+                "rates",
+                Cardinality::OneToMany,
+                "id",
+                EntityReference::Exact(RATE),
+                "sheetId",
+                false,
+            )]),
+    ])
+    .unwrap()
+}
+
+const JUNE: &str = "2024-06-01T00:00:00Z";
+const MARCH: &str = "2024-03-01T00:00:00Z";
+
+fn infinity() -> Bind {
+    Bind::TemporalBound(TemporalBound::Infinity)
+}
+
+fn compared(subject: &str, value: Value) -> Predicate {
+    Predicate::Compare {
+        operator: Comparison::Eq,
+        subject: Path::parse(subject).unwrap(),
+        operand: Operand::Managed(value),
+    }
+}
+
+/// The text after the select list of `plan`'s root statement, and its
+/// binds.
+fn navigated(model: &DomainModel, plan: &ReadPlan) -> (String, Vec<Bind>) {
+    let (sql, binds) = rendered(model, plan, ReadLock::None);
+    let (_, from) = sql.split_once(" from ").unwrap();
+    (from.to_owned(), binds)
+}
+
+/// The statement text of `plan`'s fetch at `fetch`, and its binds over no
+/// parent key.
+fn fetched(model: &DomainModel, plan: &ReadPlan, fetch: u32) -> (String, Vec<Bind>) {
+    let request = plan.fetch(fetch).request.as_ref().unwrap();
+    rendered_as(
+        model,
+        plan,
+        &StatementShape::fetch(request, Window::Whole, ReadLock::None),
+    )
+}
+
+fn included(query: ObjectQuery, path: &[&'static str]) -> ObjectQuery {
+    ObjectQuery {
+        includes: vec![IncludePath {
+            applies_to: None,
+            segments: path
+                .iter()
+                .map(|&segment| IncludeSegment::from(Path::member(segment)))
+                .collect(),
+        }],
+        ..query
+    }
+}
+
+fn no_parent_key() -> Bind {
+    Bind::Array(NeutralType::Int64, Vec::new())
+}
+
+#[test]
+fn a_relationship_test_reads_its_target_at_the_root_s_coordinates_after_its_condition() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &POLICY,
+        query(
+            Predicate::Quantified {
+                quantifier: Quantifier::Any,
+                relationship: Path::parse("Policy.coverages").unwrap(),
+                condition: Some(Box::new(Predicate::Compare {
+                    operator: Comparison::GreaterThanEquals,
+                    subject: Path::member("amount"),
+                    operand: Operand::Managed(Value::Int64(600)),
+                })),
+            },
+            Some(TemporalSelection::Latest),
+            TemporalSelection::Latest,
+        ),
+    );
+    assert_eq!(
+        navigated(&model, &plan),
+        (
+            "px.policy t0 where exists (select 1 from px.coverage t1 \
+             where t1.policy_id = t0.id and t1.amount >= ? and t1.thru_z = ? and t1.out_z = ?) \
+             and t0.thru_z = ? and t0.out_z = ?"
+                .to_owned(),
+            vec![
+                Bind::Scalar(Value::Int64(600)),
+                infinity(),
+                infinity(),
+                infinity(),
+                infinity(),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_shared_join_carries_a_root_coordinate_across_a_target_that_lacks_its_axis() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &COVERAGE,
+        query(
+            compared("Coverage.agent.policy.name", Value::String("North".into())),
+            Some(at(JUNE)),
+            at(MARCH),
+        ),
+    );
+    assert_eq!(
+        navigated(&model, &plan),
+        (
+            "px.coverage t0 \
+             left join px.agent t1 on t1.id = t0.agent_id and t1.in_z <= ? and t1.out_z > ? \
+             left join px.policy t2 on t2.id = t1.policy_id \
+             and t2.from_z <= ? and t2.thru_z > ? and t2.in_z <= ? and t2.out_z > ? \
+             where t2.name = ? \
+             and t0.from_z <= ? and t0.thru_z > ? and t0.in_z <= ? and t0.out_z > ?"
+                .to_owned(),
+            vec![
+                timestamp(MARCH),
+                timestamp(MARCH),
+                timestamp(JUNE),
+                timestamp(JUNE),
+                timestamp(MARCH),
+                timestamp(MARCH),
+                Bind::Scalar(Value::String("North".into())),
+                timestamp(JUNE),
+                timestamp(JUNE),
+                timestamp(MARCH),
+                timestamp(MARCH),
+            ]
+        ),
+        "the agent's key proves one milestone at any coordinates"
+    );
+}
+
+#[test]
+fn a_unique_reference_proves_one_milestone_only_where_every_axis_reads_at_latest() {
+    let model = cover();
+    let code_of_agent = |tx| {
+        let plan = planned(
+            &model,
+            &POLICY,
+            query(
+                compared("Policy.agent.code", Value::String("A7".into())),
+                Some(TemporalSelection::Latest),
+                tx,
+            ),
+        );
+        navigated(&model, &plan)
+    };
+    assert_eq!(
+        code_of_agent(TemporalSelection::Latest),
+        (
+            "px.policy t0 left join px.agent t1 on t1.policy_id = t0.id and t1.out_z = ? \
+             where t1.code = ? and t0.thru_z = ? and t0.out_z = ?"
+                .to_owned(),
+            vec![
+                infinity(),
+                Bind::Scalar(Value::String("A7".into())),
+                infinity(),
+                infinity(),
+            ]
+        )
+    );
+    assert_eq!(
+        code_of_agent(at(MARCH)),
+        (
+            "px.policy t0 where (select t1.code from px.agent t1 \
+             where t1.policy_id = t0.id and t1.in_z <= ? and t1.out_z > ?) = ? \
+             and t0.thru_z = ? and t0.in_z <= ? and t0.out_z > ?"
+                .to_owned(),
+            vec![
+                timestamp(MARCH),
+                timestamp(MARCH),
+                Bind::Scalar(Value::String("A7".into())),
+                infinity(),
+                timestamp(MARCH),
+                timestamp(MARCH),
+            ]
+        ),
+        "at a past instant several milestones may hold the reference, so each read asserts one"
+    );
+}
+
+#[test]
+fn a_subquery_confined_to_a_join_repeats_the_join_s_temporal_terms_where_it_binds_them() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &COVERAGE,
+        query(
+            compared("Coverage.policy.agent.code", Value::String("A7".into())),
+            Some(at(JUNE)),
+            at(MARCH),
+        ),
+    );
+    let policy_terms = [
+        timestamp(JUNE),
+        timestamp(JUNE),
+        timestamp(MARCH),
+        timestamp(MARCH),
+    ];
+    assert_eq!(
+        navigated(&model, &plan),
+        (
+            "px.coverage t0 left join px.policy t1 on t1.id = t0.policy_id \
+             and t1.from_z <= ? and t1.thru_z > ? and t1.in_z <= ? and t1.out_z > ? \
+             where (select t2.code from px.agent t2 \
+             where t2.policy_id = t1.id and t2.in_z <= ? and t2.out_z > ? \
+             and t1.id = t0.policy_id \
+             and t1.from_z <= ? and t1.thru_z > ? and t1.in_z <= ? and t1.out_z > ?) = ? \
+             and t0.from_z <= ? and t0.thru_z > ? and t0.in_z <= ? and t0.out_z > ?"
+                .to_owned(),
+            policy_terms
+                .iter()
+                .cloned()
+                .chain([timestamp(MARCH), timestamp(MARCH)])
+                .chain(policy_terms.iter().cloned())
+                .chain([Bind::Scalar(Value::String("A7".into()))])
+                .chain(policy_terms.iter().cloned())
+                .collect()
+        )
+    );
+}
+
+#[test]
+fn a_nontemporal_root_reaches_a_temporal_target_at_latest() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &DESK,
+        ObjectQuery::filtered(compared("Desk.agent.code", Value::String("A7".into()))),
+    );
+    assert_eq!(
+        navigated(&model, &plan),
+        (
+            "px.desk t0 left join px.agent t1 on t1.id = t0.agent_id and t1.out_z = ? \
+             where t1.code = ?"
+                .to_owned(),
+            vec![infinity(), Bind::Scalar(Value::String("A7".into()))]
+        )
+    );
+}
+
+#[test]
+fn an_include_reads_each_level_after_its_gathered_keys_at_the_root_s_coordinates() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &POLICY,
+        included(
+            query(
+                Predicate::Constant(true),
+                Some(at(JUNE)),
+                TemporalSelection::Latest,
+            ),
+            &["coverages", "agent"],
+        ),
+    );
+    assert_eq!(
+        fetched(&model, &plan, 1),
+        (
+            "select t0.id, t0.policy_id, t0.agent_id, t0.amount, \
+             t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.coverage t0 \
+             where t0.policy_id = any(cast(? as bigint[])) \
+             and t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?"
+                .to_owned(),
+            vec![
+                no_parent_key(),
+                timestamp(JUNE),
+                timestamp(JUNE),
+                infinity(),
+            ]
+        )
+    );
+    assert_eq!(
+        fetched(&model, &plan, 2),
+        (
+            "select t0.id, t0.policy_id, t0.code, t0.in_z, t0.out_z from px.agent t0 \
+             where t0.id = any(cast(? as bigint[])) and t0.out_z = ?"
+                .to_owned(),
+            vec![no_parent_key(), infinity()]
+        )
+    );
+    let agents = planned(
+        &model,
+        &AGENT,
+        included(
+            query(Predicate::Constant(true), None, at(MARCH)),
+            &["policy"],
+        ),
+    );
+    assert_eq!(
+        fetched(&model, &agents, 1).0,
+        "select t0.id, t0.name, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.policy t0 \
+         where t0.id = any(cast(? as bigint[])) \
+         and t0.thru_z = ? and t0.in_z <= ? and t0.out_z > ?",
+        "an axis the root does not declare reads Latest"
+    );
+    let desks = planned(
+        &model,
+        &DESK,
+        included(ObjectQuery::filtered(Predicate::Constant(true)), &["agent"]),
+    );
+    assert_eq!(
+        fetched(&model, &desks, 1).0,
+        "select t0.id, t0.policy_id, t0.code, t0.in_z, t0.out_z from px.agent t0 \
+         where t0.id = any(cast(? as bigint[])) and t0.out_z = ?"
+    );
+}
+
+#[test]
+fn an_included_position_stands_at_the_pin_its_root_s_coordinates_reach_it_at() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &COVERAGE,
+        included(
+            query(Predicate::Constant(true), Some(at(JUNE)), at(MARCH)),
+            &["agent", "policy"],
+        ),
+    );
+    let pin = |tree_position| plan.includes().pin(tree_position, None);
+    assert_eq!(
+        pin(1).map(|pin| (pin.valid_time(), pin.tx_time())),
+        Some((None, TemporalCoordinate::At(instant(MARCH))))
+    );
+    assert_eq!(
+        pin(2).map(|pin| (pin.valid_time(), pin.tx_time())),
+        Some((
+            Some(TemporalCoordinate::At(instant(JUNE))),
+            TemporalCoordinate::At(instant(MARCH))
+        )),
+        "a Valid-Time coordinate crosses an entity of Transaction Time alone"
+    );
+    let desks = planned(
+        &model,
+        &DESK,
+        included(ObjectQuery::filtered(Predicate::Constant(true)), &["agent"]),
+    );
+    assert_eq!(desks.includes().pin(0, None), None);
+    assert_eq!(
+        desks.includes().pin(1, None).map(|pin| pin.tx_time()),
+        Some(TemporalCoordinate::Latest)
+    );
+}
+
+#[test]
+fn a_shared_table_reads_its_terms_before_the_tag_of_the_concrete_it_selects() {
+    let model = families();
+    let read = |entity: &EntityIdentity| {
+        let plan = planned(
+            &model,
+            entity,
+            query(
+                Predicate::Constant(true),
+                Some(at(JUNE)),
+                TemporalSelection::Latest,
+            ),
+        );
+        navigated(&model, &plan)
+    };
+    assert_eq!(
+        read(&INSTRUMENT),
+        (
+            "px.instrument t0 where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?".to_owned(),
+            vec![timestamp(JUNE), timestamp(JUNE), infinity()]
+        )
+    );
+    assert_eq!(
+        read(&BOND),
+        (
+            "px.instrument t0 \
+             where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ? and t0.kind = ?"
+                .to_owned(),
+            vec![
+                timestamp(JUNE),
+                timestamp(JUNE),
+                infinity(),
+                Bind::Scalar(Value::String("bond".into())),
+            ]
+        )
+    );
+}
+
+#[test]
+fn each_branch_of_a_union_of_concrete_tables_repeats_its_terms_after_its_gathered_keys() {
+    let model = families();
+    let latest_june = || {
+        query(
+            Predicate::Constant(true),
+            Some(at(JUNE)),
+            TemporalSelection::Latest,
+        )
+    };
+    let terms = [timestamp(JUNE), timestamp(JUNE), infinity()];
+    let rates = planned(&model, &RATE, latest_june());
+    let (sql, binds) = rendered(&model, &rates, ReadLock::None);
+    assert_eq!(
+        sql.matches("where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?")
+            .count(),
+        2,
+        "{sql}"
+    );
+    assert_eq!(binds, [terms.clone(), terms.clone()].concat());
+    let deposits = planned(&model, &DEPOSIT_RATE, latest_june());
+    assert_eq!(
+        navigated(&model, &deposits),
+        (
+            "px.deposit_rate t0 where t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?".to_owned(),
+            terms.to_vec()
+        )
+    );
+    let sheets = planned(&model, &SHEET, included(latest_june(), &["rates"]));
+    let (sql, binds) = fetched(&model, &sheets, 1);
+    assert_eq!(
+        sql.matches(
+            "where t0.sheet_id = any(cast(? as bigint[])) \
+             and t0.from_z <= ? and t0.thru_z > ? and t0.out_z = ?"
+        )
+        .count(),
+        2,
+        "{sql}"
+    );
+    let branch: Vec<Bind> = std::iter::once(no_parent_key()).chain(terms).collect();
+    assert_eq!(binds, [branch.clone(), branch].concat());
+}
+
+#[test]
+fn a_navigation_from_a_scanned_axis_reads_its_target_at_latest_there() {
+    let model = cover();
+    let plan = planned(
+        &model,
+        &COVERAGE,
+        query(
+            compared("Coverage.policy.name", Value::String("Home".into())),
+            Some(TemporalSelection::History),
+            at(MARCH),
+        ),
+    );
+    assert_eq!(
+        navigated(&model, &plan),
+        (
+            "px.coverage t0 left join px.policy t1 on t1.id = t0.policy_id \
+             and t1.thru_z = ? and t1.in_z <= ? and t1.out_z > ? \
+             where t1.name = ? and t0.in_z <= ? and t0.out_z > ? \
+             order by t0.id asc, t0.from_z asc, t0.in_z asc"
+                .to_owned(),
+            vec![
+                infinity(),
+                timestamp(MARCH),
+                timestamp(MARCH),
+                Bind::Scalar(Value::String("Home".into())),
+                timestamp(MARCH),
+                timestamp(MARCH),
             ]
         )
     );

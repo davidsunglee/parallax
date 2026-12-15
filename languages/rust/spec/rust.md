@@ -215,7 +215,7 @@ declares.
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout` |
 | `parallax_core::inheritance` | `parallax_core` |
 | `parallax_core::model` | (none) |
-| `parallax_core::navigate` | `parallax_core::model` |
+| `parallax_core::navigate` | `parallax_core::model`, `parallax_core::object_query` |
 | `parallax_core::object_query` | (none) |
 | `parallax_core::pk_gen` | `parallax_core` |
 | `parallax_core::planned_step` | (none) |

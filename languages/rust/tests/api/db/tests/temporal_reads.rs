@@ -594,7 +594,7 @@ async fn a_stored_start_at_infinity_is_no_milestone_s() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_temporal_entity_is_read_and_inserted_only_standing_alone() {
+async fn a_temporal_entity_is_inserted_only_standing_alone_and_written_no_other_way() {
     let database = database().await;
     let db = connect(&database).await.using_database_login();
     let read = db
@@ -606,20 +606,6 @@ async fn a_temporal_entity_is_read_and_inserted_only_standing_alone() {
         .query("drop table px.balance, px.price, px.holder, px.asset")
         .await;
     let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
-    assert_eq!(
-        failure(db.find(Balance::all().include(BalanceFields::holder)).await),
-        unsupported
-    );
-    assert_eq!(
-        failure(db.find(Holder::all().include(HolderFields::balances)).await),
-        unsupported
-    );
-    assert_eq!(
-        failure(db.find(Holder::filter(|h| h.balances().not_empty())).await),
-        unsupported
-    );
-    assert_eq!(failure(db.find(Asset::all()).await), unsupported);
-    assert_eq!(failure(db.find(Bond::all()).await), unsupported);
     db.transact(async |tx| {
         let bond = Bond {
             asset: Asset { id: 3 },
