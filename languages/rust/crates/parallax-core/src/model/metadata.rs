@@ -424,6 +424,14 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         self.as_of_axes().find(|axis| axis.dimension() == dimension)
     }
 
+    /// Whether `attribute` is the end of one of the entity's As-Of Axes,
+    /// which a cell holds as a bound rather than a value.
+    #[must_use]
+    pub fn ends_as_of_axis(&self, attribute: AttributeMetadata<'_>) -> bool {
+        self.as_of_axes()
+            .any(|axis| axis.end().id() == attribute.id())
+    }
+
     /// The policy that stores the entity's rows: its family root's, columns
     /// when the root declares none.
     #[must_use]

@@ -1913,6 +1913,7 @@ pub fn parallax_core::EntityMetadata<'m, S>::declared_relationships(&self) -> im
 pub fn parallax_core::EntityMetadata<'m, S>::declared_storage(&self) -> core::option::Option<&'m parallax_core::StorageLayout>
 pub fn parallax_core::EntityMetadata<'m, S>::declared_temporality(&self) -> core::option::Option<parallax_core::Temporality>
 pub fn parallax_core::EntityMetadata<'m, S>::declared_value_objects(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::ValueObjectMetadata<'m>> + use<'m, S>
+pub fn parallax_core::EntityMetadata<'m, S>::ends_as_of_axis(&self, parallax_core::AttributeMetadata<'_>) -> bool
 pub fn parallax_core::EntityMetadata<'m, S>::id(&self) -> parallax_core::EntityId
 pub fn parallax_core::EntityMetadata<'m, S>::identity(&self) -> &'m parallax_core::EntityIdentity
 pub fn parallax_core::EntityMetadata<'m, S>::index(&self, &str) -> core::option::Option<parallax_core::IndexMetadata<'m>>
