@@ -68,6 +68,9 @@ impl Emission {
                     Bind::TemporalBounds(bounds) => {
                         JsonValue::Sequence(bounds.iter().copied().map(wire::bound).collect())
                     }
+                    Bind::Native(_) => {
+                        unreachable!("only stored data outside conforming DDL binds undecoded")
+                    }
                 })
                 .collect(),
         }

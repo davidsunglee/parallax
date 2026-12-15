@@ -95,9 +95,9 @@ pub use model::{
 pub use neutral_type::{NeutralType, NumericParameters};
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
-    DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, PortConnection, PortError,
-    PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement, TaskId,
-    TransactionEnd, TxnMode,
+    DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, NativeCell, PortConnection,
+    PortError, PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement,
+    TaskId, TransactionEnd, TxnMode,
 };
 pub use value::{EntityRow, RowValue, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};

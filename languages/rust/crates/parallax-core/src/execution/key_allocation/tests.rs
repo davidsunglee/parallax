@@ -9,7 +9,7 @@ use crate::model::{
     PrimaryKeyGeneration,
 };
 use crate::neutral_type::NeutralType;
-use crate::port::{Bind, CellError, PortError, ResultSet, ResultSetRow};
+use crate::port::{Bind, CellError, NativeCell, PortError, ResultSet, ResultSetRow};
 use crate::temporal_read::TemporalBound;
 use crate::value::Value;
 
@@ -103,6 +103,10 @@ impl ResultSetRow for Row {
             NeutralType::Timestamp,
             "no axis end",
         ))
+    }
+
+    fn native(&self, _: usize) -> Option<NativeCell> {
+        None
     }
 }
 

@@ -185,10 +185,8 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
   `snapshot-fetched-row-conflict`, an invalid
   root in the unchecked view, a
   [tie](../../../core/spec/m-read-delivery.md#ending-a-delivery-at-a-tie)
-  as `snapshot-stream-continuation-order-not-total`, or a sort-key capture
-  the provider cannot read as `stored-value-invalid`. An eager read or page
-  refuses whole with the same error. It captures no sort key, so it
-  classifies a root whose sort key the provider cannot read.
+  as `snapshot-stream-continuation-order-not-total`. An eager read or page
+  refuses whole with the same error.
 - `ScopedDatabase::stream` owns a clone of the scope.
   `Readable::stream` borrows its reader, including a transaction context.
   See [connection lifetime](../../../core/spec/m-read-delivery.md#the-connection-a-delivery-holds)

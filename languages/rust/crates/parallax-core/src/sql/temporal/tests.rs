@@ -10,7 +10,7 @@ use crate::model::{
 use crate::model::{NullPlacement, SortDirection};
 use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey, TemporalSelection, TemporalSelections};
-use crate::port::Bind;
+use crate::port::{Bind, NativeCell};
 use crate::predicate::{Comparison, Operand, Path, Predicate};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape};
@@ -313,6 +313,17 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
             .iter()
             .any(|bind| matches!(bind, Bind::TemporalBound(_))),
         "a null end binds no bound: {binds:?}"
+    );
+    let undecoded = NativeCell::new(1184, [0x80, 0, 0, 0, 0, 0, 0, 0]);
+    let (_, binds) = rendered(
+        &model,
+        &after(StoredValue::Native(undecoded.clone())),
+        ReadLock::None,
+    );
+    assert_eq!(
+        binds[0],
+        Bind::Native(undecoded),
+        "an end no milestone holds binds back as it was fetched"
     );
 }
 

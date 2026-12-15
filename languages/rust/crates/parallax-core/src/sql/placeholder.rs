@@ -5,7 +5,7 @@
 use crate::model::{MemberPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
 use crate::object_query::TemporalSelection;
-use crate::port::Bind;
+use crate::port::{Bind, NativeCell};
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalBound;
 use crate::value::{StoredValue, Value};
@@ -83,6 +83,10 @@ pub(crate) trait InputSupplier<Input> {
     /// supplies endpoints, which no value space holds; none where it
     /// supplies values.
     fn temporal_bounds(&self, input: &Input) -> Option<Vec<TemporalBound>>;
+
+    /// The undecoded cell `input` supplies, where it supplies one the
+    /// provider could not read as a value or an endpoint.
+    fn native(&self, input: &Input) -> Option<NativeCell>;
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -93,10 +97,13 @@ pub(crate) fn binds<Input>(
     placeholders
         .iter()
         .map(|placeholder| match placeholder {
-            Placeholder::Scalar(input) => match supplier.temporal_bounds(input) {
-                Some(bounds) => Bind::TemporalBound(bounds[0]),
-                None => Bind::Scalar(supplier.value(input, 0)),
-            },
+            Placeholder::Scalar(input) => {
+                match (supplier.native(input), supplier.temporal_bounds(input)) {
+                    (Some(cell), _) => Bind::Native(cell),
+                    (None, Some(bounds)) => Bind::TemporalBound(bounds[0]),
+                    (None, None) => Bind::Scalar(supplier.value(input, 0)),
+                }
+            }
             Placeholder::Array(element, input) => match supplier.temporal_bounds(input) {
                 Some(bounds) => Bind::TemporalBounds(bounds),
                 None => Bind::Array(
@@ -144,7 +151,7 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
             ),
             ReadInput::Carrier(term) => {
                 let value = self.carrier(term).value().cloned();
-                value.unwrap_or_else(|| unreachable!("a bound carrier binds as a bound"))
+                value.unwrap_or_else(|| unreachable!("a bound or native carrier binds as itself"))
             }
             ReadInput::ParentKey => self.parent_keys[row].clone(),
             ReadInput::Coordinate(dimension) => {
@@ -170,6 +177,18 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
             ReadInput::Carrier(term) => {
                 self.carrier(term).temporal_bound().map(|bound| vec![bound])
             }
+            _ => None,
+        }
+    }
+
+    /// A continuation carrier the provider could not read as its member's
+    /// type, as the adapter fetched it.
+    fn native(&self, input: &ReadInput) -> Option<NativeCell> {
+        match *input {
+            ReadInput::Carrier(term) => match self.carrier(term) {
+                StoredValue::Native(cell) => Some(cell.clone()),
+                StoredValue::Value(_) | StoredValue::TemporalBound(_) => None,
+            },
             _ => None,
         }
     }

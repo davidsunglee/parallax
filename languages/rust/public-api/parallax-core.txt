@@ -66,6 +66,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AuthoredMembers
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AuthoredMembers
 pub enum parallax_core::Bind
 pub parallax_core::Bind::Array(parallax_core::NeutralType, alloc::vec::Vec<parallax_core::Value>)
+pub parallax_core::Bind::Native(parallax_core::NativeCell)
 pub parallax_core::Bind::Scalar(parallax_core::Value)
 pub parallax_core::Bind::TemporalBound(parallax_core::TemporalBound)
 pub parallax_core::Bind::TemporalBounds(alloc::vec::Vec<parallax_core::TemporalBound>)
@@ -2360,6 +2361,28 @@ impl core::marker::Unpin for parallax_core::ModelIssues
 impl core::marker::UnsafeUnpin for parallax_core::ModelIssues
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ModelIssues
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ModelIssues
+pub struct parallax_core::NativeCell
+impl parallax_core::NativeCell
+pub fn parallax_core::NativeCell::bytes(&self) -> &[u8]
+pub fn parallax_core::NativeCell::new(u32, impl core::convert::Into<alloc::rcs::arc::Arc<[u8]>>) -> Self
+pub fn parallax_core::NativeCell::type_id(&self) -> u32
+impl core::clone::Clone for parallax_core::NativeCell
+pub fn parallax_core::NativeCell::clone(&self) -> Self
+impl core::cmp::Eq for parallax_core::NativeCell
+impl core::cmp::PartialEq for parallax_core::NativeCell
+pub fn parallax_core::NativeCell::eq(&self, &Self) -> bool
+impl core::fmt::Debug for parallax_core::NativeCell
+pub fn parallax_core::NativeCell::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::NativeCell
+impl core::marker::Forget for parallax_core::NativeCell
+impl core::marker::Freeze for parallax_core::NativeCell
+impl core::marker::Move for parallax_core::NativeCell
+impl core::marker::Send for parallax_core::NativeCell
+impl core::marker::Sync for parallax_core::NativeCell
+impl core::marker::Unpin for parallax_core::NativeCell
+impl core::marker::UnsafeUnpin for parallax_core::NativeCell
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NativeCell
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::NativeCell
 pub struct parallax_core::NativeFailure<'a>
 pub parallax_core::NativeFailure::code: core::option::Option<&'a str>
 pub parallax_core::NativeFailure::constraint: core::option::Option<&'a str>
@@ -3605,6 +3628,7 @@ pub fn parallax_core::ResultSet::is_empty(&self) -> bool
 pub fn parallax_core::ResultSet::len(&self) -> usize
 pub fn parallax_core::ResultSet::row(&self, usize) -> &dyn parallax_core::ResultSetRow
 pub trait parallax_core::ResultSetRow: core::marker::Send + core::marker::Sync
+pub fn parallax_core::ResultSetRow::native(&self, usize) -> core::option::Option<parallax_core::NativeCell>
 pub fn parallax_core::ResultSetRow::temporal_bound(&self, usize) -> core::result::Result<core::option::Option<parallax_core::TemporalBound>, parallax_core::CellError>
 pub fn parallax_core::ResultSetRow::value(&self, usize, parallax_core::NeutralType) -> core::result::Result<parallax_core::Value, parallax_core::CellError>
 pub fn parallax_core::ResultSetRow::width(&self) -> usize

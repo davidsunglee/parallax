@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::model::{EntityId, EntityMetadata, MemberPosition};
 use crate::neutral_type::NeutralType;
+use crate::port::NativeCell;
 use crate::temporal_read::{TemporalBound, TemporalIntervals, axis_members};
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
@@ -281,27 +282,30 @@ pub enum RowValue<'r> {
 /// What a fetched cell holds for one member, as the provider read it and
 /// validated no further: a value, or an As-Of Axis end, which no value space
 /// holds. A row's members are compared and a stream's continuation is bound
-/// back through it; [`RowValue`] lends a decoded row's members instead.
+/// back through it; [`RowValue`] lends a decoded row's members instead. A
+/// continuation holds a cell the provider cannot read as its member's type
+/// undecoded.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StoredValue {
     Value(Value),
     TemporalBound(TemporalBound),
+    Native(NativeCell),
 }
 
 impl StoredValue {
-    /// The value the cell holds; none for an axis end.
+    /// The value the cell holds; none for an axis end or an undecoded cell.
     pub(crate) fn value(&self) -> Option<&Value> {
         match self {
             Self::Value(value) => Some(value),
-            Self::TemporalBound(_) => None,
+            Self::TemporalBound(_) | Self::Native(_) => None,
         }
     }
 
-    /// The axis end the cell holds; none for a value.
+    /// The axis end the cell holds; none for a value or an undecoded cell.
     pub(crate) fn temporal_bound(&self) -> Option<TemporalBound> {
         match self {
             Self::TemporalBound(bound) => Some(*bound),
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Native(_) => None,
         }
     }
 

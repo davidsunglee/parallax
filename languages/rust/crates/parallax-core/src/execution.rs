@@ -19,8 +19,8 @@ use crate::model::{DomainModel, EntityMetadata, SequencedKey};
 use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, PortConnection, ResultSet,
-    Statement, TaskId, TransactionEnd, TxnMode,
+    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, NativeCell, PortConnection,
+    ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
@@ -936,6 +936,10 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
                 .collect(),
             WriteInput::ObservedVersion => None,
         }
+    }
+
+    fn native(&self, _: &WriteInput) -> Option<NativeCell> {
+        None
     }
 }
 

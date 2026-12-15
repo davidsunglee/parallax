@@ -174,6 +174,40 @@ pub trait ResultSetRow: Send + Sync {
     /// When the cell is no timestamp, or is an end no milestone holds, such
     /// as the dialect's negative infinity.
     fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError>;
+
+    /// The cell at `column` as the adapter fetched it, undecoded; none for a
+    /// null, or where the adapter keeps no undecoded form.
+    fn native(&self, column: usize) -> Option<NativeCell>;
+}
+
+/// A cell as the adapter that fetched it holds it, undecoded: a coordinate
+/// the provider cannot read as its member's type, bound back unchanged as
+/// [`Bind::Native`]. Only that adapter interprets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeCell {
+    type_id: u32,
+    bytes: Arc<[u8]>,
+}
+
+impl NativeCell {
+    /// The cell of the adapter's type `type_id` whose encoding is `bytes`.
+    #[must_use]
+    pub fn new(type_id: u32, bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self {
+            type_id,
+            bytes: bytes.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn type_id(&self) -> u32 {
+        self.type_id
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Canonical SQL, with the dialect's `?` placeholders, and its binds in
@@ -219,6 +253,10 @@ pub enum Bind {
     /// which the adapter binds as one array of its dialect's timestamps,
     /// each open end as that dialect stores it.
     TemporalBounds(Vec<TemporalBound>),
+    /// A continuation's coordinate the provider could not read as its
+    /// member's type, which the adapter that fetched it binds back as it
+    /// fetched it.
+    Native(NativeCell),
 }
 
 /// What releasing a connection established.

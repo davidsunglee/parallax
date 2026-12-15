@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use parallax::{EntityMetadata, NeutralType, Value};
 use parallax_core::{
-    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortError, PortFuture,
-    Release, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
+    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, NativeCell, PortConnection, PortError,
+    PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
+    TxnMode,
 };
 
 /// One row a case states: each attribute's value by its name.
@@ -135,7 +136,7 @@ fn carried(statement: &Statement) -> usize {
         .filter_map(|bind| match bind {
             Bind::Array(_, values) => Some(values.len()),
             Bind::TemporalBounds(bounds) => Some(bounds.len()),
-            Bind::Scalar(_) | Bind::TemporalBound(_) => None,
+            Bind::Scalar(_) | Bind::TemporalBound(_) | Bind::Native(_) => None,
         })
         .max()
         .unwrap_or(1)
@@ -254,6 +255,10 @@ impl ResultSetRow for AnsweredRow {
                 "the stand-in answered no axis end",
             )),
         }
+    }
+
+    fn native(&self, _: usize) -> Option<NativeCell> {
+        None
     }
 }
 

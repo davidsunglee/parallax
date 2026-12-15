@@ -156,7 +156,7 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_shows_its_progress_and_fails_at_a_coordinate_it_cannot_read() {
+async fn a_stream_shows_its_progress_and_refuses_a_root_whose_sort_key_it_cannot_read() {
     let database = order_database().await;
     let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(9);
@@ -186,7 +186,12 @@ async fn a_stream_shows_its_progress_and_fails_at_a_coordinate_it_cannot_read() 
     let streamed = ended.unwrap();
     assert_eq!(
         (ids(&roots), streamed.kind(), streamed.code()),
-        (vec![], ErrorKind::InvalidData, "stored-value-invalid")
+        (
+            vec![],
+            ErrorKind::InvalidData,
+            "stored-data-leaf-undecodable"
+        ),
+        "a stream seeks by the retyped capture and refuses the root as a find does"
     );
 }
 

@@ -91,7 +91,7 @@ impl Answer {
     /// The coordinate the database evaluated for the row at `row`, one
     /// carrier for each member `ordered` names, read from the cells
     /// capturing them as each member's type reads, an axis end as a bound,
-    /// and never admitted.
+    /// and never admitted: a cell the provider cannot read so, undecoded.
     fn coordinate(
         &self,
         ordered: &[(EntityMetadata<'_>, MemberPosition)],
@@ -101,7 +101,11 @@ impl Answer {
         ordered
             .iter()
             .zip(self.template.capture_cells())
-            .map(|(&member, &cell)| stored_cell(row, cell, member).map_err(cell_refusal))
+            .map(|(&member, &cell)| {
+                stored_cell(row, cell, member)
+                    .or_else(|refusal| row.native(cell).map(StoredValue::Native).ok_or(refusal))
+                    .map_err(cell_refusal)
+            })
             .collect()
     }
 }
@@ -797,7 +801,7 @@ pub(crate) async fn read(
 /// stream: the page keeps the roots before the first of them, and the
 /// stream is then refused. The scan reaches the lookahead root, so a tie
 /// across a page boundary is found before a seek could pass over it. A
-/// kept root whose coordinate the provider cannot read ends the stream
+/// kept root whose coordinate the adapter holds no form of ends the stream
 /// too, after the roots before it, unless a tie ends it first; a lookahead
 /// root's is read again as the next page's first root.
 fn streamed(
