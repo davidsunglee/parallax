@@ -777,8 +777,8 @@ impl sealed::IntoReadPlan for WireQuery {
     fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
         let entity = EntityReference::Named(self.entity).resolve(root)?;
         let managed = |instant| Operand::Managed(Value::Timestamp(instant));
-        let temporal = if self.fluent {
-            let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
+        let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
+        let temporal = if self.fluent || pinned.is_some() {
             self.query.temporal.fluent(entity, pinned)
         } else {
             self.query.temporal

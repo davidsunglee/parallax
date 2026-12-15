@@ -3,7 +3,8 @@ use jiff::civil::{Date, Time};
 use parallax::prelude::*;
 use parallax::{
     AttributeMetadata, BuildError, DomainModel, EntityIdentity, EntityMetadata, ModelIssues,
-    ModelLocation, Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalDimension, Temporality,
+    ModelLocation, Multiplicity, NeutralType, PrimaryKeyGeneration, TemporalBound,
+    TemporalDimension, Temporality,
 };
 use parallax_descriptor::{
     DescriptorError, LoadError, PathSegment, check_drift, from_json, from_yaml, to_json, to_yaml,
@@ -576,4 +577,17 @@ fn an_as_of_axis_location_sorts_between_attributes_and_indices() {
         ModelLocation::Index(entity(), "a".into()),
     ];
     assert!(locations.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn an_open_end_follows_every_instant_and_names_none() {
+    let june: parallax::Timestamp = "2024-06-01T00:00:00Z".parse().unwrap();
+    let last = parallax::Timestamp::MAX;
+    assert!(TemporalBound::At(last) < TemporalBound::Infinity);
+    assert_eq!(TemporalBound::At(june).instant(), Some(june));
+    assert_eq!(TemporalBound::Infinity.instant(), None);
+    assert!(TemporalBound::Infinity.is_infinity());
+    assert!(!TemporalBound::At(june).is_infinity());
+    assert_eq!(TemporalBound::Infinity.to_string(), "infinity");
+    assert_eq!(TemporalBound::At(june).to_string(), june.to_string());
 }

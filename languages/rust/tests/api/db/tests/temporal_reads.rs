@@ -186,6 +186,19 @@ async fn two_pins_that_select_one_stored_row_still_say_where_each_read_stood() {
         (again.amount, again.temporal_pin()),
         (100, earlier.temporal_pin())
     );
+    let overridden = db
+        .find(
+            Balance::filter(|b| b.id.eq(1))
+                .at_pin(earlier.temporal_pin())
+                .tx_time(Latest),
+        )
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(
+        overridden.amount, 150,
+        "a selection named after the pin stands over the pin's"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -254,6 +267,16 @@ async fn a_price_reads_the_milestone_holding_both_instants() {
         (pinned.amount, pinned.temporal_pin().valid_time()),
         (12, Some(TemporalCoordinate::Latest)),
         "a pin holding no Valid Time reads the latest there"
+    );
+    let balance = db
+        .find(Balance::filter(|b| b.id.eq(1)).at_pin(pin))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(
+        (balance.amount, balance.temporal_pin().valid_time()),
+        (150, None),
+        "a pin's Valid Time reads nothing on an entity that declares none"
     );
 }
 
@@ -358,6 +381,13 @@ async fn a_wire_row_holds_each_endpoint_as_a_bound_beside_its_values() {
         .await
         .unwrap();
     assert_eq!(typed_price.to_wire(), price.to_wire());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_query_fluent_or_document_reads_where_a_pin_stood() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let march = at("2024-03-01T00:00:00Z");
     let recorded = db
         .find(Wire::query("Balance").eq("id", 1_i64).tx_time(AsOf(march)))
         .one()
@@ -376,6 +406,38 @@ async fn a_wire_row_holds_each_endpoint_as_a_bound_beside_its_values() {
     assert_eq!(
         (again.to_wire(), again.temporal_pin()),
         (recorded.to_wire(), Some(pin))
+    );
+    let latest: WireQuery = serde_json::from_value(json!({
+        "target": "Balance",
+        "predicate": { "true": {} },
+        "temporal": { "transaction-time": { "asOf": "latest" } },
+        "orderBy": [{ "attr": "Balance.id" }],
+    }))
+    .unwrap();
+    let pinned = db.find(latest.at_pin(pin)).await.unwrap();
+    assert_eq!(
+        pinned
+            .iter()
+            .map(|row| row.to_wire().get("amount").cloned())
+            .collect::<Vec<_>>(),
+        [
+            Some(parallax::Value::Int64(100)),
+            Some(parallax::Value::Int64(70))
+        ],
+        "a document's pin replaces the selections it named"
+    );
+    let nontemporal: WireQuery = serde_json::from_value(json!({
+        "target": "Holder",
+        "predicate": { "true": {} },
+    }))
+    .unwrap();
+    assert_eq!(
+        failure(db.find(nontemporal.at_pin(pin)).await),
+        (
+            ErrorKind::Usage,
+            "temporal-read-dimension-selection-cardinality"
+        ),
+        "a pin is refused on a document of a nontemporal entity"
     );
 }
 
@@ -444,6 +506,58 @@ async fn a_wire_query_is_completed_against_its_entity_s_axes_when_it_is_read() {
         &json!({ "transaction-time": { "asOf": "now" } }),
     ));
     assert!(now.unwrap_err().to_string().contains("`now`"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_is_diagnosed_then_its_selections_judged_before_any_row_is_read() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    let document =
+        |temporal| -> WireQuery { serde_json::from_value(document_json(&temporal)).unwrap() };
+    let cardinality = (
+        ErrorKind::Usage,
+        "temporal-read-dimension-selection-cardinality",
+    );
+    database.query("drop table px.balance, px.price").await;
+    for (target, temporal) in [
+        ("Holder", json!({ "transaction-time": { "asOf": "June" } })),
+        ("Price", json!({ "valid-time": { "asOf": "latest" } })),
+    ] {
+        let query: WireQuery = serde_json::from_value(json!({
+            "target": target,
+            "predicate": { "true": {} },
+            "temporal": temporal,
+        }))
+        .unwrap();
+        assert_eq!(
+            failure(db.find(query).await),
+            cardinality,
+            "{target} {temporal}: before any instant is decoded"
+        );
+    }
+    let undiagnosed: WireQuery = serde_json::from_value(json!({
+        "target": "Balance",
+        "predicate": { "isNull": { "path": "Balance.owner" } },
+    }))
+    .unwrap();
+    assert_eq!(
+        failure(db.find(undiagnosed).await),
+        (ErrorKind::Usage, "path-unknown-member"),
+        "the query is diagnosed before its selections are completed"
+    );
+    for (start, end) in [
+        ("2024-06-01T00:00:00Z", "2024-06-01T00:00:00Z"),
+        ("2024-07-01T00:00:00Z", "2024-06-01T00:00:00Z"),
+    ] {
+        let range = document(json!({
+            "transaction-time": { "asOfRange": { "start": start, "end": end } }
+        }));
+        assert_eq!(
+            failure(db.find(range).await),
+            (ErrorKind::Usage, "query-clause-invalid"),
+            "[{start}, {end})"
+        );
+    }
 }
 
 fn document_json(temporal: &serde_json::Value) -> serde_json::Value {

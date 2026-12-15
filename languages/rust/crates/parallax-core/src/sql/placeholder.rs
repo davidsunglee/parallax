@@ -15,9 +15,6 @@ use crate::value::Value;
 pub(crate) enum Placeholder<Input> {
     /// One value the submitter supplies.
     Scalar(Input),
-    /// One As-Of Axis's end the submitter supplies, an instant or the open
-    /// end, compared with an end column.
-    TemporalBound(Input),
     /// One array of elements of this type, cast as the text spells it, with
     /// a value for each row the submitter supplies.
     Array(NeutralType, Input),
@@ -27,6 +24,9 @@ pub(crate) enum Placeholder<Input> {
     /// holding the value the statement itself holds once for each row the
     /// submitter supplies to the input.
     Repeated(NeutralType, Value, Input),
+    /// The open end of an As-Of Axis's current milestone, which the
+    /// statement itself holds.
+    OpenEnd,
 }
 
 /// What a read's submitter supplies.
@@ -48,9 +48,7 @@ pub(crate) enum ReadInput {
     /// The distinct values the parent's objects of an included tree
     /// position hold for the member its rows are matched on.
     ParentKey,
-    /// The instant the read's selection on this dimension stands at, or a
-    /// null where it selects the latest milestone, whose end is the open
-    /// end.
+    /// The instant the read's as-of selection on this dimension stands at.
     Coordinate(TemporalDimension),
 }
 
@@ -70,15 +68,6 @@ pub(crate) trait InputSupplier<Input> {
 
     /// The value `input` supplies at `row`: the first for a scalar.
     fn value(&self, input: &Input, row: usize) -> Value;
-
-    /// The axis end `input` supplies: the instant its value holds, or the
-    /// open end where it holds none.
-    fn temporal_bound(&self, input: &Input) -> TemporalBound {
-        let value = self.value(input, 0);
-        value
-            .timestamp()
-            .map_or(TemporalBound::Infinity, TemporalBound::At)
-    }
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -90,9 +79,6 @@ pub(crate) fn binds<Input>(
         .iter()
         .map(|placeholder| match placeholder {
             Placeholder::Scalar(input) => Bind::Scalar(supplier.value(input, 0)),
-            Placeholder::TemporalBound(input) => {
-                Bind::TemporalBound(supplier.temporal_bound(input))
-            }
             Placeholder::Array(element, input) => Bind::Array(
                 *element,
                 (0..supplier.rows(input))
@@ -103,6 +89,7 @@ pub(crate) fn binds<Input>(
             Placeholder::Repeated(element, value, input) => {
                 Bind::Array(*element, vec![value.clone(); supplier.rows(input)])
             }
+            Placeholder::OpenEnd => Bind::TemporalBound(TemporalBound::Infinity),
         })
         .collect()
 }
@@ -143,10 +130,11 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
                 after.coordinate[term].clone()
             }
             ReadInput::ParentKey => self.parent_keys[row].clone(),
-            ReadInput::Coordinate(dimension) => match self.plan.temporal_selection(dimension) {
-                Some(TemporalSelection::AsOf(instant)) => Value::Timestamp(*instant),
-                _ => Value::Null,
-            },
+            ReadInput::Coordinate(dimension) => {
+                let selection = self.plan.temporal_selection(dimension);
+                let instant = selection.and_then(TemporalSelection::as_of);
+                Value::Timestamp(*instant.unwrap_or_else(|| unreachable!("an as-of selection")))
+            }
         }
     }
 }
