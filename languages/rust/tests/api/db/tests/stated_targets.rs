@@ -1,9 +1,6 @@
 mod common;
 
-use std::future::poll_fn;
-use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::Poll;
 
 use common::{AppError, TestDatabase, adapter, app_failure, binding};
 use parallax::prelude::*;
@@ -314,32 +311,13 @@ async fn a_locking_target_standing_elsewhere_is_refused_at_the_call_and_leaves_t
     );
 }
 
-/// Polls `first` before `second` each time the pair is woken, until both
-/// complete.
+/// On a single-thread runtime the connection driver cannot complete the
+/// first operation's I/O before the second operation enters the transaction.
 async fn in_order<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
-    let (mut first, mut second) = (pin!(first), pin!(second));
-    let (mut a, mut b) = (None, None);
-    poll_fn(|cx| {
-        if a.is_none()
-            && let Poll::Ready(output) = first.as_mut().poll(cx)
-        {
-            a = Some(output);
-        }
-        if b.is_none()
-            && let Poll::Ready(output) = second.as_mut().poll(cx)
-        {
-            b = Some(output);
-        }
-        if a.is_some() && b.is_some() {
-            Poll::Ready((a.take().unwrap(), b.take().unwrap()))
-        } else {
-            Poll::Pending
-        }
-    })
-    .await
+    tokio::join!(biased; first, second)
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
     let database = database().await;
     let db = locking(&database).await;
@@ -368,7 +346,7 @@ async fn a_locking_acquisition_whose_read_a_flush_overtakes_proves_nothing() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_source_written_while_a_flush_of_its_state_runs_starts_from_what_that_flush_leaves() {
     let database = database().await;
     for preference in [Concurrency::Optimistic, Concurrency::Locking] {
@@ -405,7 +383,7 @@ async fn a_source_written_while_a_flush_of_its_state_runs_starts_from_what_that_
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_source_written_while_a_flush_deletes_its_object_is_consumed_at_the_call() {
     let database = database().await;
     let db = scope(&database).await;
@@ -430,7 +408,7 @@ async fn a_source_written_while_a_flush_deletes_its_object_is_consumed_at_the_ca
     assert_eq!(purchases(&database).await, ["2 open gift grace 1"]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_source_written_while_a_flush_fails_is_refused_with_that_flush_s_failure() {
     let database = database().await;
     let db = scope(&database).await;
