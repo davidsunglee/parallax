@@ -328,11 +328,24 @@ A further insertion of an object is a repeat, refused as **AlreadyStored**,
 while anything an admitted insertion of it opened is pending, or is stored and
 not removed in full by the writes pending beside it. Once everything those
 admissions opened has been removed — or the pending writes remove all of it — a
-fresh insertion is admitted. It executes after every write authored before it,
-so the removal it depends on precedes it whatever the batching, and a failed
-removal or insertion dooms the attempt. Removing only part of the coverage, or
-an interior gap, removes nothing in this sense. None of this permits removing
-and re-inserting state that existed before the attempt.
+fresh insertion is admitted. Removing only part of the coverage, or an interior
+gap, removes nothing in this sense.
+
+A row stored before the attempt may likewise be removed and its key inserted
+again, on a Non-Temporal, Transaction-Time-Only or Bitemporal Entity alike. An
+insertion is a **reinsertion** while a pending write removes any of its object
+under its Inheritance Family's primary key: a deletion or termination of a
+stored row, a removal of what an earlier insertion opened, or, on a Bitemporal
+object, a termination of any of its coverage, whatever that write's window and
+the insertion's. A reinsertion executes after every write authored before it,
+so the removal it depends on precedes it whatever the batching, and writes
+authored after it order with it as usual. This authored order takes precedence
+over inserting referenced parents before children (*Buffered, batched, ordered
+writes*): a caller reinserting a referenced row inserts it before any child of
+it, new or reinserted. A failed removal or reinsertion dooms the attempt. A
+temporal removal and its reinsertion share the attempt's Transaction Instant, so
+the milestone closed and the one opened meet. A versioned reinsertion starts
+again at the first version (`m-concurrency` *Version arithmetic*).
 
 ### Keyless drafts
 
@@ -730,8 +743,8 @@ A **Write Group** is a run of settled writes that execute and complete together.
 Which writes share one is the implementation's, within these rules:
 
 - Inserts, then updates, then deletes run as **mutation phases**, in referential
-  order, and an insert that must follow the removal clearing its way runs after
-  that removal. No group spans two phases.
+  order, and a reinsertion runs after every write authored before it
+  (*Insertion authority*). No group spans two phases.
 - No group holds two writes of one object under its Inheritance Family's primary
   key, so a later write of an object observes the completion of the earlier.
 - Within a group every effect — each step that is not an insert — precedes every
@@ -1013,8 +1026,10 @@ editor that races it advances the version itself, so nothing slips through.
 
 ## Buffered, batched, ordered writes
 
-Insert referenced parents before children and delete them after children.
-Subject to *Write Group formation*, ordering is otherwise unconstrained.
+Insert referenced parents before children and delete them after children,
+except that a reinsertion runs after every write authored before it, whatever
+it references (*Insertion authority*). Subject to *Write Group formation*,
+ordering is otherwise unconstrained.
 No batch crosses a predicate-selected write, which flushes all preceding
 work at its call (`m-predicate-write`).
 
@@ -1044,8 +1059,8 @@ The planner decides eligibility, statement identity, member-presence shape,
 and whole-run value uniformity together, using the admitted writes and their
 prepared rows. It removes known no-op writes first. Only adjacent compatible
 single-row inserts and writes of unversioned objects may collapse; observed-state
-writes, insertion-authorized writes, caller-conditioned writes, and inserts dependent
-on a prior removal are barriers. A same-shape update run with differing values
+writes, insertion-authorized writes, caller-conditioned writes, and reinsertions
+are barriers. A same-shape update run with differing values
 stays decomposed as a whole, without smaller uniform sub-batches. A collapsed
 write retains row order, each addressed object, and every distinct source
 evidence in first-occurrence order.

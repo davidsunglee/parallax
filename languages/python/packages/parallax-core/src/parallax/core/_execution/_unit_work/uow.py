@@ -279,8 +279,8 @@ class UnitOfWork:
         An insert of an object whose admitted insertion still stands is refused
         with ``write-value-already-stored`` and the advice that insertion's opener
         supplied, and ``insertion_advice`` is kept for a repeat of this one.
-        Where an earlier insertion of the object is stored and a pending write
-        removes all of it, the insert executes after that removal.
+        A reinsertion, of an object a pending write removes any of, executes
+        after every write authored before it.
         """
         self._ensure_open()
         return self._admission.admit_insert(insert, insertion_advice=insertion_advice)

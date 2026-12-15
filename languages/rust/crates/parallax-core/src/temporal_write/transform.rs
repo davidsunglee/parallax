@@ -183,6 +183,13 @@ impl CoverageTransform {
             .all(|segment| segment.effect == SegmentEffect::Destroy)
     }
 
+    /// Whether some segment destroys the coverage it names.
+    pub(crate) fn destroys_any(&self) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| segment.effect == SegmentEffect::Destroy)
+    }
+
     /// The Valid-Time extent of each segment that destroys the coverage
     /// there.
     pub(crate) fn destroyed(&self) -> impl Iterator<Item = TemporalInterval> + '_ {

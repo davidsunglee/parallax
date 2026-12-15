@@ -534,6 +534,41 @@ async fn a_reinsertion_is_refused_until_every_part_of_the_insertion_is_removed()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reinsertion_follows_a_removal_composed_with_an_amendment_of_another_period() {
+    let database = database().await;
+    let clock = Stepping::default();
+    let db = connect(&database, &clock).await;
+    db.transact(async |tx| {
+        let head = tx.find(price_at(8, month(1))).one().await?;
+        let tail = tx.find(price_at(8, month(6))).one().await?;
+        tx.terminate(&head).until(month(6)).await?;
+        tx.amend(tail.edit(|p| p.amount.set(7))).await?;
+        tx.insert(Price {
+            id: 8,
+            amount: 1,
+            currency: "GBP".to_owned(),
+            note: None,
+        })
+        .valid_from(month(1))
+        .until(month(6))
+        .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&database, 8).await,
+        [
+            "5 EUR 2024-01-01 2024-06-01 f",
+            "6 USD 2024-06-01 infinity f",
+            "1 GBP 2024-01-01 2024-06-01 t",
+            "7 USD 2024-06-01 infinity t",
+        ],
+        "the insertion over the removed period runs after the removal"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_source_writes_again_through_the_rows_its_first_write_left() {
     let database = database().await;
     log_writes(&database, "px.price").await;

@@ -164,7 +164,9 @@ def _follows_removal(
     assert end is INFINITY or isinstance(end, dt.datetime)
     _identity, follows = ownership.open_insertion(
         _insert(_SEP),
-        pending_removal=NO_TRANSFORM.followed_by(TimeInterval(start, end), None, replaces=False),
+        pending_composition=NO_TRANSFORM.followed_by(
+            TimeInterval(start, end), None, replaces=False
+        ),
         removes_object=False,
         insertion_advice=None,
     )
@@ -325,7 +327,7 @@ def test_a_row_named_again_after_its_insertion_ended_is_no_longer_tagged() -> No
 def test_a_repeat_of_a_standing_insertion_is_refused_with_its_openers_advice() -> None:
     ownership = WriteOwnership(_POSITION, observations={})
     identity, follows = ownership.open_insertion(
-        _insert(_FEB), pending_removal=None, removes_object=False, insertion_advice=_OPENER
+        _insert(_FEB), pending_composition=None, removes_object=False, insertion_advice=_OPENER
     )
     assert not follows
     for stored in (False, True):
@@ -335,7 +337,7 @@ def test_a_repeat_of_a_standing_insertion_is_refused_with_its_openers_advice() -
         with raises_code(UsageError, "write-value-already-stored") as refusal:
             ownership.open_insertion(
                 _insert(_FEB),
-                pending_removal=NO_TRANSFORM.followed_by(
+                pending_composition=NO_TRANSFORM.followed_by(
                     TimeInterval(_MAR, INFINITY), None, replaces=False
                 ),
                 removes_object=False,
@@ -350,7 +352,7 @@ def test_a_reinsertion_supersedes_the_identity_before_it_and_issues_its_own() ->
     ownership.complete((), Openings(continued=(_position_endpoint(None),)))
     second, follows = ownership.open_insertion(
         _insert(_APR),
-        pending_removal=NO_TRANSFORM.followed_by(
+        pending_composition=NO_TRANSFORM.followed_by(
             TimeInterval(_FEB, INFINITY), None, replaces=False
         ),
         removes_object=False,
@@ -375,7 +377,7 @@ def test_an_ended_opening_retires_its_identity_and_its_reinsertion_follows_it() 
     ownership = WriteOwnership(_POSITION, observations={})
     insert = _insert(_FEB, _JUN)
     identity, _follows = ownership.open_insertion(
-        insert, pending_removal=None, removes_object=False, insertion_advice=_OPENER
+        insert, pending_composition=None, removes_object=False, insertion_advice=_OPENER
     )
     replacement = prepare_instruction(
         KeyedWriteInstruction(
@@ -409,7 +411,7 @@ def test_an_ended_opening_retires_its_identity_and_its_reinsertion_follows_it() 
     assert ownership.insertion_anchor(identity) is NO_INSERTION_AUTHORITY
     # The ended opening refuses no repeat, and the next insertion follows it.
     again, follows = ownership.open_insertion(
-        _insert(_FEB), pending_removal=None, removes_object=False, insertion_advice=_REPEATER
+        _insert(_FEB), pending_composition=None, removes_object=False, insertion_advice=_REPEATER
     )
     assert follows and again is not identity
 

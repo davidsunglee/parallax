@@ -286,9 +286,9 @@ struct PendingWrite {
     /// stamps at the attempt's Transaction Instant.
     opens: Option<NewLineage>,
     /// Whether the write keeps a statement of its own, in its authored
-    /// place, whatever its neighbours, for how it was admitted: an insertion
-    /// that must follow a pending removal of its row, or a write of a
-    /// non-temporal object its insertion authorized.
+    /// place, whatever its neighbours, for how it was admitted: a
+    /// reinsertion, which follows every write authored before it, or a
+    /// write of a non-temporal object its insertion authorized.
     barrier: bool,
     /// Whether the write is an update assigning a member of a unique key
     /// other than the primary key, whose value one object may hand another,
@@ -575,6 +575,17 @@ impl PendingWrite {
         self.barrier || self.hands_unique_value
     }
 
+    /// Whether the write removes any of its object: an insertion, which no
+    /// longer stands once a later one is admitted, a deletion, or a
+    /// temporal change destroying some of the coverage it reaches.
+    fn removes_any(&self) -> bool {
+        self.change != Change::Update
+            || self
+                .temporal
+                .as_ref()
+                .is_some_and(|temporal| temporal.transform.destroys_any())
+    }
+
     /// Whether the write assigns `member`, through its row or its
     /// transform.
     fn assigns(&self, member: MemberPosition) -> bool {
@@ -856,11 +867,12 @@ impl UnitOfWork {
             },
         );
         self.opened.insert(key.clone());
-        // An earlier insertion of the object still pending no longer stands,
-        // so the writes composed into its opening remove all it opened.
-        let barrier = self.pending.iter().any(|pending| {
-            pending.change != Change::Update && same_row(entity, &pending.key, &key)
-        });
+        // A pending write removing any of the object, of its stored rows or
+        // of an earlier insertion's opening, makes this a reinsertion.
+        let barrier = self
+            .pending
+            .iter()
+            .any(|pending| pending.removes_any() && same_family_object(entity, &pending.key, &key));
         self.pending.push(PendingWrite {
             key,
             change: Change::Insert,
@@ -1439,7 +1451,8 @@ impl UnitOfWork {
             WriteAuthority::StateObserved(_) | WriteAuthority::UnversionedLocked
         ) && entity.temporality() != Temporality::Bitemporal
             && self.pending.iter().any(|pending| {
-                pending.change == Change::Insert && same_row(entity, &pending.key, &write.key)
+                pending.change == Change::Insert
+                    && same_family_object(entity, &pending.key, &write.key)
             })
     }
 
@@ -1722,10 +1735,10 @@ fn family_judged(
     judge_write(entity, names.as_deref())
 }
 
-/// Whether `left` and `right` key one stored row: the same key of one
-/// family, whose members' rows share its key space. `entity` is any entity
-/// of their model.
-fn same_row(entity: EntityMetadata<'_>, left: &ObjectKey, right: &ObjectKey) -> bool {
+/// Whether `left` and `right` name one object: the same key of one
+/// Inheritance Family, whose entities share its key space, whichever
+/// concrete entities they name. `entity` is any entity of their model.
+fn same_family_object(entity: EntityMetadata<'_>, left: &ObjectKey, right: &ObjectKey) -> bool {
     let root = |key: &ObjectKey| entity.entity_by_id(key.entity()).family_root().id();
     left.values() == right.values() && root(left) == root(right)
 }

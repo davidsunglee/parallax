@@ -16,8 +16,8 @@ from parallax.core._execution._unit_work._write_ownership import (
     KeyedWriteRefusalAdvice,
 )
 from parallax.core._execution._unit_work.claims import (
+    ClaimOutcome,
     ClaimScope,
-    ClaimVerdict,
     WriteIntent,
     admits,
     admits_composed,
@@ -29,6 +29,7 @@ from parallax.core._execution._unit_work.instructions import (
     DESTRUCTIVE_MUTATIONS,
     REPLACE_MUTATIONS,
 )
+from parallax.core._execution._unit_work.keys import FamilyKey, family_key
 from parallax.core._execution._unit_work.preparation import (
     PreparedKeyedInstruction,
     derive_keyed_instruction,
@@ -144,11 +145,13 @@ class WriteAdmission:
 
     __slots__ = (
         "_after_removal",
+        "_any_removals",
         "_claimed_objects",
         "_claims",
         "_families",
         "_first_insert_key",
         "_first_insert_position",
+        "_pending_insert_families",
         "_pending_insert_positions",
         "_registry",
         "_removals",
@@ -168,10 +171,12 @@ class WriteAdmission:
         # indexed by object instead (`_temporal`).
         self._claims: dict[ClaimScope, int] = {}
         self._temporal: dict[ObjectKey, int] = {}
-        # Objects a pending write removes whole, and the positions of inserts
-        # that must follow a removal of an earlier insertion — each allocated by
-        # the first write it records, since most buffers hold none.
+        # Objects a pending write removes whole; objects, by their family's
+        # key, a pending write removes any of, so an insert of one is a
+        # reinsertion; and the positions of reinsertions — each allocated by the
+        # first write it records, since most buffers hold none.
         self._removals: set[ObjectKey] | None = None
+        self._any_removals: set[FamilyKey] | None = None
         self._after_removal: set[int] | None = None
         # The position of each object's latest pending insert, a composition
         # its insertion ended included. A lone object's stays in the two
@@ -181,6 +186,9 @@ class WriteAdmission:
         self._first_insert_key: ObjectKey | None = None
         self._first_insert_position = 0
         self._pending_insert_positions: dict[ObjectKey, int] | None = None
+        # How many pending inserts each family's key has, built by the first
+        # question that needs it and kept current from then on.
+        self._pending_insert_families: dict[FamilyKey, int] | None = None
         # The scope of each object's pending version-conditioned write,
         # allocated by the first such write.
         self._version_conditioned: dict[ObjectKey, ClaimScope] | None = None
@@ -214,15 +222,15 @@ class WriteAdmission:
             is_licensed_by(item, StateObserved) or is_licensed_by(item, InsertionAuthorized)
         ) and self._is_temporal(item.target):
             return self._admit_temporal(item)
-        verdict = self._check_keyed_claim(item)
+        outcome = self._check_keyed_claim(item)
         folded = self._folded(item)
         if folded is not None:
             return folded
         # Only a write folding into its object's pending insert claims nothing.
-        assert verdict is not None
+        assert outcome is not None
         key = item.object_key
-        self._note_removal(item.instruction, key)
-        self._combine_claimed(item, key, verdict)
+        self._note_destruction(item.instruction, key)
+        self._combine_claimed(item, key, outcome)
         return BufferOutcome.BUFFERED
 
     def admit_target(
@@ -255,27 +263,42 @@ class WriteAdmission:
         with nothing pending changed
         (:meth:`~parallax.core._execution._unit_work.source_registry.SourceRegistry.open_insertion`).
 
-        ``insertion_advice`` is kept for a repeat of this insertion. Where an
-        earlier insertion of the object is stored and a pending write removes
-        all of it, the insert executes after that removal.
+        ``insertion_advice`` is kept for a repeat of this insertion. A
+        reinsertion executes after every write authored before it: an insert of
+        an object, by its family's key, of which a pending write removes a
+        stored row or any coverage, or whose pending opening composition ended.
         """
         writes = self._writes
         key = insert.object_key
         held = self._composition(key)
         identity, follows_removal = self._registry.open_insertion(
             insert,
-            pending_removal=None if held is None else held.transform,
+            pending_composition=None if held is None else held.transform,
             removes_object=self._removals is not None and key in self._removals,
             insertion_advice=insertion_advice,
         )
         position = len(writes)
         writes.append(insert)
-        if follows_removal:
+        if follows_removal or self._is_reinsertion(key):
             if self._after_removal is None:
                 self._after_removal = set()
             self._after_removal.add(position)
         self._index_pending_insert(key, position)
         return identity
+
+    def _is_reinsertion(self, key: ObjectKey) -> bool:
+        """Whether a pending write removes any of the object ``key`` names
+        under its family's key."""
+        removed = self._any_removals
+        return removed is not None and family_key(key, self._families) in removed
+
+    def _has_pending_insert_of(self, family: FamilyKey) -> bool:
+        families = self._pending_insert_families
+        if families is None:
+            families = self._pending_insert_families = {}
+            for key in self._pending_insert_keys():
+                _count_insert(families, family_key(key, self._families), 1)
+        return family in families
 
     def _pending_insert_position(self, key: ObjectKey) -> int | None:
         positions = self._pending_insert_positions
@@ -284,6 +307,9 @@ class WriteAdmission:
         return self._first_insert_position if key == self._first_insert_key else None
 
     def _index_pending_insert(self, key: ObjectKey, position: int) -> None:
+        families = self._pending_insert_families
+        if families is not None and self._pending_insert_position(key) is None:
+            _count_insert(families, family_key(key, self._families), 1)
         positions = self._pending_insert_positions
         first = self._first_insert_key
         if positions is not None:
@@ -296,6 +322,9 @@ class WriteAdmission:
             self._first_insert_key = None
 
     def _unindex_pending_insert(self, key: ObjectKey) -> None:
+        families = self._pending_insert_families
+        if families is not None:
+            _count_insert(families, family_key(key, self._families), -1)
         positions = self._pending_insert_positions
         if positions is not None:
             del positions[key]
@@ -327,7 +356,7 @@ class WriteAdmission:
         folded = self._folded(item)
         if folded is not None:
             return folded
-        self._note_removal(instruction, key)
+        self._note_destruction(instruction, key)
         self._add_temporal(item, arriving, key)
         return BufferOutcome.BUFFERED
 
@@ -351,7 +380,7 @@ class WriteAdmission:
             return None
         if self._is_bitemporal(item.target):
             return self._fold_bitemporal_opening(item, key, position)
-        return self._fold_non_bitemporal_opening(item, key, position)
+        return self._fold_into_pending_insert(item, key, position)
 
     def _beside_pending_insertion(self, item: LicensedWrite[SourceBacked]) -> bool:
         """Whether ``item``, a write a read authorized, addresses a
@@ -361,15 +390,7 @@ class WriteAdmission:
             self._first_insert_key is None and self._pending_insert_positions is None
         ) or self._is_bitemporal(item.target):
             return False
-        key = item.object_key
-        view = self._families.entity(key.entity)
-        root = None if view is None else self._families.entity(view.root)
-        if root is None:  # pragma: no cover - the facet covers every accepted Entity
-            raise ValueError(f"{key.entity.canonical}: the model declares no such entity")
-        return any(
-            self._pending_insert_position(ObjectKey(entity, key.primary_key)) is not None
-            for entity in root.concrete_subtypes
-        )
+        return self._has_pending_insert_of(family_key(item.object_key, self._families))
 
     def composed_writes(self) -> tuple[ComposedWrite, ...]:
         """The buffer's composed writes, in authored order, with every
@@ -426,7 +447,7 @@ class WriteAdmission:
             if held.authority is not item.authority:
                 arriving = TemporalIntent(arriving.write_intent, held.authority)
             item = held
-        self._note_removal(instruction, key)
+        self._note_destruction(instruction, key)
         self._add_temporal(item, arriving, key)
 
     def _admit_versioned_target(
@@ -439,13 +460,13 @@ class WriteAdmission:
         assert scope is not None  # a caller's stated version names the state it claims
         key = item.object_key
         held = self._objects().get(key)
-        verdict = admits(self._held_intent(scope), intent)
-        if (held is not None and held != scope) or verdict == "incompatible":
+        outcome = admits(self._held_intent(scope), intent)
+        if (held is not None and held != scope) or outcome == "incompatible":
             raise _already_claimed(key)
         if hold_stated_revision is not None and scope not in self._claims:
             item = hold_stated_revision(item)
-        self._note_removal(item.instruction, key)
-        self._combine_claimed(item, key, verdict)
+        self._note_destruction(item.instruction, key)
+        self._combine_claimed(item, key, outcome)
 
     def _target_intent(self, item: LicensedWrite[CallerConditioned]) -> WriteIntent:
         """What ``item``, a write a caller conditioned, intends — refused where
@@ -480,7 +501,7 @@ class WriteAdmission:
             raise _already_claimed(item.object_key)
         return item
 
-    def _check_keyed_claim(self, item: LicensedWrite[SourceBacked]) -> ClaimVerdict | None:
+    def _check_keyed_claim(self, item: LicensedWrite[SourceBacked]) -> ClaimOutcome | None:
         """What a non-temporal write becomes against the claim held at its
         scope, or ``None`` where it claims nothing — refused where it cannot
         join that claim or its object's pending caller-conditioned write."""
@@ -493,9 +514,9 @@ class WriteAdmission:
         conditioned = (
             None if self._version_conditioned is None else self._version_conditioned.get(claimed)
         )
-        verdict = admits(self._held_intent(scope), intent)
-        if conditioned in (None, scope) and verdict != "incompatible":
-            return verdict
+        outcome = admits(self._held_intent(scope), intent)
+        if conditioned in (None, scope) and outcome != "incompatible":
+            return outcome
         raise write_evidence_refusal(
             WRITE_EVIDENCE_ALREADY_CLAIMED,
             claimed,
@@ -570,7 +591,7 @@ class WriteAdmission:
         writes[position] = opening
         return BufferOutcome.BUFFERED
 
-    def _fold_non_bitemporal_opening(
+    def _fold_into_pending_insert(
         self, item: LicensedWrite[InsertionAuthorized], key: ObjectKey, position: int
     ) -> BufferOutcome:
         """Fold a write its insertion authorized into that insertion's
@@ -605,19 +626,28 @@ class WriteAdmission:
             self._after_removal.discard(position)
         return BufferOutcome.CANCELLED_PENDING_INSERT
 
+    def _note_destruction(self, instruction: PreparedKeyedInstruction, key: ObjectKey) -> None:
+        """Record that a destruction removes some of its object, which makes a
+        later insert of it a reinsertion, and all of a Non-Temporal or
+        Transaction-Time-Only one."""
+        if instruction.mutation not in DESTRUCTIVE_MUTATIONS:
+            return
+        if self._any_removals is None:
+            self._any_removals = set()
+        self._any_removals.add(family_key(key, self._families))
+        self._note_removal(instruction, key)
+
     def _note_removal(self, instruction: PreparedKeyedInstruction, key: ObjectKey) -> None:
         """Record that a destruction of a Non-Temporal or Transaction-Time-Only
         object removes it whole."""
-        if instruction.mutation in DESTRUCTIVE_MUTATIONS and not self._is_bitemporal(
-            instruction.target
-        ):
+        if not self._is_bitemporal(instruction.target):
             if self._removals is None:
                 self._removals = set()
             self._removals.add(key)
 
-    def _combine_claimed(self, item: _Claimed, key: ObjectKey, verdict: ClaimVerdict) -> None:
+    def _combine_claimed(self, item: _Claimed, key: ObjectKey, outcome: ClaimOutcome) -> None:
         """Combine ``item`` with the write pending at its own scope, or open
-        that scope, as admission's ``verdict`` decided: assignments merge in
+        that scope, as admission's ``outcome`` decided: assignments merge in
         authored order, a destruction supersedes the assignments buffered
         before it, and a repeated destruction of one scope and region adds
         nothing.
@@ -636,19 +666,19 @@ class WriteAdmission:
                 self._version_conditioned = {}
             self._version_conditioned[key] = scope
         index = self._claims.get(scope)
-        if verdict == "coalesce":
+        if outcome == "coalesce":
             assert index is not None  # an unclaimed scope admits
             base = writes[index]
             assert isinstance(base, LicensedWrite)
             writes[index] = _merged_claimed(base, item)
             return
-        if verdict == "deduplicate":
+        if outcome == "deduplicate":
             assert index is not None  # an unclaimed scope admits
             base = writes[index]
             assert isinstance(base, LicensedWrite)
             writes[index] = _merged_survivor(base, item, base.instruction)
             return
-        if index is not None and verdict == "supersede":
+        if index is not None and outcome == "supersede":
             base = writes[index]
             assert isinstance(base, LicensedWrite)
             writes[index] = None
@@ -668,7 +698,7 @@ class WriteAdmission:
         A first write stays the admitted write it is until a second arrives,
         which composes the two. While the pending writes keep one observed
         intent, an arriving write of the identical observation over the same
-        window takes the claim algebra's verdict instead of another intent: a
+        window takes the claim algebra's outcome instead of another intent: a
         destruction superseding the run's assignments moves the composition to
         the buffer's tail, after everything authored before it, and the run
         otherwise keeps its position.
@@ -682,13 +712,13 @@ class WriteAdmission:
             return
         key_name = self._key_name(item.target)
         if is_licensed_by(arriving, StateObserved):
-            verdict = _observed_run_verdict(held, arriving)
-            if verdict == "supersede":
+            outcome = _observed_run_outcome(held, arriving)
+            if outcome == "supersede":
                 writes[index] = None
                 writes.append(compact_observed_run(held, item, arriving, key_name))
                 self._temporal[key] = len(writes) - 1
                 return
-            if verdict is not None:
+            if outcome is not None:
                 writes[index] = compact_observed_run(held, item, arriving, key_name)
                 return
         writes[index] = compose_temporal_write(held, item, arriving, key_name)
@@ -897,11 +927,21 @@ class WriteAdmission:
         self._claims.clear()
         self._temporal.clear()
         self._removals = None
+        self._any_removals = None
         self._after_removal = None
         self._first_insert_key = None
         self._pending_insert_positions = None
+        self._pending_insert_families = None
         self._version_conditioned = None
         self._claimed_objects = None
+
+
+def _count_insert(families: dict[FamilyKey, int], family: FamilyKey, change: int) -> None:
+    count = families.get(family, 0) + change
+    if count:
+        families[family] = count
+    else:
+        del families[family]
 
 
 def _note_scope(objects: dict[ObjectKey, Hashable], key: ObjectKey, scope: ClaimScope) -> None:
@@ -920,9 +960,9 @@ def _scoped(
     return ((_observed_scope(prior), prior.write_intent) for prior in intents)
 
 
-def _observed_run_verdict(
+def _observed_run_outcome(
     held: TemporalCoverageWrite, arriving: TemporalIntent[StateObserved]
-) -> ClaimVerdict | None:
+) -> ClaimOutcome | None:
     """What the claim algebra makes of ``arriving`` against ``held``'s initial
     observed run — ``held`` keeping one observed intent of the identical
     observation over the same window — or ``None`` where ``held`` is no such
@@ -936,11 +976,11 @@ def _observed_run_verdict(
         or only.write_intent.valid_time_window != arriving.write_intent.valid_time_window
     ):
         return None
-    verdict = admits(only.write_intent, arriving.write_intent)
+    outcome = admits(only.write_intent, arriving.write_intent)
     # Admission refused an assignment after the run's destruction before it
     # composed anything.
-    assert verdict != "incompatible"
-    return verdict
+    assert outcome != "incompatible"
+    return outcome
 
 
 def _observed_scope(intent: TemporalIntent[TemporalCoverageAuthority]) -> ObjectStateKey | None:

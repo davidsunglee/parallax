@@ -11,6 +11,7 @@ from parallax.core._execution._unit_work.flush_facts import FlushFacts
 from parallax.core._execution._unit_work.instructions import (
     AMEND_MUTATIONS,
 )
+from parallax.core._execution._unit_work.keys import FamilyKey, family_key
 from parallax.core._execution._unit_work.non_temporal_settlement import NonTemporalSettlement
 from parallax.core._execution._unit_work.preparation import (
     PreparedPredicateInstruction,
@@ -53,7 +54,7 @@ from parallax.core.internal import concurrency, inheritance, relationship, tempo
 from parallax.core.internal.concurrency import ConcurrencyFacet, ConcurrencyPreference
 from parallax.core.internal.metamodel import AttributeIdentity, CompiledEntity, Metamodel
 from parallax.core.internal.planned_step.payload import WritePayloadPreparer
-from parallax.core.internal.planned_step.planned_rows import entity_view, planned_assignments
+from parallax.core.internal.planned_step.planned_rows import planned_assignments
 from parallax.core.internal.planned_step.steps import (
     ANY_COUNT,
     UNVERSIONED,
@@ -84,11 +85,6 @@ is not the executor's per-call statement or row cap. Like effects of one group
 can apply as one grouped statement (`m-unit-work` *Write Group formation*), so a
 group this large can apply a thousand like amendments as one statement where a
 smaller one would cut them into several."""
-
-type _FamilyKey = tuple[AttributeIdentity, object]
-"""One object a settled write writes: its family's primary-key Attribute and the
-value it holds, so two Entities of one Inheritance Family sharing a key value
-name one object and two unrelated Entities never do."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -319,9 +315,9 @@ class WritePlanner:
         """``items`` as mutation phases in flush order: within each region the
         inserts in ascending referential rank, then the updates in authored
         order, then the deletes in descending rank are a phase each, an empty
-        one omitted. Both sorts are stable. Inserts that depend on an earlier
-        removal open a new region, so the removal precedes them while they
-        still order with what follows them."""
+        one omitted. Both sorts are stable. A reinsertion opens a new region, so
+        everything authored before it precedes it while it still orders with
+        what follows it."""
         phases: list[MutationPhase] = []
         inserts: list[tuple[int, OrderedWrite]] = []
         updates: list[OrderedWrite] = []
@@ -329,9 +325,9 @@ class WritePlanner:
 
         for item in items:
             if isinstance(item, PostRemovalInsert):
-                # Everything authored before the removal-dependent insert
-                # executes first, the removal it depends on included; what is
-                # authored after it orders with it as usual.
+                # Everything authored before the reinsertion executes first,
+                # the removal it depends on included; what is authored after it
+                # orders with it as usual.
                 _close_region(phases, inserts, updates, deletes)
                 item = item.insert
             phase = item.phase
@@ -360,10 +356,10 @@ class _WritePlanBuilder:
         self._effect_shape = effect_shape
         self._entries: list[PlanEntry] = []
         self._writes: list[SettledWrite] = []
-        self._held: set[_FamilyKey] = set()
+        self._held: set[FamilyKey] = set()
         self._deferred: list[DeferredRange] = []
 
-    def add_settled(self, write: SettledWrite, keys: tuple[_FamilyKey, ...]) -> None:
+    def add_settled(self, write: SettledWrite, keys: tuple[FamilyKey, ...]) -> None:
         """``write``, of the objects ``keys`` names, joins the open group
         once the run of deferred writes before it closes; a full group, or one
         already writing one of those objects, closes first."""
@@ -405,19 +401,14 @@ class _WritePlanBuilder:
 
 def _family_keys(
     item: OrderedWrite, families: inheritance.InheritanceFacet
-) -> tuple[_FamilyKey, ...]:
+) -> tuple[FamilyKey, ...]:
     """The objects ``item`` writes, by its family's key."""
     objects = (
         item.object_keys
         if isinstance(item, (InsertBatch, UnversionedWriteBatch))
         else (item.object_key,)
     )
-    attribute = entity_view(families, item.target).primary_key.identity
-    keys: list[_FamilyKey] = []
-    for key in objects:
-        ((_, value),) = key.primary_key
-        keys.append((attribute, value))
-    return tuple(keys)
+    return tuple(family_key(key, families) for key in objects)
 
 
 def _temporal_write(item: OrderedWrite) -> TemporalOrderedWrite:
