@@ -543,18 +543,27 @@ impl TemporalChange {
     /// The change, a write the insertion of `lineage` authorized and so
     /// starting at that opening's start, as an edit of its pending opening:
     /// an amendment or termination ends where the opening's coverage does,
-    /// as far as the replacements composed over it reach past its window,
-    /// and so reaches no stored coverage a replacement does not.
-    fn editing(self, held: Option<&Self>, lineage: Option<NewLineage>) -> Self {
+    /// as far as the replacements that insertion authorized reach past its
+    /// window, and so reaches no stored coverage a replacement does not.
+    /// `written` holds the changes the insertion's other writes make,
+    /// composed over the opening or standing apart after it; only a
+    /// replacement among them writes past the opening.
+    fn editing<'c>(
+        self,
+        lineage: Option<NewLineage>,
+        written: impl IntoIterator<Item = &'c Self>,
+    ) -> Self {
         let Some(opening) = lineage.and_then(NewLineage::valid) else {
             return self;
         };
         if self.transform.replaces() {
             return self;
         }
-        let reach = held
-            .and_then(|held| held.transform.window())
-            .map_or(opening.end(), |reach| reach.end().max(opening.end()));
+        let reach = written
+            .into_iter()
+            .filter_map(|change| change.transform.window())
+            .map(|reach| reach.end())
+            .fold(opening.end(), Ord::max);
         Self {
             transform: self.transform.clipped(reach),
             ..self
@@ -1683,10 +1692,15 @@ impl UnitOfWork {
         // stands takes no write at all.
         let arriving = opening.map_or_else(
             || temporal.clone(),
-            |(_, pending)| {
+            |(position, pending)| {
+                let apart = object
+                    .clone()
+                    .filter(|&(index, _)| index > position)
+                    .filter_map(|(_, written)| written.temporal.as_ref())
+                    .filter(|change| change.claims.iter().all(|claim| claim.anchored));
                 temporal
                     .clone()
-                    .editing(pending.temporal.as_ref(), pending.opens)
+                    .editing(pending.opens, pending.temporal.iter().chain(apart))
             },
         );
         let admitted = object

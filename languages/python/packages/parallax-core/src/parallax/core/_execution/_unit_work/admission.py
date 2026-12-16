@@ -217,7 +217,8 @@ class WriteAdmission:
       it, unless a write authored since follows the insert, when every one of
       them stays and the destruction joins the latest. A Bitemporal opening
       composes the edits combining with it over its coverage, an edit standing
-      apart reaching only as far as it would have composed there, and a write
+      apart reaching only as far as the opening and the replacements its
+      insertion authorized do, and a write
       a read authorized changes the coverage that read observed beside it
       (:class:`~parallax.core._execution._unit_work.write_items.ComposedBitemporalOpening`),
       while one beside any other pending insert of its family's key is refused;
@@ -510,15 +511,17 @@ class WriteAdmission:
     ) -> LicensedWrite[StateObserved | InsertionAuthorized]:
         """``item``, over the window it writes: an edit of a still-pending
         Bitemporal opening that stands apart from it reaches only as far as
-        that edit would have composed with the opening, though it still claims
-        the window it states."""
+        the opening and the replacements its insertion authorized do, those
+        standing apart included, though it still claims the window it
+        states."""
         if not is_licensed_by(item, InsertionAuthorized) or not self._is_bitemporal(item.target):
             return item
         position = self._pending_insert(family, item.object_key)
         if position is None:
             return item
         instruction = item.instruction
-        window = _as_opening(self._writes[position]).reach(instruction)
+        apart = self._insertion_writes_after(family, item.object_key, position)
+        window = _as_opening(self._writes[position]).reach(instruction, apart)
         if window == instruction.valid_time_window:
             return item
         return replace(
@@ -527,6 +530,22 @@ class WriteAdmission:
                 instruction, instruction.rows, valid_time_window=window
             ),
         )
+
+    def _insertion_writes_after(
+        self, family: FamilyKey, key: ObjectKey, position: int
+    ) -> Iterator[TemporalCoverageWrite]:
+        """Each pending write of object ``key``, whose still-pending Bitemporal
+        opening is at ``position``, that stands apart after it, every part of
+        which its insertion authorized."""
+        for slot, write in self._slots(family):
+            if (
+                slot > position
+                and isinstance(write, LicensedWrite | ComposedTemporalWrite)
+                and write.object_key == key
+            ):
+                coverage = _coverage_write(write)
+                if all(is_licensed_by(intent, InsertionAuthorized) for intent in coverage.intents):
+                    yield coverage
 
     def _folded(self, item: LicensedWrite[SourceBacked], family: FamilyKey) -> BufferOutcome | None:
         """What folding ``item`` into its object's still-pending insert did, or

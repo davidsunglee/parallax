@@ -1329,10 +1329,13 @@ An edit an insertion authorized that stands apart from its pending insertion
 keeps that insertion's authority and the claim scope of the row it opens. It
 emits after the insertion, as a write of what the insertion opened (*Insertion
 authority*): an update after a Non-Temporal or Transaction-Time-Only insert, a
-revision of the rows a Bitemporal opening opened. Cancelling the insertion removes
-every such edit with it (*Insert-then-delete cancels*, above), except that what a
-composed replacement reaching past a Bitemporal opening's window does to stored
-coverage still settles.
+revision of the rows a Bitemporal opening opened. An amendment or termination
+standing apart from the opening reaches past its window only as far as a
+replacement the insertion authorized does, whether composed with the opening or
+standing apart, the stored coverage there included. Cancelling the insertion
+removes every such edit with it (*Insert-then-delete cancels*, above), except
+that what a composed replacement reaching past a Bitemporal opening's window
+does to stored coverage still settles.
 
 ### Observed-State Coalescing
 
