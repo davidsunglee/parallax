@@ -295,27 +295,35 @@ def test_a_clock_that_stays_behind_exhausts_the_bound_with_the_conflict_as_cause
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("concurrency", _CONCURRENCIES)
 @pytest.mark.parametrize("entity", _LOGS)
-def test_a_caught_refusal_of_a_held_row_still_fails_the_attempt(
+def test_a_caught_refusal_of_a_held_row_dooms_the_attempt(
     profile_run: Any, entity: type[Any], concurrency: _Concurrency
 ) -> None:
-    # The refused write planned against the row its read holds stays buffered,
-    # so the commit refuses it again rather than committing anything.
+    # The refused write planned against the row its read holds: planning
+    # refuses it before anything executes, and the refusal still dooms the
+    # attempt, so the insert buffered beside it never commits.
     db = _seeded_db(profile_run, entity, [_SEEDED, _SEEDED])
-    caught: list[ConflictError] = []
+    observed: list[BaseException] = []
 
     def change(tx: TxnContext) -> str:
         _amend(tx, _find(tx, entity, "typed"), "typed", "first")
         tx.insert(entity(id=2, label="other"))
-        try:
-            _find(tx, entity, "typed")
-        except ConflictError as refusal:
-            caught.append(refusal)
+        for _ in range(2):
+            try:
+                _find(tx, entity, "typed")
+            except (ConflictError, UsageError) as failure:
+                observed.append(failure)
         return "withheld"
 
-    with raises_code(ConflictError, TEMPORAL_CONFLICT) as failed:
+    with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as failed:
         db.transact(change, concurrency=concurrency, retry=RetryPolicy(max_retries=0))
-    assert len(caught) == 1
-    assert f"stored start {_SEEDED.isoformat()}" in str(failed.value)
+    refusal, doomed = observed
+    assert isinstance(refusal, ConflictError)
+    assert refusal.code == TEMPORAL_CONFLICT
+    assert f"stored start {_SEEDED.isoformat()}" in str(refusal)
+    assert isinstance(doomed, UsageError)
+    assert doomed.code == TRANSACTION_ROLLBACK_ONLY
+    assert doomed.__cause__ is refusal
+    assert failed.value.__cause__ is refusal
     assert _log_rows(profile_run, entity) == [(_SEEDED, None, "seeded")]
     assert _log_rows(profile_run, entity, key=2) == []
 
@@ -403,14 +411,14 @@ def test_a_termination_stating_a_future_start_conflicts_then_fails_its_precondit
 
 @pytest.mark.parametrize("representation", _REPRESENTATIONS)
 @pytest.mark.parametrize("entity", _LOGS)
-def test_a_caught_termination_conflict_is_a_planning_refusal_that_dooms_nothing(
+def test_a_caught_termination_conflict_at_planning_dooms_the_attempt(
     profile_run: Any, entity: type[Any], representation: _Representation
 ) -> None:
     # The stated start equals the attempt's instant, so planning refuses the
-    # close and leaves the termination buffered: each later flush refuses it
-    # again, none of them rollback-only, and the commit refuses it last.
+    # close before anything executes, and the refusal dooms the attempt: the
+    # next read is refused with it as the cause, and nothing commits.
     db = _seeded_db(profile_run, entity, [_SEEDED, _SEEDED])
-    caught: list[ConflictError | UsageError] = []
+    observed: list[BaseException] = []
 
     def change(tx: TxnContext) -> str:
         _terminate_if(tx, entity, representation, _SEEDED)
@@ -418,14 +426,18 @@ def test_a_caught_termination_conflict_is_a_planning_refusal_that_dooms_nothing(
             try:
                 _find(tx, entity, representation)
             except (ConflictError, UsageError) as failure:
-                caught.append(failure)
+                observed.append(failure)
         return "withheld"
 
-    with raises_code(ConflictError, TEMPORAL_CONFLICT):
+    with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as failed:
         db.transact(change, concurrency="optimistic", retry=RetryPolicy(max_retries=0))
-    assert [(type(failure), failure.code) for failure in caught] == [
-        (ConflictError, TEMPORAL_CONFLICT)
-    ] * 2
+    refusal, doomed = observed
+    assert isinstance(refusal, ConflictError)
+    assert refusal.code == TEMPORAL_CONFLICT
+    assert isinstance(doomed, UsageError)
+    assert doomed.code == TRANSACTION_ROLLBACK_ONLY
+    assert doomed.__cause__ is refusal
+    assert failed.value.__cause__ is refusal
     assert _log_rows(profile_run, entity) == [(_SEEDED, None, "seeded")]
 
 

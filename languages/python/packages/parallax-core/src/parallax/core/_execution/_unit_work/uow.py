@@ -40,6 +40,7 @@ from parallax.core._execution._unit_work.write_items import (
     TxStartConditioned,
     target_write,
 )
+from parallax.core._execution._unit_work.write_order import FlushStage
 from parallax.core._execution._unit_work.write_plan import SettledWrite, WriteGroup, WritePlan
 from parallax.core._execution._unit_work.write_planner import WritePlanner, WritePlanningRequest
 from parallax.core._execution._unit_work.write_runner import (
@@ -301,9 +302,9 @@ class UnitOfWork:
         statement after. It never enters the buffer, claims nothing, and
         publishes nothing about the rows it reached.
 
-        A refusal planning the buffered writes leaves them pending and the
-        transaction usable, and a failure executing them dooms it before the
-        predicate is planned. A refusal planning the predicate's own statement
+        A failure planning or executing the buffered writes dooms the
+        transaction before the predicate is planned. A refusal planning the
+        predicate's own statement
         fails the Flush without dooming the transaction or restoring the
         buffered writes it already executed; a failure lowering, executing, or
         enforcing that statement dooms it."""
@@ -496,11 +497,9 @@ class UnitOfWork:
         pre-commit flush, which nothing follows, captures none and records
         nothing its writes leave for a source.
 
-        A failure while executing, binding, or completing dooms the attempt's
-        lifetime before it propagates, so a caller that catches it can do no
-        further work and cannot commit. A refusal planning the flush's first
-        stage precedes execution and leaves the transaction usable; one
-        planning a later stage dooms it.
+        A failure planning, executing, binding, or completing any stage dooms
+        the attempt's lifetime before it propagates, so a caller that catches
+        it can do no further work and cannot commit.
 
         The claims the pending writes took travel out with them: what a later
         write may claim is decided by what is still pending, and after a flush
@@ -520,12 +519,9 @@ class UnitOfWork:
         """Plan the buffered writes into stages and run each stage once the
         stages before it completed (`m-unit-work` *Flush stages*).
 
-        The first stage settles before the buffer drains, so its planning
-        refusal leaves the writes pending and the transaction usable. A later
-        stage settles once an earlier one executed, so its refusal, like any
-        execution failure, dooms the attempt. Every stage but the pre-commit
-        flush's last captures what its writes leave, which a later stage's
-        writes continue from.
+        Any failure planning or running a stage dooms the attempt before it
+        propagates. Every stage but the pre-commit flush's last captures what
+        its writes leave, which a later stage's writes continue from.
         """
         admission = self._admission
         # Pending stages, last first, each popped as it settles: a settled
@@ -533,18 +529,19 @@ class UnitOfWork:
         # with its iteration, and the starting rows a plan's deferred range
         # took over are released as it executes rather than held until the
         # flush ends.
-        stages = list(reversed(self._planner.plan_stages(admission.composed_writes())))
-        if not stages:
-            admission.drain_planned()
-            return
-        concluding = trigger == "pre_commit"
-        continuation = NO_CONTINUATION if len(stages) == 1 else FlushContinuation()
-        first = True
-        while stages:
-            stage = stages.pop()
-            final = not stages
-            ownership = self.source_registry.planning_ownership(concluding=concluding and final)
-            try:
+        stages: list[FlushStage] = []
+        try:
+            stages.extend(reversed(self._planner.plan_stages(admission.composed_writes())))
+            if not stages:
+                admission.drain_planned()
+                return
+            concluding = trigger == "pre_commit"
+            continuation = NO_CONTINUATION if len(stages) == 1 else FlushContinuation()
+            first = True
+            while stages:
+                stage = stages.pop()
+                final = not stages
+                ownership = self.source_registry.planning_ownership(concluding=concluding and final)
                 plan = self._planner.settle_stage(
                     stage,
                     WritePlanningRequest(
@@ -559,25 +556,20 @@ class UnitOfWork:
                 del stage
                 if first:
                     admission.drain_planned()
-            except BaseException as failure:
-                stages.clear()
-                if not first:
-                    self._lifetime.doom(failure)
-                raise
-            first = False
-            try:
-                self._run_write_plan(
-                    plan,
-                    ownership=ownership,
-                    captures=not (concluding and final),
-                    continuation=None if final else continuation,
-                )
-            except BaseException as failure:
-                stages.clear()
-                self._lifetime.doom(failure)
-                raise
-            finally:
-                del plan
+                    first = False
+                try:
+                    self._run_write_plan(
+                        plan,
+                        ownership=ownership,
+                        captures=not (concluding and final),
+                        continuation=None if final else continuation,
+                    )
+                finally:
+                    del plan
+        except BaseException as failure:
+            stages.clear()
+            self._lifetime.doom(failure)
+            raise
 
     def _run_write_plan(
         self,

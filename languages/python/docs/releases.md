@@ -187,6 +187,13 @@ current item, send a statement per write; finish one entity before starting the 
 [Modeling](guide/02-modeling.md#relationships) says which relationships keep their
 order.
 
+**Breaking:** an error raised while a flush plans your writes now ends the transaction
+even when you catch it, as an error sending them already did: an update whose version can
+no longer advance (`version-exhausted`), or a close the transaction's instant cannot
+follow (`temporal-conflict`). Every later read or write raises `UsageError` with code
+`"transaction-rollback-only"`, and the transaction rolls back. An error a write verb
+raises at its call still leaves the transaction usable.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

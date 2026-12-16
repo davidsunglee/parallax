@@ -75,4 +75,6 @@ practice, not the source of these semantics.
 
 *Superseded in part (2026-12, [ADR 0105](0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)):*
 a span's writes now belong to one Write Batch rather than one mutation phase,
-which also gives them one Entity and distinct objects.
+which also gives them one Entity and distinct objects. A Temporal Conflict
+refused while planning now dooms its attempt, as any failure planning a flush
+does. The unread close is still judged at planning, before any statement.

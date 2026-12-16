@@ -331,10 +331,6 @@ impl<W> FlushStage<W> {
         }
     }
 
-    pub(super) fn writes(&self) -> impl Iterator<Item = &W> {
-        self.batches.iter().flat_map(|batch| &batch.writes)
-    }
-
     pub(super) fn writes_mut(&mut self) -> impl Iterator<Item = &mut W> {
         self.batches.iter_mut().flat_map(|batch| &mut batch.writes)
     }

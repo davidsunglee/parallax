@@ -303,7 +303,7 @@ async fn a_version_at_its_width_s_maximum_cannot_advance() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_last_advance_leaves_empty_amendments_and_deletions_available() {
+async fn at_the_maximum_an_advance_dooms_while_empty_amendments_and_deletions_survive() {
     for preference in [Concurrency::Optimistic, Concurrency::Locking] {
         let database = database().await;
         database
@@ -328,9 +328,33 @@ async fn the_last_advance_leaves_empty_amendments_and_deletions_available() {
             tx.amend(Ledger::if_version(1, wide.version()).edit(|_| {}))
                 .await?;
             tx.find(Ledger::all()).await?;
-            tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
-            let refused = tx.find(Account::all()).await.unwrap_err();
-            assert_eq!(refused.code(), "version-exhausted");
+            Ok::<_, AppError>(())
+        })
+        .await
+        .unwrap();
+        let refused = db
+            .transact(async |tx| {
+                let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+                tx.amend(ada.edit(|a| a.balance.set(money("1")))).await?;
+                let refused = tx.find(Account::all()).await.unwrap_err();
+                assert_eq!(refused.code(), "version-exhausted");
+                let doomed = tx.delete(&ada).await.unwrap_err();
+                assert_eq!(
+                    doomed.code(),
+                    "version-exhausted",
+                    "the refusal dooms the attempt"
+                );
+                Ok::<_, AppError>(())
+            })
+            .await;
+        assert_eq!(app_failure(refused), (USAGE, "version-exhausted"));
+        assert_eq!(
+            accounts(&database).await,
+            ["1 Ada 100.00 2147483647", "2 grace 250.50 1"]
+        );
+        db.transact(async |tx| {
+            let ada = tx.find(Account::filter(|a| a.id.eq(1))).one().await?;
+            let wide = tx.find(Ledger::all()).one().await?;
             tx.delete(&ada).await?;
             tx.delete(Ledger::if_version(1, wide.version())).await?;
             Ok::<_, AppError>(())

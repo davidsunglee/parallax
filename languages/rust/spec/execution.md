@@ -432,10 +432,7 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   facts, for a close the attempt's instant does not follow: a
   `TemporalConflict` with the entity, the object's key, the instant and the
   stored Transaction-Time start. Its code is `temporal-conflict`, of kind
-  `Conflict` and transient, and it carries no write effect. Core leaves an
-  attempt that refused one while planning usable; Rust dooms the attempt
-  wherever the conflict is raised, because the attempt's instant cannot
-  change, so nothing it could still do would commit the refused write.
+  `Conflict` and transient, and it carries no write effect.
 - `is_temporal_overlap()` marks a database failure as the temporal exclusion
   the binding names on the written table refusing an overlapping milestone.
   It stays the `Database` failure `database-statement-failed`, not

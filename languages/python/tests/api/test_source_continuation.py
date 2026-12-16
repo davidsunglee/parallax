@@ -327,7 +327,7 @@ _VERSION_WIDTHS = pytest.mark.parametrize(
 
 @_VERSION_WIDTHS
 @_STRATEGIES
-def test_a_source_continues_to_the_maximum_then_only_empty_edits_and_deletion_survive(
+def test_at_the_maximum_an_advance_dooms_while_empty_edits_and_deletion_survive(
     profile_run: Any, entity: type[Any], table: str, maximum: int, concurrency: _Concurrency
 ) -> None:
     db = _seeded(profile_run)
@@ -342,15 +342,25 @@ def test_a_source_continues_to_the_maximum_then_only_empty_edits_and_deletion_su
 
     db.transact(advance, concurrency=concurrency)
     assert _stored(db, entity) == ("last", "kept", maximum)
+    refusals: list[UsageError] = []
 
-    def remove(tx: TxnContext) -> None:
+    def overflow(tx: TxnContext) -> None:
         source = _read(tx, entity, "typed")
         tx.amend(source.edit(label=source.label))
-        with raises_code(UsageError, "version-exhausted"):
+        try:
             _flush(tx, entity)
-        tx.delete(source)
+        except UsageError as refusal:
+            refusals.append(refusal)
 
-    db.transact(remove, concurrency=concurrency)
+    with pytest.raises(UsageError) as doomed:
+        db.transact(overflow, concurrency=concurrency)
+    (refusal,) = refusals
+    assert refusal.code == "version-exhausted"
+    assert doomed.value.code == "transaction-rollback-only"
+    assert doomed.value.__cause__ is refusal
+    assert _stored(db, entity) == ("last", "kept", maximum)
+
+    db.transact(lambda tx: tx.delete(_read(tx, entity, "typed")), concurrency=concurrency)
     assert _stored(db, entity) is None
 
 

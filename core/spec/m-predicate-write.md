@@ -90,10 +90,9 @@ transaction leaves the selection to match.
 
 Preparation judges the write — its target, predicate, inheritance family,
 payload, and the attempt's lifetime — before anything buffered executes, and a
-refusal there executes nothing. A refusal planning the buffered writes' first
-stage fails the Flush and leaves them pending in a usable attempt, and a refusal
-settling a later stage, or a failure executing them, dooms the attempt before the
-predicate's statement is built (`m-unit-work` *Flush stages*). Once they
+refusal there executes nothing. A failure planning or executing the buffered
+writes dooms the attempt before the predicate's statement is built
+(`m-unit-work` *Abort*). Once they
 completed, a refusal building or auditing the predicate's own statement fails
 the Flush without dooming the attempt or returning the completed writes to the
 buffer, while a failure lowering, executing, or enforcing it dooms the attempt
