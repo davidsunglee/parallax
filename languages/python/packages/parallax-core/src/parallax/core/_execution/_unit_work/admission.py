@@ -83,8 +83,8 @@ class BufferOutcome(Enum):
     """What buffering one accepted item did to the buffer's pending inserts.
 
     Both values mean the item was buffered; a refused item raises instead.
-    ``CANCELLED_PENDING_INSERT`` reports a destructive keyed write that left
-    nothing of a still-unflushed insert of its object — the pair the flush
+    ``CANCELLED_PENDING_INSERT`` reports a destructive keyed write that
+    cancelled a still-unflushed insert of its object — the pair the flush
     emits nothing for — and nothing about SQL.
     """
 
@@ -130,10 +130,11 @@ class WriteAdmission:
       and otherwise stands apart after it, as a write of what the insert
       opens; a destructive write of a Non-Temporal or Transaction-Time-Only
       object cancels the pair and every write the insertion authorized beside
-      it. A Bitemporal opening composes the edits combining with it over its
-      coverage, an edit standing apart reaching only as far as it would have
-      composed there, and a write a read authorized changes the coverage that
-      read observed beside it
+      it, unless a write authored since follows the insert, when every one of
+      them stays and the destruction joins the latest. A Bitemporal opening
+      composes the edits combining with it over its coverage, an edit standing
+      apart reaching only as far as it would have composed there, and a write
+      a read authorized changes the coverage that read observed beside it
       (:class:`~parallax.core._execution._unit_work.write_items.ComposedBitemporalOpening`),
       while one beside any other pending insert of its family's key is refused;
     * writes claiming one non-temporal scope coalesce by the claim algebra
@@ -208,7 +209,7 @@ class WriteAdmission:
         keyed intent a held claim cannot absorb. The outcome reports whether
         ``item``, a destructive write leaving nothing of its object's
         still-pending insert and reaching no stored coverage past it,
-        cancelled that pair.
+        cancelled that pair, which no write authored since follows.
         """
         family = family_key(item.object_key, self._families)
         if is_licensed_by(item, InsertionAuthorized):
@@ -339,22 +340,41 @@ class WriteAdmission:
         ``position``, go once combined: at ``position`` where ``arriving`` need
         follow no write authored since, at ``arriving``'s own place where no
         write authored since had to follow the one at ``position``, or apart."""
-        writes = self._writes
-        last = len(writes) - 1
-        while writes[last] is None:
-            last -= 1
-        if last == position:
+        if self._last_live() == position:
             return "first"
-        positions = self._positions
-        if positions is None:
-            positions = self._positions = WritePositions()
-            for write in writes:
-                positions.append(NO_ACTIONS if write is None else self._order.actions(write))
+        positions = self._built_positions()
         if positions.last_performer(self._order.actions(arriving).follows) <= position:
             return "first"
         if positions.last_follower(positions.at(position).performs) <= position:
             return "second"
         return "both"
+
+    def _last_live(self) -> int:
+        """The position of the latest live slot, which the buffer has."""
+        writes = self._writes
+        last = len(writes) - 1
+        while writes[last] is None:
+            last -= 1
+        return last
+
+    def _built_positions(self) -> WritePositions:
+        """What each slot performs and follows, built on first use."""
+        positions = self._positions
+        if positions is None:
+            positions = self._positions = WritePositions()
+            for write in self._writes:
+                positions.append(NO_ACTIONS if write is None else self._order.actions(write))
+        return positions
+
+    def _is_followed(self, position: int) -> bool:
+        """Whether a write authored since the pending insert at ``position``
+        follows it for a reason other than writing its object."""
+        insert = self._writes[position]
+        assert insert is not None  # a pending insert is live
+        performs = self._order.actions(insert).performs
+        if not performs or self._last_live() == position:
+            return False
+        return self._built_positions().last_follower(performs) > position
 
     def _combine_at(
         self,
@@ -459,7 +479,9 @@ class WriteAdmission:
         the object's latest pending write: once a write of the insertion's
         stands apart after it, a later one joins that write instead, except
         that a destruction of a Non-Temporal or Transaction-Time-Only object
-        still cancels the insert and every write beside it.
+        still cancels the insert and every write beside it, unless a write
+        authored since follows the insert; it then joins its object's latest
+        pending write as a write of the row the insert opens.
         """
         if not is_licensed_by(item, InsertionAuthorized):
             return None
@@ -709,18 +731,28 @@ class WriteAdmission:
 
     def _fold_into_pending_insert(
         self, item: LicensedWrite[InsertionAuthorized], family: FamilyKey, position: int
-    ) -> BufferOutcome:
+    ) -> BufferOutcome | None:
         """Fold a write its insertion authorized into that insertion's
         still-pending Non-Temporal or Transaction-Time-Only insert at
         ``position``, which takes an amendment's values and is cancelled by
-        any destruction, which removes all of it. An amendment that a write
-        authored since keeps from combining with the insert stands apart after
-        it, claiming the row the insert stores."""
+        any destruction, which removes all of it, unless a write authored
+        since follows the insert. An amendment that a write authored since
+        keeps from combining with the insert, or a destruction of an insert
+        that one follows, stands apart after it, claiming the row the insert
+        stores; ``None`` where the destruction joins the write of that row
+        standing apart already, by the claim both hold."""
         composition = self._registry.apply_insertion_composition(
             item.object_key, arriving=item, proposed_opening=None
         )
         if composition is InsertionComposition.CANCELLED:
-            return self._cancel_opening(family, position)
+            if not self._is_followed(position):
+                return self._cancel_opening(family, position)
+            # Only a Non-Temporal insert does anything a write follows.
+            assert not self._is_temporal(item.target)
+            if item.claim_scope is not None:
+                return None
+            self._append(self._registry.apart_from_opening(item), family)
+            return BufferOutcome.BUFFERED
         base = self._writes[position]
         # Only a Bitemporal opening composes, so this slot holds the insert
         # itself, which the amendment leaves an insert.
