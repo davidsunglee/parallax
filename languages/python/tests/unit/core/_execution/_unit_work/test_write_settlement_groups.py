@@ -58,6 +58,7 @@ from tests._support.planner_probes import (
     admitted_writes,
     deferred_ranges,
     observed_buffer,
+    plan_flush,
     plan_steps,
     unobserved_write,
 )
@@ -96,13 +97,14 @@ def _finalize(
     concurrency: ConcurrencyPreference = "optimistic",
     instant: TransactionInstant = _INSTANT,
 ) -> WritePlan:
-    return build_write_planner(bound_model(model)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(model)),
+        buffered,
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant,
             preference=concurrency,
-            composed_writes=buffered,
-        )
+        ),
     )
 
 
@@ -242,11 +244,12 @@ def test_writes_of_distinct_objects_share_groups_of_at_most_the_group_bound(
             assert group.steps is group.writes[0].steps
 
 
-def test_a_repeated_object_starts_the_next_group_however_far_below_the_bound() -> None:
-    # Object 1 again after `_LIMIT - 1` writes: its group closes one short of
-    # the bound, and the next fills to the bound before the rest. The writes
-    # reach the planner as admitted, without admission coalescing the later
-    # write of object 1 into the earlier one.
+def test_a_repeated_object_runs_in_a_later_stage_after_every_write_its_batch_takes() -> None:
+    # Object 1 again after `_LIMIT - 1` writes: it joins no batch holding the
+    # object, so it opens one of its own, which starts the flush's next stage,
+    # while every later write of another object joins the first batch. The
+    # writes reach the planner as admitted, without admission coalescing the
+    # later write of object 1 into the earlier one.
     keys = [*range(1, _LIMIT), 1, *range(_LIMIT, 2 * _LIMIT)]
     preparation = write_preparation_of(_WALLET)
     buffer = [
@@ -256,8 +259,11 @@ def test_a_repeated_object_starts_the_next_group_however_far_below_the_bound() -
         for index, key in enumerate(keys)
     ]
     plan = _finalize(buffer, _WALLET)
-    assert _sizes(plan) == [_LIMIT - 1, _LIMIT, 1]
-    assert [key for step in plan_steps(plan) for key in _keys(step)] == keys
+    assert _sizes(plan) == [_LIMIT, _LIMIT - 1, 1]
+    assert [key for step in plan_steps(plan) for key in _keys(step)] == [
+        *range(1, 2 * _LIMIT),
+        1,
+    ]
 
 
 def test_a_group_runs_every_writes_non_insert_steps_before_any_of_their_inserts() -> None:
@@ -510,9 +516,11 @@ def test_consecutive_deferred_writes_share_spans_of_at_most_32(
     assert _sizes(planned(objects)) == [f"span of {count}" for count in spans]
 
 
-def test_a_span_never_skips_a_group_of_another_entity_or_a_write_bound_at_planning() -> None:
+def test_a_span_stays_in_its_batch_and_never_skips_a_write_bound_at_planning() -> None:
+    # The later writes of the first Entity join its batch across the other
+    # Entity's write, so their spans form there.
     another = shared_plan([*_fragmented(1), *_fragmented(1, entity=ShareDoc), *_fragmented(2, 3)])
-    assert _sizes(another) == ["span of 1", "span of 1", "span of 2"]
+    assert _sizes(another) == ["span of 3", "span of 1"]
     planned = shared_plan([*_fragmented(1), _inside(4), *_fragmented(2, 3)])
     assert _sizes(planned) == ["span of 1", 1, "span of 2"]
 
@@ -555,7 +563,7 @@ def test_deferred_writes_of_each_temporal_shape_form_spans_of_their_own() -> Non
     ],
     ids=["bitemporal", "transaction-time-only"],
 )
-def test_a_span_never_crosses_a_mutation_phase(
+def test_a_span_never_crosses_a_batch(
     model: Metamodel,
     deferred: Callable[[], list[AdmittedWrite]],
     concurrency: ConcurrencyPreference,
@@ -588,11 +596,12 @@ def test_optimistic_transaction_time_only_terminations_fill_groups_to_the_group_
     assert [(span.start, span.stop) for span in _groups(plan)[0].effect_spans] == [(0, _LIMIT)]
 
 
-def test_a_repeated_termination_target_starts_the_next_group() -> None:
+def test_a_repeated_termination_target_runs_after_its_batch_in_a_later_stage() -> None:
     # Reaching the planner as admitted, the later termination of object 1 is
-    # not composed into the earlier one.
+    # not composed into the earlier one. The earlier replaced the milestone
+    # its caller stated, so the later reads the coverage it continues from.
     plan = _finalize(_terminations(1, 2, 1, 3), _BALANCE)
-    assert _sizes(plan) == [2, 2]
+    assert _sizes(plan) == [3, "span of 1"]
 
 
 @pytest.mark.parametrize(

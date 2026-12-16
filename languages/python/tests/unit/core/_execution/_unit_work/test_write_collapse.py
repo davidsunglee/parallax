@@ -9,9 +9,9 @@ from parallax.conformance import models
 from parallax.core._execution._planning import build_write_planner
 from parallax.core._execution._unit_work.write_collapse import collapse_writes
 from parallax.core._execution._unit_work.write_items import (
-    InsertBatch,
+    CollapsedInsert,
+    CollapsedWrite,
     UnversionedLocked,
-    UnversionedWriteBatch,
     is_licensed_by,
 )
 from parallax.core.internal import inheritance
@@ -48,7 +48,12 @@ from parallax.descriptor import _records
 from tests._support.bindings import bound_model
 from tests._support.clock_probes import inert_instant
 from tests._support.lowering_probes import lowered_steps
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY, observed_buffer, plan_steps
+from tests._support.planner_probes import (
+    TEST_ACTOR_IDENTITY,
+    observed_buffer,
+    plan_flush,
+    plan_steps,
+)
 from tests.unit._corpus_model_support import formed
 from tests.unit._document_layout_support import PERSON, columns_model, document_model
 
@@ -137,13 +142,14 @@ def _flush_and_lower_steps(
     """Plan ``buffer`` with the production wiring, then lower each planned step
     through ``payloads``."""
     instant = inert_instant()
-    plan = build_write_planner(bound_model(model)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(model)),
+        observed_buffer(buffer, model, None),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant,
             preference="locking",
-            composed_writes=observed_buffer(buffer, model, None),
-        )
+        ),
     )
     return list(lowered_steps(plan_steps(plan), payloads, model, POSTGRES))
 
@@ -253,7 +259,7 @@ def test_insert_runs_use_the_admitted_target_and_preserve_row_order(
     assert len(result) == (1 if collapses else 3)
     if collapses:
         (batch,) = result
-        assert isinstance(batch, InsertBatch)
+        assert isinstance(batch, CollapsedInsert)
         position = inheritance.inheritance_facet_of(model).entity(entity.identity)
         assert position is not None
         assert tuple(row.cell(position.primary_key.identity) for row in batch.instruction.rows) == (
@@ -300,14 +306,14 @@ def test_unversioned_runs_preserve_whole_run_membership(
         tuple(
             len(item.instruction.rows)
             for item in result
-            if isinstance(item, UnversionedWriteBatch) or is_licensed_by(item, UnversionedLocked)
+            if isinstance(item, CollapsedWrite) or is_licensed_by(item, UnversionedLocked)
         )
         == sizes
     )
     assert tuple(
         row.cell(AttributeIdentity(entity.identity, "id"))
         for item in result
-        if isinstance(item, UnversionedWriteBatch) or is_licensed_by(item, UnversionedLocked)
+        if isinstance(item, CollapsedWrite) or is_licensed_by(item, UnversionedLocked)
         for row in item.instruction.rows
     ) == tuple(row["id"] for row in rows)
 
@@ -335,7 +341,7 @@ def test_uniform_updates_exclude_the_inherited_addressing_key(
         for key in (3, 1)
     ]
     (batch,) = collapse_writes(model, observed_buffer(writes, model, None))
-    assert isinstance(batch, UnversionedWriteBatch)
+    assert isinstance(batch, CollapsedWrite)
     assert tuple(key.primary_key for key in batch.object_keys) == ((("id", 3),), (("id", 1),))
 
 

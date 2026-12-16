@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Generator, Hashable, Iterable
+from collections.abc import Collection, Generator, Hashable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -89,7 +89,11 @@ class WriteGroup:
 
     @classmethod
     def from_writes(
-        cls, writes: Iterable[SettledWrite], *, effect_shape: EffectShapeOf
+        cls,
+        writes: Iterable[SettledWrite],
+        *,
+        effect_shape: EffectShapeOf,
+        batch_starts: Collection[int] = (),
     ) -> WriteGroup:
         """The group of ``writes``: every write's effects laid out shape by
         shape, then every write's inserts, each write's own order kept within
@@ -100,8 +104,11 @@ class WriteGroup:
         latest block of its shape unless that block precedes the block holding
         its own write's previous effect, in which case it opens a later block
         of that shape. An effect of no shape stands alone as a barrier that no
-        later effect is moved across. Each block of two or more becomes an
-        :class:`EffectSpan`.
+        later effect is moved across, and so does the start of a batch: the
+        write at each position ``batch_starts`` names joins no block an
+        earlier batch opened, so no effect moves ahead of a write it must
+        follow. Inserts join no block, so inserts of distinct batches stay
+        adjacent. Each block of two or more becomes an :class:`EffectSpan`.
 
         ``writes`` is consumed as it yields, and a second is asked for only
         once the first is in hand. Where it or the layout fails, the writes
@@ -119,8 +126,10 @@ class WriteGroup:
             if following is None:
                 return cls((write,), write.steps)
             assembly = _Layout(effect_shape)
+            position = 0
             while write is not None:
-                assembly.add(write)
+                assembly.add(write, starts_batch=position in batch_starts)
+                position += 1
                 write, following = following, None
                 if write is None:
                     write = next(source, None)
@@ -150,9 +159,11 @@ class _Layout:
         self._open: dict[Hashable, int] = {}
         self._inserts: list[PlannedStep] = []
 
-    def add(self, write: SettledWrite) -> None:
+    def add(self, write: SettledWrite, *, starts_batch: bool) -> None:
         self.writes.append(write)
         blocks, shapes, opened = self._blocks, self._shapes, self._open
+        if starts_batch:
+            opened.clear()
         previous = -1
         step: PlannedStep | None = None
         try:

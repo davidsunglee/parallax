@@ -1,0 +1,35 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-concurrency, scenario, target-write, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: the two updates of product 1 settle in separate stages of one flush, which shows in the version they leave (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: swapped
+      write:
+        - mutation: amend
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: S }
+          ifVersion: 1
+        - mutation: amend
+          entity: parallax.compatibility.Product
+          row: { id: 2, sku: A }
+          ifVersion: 1
+        - mutation: amend
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: B }
+          ifVersion: 1
+      note: both updates of product 1 state the version that stood before the flush; they stay separate, and the second continues through the version the first advanced to
+then:
+  units:
+    swapped: { outcome: committed }
+  tableState:
+    px:
+      product:
+        - { id: 1, sku: B, label: one, version: 3 }
+        - { id: 2, sku: A, label: two, version: 2 }

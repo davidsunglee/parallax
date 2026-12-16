@@ -38,3 +38,9 @@ turn a stale caller's mismatch into a silent success. Reporting the driver's
 vendor-dependent count would give one public verb two meanings. Recovering the
 count from lifecycle events or a separate ledger would make an observation
 channel a result channel.
+
+*Superseded in part (2026-12, [ADR 0105](0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)):*
+a removal-dependent insertion no longer starts a region of its own: it follows
+the removal of its object as any second write of an object does. A caller-stated
+condition still stays literal across flushes; within one flush, a later stage's
+write continues it through what an earlier stage changed.

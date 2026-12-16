@@ -459,6 +459,14 @@ class SourceRegistry:
         (:meth:`~parallax.core._execution._unit_work._write_ownership.WriteOwnership.resolve_insertion_authorized_write`)."""
         return self._ownership.resolve_insertion_authorized_write(write)
 
+    def apart_from_opening(
+        self, write: LicensedWrite[InsertionAuthorized]
+    ) -> LicensedWrite[InsertionAuthorized]:
+        """``write`` with the claim scope its still-pending insertion's row
+        takes once stored
+        (:meth:`~parallax.core._execution._unit_work._write_ownership.WriteOwnership.apart_from_opening`)."""
+        return self._ownership.apart_from_opening(write)
+
     def has_admitted_insertion(self, target: ObjectKey) -> bool:
         """Whether this attempt admitted an insertion of ``target`` at all,
         whether or not any insertion of it still stands."""

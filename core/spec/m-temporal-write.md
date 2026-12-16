@@ -267,7 +267,7 @@ which opens no gap only to destroy it.
 Writes of one object over **disjoint** windows — adjacent ones included — are
 separate operations, each with its own condition: a caller's `ifTxStart` at its
 own `validFrom`, or the rectangle an observed source read. Both starts may lie
-inside one stored rectangle. Pending together, they execute as one range that
+inside one stored rectangle. Pending together and combined, they execute as one range that
 inactivates each rectangle once and opens each operation's pieces inside its own
 window; every rectangle holding a caller's start is inactivated first, in the
 order the callers stated them — a row the attempt opened and revises in place
@@ -283,7 +283,7 @@ Final:  [January, February) | [February, April) first amendment
 ```
 
 When a flush — a read's, or a predicate-selected write's (`m-unit-work`
-*Buffered, batched, ordered writes*) — completes the earlier operation before
+*Authored write order*) — completes the earlier operation before
 the later one is admitted, the later one binds to the coverage its window
 reaches when its turn comes, and finds the rectangles the earlier one opened at
 the attempt's own `txInstant`. A caller's `ifTxStart` is judged literally
@@ -293,7 +293,11 @@ caller's precondition. An observed source continues through the rectangles the
 earlier operation derived from what it read (`m-unit-work` *Observation
 ownership and lifetime*), and the later operation revises or removes those
 rectangles like any the attempt opened, so the attempt adds no history of its
-own.
+own. Two operations pending together that authored order keeps apart
+(`m-unit-work` *Where a combined write stands*) settle in successive stages of
+one flush instead: the later binds as above, except that its caller's
+`ifTxStart` continues through a rectangle the earlier one inactivated
+(`m-unit-work` *Flush stages*).
 
 **Concurrent creation in gaps.** The existing-row guards and shared locks above
 protect rows that exist when the flush reads them; they do not coordinate a

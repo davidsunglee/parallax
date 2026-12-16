@@ -1,0 +1,71 @@
+model: models/temporal-authored-index.yaml
+tags: [m-unit-work, m-temporal-write, m-concurrency, bitemporal, temporal, scenario, target-write, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: each target amendment reads its coverage inside the flush, and the later amendment of assignment 1 settles in a later stage of it (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: optimistic
+  scenario:
+    - uow: touched
+      write:
+        - mutation: amend
+          entity: parallax.compatibility.Assignment
+          row: { id: 1, code: P }
+          ifTxStart: "2024-01-01T00:00:00.000000Z"
+          validFrom: "2024-02-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          entity: parallax.compatibility.Assignment
+          row: { id: 2, code: Q }
+          ifTxStart: "2024-03-01T00:00:00.000000Z"
+          validFrom: "2024-03-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          entity: parallax.compatibility.Assignment
+          row: { id: 1, label: late }
+          ifTxStart: "2024-01-01T00:00:00.000000Z"
+          validFrom: "2024-02-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+      note: "assignment 2 may take the code assignment 1 releases, and assignment 1 then the one assignment 2 releases, so assignment 1's amendments stay separate; the later states the earlier's window and starts in the row the earlier opened, so its stated January start continues through that row"
+    - uow: untouched
+      write:
+        - mutation: amend
+          entity: parallax.compatibility.Assignment
+          row: { id: 1, code: R }
+          ifTxStart: "2024-11-01T00:00:00.000000Z"
+          validFrom: "2024-03-01T00:00:00.000000Z"
+          at: "2024-12-01T00:00:00.000000Z"
+        - mutation: amend
+          entity: parallax.compatibility.Assignment
+          row: { id: 2, code: S }
+          ifTxStart: "2024-11-01T00:00:00.000000Z"
+          validFrom: "2024-03-01T00:00:00.000000Z"
+          at: "2024-12-01T00:00:00.000000Z"
+        - mutation: amendUntil
+          entity: parallax.compatibility.Assignment
+          row: { id: 1, label: early }
+          ifTxStart: "2024-01-01T00:00:00.000000Z"
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-03-01T00:00:00.000000Z"
+          at: "2024-12-01T00:00:00.000000Z"
+      note: "the later amendment of assignment 1 states a window the earlier one does not reach, starting in its January rectangle, so it is still judged against its stated start, at which that rectangle no longer stands; the flush fails and nothing it did stands"
+then:
+  units:
+    touched: { outcome: committed }
+    untouched:
+      outcome: rolledBack
+      flushFailure: { at: commit, entity: parallax.compatibility.Assignment, key: { id: 1 }, shortfall: failedPrecondition }
+  tableState:
+    px:
+      assignment:
+        - { id: 1, code: Y, label: first, rate: 100, from_z: "2024-01-01T00:00:00.000000Z", thru_z: "2024-06-01T00:00:00.000000Z", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+        - { id: 1, code: Y, label: first, rate: 100, from_z: "2024-01-01T00:00:00.000000Z", thru_z: "2024-02-01T00:00:00.000000Z", in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 1, code: P, label: late, rate: 100, from_z: "2024-02-01T00:00:00.000000Z", thru_z: "2024-06-01T00:00:00.000000Z", in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 2, code: Y, label: second, rate: 200, from_z: "2024-03-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-03-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+        - { id: 2, code: Q, label: second, rate: 200, from_z: "2024-03-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }

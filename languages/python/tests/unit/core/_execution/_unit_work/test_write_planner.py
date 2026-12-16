@@ -1,6 +1,6 @@
-"""``WritePlanner.finalize`` — the primary neutral seam (m-unit-work, Docker-free).
+"""``WritePlanner`` — the primary neutral seam (m-unit-work, Docker-free).
 
-``WritePlanner.finalize(WritePlanningRequest) -> WritePlan`` is the entire
+``WritePlanner.plan_stages`` and ``WritePlanner.settle_stage`` are the entire
 caller-visible planning surface: no caller sequences coalescing, batching,
 ordering, temporal expansion, observation validation, instant acquisition, or
 provenance decoration by hand. A caller does resolve the observation a write
@@ -10,9 +10,8 @@ SAME production wiring ``parallax.core._execution._planning.build_write_planner`
 builds — asserting complete ``PlannedStep`` shapes and plan-wide ordering,
 never a private stage function. Statements a corpus case states are that
 case's golden; what stays here is what a step shape shows and a statement
-cannot: claims per observed state, dependency ordering over the descriptor
-graph, elision, batching barriers (`m-unit-work`), and temporal in-place
-adjacency.
+cannot: claims per observed state, authored order and the batches a write
+may join, elision, and temporal in-place adjacency.
 """
 
 from __future__ import annotations
@@ -36,9 +35,7 @@ from parallax.core._execution._unit_work.preparation import (
 )
 from parallax.core._execution._unit_work.write_items import (
     ComposedWrite,
-    KeyedInsert,
     LicensedWrite,
-    PostRemovalInsert,
     StateObserved,
     UnversionedLocked,
     is_licensed_by,
@@ -84,7 +81,6 @@ from parallax.core.internal.planned_step.steps import (
     PlannedUpdate,
     ResolvedMutationSelection,
 )
-from parallax.core.internal.relationship import _compile as relationship_compile
 from parallax.core.internal.unit_work import (
     AdmittedWrite,
     KeyedWriteInstruction,
@@ -105,6 +101,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     object_source,
     observed_buffer,
+    plan_flush,
     plan_steps,
     retained_observation,
     settled_writes,
@@ -143,13 +140,14 @@ def _plan(
     concurrency: ConcurrencyPreference = "locking",
     tx_instant: TransactionInstant | None = None,
 ) -> WritePlan:
-    return build_write_planner(bound_model(model)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(model)),
+        observed_buffer(buffer, model, observations),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=tx_instant if tx_instant is not None else _INSTANT,
             preference=concurrency,
-            composed_writes=observed_buffer(buffer, model, observations),
-        )
+        ),
     )
 
 
@@ -227,10 +225,6 @@ def _claimed(
     return dataclasses.replace(claimed, authority=UnversionedLocked((first, *others)))
 
 
-def _shape(plan: WritePlan) -> list[tuple[str, str]]:
-    return [(_step_mutation(step), _step_entity(step)) for step in plan_steps(plan)]
-
-
 # --------------------------------------------------------------------------- #
 # Coalesce (m-unit-work "Same-transaction write coalescing").                 #
 # --------------------------------------------------------------------------- #
@@ -304,12 +298,11 @@ def test_writes_of_two_observed_states_of_one_object_stay_independent() -> None:
     assert len(plan_steps(plan)) == 2
 
 
-def test_a_second_state_of_one_object_does_not_close_the_first_states_claim() -> None:
-    # An object's claims are open per observed STATE, so a write of one state
-    # standing between two writes of another leaves their claim exactly where it
-    # was: the verb admitted the third write as a merge into the first, and
-    # emitting it separately would gate two statements on one generation — the
-    # second of which no read ever saw current.
+def test_a_write_of_a_state_after_another_states_write_continues_from_both() -> None:
+    # A write of one object joins only the object's latest pending write, so a
+    # write of the first state authored after a write of another stays apart
+    # from the first and runs last, continuing from the version the flush's
+    # earlier writes advanced that state to rather than gating twice on it.
     earlier = VersionObservation(observed_version=4)
     later = VersionObservation(observed_version=5)
     first = _observed(
@@ -324,11 +317,13 @@ def test_a_second_state_of_one_object_does_not_close_the_first_states_claim() ->
         earlier,
     )
     plan = _plan([first, interleaved, third], _ACCOUNT, concurrency="optimistic")
-    merged, standing = plan_steps(plan)
-    assert isinstance(merged, PlannedUpdate)
-    assert isinstance(standing, PlannedUpdate)
-    assert _assignment_values(merged) == {"balance": Decimal("175.00"), "version": 5}
-    assert _assignment_values(standing) == {"owner": "Grace", "version": 6}
+    steps = plan_steps(plan)
+    assert all(isinstance(step, PlannedUpdate) for step in steps)
+    assert [_assignment_values(cast("PlannedUpdate", step)) for step in steps] == [
+        {"balance": Decimal("125.00"), "version": 5},
+        {"owner": "Grace", "version": 6},
+        {"balance": Decimal("175.00"), "version": 7},
+    ]
 
 
 def test_writes_of_one_unversioned_row_merge_into_one_step() -> None:
@@ -393,39 +388,15 @@ def test_an_unversioned_batch_keeps_each_rows_object_and_distinct_evidence_in_fi
     )
 
 
-def test_an_insert_that_follows_a_removal_is_a_barrier_no_batch_spans() -> None:
-    # Three adjacent inserts would batch into one statement, but the second must
-    # follow everything authored before it, so it closes the first's run and
-    # opens a region the third orders with.
-    inserts = [
-        KeyedInsert(
-            _prepared_keyed(
-                KeyedWriteInstruction(
-                    "insert", "Wallet", {"id": key, "owner": "Ada", "balance": Decimal("1.00")}
-                ),
-                _WALLET,
-            ),
-            corpus_object_key("Wallet", ("id", key)),
-        )
-        for key in (1, 2, 3)
-    ]
-    batched = _finalized(inserts, _WALLET)
-    (step,) = plan_steps(batched)
-    assert len(_insert_rows(step)) == 3
-    first, second, third = inserts
-    plan = _finalized([first, PostRemovalInsert(second), third], _WALLET)
-    steps = plan_steps(plan)
-    assert [[row["id"] for row in _insert_rows(step)] for step in steps] == [[1], [2], [3]]
-
-
 def _finalized(composed: Sequence[ComposedWrite], model: Metamodel) -> WritePlan:
-    return build_write_planner(bound_model(model)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(model)),
+        composed,
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=_INSTANT,
             preference="optimistic",
-            composed_writes=composed,
-        )
+        ),
     )
 
 
@@ -449,12 +420,34 @@ def test_insert_then_multiple_updates_fold_into_one_insert() -> None:
 # --------------------------------------------------------------------------- #
 # Dependency ordering (foreign-key parents-before-children).                  #
 # --------------------------------------------------------------------------- #
-def test_inserts_order_parents_before_children() -> None:
+def test_inserts_keep_authored_order_parents_first() -> None:
     buffer: list[_TestAdmittedWrite] = [
+        KeyedWriteInstruction(
+            "insert",
+            "Order",
+            {
+                "id": 1,
+                "name": "N",
+                "qty": 1,
+                "price": Decimal("1.0"),
+                "active": True,
+                "orderedOn": dt.date(2024, 1, 1),
+            },
+        ),
         KeyedWriteInstruction("insert", "OrderStatus", {"id": 100, "orderId": 1, "code": "new"}),
         KeyedWriteInstruction(
             "insert", "OrderTag", {"id": 1000, "orderId": 1, "label": "x", "priority": 1}
         ),
+        KeyedWriteInstruction(
+            "insert", "OrderItem", {"id": 10, "orderId": 1, "sku": "A", "quantity": 1}
+        ),
+    ]
+    plan = _plan(buffer, _ORDERS)
+    assert _entities(plan) == ["Order", "OrderStatus", "OrderTag", "OrderItem"]
+
+
+def test_a_child_insert_authored_before_its_parent_stays_before_it() -> None:
+    buffer: list[_TestAdmittedWrite] = [
         KeyedWriteInstruction(
             "insert", "OrderItem", {"id": 10, "orderId": 1, "sku": "A", "quantity": 1}
         ),
@@ -471,37 +464,51 @@ def test_inserts_order_parents_before_children() -> None:
             },
         ),
     ]
-    plan = _plan(buffer, _ORDERS)
-    assert _entities(plan) == ["Order", "OrderItem", "OrderStatus", "OrderTag"]
+    assert _entities(_plan(buffer, _ORDERS)) == ["OrderItem", "Order"]
 
 
-def test_deletes_order_children_before_parents() -> None:
+def test_a_child_insert_joins_an_earlier_batch_only_after_its_parent() -> None:
+    def item(key: int, order: int) -> KeyedWriteInstruction:
+        return KeyedWriteInstruction(
+            "insert", "OrderItem", {"id": key, "orderId": order, "sku": "A", "quantity": 1}
+        )
+
+    def order(key: int) -> KeyedWriteInstruction:
+        return KeyedWriteInstruction(
+            "insert",
+            "Order",
+            {
+                "id": key,
+                "name": "N",
+                "qty": 1,
+                "price": Decimal("1.0"),
+                "active": True,
+                "orderedOn": dt.date(2024, 1, 1),
+            },
+        )
+
+    plan = _plan([order(1), item(10, 1), order(2), item(20, 2)], _ORDERS)
+    assert [[row["id"] for row in _insert_rows(step)] for step in plan_steps(plan)] == [
+        [1, 2],
+        [10, 20],
+    ]
+
+
+def test_deletes_keep_authored_order() -> None:
     buffer: list[_TestAdmittedWrite] = [
-        KeyedWriteInstruction("delete", "Order", {"id": 1}),
-        KeyedWriteInstruction("delete", "OrderItem", {"id": 10}),
         KeyedWriteInstruction("delete", "OrderStatus", {"id": 100}),
+        KeyedWriteInstruction("delete", "OrderItem", {"id": 10}),
+        KeyedWriteInstruction("delete", "Order", {"id": 1}),
     ]
     plan = _plan(buffer, _ORDERS)
     assert _entities(plan) == ["OrderStatus", "OrderItem", "Order"]
 
 
-def test_one_to_one_relationships_contribute_no_fk_edge() -> None:
-    # Person <-> Passport are both one-to-one: neither the many-to-one nor the
-    # one-to-many edge fires, so ranking falls back to the accepted model's own
-    # canonical Entity order.
-    buffer: list[_TestAdmittedWrite] = [
-        KeyedWriteInstruction("insert", "Person", {"id": 1, "name": "A"}),
-        KeyedWriteInstruction("insert", "Passport", {"id": 2, "personId": 1, "number": "X"}),
-    ]
-    plan = _plan(buffer, _PERSON)
-    assert _entities(plan) == ["Passport", "Person"]
-
-
 def test_a_defining_many_to_one_orders_its_source_after_its_target() -> None:
     # No corpus model declares a defining `many-to-one` (each is authored from
     # the `one-to-many` side with a reverse peer), so the source-holds-the-key
-    # direction is proven over a hand-built model. Canonical Entity order puts
-    # `Alpha` first; the FK edge overrides it.
+    # direction is proven over a hand-built model: the second child insert
+    # follows the parent insert authored before it, so it cannot join the first.
     parent = identity("Zeta")
     child = identity("Alpha")
     model = form_metamodel(
@@ -525,51 +532,12 @@ def test_a_defining_many_to_one_orders_its_source_after_its_target() -> None:
         )
     )
     buffer: list[_TestAdmittedWrite] = [
-        KeyedWriteInstruction("insert", "Alpha", {"id": 1, "zetaId": 2}),
+        KeyedWriteInstruction("insert", "Alpha", {"id": 1, "zetaId": 5}),
         KeyedWriteInstruction("insert", "Zeta", {"id": 2}),
+        KeyedWriteInstruction("insert", "Alpha", {"id": 3, "zetaId": 2}),
     ]
-    assert _entities(_plan(buffer, model)) == ["Zeta", "Alpha"]
-
-
-def test_ordering_reads_the_ranks_its_model_compiled_and_derives_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Ranks are the Relationship Facet's, compiled with the model, so no flush
-    # derives them again. Updates keep authored order.
-    planner = build_write_planner(bound_model(_ORDERS))
-
-    def refuse(*_: object) -> list[int]:
-        raise AssertionError("a flush derived referential ranks")
-
-    monkeypatch.setattr(relationship_compile, "_referential_ranks", refuse)
-    buffer: list[_TestAdmittedWrite] = [
-        KeyedWriteInstruction(
-            "insert", "OrderItem", {"id": 10, "orderId": 1, "sku": "A", "quantity": 1}
-        ),
-        KeyedWriteInstruction("amend", "OrderItem", {"id": 11, "quantity": 5}),
-        KeyedWriteInstruction("delete", "OrderStatus", {"id": 100}),
-        KeyedWriteInstruction(
-            "insert", "OrderTag", {"id": 7, "orderId": 1, "label": "x", "priority": 1}
-        ),
-    ]
-    request = WritePlanningRequest(
-        actor_identity=TEST_ACTOR_IDENTITY,
-        transaction_instant=_INSTANT,
-        preference="locking",
-        composed_writes=observed_buffer(buffer, _ORDERS, None),
-    )
-    first = planner.finalize(request)
-    second = planner.finalize(request)
-    assert (
-        _shape(first)
-        == _shape(second)
-        == [
-            ("insert", "OrderItem"),
-            ("insert", "OrderTag"),
-            ("update", "OrderItem"),
-            ("delete", "OrderStatus"),
-        ]
-    )
+    plan = _plan(buffer, model)
+    assert _entities(plan) == ["Alpha", "Zeta", "Alpha"]
 
 
 def test_an_instruction_naming_an_undeclared_entity_is_a_planning_error() -> None:
@@ -950,7 +918,7 @@ def test_a_known_no_op_between_two_uniform_updates_does_not_prevent_their_batch(
     assert _key_values(step) == ((1,), (3,))
 
 
-def test_batching_never_regroups_across_an_intervening_different_entity() -> None:
+def test_an_insert_joins_its_entitys_batch_across_an_unrelated_insert() -> None:
     buffer: list[_TestAdmittedWrite] = [
         KeyedWriteInstruction(
             "insert", "Wallet", {"id": 1, "owner": "Ada", "balance": Decimal("1.00")}
@@ -964,15 +932,13 @@ def test_batching_never_regroups_across_an_intervening_different_entity() -> Non
         DescriptorMetamodel(entities=(*_MODELS["wallet"].entities, *_MODELS["person"].entities))
     )
     plan = _plan(buffer, model)
-    # Dependency ordering groups all inserts together, but the two Wallet rows
-    # were NEVER adjacent in BUFFER order (Person interrupted the run), so they
-    # stay two separate single-row instructions rather than merging into one.
-    wallet_steps = [
-        step
+    # The second Wallet must follow nothing the Person insert does, so it joins
+    # the first Wallet's batch, and the two rows share one statement.
+    assert [
+        (step.entity.name, [row["id"] for row in _insert_rows(step)])
         for step in plan_steps(plan)
-        if isinstance(step, PlannedInsert) and step.entity.name == "Wallet"
-    ]
-    assert len(wallet_steps) == 2
+        if isinstance(step, PlannedInsert)
+    ] == [("Wallet", [1, 2]), ("Person", [99])]
 
 
 def test_batching_never_merges_a_row_carrying_a_recorded_observation() -> None:
@@ -1038,15 +1004,14 @@ def test_planning_captures_the_transaction_instant_only_for_surviving_temporal_w
 
 # --------------------------------------------------------------------------- #
 # Temporal in-place expansion (ADR 0045): a write's close and its successors  #
-# stay at the mutation's already-decided position, between the phases around  #
-# it, through the SAME ordering + settling pipeline as everything else; only  #
-# its own Write Group's other objects come between them (ADR 0076).           #
+# stay at the write's authored position, through the SAME placement and       #
+# settling pipeline as everything else; only its own Write Group's later      #
+# updates and deletes come between its close and its successors.              #
 # --------------------------------------------------------------------------- #
 def test_a_bounded_bitemporal_update_expands_in_place_between_unrelated_writes() -> None:
-    # Dependency ordering buckets by verb (inserts, then updates, then
-    # deletes) within one region, so an unrelated INSERT and an unrelated
-    # DELETE naturally flank the temporal UPDATE bucket — exactly the position
-    # its close-and-successors run must occupy as one indivisible write.
+    # The Wallet insert's group takes no write of an existing object, so the
+    # close follows it; the unrelated Wallet delete joins the close's group and
+    # runs before the successors, which depend on nothing it does.
     position_update = KeyedWriteInstruction(
         "amend",
         "Position",
@@ -1072,12 +1037,8 @@ def test_a_bounded_bitemporal_update_expands_in_place_between_unrelated_writes()
         tx_instant=instant_at("2024-06-01T00:00:00+00:00"),
     )
     kinds = [_step_mutation(step) for step in plan_steps(plan)]
-    assert kinds[0] == "insert"
-    assert kinds[-1] == "delete"
-    middle = kinds[1:-1]
-    assert middle[0] == "close"
-    assert all(k == "insert" for k in middle[1:])
-    assert len(middle) >= 2  # a close plus at least one chained successor
+    assert kinds[:3] == ["insert", "close", "delete"]
+    assert kinds[3:] and all(kind == "insert" for kind in kinds[3:])
 
 
 def _position_value_and_valid_time(step: PlannedStep) -> list[tuple[object, ...]]:
@@ -1170,7 +1131,7 @@ def _bitemporal_observation() -> StateObservation:
 
 # --------------------------------------------------------------------------- #
 # The prepared path resolves its targets by reference: every write reaching   #
-# `finalize` carries exact target Metadata, so no flush pays an entity-       #
+# settlement carries exact target Metadata, so no flush pays an entity-     #
 # spelling scan.                                                              #
 # --------------------------------------------------------------------------- #
 def test_a_prepared_finalize_resolves_targets_without_any_entity_spelling_scan(
@@ -1236,13 +1197,14 @@ def test_a_prepared_finalize_resolves_targets_without_any_entity_spelling_scan(
     # spelling rule through.
     monkeypatch.setattr(keys_module, "entity_by_name", refuse)
     planner = build_write_planner(bound_model(model))
-    plan = planner.finalize(
+    plan = plan_flush(
+        planner,
+        prepared,
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-06-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=prepared,
-        )
+        ),
     )
     kinds = [_step_mutation(step) for step in plan_steps(plan)]
     assert kinds.count("insert") >= 2  # the Wallet insert, plus the bitemporal successors
@@ -1279,13 +1241,14 @@ def test_audit_decorates_each_update_once_at_settlement_and_never_on_enumeration
     audit = RecordingAudit()
     monkeypatch.setattr(planning_composition, "NO_AUDIT", audit)
     model = _wallet_and_account()
-    plan = build_write_planner(bound_model(model)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(model)),
+        observed_buffer(_wallet_update(), model, None),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=_INSTANT,
             preference="locking",
-            composed_writes=observed_buffer(_wallet_update(), model, None),
-        )
+        ),
     )
     assert audit.actors == [TEST_ACTOR_IDENTITY]
     (update,) = audit.updates
@@ -1484,16 +1447,17 @@ def test_only_surviving_writes_carry_their_sources_into_settled_writes() -> None
         ),
         _observed(KeyedWriteInstruction("amend", "Account", {"id": 2}), retired, sources[2]),
     ]
-    finalized = build_write_planner(bound_model(_ACCOUNT)).finalize(
+    finalized = plan_flush(
+        build_write_planner(bound_model(_ACCOUNT)),
+        buffer,
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=_INSTANT,
             preference="locking",
-            composed_writes=buffer,
-        )
+        ),
     )
-    assert [_step_mutation(step) for step in plan_steps(finalized)] == ["update", "delete"]
-    update, delete = settled_writes(finalized)
+    assert [_step_mutation(step) for step in plan_steps(finalized)] == ["delete", "update"]
+    delete, update = settled_writes(finalized)
     assert update.source_evidence[0] is sources[1]
     assert delete.source_evidence[0] is sources[0]
     assert (update.source_evidence, delete.source_evidence) == ((sources[1],), (sources[0],))

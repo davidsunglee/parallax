@@ -1,80 +1,236 @@
-//! Planning: the Write Plan a flush runs, from the buffered writes in the
-//! order their verbs admitted them to the Write Groups and acquisition
-//! spans they settle into, in mutation order, each write with what its
-//! success publishes.
+//! Planning: a flush's buffered writes, in the order their verbs admitted
+//! them, placed in batches and cut into stages, and each stage settled into
+//! the Write Plan it runs: Write Groups and acquisition spans, each write
+//! with what its success publishes.
+
+use std::collections::VecDeque;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, IndexMetadata};
+use crate::model::{DomainModel, EntityMetadata};
 use crate::planned_step::{
     EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
 };
 use crate::temporal_write::opening;
-use crate::value::ObjectKey;
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
 use super::acquisition::{AcquisitionSpan, DeferredWrite};
-use super::ownership::WriteOwnership;
-use super::{Change, PendingWrite, UnitOfWork, same_family_object};
+use super::ownership::{FlushContinuation, WriteOwnership, narrowed};
+use super::write_order::{FlushStage, Placing, WriteActions, WriteBatch, placed};
+use super::{Held, PendingWrite, UnitOfWork, WriteAuthority, WriteKind};
 
 impl UnitOfWork {
-    /// Settles every buffered write into the flush's Write Plan, draining
-    /// the buffer. Each surviving update's version advance is derived
-    /// first; a refusal leaves the buffer as it was, so the caller may
-    /// supersede the update with a delete. A temporal write whose held rows
-    /// cover what it reaches settles at once, and any other is deferred to
-    /// its acquisition span, which reads the coverage they leave inside the
-    /// flush. Only once coalescing has left the writes that survive is
-    /// `instant` read, and only where one of them opens or closes a
-    /// milestone, each of which takes it.
+    /// Places every buffered write in a batch and cuts the batches into the
+    /// stages that settle and run in turn, then settles the first stage into
+    /// its Write Plan, draining the buffer; the later stages wait for
+    /// [`Self::next_stage`]. Each surviving update of the first stage
+    /// derives its version advance first; a refusal leaves the buffer as it
+    /// was, so the caller may supersede the update with a delete. A temporal
+    /// write whose held rows cover what it reaches settles at once, and any
+    /// other is deferred to its acquisition span, which reads the coverage
+    /// they leave inside the flush. Only once coalescing has left the
+    /// writes that survive is `instant` read, and only where one of them
+    /// opens or closes a milestone, each of which takes it. Every write of
+    /// every stage is counted as taken by the flush before any of them
+    /// runs, so a source waits for the last stage to complete.
     ///
     /// # Errors
     ///
     /// `version-exhausted` as above; the `missing-target` of a write an
     /// insertion authorized whose held rows leave its anchor uncovered; and
     /// the `temporal-conflict` of a close `instant` cannot follow, each of
-    /// which leaves the buffer drained.
+    /// which leaves the buffer drained and no stage to run.
     pub(crate) fn plan(
         &mut self,
         model: &DomainModel,
         instant: impl Fn() -> Timestamp,
     ) -> Result<WritePlan, Error> {
-        for write in self.pending.iter_mut().flatten() {
-            let entity = model.entity_by_id(write.key.entity());
-            if write.change == Change::Update && write.temporal.is_none() {
-                advance(entity, write)?;
+        let stages = placed(self.pending.iter().enumerate().filter_map(|(slot, write)| {
+            write.as_ref().map(|write| {
+                let entity = model.entity_by_id(write.key.entity());
+                let placing = Placing {
+                    entity: write.key.entity(),
+                    kind: write.kind,
+                    family: write.key.family(entity),
+                    actions: WriteActions::of(entity, write),
+                };
+                (slot, placing)
+            })
+        }));
+        for &slot in stages.iter().take(1).flat_map(FlushStage::writes) {
+            let write = self.pending[slot].as_mut();
+            let write = write.unwrap_or_else(|| unreachable!("placement holds only live slots"));
+            if write.kind == WriteKind::Update && write.temporal.is_none() {
+                advance(model.entity_by_id(write.key.entity()), write)?;
             }
-            write.hands_unique_value = hands_unique_value(entity, write);
         }
-        let units = memberships(self.drain());
-        let same_object = |left: &ObjectKey, right: &ObjectKey| {
-            same_family_object(model.entity_by_id(left.entity()), left, right)
+        let mut slots = self.drain();
+        let taken = slots.iter().flatten().count() as u64;
+        let mut stages: VecDeque<FlushStage<PendingWrite>> = stages
+            .into_iter()
+            .map(|stage| {
+                stage.map(|slot| {
+                    let write = slots[slot].take();
+                    let mut write =
+                        write.unwrap_or_else(|| unreachable!("each slot is placed once"));
+                    write.assigns_unique_key =
+                        assigns_unique_key(model.entity_by_id(write.key.entity()), &write);
+                    write
+                })
+            })
+            .collect();
+        let first = stages
+            .pop_front()
+            .into_iter()
+            .flat_map(|stage| stage.batches);
+        self.continuation = (!stages.is_empty()).then(FlushContinuation::new);
+        self.staged = stages;
+        let settled = settled_plan(model, first, (&instant, &self.ownership));
+        if settled.is_err() {
+            self.staged.clear();
+            self.continuation = None;
+        } else {
+            self.planned += taken;
+        }
+        settled
+    }
+
+    /// The next stage of the flush in flight settled into its Write Plan,
+    /// once every earlier stage completed, or none once no stage remains.
+    /// Each write starts from what the earlier stages left: a versioned
+    /// write from the version their updates advanced its state to, a
+    /// caller's stated Transaction-Time start also met at the instant where
+    /// they replaced the milestone stated at it, and a temporal write
+    /// from the rows they left in place of the milestones it holds and the
+    /// rows they opened of an insertion that authorized it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plan`] refuses a stage: none leaves anything to run.
+    pub(crate) fn next_stage(
+        &mut self,
+        model: &DomainModel,
+        instant: &dyn Fn() -> Timestamp,
+    ) -> Result<Option<WritePlan>, Error> {
+        let Some(mut stage) = self.staged.pop_front() else {
+            return Ok(None);
         };
-        let mut planned = Planned::default();
-        for phase in phases(units, |unit| {
-            model.entity_by_id(unit[0].key.entity()).referential_rank()
-        }) {
-            for unit in phase {
-                match settled(model, unit, (&instant, &self.ownership))? {
-                    Settlement::Now(unit) => planned.settled(unit, same_object),
+        let continuation = self.continuation.as_ref();
+        let continuation =
+            continuation.unwrap_or_else(|| unreachable!("a flush with later stages continues"));
+        let continued = stage.writes_mut().try_for_each(|write| {
+            continue_from(
+                model.entity_by_id(write.key.entity()),
+                write,
+                (continuation, &self.ownership),
+                instant,
+            )
+        });
+        if self.staged.is_empty() || continued.is_err() {
+            self.staged.clear();
+            self.continuation = None;
+        }
+        continued?;
+        settled_plan(model, stage.batches, (instant, &self.ownership)).map(Some)
+    }
+}
+
+/// `write`, of an object of `entity` in a later stage of its flush,
+/// continued from what the flush's completed stages left, which
+/// [`UnitOfWork::next_stage`] describes. A versioned update then derives
+/// its version advance.
+fn continue_from(
+    entity: EntityMetadata<'_>,
+    write: &mut PendingWrite,
+    (continuation, ownership): (&FlushContinuation, &WriteOwnership),
+    instant: &dyn Fn() -> Timestamp,
+) -> Result<(), Error> {
+    let key = &write.key;
+    write.authority = match write.authority {
+        WriteAuthority::StateObserved(version) => {
+            WriteAuthority::StateObserved(continuation.version(key, version))
+        }
+        WriteAuthority::VersionConditioned(version) => {
+            WriteAuthority::VersionConditioned(continuation.version(key, version))
+        }
+        WriteAuthority::InsertionAuthorized(insertion, Some(version)) => {
+            WriteAuthority::InsertionAuthorized(insertion, Some(continuation.version(key, version)))
+        }
+        authority => authority,
+    };
+    if let Some(change) = &mut write.temporal {
+        let since = continuation.since();
+        let current = |row: &crate::value::EntityRow| {
+            let intervals = row.intervals().unwrap_or_else(|| unreachable!());
+            ownership.continued(&ObjectStateKey::milestone(key.clone(), intervals), since)
+        };
+        for claim in &mut change.claims {
+            claim.continued = claim
+                .condition
+                .filter(|&stated| continuation.replaced(key, stated))
+                .map(|_| instant());
+        }
+        let rebased = |held: Held| match current(&held.row) {
+            None => vec![held],
+            Some(rows) => rows
+                .into_iter()
+                .filter_map(|part| narrowed(held.share, part))
+                .map(|(row, share)| Held {
+                    row: row.clone(),
+                    share,
+                })
+                .collect(),
+        };
+        let held: Vec<Held> = std::mem::take(&mut change.held)
+            .into_iter()
+            .flat_map(rebased)
+            .collect();
+        let anchored = write.opens.is_none() && change.claims.iter().any(|claim| claim.anchored);
+        let opened: Vec<Held> = continuation
+            .opened(key)
+            .iter()
+            .filter(|_| anchored)
+            .map(|row| Held {
+                row: row.clone(),
+                share: None,
+            })
+            .flat_map(rebased)
+            .filter(|row| {
+                !held
+                    .iter()
+                    .any(|kept| kept.row.intervals() == row.row.intervals())
+            })
+            .collect();
+        change.held = held.into_iter().chain(opened).collect();
+    }
+    if write.kind == WriteKind::Update && write.temporal.is_none() {
+        advance(entity, write)?;
+    }
+    Ok(())
+}
+
+/// The `batches` of one stage settled into its Write Plan: batch by batch,
+/// each run of adjacent writes that collapse with one another collapsed,
+/// and each unit settled, under the attempt's `ownership` as the flush's completed stages
+/// left it and at its Transaction Instant `instant`.
+fn settled_plan(
+    model: &DomainModel,
+    batches: impl IntoIterator<Item = WriteBatch<PendingWrite>>,
+    (instant, ownership): (&dyn Fn() -> Timestamp, &WriteOwnership),
+) -> Result<WritePlan, Error> {
+    batches
+        .into_iter()
+        .try_fold(Planned::default(), |mut planned, batch| {
+            planned.start_batch();
+            for unit in collapsed(batch.writes) {
+                match settled(model, unit, (instant, ownership))? {
+                    Settlement::Now(unit) => planned.settled(unit),
                     Settlement::Deferred(write) => planned.deferred(*write),
                 }
             }
-            planned.close_phase(same_object);
-        }
-        let plan = WritePlan {
-            entries: planned.entries,
-        };
-        self.planned += plan
-            .entries
-            .iter()
-            .map(|entry| match entry {
-                PlanEntry::Group(group) => group.write_count(),
-                PlanEntry::Span(span) => span.len(),
-            } as u64)
-            .sum::<u64>();
-        Ok(plan)
-    }
+            Ok(planned)
+        })
+        .map(Planned::build)
 }
 
 /// The most writes one Write Group holds.
@@ -112,22 +268,37 @@ pub(crate) struct WriteGroup {
     effects: Box<[WriteEffects]>,
 }
 
-/// The settled writes of one unit, with the objects they write, whether
-/// they are one membership, and whether the unit keeps statements of its
-/// own.
+/// The settled writes of one unit, the statements they take, whether the
+/// unit starts a batch, and whether it inserts rows of its own and writes
+/// existing state.
 #[derive(Debug)]
 pub(super) struct SettledUnit {
-    pub(super) keys: Vec<ObjectKey>,
     pub(super) writes: Vec<SettledWrite>,
-    pub(super) membership: bool,
-    pub(super) alone: bool,
+    pub(super) statements: UnitStatements,
+    pub(super) starts_batch: bool,
+    pub(super) inserts: bool,
+    pub(super) writes_existing: bool,
+}
+
+/// The statements a unit's steps take beside its neighbours'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnitStatements {
+    /// One statement over the keys of a collapsed unit.
+    Collapsed,
+    /// Statements of the unit's own, which no neighbour's step joins.
+    Own,
+    /// Statements its steps may share with adjacent steps of their entity
+    /// and shape.
+    Shared,
 }
 
 impl WriteGroup {
-    /// The group of `units`, in order. A membership and a unit standing
+    /// The group of `units`, in order. A collapsed unit and a unit standing
     /// alone are each a span of their own; any other step joins the span
     /// before it where that span's steps are of its entity and shape and
-    /// take another.
+    /// take another. An effect joins no span of an earlier batch, so none
+    /// moves ahead of a write it must follow; inserts of adjacent batches
+    /// may still share one.
     pub(super) fn of(units: Vec<SettledUnit>) -> Self {
         let mut effects = Laid::default();
         let mut inserts = Laid::default();
@@ -143,8 +314,8 @@ impl WriteGroup {
                 opening.extend(opened);
                 affecting.extend(affected);
             }
-            effects.lay(affecting, unit.membership, unit.alone);
-            inserts.lay(opening, unit.membership, unit.alone);
+            effects.lay(affecting, unit.statements, unit.starts_batch);
+            inserts.lay(opening, unit.statements, false);
         }
         let offset = effects.steps.len();
         let spans = effects
@@ -154,7 +325,7 @@ impl WriteGroup {
                 let steps = span.steps();
                 EffectSpan::new(
                     steps.start + offset..steps.end + offset,
-                    span.is_membership(),
+                    span.is_collapsed(),
                 )
             }))
             .collect();
@@ -184,6 +355,14 @@ impl WriteGroup {
     pub(super) fn effects(&self) -> &[WriteEffects] {
         &self.effects
     }
+
+    /// The group's steps that open a milestone, each with the complete row
+    /// it stores.
+    pub(super) fn openings(&self) -> impl Iterator<Item = &PlannedStep> {
+        self.steps
+            .iter()
+            .filter(|step| step.kind() == StepKind::Insert && step.row().intervals().is_some())
+    }
 }
 
 /// A unit settled at planning, or a temporal write deferred to its
@@ -193,54 +372,68 @@ enum Settlement {
     Deferred(Box<DeferredWrite>),
 }
 
-/// A Write Plan as its units settle, in flush order: every entry closed so
-/// far, the open group's units, and the unbroken run of deferred writes.
+/// A stage's Write Plan as its units settle, in flush order: every entry
+/// closed so far, the open group's units and whether it holds an insertion,
+/// whether the next unit starts a batch, and the unbroken run of deferred
+/// writes of the current batch.
 #[derive(Default)]
 struct Planned {
     entries: Vec<PlanEntry>,
     group: Vec<SettledUnit>,
+    inserting: bool,
+    batch_starts: bool,
     run: Vec<DeferredWrite>,
 }
 
 impl Planned {
+    /// A batch begins: no acquisition span crosses into it, and no effect
+    /// of it joins a span of an earlier batch.
+    fn start_batch(&mut self) {
+        self.close_run();
+        self.batch_starts = true;
+    }
+
     /// `unit` joins the open group once the run of deferred writes before
-    /// it closes; a group that cannot take as many more writes, or already
-    /// writes one of the unit's objects, closes first.
-    fn settled(&mut self, unit: SettledUnit, same_object: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
-        self.close_run(&same_object);
+    /// it closes; a group that cannot take as many more writes, or that
+    /// holds an insertion where `unit` writes existing state, closes first,
+    /// so no effect runs ahead of an insertion it may follow.
+    fn settled(&mut self, unit: SettledUnit) {
+        self.close_run();
         let held = self
             .group
             .iter()
             .map(|unit| unit.writes.len())
             .sum::<usize>();
-        let shares = self
-            .group
-            .iter()
-            .flat_map(|held| &held.keys)
-            .any(|held| unit.keys.iter().any(|key| same_object(key, held)));
-        if held + unit.writes.len() > WRITES_PER_GROUP || shares {
+        if held + unit.writes.len() > WRITES_PER_GROUP || (unit.writes_existing && self.inserting) {
             self.close_group();
         }
-        self.group.push(unit);
+        self.inserting |= unit.inserts;
+        self.group.push(SettledUnit {
+            starts_batch: std::mem::take(&mut self.batch_starts),
+            ..unit
+        });
     }
 
     /// `write` closes the open group and extends the run of deferred
     /// writes.
     fn deferred(&mut self, write: DeferredWrite) {
         self.close_group();
+        self.batch_starts = false;
         self.run.push(write);
     }
 
-    /// A mutation phase ends: no group or span crosses it.
-    fn close_phase(&mut self, same_object: impl Fn(&ObjectKey, &ObjectKey) -> bool) {
-        self.close_run(&same_object);
+    fn build(mut self) -> WritePlan {
+        self.close_run();
         self.close_group();
+        WritePlan {
+            entries: self.entries,
+        }
     }
 
-    fn close_run(&mut self, same_object: &impl Fn(&ObjectKey, &ObjectKey) -> bool) {
+    fn close_run(&mut self) {
         let run = std::mem::take(&mut self.run);
         self.entries
-            .extend(AcquisitionSpan::formed(run, same_object).map(PlanEntry::Span));
+            .extend(AcquisitionSpan::formed(run).map(PlanEntry::Span));
     }
 
     fn close_group(&mut self) {
@@ -248,11 +441,12 @@ impl Planned {
         if !group.is_empty() {
             self.entries.push(PlanEntry::Group(WriteGroup::of(group)));
         }
+        self.inserting = false;
     }
 }
 
-/// A buffered write alone, or the writes of one membership, which share one
-/// step's statement and owe one count together.
+/// A buffered write alone, or the writes of one collapsed unit, which share
+/// one step's statement and owe one count together.
 type Unit = Vec<PendingWrite>;
 
 /// Steps of one kind of a group laid out in order, with the spans that
@@ -265,17 +459,19 @@ struct Laid {
 }
 
 impl Laid {
-    /// Lays out the steps of one unit: a membership's as one span, and any
-    /// other's each joining the span before it where that span takes
-    /// another step of its entity and shape. A unit standing `alone` joins
-    /// no span before it, and none after it joins its own. Only effects of
+    /// Lays out the steps of one unit: a collapsed unit's as one span, and
+    /// any other's each joining the span before it where that span takes
+    /// another step of its entity and shape. A unit taking statements of its
+    /// own joins no span before it and lets none after it join its own; one
+    /// that `breaks` the layout only joins none before it. Only effects of
     /// distinct objects group, so an effect never joins a span holding one
     /// of its own object's, while an insert's rows may share a statement.
-    fn lay(&mut self, steps: Vec<PlannedStep>, membership: bool, alone: bool) {
+    fn lay(&mut self, steps: Vec<PlannedStep>, statements: UnitStatements, breaks: bool) {
         if steps.is_empty() {
             return;
         }
-        if membership {
+        let alone = statements != UnitStatements::Shared;
+        if statements == UnitStatements::Collapsed {
             let start = self.steps.len();
             self.steps.extend(steps);
             self.spans
@@ -283,7 +479,7 @@ impl Laid {
             self.open = false;
             return;
         }
-        let mut joins = self.open && !alone;
+        let mut joins = self.open && !breaks && !alone;
         for step in steps {
             let like = joins
                 && self.steps.last().is_some_and(|previous| {
@@ -307,12 +503,13 @@ impl Laid {
     }
 }
 
-/// `writes`, in the order their verbs admitted them, each run of adjacent
-/// writes that collapse with one another one membership, unless it is a run
-/// of updates that do not all assign the same values, whose writes then
-/// stand alone.
-fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
+/// `writes`, one batch's in authored order, each run of adjacent writes
+/// that collapse with one another one collapsed unit, unless it is a run of
+/// updates that do not all assign the same values, whose writes then stand
+/// alone.
+fn collapsed(writes: impl IntoIterator<Item = PendingWrite>) -> Vec<Unit> {
     writes
+        .into_iter()
         .fold(Vec::<Unit>::new(), |mut runs, write| {
             match runs.last_mut() {
                 Some(run) if run[0].collapses_with(&write) => run.push(write),
@@ -331,39 +528,6 @@ fn memberships(writes: impl Iterator<Item = PendingWrite>) -> Vec<Unit> {
         .collect()
 }
 
-/// `units` as mutation phases in flush order, region by region: the
-/// inserts in ascending `rank`, then the updates in the order given, then
-/// the deletions in descending rank, each a phase unless empty. A barrier
-/// insertion closes the region before it, so it executes after every write
-/// authored before it and orders by rank only with those authored after it.
-fn phases(units: Vec<Unit>, rank: impl Fn(&Unit) -> u32) -> Vec<Vec<Unit>> {
-    let mut phases = Vec::new();
-    let mut close = |[mut inserts, updates, mut deletes]: [Vec<Unit>; 3]| {
-        inserts.sort_by_key(&rank);
-        deletes.sort_by_key(|unit| std::cmp::Reverse(rank(unit)));
-        phases.extend(
-            [inserts, updates, deletes]
-                .into_iter()
-                .filter(|phase| !phase.is_empty()),
-        );
-    };
-    let mut region: [Vec<Unit>; 3] = Default::default();
-    for unit in units {
-        let phase = match unit[0].change {
-            Change::Insert if unit[0].barrier => {
-                close(std::mem::take(&mut region));
-                0
-            }
-            Change::Insert => 0,
-            Change::Update => 1,
-            Change::Delete => 2,
-        };
-        region[phase].push(unit);
-    }
-    close(region);
-    phases
-}
-
 /// `unit` settled: a temporal write at once where the rows it holds cover
 /// what it reaches, and otherwise deferred to its acquisition span; any
 /// other unit write by write.
@@ -372,9 +536,22 @@ fn settled(
     unit: Unit,
     (instant, ownership): (&dyn Fn() -> Timestamp, &WriteOwnership),
 ) -> Result<Settlement, Error> {
-    let membership = unit.len() > 1;
-    let alone = membership || unit[0].keeps_place();
-    let keys = unit.iter().map(|write| write.key.clone()).collect();
+    let statements = if unit.len() > 1 {
+        UnitStatements::Collapsed
+    } else if unit[0].keeps_own_statement() {
+        UnitStatements::Own
+    } else {
+        UnitStatements::Shared
+    };
+    let inserts = unit.iter().any(PendingWrite::inserts);
+    let writes_existing = unit.iter().any(PendingWrite::writes_existing);
+    let settled = |writes| SettledUnit {
+        writes,
+        statements,
+        starts_batch: false,
+        inserts,
+        writes_existing,
+    };
     if let [write] = &unit[..]
         && write.temporal.is_some()
     {
@@ -384,24 +561,14 @@ fn settled(
         if deferred.is_deferred() {
             return Ok(Settlement::Deferred(Box::new(deferred)));
         }
-        let settled = deferred.bind(entity, &[], ownership, instant)?;
-        return Ok(Settlement::Now(SettledUnit {
-            keys,
-            writes: vec![settled],
-            membership,
-            alone,
-        }));
+        let write = deferred.bind(entity, &[], ownership, instant)?;
+        return Ok(Settlement::Now(settled(vec![write])));
     }
     let writes = unit
         .into_iter()
         .map(|write| settle(model.entity_by_id(write.key.entity()), write, instant))
         .collect();
-    Ok(Settlement::Now(SettledUnit {
-        keys,
-        writes,
-        membership,
-        alone,
-    }))
+    Ok(Settlement::Now(settled(writes)))
 }
 
 /// The non-temporal write of an object of `entity`, or a temporal entity's
@@ -418,7 +585,7 @@ fn settle(
 ) -> SettledWrite {
     let PendingWrite {
         key,
-        change,
+        kind,
         gate,
         row,
         authority,
@@ -426,21 +593,23 @@ fn settle(
         ..
     } = write;
     let on_shortfall = authority.shortfall(gate.is_some());
-    let step = match change {
-        Change::Insert => PlannedStep::insert(
+    let step = match kind {
+        WriteKind::Insert => PlannedStep::insert(
             key.clone(),
             match opens {
                 Some(lineage) => opening(row, lineage, instant()),
                 None => row,
             },
         ),
-        Change::Update => {
+        WriteKind::Update => {
             PlannedStep::update(key.clone(), gate, row, authority.version(), on_shortfall)
         }
-        Change::Delete => PlannedStep::delete(key.clone(), gate, authority.version(), on_shortfall),
+        WriteKind::Delete => {
+            PlannedStep::delete(key.clone(), gate, authority.version(), on_shortfall)
+        }
     };
-    let effects = match change {
-        Change::Insert => step
+    let effects = match kind {
+        WriteKind::Insert => step
             .row()
             .intervals()
             .map_or_else(WriteEffects::default, |opened| {
@@ -450,7 +619,7 @@ fn settle(
                     Vec::new(),
                 )
             }),
-        Change::Update => authority
+        WriteKind::Update => authority
             .version()
             .zip(
                 entity
@@ -461,7 +630,7 @@ fn settle(
             .map_or_else(WriteEffects::default, |(start, next)| {
                 WriteEffects::advanced(ObjectStateKey::versioned(key.clone(), start), next)
             }),
-        Change::Delete => WriteEffects::destroyed(key.clone()),
+        WriteKind::Delete => WriteEffects::destroyed(key.clone()),
     };
     SettledWrite::new(vec![step], effects)
 }
@@ -469,19 +638,14 @@ fn settle(
 /// Whether `write` to an object of `entity` is an update assigning a member
 /// of a unique key other than the primary key, its own or one an ancestor
 /// declares.
-fn hands_unique_value(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool {
-    write.change == Change::Update
-        && std::iter::successors(Some(entity), |entity| {
-            entity
-                .inheritance()
-                .and_then(|inheritance| inheritance.parent())
-        })
-        .flat_map(|declaring| declaring.indices())
-        .filter(IndexMetadata::unique)
-        .flat_map(|index| index.attributes())
-        .filter(|attribute| !attribute.is_primary_key())
-        .filter_map(|attribute| entity.member_named(attribute.name()))
-        .any(|member| write.assigns(member))
+fn assigns_unique_key(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool {
+    write.kind == WriteKind::Update
+        && entity
+            .secondary_unique_keys()
+            .flat_map(|(_, _, index)| index.attributes())
+            .filter(|attribute| !attribute.is_primary_key())
+            .filter_map(|attribute| entity.member_named(attribute.name()))
+            .any(|member| write.assigns(member))
 }
 
 /// Derive the assignment from the starting revision even when planning

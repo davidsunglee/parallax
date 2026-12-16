@@ -195,9 +195,9 @@ async fn a_concrete_subtype_writes_its_own_table_and_leaves_a_sibling_row_of_its
         logged_writes(&database).await,
         [
             "delete from px.invoice where id = $1 and version = $2",
+            "update px.memo set version = $1, body = $2 where id = $3 and version = $4",
             "insert into px.receipt(id, title, folder, version, currency, paid) values \
              ($1, $2, $3, $4, $5, $6)",
-            "update px.memo set version = $1, body = $2 where id = $3 and version = $4",
         ],
         "no write names a tag"
     );

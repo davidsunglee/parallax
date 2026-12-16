@@ -212,8 +212,9 @@ row alone, with the judgement and refusal the read would have applied to them.
 
 ### Flush execution
 
-Within a Flush execute one Write Group at a time (`m-unit-work` *Write
-Groups complete before later work runs*). Prepare stored payloads as
+Within a Flush execute its stages in order and, within each, one Write Group
+at a time (`m-unit-work` *Flush stages*, *Write Groups complete before later
+work runs*). Prepare stored payloads as
 needed, lower through `m-sql`, execute through the port and have the
 unit of work enforce each step. Finish the group before preparing or
 lowering later groups. Shared coverage reads are row acquisition.
@@ -285,7 +286,7 @@ A grouped effect or insert succeeds or fails as a whole. Classify the
 statement's own error for retry without attributing it to a row or object,
 reading or replaying to diagnose it. Propagate the first failure in
 presentation order: all deferred binding precedes execution, non-inserts
-precede inserts, and effects of distinct objects may reorder (`m-unit-work`
-*Write Group formation*). Failure completes no write of the group and
+precede inserts, and effects of distinct objects of one Write Batch may
+reorder (`m-unit-work` *Write Group formation*). Failure completes no write of the group and
 dooms the attempt, even if individual execution would have reported a
 different failure.

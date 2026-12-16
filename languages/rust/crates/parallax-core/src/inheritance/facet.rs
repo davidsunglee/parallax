@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::families::{Families, Family};
 use crate::model::{
-    Candidate, CandidateDomainModel, EntityId, EntityMetadata, InheritanceMetadata,
+    Candidate, CandidateDomainModel, EntityId, EntityMetadata, IndexMetadata, InheritanceMetadata,
     InheritanceStrategy, Name,
 };
 use crate::value::Value;
@@ -170,6 +170,27 @@ impl<'m> EntityMetadata<'m> {
     pub(crate) fn is_abstract(&self) -> bool {
         self.placement()
             .is_some_and(|placement| !placement.is_concrete())
+    }
+
+    /// Every unique index the entity or one of its ancestors authored, each
+    /// with the entity declaring it and its place among that entity's
+    /// authored indices, which identify it: storage adds a temporal table's
+    /// As-Of Axis ends to each, and none of them is part of a declared key.
+    pub(crate) fn secondary_unique_keys(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, usize, IndexMetadata<'m>)> + use<'m> {
+        std::iter::successors(Some(*self), |entity| {
+            entity
+                .inheritance()
+                .and_then(|inheritance| inheritance.parent())
+        })
+        .flat_map(|declaring| {
+            declaring
+                .authored_indices()
+                .enumerate()
+                .filter(|(_, index)| index.unique())
+                .map(move |(position, index)| (declaring.id(), position, index))
+        })
     }
 
     /// The root of the entity's family, or the entity itself outside one:

@@ -53,3 +53,10 @@ group executes as one statement, and its effects run shape by shape, so an
 effect may move past another object's effect and fail ahead of it. Effects
 still run before inserts, each write's own steps keep their order, and the
 bound's purpose stands.
+
+*Superseded in part (2026-12, [ADR 0105](0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)):*
+mutation phases and regions are gone. A flush keeps authored order and places
+each write in a Write Batch; a group may span consecutive batches, takes no
+write of existing state once it holds an insertion, and merges effects only
+within their batch. Effects still run before inserts within a group, each
+write's own steps keep their order, and the reasons for bounding a group stand.

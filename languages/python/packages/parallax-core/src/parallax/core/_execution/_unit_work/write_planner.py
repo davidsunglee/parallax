@@ -2,16 +2,18 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from operator import itemgetter
 from typing import Final, Never, final
 
 from parallax.core._execution._unit_work.acquisition_spans import form_spans
 from parallax.core._execution._unit_work.clock import TransactionInstant
-from parallax.core._execution._unit_work.flush_facts import FlushFacts
+from parallax.core._execution._unit_work.flush_facts import (
+    NO_CONTINUATION,
+    FlushContinuation,
+    FlushFacts,
+)
 from parallax.core._execution._unit_work.instructions import (
     AMEND_MUTATIONS,
 )
-from parallax.core._execution._unit_work.keys import FamilyKey, family_key
 from parallax.core._execution._unit_work.non_temporal_settlement import NonTemporalSettlement
 from parallax.core._execution._unit_work.preparation import (
     PreparedPredicateInstruction,
@@ -26,23 +28,26 @@ from parallax.core._execution._unit_work.strategy import (
 from parallax.core._execution._unit_work.temporal_settlement import TemporalSettlement
 from parallax.core._execution._unit_work.write_collapse import collapse_writes
 from parallax.core._execution._unit_work.write_items import (
+    CollapsedInsert,
+    CollapsedWrite,
     ComposedBitemporalOpening,
     ComposedTemporalWrite,
     ComposedWrite,
-    InsertBatch,
     InsertionAuthorized,
     KeyedInsert,
-    MutationPhase,
     NonTemporalOrderedWrite,
     OrderedWrite,
-    PostRemovalInsert,
     StateObserved,
     TemporalOrderedWrite,
     TxStartConditioned,
     UnversionedLocked,
-    UnversionedWriteBatch,
     VersionConditioned,
     is_licensed_by,
+)
+from parallax.core._execution._unit_work.write_order import (
+    FlushStage,
+    WriteOrderRules,
+    place_writes,
 )
 from parallax.core._execution._unit_work.write_plan import (
     PlanEntry,
@@ -50,7 +55,7 @@ from parallax.core._execution._unit_work.write_plan import (
     WriteGroup,
     WritePlan,
 )
-from parallax.core.internal import concurrency, inheritance, relationship, temporal_read
+from parallax.core.internal import concurrency, inheritance, temporal_read
 from parallax.core.internal.concurrency import ConcurrencyFacet, ConcurrencyPreference
 from parallax.core.internal.metamodel import AttributeIdentity, CompiledEntity, Metamodel
 from parallax.core.internal.planned_step.payload import WritePayloadPreparer
@@ -80,38 +85,35 @@ _WRITES_PER_GROUP: Final = 1024
 """The most settled writes one Write Group holds. In a group of updates or
 deletes every insert waits behind every non-insert step of the group, so this
 bounds how many settled writes' non-insert steps a failing insert wastes,
-whatever the flush's size; a batch counts once however many rows it covers. It
-is not the executor's per-call statement or row cap. Like effects of one group
-can apply as one grouped statement (`m-unit-work` *Write Group formation*), so a
-group this large can apply a thousand like amendments as one statement where a
-smaller one would cut them into several."""
+whatever the flush's size; a collapsed write counts once however many rows it
+covers. It is not the executor's per-call statement or row cap. Like effects of
+one batch in a group can apply as one grouped statement (`m-unit-work` *Write
+Group formation*), so a group this large can apply a thousand like amendments
+as one statement where a smaller one would cut them into several."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WritePlanningRequest:
-    """One flush's complete planning input.
+    """What settling one stage of a flush reads beside the stage itself.
 
     Keyword-only and Actor Identity first: planning occurs under already
     captured Execution Authority, and field order emphasizes that without
     making it a positional API.
 
-    ``composed_writes`` is the buffer as
-    :class:`~parallax.core._execution._unit_work.admission.WriteAdmission`
-    composed it, in authored order: one item per admitted or merged write, one composed
-    write per temporal object's observed writes, and no write a later one
-    cancelled. ``ownership`` answers which current temporal rows the planning
-    attempt already opened and what its completed writes left for the sources
-    it may still continue; planning reads it and never changes it.
-    ``counts_unchanged_rows`` says the database's write count includes rows an
-    update matched and left unchanged, so a guard can prove a milestone a write
-    leaves unchanged (`m-dialect`).
+    ``ownership`` answers which current temporal rows the planning attempt
+    already opened and what its completed writes left for the sources it may
+    still continue; planning reads it and never changes it. ``continuation``
+    answers what the flush's earlier stages advanced, which a write of this
+    one continues from. ``counts_unchanged_rows`` says the database's write
+    count includes rows an update matched and left unchanged, so a guard can
+    prove a milestone a write leaves unchanged (`m-dialect`).
     """
 
     actor_identity: ActorIdentity
     transaction_instant: TransactionInstant
     preference: ConcurrencyPreference
-    composed_writes: ComposedWrites
     ownership: TemporalWriteOwnership = NO_TEMPORAL_WRITE_OWNERSHIP
+    continuation: FlushContinuation = NO_CONTINUATION
     counts_unchanged_rows: bool = False
 
 
@@ -123,12 +125,13 @@ class WritePlanner:
     :func:`~parallax.core._execution._planning.build_write_planner`, once per
     accepted Metamodel with its audit strategy already wired, so
     every planner plans under production's audit policy;
-    :meth:`finalize` plans a flush, :meth:`audit_decoration` supplies
-    the audit a deferred range of its plans binds under once that range's
-    coverage is read, and :meth:`predicate_step` plans a predicate-selected
-    write's one statement. No caller sequences coalescing, batching, ordering, temporal
-    expansion, observation validation, instant acquisition, settlement,
-    grouping, or audit by hand.
+    :meth:`plan_stages` orders a flush's writes into stages,
+    :meth:`settle_stage` plans one stage once every earlier one completed,
+    :meth:`audit_decoration` supplies the audit a deferred range of its plans
+    binds under once that range's coverage is read, and :meth:`predicate_step`
+    plans a predicate-selected write's one statement. No caller sequences
+    batching, ordering, temporal expansion, observation validation, instant
+    acquisition, settlement, grouping, or audit by hand.
 
     The settlement of each temporal profile it constructs here is its own,
     built over the same compiled facets and living exactly as long: a
@@ -144,8 +147,8 @@ class WritePlanner:
         "_families",
         "_model",
         "_non_temporal",
+        "_order",
         "_payloads",
-        "_relationships",
         "_reserved",
         "_temporal",
         "_temporal_facet",
@@ -176,7 +179,7 @@ class WritePlanner:
         self._model = model
         self._families = inheritance.inheritance_facet_of(model)
         self._temporal_facet = temporal_read.temporal_facet_of(model)
-        self._relationships = relationship.relationship_facet_of(model)
+        self._order = WriteOrderRules(model)
         versioning = concurrency.concurrency_facet_of(model)
         self._audit = audit
         self._payloads = payloads
@@ -189,31 +192,53 @@ class WritePlanner:
         self._non_temporal = NonTemporalSettlement(self._families, versioning)
 
     @property
+    def order_rules(self) -> WriteOrderRules:
+        """What each write of the model performs and follows, which placement
+        reads here and positional combining reads at admission."""
+        return self._order
+
+    @property
     def payloads(self) -> WritePayloadPreparer:
         """The model's write payload preparer, which lowers every plan this
         planner answers and every deferred range of those plans."""
         return self._payloads
 
-    def finalize(self, request: WritePlanningRequest) -> WritePlan:
-        """Plan one flush: eliminate no-ops, batch, order into mutation phases,
-        settle each surviving write once, and group what settles — answering
-        the plan, whose settled writes carry the source evidence their writes
-        held. Admission already composed the buffer, so finalization indexes
-        nothing again.
+    def plan_stages(self, composed_writes: ComposedWrites) -> tuple[FlushStage, ...]:
+        """``composed_writes``, the buffer as
+        :class:`~parallax.core._execution._unit_work.admission.WriteAdmission`
+        composed it in authored order, without its known no-op writes, placed
+        in batches and cut into the stages that settle and run in turn
+        (`m-unit-work` *Authored write order*). Most flushes have one stage,
+        and one that cancelled or eliminated everything has none.
+
+        Pure: it reads only the model and the writes, and consults no clock.
+        """
+        families = self._families
+        survivors = [
+            item
+            for item in (_without_noop_rows(item, families) for item in composed_writes)
+            if item is not None
+        ]
+        return place_writes(survivors, self._order, families)
+
+    def settle_stage(self, stage: FlushStage, request: WritePlanningRequest) -> WritePlan:
+        """Plan ``stage`` once every earlier stage of its flush completed:
+        collapse adjacent like writes of each batch, settle each surviving
+        write once, and group what settles — answering the plan, whose settled
+        writes carry the source evidence their writes held.
 
         Pure with respect to its inputs — no database I/O, no direct clock
         access, no SQL. ``request.actor_identity`` is passed to the audit port
         and never inspected. ``request.transaction_instant`` is threaded
-        unevaluated until a surviving temporal write needs it.
+        unevaluated until a surviving temporal write needs it. A versioned or
+        caller-conditioned write continues from what ``request.continuation``
+        records the flush's earlier stages advanced.
 
-        Batching reads an opening row's member set directly, because
+        Collapsing reads an opening row's member set directly, because
         preparation already spelled every applicable member out: two rows that
         write the same row therefore reach one group key and satisfy the Planned
         Insert's own same-members rule without a canonicalizing pass here.
 
-        An item retired before settlement — folded into a pending insert,
-        cancelled against one, or eliminated as a known no-op — never settles,
-        and therefore no settled write carries the evidence it was holding.
         Audit reaches every write as it settles: each row a write produces —
         an opening, or a successor carried or changed — is finalized once, and
         each update and close it emits is decorated once.
@@ -221,14 +246,15 @@ class WritePlanner:
         Each ordered item settles into one settled write, which records what
         its success publishes: the states it changes, advances, or destroys,
         the rows it removes and opens, and what it leaves for the temporal
-        sources it reaches. Consecutive settled writes of one mutation phase
-        over distinct objects share a Write Group of at most
-        :data:`_WRITES_PER_GROUP`, laid out as every write's effects, shape by
-        shape where the model's payload preparer gives them shapes, and then
-        every write's inserts, each write's own order kept. A write naming an
-        object the open group already writes starts the next group. A deferred
-        write is grouped only once execution binds it: each unbroken run of
-        deferred writes within a mutation phase forms acquisition spans
+        sources it reaches. Consecutive settled writes share a Write Group of
+        at most :data:`_WRITES_PER_GROUP`, laid out as every write's effects,
+        shape by shape within each batch where the model's payload preparer
+        gives them shapes, and then every write's inserts, each write's own
+        order kept. A write of existing state starts the next group once the
+        open one holds an insertion, so no effect runs ahead of an insertion it
+        may follow. A deferred write is grouped only once execution binds it:
+        each unbroken run of deferred writes of one batch forms acquisition
+        spans
         (:func:`~parallax.core._execution._unit_work.acquisition_spans.form_spans`),
         whose coverage is read together and whose leading writes with ready
         coverage execute as one group. ``request.ownership`` answers which
@@ -256,16 +282,12 @@ class WritePlanner:
                 transaction_instant=request.transaction_instant,
             ),
             guards=request.counts_unchanged_rows,
+            continuation=request.continuation,
         )
         plan = _WritePlanBuilder(effect_shape=self._payloads.effect_shape)
-        families = self._families
-        survivors = [
-            item
-            for item in (_without_noop_rows(item, families) for item in request.composed_writes)
-            if item is not None
-        ]
-        for phase in self._mutation_phases(collapse_writes(self._model, survivors)):
-            for item in phase:
+        for batch in stage.batches:
+            plan.start_batch()
+            for item in collapse_writes(self._model, batch.writes):
                 shape = self._temporal_facet.shape(item.target.identity)
                 settled = (
                     self._temporal.settle(_temporal_write(item), shape, flush)
@@ -275,8 +297,9 @@ class WritePlanner:
                 if isinstance(settled, DeferredRange):
                     plan.add_deferred(settled)
                 else:
-                    plan.add_settled(settled, _family_keys(item, families))
-            plan.close_phase()
+                    plan.add_settled(
+                        settled, inserts=_inserts(item), writes_existing=_writes_existing(item)
+                    )
         return plan.build()
 
     def audit_decoration(
@@ -309,78 +332,64 @@ class WritePlanner:
             ),
         )
 
-    def _mutation_phases(
-        self, items: Sequence[OrderedWrite | PostRemovalInsert]
-    ) -> list[MutationPhase]:
-        """``items`` as mutation phases in flush order: within each region the
-        inserts in ascending referential rank, then the updates in authored
-        order, then the deletes in descending rank are a phase each, an empty
-        one omitted. Both sorts are stable. A reinsertion opens a new region, so
-        everything authored before it precedes it while it still orders with
-        what follows it."""
-        phases: list[MutationPhase] = []
-        inserts: list[tuple[int, OrderedWrite]] = []
-        updates: list[OrderedWrite] = []
-        deletes: list[tuple[int, OrderedWrite]] = []
-
-        for item in items:
-            if isinstance(item, PostRemovalInsert):
-                # Everything authored before the reinsertion executes first,
-                # the removal it depends on included; what is authored after it
-                # orders with it as usual.
-                _close_region(phases, inserts, updates, deletes)
-                item = item.insert
-            phase = item.phase
-            if phase == "update":
-                updates.append(item)
-            elif phase == "insert":
-                inserts.append((self._ranked(item.target), item))
-            else:
-                deletes.append((self._ranked(item.target), item))
-        _close_region(phases, inserts, updates, deletes)
-        return phases
-
-    def _ranked(self, entity: CompiledEntity) -> int:
-        rank = self._relationships.referential_rank(entity.identity)
-        return 0 if rank is None else rank
-
 
 class _WritePlanBuilder:
-    """One finalization's Write Plan as its writes settle, in flush order: the
-    open Write Group's settled writes and the objects they write, the unbroken
-    run of deferred writes, and every entry closed so far."""
+    """One stage's Write Plan as its writes settle, in flush order: the open
+    Write Group's settled writes, where each of its batches starts, and
+    whether it holds an insertion; the unbroken run of deferred writes of the
+    current batch; and every entry closed so far."""
 
-    __slots__ = ("_deferred", "_effect_shape", "_entries", "_held", "_writes")
+    __slots__ = (
+        "_batch_starts",
+        "_deferred",
+        "_effect_shape",
+        "_entries",
+        "_inserting",
+        "_new_batch",
+        "_writes",
+    )
 
     def __init__(self, *, effect_shape: EffectShapeOf) -> None:
         self._effect_shape = effect_shape
         self._entries: list[PlanEntry] = []
         self._writes: list[SettledWrite] = []
-        self._held: set[FamilyKey] = set()
+        self._batch_starts: set[int] = set()
+        self._inserting = False
+        self._new_batch = False
         self._deferred: list[DeferredRange] = []
 
-    def add_settled(self, write: SettledWrite, keys: tuple[FamilyKey, ...]) -> None:
-        """``write``, of the objects ``keys`` names, joins the open group
-        once the run of deferred writes before it closes; a full group, or one
-        already writing one of those objects, closes first."""
+    def start_batch(self) -> None:
+        """A batch begins: no acquisition span crosses into it, and no effect
+        of it joins a grouped effect of an earlier batch."""
         self._close_run()
-        if len(self._writes) == _WRITES_PER_GROUP or not self._held.isdisjoint(keys):
+        self._new_batch = True
+
+    def add_settled(self, write: SettledWrite, *, inserts: bool, writes_existing: bool) -> None:
+        """``write`` joins the open group once the run of deferred writes
+        before it closes; a full group, or one holding an insertion where
+        ``write`` writes existing state, closes first. ``inserts`` says whether
+        ``write`` inserts rows of its own."""
+        self._close_run()
+        if len(self._writes) == _WRITES_PER_GROUP or (writes_existing and self._inserting):
             self._close_group()
-        self._writes.append(write)
-        self._held.update(keys)
+        writes = self._writes
+        if self._new_batch:
+            if writes:
+                self._batch_starts.add(len(writes))
+            self._new_batch = False
+        writes.append(write)
+        self._inserting = self._inserting or inserts
 
     def add_deferred(self, deferred: DeferredRange) -> None:
         """``deferred`` closes the open group and extends the run of deferred
         writes."""
         self._close_group()
+        self._new_batch = False
         self._deferred.append(deferred)
 
-    def close_phase(self) -> None:
-        """A mutation phase ends: no group or span crosses it."""
+    def build(self) -> WritePlan:
         self._close_run()
         self._close_group()
-
-    def build(self) -> WritePlan:
         return WritePlan(tuple(self._entries))
 
     def _close_run(self) -> None:
@@ -394,26 +403,36 @@ class _WritePlanBuilder:
     def _close_group(self) -> None:
         writes = self._writes
         if writes:
-            self._entries.append(WriteGroup.from_writes(writes, effect_shape=self._effect_shape))
+            self._entries.append(
+                WriteGroup.from_writes(
+                    writes, effect_shape=self._effect_shape, batch_starts=self._batch_starts
+                )
+            )
             writes.clear()
-        self._held.clear()
+        self._batch_starts = set()
+        self._inserting = False
 
 
-def _family_keys(
-    item: OrderedWrite, families: inheritance.InheritanceFacet
-) -> tuple[FamilyKey, ...]:
-    """The objects ``item`` writes, by its family's key."""
-    objects = (
-        item.object_keys
-        if isinstance(item, (InsertBatch, UnversionedWriteBatch))
-        else (item.object_key,)
-    )
-    return tuple(family_key(key, families) for key in objects)
+def _inserts(item: OrderedWrite) -> bool:
+    """Whether ``item`` inserts rows of its own, rather than only the
+    successors a write of existing coverage opens."""
+    return isinstance(item, KeyedInsert | CollapsedInsert | ComposedBitemporalOpening)
+
+
+def _writes_existing(item: OrderedWrite) -> bool:
+    """Whether ``item`` writes existing state: every write but an insertion
+    does, and so does a Bitemporal opening a composed replacement carried onto
+    stored coverage past its window."""
+    if isinstance(item, KeyedInsert | CollapsedInsert):
+        return False
+    if isinstance(item, ComposedBitemporalOpening):
+        return item.beyond is not None
+    return True
 
 
 def _temporal_write(item: OrderedWrite) -> TemporalOrderedWrite:
     """``item``, a write of a temporal object, as temporal settlement reads it."""
-    # Batching joins no temporal write, and only an observation, an insertion,
+    # Collapsing joins no temporal write, and only an observation, an insertion,
     # or a caller's stated start licenses one of existing coverage.
     assert (
         isinstance(item, (ComposedTemporalWrite, ComposedBitemporalOpening, KeyedInsert))
@@ -429,16 +448,13 @@ def _non_temporal_write(item: OrderedWrite) -> NonTemporalOrderedWrite:
     reads it."""
     # Only a temporal object's writes compose or state a Transaction-Time start.
     assert (
-        isinstance(item, (KeyedInsert, InsertBatch, UnversionedWriteBatch))
+        isinstance(item, (KeyedInsert, CollapsedInsert, CollapsedWrite))
         or is_licensed_by(item, StateObserved)
         or is_licensed_by(item, UnversionedLocked)
         or is_licensed_by(item, VersionConditioned)
         or is_licensed_by(item, InsertionAuthorized)
     )
     return item
-
-
-_RANK = itemgetter(0)
 
 
 def _predicate_step(
@@ -461,25 +477,6 @@ def _predicate_step(
     )
 
 
-def _close_region(
-    phases: list[MutationPhase],
-    inserts: list[tuple[int, OrderedWrite]],
-    updates: list[OrderedWrite],
-    deletes: list[tuple[int, OrderedWrite]],
-) -> None:
-    if inserts:
-        inserts.sort(key=_RANK)
-        phases.append(tuple(item for _, item in inserts))
-        inserts.clear()
-    if updates:
-        phases.append(tuple(updates))
-        updates.clear()
-    if deletes:
-        deletes.sort(key=_RANK, reverse=True)
-        phases.append(tuple(item for _, item in deletes))
-        deletes.clear()
-
-
 def _key_attribute(
     families: inheritance.InheritanceFacet, entity: CompiledEntity
 ) -> AttributeIdentity:
@@ -497,7 +494,7 @@ def _without_noop_rows(
     An update row naming only key members changes nothing: a key ADDRESSES the
     row rather than assigns to it, so such a row is known no-op work, removed
     ahead of the Transaction Instant (`m-unit-work` *The planning pipeline*) and
-    of batching, which would carry it as an update with no member to write. An
+    of placement, which would carry it as an update with no member to write. An
     admitted write is single-row by construction, so it is either eliminated
     whole or passed through untouched, and is never rebuilt around a narrower
     instruction. A temporal composition is eliminated where every write it
@@ -505,7 +502,7 @@ def _without_noop_rows(
     """
     if isinstance(item, ComposedTemporalWrite):
         return None if _amends_nothing(item.transform) else item
-    if isinstance(item, ComposedBitemporalOpening | PostRemovalInsert):
+    if isinstance(item, ComposedBitemporalOpening):
         return item
     if is_licensed_by(item, VersionConditioned):
         # A caller-conditioned write of a versioned row still advances its

@@ -420,7 +420,7 @@ async fn a_unique_value_handed_between_rows_the_attempt_opened_moves_in_the_orde
         let mut badges = opened.iter();
         let (one, two) = (badges.next().unwrap(), badges.next().unwrap());
         tx.amend(one.edit(|b| b.code.set("c".to_owned()))).await?;
-        tx.amend(two.edit(|b| b.code.set("a".to_owned()))).await?;
+        tx.replace(two.edit(|b| b.code.set("a".to_owned()))).await?;
         Ok::<_, parallax::Error>(())
     })
     .await

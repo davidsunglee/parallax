@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from operator import itemgetter
 from typing import Final, cast
 
-from parallax.core.internal import storage_layout
+from parallax.core.internal import inheritance, storage_layout
 from parallax.core.internal.base import (
     INFINITY,
     JSON,
@@ -122,7 +122,12 @@ class StorageCatalog:
                     WRITE_PLANNING_FAILED, f"{identity.name!r}: write target has no effective table"
                 )
             table = self._resolved.table(view.layout.mapping_owner).sql
-            storage = self._entities[identity] = EntityStorage(view, table)
+            unique = frozenset(
+                attribute
+                for key in inheritance.secondary_unique_keys(self._resolved.meta, identity)
+                for attribute in key.attributes
+            )
+            storage = self._entities[identity] = EntityStorage(view, table, unique)
         return storage
 
 
@@ -191,7 +196,9 @@ class EntityStorage:
         "view",
     )
 
-    def __init__(self, view: EntityLayoutView, table: str) -> None:
+    def __init__(
+        self, view: EntityLayoutView, table: str, unique: frozenset[AttributeIdentity]
+    ) -> None:
         self.view = view
         self.entity = view.entity
         self.table = table
@@ -245,7 +252,7 @@ class EntityStorage:
         self._rows: dict[int, RowSlots] = {}
         self._assignments: dict[int, AssignmentPlacement] = {}
         self._effects: dict[EffectShape, EffectSlots] = {}
-        self._unique = _secondary_unique_members(view)
+        self._unique = unique
         constraints = view.layout.temporal_constraints
         self._open_end: object = (
             None if constraints is None else constraints.transaction_axis.end.contributor
@@ -582,24 +589,6 @@ class RowSlots:
         if not patches:
             return document
         return apply_prepared_patches(document, prepare_managed_patches(residents.shape, patches))
-
-
-def _secondary_unique_members(view: EntityLayoutView) -> frozenset[AttributeIdentity]:
-    """The Attributes of every unique key of ``view``'s Table but its primary
-    key, other than an As-Of Axis end."""
-    layout = view.layout
-    primary = layout.primary_key_index
-    constraints = layout.temporal_constraints
-    ends = frozenset(
-        () if constraints is None else (slot.contributor for slot in constraints.axis_ends)
-    )
-    return frozenset(
-        attribute
-        for key in layout.unique_keys
-        if key is not primary
-        for attribute in key.column_attributes
-        if attribute not in ends
-    )
 
 
 def _gate_attribute(

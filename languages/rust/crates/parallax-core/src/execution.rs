@@ -737,7 +737,19 @@ impl TxnAttempt {
                 self.doom(refused.clone());
             }
         })?;
-        self.in_flight(self.run(runtime, plan), |_| true).await
+        self.in_flight(self.staged(runtime, plan), |_| true).await
+    }
+
+    /// Runs `first`, the flush's first stage, then settles and runs each
+    /// later stage once every earlier one completed.
+    async fn staged(&self, runtime: &Runtime, first: WritePlan) -> Result<(), Error> {
+        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
+        let mut plan = Some(first);
+        while let Some(stage) = plan {
+            self.run(runtime, stage).await?;
+            plan = self.written().next_stage(runtime.model(), &instant)?;
+        }
+        Ok(())
     }
 
     async fn run(&self, runtime: &Runtime, plan: WritePlan) -> Result<(), Error> {
@@ -753,7 +765,7 @@ impl TxnAttempt {
     /// Submits every span of `group` and completes its writes.
     async fn execute(&self, runtime: &Runtime, group: &WriteGroup) -> Result<(), Error> {
         for span in group.spans() {
-            self.submit(runtime, group.steps(span), span.is_membership())
+            self.submit(runtime, group.steps(span), span.is_collapsed())
                 .await?;
         }
         self.written().completed(group);
@@ -801,18 +813,18 @@ impl TxnAttempt {
     /// holds each step to the rows it must affect, in step order, before
     /// anything later is lowered. A statement answering a count holds the
     /// span's steps to it together: a step alone, a multi-row insert, or a
-    /// `membership`. A grouped effect answers the source ordinal of each row
+    /// `collapsed` unit. A grouped effect answers the source ordinal of each row
     /// it changed or removed, and each step's count is how often its own
     /// ordinal came back.
     async fn submit(
         &self,
         runtime: &Runtime,
         steps: &[PlannedStep],
-        membership: bool,
+        collapsed: bool,
     ) -> Result<(), Error> {
         let model = runtime.model();
         let entity = model.entity_by_id(steps[0].entity());
-        let shape = StatementShape::of(steps, membership);
+        let shape = StatementShape::of(steps, collapsed);
         let template = runtime
             .statements()
             .template(&shape, model, runtime.binding());

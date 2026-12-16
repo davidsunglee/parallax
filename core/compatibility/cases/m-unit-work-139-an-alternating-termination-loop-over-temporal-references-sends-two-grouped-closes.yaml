@@ -1,0 +1,46 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-sql, m-temporal-write, m-concurrency, audit-only, temporal, scenario, target-write, fk-ordering, slice-snapshot-1]
+shape: scenario
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "each termination's close is gated on the start its caller states, so what it changes depends on the rows the fixtures stored"
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: optimistic
+  scenario:
+    - uow: terminate
+      write:
+        - { mutation: terminate, entity: parallax.compatibility.CartLine, row: { id: 11 }, ifTxStart: "2024-01-01T00:00:00.000000Z", at: "2024-11-01T00:00:00.000000Z" }
+        - { mutation: terminate, entity: parallax.compatibility.Cart, row: { id: 1 }, ifTxStart: "2024-01-01T00:00:00.000000Z", at: "2024-11-01T00:00:00.000000Z" }
+        - { mutation: terminate, entity: parallax.compatibility.CartLine, row: { id: 21 }, ifTxStart: "2024-01-01T00:00:00.000000Z", at: "2024-11-01T00:00:00.000000Z" }
+        - { mutation: terminate, entity: parallax.compatibility.Cart, row: { id: 2 }, ifTxStart: "2024-01-01T00:00:00.000000Z", at: "2024-11-01T00:00:00.000000Z" }
+      databaseCalls: 2
+      note: references to a Transaction-Time-Only Entity are not ordered, so each termination joins the first batch of its Entity, and each batch closes its rows in one grouped effect
+      statements:
+        - sql:
+            postgres: update px.cart_line t set out_z = v.c3 from unnest(cast(? as bigint[]), cast(? as timestamptz[]), cast(? as timestamptz[])) with ordinality v(c1, c2, c3, ord) where t.id = v.c1 and t.out_z = ? and t.in_z = v.c2 returning v.ord
+          binds:
+            - [11, 21]
+            - ["2024-01-01T00:00:00.000000Z", "2024-01-01T00:00:00.000000Z"]
+            - ["2024-11-01T00:00:00.000000Z", "2024-11-01T00:00:00.000000Z"]
+            - infinity
+        - sql:
+            postgres: update px.cart t set out_z = v.c3 from unnest(cast(? as bigint[]), cast(? as timestamptz[]), cast(? as timestamptz[])) with ordinality v(c1, c2, c3, ord) where t.id = v.c1 and t.out_z = ? and t.in_z = v.c2 returning v.ord
+          binds:
+            - [1, 2]
+            - ["2024-01-01T00:00:00.000000Z", "2024-01-01T00:00:00.000000Z"]
+            - ["2024-11-01T00:00:00.000000Z", "2024-11-01T00:00:00.000000Z"]
+            - infinity
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      cart:
+        - { id: 1, label: first, current_line_id: null, in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+        - { id: 2, label: second, current_line_id: null, in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+      cart_line:
+        - { id: 11, cart_id: 1, sku: X-11, in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+        - { id: 21, cart_id: 2, sku: X-21, in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }

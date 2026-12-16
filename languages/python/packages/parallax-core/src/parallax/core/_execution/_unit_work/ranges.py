@@ -12,6 +12,7 @@ from parallax.core._execution._unit_work.effects import (
     shortfall,
 )
 from parallax.core._execution._unit_work.evidence import ReadEvidence, RetainedObservation
+from parallax.core._execution._unit_work.flush_facts import NO_CONTINUATION, FlushContinuation
 from parallax.core._execution._unit_work.row_acquisition import (
     CompletionRequest,
     CoverageReadKey,
@@ -22,6 +23,7 @@ from parallax.core._execution._unit_work.strategy import AuditDecoration
 from parallax.core._execution._unit_work.write_items import (
     ComposedBitemporalOpening,
     InsertionAuthorized,
+    Revision,
     StateObserved,
     TemporalCoverageAuthority,
     TemporalCoverageWrite,
@@ -261,6 +263,7 @@ def _binds_from_stated_start(meaning: _RangeMeaning) -> bool:
         meaning.gated
         and isinstance(meaning.facts.shape, TransactionTimeOnly)
         and bool(meaning.conditions)
+        and not meaning.continued
         and meaning.anchor is None
         and not meaning.transform.assigns
     )
@@ -373,7 +376,10 @@ class _RangeMeaning:
     ``None`` on a Transaction-Time-Only object. ``read_key`` is the read its
     coverage is read by, one instance per Entity and lock decision of the
     finalization that settled it. ``opening`` is the pending insertion a
-    replacement reaching past it settles with.
+    replacement reaching past it settles with. ``continued`` are the
+    ``conditions`` whose stated milestone an earlier stage of the flush
+    replaced, each of which a row that stage opened at the instant also
+    holds.
     """
 
     facts: TemporalFacts
@@ -383,6 +389,7 @@ class _RangeMeaning:
     key_value: ManagedValue
     anchor: TemporalIntent[InsertionAuthorized] | None = None
     conditions: tuple[TemporalIntent[TxStartConditioned], ...] = ()
+    continued: tuple[TemporalIntent[TxStartConditioned], ...] = ()
     guards: bool = False
     opening: _OpeningSeed | None = None
 
@@ -503,11 +510,23 @@ class _TemporalRangeBinder:
         for condition in conditions:
             window = condition.write_intent.valid_time_window
             start = next((row for row in predecessors if _holds_start(window, row)), None)
-            if start is None or not condition.authority.holds(start.state.milestone.tx_time):
+            if start is None or not self._holds(condition, start.state.milestone.tx_time):
                 raise condition.authority.refusal()
             if all(start is not held for held in starts):
                 starts.append(start)
         return tuple(starts)
+
+    def _holds(
+        self, condition: TemporalIntent[TxStartConditioned], revision: Revision | None
+    ) -> bool:
+        """Whether the coverage at ``revision`` stands where ``condition``'s
+        caller stated: at the stated start itself, or at the instant where an
+        earlier stage of the flush replaced the stated milestone."""
+        if condition.authority.holds(revision):
+            return True
+        return revision == self.meaning.facts.instant and any(
+            condition is continued for continued in self.meaning.continued
+        )
 
     def acquired(
         self,
@@ -702,6 +721,7 @@ def settle_range(
     audit: AuditDecoration,
     payloads: WritePayloadPreparer,
     guards: bool = False,
+    continuation: FlushContinuation = NO_CONTINUATION,
 ) -> BoundRange | DeferredRange:
     """One temporal object's pending writes as a range over its current
     coverage: bound now where planning knows that coverage, or else the
@@ -734,13 +754,17 @@ def settle_range(
     ``facts`` are what ``item`` settles about its target, among them the
     attempt's already-resolved Transaction Instant, which a deferred range
     retains as a value. ``read_key`` names the read its coverage is read by
-    and decides whether its writes gate.
+    and decides whether its writes gate. A caller's stated start whose
+    milestone an earlier stage of the flush replaced, as ``continuation``
+    records, continues through the rows that stage opened, and never binds
+    from the stated milestone.
     """
     target = item.object_key
     ((_, key_value),) = target.primary_key
     transform = item.transform
     window = transform.valid_time_window
     predecessors, validations = _known_predecessors(intents, window, facts, target, ownership)
+    conditions = _conditions(intents)
     meaning = _RangeMeaning(
         facts=facts,
         transform=transform,
@@ -750,7 +774,12 @@ def settle_range(
         # other write's key comes from a row read or inserted.
         key_value=cast("ManagedValue", key_value),
         anchor=_anchor(intents),
-        conditions=_conditions(intents),
+        conditions=conditions,
+        continued=tuple(
+            condition
+            for condition in conditions
+            if continuation.replaced(target, condition.authority.revision)
+        ),
         guards=guards,
     )
     starting_rows = _starting_rows(intents)

@@ -1,16 +1,16 @@
-//! A flush's Write Groups: referenced rows inserted before the rows that
-//! reference them and deleted after them, and a unique value handed from
-//! one object to another in the order its writes were made.
+//! A flush's Write Groups under immediate foreign keys: writes sent in the
+//! order they were authored, batched only where no write must follow
+//! another, so an authored order the database accepts stays accepted and
+//! one it refuses stays refused.
 
 mod common;
 
-use common::{AppError, adapter, binding, log_writes, logged_writes};
+use common::{AppError, adapter, app_failure, binding, locked, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{Database, ScopedDatabase};
+use parallax::{Database, ErrorKind, ScopedDatabase};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 
-/// An entity whose rows reference an owner's and carry a unique code. It
-/// sorts before its owner, so only its referential rank orders it after.
+/// An entity whose rows reference an owner's and carry a unique code.
 #[derive(Entity, Debug, Clone)]
 #[parallax(table = "wg_badge")]
 #[parallax(reverse_of(owner: Owner.badges))]
@@ -25,23 +25,71 @@ pub struct Badge {
 #[derive(Entity, Debug, Clone)]
 #[parallax(table = "wg_owner")]
 #[parallax(one_to_many(badges: Badge, join(id = owner_id)))]
+#[parallax(one_to_one(profile: Profile, join(id = id), dependent))]
 pub struct Owner {
     #[parallax(primary_key)]
     pub id: i64,
     pub name: String,
 }
 
+/// An owner's dependent profile, sharing its key.
+#[derive(Entity, Debug, Clone)]
+#[parallax(table = "wg_profile")]
+pub struct Profile {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub bio: String,
+}
+
+/// An order whose row may name one of its items as current, which no other
+/// order's names, while each item references its order.
+#[derive(Entity, Debug, Clone)]
+#[parallax(table = "wg_order")]
+#[parallax(many_to_one(current_item: Item, join(current_item_id = id)))]
+#[parallax(index("wg_order_current_item", attributes(current_item_id), unique))]
+pub struct Order {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub current_item_id: Option<i64>,
+}
+
+#[derive(Entity, Debug, Clone)]
+#[parallax(table = "wg_item")]
+#[parallax(many_to_one(order: Order, join(order_id = id)))]
+pub struct Item {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub order_id: i64,
+}
+
+/// A versioned entity carrying a unique code.
+#[derive(Entity, Debug, Clone)]
+#[parallax(table = "wg_tag", optimistic_locking(version: i32))]
+#[parallax(index("wg_tag_code", attributes(code), unique))]
+pub struct Tag {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub code: String,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Badge>()
         .entity::<Owner>()
+        .entity::<Profile>()
+        .entity::<Order>()
+        .entity::<Item>()
+        .entity::<Tag>()
         .build()
         .unwrap()
 }
 
-/// A database whose badges reference their owner through a foreign key,
-/// holding owner 1 with badges `a` and `b`, and logging writes to both
-/// tables.
+/// A database whose badges reference their owner, profiles their owner,
+/// orders their current item and items their order, each through an
+/// immediate foreign key. It holds owner 1 with badges `a` and `b`, orders
+/// 1 and 2 with items 10 and 20 and no current item, and tags 1 and 2 coded
+/// `a` and `b` one advance short of their version's maximum, and logs every
+/// write but a tag's.
 async fn database() -> (TestDatabase, ScopedDatabase) {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database
@@ -49,13 +97,22 @@ async fn database() -> (TestDatabase, ScopedDatabase) {
         .await;
     database
         .query(
-            "alter table px.wg_badge add foreign key (owner_id) references px.wg_owner (id); \
+            "create extension if not exists pgrowlocks; \
+             alter table px.wg_badge add foreign key (owner_id) references px.wg_owner (id); \
+             alter table px.wg_profile add foreign key (id) references px.wg_owner (id); \
+             alter table px.wg_order add foreign key (current_item_id) references px.wg_item (id); \
+             alter table px.wg_item add foreign key (order_id) references px.wg_order (id); \
              insert into px.wg_owner (id, name) values (1, 'ada'); \
-             insert into px.wg_badge (id, owner_id, code) values (10, 1, 'a'), (11, 1, 'b')",
+             insert into px.wg_badge (id, owner_id, code) values (10, 1, 'a'), (11, 1, 'b'); \
+             insert into px.wg_order (id, current_item_id) values (1, null), (2, null); \
+             insert into px.wg_item (id, order_id) values (10, 1), (20, 2); \
+             insert into px.wg_tag (id, code, version) values \
+             (1, 'a', 2147483646), (2, 'b', 2147483646)",
         )
         .await;
-    log_writes(&database, "px.wg_owner").await;
-    log_writes(&database, "px.wg_badge").await;
+    for table in ["wg_owner", "wg_badge", "wg_profile", "wg_order", "wg_item"] {
+        log_writes(&database, &format!("px.{table}")).await;
+    }
     let db = Database::connect(adapter(&database), model(), binding())
         .await
         .unwrap()
@@ -63,15 +120,20 @@ async fn database() -> (TestDatabase, ScopedDatabase) {
     (database, db)
 }
 
-/// Each stored row of `table` as its cells joined by spaces, in key order.
+/// Each stored row of `table` as its cells joined by spaces, a null as
+/// `null`, in key order.
 async fn rows(database: &TestDatabase, table: &str) -> Vec<String> {
-    database
-        .query(&format!("select * from px.{table} order by id"))
-        .await
-        .into_iter()
-        .map(|row| row.into_iter().flatten().collect::<Vec<_>>().join(" "))
-        .collect()
+    common::stored_rows(database, &format!("select * from px.{table} order by id")).await
 }
+
+fn owner(id: i64, name: &str) -> Owner {
+    Owner {
+        id,
+        name: name.to_owned(),
+    }
+}
+
+const DATABASE: ErrorKind = ErrorKind::Database;
 
 fn badge(id: i64, owner_id: i64, code: &str) -> Badge {
     Badge {
@@ -82,15 +144,11 @@ fn badge(id: i64, owner_id: i64, code: &str) -> Badge {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_referenced_row_is_inserted_before_and_deleted_after_the_rows_referencing_it() {
+async fn a_referenced_row_authored_first_is_inserted_first_and_deleted_after_its_referrers() {
     let (database, db) = database().await;
     db.transact(async |tx| {
+        tx.insert(owner(2, "grace")).await?;
         tx.insert(badge(20, 2, "c")).await?;
-        tx.insert(Owner {
-            id: 2,
-            name: "grace".to_owned(),
-        })
-        .await?;
         tx.insert(badge(21, 2, "d")).await?;
         Ok::<_, AppError>(())
     })
@@ -99,10 +157,10 @@ async fn a_referenced_row_is_inserted_before_and_deleted_after_the_rows_referenc
     db.transact(async |tx| {
         let owner = tx.find(Owner::filter(|o| o.id.eq(2))).one().await?;
         let badges = tx.find(Badge::filter(|b| b.owner_id.eq(2))).await?;
-        tx.delete(&owner).await?;
         for badge in &badges {
             tx.delete(&badge).await?;
         }
+        tx.delete(&owner).await?;
         Ok::<_, AppError>(())
     })
     .await
@@ -119,6 +177,264 @@ async fn a_referenced_row_is_inserted_before_and_deleted_after_the_rows_referenc
     );
     assert_eq!(rows(&database, "wg_owner").await, ["1 ada"]);
     assert_eq!(rows(&database, "wg_badge").await, ["10 1 a", "11 1 b"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_referencing_row_authored_before_its_target_is_refused_by_the_database() {
+    let (database, db) = database().await;
+    let result = db
+        .transact(async |tx| {
+            tx.insert(badge(20, 2, "c")).await?;
+            tx.insert(owner(2, "grace")).await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(app_failure(result), (DATABASE, "database-statement-failed"));
+    assert_eq!(rows(&database, "wg_owner").await, ["1 ada"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_referenced_row_deleted_before_its_referrers_is_refused_by_the_database() {
+    let (database, db) = database().await;
+    let result = db
+        .transact(async |tx| {
+            let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
+            let badges = tx.find(Badge::all()).await?;
+            tx.delete(&owner).await?;
+            for badge in &badges {
+                tx.delete(&badge).await?;
+            }
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(app_failure(result), (DATABASE, "database-statement-failed"));
+    assert_eq!(rows(&database, "wg_badge").await, ["10 1 a", "11 1 b"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insertion_authorized_reference_to_a_later_insertion_is_assigned_after_it() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let order = tx
+            .insert(Order {
+                id: 3,
+                current_item_id: None,
+            })
+            .await?;
+        tx.insert(Item {
+            id: 30,
+            order_id: 3,
+        })
+        .await?;
+        tx.amend(order.edit(|o| o.current_item_id.set(Some(30))))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "insert into px.wg_order(id, current_item_id) values ($1, $2)",
+            "insert into px.wg_item(id, order_id) values ($1, $2)",
+            "update px.wg_order set current_item_id = $1 where id = $2",
+        ]
+    );
+    assert_eq!(
+        rows(&database, "wg_order").await,
+        ["1 null", "2 null", "3 30"]
+    );
+    assert_eq!(rows(&database, "wg_item").await, ["10 1", "20 2", "30 3"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alternating_deletions_of_mutually_referencing_rows_each_take_a_statement() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let orders = tx.find(Order::all().order_by(|o| o.id.asc())).await?;
+        let items = tx.find(Item::all().order_by(|i| i.id.asc())).await?;
+        for (item, order) in items.iter().zip(orders.iter()) {
+            tx.delete(&item).await?;
+            tx.delete(&order).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let item = "delete from px.wg_item where id = $1";
+    let order = "delete from px.wg_order where id = $1";
+    assert_eq!(
+        logged_writes(&database).await,
+        [item, order, item, order],
+        "each order's deletion may remove a reference the next item's deletion follows, \
+         though every order's current item is null"
+    );
+    assert_eq!(rows(&database, "wg_order").await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deletions_of_mutually_referencing_rows_one_entity_at_a_time_group() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let items = tx.find(Item::all()).await?;
+        for item in &items {
+            tx.delete(&item).await?;
+        }
+        let orders = tx.find(Order::all()).await?;
+        for order in &orders {
+            tx.delete(&order).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "delete from px.wg_item where id = any(cast($1 as bigint[]))",
+            "delete from px.wg_order where id = any(cast($1 as bigint[]))",
+        ]
+    );
+    assert_eq!(rows(&database, "wg_item").await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alternating_writes_of_owners_and_their_dependent_profiles_group_by_entity() {
+    let (database, db) = database().await;
+    let profile = |id| Profile {
+        id,
+        bio: format!("bio {id}"),
+    };
+    db.transact(async |tx| {
+        for id in [2, 3] {
+            tx.insert(owner(id, "grace")).await?;
+            tx.insert(profile(id)).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    db.transact(async |tx| {
+        let owners = tx
+            .find(Owner::filter(|o| o.id.ne(1)).order_by(|o| o.id.asc()))
+            .await?;
+        let profiles = tx.find(Profile::all().order_by(|p| p.id.asc())).await?;
+        for (profile, owner) in profiles.iter().zip(owners.iter()) {
+            tx.delete(&profile).await?;
+            tx.delete(&owner).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        logged_writes(&database).await,
+        [
+            "insert into px.wg_owner(id, name) select * from unnest(cast($1 as bigint[]), \
+             cast($2 as text[]))",
+            "insert into px.wg_profile(id, bio) select * from unnest(cast($1 as bigint[]), \
+             cast($2 as text[]))",
+            "delete from px.wg_profile where id = any(cast($1 as bigint[]))",
+            "delete from px.wg_owner where id = any(cast($1 as bigint[]))",
+        ],
+        "a profile holds the reference its owner's deletion follows, and an owner holds none"
+    );
+    assert_eq!(rows(&database, "wg_owner").await, ["1 ada"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_stage_s_exhausted_version_dooms_the_attempt_its_earlier_stage_wrote_in() {
+    let (database, db) = database().await;
+    let result = db
+        .transact(async |tx| {
+            let tags = tx.find(Tag::all().order_by(|t| t.id.asc())).await?;
+            let (first, second) = (tags.get(0).unwrap(), tags.get(1).unwrap());
+            tx.amend(first.edit(|t| t.code.set("spare".to_owned())))
+                .await?;
+            tx.amend(second.edit(|t| t.code.set("a".to_owned())))
+                .await?;
+            tx.amend(first.edit(|t| t.code.set("b".to_owned()))).await?;
+            let refused = tx.find(Tag::all()).await.unwrap_err();
+            assert_eq!(refused.code(), "version-exhausted");
+            assert_eq!(
+                locked(&database, "wg_tag").await,
+                [1, 2],
+                "the first stage updated both tags before the second refused"
+            );
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(result),
+        (ErrorKind::Usage, "version-exhausted"),
+        "the refusal dooms the attempt"
+    );
+    assert_eq!(
+        common::stored_rows(
+            &database,
+            "select id, code, version from px.wg_tag order by id"
+        )
+        .await,
+        ["1 a 2147483646", "2 b 2147483646"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_the_attempt_inserted_continue_their_versions_through_a_flush_s_stages() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let first = tx
+            .insert(Tag {
+                id: 3,
+                code: "c".to_owned(),
+            })
+            .await?;
+        let second = tx
+            .insert(Tag {
+                id: 4,
+                code: "d".to_owned(),
+            })
+            .await?;
+        tx.find(Tag::all()).await?;
+        tx.amend(first.edit(|t| t.code.set("spare".to_owned())))
+            .await?;
+        tx.amend(second.edit(|t| t.code.set("c".to_owned())))
+            .await?;
+        tx.amend(first.edit(|t| t.code.set("d".to_owned()))).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        common::stored_rows(
+            &database,
+            "select id, code, version from px.wg_tag where id > 2 order by id"
+        )
+        .await,
+        ["3 d 3", "4 c 2"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_one_order_releases_as_current_is_taken_by_another_after_the_release() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let orders = tx.find(Order::all().order_by(|o| o.id.asc())).await?;
+        let (first, second) = (orders.get(0).unwrap(), orders.get(1).unwrap());
+        tx.amend(first.edit(|o| o.current_item_id.set(Some(10))))
+            .await?;
+        tx.find(Order::all()).await?;
+        tx.amend(first.edit(|o| o.current_item_id.set(None)))
+            .await?;
+        tx.amend(second.edit(|o| o.current_item_id.set(Some(10))))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let assigned = "update px.wg_order set current_item_id = $1 where id = $2";
+    assert_eq!(logged_writes(&database).await, [assigned; 3]);
+    assert_eq!(rows(&database, "wg_order").await, ["1 null", "2 10"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -177,7 +493,7 @@ async fn a_replacement_chain_authored_referenced_row_first_is_inserted_in_that_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_later_replacement_of_a_deleted_row_follows_every_write_authored_before_it() {
+async fn replacements_of_deleted_rows_share_one_insert_around_an_update_neither_depends_on() {
     let (database, db) = database().await;
     db.transact(async |tx| {
         let owner = tx.find(Owner::filter(|o| o.id.eq(1))).one().await?;
@@ -193,14 +509,13 @@ async fn a_later_replacement_of_a_deleted_row_follows_every_write_authored_befor
     })
     .await
     .unwrap();
-    let inserted = "insert into px.wg_badge(id, owner_id, code) values ($1, $2, $3)";
     assert_eq!(
         logged_writes(&database).await,
         [
             "delete from px.wg_badge where id = any(cast($1 as bigint[]))",
-            inserted,
+            "insert into px.wg_badge(id, owner_id, code) select * from unnest(cast($1 as \
+             bigint[]), cast($2 as bigint[]), cast($3 as text[]))",
             "update px.wg_owner set name = $1 where id = $2",
-            inserted,
         ]
     );
     assert_eq!(rows(&database, "wg_owner").await, ["1 grace"]);

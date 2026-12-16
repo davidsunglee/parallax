@@ -205,6 +205,12 @@ pub(crate) struct TemporalEdge {
     valid: Option<Timestamp>,
 }
 
+impl TemporalEdge {
+    pub(crate) fn tx_start(self) -> Timestamp {
+        self.tx
+    }
+}
+
 /// One As-Of Axis of an entity, with the members holding its endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AxisMembers {

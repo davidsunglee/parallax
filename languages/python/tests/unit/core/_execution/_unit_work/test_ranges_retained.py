@@ -40,6 +40,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     admitted_writes,
     deferred_ranges,
+    plan_flush,
     settled_writes,
 )
 from tests.unit._positional_row_support import positional_row
@@ -94,13 +95,14 @@ def _holding(
 
 def _planned(*writes: AdmittedWrite, concurrency: str = "locking") -> WritePlan:
     buffered = admitted_writes(POSITION, list(writes))
-    return build_write_planner(bound_model(POSITION)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(POSITION)),
+        tuple(buffered),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=_INSTANT,
             preference=concurrency,  # type: ignore[arg-type]
-            composed_writes=tuple(buffered),
-        )
+        ),
     )
 
 

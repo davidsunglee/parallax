@@ -1,6 +1,3 @@
-# A reinsertion runs after every write authored before it, ahead of the
-# parents-before-children rule a plain insert follows (m-unit-work *Insertion
-# authority*), so a line item reinserted before its order is sent first.
 model: models/orders.yaml
 tags: [m-unit-work, m-sql, scenario, insertion, fk-ordering, slice-snapshot-1]
 shape: scenario
@@ -55,7 +52,7 @@ when:
           entity: parallax.compatibility.Order
           row: { id: 2, name: Hopper, sku: R-2, qty: 1, price: "1.00", active: true, orderedOn: "2024-10-01" }
       databaseCalls: 4
-      note: the pre-commit flush deletes the line item before its order; each insertion of a removed key is a reinsertion, which runs after everything authored before it, so the line item is inserted before its order; the unit of work commits after this, its last step
+      note: the pre-commit flush sends the writes in authored order, so the line item is deleted before its order and inserted again before it; the unit of work commits after this, its last step
       statements:
         - sql:
             postgres: delete from px.order_item where id = ?

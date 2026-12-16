@@ -331,13 +331,13 @@ def test_write_planning_receives_the_original_captured_actor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[SubjectActor | DatabaseLoginActor] = []
-    finalize = WritePlanner.finalize
+    settle = WritePlanner.settle_stage
 
-    def recording(self: WritePlanner, request: Any) -> Any:
+    def recording(self: WritePlanner, stage: Any, request: Any) -> Any:
         seen.append(request.actor_identity)
-        return finalize(self, request)
+        return settle(self, stage, request)
 
-    monkeypatch.setattr(WritePlanner, "finalize", recording)
+    monkeypatch.setattr(WritePlanner, "settle_stage", recording)
     port = ScriptedAdapter(Transact(Write()))
     root = owned_root(port)
     scoped = (

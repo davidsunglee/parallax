@@ -43,11 +43,12 @@ trip a larger statement saves."""
 
 @dataclass(frozen=True, slots=True, init=False)
 class AcquisitionSpan:
-    """Consecutive deferred writes of one mutation phase, one or more, whose
-    coverage is acquired together (`m-unit-work` *Shared coverage
-    acquisition*): ``ranges`` share one read key and each names an object no
-    other does. Each binds once the coverage it needs is read, and the leading
-    ready writes of what remains execute and complete as one Write Group.
+    """Consecutive deferred writes of one batch, one or more, whose coverage
+    is acquired together (`m-unit-work` *Shared coverage acquisition*):
+    ``ranges`` share one read key and each names an object no other does,
+    since a stage writes each object once. Each binds once the coverage it
+    needs is read, and the leading ready writes of what remains execute and
+    complete as one Write Group.
 
     Only :func:`form_spans` builds one."""
 
@@ -60,23 +61,15 @@ class AcquisitionSpan:
 
 
 def form_spans(ranges: Iterable[DeferredRange]) -> Iterator[AcquisitionSpan]:
-    """``ranges``, an unbroken run of consecutive deferred writes, as the
-    acquisition spans they form, in order: each span ends at the bound, before
-    a range whose read key differs from its own, or before a range of an
-    object it already holds."""
+    """``ranges``, an unbroken run of consecutive deferred writes of one
+    batch, as the acquisition spans they form, in order: each span ends at the
+    bound or before a range whose read key differs from its own."""
     held: list[DeferredRange] = []
-    objects: set[ManagedValue] = set()
     for deferred in ranges:
-        if held and (
-            len(held) == _WRITES_PER_SPAN
-            or deferred.read_key != held[0].read_key
-            or deferred.key_value in objects
-        ):
+        if held and (len(held) == _WRITES_PER_SPAN or deferred.read_key != held[0].read_key):
             yield _span(tuple(held))
             held.clear()
-            objects.clear()
         held.append(deferred)
-        objects.add(deferred.key_value)
     if held:
         yield _span(tuple(held))
 

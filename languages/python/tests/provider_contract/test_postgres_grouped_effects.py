@@ -202,9 +202,9 @@ def test_one_grouped_update_stores_what_each_update_alone_stores(
     stored: list[list[_Row]] = []
     writes: list[list[DatabaseCallStarted]] = []
     for grouped in (False, True):
+        _seed(_database(profile_run, RecordingLifecycleProvider(), instants=_INSTANTS[:1]))
         provider = RecordingLifecycleProvider()
-        db = _database(profile_run, provider, grouped=grouped)
-        _seed(db)
+        db = _database(profile_run, provider, grouped=grouped, reset=False, instants=_INSTANTS[1:])
         db.transact(_amend_all(entity))
         stored.append(_rows(profile_run, table))
         writes.append(_writes(provider))

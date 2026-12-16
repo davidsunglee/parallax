@@ -8,7 +8,6 @@ use parallax::{ErrorKind, Value, Wire};
 
 const INSERT_ROWS: &str = "insert into px.wallet(id, owner, balance, note) select * from \
      unnest(cast($1 as bigint[]), cast($2 as text[]), cast($3 as bigint[]), cast($4 as text[]))";
-const INSERT_ROW: &str = "insert into px.wallet(id, owner, balance, note) values ($1, $2, $3, $4)";
 const DELETE_KEYS: &str = "delete from px.wallet where id = any(cast($1 as bigint[]))";
 const DELETE_KEY: &str = "delete from px.wallet where id = $1";
 
@@ -363,7 +362,8 @@ async fn like_insertions_share_one_statement_wherever_their_verbs_admitted_them(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_insertion_after_a_pending_deletion_of_its_object_keeps_its_own_statement() {
+async fn an_insertion_after_a_pending_deletion_of_its_object_runs_after_it_beside_other_insertions()
+{
     let database = logged_database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -380,10 +380,7 @@ async fn an_insertion_after_a_pending_deletion_of_its_object_keeps_its_own_state
     })
     .await
     .unwrap();
-    assert_eq!(
-        logged_writes(&database).await,
-        [DELETE_KEY, INSERT_ROW, INSERT_ROWS]
-    );
+    assert_eq!(logged_writes(&database).await, [DELETE_KEY, INSERT_ROWS]);
     assert_eq!(
         wallets(&database).await,
         [

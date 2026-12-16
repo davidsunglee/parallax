@@ -49,6 +49,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     observed_buffer,
     observed_write,
+    plan_flush,
     plan_steps,
 )
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
@@ -129,15 +130,16 @@ def _stream(
         else:
             writes = [observed_write(prepared, model, observation)]
         steps = plan_steps(
-            planner.finalize(
+            plan_flush(
+                planner,
+                writes,
                 WritePlanningRequest(
                     actor_identity=TEST_ACTOR_IDENTITY,
                     transaction_instant=instant,
                     preference=concurrency,
-                    composed_writes=writes,
                     ownership=ownership,
                     counts_unchanged_rows=dialect.counts_unchanged_rows,
-                )
+                ),
             )
         )
     return list(lowered_steps(steps, LayoutPayloadPreparer(bound_model(model)), model, dialect))

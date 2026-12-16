@@ -1,0 +1,49 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-sql, write-group, fk-ordering, scenario, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.Basket
+          row: { id: 3, label: third, currentItemId: null }
+        - mutation: insert
+          entity: parallax.compatibility.BasketItem
+          row: { id: 31, basketId: 3, sku: N-31 }
+        - mutation: insert
+          entity: parallax.compatibility.Basket
+          row: { id: 4, label: fourth, currentItemId: null }
+        - mutation: insert
+          entity: parallax.compatibility.BasketItem
+          row: { id: 41, basketId: 4, sku: N-41 }
+      databaseCalls: 2
+      note: a null current item references nothing, so each basket joins the first basket's batch, and each item follows the insertion of the baskets it references
+      statements:
+        - sql:
+            postgres: insert into px.basket(id, label, current_item_id) select * from unnest(cast(? as bigint[]), cast(? as text[]), cast(? as bigint[]))
+          binds:
+            - [3, 4]
+            - [third, fourth]
+            - [null, null]
+        - sql:
+            postgres: insert into px.basket_item(id, basket_id, sku) select * from unnest(cast(? as bigint[]), cast(? as bigint[]), cast(? as text[]))
+          binds:
+            - [31, 41]
+            - [3, 4]
+            - [N-31, N-41]
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      basket:
+        - { id: 1, label: first, current_item_id: null }
+        - { id: 2, label: second, current_item_id: null }
+        - { id: 3, label: third, current_item_id: null }
+        - { id: 4, label: fourth, current_item_id: null }
+      basket_item:
+        - { id: 11, basket_id: 1, sku: X-11 }
+        - { id: 21, basket_id: 2, sku: X-21 }
+        - { id: 31, basket_id: 3, sku: N-31 }
+        - { id: 41, basket_id: 4, sku: N-41 }

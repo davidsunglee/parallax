@@ -19,10 +19,10 @@ use crate::value::{EntityRow, ObjectKey};
 use crate::value_types::Timestamp;
 
 use super::ownership::WriteOwnership;
-use super::planning::{SettledUnit, WriteGroup};
+use super::planning::{SettledUnit, UnitStatements, WriteGroup};
 use super::{
     Anchor, Condition, PendingWrite, Retained, TemporalChange, UnitOfWork, missing_target,
-    stated_start_failed,
+    read_start_failed,
 };
 
 /// The most deferred writes one acquisition span holds: how many objects'
@@ -68,7 +68,7 @@ impl DeferredWrite {
     /// milestone but its key and that start, so it settles on the start
     /// its caller states and reads nothing.
     pub(super) fn of(write: PendingWrite) -> Self {
-        let alone = write.keeps_place();
+        let alone = write.keeps_own_statement();
         let PendingWrite {
             key,
             gate,
@@ -120,6 +120,9 @@ impl DeferredWrite {
             .collect();
         let opening = opens.map(|lineage| (row, lineage));
         let readless = gate.is_some()
+            && conditions
+                .iter()
+                .all(|condition| condition.continued.is_none())
             && transform.window().is_none()
             && transform.destroys()
             && held.is_empty()
@@ -384,9 +387,9 @@ impl DeferredWrite {
                     .find(|row| condition.reaches(milestone(row)));
                 let found = holding.map(|row| milestone(row).tx_interval().start());
                 let start = holding
-                    .filter(|_| found == Some(condition.start))
+                    .filter(|_| found.is_some_and(|found| condition.holds(found)))
                     .ok_or_else(|| {
-                        stated_start_failed(
+                        read_start_failed(
                             entity,
                             &self.key,
                             condition.start,
@@ -415,8 +418,8 @@ fn valid(row: &EntityRow) -> Option<TemporalInterval> {
     milestone(row).valid_interval()
 }
 
-/// Consecutive deferred writes of one mutation phase whose coverage is
-/// read together: one concrete entity and lock decision, at most
+/// Consecutive deferred writes of one batch whose coverage is read
+/// together: one concrete entity and lock decision, at most
 /// [`WRITES_PER_SPAN`] of them, each of an object no other names.
 #[derive(Debug)]
 pub(crate) struct AcquisitionSpan {
@@ -425,14 +428,11 @@ pub(crate) struct AcquisitionSpan {
 }
 
 impl AcquisitionSpan {
-    /// `run`, an unbroken run of deferred writes, as the spans it forms, in
-    /// order: each ends at the bound, before a write of another entity or
-    /// lock decision, and before a write of an object it holds, as
-    /// `same_object` judges.
-    pub(super) fn formed(
-        run: Vec<DeferredWrite>,
-        same_object: &impl Fn(&ObjectKey, &ObjectKey) -> bool,
-    ) -> impl Iterator<Item = Self> {
+    /// `run`, an unbroken run of deferred writes of one batch, as the spans
+    /// it forms, in order: each ends at the bound, and before a write of
+    /// another entity or lock decision. A batch writes each object once, so
+    /// no span holds two writes of one object.
+    pub(super) fn formed(run: Vec<DeferredWrite>) -> impl Iterator<Item = Self> {
         run.into_iter()
             .fold(Vec::<Self>::new(), |mut spans, write| {
                 let read = CoverageReadKey {
@@ -440,14 +440,7 @@ impl AcquisitionSpan {
                     locked: write.gate.is_none(),
                 };
                 match spans.last_mut() {
-                    Some(span)
-                        if span.read == read
-                            && span.writes.len() < WRITES_PER_SPAN
-                            && !span
-                                .writes
-                                .iter()
-                                .any(|held| same_object(&held.key, &write.key)) =>
-                    {
+                    Some(span) if span.read == read && span.writes.len() < WRITES_PER_SPAN => {
                         span.writes.push(write);
                     }
                     _ => spans.push(Self {
@@ -458,10 +451,6 @@ impl AcquisitionSpan {
                 spans
             })
             .into_iter()
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.writes.len()
     }
 
     /// The span at its turn, under the attempt's `ownership` as its
@@ -642,10 +631,15 @@ impl UnitOfWork {
                     let entity = model.entity_by_id(write.key.entity());
                     let settled = write.bind(entity, &acquired, &self.ownership, instant)?;
                     Ok(SettledUnit {
-                        keys: vec![write.key.clone()],
                         writes: vec![settled],
-                        membership: false,
-                        alone: write.alone,
+                        statements: if write.alone {
+                            UnitStatements::Own
+                        } else {
+                            UnitStatements::Shared
+                        },
+                        starts_batch: false,
+                        inserts: false,
+                        writes_existing: true,
                     })
                 },
             )

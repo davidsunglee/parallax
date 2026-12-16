@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-import heapq
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from typing import Any, Final
 
 from parallax.core.internal.metamodel import (
+    AbstractSubtype,
+    AttributeIdentity,
     Cardinality,
+    CompiledEntity,
     CompiledMetadata,
+    ConcreteSubtype,
     DefiningRelationshipDeclaration,
+    EntityIdentity,
+    PrimaryKey,
     RelationshipDeclaration,
     RelationshipIdentity,
     RelationshipJoin,
@@ -18,6 +23,7 @@ from parallax.core.internal.model_formation import ModuleIdentity
 from parallax.core.internal.relationship._facet import (
     FACET_KEY,
     RELATIONSHIP_MODULE,
+    EntityReference,
     EntityRelationships,
     RelationshipFacet,
     RelationshipMetadata,
@@ -30,25 +36,17 @@ __all__ = ["MODEL_COMPILER"]
 
 def compile_facet(metadata: CompiledMetadata) -> RelationshipFacet:
     """Compile every accepted declaration of ``metadata`` into one directional
-    value, and every Entity into its referential rank."""
-    position = {entity.identity: index for index, entity in enumerate(metadata.entities)}
+    value, and every Entity into the references its rows hold."""
     reverse_of: dict[RelationshipIdentity, RelationshipIdentity] = {}
-    # Only a defining declaration contributes a foreign-key edge: a reverse one
-    # denotes the same association, and a one-to-one's cardinality does not say
-    # which side holds the key.
-    dependents: list[list[int]] = [[] for _ in metadata.entities]
-    for index, entity in enumerate(metadata.entities):
+    held: dict[EntityIdentity, list[EntityReference]] = {}
+    for entity in metadata.entities:
         for declaration in entity.declared_relationships:
             match declaration:
                 case DefiningRelationshipDeclaration():
-                    target = position[declaration.join.target.entity]
-                    if declaration.cardinality is Cardinality.MANY_TO_ONE:
-                        dependents[target].append(index)
-                    elif declaration.cardinality is Cardinality.ONE_TO_MANY:
-                        dependents[index].append(target)
+                    for holder, reference in _references(declaration, metadata):
+                        held.setdefault(holder, []).append(reference)
                 case ReverseRelationshipDeclaration():
                     reverse_of[declaration.reverse_of] = declaration.identity
-    ranks = _referential_ranks(dependents)
 
     return relationship_facet(
         {
@@ -57,42 +55,69 @@ def compile_facet(metadata: CompiledMetadata) -> RelationshipFacet:
                     _direction(declaration, metadata, reverse_of)
                     for declaration in entity.declared_relationships
                 ),
-                ranks[index],
+                tuple(
+                    reference
+                    for position in _ancestry(entity, metadata)
+                    for reference in held.get(position, ())
+                ),
             )
-            for index, entity in enumerate(metadata.entities)
+            for entity in metadata.entities
         }
     )
 
 
-def _referential_ranks(dependents: Sequence[Sequence[int]]) -> list[int]:
-    """Each canonical Entity position's referential rank.
+def _references(
+    declaration: DefiningRelationshipDeclaration, metadata: CompiledMetadata
+) -> Iterator[tuple[EntityIdentity, EntityReference]]:
+    """The Entity that holds the reference ``declaration`` forms, with that
+    reference — both sides where either may (`m-relationship` *Reference
+    direction*).
 
-    ``dependents[p]`` lists the positions holding a foreign key to ``p``, once per
-    edge. Among the Entities whose prerequisites are all ranked, the earliest in
-    canonical order ranks next. An Entity on a referential cycle, a
-    self-reference included, never becomes ready, so once none is, every Entity
-    still unranked follows in canonical order.
+    A defining declaration alone forms the reference, since a reverse one
+    denotes the same association. The many side holds it; of a one-to-one, the
+    side joined on an Attribute other than its primary key; of a pair joined
+    primary key to primary key, the owned side of a ``dependent`` one, and
+    either side otherwise.
     """
-    waiting = [0] * len(dependents)
-    for held in dependents:
-        for dependent in held:
-            waiting[dependent] += 1
-    ready = [index for index, count in enumerate(waiting) if count == 0]
-    ranks = [-1] * len(dependents)
-    rank = 0
-    while ready:
-        index = heapq.heappop(ready)
-        ranks[index] = rank
-        rank += 1
-        for dependent in dependents[index]:
-            waiting[dependent] -= 1
-            if waiting[dependent] == 0:
-                heapq.heappush(ready, dependent)
-    for index, assigned in enumerate(ranks):
-        if assigned < 0:
-            ranks[index] = rank
-            rank += 1
-    return ranks
+    source = declaration.identity.source_entity
+    target = declaration.join.target.entity
+    join = declaration.join
+    source_holds = EntityReference(join.source, target)
+    target_holds = EntityReference(join.target, source)
+    match declaration.cardinality:
+        case Cardinality.MANY_TO_ONE:
+            yield source, source_holds
+        case Cardinality.ONE_TO_MANY:
+            yield target, target_holds
+        case Cardinality.ONE_TO_ONE:
+            source_keyed = _is_primary_key(join.source, metadata)
+            target_keyed = _is_primary_key(join.target, metadata)
+            if source_keyed and target_keyed:
+                yield target, target_holds
+                if not declaration.dependent:
+                    yield source, source_holds
+            elif target_keyed:
+                yield source, source_holds
+            else:
+                yield target, target_holds
+
+
+def _is_primary_key(attribute: AttributeIdentity, metadata: CompiledMetadata) -> bool:
+    owner = metadata.entity(attribute.entity)
+    declared = None if owner is None else owner.attribute(attribute.name)
+    return declared is not None and isinstance(declared.primary_key, PrimaryKey)
+
+
+def _ancestry(entity: CompiledEntity, metadata: CompiledMetadata) -> Iterator[EntityIdentity]:
+    """``entity`` and each of its ancestors, nearest first."""
+    position: CompiledEntity | None = entity
+    while position is not None:
+        yield position.identity
+        match position.inheritance:
+            case AbstractSubtype(parent=parent) | ConcreteSubtype(parent=parent):
+                position = metadata.entity(parent)
+            case _:
+                position = None
 
 
 def _direction(

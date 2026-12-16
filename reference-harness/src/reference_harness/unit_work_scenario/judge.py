@@ -34,6 +34,7 @@ from ..write_plan import (
     close_address_binds,
     flush_coverage_reads,
     is_existing_row_statement,
+    order_facts,
     parse_set_columns,
     settled_object,
     statement_object,
@@ -228,8 +229,8 @@ def _step_coverage(
         if submission.refusal is not None or submission.empty:
             continue
         region = (entry.get("validFrom"), entry.get("until"))
-        settled.append(settled_object(key, submission.mutation, region))
         entity = case.model.entity(entry["entity"])
+        settled.append(settled_object(key, submission.mutation, region, order_facts(entity)))
         axes = {axis.dimension: axis for axis in temporal_axes(entity.runtime_facts)}
         if not axes:
             continue

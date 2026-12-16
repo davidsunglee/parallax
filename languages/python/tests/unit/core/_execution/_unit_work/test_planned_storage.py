@@ -52,6 +52,7 @@ from tests._support.planner_probes import (
     admitted_writes,
     deferred_ranges,
     observed_buffer,
+    plan_flush,
     plan_steps,
     settled_writes,
 )
@@ -147,16 +148,17 @@ def test_a_deferred_range_retains_finalized_data_and_neither_producer_nor_owners
         WIRE,
     )
     assert isinstance(prepared, PreparedTargetInstruction)
-    plan = build_write_planner(bound_model(_POSITION)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(_POSITION)),
+        admitted_writes(
+            _POSITION, [target_write(prepared, inheritance.inheritance_facet_of(_POSITION))]
+        ),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=TransactionInstant(clock),
             preference="optimistic",
-            composed_writes=admitted_writes(
-                _POSITION, [target_write(prepared, inheritance.inheritance_facet_of(_POSITION))]
-            ),
             ownership=ownership,
-        )
+        ),
     )
     (_deferred,) = deferred_ranges(plan)
     walked = _reachable_from_plan(plan)
@@ -201,13 +203,14 @@ def test_a_pending_opening_settles_through_no_retained_producer_and_prepares_no_
             until=_MAR,
         ),
     ]
-    plan = build_write_planner(bound_model(_POSITION)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(_POSITION)),
+        observed_buffer(writes, _POSITION, None),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=inert_instant(),
             preference="optimistic",
-            composed_writes=observed_buffer(writes, _POSITION, None),
-        )
+        ),
     )
     assert len(list(plan_steps(plan))) == 2
     assert not [value for value in _reachable_from_plan(plan) if _is_producer(value)]
@@ -224,15 +227,16 @@ def test_a_non_temporal_plan_retains_its_settled_writes_and_neither_producer_nor
         ),
         KeyedWriteInstruction("amend", "Account", {"id": 1, "balance": Decimal("5.00")}),
     ]
-    plan = build_write_planner(bound_model(_ACCOUNT)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(_ACCOUNT)),
+        observed_buffer(
+            writes, _ACCOUNT, {ObjectKey(account, (("id", 1),)): VersionObservation(3)}
+        ),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=inert_instant(),
             preference="optimistic",
-            composed_writes=observed_buffer(
-                writes, _ACCOUNT, {ObjectKey(account, (("id", 1),)): VersionObservation(3)}
-            ),
-        )
+        ),
     )
     assert [len(write.steps) for write in settled_writes(plan)] == [1, 1]
     walked = _reachable_from_plan(plan)

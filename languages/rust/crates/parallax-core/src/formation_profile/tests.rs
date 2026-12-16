@@ -153,10 +153,10 @@ fn issues_equal_in_code_location_and_related_are_one_issue_whatever_their_messag
     );
 }
 
-const ALPHA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Alpha");
-const BETA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Beta");
-const GAMMA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Gamma");
-const DELTA: EntityIdentity = EntityIdentity::new(Some("ranks"), "Delta");
+const ALPHA: EntityIdentity = EntityIdentity::new(Some("references"), "Alpha");
+const BETA: EntityIdentity = EntityIdentity::new(Some("references"), "Beta");
+const GAMMA: EntityIdentity = EntityIdentity::new(Some("references"), "Gamma");
+const DELTA: EntityIdentity = EntityIdentity::new(Some("references"), "Delta");
 
 fn key() -> AttributeDeclaration {
     AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -184,8 +184,10 @@ fn defining(
     )
 }
 
-/// Alpha references Beta and Delta references Alpha, against canonical
-/// order; Gamma references itself and shares Alpha's key one to one.
+/// Alpha references Beta, Beta references its lead Alpha one to one, Delta
+/// references Beta through Beta's one-to-many and Alpha through its own
+/// declaration, and Gamma references itself and shares Alpha's key one to
+/// one, declared by neither as dependent.
 fn model() -> DomainModel {
     form_model(vec![
         EntityDeclaration::new(ALPHA)
@@ -200,14 +202,11 @@ fn model() -> DomainModel {
             )]),
         EntityDeclaration::new(BETA)
             .table(Some("beta"))
-            .attributes([key()])
-            .relationships([defining(
-                "deltas",
-                Cardinality::OneToMany,
-                "id",
-                DELTA,
-                "betaId",
-            )]),
+            .attributes([key(), reference("leadId")])
+            .relationships([
+                defining("deltas", Cardinality::OneToMany, "id", DELTA, "betaId"),
+                defining("lead", Cardinality::OneToOne, "leadId", ALPHA, "id"),
+            ]),
         EntityDeclaration::new(DELTA)
             .table(Some("delta"))
             .attributes([key(), reference("betaId"), reference("alphaId")])
@@ -230,11 +229,34 @@ fn model() -> DomainModel {
 }
 
 #[test]
-fn every_entity_ranks_above_those_it_references_and_a_cycle_ranks_last_in_canonical_order() {
+fn each_entity_holds_the_references_its_many_side_or_non_key_side_forms_and_a_shared_key_both() {
     let model = model();
-    let rank = |identity: &EntityIdentity| model.entity(identity).unwrap().referential_rank();
+    let references = |identity: &EntityIdentity| {
+        let entity = model.entity(identity).unwrap();
+        entity
+            .references()
+            .iter()
+            .map(|reference| {
+                (
+                    entity.member(reference.member).name().to_owned(),
+                    model.entity_by_id(reference.target).identity().clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let held = |pairs: &[(&str, EntityIdentity)]| {
+        pairs
+            .iter()
+            .map(|(member, target)| ((*member).to_owned(), target.clone()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        [ALPHA, BETA, DELTA, GAMMA].map(|identity| rank(&identity)),
-        [1, 0, 2, 3]
+        [ALPHA, BETA, DELTA, GAMMA].map(|identity| references(&identity)),
+        [
+            held(&[("betaId", BETA), ("id", GAMMA)]),
+            held(&[("leadId", ALPHA)]),
+            held(&[("betaId", BETA), ("alphaId", ALPHA)]),
+            held(&[("parentId", GAMMA), ("id", ALPHA)]),
+        ]
     );
 }

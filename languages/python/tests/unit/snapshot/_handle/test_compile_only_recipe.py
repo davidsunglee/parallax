@@ -18,6 +18,7 @@ import pytest
 
 import parallax.snapshot
 from parallax.conformance import case_format, engine
+from parallax.core._execution._unit_work.write_order import FlushStage
 from parallax.core._execution._unit_work.write_plan import WritePlan
 from parallax.core._execution._write_lowering import stream_physical
 from parallax.core.internal.dialect import POSTGRES
@@ -47,14 +48,16 @@ def test_the_compile_lane_emits_exactly_one_plans_own_lowering(
     the first plan would emit.
     """
     planned: list[WritePlan] = []
-    original_finalize = WritePlanner.finalize
+    original_settle = WritePlanner.settle_stage
 
-    def finalize(self: WritePlanner, request: WritePlanningRequest) -> WritePlan:
-        result = original_finalize(self, request)
+    def settle_stage(
+        self: WritePlanner, stage: FlushStage, request: WritePlanningRequest
+    ) -> WritePlan:
+        result = original_settle(self, stage, request)
         planned.append(result)
         return result
 
-    monkeypatch.setattr(WritePlanner, "finalize", finalize)
+    monkeypatch.setattr(WritePlanner, "settle_stage", settle_stage)
     case = case_format.load_case(_CASE)
     emissions, _database_calls = engine.compile_write_sequence_case(case, "postgres")
 

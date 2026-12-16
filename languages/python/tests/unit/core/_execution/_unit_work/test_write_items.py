@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Literal
 import pytest
 
 from parallax.conformance.class_models import MODELS as CLASS_MODELS
-from parallax.core._execution._unit_work.admission import WriteAdmission
 from parallax.core._execution._unit_work.claims import ClaimScope, SettledEvidence, WriteIntent
 from parallax.core._execution._unit_work.evidence import (
     InsertionIdentity,
@@ -28,25 +27,24 @@ from parallax.core._execution._unit_work.row_acquisition import RetainedStarting
 from parallax.core._execution._unit_work.write_items import (
     AdmittedWrite,
     CallerConditioned,
+    CollapsedInsert,
+    CollapsedWrite,
     ComposedBitemporalOpening,
     ComposedTemporalWrite,
     ComposedWrite,
-    InsertBatch,
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
     OrderedWrite,
-    PostRemovalInsert,
     StateObserved,
     TemporalCoverageAuthority,
     TemporalCoverageWrite,
     TemporalIntent,
     TxStartConditioned,
     UnversionedLocked,
-    UnversionedWriteBatch,
     VersionConditioned,
     WriteAuthority,
-    WritePhase,
+    WriteKind,
     distinct_evidence,
     is_licensed_by,
     target_write,
@@ -183,13 +181,6 @@ def test_a_composed_opening_names_the_object_its_insert_names() -> None:
     assert _position_opening().object_key == OBJECT
 
 
-def test_a_post_removal_insert_answers_its_inserts_phase_and_target() -> None:
-    insert = admitted_write(_prepared("insert", _account(1)), None, _account_key(1))
-    assert isinstance(insert, KeyedInsert)
-    marker = PostRemovalInsert(insert)
-    assert (marker.phase, marker.target) == ("insert", insert.instruction.target)
-
-
 def _position_opening() -> ComposedBitemporalOpening:
     insertion = prepare_instruction(
         KeyedWriteInstruction(
@@ -292,7 +283,7 @@ def _unresolved_insertion() -> tuple[AdmittedWrite, ClaimScope | None, tuple[Rea
 
 def _resolved_insertion() -> tuple[AdmittedWrite, ClaimScope | None, tuple[ReadEvidence, ...]]:
     registry = source_registry(_ACCOUNT)
-    admission = WriteAdmission(_ACCOUNT, registry=registry)
+    admission = write_admission(_ACCOUNT, registry)
     insert = admitted_write(_prepared("insert", _account(1)), None, _account_key(1))
     identity = admission.admit_insert(insert, insertion_advice=None)
     admission.drain_planned()
@@ -327,7 +318,7 @@ _AUTHORITY_CASES: dict[
     tuple[
         Callable[[], tuple[AdmittedWrite, ClaimScope | None, tuple[ReadEvidence, ...]]],
         type[WriteAuthority],
-        WritePhase,
+        WriteKind,
     ],
 ] = {
     "state-observed": (_observed_account, StateObserved, "update"),
@@ -348,17 +339,17 @@ _AUTHORITY_CLASSES: tuple[type[WriteAuthority], ...] = (
 
 
 @pytest.mark.parametrize("case", list(_AUTHORITY_CASES))
-def test_each_authority_answers_the_records_claim_scope_evidence_phase_and_target(
+def test_each_authority_answers_the_records_claim_scope_evidence_kind_and_target(
     case: str,
 ) -> None:
-    build, licence, phase = _AUTHORITY_CASES[case]
+    build, licence, kind = _AUTHORITY_CASES[case]
     write, scope, evidence = build()
     assert isinstance(write, LicensedWrite)
     assert type(write.authority) is licence
     assert write.claim_scope == scope
     assert len(write.source_evidence) == len(evidence)
     assert all(kept is held for kept, held in zip(write.source_evidence, evidence, strict=True))
-    assert write.phase == phase
+    assert write.kind == kind
     assert write.target is write.instruction.target
     assert [is_licensed_by(write, other) for other in _AUTHORITY_CLASSES] == [
         other is licence for other in _AUTHORITY_CLASSES
@@ -371,7 +362,7 @@ def test_only_a_licensed_write_is_licensed_by_an_authority() -> None:
         POSITION, [addressed_write(value="1.00"), addressed_write(value="2.00")]
     )
     assert isinstance(composed, ComposedTemporalWrite)
-    for item in (insert, composed, PostRemovalInsert(insert)):
+    for item in (insert, composed):
         assert not any(is_licensed_by(item, licence) for licence in _AUTHORITY_CLASSES)
 
 
@@ -660,11 +651,10 @@ if TYPE_CHECKING:
         authorized: LicensedWrite[InsertionAuthorized],
         versioned: LicensedWrite[VersionConditioned],
         targeted: LicensedWrite[TxStartConditioned],
-        insert_batch: InsertBatch,
-        locked_batch: UnversionedWriteBatch,
+        insert_batch: CollapsedInsert,
+        locked_batch: CollapsedWrite,
         composed: ComposedTemporalWrite,
         opening: ComposedBitemporalOpening,
-        marker: PostRemovalInsert,
         admitted: AdmittedWrite,
         composed_write: ComposedWrite,
         ordered: OrderedWrite,
@@ -681,12 +671,12 @@ if TYPE_CHECKING:
         composed_key: ObjectKey = composed.object_key
         opening_key: ObjectKey | None = opening.object_key
         evidence: tuple[ReadEvidence, ...] = ordered.source_evidence
-        phase: WritePhase = composed_write.phase
+        kind: WriteKind = composed_write.kind
         target: CompiledEntity = composed_write.target
         scope: ClaimScope | None = licensed.claim_scope
         authority: WriteAuthority = licensed.authority
         del instruction, key, keys, locked_keys, composed_key, opening_key, evidence
-        del phase, target, scope, authority
+        del kind, target, scope, authority
         observation: RetainedObservation = observed.authority.retained_observation
         current: VersionedObjectStateKey | None = observed.authority.current
         observed_evidence: tuple[ReadEvidence, ...] = observed.authority.source_evidence
@@ -754,17 +744,10 @@ if TYPE_CHECKING:
         _ = composed.instruction  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - a composition holds no one instruction
         _ = composed.claim_scope  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - a composition composes by object
         _ = opening.instruction  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - an opening holds its insert instead
-        _ = marker.instruction  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - ordering unwraps the marker
-        _ = marker.object_key  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - ordering unwraps the marker
-        _ = marker.claim_scope  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - ordering unwraps the marker
-        _ = marker.source_evidence  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - ordering unwraps the marker
         _ = admitted.claim_scope  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - an admitted insert claims nothing
         _ = composed_write.instruction  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - compositions hold none
-        _ = composed_write.object_key  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - the marker names none
-        _ = composed_write.source_evidence  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - the marker holds none
         _ = ordered.instruction  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - compositions hold none
         _ = ordered.object_key  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType,reportUnknownVariableType] - batches name several objects
-        unordered: OrderedWrite = marker  # pyright: ignore[reportAssignmentType] - ordering consumes markers
-        unbatched: ComposedWrite = insert_batch  # pyright: ignore[reportAssignmentType] - only batching batches
+        uncollapsed: ComposedWrite = insert_batch  # pyright: ignore[reportAssignmentType] - only collapse collapses
         uncomposed: AdmittedWrite = composed  # pyright: ignore[reportAssignmentType] - only admission composes
-        del unordered, unbatched, uncomposed
+        del uncollapsed, uncomposed

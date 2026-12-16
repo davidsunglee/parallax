@@ -7,14 +7,13 @@ from parallax.core._execution._unit_work.preparation import (
     derive_keyed_instruction,
 )
 from parallax.core._execution._unit_work.write_items import (
+    CollapsedInsert,
+    CollapsedWrite,
     ComposedWrite,
-    InsertBatch,
     KeyedInsert,
     LicensedWrite,
     OrderedWrite,
-    PostRemovalInsert,
     UnversionedLocked,
-    UnversionedWriteBatch,
     distinct_evidence,
     is_licensed_by,
 )
@@ -26,16 +25,14 @@ from parallax.core.internal.planned_step.managed_row import ManagedRow
 __all__ = ["collapse_writes"]
 
 
-def collapse_writes(
-    model: Metamodel, writes: Sequence[ComposedWrite]
-) -> list[OrderedWrite | PostRemovalInsert]:
-    """Collapse adjacent compatible admitted writes, after no-op removal.
+def collapse_writes(model: Metamodel, writes: Sequence[ComposedWrite]) -> list[OrderedWrite]:
+    """Collapse adjacent compatible admitted writes of one batch.
 
     A same-shape update run collapses only when every assigned value is uniform
-    across the whole run. Ineligible writes, including
-    reinsertions, remain barriers. Row order and distinct source evidence survive.
+    across the whole run. An ineligible write ends the run. Row order and
+    distinct source evidence survive.
     """
-    result: list[OrderedWrite | PostRemovalInsert] = []
+    result: list[OrderedWrite] = []
     candidates: list[KeyedInsert | LicensedWrite[UnversionedLocked]] = []
     group: object = None
 
@@ -75,7 +72,7 @@ def _group_key(instruction: PreparedKeyedInstruction) -> object:
 
 def _collapsed(
     model: Metamodel, run: Sequence[KeyedInsert | LicensedWrite[UnversionedLocked]]
-) -> InsertBatch | UnversionedWriteBatch | None:
+) -> CollapsedInsert | CollapsedWrite | None:
     first = run[0]
     instruction = first.instruction
     if isinstance(first, KeyedInsert):
@@ -94,8 +91,8 @@ def _collapsed(
         keys.append(item.object_key)
     merged = derive_keyed_instruction(instruction, tuple(rows), assigns=assigns)
     if isinstance(first, KeyedInsert):
-        return InsertBatch(instruction=merged, object_keys=tuple(keys))
-    return UnversionedWriteBatch(
+        return CollapsedInsert(instruction=merged, object_keys=tuple(keys))
+    return CollapsedWrite(
         instruction=merged,
         object_keys=tuple(keys),
         source_evidence=distinct_evidence(item.source_evidence for item in run),

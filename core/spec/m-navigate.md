@@ -94,9 +94,9 @@ correlation predicate.
   from the target Entity back to the defining source. `m-relationship` has
   already swapped its join and inverted its cardinality; navigation and deep
   fetch therefore consume either direction identically.
-- A **dependent** relationship (`dependent: true`) marks the target as **owned**
-  by the source. Dependency is relationship metadata and does not change
-  read-side navigation or deep fetch.
+- A **dependent** relationship (`dependent: true`) is relationship metadata
+  ([`m-relationship` *Reference direction*](m-relationship.md#reference-direction))
+  and does not change read-side navigation or deep fetch.
 
 ## What the harness verifies
 

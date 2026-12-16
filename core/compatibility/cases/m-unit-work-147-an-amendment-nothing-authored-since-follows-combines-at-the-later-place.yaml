@@ -1,0 +1,45 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-concurrency, scenario, coalescing, delete, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: which place the combined write takes shows in whether the sku it takes is free and how far the version advances (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: combined
+      objectQuery:
+        target: parallax.compatibility.Product
+        predicate:
+          lessThan: { path: parallax.compatibility.Product.id, value: 3 }
+        orderBy:
+          - { attr: parallax.compatibility.Product.id, direction: asc }
+      note: observe both products
+      expectRows:
+        - { id: 1, sku: A, label: one, version: 1 }
+        - { id: 2, sku: B, label: two, version: 1 }
+    - uow: combined
+      write:
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, label: renamed }
+        - mutation: delete
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 2 }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: B }
+      note: the deletion follows nothing the relabelling did, so the relabelling combines into the second amendment's place, after the deletion releasing the sku it takes; at the relabelling's place the sku would still be held, and kept apart the version would advance twice
+then:
+  units:
+    combined: { outcome: committed }
+  tableState:
+    px:
+      product:
+        - { id: 1, sku: B, label: renamed, version: 2 }

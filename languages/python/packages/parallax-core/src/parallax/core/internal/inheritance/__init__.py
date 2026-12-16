@@ -30,6 +30,7 @@ from parallax.core.internal.metamodel import (
     CompiledEntity,
     ConcreteSubtype,
     EntityIdentity,
+    IndexMetadata,
 )
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
 
@@ -59,6 +60,7 @@ __all__ = [
     "project_table_groups",
     "reject_predicate_write",
     "root_metadata",
+    "secondary_unique_keys",
     "validate_subtype_write",
 ]
 
@@ -200,3 +202,21 @@ def reject_predicate_write(entity: CompiledEntity) -> None:
         "are keyed (m-inheritance 'Per-object writes are keyed; set-based inheritance "
         "writes are out of scope')",
     )
+
+
+def secondary_unique_keys(
+    model: AcceptedMetamodel, entity: EntityIdentity
+) -> tuple[IndexMetadata, ...]:
+    """Every unique Index ``entity`` or one of its ancestors declares other
+    than its primary key, with its authored components alone: storage adds a
+    temporal Table's As-Of Axis ends to each, and they belong to no declared
+    key."""
+    position = inheritance_facet_of(model).entity(entity)
+    if position is None:  # pragma: no cover - the facet covers every accepted Entity
+        raise ValueError(f"{entity.canonical}: the model declares no such entity")
+    keys: list[IndexMetadata] = []
+    for identity in position.ancestry:
+        declared = model.entity(identity)
+        assert declared is not None  # an ancestry names accepted Entities
+        keys.extend(index for index in declared.authored_indices if index.unique)
+    return tuple(keys)

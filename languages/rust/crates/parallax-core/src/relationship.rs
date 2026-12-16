@@ -1,10 +1,9 @@
 //! Relationship: the join endpoints of the defining relationships, the Rule
 //! Set that judges every relationship's join, pairing and ordering, and the
 //! facet an accepted model compiles: each relationship's navigation from the
-//! entity declaring it and each entity's referential rank.
+//! entity declaring it and the references each entity's rows hold.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityId,
@@ -344,12 +343,20 @@ fn duplicate_claims(candidate: &CandidateDomainModel) -> Vec<RelationshipIssue> 
 }
 
 /// Every relationship's navigation from the entity declaring it, by that
-/// entity and its place there, and every entity's referential rank, by
-/// entity.
+/// entity and its place there, and the references each entity's rows hold,
+/// by entity.
 #[derive(Debug)]
 pub(crate) struct RelationshipFacet {
     navigations: Vec<Box<[RelationshipNavigation]>>,
-    ranks: Box<[u32]>,
+    references: Box<[Box<[Reference]>]>,
+}
+
+/// One reference an entity's rows hold: the member holding the primary key
+/// of a row of the entity the relationship names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reference {
+    pub(crate) member: MemberPosition,
+    pub(crate) target: EntityId,
 }
 
 /// The facet of an accepted candidate.
@@ -358,17 +365,37 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
         .entities()
         .map(|entity| entity.declared_relationships().map(navigation).collect())
         .collect();
-    let mut dependents = vec![Vec::new(); candidate.entities().len()];
-    for (holder, held) in candidate
+    let held = candidate
         .entities()
         .flat_map(|entity| entity.declared_relationships())
-        .filter_map(foreign_key)
-    {
-        dependents[held.index()].push(holder.index());
-    }
+        .flat_map(held_references)
+        .fold(
+            vec![Vec::new(); candidate.entities().len()],
+            |mut held, (holder, attribute, target)| {
+                held[holder.index()].push((attribute, target));
+                held
+            },
+        );
+    let references = candidate
+        .entities()
+        .map(|entity| {
+            std::iter::successors(Some(entity), |entity| {
+                entity
+                    .inheritance()
+                    .and_then(|inheritance| inheritance.parent())
+            })
+            .flat_map(|holder| &held[holder.id().index()])
+            .map(|&(attribute, target)| {
+                let member = entity.member_named(attribute.name());
+                let member = member.unwrap_or_else(|| unreachable!("an ancestor's attribute"));
+                Reference { member, target }
+            })
+            .collect()
+        })
+        .collect();
     RelationshipFacet {
         navigations,
-        ranks: referential_ranks(&dependents),
+        references,
     }
 }
 
@@ -426,54 +453,45 @@ fn joined_source(join: JoinMetadata<'_, Candidate>) -> AttributeMetadata<'_> {
     join.source().unwrap_or_else(|| unreachable!())
 }
 
-/// The entity holding the foreign key a defining relationship's join
-/// implies, and the entity it references: the side joined on a member other
-/// than its primary key references the side joined on its primary key. A
-/// join of two primary keys, or of neither, implies none.
-fn foreign_key(relationship: Relationship<'_>) -> Option<(EntityId, EntityId)> {
-    let (_, join) = defining(relationship).ok()?;
-    let (source, target) = (relationship.entity().id(), join.target_entity().id());
-    match (
-        joined_source(join).is_primary_key(),
-        join.target().is_primary_key(),
-    ) {
-        (true, false) => Some((target, source)),
-        (false, true) => Some((source, target)),
-        (true, true) | (false, false) => None,
-    }
+/// The entities holding the reference a defining relationship forms, each
+/// with the attribute holding it and the entity it references: the many
+/// side; of a one-to-one, the side joined on an attribute other than its
+/// primary key; of one joined primary key to primary key, the owned side of
+/// a dependent one, and either side otherwise. A reverse declaration
+/// denotes the same association and forms none.
+fn held_references(
+    relationship: Relationship<'_>,
+) -> impl Iterator<Item = (EntityId, AttributeMetadata<'_>, EntityId)> {
+    let held = defining(relationship).ok().map(|(cardinality, join)| {
+        let (source, target) = (relationship.entity().id(), join.target_entity().id());
+        let source_holds = (source, joined_source(join), target);
+        let target_holds = (target, join.target(), source);
+        match cardinality {
+            Cardinality::ManyToOne => [Some(source_holds), None],
+            Cardinality::OneToMany => [Some(target_holds), None],
+            Cardinality::OneToOne => match (
+                joined_source(join).is_primary_key(),
+                join.target().is_primary_key(),
+            ) {
+                (true, true) if dependent(relationship) => [Some(target_holds), None],
+                (true, true) => [Some(target_holds), Some(source_holds)],
+                (false, true) => [Some(source_holds), None],
+                (_, false) => [Some(target_holds), None],
+            },
+        }
+    });
+    held.into_iter().flatten().flatten()
 }
 
-/// Each entity's referential rank, from the entities holding a foreign key
-/// to it, once per key: among the entities whose referenced entities are
-/// all ranked, the earliest in canonical order ranks next. An entity on a
-/// cycle of references, a reference to itself included, never becomes
-/// ready, so once none is, each still unranked follows in canonical order.
-fn referential_ranks(dependents: &[Vec<usize>]) -> Box<[u32]> {
-    let mut waiting = vec![0_usize; dependents.len()];
-    for &dependent in dependents.iter().flatten() {
-        waiting[dependent] += 1;
-    }
-    let mut ready: BinaryHeap<Reverse<usize>> = (0..dependents.len())
-        .filter(|&entity| waiting[entity] == 0)
-        .map(Reverse)
-        .collect();
-    let mut order = Vec::with_capacity(dependents.len());
-    while let Some(Reverse(entity)) = ready.pop() {
-        order.push(entity);
-        for &dependent in &dependents[entity] {
-            waiting[dependent] -= 1;
-            if waiting[dependent] == 0 {
-                ready.push(Reverse(dependent));
-            }
+/// Whether a defining relationship owns the entities it reaches.
+fn dependent(relationship: Relationship<'_>) -> bool {
+    matches!(
+        relationship.kind(),
+        RelationshipKind::Defining {
+            dependent: true,
+            ..
         }
-    }
-    let ranked: HashSet<usize> = order.iter().copied().collect();
-    order.extend((0..dependents.len()).filter(|entity| !ranked.contains(entity)));
-    let mut ranks = vec![0_u32; dependents.len()].into_boxed_slice();
-    for (rank, entity) in order.into_iter().enumerate() {
-        ranks[entity] = u32::try_from(rank).unwrap_or(u32::MAX);
-    }
-    ranks
+    )
 }
 
 impl RelationshipMetadata<'_> {
@@ -484,12 +502,11 @@ impl RelationshipMetadata<'_> {
     }
 }
 
-impl EntityMetadata<'_> {
-    /// The entity's referential rank: every entity it holds a foreign key
-    /// to ranks lower, so ascending rank is an order inserts can take and
-    /// descending rank one deletions can.
-    pub(crate) fn referential_rank(&self) -> u32 {
-        self.facets().relationship.ranks[self.id().index()]
+impl<'m> EntityMetadata<'m> {
+    /// The references the entity's rows hold, whichever side of each
+    /// relationship declared it and whichever ancestor holds it.
+    pub(crate) fn references(&self) -> &'m [Reference] {
+        &self.facets().relationship.references[self.id().index()]
     }
 }
 

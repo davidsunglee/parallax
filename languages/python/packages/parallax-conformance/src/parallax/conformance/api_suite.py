@@ -240,19 +240,23 @@ RECIPES: Final[list[Recipe]] = [
             "\n"
             "from parallax.core import (\n"
             "    LATEST,\n"
+            "    MANY_TO_ONE,\n"
             "    TX_TIME,\n"
             "    VALID_TIME,\n"
             "    Attr,\n"
             "    Bitemporal,\n"
             "    Edge,\n"
+            "    Entity,\n"
             "    KeySequence,\n"
             "    NoResultFound,\n"
+            "    Rel,\n"
             "    TemporalBound,\n"
             "    TxTemporal,\n"
             "    UnsupportedError,\n"
             "    UsageError,\n"
             "    WritePreconditionError,\n"
             "    attr,\n"
+            "    rel,\n"
             ")\n"
             "from parallax.snapshot import ScopedDatabase, TxnContext, WireEntity, edge_of\n"
         ),
@@ -449,6 +453,18 @@ RECIPES: Final[list[Recipe]] = [
         recipe_id="delete-a-value-you-read",
         title="Delete a value read in the transaction",
         snippet=_sources(guide_recipes.cancel_an_order),
+    ),
+    Recipe(
+        recipe_id="remove-mutual-references-in-a-loop",
+        title="Delete rows that reference each other, one parent at a time",
+        snippet=_sources(
+            guide_recipes.Cart, guide_recipes.CartLine, guide_recipes.remove_carts_one_at_a_time
+        ),
+    ),
+    Recipe(
+        recipe_id="remove-mutual-references-in-passes",
+        title="Delete rows that reference each other, one kind of write at a time",
+        snippet=_sources(guide_recipes.remove_carts_in_passes),
     ),
     Recipe(
         recipe_id="change-a-credit-limit",
@@ -2364,6 +2380,16 @@ _REINSERTION_REASON: Final[str] = (
     "real foreign key, so a story here would add no developer surface"
 )
 
+_AUTHORED_WRITE_ORDER_REASON: Final[str] = (
+    "a buffered sequence whose writes follow one another for an identity, a declared "
+    "reference, or a declared unique key, graded on the order and batches it sends or on what "
+    "it stores by the run and compile conformance lanes and checked by the reference harness; "
+    "its developer spelling is the inserts, amendments and removals stories already show, "
+    "`tests/api/test_write_order_foreign_keys.py` writes the reference orders against real "
+    "foreign keys, and the usage guide's tested recipes show the batchable loops, so a story "
+    "here would add no developer surface"
+)
+
 _NULL_TARGET_KEY_REASON: Final[str] = (
     "a layout-twin target write stating its key as null, refused when the rejected lane "
     "prepares it through Wire write ingress; its developer spellings — every Typed and Wire "
@@ -2526,6 +2552,10 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     **dict.fromkeys(
         (f"m-unit-work-{number:03d}" for number in range(126, 131)),
         _REINSERTION_REASON,
+    ),
+    **dict.fromkeys(
+        (f"m-unit-work-{number:03d}" for number in range(131, 153)),
+        _AUTHORED_WRITE_ORDER_REASON,
     ),
     "m-unit-work-073": _UNIQUE_VALUE_HAND_OFF_REASON,
     "m-unit-work-043": _TARGET_REPLACEMENT_TWIN_REASON,

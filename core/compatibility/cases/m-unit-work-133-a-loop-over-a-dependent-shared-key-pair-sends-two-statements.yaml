@@ -1,0 +1,43 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-relationship, m-sql, write-group, fk-ordering, scenario, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.Holder
+          row: { id: 1, name: Ada }
+        - mutation: insert
+          entity: parallax.compatibility.HolderProfile
+          row: { id: 1, bio: first }
+        - mutation: insert
+          entity: parallax.compatibility.Holder
+          row: { id: 2, name: Grace }
+        - mutation: insert
+          entity: parallax.compatibility.HolderProfile
+          row: { id: 2, bio: second }
+      databaseCalls: 2
+      note: the dependent profile alone references its holder, so each holder joins the first holder's batch and each profile follows the insertion of the holders
+      statements:
+        - sql:
+            postgres: insert into px.holder(id, name) select * from unnest(cast(? as bigint[]), cast(? as text[]))
+          binds:
+            - [1, 2]
+            - [Ada, Grace]
+        - sql:
+            postgres: insert into px.holder_profile(id, bio) select * from unnest(cast(? as bigint[]), cast(? as text[]))
+          binds:
+            - [1, 2]
+            - [first, second]
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      holder:
+        - { id: 1, name: Ada }
+        - { id: 2, name: Grace }
+      holder_profile:
+        - { id: 1, bio: first }
+        - { id: 2, bio: second }

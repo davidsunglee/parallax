@@ -635,12 +635,29 @@ class WriteOwnership:
             )
         if record.pending or self._is_temporal(target):
             return write
-        version = record.produced_version
+        return self._stored_scope(write, record.produced_version)
+
+    def apart_from_opening(
+        self, write: LicensedWrite[InsertionAuthorized]
+    ) -> LicensedWrite[InsertionAuthorized]:
+        """``write``, a write of a Non-Temporal row its still-pending insertion
+        authorized that runs apart from that insertion's insert, with the
+        claim scope the row takes once the insert stores it."""
+        return self._stored_scope(write, None)
+
+    def _stored_scope(
+        self, write: LicensedWrite[InsertionAuthorized], produced_version: int | None
+    ) -> LicensedWrite[InsertionAuthorized]:
+        """``write`` claiming its stored row at ``produced_version``, the version
+        an insert stores where none was produced, or the object itself where
+        the row is unversioned."""
+        target = write.instruction.target
+        version = produced_version
         if version is None and self._versioning.version_attribute(target.identity) is not None:
             version = concurrency.INITIAL_VERSION
         key = write.object_key
         scope = key if version is None else VersionedObjectStateKey(key, version)
-        return replace(write, authority=replace(authority, claim_scope=scope))
+        return replace(write, authority=replace(write.authority, claim_scope=scope))
 
     def _standing(self, identity: InsertionIdentity) -> InsertionRecord | None:
         """The record whose standing authority ``identity`` is, if any."""

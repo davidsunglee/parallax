@@ -1,0 +1,41 @@
+model: models/lease.yaml
+tags: [m-unit-work, m-sql, temporal, audit-only, write-group, fk-ordering, delete, scenario, slice-snapshot-1]
+shape: scenario
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "the termination's close is gated on the start its resolving read observes"
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: delete
+          entity: parallax.compatibility.LeaseNote
+          row: { id: 100 }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: terminate
+          entity: parallax.compatibility.Lease
+          row: { id: 10 }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: delete
+          entity: parallax.compatibility.LeaseNote
+          row: { id: 101 }
+          at: "2024-11-01T00:00:00.000000Z"
+      databaseCalls: 4
+      note: a reference to a Transaction-Time-Only lease is not ordered, so the second note's deletion joins the first one's batch, ahead of the lease's termination
+      statements:
+        - sql:
+            postgres: delete from px.lease_note where id = any(cast(? as bigint[]))
+          binds: [[100, 101]]
+        - sql:
+            postgres: update px.lease set out_z = ? where id = ? and out_z = ? and in_z = ?
+          binds: ["2024-11-01T00:00:00.000000Z", 10, infinity, "2024-04-01T00:00:00.000000Z"]
+then:
+  databaseCalls: 4
+  tableState:
+    px:
+      lease:
+        - { id: 10, tenant_id: 1, term: "12mo", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-04-01T00:00:00.000000Z" }
+        - { id: 10, tenant_id: 1, term: "24mo", in_z: "2024-04-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }
+      lease_note: []
