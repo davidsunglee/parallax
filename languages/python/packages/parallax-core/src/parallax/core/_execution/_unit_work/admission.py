@@ -146,7 +146,7 @@ class _ObjectSlots:
             by_object = self._by_object
             if lone is not None:
                 by_object[lone] = self._lone_slots
-                self._lone = None
+                self._release_lone()
             held = by_object.get(family)
             by_object[family] = position if held is None else _with(held, position)
 
@@ -155,13 +155,17 @@ class _ObjectSlots:
         names."""
         if family == self._lone:
             if not _remains_after(self._lone_slots, position):
-                self._lone = None
+                self._release_lone()
         elif not _remains_after(self._by_object[family], position):
             del self._by_object[family]
 
     def clear(self) -> None:
-        self._lone = None
+        self._release_lone()
         self._by_object.clear()
+
+    def _release_lone(self) -> None:
+        self._lone = None
+        self._lone_slots = 0
 
     def _held(self, family: FamilyKey) -> int | list[int] | None:
         if family == self._lone:
