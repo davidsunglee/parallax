@@ -1,0 +1,95 @@
+model: models/instrument.yaml
+tags: [m-unit-work, m-temporal-write, m-inheritance, scenario, bitemporal, insertion, table-per-hierarchy, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: the composed opening reads the coverage it reaches inside the flush, so no golden statement is stated to compile against (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: optimistic
+  scenario:
+    - uow: seed
+      write:
+        - mutation: insertUntil
+          entity: parallax.compatibility.Stock
+          row: { id: 3, price: "100.00", ticker: ALFA }
+          validFrom: "2024-05-01T00:00:00.000000Z"
+          until: "2024-09-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+      note: "stock 3 covers [May, September)"
+    - uow: reinserted
+      write:
+        - mutation: insertUntil
+          entity: parallax.compatibility.Stock
+          row: { id: 3, price: "110.00", ticker: BETA }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-05-01T00:00:00.000000Z"
+          at: "2024-11-02T00:00:00.000000Z"
+        - mutation: replaceUntil
+          "on": "/scenario/1/write/0"
+          entity: parallax.compatibility.Stock
+          row: { id: 3, price: "120.00", ticker: GAMA }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-09-01T00:00:00.000000Z"
+          at: "2024-11-02T00:00:00.000000Z"
+        - mutation: terminateUntil
+          "on": "/scenario/1/write/0"
+          entity: parallax.compatibility.Stock
+          row: { id: 3 }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-09-01T00:00:00.000000Z"
+          at: "2024-11-02T00:00:00.000000Z"
+        - mutation: insertUntil
+          entity: parallax.compatibility.Bond
+          row: { id: 3, price: "300.00", coupon: "8.00" }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-09-01T00:00:00.000000Z"
+          at: "2024-11-02T00:00:00.000000Z"
+      note: "the pending stock's replacement reaches its stored coverage and its termination ends the opening, so only the stored coverage's removal stays pending, and the bond reinserting the family key over the same Valid Time runs after it"
+then:
+  units:
+    seed: { outcome: committed }
+    reinserted: { outcome: committed }
+  tableState:
+    px:
+      instrument:
+        - id: 1
+          kind: bond
+          price: "100.00"
+          coupon: "5.00"
+          ticker: null
+          from_z: "2024-01-01T00:00:00.000000Z"
+          thru_z: infinity
+          in_z: "2024-01-01T00:00:00.000000Z"
+          out_z: infinity
+        - id: 2
+          kind: stock
+          price: "200.00"
+          coupon: null
+          ticker: ACME
+          from_z: "2024-01-01T00:00:00.000000Z"
+          thru_z: infinity
+          in_z: "2024-01-01T00:00:00.000000Z"
+          out_z: infinity
+        - id: 3
+          kind: stock
+          price: "100.00"
+          coupon: null
+          ticker: ALFA
+          from_z: "2024-05-01T00:00:00.000000Z"
+          thru_z: "2024-09-01T00:00:00.000000Z"
+          in_z: "2024-11-01T00:00:00.000000Z"
+          out_z: "2024-11-02T00:00:00.000000Z"
+        - id: 3
+          kind: bond
+          price: "300.00"
+          coupon: "8.00"
+          ticker: null
+          from_z: "2024-01-01T00:00:00.000000Z"
+          thru_z: "2024-09-01T00:00:00.000000Z"
+          in_z: "2024-11-02T00:00:00.000000Z"
+          out_z: infinity
