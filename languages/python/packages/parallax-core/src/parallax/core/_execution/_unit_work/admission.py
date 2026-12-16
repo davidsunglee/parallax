@@ -57,6 +57,7 @@ from parallax.core._execution._unit_work.write_items import (
     compose_temporal_write,
     distinct_evidence,
     is_licensed_by,
+    temporal_intent,
 )
 from parallax.core._execution._unit_work.write_order import (
     NO_ACTIONS,
@@ -495,9 +496,7 @@ class WriteAdmission:
         against the object's other compositions too."""
         key = item.object_key
         instruction = item.instruction
-        write_intent = keyed_intent(instruction)
-        assert write_intent is not None  # a write against existing coverage is no insert
-        arriving = TemporalIntent(write_intent, item.authority)
+        arriving = temporal_intent(instruction, item.authority)
         if not self._admits_temporal(item.target, family, key, arriving):
             raise _already_claimed(key)
         folded = self._folded(item, family)
@@ -520,7 +519,7 @@ class WriteAdmission:
         if position is None:
             return item
         instruction = item.instruction
-        apart = self._insertion_writes_after(family, item.object_key, position)
+        apart = self._replacements_after(family, item.object_key, position)
         window = _as_opening(self._writes[position]).reach(instruction, apart)
         if window == instruction.valid_time_window:
             return item
@@ -531,21 +530,24 @@ class WriteAdmission:
             ),
         )
 
-    def _insertion_writes_after(
+    def _replacements_after(
         self, family: FamilyKey, key: ObjectKey, position: int
-    ) -> Iterator[TemporalCoverageWrite]:
-        """Each pending write of object ``key``, whose still-pending Bitemporal
-        opening is at ``position``, that stands apart after it, every part of
-        which its insertion authorized."""
+    ) -> Iterator[TimeInterval]:
+        """The window of each replacement of object ``key``, whose
+        still-pending Bitemporal opening is at ``position``, that its insertion
+        authorized and that stands apart after it, alone or composed with
+        writes a read authorized."""
         for slot, write in self._slots(family):
             if (
                 slot > position
                 and isinstance(write, LicensedWrite | ComposedTemporalWrite)
                 and write.object_key == key
             ):
-                coverage = _coverage_write(write)
-                if all(is_licensed_by(intent, InsertionAuthorized) for intent in coverage.intents):
-                    yield coverage
+                for intent in _coverage_write(write).intents:
+                    window = intent.write_intent.valid_time_window
+                    if intent.replaces and is_licensed_by(intent, InsertionAuthorized):
+                        assert window is not None  # a Bitemporal write states its window
+                        yield window
 
     def _folded(self, item: LicensedWrite[SourceBacked], family: FamilyKey) -> BufferOutcome | None:
         """What folding ``item`` into its object's still-pending insert did, or
@@ -629,7 +631,11 @@ class WriteAdmission:
         instruction = item.instruction
         key = item.object_key
         family = family_key(key, self._families)
-        arriving = TemporalIntent(self._target_intent(item), item.authority)
+        arriving = TemporalIntent(
+            self._target_intent(item),
+            item.authority,
+            replaces=instruction.mutation in REPLACE_MUTATIONS,
+        )
         if not self._admits_temporal(item.target, family, key, arriving):
             raise _already_claimed(key)
         if hold_stated_revision is not None and not self._states_window(
@@ -637,7 +643,7 @@ class WriteAdmission:
         ):
             held = hold_stated_revision(item)
             if held.authority is not item.authority:
-                arriving = TemporalIntent(arriving.write_intent, held.authority)
+                arriving = replace(arriving, authority=held.authority)
             item = held
         self._add_temporal(item, arriving, family)
 

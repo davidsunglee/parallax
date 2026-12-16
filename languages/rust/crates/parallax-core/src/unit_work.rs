@@ -368,18 +368,19 @@ struct Held {
 }
 
 /// What one write of a temporal object claims: its Valid-Time window, none
-/// on a Transaction-Time-only object, whether it destroys coverage, the
-/// milestone state its source observed, none for a write an insertion
-/// authorized or its caller stated, whether an insertion authorized it, so
-/// that it starts at that insertion's anchor, the Transaction-Time start a
-/// stated target's caller requires of the milestone holding the window's
-/// start, the instant that milestone's successors start at where an
-/// earlier stage of the flush replaced it, and the intervals of each
-/// milestone its source holds.
+/// on a Transaction-Time-only object, whether it destroys coverage, whether
+/// it states a complete state, the milestone state its source observed,
+/// none for a write an insertion authorized or its caller stated, whether
+/// an insertion authorized it, so that it starts at that insertion's
+/// anchor, the Transaction-Time start a stated target's caller requires of
+/// the milestone holding the window's start, the instant that milestone's
+/// successors start at where an earlier stage of the flush replaced it, and
+/// the intervals of each milestone its source holds.
 #[derive(Debug, Clone, PartialEq)]
 struct Claim {
     window: Option<TemporalInterval>,
     destroys: bool,
+    replaces: bool,
     scope: Option<ObjectStateKey>,
     anchored: bool,
     condition: Option<Timestamp>,
@@ -545,13 +546,13 @@ impl TemporalChange {
     /// an amendment or termination ends where the opening's coverage does,
     /// as far as the replacements that insertion authorized reach past its
     /// window, and so reaches no stored coverage a replacement does not.
-    /// `written` holds the changes the insertion's other writes make,
-    /// composed over the opening or standing apart after it; only a
-    /// replacement among them writes past the opening.
-    fn editing<'c>(
+    /// `written` holds the windows the insertion's other writes reach: the
+    /// writes composed over the opening, and each replacement standing
+    /// apart after it; only a replacement writes past the opening.
+    fn editing(
         self,
         lineage: Option<NewLineage>,
-        written: impl IntoIterator<Item = &'c Self>,
+        written: impl IntoIterator<Item = TemporalInterval>,
     ) -> Self {
         let Some(opening) = lineage.and_then(NewLineage::valid) else {
             return self;
@@ -561,7 +562,6 @@ impl TemporalChange {
         }
         let reach = written
             .into_iter()
-            .filter_map(|change| change.transform.window())
             .map(|reach| reach.end())
             .fold(opening.end(), Ord::max);
         Self {
@@ -1192,6 +1192,7 @@ impl UnitOfWork {
                 let claim = Claim {
                     window,
                     destroys: effect == SegmentEffect::Destroy,
+                    replaces: matches!(effect, SegmentEffect::Replace(_)),
                     scope,
                     anchored: matches!(authority, WriteAuthority::InsertionAuthorized(..)),
                     condition: authority.stated_start(),
@@ -1693,14 +1694,20 @@ impl UnitOfWork {
         let arriving = opening.map_or_else(
             || temporal.clone(),
             |(position, pending)| {
+                let composed = pending
+                    .temporal
+                    .as_ref()
+                    .and_then(|held| held.transform.window());
                 let apart = object
                     .clone()
                     .filter(|&(index, _)| index > position)
                     .filter_map(|(_, written)| written.temporal.as_ref())
-                    .filter(|change| change.claims.iter().all(|claim| claim.anchored));
+                    .flat_map(|change| &change.claims)
+                    .filter(|claim| claim.anchored && claim.replaces)
+                    .filter_map(|claim| claim.window);
                 temporal
                     .clone()
-                    .editing(pending.opens, pending.temporal.iter().chain(apart))
+                    .editing(pending.opens, composed.into_iter().chain(apart))
             },
         );
         let admitted = object
