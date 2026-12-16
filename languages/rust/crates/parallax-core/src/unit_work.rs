@@ -661,9 +661,9 @@ enum Join {
     /// It opens a pending write of its own, with the change it makes of a
     /// temporal object's coverage where it edits a still-pending opening.
     Open(Option<TemporalChange>),
-    /// It deletes an object whose insertion is still pending, or destroys
-    /// all of the coverage that insertion opens, which cancels that
-    /// insertion.
+    /// It deletes an object whose insertion is still pending, which no
+    /// write buffered since follows, or destroys all of the coverage that
+    /// insertion opens, which cancels that insertion.
     CancelOpening(usize),
     /// Its stated members fold over the pending write's.
     Overlay(usize),
@@ -986,6 +986,28 @@ impl UnitOfWork {
         } else {
             Place::Both
         }
+    }
+
+    /// Whether a write buffered after the pending insertion at `position`
+    /// follows it for a reason other than writing its object.
+    fn insertion_followed(&mut self, position: usize) -> bool {
+        if self
+            .rules
+            .actions(self.live(position))
+            .performs()
+            .is_empty()
+            || self.pending.iter().rposition(Option::is_some) == Some(position)
+        {
+            return false;
+        }
+        let (pending, rules) = (&self.pending, &self.rules);
+        let order = self
+            .order
+            .get_or_insert_with(|| SlotOrder::over(rules, pending));
+        order
+            .positions
+            .last_follower(order.actions[position].performs())
+            .is_some_and(|follower| follower > position)
     }
 
     /// Every buffered write, by its slot, leaving the buffer empty.
@@ -1549,9 +1571,11 @@ impl UnitOfWork {
     /// after the one it would join, it opens a write of its own. A repeated
     /// destruction adds nothing at its first's place, and a destruction its
     /// insertion authorized of a Non-Temporal or Transaction-Time-only
-    /// object still cancels the pending insertion.
+    /// object still cancels the pending insertion, unless a write buffered
+    /// since follows it: the deletion then joins the object's latest write
+    /// as a write of the row the insertion opens.
     fn join(
-        &self,
+        &mut self,
         entity: EntityMetadata<'_>,
         family: &FamilyKey,
         write: &PendingWrite,
@@ -1575,6 +1599,21 @@ impl UnitOfWork {
                  cannot join: write the inserted row through the inserted object",
             ));
         }
+        let opening = write.authority.insertion().and_then(|insertion| {
+            self.writes_of(family)
+                .find(|(_, pending)| {
+                    pending.key == write.key
+                        && pending.kind == WriteKind::Insert
+                        && pending.authority.insertion() == Some(insertion)
+                })
+                .map(|(position, _)| position)
+        });
+        if let Some(temporal) = &write.temporal {
+            let opening = opening.map(|position| (position, self.live(position)));
+            return self.join_temporal(entity, family, write, temporal, opening);
+        }
+        let cancels = write.kind == WriteKind::Delete
+            && opening.is_some_and(|position| !self.insertion_followed(position));
         let latest = self
             .writes_of(family)
             .next_back()
@@ -1582,15 +1621,6 @@ impl UnitOfWork {
         let object = self
             .writes_of(family)
             .filter(|(_, pending)| pending.key == write.key);
-        let opening = write.authority.insertion().and_then(|insertion| {
-            object.clone().find(|(_, pending)| {
-                pending.kind == WriteKind::Insert
-                    && pending.authority.insertion() == Some(insertion)
-            })
-        });
-        if let Some(temporal) = &write.temporal {
-            return self.join_temporal(entity, family, write, temporal, opening);
-        }
         let rival = object.clone().any(|(_, pending)| {
             pending.kind != WriteKind::Insert
                 && pending.authority.version() != write.authority.version()
@@ -1600,15 +1630,18 @@ impl UnitOfWork {
             return Err(already_claimed());
         }
         match (opening, write.kind) {
-            (Some((index, _)), WriteKind::Delete) => return Ok(Join::CancelOpening(index)),
-            (Some((index, _)), WriteKind::Update) if Some(index) == latest => {
+            (Some(index), WriteKind::Delete) if cancels => return Ok(Join::CancelOpening(index)),
+            (Some(index), WriteKind::Update) if Some(index) == latest => {
                 return Ok(Join::Overlay(index));
             }
             _ => {}
         }
-        let held = object.clone().rfind(|(_, pending)| {
+        // A write its insertion authorized writes the row that insertion
+        // opens, so no write before it, of a row it replaced, is held.
+        let held = object.clone().rfind(|&(index, pending)| {
             pending.kind != WriteKind::Insert
                 && pending.authority.version() == write.authority.version()
+                && opening.is_none_or(|opening| index > opening)
         });
         match (
             held.map(|(index, pending)| (index, pending.kind)),

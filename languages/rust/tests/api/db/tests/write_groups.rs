@@ -247,6 +247,64 @@ async fn an_insertion_authorized_reference_to_a_later_insertion_is_assigned_afte
     assert_eq!(rows(&database, "wg_item").await, ["10 1", "20 2", "30 3"]);
 }
 
+/// Names an interim item order 1's current one before replacing and
+/// deleting it in one transaction, first moving it to a new order 3 by an
+/// edit kept apart from its insertion where `moved`.
+async fn replace_current_item_through_an_interim_item(moved: bool) -> TestDatabase {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let orders = tx.find(Order::all().order_by(|o| o.id.asc())).await?;
+        let items = tx.find(Item::all().order_by(|i| i.id.asc())).await?;
+        let (order, stored) = (orders.get(0).unwrap(), items.get(0).unwrap());
+        let interim = tx
+            .insert(Item {
+                id: 30,
+                order_id: 1,
+            })
+            .await?;
+        tx.amend(order.edit(|o| o.current_item_id.set(Some(30))))
+            .await?;
+        tx.delete(&stored).await?;
+        tx.insert(Item {
+            id: 40,
+            order_id: 1,
+        })
+        .await?;
+        tx.amend(order.edit(|o| o.current_item_id.set(Some(40))))
+            .await?;
+        if moved {
+            tx.insert(Order {
+                id: 3,
+                current_item_id: None,
+            })
+            .await?;
+            tx.amend(interim.edit(|i| i.order_id.set(3))).await?;
+        }
+        tx.delete(&interim).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    database
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_insertion_a_later_write_follows_keeps_both_and_commits() {
+    let database = replace_current_item_through_an_interim_item(false).await;
+    assert_eq!(rows(&database, "wg_order").await, ["1 40", "2 null"]);
+    assert_eq!(rows(&database, "wg_item").await, ["20 2", "40 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_followed_insertion_joins_its_edit_kept_apart_and_commits() {
+    let database = replace_current_item_through_an_interim_item(true).await;
+    assert_eq!(
+        rows(&database, "wg_order").await,
+        ["1 40", "2 null", "3 null"]
+    );
+    assert_eq!(rows(&database, "wg_item").await, ["20 2", "40 1"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn alternating_deletions_of_mutually_referencing_rows_each_take_a_statement() {
     let (database, db) = database().await;

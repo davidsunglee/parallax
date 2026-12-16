@@ -1068,7 +1068,8 @@ order through the executed goldens and `tableState` or `expectRows`. For one
 identity an insert followed by amendment writes the final value once, unless a
 write authored between them keeps the two apart, when the amendment emits its
 own statements after the insert's (`m-unit-work` *Where a combined write
-stands*); an insert followed by deletion cancels without DML.
+stands*); an insert followed by deletion emits what `m-unit-work`
+*Insert-then-delete cancels* says.
 
 A case whose SQL depends on the Effective Concurrency Strategy SHOULD state
 the Concurrency Preference that produces it, through `when.uow.concurrency`

@@ -231,3 +231,39 @@ def test_a_further_edit_joins_the_insertion_authorized_update_kept_apart_from_it
     assert _rows(profile_run, "select id, label, current_item_id from px.wo_order") == [
         (1, "closed", 10)
     ]
+
+
+@pytest.mark.parametrize(
+    "moved", [False, True], ids=["insertion-alone", "after-an-edit-kept-apart"]
+)
+def test_deleting_an_insertion_a_later_write_follows_keeps_both_and_commits(
+    profile_run: Any, moved: bool
+) -> None:
+    db = _db(profile_run)
+    db.transact(
+        lambda tx: [
+            tx.insert(Order(id=1, label="open", current_item_id=None)),
+            tx.insert(Item(id=10, order_id=1, sku="a")),
+        ]
+    )
+
+    def replace_current_item(tx: TxnContext) -> None:
+        order = tx.find(Order.where(Order.id == 1)).result()
+        stored = tx.find(Item.where(Item.id == 10)).result()
+        interim = tx.insert(Item(id=20, order_id=1, sku="b"))
+        tx.amend(order.edit(current_item_id=20))
+        tx.delete(stored)
+        tx.insert(Item(id=30, order_id=1, sku="c"))
+        tx.amend(order.edit(current_item_id=30))
+        if moved:
+            tx.insert(Order(id=2, label="spare", current_item_id=None))
+            tx.amend(interim.edit(order_id=2))
+        tx.delete(interim)
+
+    db.transact(replace_current_item)
+
+    assert _rows(profile_run, "select id, current_item_id from px.wo_order order by id") == [
+        (1, 30),
+        *([(2, None)] if moved else []),
+    ]
+    assert _rows(profile_run, "select id from px.wo_item") == [(30,)]

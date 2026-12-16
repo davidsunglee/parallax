@@ -1271,9 +1271,13 @@ order allows (*Where a combined write stands*).
   coverage it reaches.
 - **Insert-then-delete cancels.** A destruction of a pending Non-Temporal or
   Transaction-Time-Only insertion cancels the pair wherever it was authored, and
-  every edit of it standing apart goes with it; emit no DML for any of them. A
-  termination of a pending Bitemporal opening combines with it as any of its
-  edits does, and a bounded one removes only its window. Open what survives.
+  every edit of it standing apart goes with it; emit no DML for any of them. It
+  cancels nothing when a write authored since the insertion follows it for a
+  reason other than writing its object (*Authored write order*): every write
+  stays, and the destruction joins the object's latest pending write as a write
+  of the row the insertion opens (*Where a combined write stands*). A termination of a pending Bitemporal
+  opening combines with it as any of its edits does, and a bounded one removes
+  only its window. Open what survives.
 - **Only a write the insertion authorized joins a pending Non-Temporal or
   Transaction-Time-Only insertion.** A write a read authorized — an amendment,
   replacement, deletion or termination, whether or not a pending write already

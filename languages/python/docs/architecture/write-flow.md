@@ -54,10 +54,9 @@ them is shared.
 Every admitted write but an insert is one `LicensedWrite`: the instruction, the object it
 writes, and the `authority` that licenses it. What a write licensed by
 `InsertionAuthorized` becomes depends on whether its insert is still buffered. Once the insert has flushed, the write revises the stored row. While it is
-pending, admission folds the write into it: on a Non-Temporal or Transaction-Time-Only
-object an amendment or replacement merges into the `KeyedInsert` and a destruction
-cancels the pair, and on a Bitemporal object the write composes into a
-`ComposedBitemporalOpening`. A read-authorized write of a Bitemporal object never folds
+pending, admission combines the write with it as `m-unit-work` *Same-transaction write
+coalescing* says: on a Non-Temporal or Transaction-Time-Only object into the `KeyedInsert`
+or apart after it, and on a Bitemporal object into a `ComposedBitemporalOpening`. A read-authorized write of a Bitemporal object never folds
 into that object's pending opening; it changes the coverage its read observed. Any other
 read-authorized write is refused while an insert of its family's key is pending.
 
@@ -281,9 +280,9 @@ everything it opened is removed, or a later insertion of the object supersedes i
               │     write                  once that insertion no longer stands; takes
               │                            the claim scope its stored row has
               │   write of an object whose Non-Temporal or Transaction-Time-Only:
-              │     insert is pending      an insertion-authorized amendment merges
-              │                            into the KeyedInsert, its destruction
-              │                            cancels the pair, and a read-authorized
+              │     insert is pending      an insertion-authorized write combines
+              │                            with the KeyedInsert or stands apart
+              │                            (m-unit-work), and a read-authorized
               │                            write of the family's key → UsageError
               │                            (write-evidence-already-claimed);
               │                            Bitemporal, insertion-authorized only:
