@@ -370,7 +370,9 @@ class WriteAdmission:
         An object's indexed insert is still pending unless composition ended
         it as a Bitemporal opening, and only a write that opening's insertion
         authorized could fold there: that authority ended with it, so such a
-        write was already refused.
+        write was already refused. A destruction folded into a Bitemporal
+        opening that composition keeps may reach stored coverage, so a later
+        insert of the object under its family's key is a reinsertion.
         """
         if not is_licensed_by(item, InsertionAuthorized):
             return None
@@ -378,9 +380,12 @@ class WriteAdmission:
         position = self._pending_insert_position(key)
         if position is None:
             return None
-        if self._is_bitemporal(item.target):
-            return self._fold_bitemporal_opening(item, key, position)
-        return self._fold_into_pending_insert(item, key, position)
+        if not self._is_bitemporal(item.target):
+            return self._fold_into_pending_insert(item, key, position)
+        outcome = self._fold_bitemporal_opening(item, key, position)
+        if outcome is BufferOutcome.BUFFERED:
+            self._note_destruction(item.instruction, key)
+        return outcome
 
     def _beside_pending_insertion(self, item: LicensedWrite[SourceBacked]) -> bool:
         """Whether ``item``, a write a read authorized, addresses a
