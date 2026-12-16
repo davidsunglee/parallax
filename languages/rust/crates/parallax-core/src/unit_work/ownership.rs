@@ -160,7 +160,8 @@ pub(super) fn narrowed<R>(
 
 /// What the completed stages of one flush advanced, which a write of a later
 /// stage continues from: each versioned state a completed update advanced,
-/// with the version it produced; each temporal object's milestone a
+/// with the version it produced, until a completed deletion of its object
+/// ends every state it reached; each temporal object's milestone a
 /// completed write changed, by its Transaction-Time start; and each row a
 /// completed insert opened, by its object. Two writes of one object in one
 /// flush were both admitted against the state standing before it, so the
@@ -187,7 +188,9 @@ impl FlushContinuation {
     }
 
     /// Records what one completed Write Group of the flush `published`,
-    /// with the rows its `opened` insert steps stored.
+    /// with the rows its `opened` insert steps stored. A deletion forgets
+    /// what its object's updates advanced, so a reinsertion's row starts
+    /// from the version its insert stores.
     pub(super) fn record<'g>(
         &mut self,
         published: impl IntoIterator<Item = &'g WriteEffects>,
@@ -195,6 +198,9 @@ impl FlushContinuation {
     ) {
         for effects in published {
             self.advanced.extend(effects.advances().iter().cloned());
+            for key in effects.destructions() {
+                self.advanced.retain(|state, _| state.key() != key);
+            }
             for derivation in effects.derivations() {
                 let predecessor = derivation.predecessor();
                 self.replaced

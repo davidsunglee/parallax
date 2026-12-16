@@ -8,6 +8,8 @@
 #   Seat, SeatPass          Non-Temporal, sharing one primary key without
 #                           `dependent`, so each may reference the other
 #   Product                 Non-Temporal and versioned, with a declared unique sku
+#   Folder                  Non-Temporal and versioned, with a declared unique code
+#                           and a nullable reference to its parent folder
 #   Cart, CartLine          Transaction-Time-Only, referencing each other, with no
 #                           declared unique key
 #
@@ -89,6 +91,22 @@ entities:
       - { name: version, type: int32, optimisticLocking: true }
     indices:
       - { name: product_sku, attributes: [sku], unique: true }
+  - name: Folder
+    namespace: parallax.compatibility
+    table: folder
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: code, type: string, maxLength: 32, nullable: true }
+      - { name: parentId, type: int64, nullable: true }
+      - { name: version, type: int32, optimisticLocking: true }
+    relationships:
+      - name: parent
+        cardinality: many-to-one
+        join:
+          source: parentId
+          target: { entity: parallax.compatibility.Folder, attribute: id }
+    indices:
+      - { name: folder_code, attributes: [code], unique: true }
   - name: Cart
     namespace: parallax.compatibility
     table: cart

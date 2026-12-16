@@ -1,6 +1,6 @@
 # Fixture rows for models/write-order.yaml. Each basket and cart holds one item
-# or line and no current one; Holder, HolderProfile, Seat and SeatPass start
-# empty.
+# or line and no current one; each folder is a root; Holder, HolderProfile, Seat
+# and SeatPass start empty.
 parallax.compatibility.Basket:
   - { id: 1, label: first, currentItemId: null }
   - { id: 2, label: second, currentItemId: null }
@@ -10,6 +10,9 @@ parallax.compatibility.BasketItem:
 parallax.compatibility.Product:
   - { id: 1, sku: A, label: one, version: 1 }
   - { id: 2, sku: B, label: two, version: 1 }
+parallax.compatibility.Folder:
+  - { id: 1, code: A, parentId: null, version: 1 }
+  - { id: 2, code: null, parentId: null, version: 1 }
 parallax.compatibility.Cart:
   - { id: 1, label: first, currentLineId: null, txStart: "2024-01-01T00:00:00.000000Z", txEnd: infinity }
   - { id: 2, label: second, currentLineId: null, txStart: "2024-01-01T00:00:00.000000Z", txEnd: infinity }
