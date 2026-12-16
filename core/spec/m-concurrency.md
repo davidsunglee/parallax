@@ -101,8 +101,9 @@ carried versions (`m-unit-work` *Serialized write elaboration*).
 Every successful `UPDATE` stores the starting version **plus one**
 under either strategy. At the declared `Int32` or `Int64` maximum,
 refuse an advance as `version-exhausted` during flush planning, before
-issuing any write in that flush. Check only updates that survive coalescing
-and no-op elimination ([Abort](m-unit-work.md#abort)).
+issuing any write in that flush, which dooms the attempt
+([Abort](m-unit-work.md#abort)). Check only updates that survive coalescing
+and no-op elimination.
 This failure is terminal. Never wrap, widen or reuse the version.
 An empty amendment and a deletion require no advance.
 

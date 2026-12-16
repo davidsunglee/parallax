@@ -106,6 +106,34 @@ write *may* release what another takes:
 A flush-at-the-call fallback was rejected too: core keeps exactly three flush
 triggers, and the execution lifecycle exposes them.
 
+## Any failure planning a flush ends the attempt
+
+Stages made a refusal while settling a later stage follow the execution of an
+earlier one, so that refusal had to doom the attempt. A refusal settling the
+first stage had instead left every write buffered in a usable attempt. Now any
+failure planning or running a flush's buffered writes dooms the attempt, in
+every stage
+([`m-unit-work` *Abort*](../../core/spec/m-unit-work.md#abort)). A refusal at a
+write verb still leaves the attempt usable, and so does a refusal building or
+auditing a predicate-selected write's own statement.
+
+- **One rule for both bindings.** Python left the buffer intact after a
+  first-stage refusal; Rust drained it before settling, and doomed the attempt
+  only on a Temporal Conflict, so a caught refusal of another kind could commit
+  without the refused writes. Keeping the buffer would have meant settling
+  Rust's first stage from borrowed or cloned writes; dooming needs no state to
+  survive a refusal.
+- **Almost nothing could recover.** A Temporal Conflict refused while planning
+  could never be planned again at the attempt's fixed Transaction Instant, so
+  every later flush, the commit's included, refused it again. The one recovery
+  given up is superseding an update refused as `version-exhausted` with a
+  deletion or an empty amendment of the same object in the same attempt; a new
+  attempt can still write either.
+
+This supersedes the recovery after a planning Temporal Conflict that
+[ADR 0096](0096-transaction-time-only-writes-share-coverage-reads-and-an-optimistic-termination-reads-nothing.md)
+described.
+
 ## Alternatives
 
 - **Strict authored order, batching only neighbouring writes.** A parent/child

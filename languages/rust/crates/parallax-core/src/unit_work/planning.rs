@@ -24,22 +24,21 @@ impl UnitOfWork {
     /// stages that settle and run in turn, then settles the first stage into
     /// its Write Plan, draining the buffer; the later stages wait for
     /// [`Self::next_stage`]. Each surviving update of the first stage
-    /// derives its version advance first; a refusal leaves the buffer as it
-    /// was, so the caller may supersede the update with a delete. A temporal
-    /// write whose held rows cover what it reaches settles at once, and any
-    /// other is deferred to its acquisition span, which reads the coverage
-    /// they leave inside the flush. Only once coalescing has left the
-    /// writes that survive is `instant` read, and only where one of them
-    /// opens or closes a milestone, each of which takes it. Every write of
-    /// every stage is counted as taken by the flush before any of them
-    /// runs, so a source waits for the last stage to complete.
+    /// derives its version advance first. A temporal write whose held rows
+    /// cover what it reaches settles at once, and any other is deferred to
+    /// its acquisition span, which reads the coverage they leave inside the
+    /// flush. Only once coalescing has left the writes that survive is
+    /// `instant` read, and only where one of them opens or closes a
+    /// milestone, each of which takes it. Every write of every stage is
+    /// counted as taken by the flush before any of them runs, so a source
+    /// waits for the last stage to complete.
     ///
     /// # Errors
     ///
-    /// `version-exhausted` as above; the `missing-target` of a write an
-    /// insertion authorized whose held rows leave its anchor uncovered; and
-    /// the `temporal-conflict` of a close `instant` cannot follow, each of
-    /// which leaves the buffer drained and no stage to run.
+    /// `version-exhausted` as above; the `temporal-conflict` of a close
+    /// `instant` cannot follow; and the `cardinality-corruption` of held
+    /// milestones of which more than one stands at a caller's stated start.
+    /// A refusal leaves the buffer drained, and the attempt cannot go on.
     pub(crate) fn plan(
         &mut self,
         model: &DomainModel,
@@ -57,15 +56,8 @@ impl UnitOfWork {
                 (slot, placing)
             })
         }));
-        for &slot in stages.iter().take(1).flat_map(FlushStage::writes) {
-            let write = self.pending[slot].as_mut();
-            let write = write.unwrap_or_else(|| unreachable!("placement holds only live slots"));
-            if write.kind == WriteKind::Update && write.temporal.is_none() {
-                advance(model.entity_by_id(write.key.entity()), write)?;
-            }
-        }
         let mut slots = self.drain();
-        let taken = slots.iter().flatten().count() as u64;
+        self.planned += slots.iter().flatten().count() as u64;
         let mut stages: VecDeque<FlushStage<PendingWrite>> = stages
             .into_iter()
             .map(|stage| {
@@ -79,20 +71,19 @@ impl UnitOfWork {
                 })
             })
             .collect();
+        stages
+            .front_mut()
+            .into_iter()
+            .flat_map(FlushStage::writes_mut)
+            .filter(|write| write.kind == WriteKind::Update && write.temporal.is_none())
+            .try_for_each(|write| advance(model.entity_by_id(write.key.entity()), write))?;
         let first = stages
             .pop_front()
             .into_iter()
             .flat_map(|stage| stage.batches);
         self.continuation = (!stages.is_empty()).then(FlushContinuation::new);
         self.staged = stages;
-        let settled = settled_plan(model, first, (&instant, &self.ownership));
-        if settled.is_err() {
-            self.staged.clear();
-            self.continuation = None;
-        } else {
-            self.planned += taken;
-        }
-        settled
+        settled_plan(model, first, (&instant, &self.ownership))
     }
 
     /// The next stage of the flush in flight settled into its Write Plan,
@@ -106,7 +97,8 @@ impl UnitOfWork {
     ///
     /// # Errors
     ///
-    /// As [`Self::plan`] refuses a stage: none leaves anything to run.
+    /// As [`Self::plan`] refuses a stage, after which the attempt cannot go
+    /// on.
     pub(crate) fn next_stage(
         &mut self,
         model: &DomainModel,
@@ -115,22 +107,18 @@ impl UnitOfWork {
         let Some(mut stage) = self.staged.pop_front() else {
             return Ok(None);
         };
-        let continuation = self.continuation.as_mut();
-        let continuation =
+        let continuation = self.continuation.take();
+        let mut continuation =
             continuation.unwrap_or_else(|| unreachable!("a flush with later stages continues"));
-        let continued = stage.writes_mut().try_for_each(|write| {
+        stage.writes_mut().try_for_each(|write| {
             continue_from(
                 model.entity_by_id(write.key.entity()),
                 write,
-                (&mut *continuation, &self.ownership),
+                (&mut continuation, &self.ownership),
                 instant,
             )
-        });
-        if self.staged.is_empty() || continued.is_err() {
-            self.staged.clear();
-            self.continuation = None;
-        }
-        continued?;
+        })?;
+        self.continuation = (!self.staged.is_empty()).then_some(continuation);
         settled_plan(model, stage.batches, (instant, &self.ownership)).map(Some)
     }
 }
@@ -648,8 +636,8 @@ fn assigns_unique_key(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool 
             .any(|member| write.assigns(member))
 }
 
-/// Derive the assignment from the starting revision even when planning
-/// resumes after another update was refused.
+/// `write` assigning one past the version it starts from, which its
+/// versioned `entity`'s member must hold.
 fn advance(entity: EntityMetadata<'_>, write: &mut PendingWrite) -> Result<(), Error> {
     let Some(member) = entity.version_member() else {
         return Ok(());

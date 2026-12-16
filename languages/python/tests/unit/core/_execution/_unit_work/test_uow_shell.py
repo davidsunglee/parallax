@@ -1005,23 +1005,27 @@ def test_a_caught_execution_failure_still_dooms_the_attempt() -> None:
     assert not claimed.authority.retained_observation.invalidated
 
 
-def test_a_planning_refusal_leaves_the_attempt_usable() -> None:
+def test_a_caught_planning_refusal_still_dooms_the_attempt() -> None:
     unclosable = _unclosable(
         _BALANCE,
         KeyedWriteInstruction("amend", "Balance", {"id": 1, "value": Decimal("2.00")}),
     )
 
-    def body(uow: UnitOfWork) -> None:
+    def body(uow: UnitOfWork) -> str:
         uow.buffer(unclosable)
-        for _ in range(2):
-            with raises_code(InternalError, WRITE_PLANNING_FAILED):
-                uow.read(lambda: None)
-        uow.buffer_insert(_balance_insert(2), insertion_advice=None)
+        with raises_code(InternalError, WRITE_PLANNING_FAILED) as planning:
+            uow.read(lambda: None)
+        with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as refused:
+            uow.read(lambda: None)
+        assert refused.value.__cause__ is planning.value
+        with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY):
+            uow.buffer_insert(_balance_insert(2), insertion_advice=None)
+        return "withheld"
 
-    # The refused write is still buffered, so every flush refuses it again, the
-    # commit flush included, rather than the attempt being doomed.
-    with raises_code(InternalError, WRITE_PLANNING_FAILED):
+    with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as exc:
         _run(body, meta=_BALANCE)
+    assert isinstance(exc.value.__cause__, InternalError)
+    assert exc.value.__cause__.code == WRITE_PLANNING_FAILED
 
 
 def test_evidence_built_from_a_read_that_predates_an_own_change_is_invalidated() -> None:
@@ -1549,7 +1553,7 @@ def test_a_doomed_lifetime_refuses_an_empty_predicate_write() -> None:
         _run(body, meta=_PREDICATED, lifetime=lifetime)
 
 
-def test_a_planning_refusal_before_a_predicate_write_keeps_the_buffer_and_the_attempt() -> None:
+def test_a_planning_refusal_before_a_predicate_write_dooms_the_attempt() -> None:
     order: list[str] = []
     unclosable = _unclosable(
         _PREDICATED,
@@ -1565,14 +1569,13 @@ def test_a_planning_refusal_before_a_predicate_write_keeps_the_buffer_and_the_at
 
     def body(uow: UnitOfWork) -> None:
         uow.buffer(unclosable)
-        with raises_code(InternalError, WRITE_PLANNING_FAILED):
+        with raises_code(InternalError, WRITE_PLANNING_FAILED) as planning:
             uow.execute_predicate(_shell_predicate_write())
-        with raises_code(InternalError, WRITE_PLANNING_FAILED):
+        with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as doomed:
             uow.read(lambda: None)
+        assert doomed.value.__cause__ is planning.value
 
-    # The refused write is still buffered, so every flush refuses it again, the
-    # commit flush included, rather than the attempt being doomed.
-    with raises_code(InternalError, WRITE_PLANNING_FAILED):
+    with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as at_commit:
         _run(
             body,
             meta=_PREDICATED,
@@ -1580,14 +1583,8 @@ def test_a_planning_refusal_before_a_predicate_write_keeps_the_buffer_and_the_at
             opening=_opener(order),
             counted=_Counted(simulated, order),
         )
-    assert order == [
-        "opened:predicate_write",
-        "failed:predicate_write",
-        "opened:read_dependency",
-        "failed:read_dependency",
-        "opened:pre_commit",
-        "failed:pre_commit",
-    ]
+    assert isinstance(at_commit.value.__cause__, InternalError)
+    assert order == ["opened:predicate_write", "failed:predicate_write"]
 
 
 def test_an_execution_failure_before_a_predicate_write_dooms_it_unplanned(
@@ -1747,26 +1744,29 @@ def _position_endpoint(end: dt.datetime | None) -> TemporalRowCoordinates:
 _LATER = dt.datetime(2024, 9, 1, tzinfo=dt.UTC)
 
 
-def test_a_held_predecessor_starting_later_is_refused_while_planning() -> None:
-    # Planning holds the predecessor, so the refusal precedes execution: it
-    # leaves the attempt usable, its write still buffered, and its one
-    # instant captured once however many flushes plan it again.
+def test_a_held_predecessor_starting_later_is_refused_while_planning_and_dooms() -> None:
+    # Planning holds the predecessor, so the refusal precedes execution and
+    # nothing is sent, yet the caught refusal dooms the attempt and stays its
+    # first cause.
     clock = CountingClock([_FIXED])
     simulated = _simulated(_BALANCE)
-    refusals: list[ConflictError] = []
+    caught: list[ConflictError] = []
 
     def body(uow: UnitOfWork) -> None:
         uow.buffer(_balance_update_from(1, _LATER))
-        for _ in range(2):
-            with raises_code(ConflictError, TEMPORAL_CONFLICT) as refused:
-                uow.read(lambda: None)
-            refusals.append(refused.value)
+        with raises_code(ConflictError, TEMPORAL_CONFLICT) as refused:
+            uow.read(lambda: None)
+        caught.append(refused.value)
+        with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as doomed:
+            uow.read(lambda: None)
+        assert doomed.value.__cause__ is refused.value
 
-    with raises_code(ConflictError, TEMPORAL_CONFLICT) as at_commit:
+    with raises_code(UsageError, TRANSACTION_ROLLBACK_ONLY) as at_commit:
         _run(body, meta=_BALANCE, steps=simulated, clock=clock)
-    for refusal in (*refusals, at_commit.value):
-        assert f"Transaction Instant {_FIXED.isoformat()} " in str(refusal)
-        assert f"stored start {_LATER.isoformat()}" in str(refusal)
+    (refusal,) = caught
+    assert at_commit.value.__cause__ is refusal
+    assert f"Transaction Instant {_FIXED.isoformat()} " in str(refusal)
+    assert f"stored start {_LATER.isoformat()}" in str(refusal)
     assert clock.calls == 1
     assert _kinds(simulated) == []
 

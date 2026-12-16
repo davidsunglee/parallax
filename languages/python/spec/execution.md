@@ -181,8 +181,9 @@ Lifecycle re-entry and explicit option validation precede the core join refusal
 order (`m-execution-authority` *Join authority*). Authority, access-mode, and option preflight refusals leave a
 healthy transaction usable when caught. A joined callback failure marks the
 outer transaction rollback-only before escaping; catching it cannot permit a
-commit. A failure while a flush executes — a database error or an affected-row
-refusal, whether the flush served a dependent read or a commit —
+commit. A failure while a flush plans or executes its buffered writes — a
+planning refusal, a database error or an affected-row refusal, whether the
+flush served a dependent read or a commit —
 likewise marks the transaction rollback-only before it escapes the operation
 that triggered the flush. Once rollback-only, every further read, write, or
 joining callback raises `UsageError(transaction-rollback-only)` with the original
@@ -194,8 +195,9 @@ a bare `raise` propagates the same exception. Raising a new exception with
 `raise error from conflict` translates it, even if the new exception has the
 same type and code.
 
-Preparation, evidence, and planning refusals raised by a write
-verb leave the transaction usable when caught. Transaction context references
+Preparation and evidence refusals raised by a write verb, and a refusal
+planning a predicate write's own statement, leave the transaction usable when
+caught. Transaction context references
 are not thread-safe, and execution through an escaped reference after the
 invocation ends is refused.
 

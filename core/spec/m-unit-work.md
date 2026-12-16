@@ -50,20 +50,19 @@ for reads. A dependent read before abort sees the writes. A subsequent find
 after abort MUST re-resolve against the pre-transaction state. Abort and
 failed commit both withhold the callback result.
 
-A failure while a flush **executes** its Write Plan — a database error, an
-affected-row shortfall, or a failure applying a completed settled write (*Write
-Groups*, below) — **dooms** the attempt before it propagates, whichever operation
+A failure while a flush **plans or executes** its buffered writes — a refusal
+settling any of its stages (*Flush stages*), a database error, an affected-row
+shortfall, or a failure applying a completed settled write (*Write Groups*,
+below) — **dooms** the attempt before it propagates, whichever operation
 triggered the flush. A doomed attempt accepts no further reads, writes, or
 flushes, refuses commit, withholds the callback's return value, and rolls back,
 even when the callback caught the failure and returned normally; the first
-cause is retained. A refusal raised while a write is prepared, admitted, or
-planned in its flush's first stage precedes execution and does not doom the
-attempt; a refusal settling a later stage follows the execution of an earlier
-one and dooms it (*Flush stages*). That holds for a
-predicate-selected write's own statement too: a refusal building or auditing it
-after its flush executed the writes buffered before it fails that flush without
-dooming the attempt and returns none of those writes to the buffer, while a
-failure lowering, executing, or enforcing it dooms the attempt as any execution
+cause is retained. A refusal raised while a write is prepared or admitted, at
+its verb, precedes the flush and does not doom the attempt. Neither does a
+refusal building or auditing a predicate-selected write's own statement after
+its flush executed the writes buffered before it: it fails that flush and
+returns none of those writes to the buffer, while a failure lowering,
+executing, or enforcing that statement dooms the attempt as any execution
 failure does.
 
 ## Write instruction vocabulary
@@ -1173,21 +1172,17 @@ trigger and the attempt's one Transaction Instant, so a temporal object written
 in two stages still gains one milestone: the later stage revises or removes in
 place what the earlier one opened (*Rows the attempt opened*). A
 predicate-selected write still executes after every stage of the writes buffered
-before it. Settling a later stage differs from settling a later flush:
+before it.
 
-- **Revisions continue from what the flush did.** Every write of a flush was
-  admitted against the state that stood before it. A versioned write takes the
-  version it starts from when its stage settles: the version an earlier stage's
-  update advanced its state to, or the one it was admitted with. A caller's
-  stated revision continues likewise through a predecessor an earlier stage of
-  the flush advanced or replaced, as a source does (*Observation ownership and
-  lifetime*); a predecessor no earlier stage touched is still judged literally
-  against the stated revision, with the same refusals and classification
-  (*Target writes*).
-- **A refusal dooms the attempt.** A refusal settling the first stage precedes
-  execution: it fails the flush and leaves every write buffered in a usable
-  attempt. Once a stage has executed, a refusal settling a later one dooms the
-  attempt as an execution failure does (*Abort*).
+Settling a later stage differs from settling a later flush in where revisions
+continue from. Every write of a flush was admitted against the state that stood
+before it. A versioned write takes the version it starts from when its stage
+settles: the version an earlier stage's update advanced its state to, or the
+one it was admitted with. A caller's stated revision continues likewise through
+a predecessor an earlier stage of the flush advanced or replaced, as a source
+does (*Observation ownership and lifetime*); a predecessor no earlier stage
+touched is still judged literally against the stated revision, with the same
+refusals and classification (*Target writes*).
 
 ### Collapse is a membership decision
 
@@ -1524,13 +1519,11 @@ compares would be refused alike; it is their standalone sibling, owned by
 
 The comparison uses the predecessor expansion already holds, so it consults the
 Clock Strategy no more often than the expansion itself does and reads nothing
-else. Where it runs follows *The planning pipeline* and *Abort* without an
-exception of its own: a predecessor planning holds is refused while planning, a
-planning refusal that leaves the attempt usable and its writes buffered, so the
-next flush plans and refuses them again at the same instant; a predecessor a
-deferred range binds inside the flush is refused while that flush executes,
-which dooms the attempt with the refusal as its first cause. Either way the
-attempt cannot commit the refused write. The instant is never clamped or
+else. Where it runs follows *The planning pipeline* without an exception of its
+own: a predecessor planning holds is refused while planning, and one a deferred
+range binds inside the flush is refused while that flush executes. Either way
+the refusal dooms the attempt as its first cause (*Abort*), so the attempt
+cannot commit the refused write. The instant is never clamped or
 replaced within an attempt: the Temporal Conflict Error is a recoverable
 conflict. A replay under the resolved policy (`m-auto-retry`) starts a new
 attempt with its own lazy instant and fresh reads.

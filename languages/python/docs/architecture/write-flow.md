@@ -596,9 +596,7 @@ A later stage of a flush starts from what earlier stages published, and from the
 Transaction-Time revisions they replaced, through which a versioned write's starting
 version and a caller's stated revision continue
 ([flush stages](../../../../core/spec/m-unit-work.md#flush-stages)). A failure while
-executing, binding or completing dooms the attempt, and so does a refusal settling
-any stage but the first; a refusal settling the first stage precedes execution and
-leaves the writes buffered and the attempt usable.
+planning, executing, binding or completing any stage dooms the attempt.
 
 The Storage Layout decides no write’s meaning: instructions, admitted writes and
 Planned Steps describe members. The planner’s `collapse_writes` compares neighbouring

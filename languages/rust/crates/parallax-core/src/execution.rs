@@ -721,11 +721,10 @@ impl TxnAttempt {
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
     /// entry by entry, completing each Write Group's writes once every one
-    /// of its steps met its count and before anything later runs. A
-    /// planning refusal leaves the attempt open, but for a close the
-    /// attempt's instant cannot follow, which no later flush of the attempt
-    /// could plan either. Failed or abandoned execution dooms it, a coverage
-    /// read's and a deferred write's binding included.
+    /// of its steps met its count and before anything later runs. Any
+    /// failure planning or running a stage dooms the attempt, and so does
+    /// abandoned execution, a coverage read's and a deferred write's binding
+    /// included.
     async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
@@ -735,11 +734,7 @@ impl TxnAttempt {
             Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model(), instant),
             _ => return Ok(()),
         };
-        let plan = planned.inspect_err(|refused| {
-            if refused.as_temporal_conflict().is_some() {
-                self.doom(refused.clone());
-            }
-        })?;
+        let plan = planned.inspect_err(|refused| self.doom(refused.clone()))?;
         self.in_flight(self.staged(runtime, plan), |_| true).await
     }
 
