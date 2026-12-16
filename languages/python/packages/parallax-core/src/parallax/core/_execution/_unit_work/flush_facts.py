@@ -23,7 +23,8 @@ class FlushContinuation:
     """What the completed stages of one flush advanced, which a write of a
     later stage of it continues from (`m-unit-work` *Flush stages*): each
     versioned state a completed update advanced, with the version it produced,
-    and each temporal object's Transaction-Time revisions a completed write
+    until a completed deletion of its object ends every state it reached, and
+    each temporal object's Transaction-Time revisions a completed write
     replaced.
 
     Two writes of one object in one flush were both admitted against the state
@@ -36,14 +37,20 @@ class FlushContinuation:
     __slots__ = ("_replaced", "_versions")
 
     def __init__(self) -> None:
-        self._versions: dict[VersionedObjectStateKey, int] = {}
+        # Each versioned object's advances, from the version a completed
+        # update started at to the one it produced.
+        self._versions: dict[ObjectKey, dict[int, int]] = {}
         self._replaced: set[tuple[ObjectKey, object]] = set()
 
     def record(self, effects: WriteEffects) -> None:
-        """Remember what one completed write of the flush advanced."""
+        """Remember what one completed write of the flush advanced, and
+        forget the advances of each object it deleted, so a reinsertion's
+        row starts from the version its insert stores."""
         versions = self._versions
         for state, produced in effects.advanced:
-            versions[state] = produced
+            versions.setdefault(state.object, {})[state.version] = produced
+        for target in effects.destroyed:
+            versions.pop(target, None)
         for state in effects.changed:
             if isinstance(state, TemporalObjectStateKey):
                 self._replaced.add((state.object, state.milestone.tx_time))
@@ -52,15 +59,18 @@ class FlushContinuation:
         """``state``, or the state the flush's completed updates advanced it
         to. Where it reaches is remembered for ``state``, so each later stage
         continuing from it walks only the updates completed since."""
-        versions = self._versions
-        reached = state
-        produced = versions.get(reached)
+        advances = self._versions.get(state.object)
+        if advances is None:
+            return state
+        reached = state.version
+        produced = advances.get(reached)
         while produced is not None:
-            reached = VersionedObjectStateKey(reached.object, produced)
-            produced = versions.get(reached)
-        if reached is not state:
-            versions[state] = reached.version
-        return reached
+            reached = produced
+            produced = advances.get(reached)
+        if reached == state.version:
+            return state
+        advances[state.version] = reached
+        return VersionedObjectStateKey(state.object, reached)
 
     def replaced(self, target: ObjectKey, revision: object) -> bool:
         """Whether a completed write of the flush replaced a milestone of

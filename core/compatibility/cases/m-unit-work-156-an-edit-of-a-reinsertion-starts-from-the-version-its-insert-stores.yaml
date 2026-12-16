@@ -1,0 +1,65 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-concurrency, scenario, insertion, coalescing, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: the stored folder's update, its deletion, its reinsertion and the reinsertion's edit settle in separate stages of one flush, which shows in whether the edit's version gate meets the reinserted row (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: reinserted
+      objectQuery:
+        target: parallax.compatibility.Folder
+        predicate:
+          lessThan: { path: parallax.compatibility.Folder.id, value: 3 }
+        orderBy:
+          - { attr: parallax.compatibility.Folder.id, direction: asc }
+      note: observe both folders
+      expectRows:
+        - { id: 1, code: A, parent_id: null, version: 1 }
+        - { id: 2, code: null, parent_id: null, version: 1 }
+    - uow: reinserted
+      write:
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Folder
+          row: { id: 1, code: B }
+        - mutation: insert
+          entity: parallax.compatibility.Folder
+          row: { id: 5, code: A, parentId: null }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Folder
+          row: { id: 2, parentId: 5 }
+        - mutation: delete
+          "on": 0
+          entity: parallax.compatibility.Folder
+          row: { id: 1 }
+        - mutation: insert
+          entity: parallax.compatibility.Folder
+          row: { id: 1, code: null, parentId: null }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Folder
+          row: { id: 2, parentId: 1 }
+        - mutation: insert
+          entity: parallax.compatibility.Folder
+          row: { id: 4, code: null, parentId: null }
+        - mutation: amend
+          "on": /scenario/1/write/4
+          entity: parallax.compatibility.Folder
+          row: { id: 1, parentId: 4 }
+      note: folder 1's update advances its stored row to version 2 before a later stage deletes it, and the edit of its reinsertion, kept apart from that insertion, starts from the version 1 the insert stores rather than from the deleted row's
+then:
+  units:
+    reinserted: { outcome: committed }
+  tableState:
+    px:
+      folder:
+        - { id: 1, code: null, parent_id: 4, version: 2 }
+        - { id: 2, code: null, parent_id: 1, version: 3 }
+        - { id: 4, code: null, parent_id: null, version: 1 }
+        - { id: 5, code: A, parent_id: null, version: 1 }
