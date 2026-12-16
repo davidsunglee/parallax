@@ -949,6 +949,16 @@ def test_a_read_authorized_write_is_refused_only_while_an_insert_of_its_key_is_p
     _refused(admission, _account_observed(10, 3))
 
 
+def test_each_observed_state_of_one_object_combines_only_with_its_own_writes() -> None:
+    first, second, third = (_account_observed(1, version) for version in (2, 3, 4))
+    admission = _admitted(first, second, third, _account_observed(1, 4), meta=_ACCOUNT)
+    written = admission.composed_writes()
+    assert len(written) == 3
+    assert [write.claim_scope for write in written if isinstance(write, LicensedWrite)] == [
+        write.claim_scope for write in (first, second, third)
+    ]
+
+
 def test_a_target_beside_writes_of_other_states_of_its_object_is_refused() -> None:
     several = _admitted(_account_observed(1, 2), _account_observed(1, 3), meta=_ACCOUNT)
     _refused(several, _account_target(1, 3))
@@ -1049,6 +1059,22 @@ def _sourced(
 
 
 _PARTICIPATION = ParticipationToken()
+
+
+def _another_position_observed() -> LicensedWrite[StateObserved]:
+    """An observed write of Position 2, authored between Position 1's."""
+    other = ObjectKey(ENTITY, (("id", 2),))
+    observed = RetainedObservation(
+        dataclasses.replace(START.key, object=other), START.evidence, None
+    )
+    prepared = prepare_instruction(
+        KeyedWriteInstruction("amendUntil", "Position", {"id": 2, "value": "1.00"}, MAR, SEP),
+        write_preparation_of(POSITION),
+        WIRE,
+    )
+    item = admitted_write(prepared, observed, other)
+    assert is_licensed_by(item, StateObserved)
+    return item
 
 
 def _evidence(observation: RetainedObservation) -> ReadEvidence:
@@ -1184,7 +1210,7 @@ def test_a_second_write_composes_in_the_first_writes_place_keeping_its_authority
     )
     _admit(
         admission,
-        _account_observed(7, 1),
+        _another_position_observed(),
         _sourced("amendUntil", LATER, source, valid_from=JUN, until=SEP, value="175.00"),
     )
     composed, other = admission.composed_writes()
@@ -1201,7 +1227,7 @@ def test_repeated_assignments_of_one_observation_and_window_keep_one_intent_in_p
     source = _evidence(START)
     admission = _admitted(
         _sourced("amendUntil", START, source, value="150.00"),
-        _account_observed(7, 1),
+        _another_position_observed(),
         _sourced("amendUntil", START, source, value="175.00"),
         _sourced("amendUntil", START, source, acctNum="B"),
     )
@@ -1222,7 +1248,7 @@ def test_a_destruction_superseding_an_observed_run_moves_it_after_intervening_wr
     assert earlier == later and earlier is not later
     admission = _admitted(
         _sourced("amendUntil", START, earlier, value="150.00"),
-        _account_observed(7, 1),
+        _another_position_observed(),
         _sourced("terminateUntil", START, later),
     )
     other, composed = admission.composed_writes()
@@ -1242,7 +1268,7 @@ def test_a_repeated_destruction_of_an_observed_run_stays_where_it_is() -> None:
     first, again = _evidence(START), _evidence(START)
     admission = _admitted(
         _sourced("terminateUntil", START, first),
-        _account_observed(7, 1),
+        _another_position_observed(),
         _sourced("terminateUntil", START, again),
     )
     composed, other = admission.composed_writes()
