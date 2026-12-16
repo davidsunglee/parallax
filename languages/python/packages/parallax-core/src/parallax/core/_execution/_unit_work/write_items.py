@@ -758,8 +758,9 @@ class ComposedBitemporalOpening:
     seeded with the insert's own state. A replacement reaching past the
     opening establishes its complete state over that reach too
     (:attr:`beyond`), and every other write reaches no further than the
-    opening and its replacements do. ``intents`` keeps each composed write's
-    window so admission can judge the next one.
+    opening and its replacements do, a replacement standing apart after it
+    included. ``intents`` keeps each composed write's window so admission can
+    judge the next one.
     """
 
     insert: KeyedInsert
@@ -805,16 +806,21 @@ class ComposedBitemporalOpening:
             intents=(*self.intents, intent),
         )
 
-    def reach(self, instruction: PreparedKeyedInstruction) -> TimeInterval:
+    def reach(
+        self,
+        instruction: PreparedKeyedInstruction,
+        apart: Iterable[TemporalCoverageWrite] = (),
+    ) -> TimeInterval:
         """The window ``instruction``, a write the opening's insertion
         authorized, writes: a replacement's own, and an amendment's or a
         destruction's clipped to the coverage the opening and its replacements
-        establish."""
+        establish — those composed over it, and those among ``apart``, the
+        writes standing apart after it that its insertion authorized."""
         window = instruction.valid_time_window
         assert window is not None  # a Bitemporal write states its window
         if instruction.mutation in REPLACE_MUTATIONS:
             return window
-        end = self._covered_end()
+        end = self._covered_end(apart)
         clipped = window.clipped(end=None if end is INFINITY else end)
         # Every write an insertion authorized starts at its anchor, inside the
         # opening.
@@ -841,14 +847,26 @@ class ComposedBitemporalOpening:
         """Whether any of the opened coverage survives its composed writes."""
         return bool(self._surviving())
 
-    def _covered_end(self) -> dt.datetime | Literal[TemporalBound.INFINITY]:
-        """Where the coverage the opening and its replacements establish ends."""
+    def _covered_end(
+        self, apart: Iterable[TemporalCoverageWrite]
+    ) -> dt.datetime | Literal[TemporalBound.INFINITY]:
+        """Where the coverage the opening and its replacements establish ends:
+        only a replacement writes past the opening, so where the furthest of
+        its composed writes and of ``apart`` ends, if past the opening's own
+        end."""
         beyond = self.beyond
         if beyond is not None:
-            return beyond.end
-        window = self.insert.instruction.valid_time_window
-        assert window is not None  # a Bitemporal opening states its window
-        return window.end
+            end = beyond.end
+        else:
+            window = self.insert.instruction.valid_time_window
+            assert window is not None  # a Bitemporal opening states its window
+            end = window.end
+        for write in apart:
+            reach = write.transform.valid_time_window
+            assert reach is not None  # every segment of a Valid-Time transform has an extent
+            if end is not INFINITY and reach.ends_after(end):
+                end = reach.end
+        return end
 
     def _surviving(self) -> tuple[Successor, ...]:
         window = self.insert.instruction.valid_time_window
