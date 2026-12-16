@@ -166,9 +166,13 @@ reject a declared type other than `String` with
 
 ### Membership
 
-`in` / `notIn` take `{ "path"?, "values": [ … ] }` (non-empty). The values bind in
+`in` / `notIn` take `{ "path"?, "values": [ … ] }`. The values bind in
 list order; `m-sql` owns their SQL form. The `in(subquery)` form is not part of
 this schema revision.
+
+`values` **MAY** be empty. Over an empty list `in` is false and `notIn` is true
+for every subject that is not null. A null subject yields unknown, as it does over
+any list (*Null*), so `notIn` excludes it and `not` over `in` does too.
 
 ### Value-object fields
 

@@ -100,6 +100,16 @@ fn value_operators() -> Vec<(Predicate<Wallet>, Json, Vec<i64>)> {
             vec![3, 4],
         ),
         (
+            w.note.is_in(Vec::<String>::new()),
+            at("in", json!({ "path": "Wallet.note", "values": [] })),
+            vec![],
+        ),
+        (
+            w.note.not_in(Vec::<String>::new()),
+            at("notIn", json!({ "path": "Wallet.note", "values": [] })),
+            vec![2, 3],
+        ),
+        (
             w.note.is_null(),
             at("isNull", json!({ "path": "Wallet.note" })),
             vec![1, 4],
@@ -353,14 +363,6 @@ async fn a_query_the_model_refuses_fails_before_any_statement() {
         (
             Wallet::filter(|w| w.balance.between(100, 99)),
             "between-bounds-inverted",
-        ),
-        (
-            Wallet::filter(|w| w.id.is_in(Vec::<i64>::new())),
-            "operand-invalid",
-        ),
-        (
-            Wallet::filter(|w| w.id.not_in(Vec::<i64>::new())),
-            "operand-invalid",
         ),
         (Wallet::all().limit(0), "query-clause-invalid"),
         (

@@ -112,10 +112,6 @@ fn a_document_that_is_no_object_query_fails_as_the_deserializers_error() {
             r#"{ "target": "Wallet", "predicate": { "eq": { "path": "Wallet", "value": 1 } } }"#,
             "`Wallet` is no predicate path",
         ),
-        (
-            r#"{ "target": "Wallet", "predicate": { "in": { "path": "Wallet.id", "values": [] } } }"#,
-            "compares Wallet.id with no values",
-        ),
     ] {
         refused(document, message);
     }
@@ -124,10 +120,6 @@ fn a_document_that_is_no_object_query_fails_as_the_deserializers_error() {
 #[test]
 fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
     for (document, message) in [
-        (
-            r#"{ "target": "Wallet", "predicate": { "notIn": { "values": [] } } }"#,
-            "compares the bound scalar element with no values",
-        ),
         (
             r#"{ "target": "Wallet", "predicate": { "isNull": {} } }"#,
             "missing field `path`",

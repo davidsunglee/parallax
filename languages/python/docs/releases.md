@@ -194,6 +194,10 @@ follow (`temporal-conflict`). Every later read or write raises `UsageError` with
 `"transaction-rollback-only"`, and the transaction rolls back. An error a write verb
 raises at its call still leaves the transaction usable.
 
+`in_([])` now matches nothing and `not_in([])` matches every value that isn't null. Both
+used to send SQL that PostgreSQL refused. A serialized query may now state an empty
+`values` list, which used to be refused with `predicate-document-invalid`.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

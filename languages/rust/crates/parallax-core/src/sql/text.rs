@@ -251,7 +251,9 @@ fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
 /// How many operands `shape` binds, each where its text writes it.
 fn operand_count(shape: &PredicateShape) -> usize {
     match shape {
-        PredicateShape::Constant(_) | PredicateShape::NullCheck { .. } => 0,
+        PredicateShape::Constant(_)
+        | PredicateShape::NullCheck { .. }
+        | PredicateShape::EmptyMembership { .. } => 0,
         PredicateShape::Compare(..) | PredicateShape::Membership { .. } => 1,
         PredicateShape::Between(_) => 2,
         PredicateShape::Match { escaped, .. } => 1 + usize::from(*escaped),
@@ -730,6 +732,16 @@ impl<'t> Text<'t> {
                 let subject = self.subject(field, rows);
                 let operand = Placeholder::Array(neutral_type, self.next_operand());
                 let membership = self.membership(&subject, neutral_type, operand);
+                if *negated {
+                    format!("not {membership}")
+                } else {
+                    membership
+                }
+            }
+            // An empty array would be false for a null subject too, and its
+            // negation would select that row.
+            PredicateShape::EmptyMembership { field, negated } => {
+                let membership = format!("({} is null and null)", self.subject(field, rows));
                 if *negated {
                     format!("not {membership}")
                 } else {

@@ -249,7 +249,7 @@ def test_the_query_definition_code_set_is_exactly_the_four_spec_codes() -> None:
             ({"eq": "not-a-mapping"}, "body must be a mapping"),
             ({"mystery": {}}, "unknown predicate node"),
             ({"eq": {"path": 1, "value": 2}}, "must be a string"),
-            ({"in": {"path": "Order.id", "values": []}}, "non-empty list"),
+            ({"in": {"path": "Order.id", "values": 1}}, "must be a list"),
             ({"and": {"operands": [{"true": {}}]}}, "at least two"),
             ({"and": {"operands": "nope"}}, "at least two"),
             ({"narrow": {"to": [], "operand": {"true": {}}}}, "non-empty list"),

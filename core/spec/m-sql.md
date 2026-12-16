@@ -214,6 +214,8 @@ Canonical Postgres fragments for `m-predicate` follow.
 | case-insensitive string | `lower(t0.col) like lower(?)` |
 | `in` | `t0.col = any(cast(? as <type>[]))` (one array bind; see below) |
 | `notIn` | `not t0.col = any(cast(? as <type>[]))` |
+| `in` over an empty list | `(t0.col is null and null)` |
+| `notIn` over an empty list | `not (t0.col is null and null)` |
 | `and` | operands joined by ` and ` |
 | `or` | operands joined by ` or ` |
 | `not` | `not <operand>`; `not (<operand>)` when the operand is an `and` or `or` |
@@ -246,8 +248,13 @@ does, and a `not` over it negates it whole.
 
 Authored membership binds values in list order. Child fetches bind the
 **deferred key set** of distinct gathered parent keys where the
-membership appears, preserving surrounding bind order. The authored list
-must be nonempty. An empty gathered set issues no statement.
+membership appears, preserving surrounding bind order. An empty gathered set
+issues no statement.
+
+An empty authored list binds nothing and has one form on every dialect,
+`(t0.col is null and null)`: false for a subject that is not null, and unknown
+for one that is. An empty array is no substitute, since `t0.col = any('{}')` is
+false for a null subject and its negation would select that row.
 
 Postgres uses one array carrier and the `m-dialect` array parameter cast
 for the comparison type. Elements are managed values of the declared type,

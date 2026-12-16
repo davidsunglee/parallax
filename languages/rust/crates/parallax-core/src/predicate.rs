@@ -836,6 +836,11 @@ pub(crate) enum PredicateShape {
         field: Field,
         negated: bool,
     },
+    /// A membership of no operands, which binds nothing.
+    EmptyMembership {
+        field: Field,
+        negated: bool,
+    },
     And(Arc<[PredicateShape]>),
     Or(Arc<[PredicateShape]>),
     Not(Arc<PredicateShape>),
@@ -1132,8 +1137,8 @@ fn quantified(
     })
 }
 
-/// A membership of the field `subject` names in `operands`, which is not
-/// empty, bound as one array of the field's type.
+/// A membership of the field `subject` names in `operands`, bound as one
+/// array of the field's type unless it is empty.
 fn membership(
     subject: &Path,
     operands: Vec<Operand>,
@@ -1143,11 +1148,10 @@ fn membership(
 ) -> Result<PredicateShape, Error> {
     let field = subject.field(position, Reading::Value)?;
     if operands.is_empty() {
-        return Err(Error::new(
-            ErrorKind::Usage,
-            "operand-invalid",
-            format!("{subject} is compared with an empty list"),
-        ));
+        return Ok(PredicateShape::EmptyMembership {
+            field: resolution.field(field),
+            negated,
+        });
     }
     let values = operands
         .into_iter()

@@ -403,9 +403,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
                     case_insensitive,
                 })
             }
-            NodeKind::Membership { negated } => {
-                Node(membership(&key, negated, node.next_value()?)?)
-            }
+            NodeKind::Membership { negated } => Node(membership(negated, node.next_value()?)),
             NodeKind::And | NodeKind::Or => junction(&key, kind, node.next_value()?)?,
             NodeKind::Not | NodeKind::Group => unary(kind, node.next_value()?),
             NodeKind::Quantified(quantifier) => quantified(quantifier, node.next_value()?)?,
@@ -472,23 +470,13 @@ fn presence(negated: bool, Object(Related { path, condition }): Object<Related>)
     })
 }
 
-/// A membership of the body `membership` holds, which lists a value.
-fn membership<E: de::Error>(
-    key: &str,
-    negated: bool,
-    Object(Membership { path, values }): Object<Membership>,
-) -> Result<Predicate, E> {
-    if values.is_empty() {
-        return Err(E::custom(format_args!(
-            "`{key}` compares {} with no values",
-            subject(path)
-        )));
-    }
-    Ok(Predicate::Membership {
+/// A membership of the body `membership` holds.
+fn membership(negated: bool, Object(Membership { path, values }): Object<Membership>) -> Predicate {
+    Predicate::Membership {
         subject: subject(path),
         operands: values.into_iter().map(Operand::Serialized).collect(),
         negated,
-    })
+    }
 }
 
 /// A quantifier over the body `related`, where `all` always states its

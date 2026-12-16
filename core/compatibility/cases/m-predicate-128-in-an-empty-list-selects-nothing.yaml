@@ -1,0 +1,19 @@
+model: models/orders.yaml
+tags: [m-predicate, in, membership, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Order
+    predicate:
+      in:
+        path: parallax.compatibility.Order.sku
+        values: []
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where (t0.sku is null and null)
+        mariadb: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where (t0.sku is null and null)
+      binds: []
+  referenceSql: select id, name, sku, qty, price, active, ordered_on from px.orders where 1 = 0
+  rows: []
+  databaseCalls: 1

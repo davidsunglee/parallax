@@ -1018,7 +1018,7 @@ def test_empty_and_nonempty_memberships_and_their_element_structures_key_apart()
     assert with_values(Decimal("1.50"), Decimal("2.75")) == with_values(Decimal("3.25"))
 
 
-def test_an_empty_membership_compiles_its_literal_list_on_every_dialect() -> None:
+def test_an_empty_membership_compiles_without_operands_on_every_dialect() -> None:
     nonempty = _membership(2, op="notIn")
     membership = nonempty.predicate
     assert isinstance(membership, ResolvedMembership)
@@ -1030,7 +1030,7 @@ def test_an_empty_membership_compiles_its_literal_list_on_every_dialect() -> Non
         statement = _root(_plan(cache, empty, dialect=dialect))[0].statement
 
         assert cache._statistics().misses == 2
-        assert statement.sql.endswith("where not t0.id in ()")
+        assert statement.sql.endswith("where not (t0.id is null and null)")
         assert statement.binds == ()
 
 
