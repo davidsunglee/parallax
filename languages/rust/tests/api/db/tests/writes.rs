@@ -428,6 +428,30 @@ async fn a_read_that_flushes_a_reinsertion_publishes_fresh_evidence() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_reinsertion_leaves_its_removal_for_the_next_reinsertion_to_follow() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        tx.delete(&ada).await?;
+        let reinserted = tx.insert(common::ada()).await?;
+        tx.delete(&reinserted).await?;
+        tx.insert(Wallet {
+            balance: 7,
+            ..common::ada()
+        })
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        wallets(&database).await,
+        ["1 ada 7 null", "2 grace 250 savings"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_aborted_transaction_discards_buffered_and_flushed_writes() {
     let database = database().await;
     let db = scope(&database).await;
