@@ -6,7 +6,7 @@ Insertions are opened, composed, and planned through real admission and
 drain; every other fact is published by completion, as a successful settled
 write publishes it. What an insertion left stored is observed through its
 transitions: whether its authority still stands, and whether pending removals
-reach everything it stored, so that a further insertion follows them. The
+reach everything it stored, so that a further insertion is no repeat. The
 ``OpenedRows`` fake the planning suites read is held to the same
 ``TemporalWriteOwnership`` answers here.
 """
@@ -105,13 +105,17 @@ def _insert(start: dt.datetime, until: dt.datetime | None = None) -> KeyedInsert
 
 
 def _stored(
-    start: dt.datetime, until: dt.datetime | None = None
+    start: dt.datetime,
+    until: dt.datetime | None = None,
+    *,
+    advice: KeyedWriteRefusalAdvice | None = None,
 ) -> tuple[WriteAdmission, WriteOwnership, InsertionIdentity]:
-    """A drained insertion of the object from ``start``, beside the buffer and
-    the source registry's live helper it was planned into."""
+    """A drained insertion of the object from ``start``, opened with
+    ``advice``, beside the buffer and the source registry's live helper it was
+    planned into."""
     registry = source_registry(_POSITION)
     admission = WriteAdmission(_POSITION, registry=registry)
-    identity = admission.admit_insert(_insert(start, until), insertion_advice=None)
+    identity = admission.admit_insert(_insert(start, until), insertion_advice=advice)
     assert identity is not None
     admission.drain_planned()
     ownership = registry.planning_ownership(concluding=False)
@@ -153,24 +157,30 @@ def _state(start: dt.datetime, tx_start: dt.datetime) -> ObjectStateKey:
     return _observed(start, tx_start).key
 
 
-def _follows_removal(
+def _removed_whole(
     ownership: WriteOwnership,
     start: dt.datetime,
     end: dt.datetime | TemporalBound,
 ) -> bool:
-    """Whether a further insertion, beside pending writes destroying
-    ``[start, end)`` of the object, is a first opening that follows them: the
-    removal reaches everything the object's admissions left stored."""
+    """Whether pending writes destroying ``[start, end)`` of the object reach
+    everything its admissions left stored, so that a further insertion beside
+    them is a first opening rather than a repeat its latest opener's advice
+    refuses."""
     assert end is INFINITY or isinstance(end, dt.datetime)
-    _identity, follows = ownership.open_insertion(
-        _insert(_SEP),
-        pending_composition=NO_TRANSFORM.followed_by(
-            TimeInterval(start, end), None, replaces=False
-        ),
-        removes_object=False,
-        insertion_advice=None,
-    )
-    return follows
+    try:
+        ownership.open_insertion(
+            _insert(_SEP),
+            pending_composition=NO_TRANSFORM.followed_by(
+                TimeInterval(start, end), None, replaces=False
+            ),
+            removes_object=False,
+            insertion_advice=_REPEATER,
+        )
+    except UsageError as refusal:
+        assert refusal.code == "write-value-already-stored"
+        assert refusal.args[1].endswith("amend the opener")
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -186,10 +196,16 @@ def test_a_row_a_settled_write_removes_and_reopens_at_one_address_stays_owned() 
     assert ownership.owns(endpoint)
 
 
-def _cancel_reinsertion(admission: WriteAdmission, start: dt.datetime) -> InsertionIdentity:
-    """Insert the stored object again at ``start`` and terminate that pending
-    opening whole through the identity it issued, answering that identity."""
-    identity = admission.admit_insert(_insert(start), insertion_advice=None)
+def _cancel_reinsertion(
+    admission: WriteAdmission,
+    start: dt.datetime,
+    *,
+    advice: KeyedWriteRefusalAdvice | None = None,
+) -> InsertionIdentity:
+    """Insert the stored object again at ``start``, opened with ``advice``,
+    and terminate that pending opening whole through the identity it issued,
+    answering that identity."""
+    identity = admission.admit_insert(_insert(start), insertion_advice=advice)
     assert identity is not None
     termination = prepare_instruction(
         KeyedWriteInstruction("terminate", "WherePosition", {"id": 1}, start),
@@ -204,8 +220,14 @@ def _cancel_reinsertion(admission: WriteAdmission, start: dt.datetime) -> Insert
 def _stored_through(stage: str) -> WriteOwnership:
     """An insertion stored from February, whose open row a later write bounds
     at June, then admitted again from April and drained, then reinserted
-    from May and cancelled, as far as ``stage``."""
-    admission, ownership, stored = _stored(_FEB)
+    from May and cancelled, as far as ``stage``. Only the stage's latest
+    admission is opened with advice, so an admission before it is no refused
+    repeat."""
+
+    def advice(*stages: str) -> KeyedWriteRefusalAdvice | None:
+        return _OPENER if stage in stages else None
+
+    admission, ownership, stored = _stored(_FEB, advice=advice("open", "bounded"))
     open_row = _position_endpoint(None)
     ownership.complete((), Openings(continued=(open_row,)))
     if stage == "open":
@@ -215,21 +237,21 @@ def _stored_through(stage: str) -> WriteOwnership:
         return ownership
     # A stored object's further admission keeps its anchor until its buffer
     # is drained, and supersedes the earlier insertion's authority.
-    further = admission.admit_insert(_insert(_APR), insertion_advice=None)
+    further = admission.admit_insert(_insert(_APR), insertion_advice=advice("drained"))
     assert further is not None
     admission.drain_planned()
     assert ownership.insertion_anchor(stored) is NO_INSERTION_AUTHORITY
     if stage == "drained":
         return ownership
     # Composition cancelling a pending one changes neither tags nor anchor.
-    cancelled = _cancel_reinsertion(admission, _MAY)
+    cancelled = _cancel_reinsertion(admission, _MAY, advice=advice("cancelled"))
     assert ownership.insertion_anchor(cancelled) is NO_INSERTION_AUTHORITY
     assert ownership.insertion_anchor(further) is NO_INSERTION_AUTHORITY
     return ownership
 
 
 @pytest.mark.parametrize(
-    ("stage", "start", "end", "follows"),
+    ("stage", "start", "end", "removed"),
     [
         ("open", _FEB, INFINITY, True),
         ("open", _MAR, INFINITY, False),
@@ -244,9 +266,9 @@ def _stored_through(stage: str) -> WriteOwnership:
     ],
 )
 def test_a_stored_insertion_is_removed_whole_from_its_anchor_to_its_latest_row_end(
-    stage: str, start: dt.datetime, end: dt.datetime | TemporalBound, follows: bool
+    stage: str, start: dt.datetime, end: dt.datetime | TemporalBound, removed: bool
 ) -> None:
-    assert _follows_removal(_stored_through(stage), start, end) is follows
+    assert _removed_whole(_stored_through(stage), start, end) is removed
 
 
 def test_an_insertion_keeps_only_its_own_part_of_a_merged_row_and_ends_with_it() -> None:
@@ -265,14 +287,14 @@ def test_an_insertion_keeps_only_its_own_part_of_a_merged_row_and_ends_with_it()
     assert ownership.insertion_anchor(identity) is NO_INSERTION_AUTHORITY
 
 
-@pytest.mark.parametrize(("end", "follows"), [(_APR, True), (_MAR, False)])
+@pytest.mark.parametrize(("end", "removed"), [(_APR, True), (_MAR, False)])
 def test_an_insertions_removal_ends_where_its_part_of_a_merged_row_does(
-    end: dt.datetime, follows: bool
+    end: dt.datetime, removed: bool
 ) -> None:
-    _admission, ownership, _identity = _stored(_JAN, _APR)
+    _admission, ownership, _identity = _stored(_JAN, _APR, advice=_OPENER)
     merged = _position_endpoint(_JUN)
     ownership.complete((), Openings(shared=((merged, (TimeInterval(_JAN, _APR),)),)))
-    assert _follows_removal(ownership, _JAN, end) is follows
+    assert _removed_whole(ownership, _JAN, end) is removed
 
 
 def test_a_row_still_holding_part_of_an_insertion_keeps_it_standing() -> None:
@@ -292,18 +314,18 @@ def test_a_row_still_holding_part_of_an_insertion_keeps_it_standing() -> None:
     assert ownership.insertion_anchor(identity) == TimeInterval(_JAN, _APR)
 
 
-@pytest.mark.parametrize(("end", "follows"), [(INFINITY, True), (_SEP, False)])
+@pytest.mark.parametrize(("end", "removed"), [(INFINITY, True), (_SEP, False)])
 def test_an_insertions_part_running_on_without_end_leaves_its_removal_open(
-    end: dt.datetime | TemporalBound, follows: bool
+    end: dt.datetime | TemporalBound, removed: bool
 ) -> None:
-    _admission, ownership, _identity = _stored(_JAN, _APR)
+    _admission, ownership, _identity = _stored(_JAN, _APR, advice=_OPENER)
     merged = _position_endpoint(None)
     untagged = _position_endpoint(_JAN)
     ownership.complete(
         (), Openings(fresh=(untagged,), shared=((merged, (TimeInterval(_APR, INFINITY),)),))
     )
     assert ownership.insertion_coverage(untagged, TimeInterval(_JAN, _FEB)) == ()
-    assert _follows_removal(ownership, _JAN, end) is follows
+    assert _removed_whole(ownership, _JAN, end) is removed
 
 
 def test_a_row_named_again_after_its_insertion_ended_is_no_longer_tagged() -> None:
@@ -326,10 +348,9 @@ def test_a_row_named_again_after_its_insertion_ended_is_no_longer_tagged() -> No
 # --------------------------------------------------------------------------- #
 def test_a_repeat_of_a_standing_insertion_is_refused_with_its_openers_advice() -> None:
     ownership = WriteOwnership(_POSITION, observations={})
-    identity, follows = ownership.open_insertion(
+    identity = ownership.open_insertion(
         _insert(_FEB), pending_composition=None, removes_object=False, insertion_advice=_OPENER
     )
-    assert not follows
     for stored in (False, True):
         if stored:
             ownership.finish_insertion_planning(pending_keys=(_KEY,), removed_objects=())
@@ -350,7 +371,7 @@ def test_a_repeat_of_a_standing_insertion_is_refused_with_its_openers_advice() -
 def test_a_reinsertion_supersedes_the_identity_before_it_and_issues_its_own() -> None:
     _admission, ownership, first = _stored(_FEB)
     ownership.complete((), Openings(continued=(_position_endpoint(None),)))
-    second, follows = ownership.open_insertion(
+    second = ownership.open_insertion(
         _insert(_APR),
         pending_composition=NO_TRANSFORM.followed_by(
             TimeInterval(_FEB, INFINITY), None, replaces=False
@@ -358,7 +379,7 @@ def test_a_reinsertion_supersedes_the_identity_before_it_and_issues_its_own() ->
         removes_object=False,
         insertion_advice=None,
     )
-    assert follows and second is not first
+    assert second is not first
     assert ownership.insertion_anchor(first) is NO_INSERTION_AUTHORITY
     assert ownership.insertion_anchor(second) == TimeInterval(_APR, INFINITY)
     amendment = prepare_instruction(
@@ -373,10 +394,10 @@ def test_a_reinsertion_supersedes_the_identity_before_it_and_issues_its_own() ->
         )
 
 
-def test_an_ended_opening_retires_its_identity_and_its_reinsertion_follows_it() -> None:
+def test_an_ended_opening_retires_its_identity_and_refuses_no_repeat() -> None:
     ownership = WriteOwnership(_POSITION, observations={})
     insert = _insert(_FEB, _JUN)
-    identity, _follows = ownership.open_insertion(
+    identity = ownership.open_insertion(
         insert, pending_composition=None, removes_object=False, insertion_advice=_OPENER
     )
     replacement = prepare_instruction(
@@ -409,11 +430,10 @@ def test_an_ended_opening_retires_its_identity_and_its_reinsertion_follows_it() 
     )
     assert composition is InsertionComposition.ENDED
     assert ownership.insertion_anchor(identity) is NO_INSERTION_AUTHORITY
-    # The ended opening refuses no repeat, and the next insertion follows it.
-    again, follows = ownership.open_insertion(
+    again = ownership.open_insertion(
         _insert(_FEB), pending_composition=None, removes_object=False, insertion_advice=_REPEATER
     )
-    assert follows and again is not identity
+    assert again is not identity
 
 
 # --------------------------------------------------------------------------- #

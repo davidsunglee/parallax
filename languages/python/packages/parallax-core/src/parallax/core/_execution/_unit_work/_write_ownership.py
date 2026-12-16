@@ -80,18 +80,6 @@ class KeyedWriteRefusalAdvice:
     repeated_insert: str
 
 
-type _PendingInsertionState = Literal["opening", "ended_opening"]
-"""How an insertion of the buffer stands, while the buffer holds it.
-
-``opening`` is the object's current insertion, still to execute, which a later
-write of the object folds into — for a Bitemporal object, only a write that
-insertion authorized. ``ended_opening`` is a Bitemporal opening whose
-writes left nothing of it while a composed replacement still reaches the
-object's older stored coverage, so it folds nothing and its object is opened
-again only after that replacement.
-"""
-
-
 class InsertionComposition(Enum):
     """What composing a write into its object's still-pending insertion did to
     that insertion.
@@ -117,8 +105,10 @@ class InsertionRecord:
     start is the anchor every write it authorizes starts at. ``identity`` is the
     authority that insertion grants while it stands, and ``None`` once its
     complete removal, or a composition leaving nothing of it, retired it.
-    ``pending_state`` is how the insertion stands in the buffer that buffered
-    it, until the buffer drains or composition cancels it.
+    ``pending`` is whether the insertion is the object's current one, still to
+    execute in the buffer that buffered it, which a later write of the object
+    folds into — for a Bitemporal object, only a write that insertion
+    authorized — until the buffer drains or composition ends or cancels it.
 
     What survives of the object's admitted insertions is counted where it is
     stored: ``stored_count`` — the owned current rows an admission of the
@@ -140,7 +130,7 @@ class InsertionRecord:
         "earliest_stored_anchor",
         "identity",
         "insertion_advice",
-        "pending_state",
+        "pending",
         "produced_version",
         "stored_count",
         "valid_time_window",
@@ -155,7 +145,7 @@ class InsertionRecord:
         self.insertion_advice = insertion_advice
         self.valid_time_window = valid_time_window
         self.identity: InsertionIdentity | None = identity
-        self.pending_state: _PendingInsertionState | None = "opening"
+        self.pending = True
         self.stored_count = 0
         self.earliest_stored_anchor = _window_start(valid_time_window)
         self.produced_version: int | None = None
@@ -173,7 +163,7 @@ class InsertionRecord:
         return self.stored_count > 0
 
     def unlink(self) -> None:
-        self.pending_state = None
+        self.pending = False
 
 
 @final
@@ -518,11 +508,10 @@ class WriteOwnership:
         pending_composition: CoverageTransform | None,
         removes_object: bool,
         insertion_advice: KeyedWriteRefusalAdvice | None,
-    ) -> tuple[InsertionIdentity, bool]:
+    ) -> InsertionIdentity:
         """Open an insertion of the object ``insert`` names, superseding the
-        authority of any earlier one, and answer the identity it issues beside
-        whether the insert must follow a pending removal — or refuse a repeat,
-        with nothing changed.
+        authority of any earlier one, and answer the identity it issues — or
+        refuse a repeat, with nothing changed.
 
         A repeat is an insert of an object whose admitted insertion still
         stands: one still pending, or one whose stored coverage survives what
@@ -531,10 +520,9 @@ class WriteOwnership:
         ``removes_object`` is whether a pending write removes a Non-Temporal or
         Transaction-Time-Only object whole, and ``pending_composition`` what the
         pending writes of a Bitemporal object do to its existing coverage. Once
-        they remove everything the object's admissions left stored, or once
-        composition ended its pending opening, the insert is a first opening
-        again, which executes after that removal. ``insertion_advice`` is kept
-        for a repeat of this insertion.
+        they remove everything the object's admissions left stored, the insert
+        is a first opening again. ``insertion_advice`` is kept for a repeat of
+        this insertion.
         """
         target = insert.object_key
         window = insert.instruction.valid_time_window
@@ -545,22 +533,22 @@ class WriteOwnership:
             self._records[target] = record
             if window is not None:
                 self._addresses[_address(target)] = record
-            return identity, False
-        removed = self._removed_whole(record, pending_composition, removes_object)
-        if not removed and (record.pending_state == "opening" or record.has_stored_coverage):
+            return identity
+        if (record.pending or record.has_stored_coverage) and not self._removed_whole(
+            record, pending_composition, removes_object
+        ):
             advice = record.insertion_advice
             if advice is not None:
                 raise _repeated_insert(insert, advice)
-        follows_removal = removed or record.pending_state == "ended_opening"
         identity = InsertionIdentity(target)
         if not record.has_stored_coverage:
             record.set_earliest_stored_anchor(_window_start(window))
         record.insertion_advice = insertion_advice
         record.valid_time_window = window
         record.identity = identity
-        record.pending_state = "opening"
+        record.pending = True
         record.produced_version = None
-        return identity, follows_removal
+        return identity
 
     def apply_insertion_composition(
         self,
@@ -586,12 +574,10 @@ class WriteOwnership:
                 return InsertionComposition.SURVIVES
         elif proposed_opening.survives or proposed_opening.transform.assigns:
             return InsertionComposition.SURVIVES
-        elif proposed_opening.beyond is not None:
-            record.pending_state = "ended_opening"
-            record.identity = None
-            return InsertionComposition.ENDED
         record.unlink()
         record.identity = None
+        if proposed_opening is not None and proposed_opening.beyond is not None:
+            return InsertionComposition.ENDED
         return InsertionComposition.CANCELLED
 
     def finish_insertion_planning(
@@ -604,8 +590,7 @@ class WriteOwnership:
         stored, which retires an insertion of it no longer pending. Each
         insertion of an object ``pending_keys`` names that is still pending is
         stored from then on, anchored at its own window's start since what an
-        earlier admission opened was removed before it; an ended opening is no
-        longer pending either.
+        earlier admission opened was removed before it.
         """
         records = self._records
         for target in removed_objects:
@@ -614,11 +599,11 @@ class WriteOwnership:
                 continue
             if record.valid_time_window is None:
                 record.stored_count = 0
-            if record.pending_state != "opening":
+            if not record.pending:
                 record.identity = None
         for target in pending_keys:
             record = records[target]
-            if record.pending_state == "opening":
+            if record.pending:
                 window = record.valid_time_window
                 if window is None:
                     record.stored_count = 1
@@ -648,7 +633,7 @@ class WriteOwnership:
                 f"{target.identity.canonical}: the insertion this write was authored "
                 "through no longer stands in this unit of work",
             )
-        if record.pending_state == "opening" or self._is_temporal(target):
+        if record.pending or self._is_temporal(target):
             return write
         version = record.produced_version
         if version is None and self._versioning.version_attribute(target.identity) is not None:
@@ -686,7 +671,7 @@ class WriteOwnership:
         object's stored coverage lies within its removal window, which the
         pending writes must destroy all of.
         """
-        if record.pending_state == "opening" or not record.has_stored_coverage:
+        if record.pending or not record.has_stored_coverage:
             return False
         if record.valid_time_window is None:
             return removes_object
@@ -762,11 +747,7 @@ class WriteOwnership:
             drained = self._retire(removed)
             self._open(opened, drained)
             for record, tag in drained:
-                if (
-                    not record.stored_count
-                    and record.identity is tag
-                    and record.pending_state != "opening"
-                ):
+                if not record.stored_count and record.identity is tag and not record.pending:
                     # Nothing this admission contributed is left: it was removed
                     # completely, and its authority ends with it.
                     record.identity = None

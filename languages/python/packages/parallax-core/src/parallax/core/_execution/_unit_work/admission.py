@@ -216,7 +216,7 @@ class WriteAdmission:
         """
         if is_licensed_by(item, InsertionAuthorized):
             item = self._resolve_insertion(item)
-        elif self._beside_pending_insertion(item):
+        elif self._is_beside_pending_insertion(item):
             raise _beside_pending_insertion(item.object_key)
         if (
             is_licensed_by(item, StateObserved) or is_licensed_by(item, InsertionAuthorized)
@@ -266,12 +266,12 @@ class WriteAdmission:
         ``insertion_advice`` is kept for a repeat of this insertion. A
         reinsertion executes after every write authored before it: an insert of
         an object, by its family's key, of which a pending write removes a
-        stored row or any coverage, or whose pending opening composition ended.
+        stored row, any coverage, or what an earlier insertion opened.
         """
         writes = self._writes
         key = insert.object_key
         held = self._composition(key)
-        identity, follows_removal = self._registry.open_insertion(
+        identity = self._registry.open_insertion(
             insert,
             pending_composition=None if held is None else held.transform,
             removes_object=self._removals is not None and key in self._removals,
@@ -279,7 +279,7 @@ class WriteAdmission:
         )
         position = len(writes)
         writes.append(insert)
-        if follows_removal or self._is_reinsertion(key):
+        if self._is_reinsertion(key):
             if self._after_removal is None:
                 self._after_removal = set()
             self._after_removal.add(position)
@@ -387,7 +387,7 @@ class WriteAdmission:
             self._note_destruction(item.instruction, key)
         return outcome
 
-    def _beside_pending_insertion(self, item: LicensedWrite[SourceBacked]) -> bool:
+    def _is_beside_pending_insertion(self, item: LicensedWrite[SourceBacked]) -> bool:
         """Whether ``item``, a write a read authorized, addresses a
         Non-Temporal or Transaction-Time-Only object whose family's key has an
         insertion pending, of any concrete Entity of that family."""
@@ -640,11 +640,6 @@ class WriteAdmission:
         if self._any_removals is None:
             self._any_removals = set()
         self._any_removals.add(family_key(key, self._families))
-        self._note_removal(instruction, key)
-
-    def _note_removal(self, instruction: PreparedKeyedInstruction, key: ObjectKey) -> None:
-        """Record that a destruction of a Non-Temporal or Transaction-Time-Only
-        object removes it whole."""
         if not self._is_bitemporal(instruction.target):
             if self._removals is None:
                 self._removals = set()
