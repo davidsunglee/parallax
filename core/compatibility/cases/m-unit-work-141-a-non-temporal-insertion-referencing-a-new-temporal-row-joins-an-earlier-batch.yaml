@@ -1,0 +1,45 @@
+model: models/lease.yaml
+tags: [m-unit-work, m-sql, temporal, audit-only, write-group, fk-ordering, scenario, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.LeaseNote
+          row: { id: 102, leaseId: 10, text: audited }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: insert
+          entity: parallax.compatibility.Lease
+          row: { id: 20, tenantId: 1, term: "6mo" }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: insert
+          entity: parallax.compatibility.LeaseNote
+          row: { id: 200, leaseId: 20, text: signed }
+          at: "2024-11-01T00:00:00.000000Z"
+      databaseCalls: 2
+      note: a reference to a Transaction-Time-Only lease is not ordered, so the new lease's note joins the first note's batch, ahead of the lease's insertion
+      statements:
+        - sql:
+            postgres: insert into px.lease_note(id, lease_id, note_text) select * from unnest(cast(? as bigint[]), cast(? as bigint[]), cast(? as text[]))
+          binds:
+            - [102, 200]
+            - [10, 20]
+            - [audited, signed]
+        - sql:
+            postgres: insert into px.lease(id, tenant_id, term, in_z, out_z) values (?, ?, ?, ?, ?)
+          binds: [20, 1, 6mo, "2024-11-01T00:00:00.000000Z", infinity]
+then:
+  databaseCalls: 2
+  tableState:
+    px:
+      lease:
+        - { id: 10, tenant_id: 1, term: "12mo", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-04-01T00:00:00.000000Z" }
+        - { id: 10, tenant_id: 1, term: "24mo", in_z: "2024-04-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 20, tenant_id: 1, term: "6mo", in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }
+      lease_note:
+        - { id: 100, lease_id: 10, note_text: signed }
+        - { id: 101, lease_id: 10, note_text: renewed }
+        - { id: 102, lease_id: 10, note_text: audited }
+        - { id: 200, lease_id: 20, note_text: signed }

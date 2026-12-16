@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use crate::planned_step::{MilestoneTarget, ObjectStateKey, WriteEffects};
+use crate::planned_step::{MilestoneTarget, ObjectStateKey, PlannedStep, WriteEffects};
 use crate::provenance::Stamp;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::value::{EntityRow, ObjectKey};
+use crate::value_types::Timestamp;
 use crate::version::Version;
 
 /// The one record of what an attempt's completed writes did: the version
@@ -97,12 +98,7 @@ impl WriteOwnership {
                                 .collect()
                         })
                         .into_iter()
-                        .filter_map(move |(row, deeper)| match (*share, deeper) {
-                            (Some(outer), Some(inner)) => {
-                                outer.intersection(inner).map(|part| (row, Some(part)))
-                            }
-                            (part, None) | (None, part) => Some((row, part)),
-                        })
+                        .filter_map(move |deeper| narrowed(*share, deeper))
                 })
                 .collect(),
         )
@@ -146,6 +142,103 @@ impl WriteOwnership {
                     .push((completed, left));
             }
         }
+    }
+}
+
+/// A row with the Valid Time of the part `inner` of a part `outer` of one
+/// state, each the whole where none: their intersection, none where they do
+/// not meet.
+pub(super) fn narrowed<R>(
+    outer: Option<TemporalInterval>,
+    (row, inner): (R, Option<TemporalInterval>),
+) -> Option<(R, Option<TemporalInterval>)> {
+    match (outer, inner) {
+        (Some(outer), Some(inner)) => outer.intersection(inner).map(|part| (row, Some(part))),
+        (part, None) | (None, part) => Some((row, part)),
+    }
+}
+
+/// What the completed stages of one flush advanced, which a write of a later
+/// stage continues from: each versioned state a completed update advanced,
+/// with the version it produced; each temporal object's milestone a
+/// completed write changed, by its Transaction-Time start; and each row a
+/// completed insert opened, by its object. Two writes of one object in one
+/// flush were both admitted against the state standing before it, so the
+/// later starts from what the earlier left, a caller's stated revision
+/// included. What an earlier flush changed is no part of it: a write
+/// admitted after that flush already starts from what it left.
+#[derive(Debug)]
+pub(super) struct FlushContinuation {
+    /// When the flush began, which every change it made follows.
+    since: Stamp,
+    advanced: HashMap<ObjectStateKey, Version>,
+    replaced: HashMap<ObjectKey, Vec<ObjectStateKey>>,
+    opened: HashMap<ObjectKey, Vec<EntityRow>>,
+}
+
+impl FlushContinuation {
+    pub(super) fn new() -> Self {
+        Self {
+            since: Stamp::now(),
+            advanced: HashMap::new(),
+            replaced: HashMap::new(),
+            opened: HashMap::new(),
+        }
+    }
+
+    /// Records what one completed Write Group of the flush `published`,
+    /// with the rows its `opened` insert steps stored.
+    pub(super) fn record<'g>(
+        &mut self,
+        published: impl IntoIterator<Item = &'g WriteEffects>,
+        opened: impl IntoIterator<Item = &'g PlannedStep>,
+    ) {
+        for effects in published {
+            self.advanced.extend(effects.advances().iter().cloned());
+            for derivation in effects.derivations() {
+                let predecessor = derivation.predecessor();
+                self.replaced
+                    .entry(predecessor.key().clone())
+                    .or_default()
+                    .push(predecessor.clone());
+            }
+        }
+        for step in opened {
+            self.opened
+                .entry(step.key().clone())
+                .or_default()
+                .push(step.row().clone());
+        }
+    }
+
+    /// When the flush began.
+    pub(super) fn since(&self) -> Stamp {
+        self.since
+    }
+
+    /// The version the flush's completed updates carried the object `key`
+    /// at `version` to, through any number of them.
+    pub(super) fn version(&self, key: &ObjectKey, version: Version) -> Version {
+        std::iter::successors(Some(version), |version| {
+            self.advanced
+                .get(&ObjectStateKey::versioned(key.clone(), *version))
+                .copied()
+        })
+        .last()
+        .unwrap_or(version)
+    }
+
+    /// Whether a completed write of the flush changed a milestone of the
+    /// temporal object `key` standing at the Transaction-Time start `start`.
+    pub(super) fn replaced(&self, key: &ObjectKey, start: Timestamp) -> bool {
+        self.replaced
+            .get(key)
+            .is_some_and(|states| states.iter().any(|state| state.starts_at(start)))
+    }
+
+    /// The rows the flush's completed inserts opened of the object `key`.
+    pub(super) fn opened(&self, key: &ObjectKey) -> &[EntityRow] {
+        self.opened.get(key).map_or(&[], Vec::as_slice)
     }
 }
 

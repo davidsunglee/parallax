@@ -274,6 +274,21 @@ bare name sorts ascending. [Reading and querying](03-reading.md) covers loading 
 A relationship is not a database constraint. Parallax creates no foreign keys and
 doesn't cascade a delete, so deleting a customer leaves its orders in place.
 
+A transaction sends its writes in the order you make them, batching similar writes where
+nothing in between has to run first. Declaring a relationship to a non-temporal entity
+is what keeps its writes in order where a foreign key would need it: an order that
+references a customer inserted in the same transaction is sent after that customer,
+and a customer deleted after its orders' references to it were removed is sent after
+those writes. Parallax still orders writes of the same object, and writes that free and
+take a value of a unique index. It does not reorder anything else: insert a parent
+before its children, and delete the children before their parent, if your database has
+the foreign key. A reference to a temporal entity is not ordered at all, because its
+rows' key includes their history, so a foreign key can't name one. The side that holds
+the reference is the many side, or for a `ONE_TO_ONE` the side not joined on its
+primary key. Where both sides join on their primary keys, `dependent=True` says the
+target is owned by the defining side and holds the reference; without it, writes of
+either side keep their order with writes of the other.
+
 ## Value objects
 
 Some structured values have no identity of their own: an address belongs to the

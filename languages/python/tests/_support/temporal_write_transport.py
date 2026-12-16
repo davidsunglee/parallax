@@ -125,7 +125,7 @@ carries large, empty, duplicate-preserving, and nested collections. The
 several-object cells share coverage reads: a full span and one past it, a few
 objects each past the ordered statement cap, the full span without ordered
 transport and with a narrow bind limit, a target span, a collection span, and
-alternating Entities that share nothing."""
+alternating Entities, whose objects each Entity's batch gathers."""
 
 
 # --------------------------------------------------------------------------- #
@@ -344,11 +344,17 @@ def _closes(closes: int, *, ordered: bool) -> tuple[int, int, int, int]:
 
 def _groups(cell: Cell) -> list[int]:
     """How many of ``cell``'s objects each Write Group its flush executes
-    holds: alternating Entities each alone, otherwise every span's objects
-    together."""
+    holds: every span's objects together, where alternating Entities each
+    gather their own objects into one batch, the first Entity's first."""
     if cell.workload == "interleaved-amend":
-        return [1] * cell.objects
-    spans, rest = divmod(cell.objects, SPAN_WRITES)
+        batches = [(cell.objects + 1) // 2, cell.objects // 2]
+    else:
+        batches = [cell.objects]
+    return [objects for batch in batches if batch for objects in _spans(batch)]
+
+
+def _spans(objects: int) -> list[int]:
+    spans, rest = divmod(objects, SPAN_WRITES)
     return [SPAN_WRITES] * spans + ([rest] if rest else [])
 
 

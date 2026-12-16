@@ -12,6 +12,7 @@ from parallax.core._execution._unit_work.admission import BufferOutcome, WriteAd
 from parallax.core._execution._unit_work.clock import Clock, TransactionInstant
 from parallax.core._execution._unit_work.effects import cardinality_corruption
 from parallax.core._execution._unit_work.evidence import InsertionIdentity
+from parallax.core._execution._unit_work.flush_facts import NO_CONTINUATION, FlushContinuation
 from parallax.core._execution._unit_work.instructions import (
     AMEND_MUTATIONS,
     ASSIGNMENT_MUTATIONS,
@@ -228,7 +229,9 @@ class UnitOfWork:
         # claims its verbs resolved for it and the evidence of the sources it
         # was admitted through — the strong reference that keeps that evidence
         # alive after its source value is released.
-        self._admission = WriteAdmission(meta, registry=self.source_registry)
+        self._admission = WriteAdmission(
+            meta, registry=self.source_registry, order=planner.order_rules
+        )
         # One attempt, one lazy instant: constructing it reads no clock, and
         # every flush this scope plans carries the SAME holder, so all
         # timestamp-requiring work in the attempt shares one captured value
@@ -279,8 +282,6 @@ class UnitOfWork:
         An insert of an object whose admitted insertion still stands is refused
         with ``write-value-already-stored`` and the advice that insertion's opener
         supplied, and ``insertion_advice`` is kept for a repeat of this one.
-        A reinsertion, of an object a pending write removes any of, executes
-        after every write authored before it.
         """
         self._ensure_open()
         return self._admission.admit_insert(insert, insertion_advice=insertion_advice)
@@ -490,15 +491,16 @@ class UnitOfWork:
         executes in one group with the ready deferred writes bound beside it.
         What a
         flush's writes leave for its sources outlives the flush, and the
-        current rows a later submission may continue from are captured as they
-        execute. The pre-commit flush, which no submission follows and none of
-        whose writes continues from another, captures none and records nothing
-        its writes leave for a source.
+        current rows a later submission, or a later stage of the flush, may
+        continue from are captured as they execute. The last stage of the
+        pre-commit flush, which nothing follows, captures none and records
+        nothing its writes leave for a source.
 
         A failure while executing, binding, or completing dooms the attempt's
         lifetime before it propagates, so a caller that catches it can do no
-        further work and cannot commit. A planning refusal precedes
-        execution and leaves the transaction usable.
+        further work and cannot commit. A refusal planning the flush's first
+        stage precedes execution and leaves the transaction usable; one
+        planning a later stage dooms it.
 
         The claims the pending writes took travel out with them: what a later
         write may claim is decided by what is still pending, and after a flush
@@ -515,32 +517,75 @@ class UnitOfWork:
             self._flush_buffer(trigger)
 
     def _flush_buffer(self, trigger: FlushTrigger) -> None:
+        """Plan the buffered writes into stages and run each stage once the
+        stages before it completed (`m-unit-work` *Flush stages*).
+
+        The first stage settles before the buffer drains, so its planning
+        refusal leaves the writes pending and the transaction usable. A later
+        stage settles once an earlier one executed, so its refusal, like any
+        execution failure, dooms the attempt. Every stage but the pre-commit
+        flush's last captures what its writes leave, which a later stage's
+        writes continue from.
+        """
         admission = self._admission
-        # The planning request is the flush's last reference to the writes it
-        # planned, so it ends with the call: once planning succeeds and the
-        # buffer drains, the starting rows a plan's deferred range took over
-        # are released as it executes rather than held until the flush ends.
+        # Pending stages, last first, each popped as it settles: a settled
+        # stage's plan is the flush's last reference to its writes, so it ends
+        # with its iteration, and the starting rows a plan's deferred range
+        # took over are released as it executes rather than held until the
+        # flush ends.
+        stages = list(reversed(self._planner.plan_stages(admission.composed_writes())))
+        if not stages:
+            admission.drain_planned()
+            return
         concluding = trigger == "pre_commit"
-        ownership = self.source_registry.planning_ownership(concluding=concluding)
-        plan = self._planner.finalize(
-            WritePlanningRequest(
-                actor_identity=self._actor_identity,
-                transaction_instant=self._transaction_instant,
-                preference=self.settings.preference,
-                composed_writes=admission.composed_writes(),
-                ownership=ownership,
-                counts_unchanged_rows=self.settings.counts_unchanged_rows,
-            )
-        )
-        admission.drain_planned()
-        try:
-            self._run_write_plan(plan, ownership=ownership, captures=not concluding)
-        except BaseException as failure:
-            self._lifetime.doom(failure)
-            raise
+        continuation = NO_CONTINUATION if len(stages) == 1 else FlushContinuation()
+        first = True
+        while stages:
+            stage = stages.pop()
+            final = not stages
+            ownership = self.source_registry.planning_ownership(concluding=concluding and final)
+            try:
+                plan = self._planner.settle_stage(
+                    stage,
+                    WritePlanningRequest(
+                        actor_identity=self._actor_identity,
+                        transaction_instant=self._transaction_instant,
+                        preference=self.settings.preference,
+                        ownership=ownership,
+                        continuation=continuation,
+                        counts_unchanged_rows=self.settings.counts_unchanged_rows,
+                    ),
+                )
+                del stage
+                if first:
+                    admission.drain_planned()
+            except BaseException as failure:
+                stages.clear()
+                if not first:
+                    self._lifetime.doom(failure)
+                raise
+            first = False
+            try:
+                self._run_write_plan(
+                    plan,
+                    ownership=ownership,
+                    captures=not (concluding and final),
+                    continuation=None if final else continuation,
+                )
+            except BaseException as failure:
+                stages.clear()
+                self._lifetime.doom(failure)
+                raise
+            finally:
+                del plan
 
     def _run_write_plan(
-        self, plan: WritePlan, *, ownership: TemporalWriteOwnership, captures: bool
+        self,
+        plan: WritePlan,
+        *,
+        ownership: TemporalWriteOwnership,
+        captures: bool,
+        continuation: FlushContinuation | None = None,
     ) -> None:
         """Execute ``plan``'s entries in order, completing each write of a
         Write Group, in order, as soon as the group's steps succeeded and before
@@ -556,13 +601,15 @@ class UnitOfWork:
         bound, or executed.
 
         Where it ``captures``, the current rows a write describes are captured
-        as their payloads are demanded and published with its completion.
+        as their payloads are demanded and published with its completion. Each
+        completed write's advances are recorded in ``continuation``, where a
+        later stage of the flush continues from them.
         """
         audit: AuditDecoration | None = None
         for entry in plan.entries:
             match entry:
                 case WriteGroup():
-                    self._execute_write_group(entry, captures=captures)
+                    self._execute_write_group(entry, captures=captures, continuation=continuation)
                 case AcquisitionSpan():
                     if audit is None:
                         audit = self._audit_decoration()
@@ -576,7 +623,9 @@ class UnitOfWork:
                     ) as groups:
                         while (group := next(groups, None)) is not None:
                             try:
-                                self._execute_write_group(group, captures=captures)
+                                self._execute_write_group(
+                                    group, captures=captures, continuation=continuation
+                                )
                             finally:
                                 group = None
 
@@ -585,7 +634,13 @@ class UnitOfWork:
             actor_identity=self._actor_identity, transaction_instant=self._transaction_instant
         )
 
-    def _execute_write_group(self, group: WriteGroup, *, captures: bool) -> None:
+    def _execute_write_group(
+        self,
+        group: WriteGroup,
+        *,
+        captures: bool,
+        continuation: FlushContinuation | None = None,
+    ) -> None:
         """Execute ``group``'s steps once and complete each of its writes, in
         order, once they all succeeded, with the current rows its execution
         captured where it ``captures``.
@@ -606,6 +661,8 @@ class UnitOfWork:
                 if capture is not None:
                     captured = capture.take_rows(write.current_outputs)
                 self.source_registry.complete_write(write, captured=captured)
+                if continuation is not None:
+                    continuation.record(write)
                 captured = ()
         finally:
             if capture is not None:

@@ -4,9 +4,10 @@ Writes run inside a transaction, through the context `db.transact` hands its cal
 The values a read returns are immutable, so nothing is written by changing an object.
 Instead you tell the transaction what to do: insert a new value, amend or replace an
 edited copy of one you read, or delete it. The transaction's unit of work buffers those
-writes, combines writes to the same object, batches them, and orders them around their
-dependencies. It sends them when a read needs them, when a predicate write runs, or when
-the transaction commits, and they all commit together or not at all.
+writes, combines writes to the same object, and sends them in the order you made them,
+batching similar writes where the model allows. It sends them when a read needs them,
+when a predicate write runs, or when the transaction commits, and they all commit
+together or not at all.
 
 Parallax refuses blind writes. A write to an object that already exists needs a licence,
 something that shows what the write applies to. There are four:
@@ -40,19 +41,23 @@ from decimal import Decimal
 
 from parallax.core import (
     LATEST,
+    MANY_TO_ONE,
     TX_TIME,
     VALID_TIME,
     Attr,
     Bitemporal,
     Edge,
+    Entity,
     KeySequence,
     NoResultFound,
+    Rel,
     TemporalBound,
     TxTemporal,
     UnsupportedError,
     UsageError,
     WritePreconditionError,
     attr,
+    rel,
 )
 from parallax.snapshot import ScopedDatabase, TxnContext, WireEntity, edge_of
 ```
@@ -736,6 +741,107 @@ value read there is read-only: amending it raises a `UsageError` with code
 callback. A correction always
 starts from what the database knows now and appends to it. What the database knew at an
 earlier instant never changes.
+
+## The order writes are sent
+
+A transaction sends its writes in the order you made them. It moves a write earlier only
+to join a batch of like writes, the inserts, updates or deletes of one entity, and never
+past a write it must follow: an earlier write of the same object, the insert of a
+Non-Temporal row it references, an earlier write that removes a reference to a
+Non-Temporal row it deletes, or a write that may give up a unique value it takes.
+Parallax reads those from the relationships and unique indexes your model declares, never
+from the values in the rows.
+
+So if your database has foreign keys, insert a parent before its child and delete a child
+before its parent. Parallax sends a child you insert first as you wrote it, and the
+database refuses it. An ordinary loop that inserts each order and then its lines still
+batches: every order joins the first order's insert, and every line follows them in one
+insert of its own.
+
+Rows that reference each other are different. Here a cart names its current line, and
+each line names its cart:
+
+<!-- example: remove-mutual-references-in-a-loop -->
+```python
+class Cart(Entity, table="cart"):
+    id: Attr[int] = attr(primary_key=True)
+    current_line_id: Attr[int | None]
+    current_line: Rel[CartLine | None] = rel(
+        cardinality=MANY_TO_ONE, join=("current_line_id", "id")
+    )
+
+
+class CartLine(Entity, table="cart_line"):
+    id: Attr[int] = attr(primary_key=True)
+    cart_id: Attr[int]
+    sku: Attr[str] = attr(max_length=20)
+    cart: Rel[Cart] = rel(cardinality=MANY_TO_ONE, join=("cart_id", "id"))
+
+
+def remove_carts_one_at_a_time(db: ScopedDatabase, cart_ids: list[int]) -> None:
+    """Delete each cart's lines, then the cart, cart by cart."""
+
+    def remove(tx: TxnContext) -> None:
+        carts = tx.find(Cart.where(Cart.id.in_(list(cart_ids)))).results()
+        lines = tx.find(CartLine.where(CartLine.cart_id.in_(list(cart_ids)))).results()
+        for cart in carts:
+            for line in lines:
+                if line.cart_id == cart.id:
+                    tx.delete(line)
+            tx.delete(cart)
+
+    db.transact(remove)
+```
+<!-- /example -->
+
+Deleting a cart removes the reference it holds to a line, and a deletion doesn't say what
+its row referenced, so it counts even where `current_line_id` was always `None`. Each
+line's deletion must follow the cart deleted before it, and each cart's the lines before
+it, so every write is a batch of its own: removing 50 carts with one line each sends 100
+statements.
+
+Finish one kind of write before starting the next, and each pass is one batch:
+
+<!-- example: remove-mutual-references-in-passes -->
+```python
+def remove_carts_in_passes(db: ScopedDatabase, cart_ids: list[int]) -> None:
+    """Clear each current line, then delete every line, then every cart."""
+
+    def remove(tx: TxnContext) -> None:
+        carts = tx.find(Cart.where(Cart.id.in_(list(cart_ids)))).results()
+        lines = tx.find(CartLine.where(CartLine.cart_id.in_(list(cart_ids)))).results()
+        for cart in carts:
+            if cart.current_line_id is not None:
+                tx.amend(cart.edit(current_line_id=None))
+        for line in lines:
+            tx.delete(line)
+        for cart in carts:
+            tx.delete(cart)
+
+    db.transact(remove)
+```
+<!-- /example -->
+
+The first pass clears each current line that is set, so no cart names a line when the
+lines are deleted. It matters only where the database has a foreign key on
+`current_line_id` and some current lines are set; otherwise leave it out. Removing 50
+carts this way sends three statements, one per pass.
+
+The same passes help wherever each write may depend on the one before it:
+
+- two Non-Temporal entities that reference each other, as here;
+- a Non-Temporal inheritance family whose rows reference the family, such as folders and
+  documents that name their parent folder: insert every folder, then every document;
+- a one-to-one pair that shares its primary key and is not declared `dependent`, since
+  either side may reference the other: insert every row of one entity, then every row of
+  the other. Declaring the relationship `dependent` says the target is owned and holds
+  the reference, and then a loop inserting each owner and its owned row batches by itself;
+- Bitemporal terminations that alternate with amendments assigning a member of one unique
+  key, since each may take a value the one before it gives up: terminate every row first,
+  then make every amendment.
+
+References to a temporal entity are not ordered, so the same reference loops over
+Transaction-Time-Only or Bitemporal entities batch by themselves.
 
 ## Target writes
 

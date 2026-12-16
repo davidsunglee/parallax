@@ -161,8 +161,8 @@ impl StatementShape {
 
     /// The shape of the statement submitting `steps`, adjacent steps of one
     /// entity and one shape: a lone step's statement, a multi-row insert, a
-    /// statement over the keys of a `membership`, or a grouped effect.
-    pub(crate) fn of(steps: &[PlannedStep], membership: bool) -> Self {
+    /// statement over the keys of a `collapsed` unit, or a grouped effect.
+    pub(crate) fn of(steps: &[PlannedStep], collapsed: bool) -> Self {
         let first = steps.first().unwrap_or_else(|| unreachable!());
         let (entity, shape) = (first.entity(), first.shape());
         let lone = steps.len() == 1;
@@ -182,7 +182,7 @@ impl StatementShape {
                 stated: shape.stated.clone(),
                 rows: if lone { Rows::One } else { Rows::Many },
             },
-            kind if !lone && !membership => Self::GroupedEffect {
+            kind if !lone && !collapsed => Self::GroupedEffect {
                 entity,
                 assigned: (!kind.removes()).then(assigned),
                 gate: shape.gate,

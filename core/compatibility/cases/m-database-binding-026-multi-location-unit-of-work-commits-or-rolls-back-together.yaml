@@ -74,11 +74,11 @@ when:
     - uow: kept
       write:
         - mutation: insert
-          entity: parallax.compatibility.OrderItem
-          row: { id: 13, orderId: 7, sku: N-13, quantity: 1 }
-        - mutation: insert
           entity: parallax.compatibility.Order
           row: { id: 7, name: Grouped, sku: G-7, qty: 2, price: "3.00", active: true, orderedOn: "2024-09-01" }
+        - mutation: insert
+          entity: parallax.compatibility.OrderItem
+          row: { id: 13, orderId: 7, sku: N-13, quantity: 1 }
         - mutation: insert
           entity: parallax.compatibility.OrderItem
           row: { id: 14, orderId: 7, sku: N-14, quantity: 2 }
@@ -124,7 +124,7 @@ when:
           entity: parallax.compatibility.Order
           row: { id: 8, name: Abandoned, sku: G-8, qty: 1, price: "1.00", active: true, orderedOn: "2024-10-01" }
       databaseCalls: 0
-      note: buffered, then delivered by the predicate write's flush, the insert's mutation phase in `px` before the update's in `px_crm`
+      note: buffered, then delivered by the predicate write's flush in authored order, the update in `px_crm` before the insert in `px`
     - uow: abandoned
       write:
         mutation: amend
@@ -141,13 +141,13 @@ when:
       note: the group's last step; its callback then abandons the unit of work
       statements:
         - sql:
-            postgres: insert into px.orders(id, name, sku, qty, price, active, ordered_on) values (?, ?, ?, ?, ?, ?, ?)
-            mariadb: insert into px.orders(id, name, sku, qty, price, active, ordered_on) values (?, ?, ?, ?, ?, ?, ?)
-          binds: [8, Abandoned, G-8, 1, "1.00", true, 2024-10-01]
-        - sql:
             postgres: update px_crm.order_item set sku = ? where id = ?
             mariadb: update px_crm.order_item set sku = ? where id = ?
           binds: [X-11, 11]
+        - sql:
+            postgres: insert into px.orders(id, name, sku, qty, price, active, ordered_on) values (?, ?, ?, ?, ?, ?, ?)
+            mariadb: insert into px.orders(id, name, sku, qty, price, active, ordered_on) values (?, ?, ?, ?, ?, ?, ?)
+          binds: [8, Abandoned, G-8, 1, "1.00", true, 2024-10-01]
         - sql:
             postgres: update px_crm.order_item set sku = ? where quantity > ?
             mariadb: update px_crm.order_item set sku = ? where quantity > ?

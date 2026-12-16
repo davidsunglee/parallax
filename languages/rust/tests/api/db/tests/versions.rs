@@ -537,7 +537,7 @@ async fn under_a_locking_preference_a_versioned_write_carries_no_gate_and_still_
     let renamed = "update px.account set owner = $1, version = $2 where id = $3";
     assert_eq!(
         common::logged_writes(&database).await,
-        [update, insert, delete, renamed]
+        [update, delete, insert, renamed]
     );
     assert_eq!(
         accounts(&database).await,

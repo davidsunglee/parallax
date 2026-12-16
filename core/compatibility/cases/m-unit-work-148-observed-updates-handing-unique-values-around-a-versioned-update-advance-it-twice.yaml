@@ -1,0 +1,46 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-concurrency, scenario, coalescing, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: the two updates of product 1 settle in separate stages of one flush, which shows in the version they leave (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: swapped
+      objectQuery:
+        target: parallax.compatibility.Product
+        predicate:
+          lessThan: { path: parallax.compatibility.Product.id, value: 3 }
+        orderBy:
+          - { attr: parallax.compatibility.Product.id, direction: asc }
+      note: observe both products
+      expectRows:
+        - { id: 1, sku: A, label: one, version: 1 }
+        - { id: 2, sku: B, label: two, version: 1 }
+    - uow: swapped
+      write:
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: S }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 2, sku: A }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: B }
+      note: product 2 takes the sku product 1 releases first, and product 1 then takes the one product 2 releases, so neither place suits product 1's two updates; they stay separate, the second continuing from the version the first advanced to
+then:
+  units:
+    swapped: { outcome: committed }
+  tableState:
+    px:
+      product:
+        - { id: 1, sku: B, label: one, version: 3 }
+        - { id: 2, sku: A, label: two, version: 2 }

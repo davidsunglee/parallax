@@ -200,8 +200,9 @@ def test_a_transaction_hands_its_body_a_connection_counting_into_the_same_tally(
         (Cell("keyed-amend", 70, 3), True, Realization(0, 0, 0, 0, 1, 216, 216, 1, 210, 210)),
         (Cell("target-replace", 4, 32), True, Realization(0, 0, 0, 0, 1, 96, 96, 1, 128, 128)),
         (Cell("collection-amend", 4, 8), True, Realization(0, 0, 0, 0, 1, 48, 48, 1, 32, 32)),
-        # Each object alone: three closes in one invocation, five openings.
-        (Cell("interleaved-amend", 3, 4), True, Realization(0, 4, 12, 3, 4, 20, 5)),
+        # Each Entity's two objects together: six closes in one grouped
+        # effect, ten openings in one insert.
+        (Cell("interleaved-amend", 3, 4), True, Realization(0, 0, 0, 0, 2, 20, 10, 2, 12, 6)),
     ],
     ids=lambda value: value.id if isinstance(value, Cell) else str(value),
 )
@@ -232,7 +233,7 @@ def test_a_cells_realization_follows_from_its_closes_and_openings(
             [("read", 64), ("write", 96 + 1), ("read", 2), ("write", 3 + 1)],
         ),
         (Cell("target-replace", 4, 32), [("read", 96), ("write", 1 + 1)]),
-        (Cell("interleaved-amend", 3, 4), [("read", 2), ("write", 3 + 1)] * 4),
+        (Cell("interleaved-amend", 3, 4), [("read", 4), ("write", 1 + 1)] * 2),
     ],
     ids=lambda value: value.id if isinstance(value, Cell) else "",
 )

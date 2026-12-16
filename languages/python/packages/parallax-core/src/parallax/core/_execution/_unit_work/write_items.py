@@ -50,17 +50,16 @@ from parallax.core.internal.temporal_write.coverage import (
 __all__ = [
     "AdmittedWrite",
     "CallerConditioned",
+    "CollapsedInsert",
+    "CollapsedWrite",
     "ComposedBitemporalOpening",
     "ComposedTemporalWrite",
     "ComposedWrite",
-    "InsertBatch",
     "InsertionAuthorized",
     "KeyedInsert",
     "LicensedWrite",
-    "MutationPhase",
     "NonTemporalOrderedWrite",
     "OrderedWrite",
-    "PostRemovalInsert",
     "Revision",
     "RevisionCondition",
     "SourceBacked",
@@ -71,10 +70,9 @@ __all__ = [
     "TemporalOrderedWrite",
     "TxStartConditioned",
     "UnversionedLocked",
-    "UnversionedWriteBatch",
     "VersionConditioned",
     "WriteAuthority",
-    "WritePhase",
+    "WriteKind",
     "admitted_write",
     "compact_observed_run",
     "compose_temporal_write",
@@ -92,11 +90,11 @@ _REQUIRES_SOURCE: Final = (
     "A write of an unversioned object requires the source evidence it was admitted through."
 )
 
-type WritePhase = Literal["insert", "update", "delete"]
-"""The mutation phase ordering places a write in."""
+type WriteKind = Literal["insert", "update", "delete"]
+"""What a write does to its object, which decides the batches it can join."""
 
 
-def _revision_phase(instruction: PreparedKeyedInstruction) -> WritePhase:
+def _revision_kind(instruction: PreparedKeyedInstruction) -> WriteKind:
     return "update" if instruction.mutation in ASSIGNMENT_MUTATIONS else "delete"
 
 
@@ -133,7 +131,7 @@ class KeyedInsert:
         _check_unlicensed(self.instruction)
 
     @property
-    def phase(self) -> WritePhase:
+    def kind(self) -> WriteKind:
         return "insert"
 
     @property
@@ -151,18 +149,14 @@ class KeyedInsert:
 
 
 @dataclass(frozen=True, slots=True)
-class InsertBatch:
-    """Inserts batching joined into one multi-row instruction.
+class CollapsedInsert:
+    """Adjacent inserts of one batch collapsed into one multi-row instruction.
 
     ``object_keys`` names the object each of its rows opens, in row order.
     """
 
     instruction: PreparedKeyedInstruction
     object_keys: tuple[ObjectKey, ...]
-
-    @property
-    def phase(self) -> WritePhase:
-        return "insert"
 
     @property
     def target(self) -> CompiledEntity:
@@ -174,8 +168,9 @@ class InsertBatch:
 
 
 @dataclass(frozen=True, slots=True)
-class UnversionedWriteBatch:
-    """Writes of unversioned objects batching joined into one multi-row instruction.
+class CollapsedWrite:
+    """Adjacent writes of unversioned objects of one batch collapsed into one
+    multi-row instruction.
 
     ``object_keys`` names the object each of its rows writes, in row order.
     ``source_evidence`` holds, by identity, the Read Evidence every joined
@@ -185,10 +180,6 @@ class UnversionedWriteBatch:
     instruction: PreparedKeyedInstruction
     object_keys: tuple[ObjectKey, ...]
     source_evidence: tuple[ReadEvidence, ...]
-
-    @property
-    def phase(self) -> WritePhase:
-        return _revision_phase(self.instruction)
 
     @property
     def target(self) -> CompiledEntity:
@@ -394,8 +385,8 @@ class LicensedWrite(Generic[Authority_co]):  # noqa: UP046 - PEP 695 infers inva
             )
 
     @property
-    def phase(self) -> WritePhase:
-        return _revision_phase(self.instruction)
+    def kind(self) -> WriteKind:
+        return _revision_kind(self.instruction)
 
     @property
     def target(self) -> CompiledEntity:
@@ -651,7 +642,7 @@ class ComposedTemporalWrite:
     selection: RowSelection
 
     @property
-    def phase(self) -> WritePhase:
+    def kind(self) -> WriteKind:
         """An update while the composition still assigns somewhere, otherwise a
         deletion."""
         return "update" if self.transform.assigns else "delete"
@@ -779,7 +770,7 @@ class ComposedBitemporalOpening:
         return self.insert.object_key
 
     @property
-    def phase(self) -> WritePhase:
+    def kind(self) -> WriteKind:
         return "insert"
 
     @property
@@ -803,16 +794,8 @@ class ComposedBitemporalOpening:
         opening and its replacements establish."""
         intent = keyed_intent(instruction)
         assert intent is not None  # an opening's own writes are no inserts
-        window = instruction.valid_time_window
-        assert window is not None  # a Bitemporal write states its window
+        window = self.reach(instruction)
         replaces = instruction.mutation in REPLACE_MUTATIONS
-        if not replaces:
-            end = self._covered_end()
-            clipped = window.clipped(end=None if end is INFINITY else end)
-            # Every write an insertion authorized starts at its anchor, inside
-            # the opening.
-            assert clipped is not None
-            window = clipped
         return ComposedBitemporalOpening(
             insert=self.insert,
             transform=self.transform.followed_by(
@@ -820,6 +803,22 @@ class ComposedBitemporalOpening:
             ),
             intents=(*self.intents, intent),
         )
+
+    def reach(self, instruction: PreparedKeyedInstruction) -> TimeInterval:
+        """The window ``instruction``, a write the opening's insertion
+        authorized, writes: a replacement's own, and an amendment's or a
+        destruction's clipped to the coverage the opening and its replacements
+        establish."""
+        window = instruction.valid_time_window
+        assert window is not None  # a Bitemporal write states its window
+        if instruction.mutation in REPLACE_MUTATIONS:
+            return window
+        end = self._covered_end()
+        clipped = window.clipped(end=None if end is INFINITY else end)
+        # Every write an insertion authorized starts at its anchor, inside the
+        # opening.
+        assert clipped is not None
+        return clipped
 
     @property
     def beyond(self) -> TimeInterval | None:
@@ -856,67 +855,39 @@ class ComposedBitemporalOpening:
         return self.transform.successors_of(window)
 
 
-@dataclass(frozen=True, slots=True)
-class PostRemovalInsert:
-    """A reinsertion: an insert of an object, by its Inheritance Family's key,
-    of which an earlier pending write removes a stored row or any coverage,
-    or whose pending opening composition ended. It executes only after
-    everything authored before it: an insert ordinarily runs ahead of every
-    removal, and this one must follow the one that clears its way."""
-
-    insert: KeyedInsert | ComposedBitemporalOpening
-
-    @property
-    def phase(self) -> WritePhase:
-        return "insert"
-
-    @property
-    def target(self) -> CompiledEntity:
-        return self.insert.target
-
-
 type AdmittedWrite = KeyedInsert | LicensedWrite[WriteAuthority]
 """What admission accepts: one write of one row, under the authority it
 carries."""
 
-type ComposedWrite = (
-    AdmittedWrite | ComposedTemporalWrite | ComposedBitemporalOpening | PostRemovalInsert
-)
-"""One write as admission composed it and finalization receives it: an
-admitted write it passed through, a composition, or an insert that must
-follow an earlier removal."""
+type ComposedWrite = AdmittedWrite | ComposedTemporalWrite | ComposedBitemporalOpening
+"""One write as admission composed it and planning receives it: an admitted
+write it passed through, or a composition."""
 
 type OrderedWrite = (
     AdmittedWrite
     | ComposedTemporalWrite
     | ComposedBitemporalOpening
-    | InsertBatch
-    | UnversionedWriteBatch
+    | CollapsedInsert
+    | CollapsedWrite
 )
 """One element of the sequence settlement reads: a composed write once the
 planner's rewriting stages have finished with it.
 
-Batching joins inserts into an :class:`InsertBatch` and writes of unversioned
-objects into an :class:`UnversionedWriteBatch`, and ordering consumes every
-:class:`PostRemovalInsert`.
+Collapsing joins adjacent inserts of one batch into a :class:`CollapsedInsert`
+and adjacent writes of unversioned objects into a :class:`CollapsedWrite`.
 """
 
 type TemporalOrderedWrite = TemporalCoverageWrite | ComposedBitemporalOpening | KeyedInsert
 """An ordered write of a temporal object: a range over its existing
-coverage, a pending Bitemporal opening, or a keyed insert, which batching
+coverage, a pending Bitemporal opening, or a keyed insert, which collapsing
 never joins on a temporal target."""
 
 type NonTemporalOrderedWrite = (
     KeyedInsert
-    | InsertBatch
-    | UnversionedWriteBatch
+    | CollapsedInsert
+    | CollapsedWrite
     | LicensedWrite[StateObserved | UnversionedLocked | InsertionAuthorized | VersionConditioned]
 )
 """An ordered write of a Non-Temporal object: an insert, a batch, or a
 licensed write of an existing row under any authority but a stated
 Transaction-Time start."""
-
-type MutationPhase = tuple[OrderedWrite, ...]
-"""A region's ordered writes of one mutation kind: its inserts, its updates,
-or its deletes. The planner hands settlement a flush's phases in flush
-order."""

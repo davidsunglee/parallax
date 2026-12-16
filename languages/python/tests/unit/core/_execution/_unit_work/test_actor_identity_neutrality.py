@@ -43,7 +43,7 @@ from parallax.core.internal.write_payload import LayoutPayloadPreparer
 from tests._support.bindings import bound_model
 from tests._support.clock_probes import inert_instant, instant_at
 from tests._support.lowering_probes import lowered_steps
-from tests._support.planner_probes import observed_buffer, plan_steps
+from tests._support.planner_probes import observed_buffer, plan_flush, plan_steps
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 
 _MODELS = models.load_models()
@@ -63,13 +63,14 @@ def _plan_under(
     concurrency: ConcurrencyPreference,
     tx_instant: TransactionInstant | None,
 ) -> WritePlan:
-    return build_write_planner(bound_model(model)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(model)),
+        buffered,
         WritePlanningRequest(
             actor_identity=actor,
             transaction_instant=tx_instant if tx_instant is not None else inert_instant(),
             preference=concurrency,
-            composed_writes=buffered,
-        )
+        ),
     )
 
 

@@ -47,6 +47,7 @@ from tests._support.clock_probes import instant_at
 from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     observed_buffer,
+    plan_flush,
     plan_steps,
     retained_observation,
 )
@@ -73,13 +74,14 @@ def _plan(
     concurrency: ConcurrencyPreference = "locking",
     tx_instant: TransactionInstant | None = None,
 ) -> WritePlan:
-    return build_write_planner(bound_model(model)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(model)),
+        observed_buffer(buffer, model, observations),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=tx_instant if tx_instant is not None else _INSTANT,
             preference=concurrency,
-            composed_writes=observed_buffer(buffer, model, observations),
-        )
+        ),
     )
 
 

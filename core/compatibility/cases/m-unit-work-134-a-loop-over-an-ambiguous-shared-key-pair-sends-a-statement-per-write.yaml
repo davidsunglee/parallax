@@ -1,0 +1,45 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-relationship, m-sql, write-group, fk-ordering, scenario, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.Seat
+          row: { id: 1, label: A1 }
+        - mutation: insert
+          entity: parallax.compatibility.SeatPass
+          row: { id: 1, code: P-1 }
+        - mutation: insert
+          entity: parallax.compatibility.Seat
+          row: { id: 2, label: A2 }
+        - mutation: insert
+          entity: parallax.compatibility.SeatPass
+          row: { id: 2, code: P-2 }
+      databaseCalls: 4
+      note: a pair sharing its primary key without being dependent may reference each other either way, so each insertion follows the insertion before it
+      statements:
+        - sql:
+            postgres: insert into px.seat(id, label) values (?, ?)
+          binds: [1, A1]
+        - sql:
+            postgres: insert into px.seat_pass(id, code) values (?, ?)
+          binds: [1, P-1]
+        - sql:
+            postgres: insert into px.seat(id, label) values (?, ?)
+          binds: [2, A2]
+        - sql:
+            postgres: insert into px.seat_pass(id, code) values (?, ?)
+          binds: [2, P-2]
+then:
+  databaseCalls: 4
+  tableState:
+    px:
+      seat:
+        - { id: 1, label: A1 }
+        - { id: 2, label: A2 }
+      seat_pass:
+        - { id: 1, code: P-1 }
+        - { id: 2, code: P-2 }

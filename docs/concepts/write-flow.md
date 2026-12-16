@@ -3,7 +3,8 @@
 A write in Parallax is a request to change one object, or the rows a predicate
 selects, inside a read-write transaction. A keyed write sends none of its rows when you
 call the verb: it is judged, licensed and buffered, and later, at a flush, every
-buffered write is combined, ordered and turned into a fixed sequence of statements. Two
+buffered write is batched in the order it was authored and turned into a fixed
+sequence of statements. Two
 writes reach the database at the call instead: a predicate-selected write runs there,
 and a target write under Locking may first read and lock the row it states. An insert
 that leaves a generated key unset may also reserve keys at the call, in a statement of
@@ -32,8 +33,8 @@ it and a specification seem to disagree, the specification is right.
  composition                 writes of one object combine in the buffer: merged,
       │                      superseded, cancelled, or composed over its coverage
       ▼
- ordering                    at a flush: no-ops dropped, compatible writes batched,
-      │                      parents inserted first and deleted last
+ ordering                    at a flush: no-ops dropped, writes kept in authored
+      │                      order and batched where nothing they follow intervenes
       ▼
  settlement                  each write becomes Planned Steps: temporal expansion,
       │                      gates, audit; grouped for execution
@@ -167,6 +168,13 @@ Writes of one object in one transaction combine in the buffer before anything ex
   [Coverage Transform](../../core/spec/m-temporal-write.md#coverage-transform), which
   [the temporal model](temporal-model.md#how-a-write-composes-over-coverage) describes.
 
+A combined write stands where its authored order allows: at the earlier write's
+place, or at the later one's. Where a write authored in between rules out both, the
+two stay separate, and the later one starts from what the earlier one leaves
+([where a combined write stands](../../core/spec/m-unit-work.md#where-a-combined-write-stands)).
+Inserting an order and its item and then pointing the order at the item sends
+`INSERT order`, `INSERT item`, `UPDATE order`.
+
 Composition never loses a licence: the surviving write keeps the condition of every
 write that composed into it. A write that cannot combine with what is pending, such as
 an assignment after a deletion of the same object, is refused at its verb as already
@@ -181,13 +189,22 @@ the composed buffer. It first rewrites the sequence
 ([the planning pipeline](../../core/spec/m-unit-work.md#the-planning-pipeline)):
 
 - Known no-op work is dropped, such as an amendment that names only the key.
-- Compatible writes are batched into one Planned Step, such as several inserts into one
-  multi-row `INSERT` ([batching](../../core/spec/m-unit-work.md#collapse-is-a-membership-decision)).
-  A write gated on an observation never joins a batch, because its gate belongs to one
-  row.
-- The rest is ordered into [Mutation Phases](../../core/spec/m-unit-work.md#write-group-formation):
-  inserts parent-first, then updates, then deletes child-first, so foreign keys hold.
-  An insert that must follow the removal clearing its way runs after that removal.
+- The rest keeps its [authored order](../../core/spec/m-unit-work.md#authored-write-order).
+  A write moves earlier only to join a
+  [Write Batch](../../core/spec/m-unit-work.md#write-batches) of like writes of its
+  Entity, and never past a write it follows: one of the same object, the insertion of
+  a Non-Temporal row it references, the removal of a reference to a Non-Temporal row
+  it deletes, or a write that may free a unique value it takes. So a loop inserting
+  each order and then its items still sends one `INSERT` per Entity, and a deletion
+  that frees a unique value runs before the insertion that takes it. Parallax does not
+  reorder anything else: insert a parent before its children, and delete children
+  before their parent, where the database has the foreign key.
+- Within a batch, compatible writes collapse into one Planned Step, such as several
+  inserts into one multi-row `INSERT`
+  ([batching](../../core/spec/m-unit-work.md#collapse-is-a-membership-decision)). A
+  write gated on an observation never collapses, because its gate belongs to one row.
+- Batches are cut into [Flush Stages](../../core/spec/m-unit-work.md#flush-stages)
+  where two writes of one object stayed separate. Almost every flush has one.
 
 All of this happens before the Transaction Instant is captured, so a buffer that
 cancels away never reads the clock
@@ -195,7 +212,7 @@ cancels away never reads the clock
 
 ### Settlement
 
-Settlement turns the ordered writes into
+Settlement turns each stage's writes into
 [Planned Steps](../../core/spec/m-planned-step.md#planned-steps): inserts,
 updates, closes, deletes, and the revisions, removals and guards temporal writes use.
 For each write it validates the observation the write carries, captures the Transaction
@@ -227,13 +244,15 @@ read and a write per object
 [requested ranges](../../core/spec/m-sql.md#requested-ranges--coverage-read-and-statement-order)).
 
 Settlement also forms the **Write Groups**: runs of settled writes of distinct objects
-within one Mutation Phase, each with every effect before any insert
-([ADR 0076](../adr/0076-write-groups-run-every-effect-before-any-insert.md)). The result
-is the Write Plan, the one product of planning.
+from consecutive batches, each with every effect before any insert, which therefore
+take no write of existing state once they hold an insertion
+([Write Group formation](../../core/spec/m-unit-work.md#write-group-formation),
+[ADR 0105](../adr/0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)).
+The result is a stage's Write Plan, the one product of planning it.
 
 ### Execution
 
-The flush runs the Write Plan one Write Group at a time
+The flush runs each stage's Write Plan one Write Group at a time
 ([flush execution](../../core/spec/m-execution.md#flush-execution)). Each Planned Step
 is lowered to SQL for the dialect, executed, and checked against the number of rows it
 expected to affect, so a stale gate surfaces as a conflict rather than passing silently.
@@ -244,8 +263,11 @@ next group runs
 Completion invalidates observations of the states the write changed, carries the
 licences of values that read those states on to what the write left, and records the
 rows it opened, so later groups and later
-writes stand on what this one did. A failure while executing dooms the attempt: it
-accepts no more work and rolls back ([abort](../../core/spec/m-unit-work.md#abort)).
+writes stand on what this one did. A later stage settles only once the stage before
+it has completed, under the same Transaction Instant. A failure while executing dooms
+the attempt: it accepts no more work and rolls back
+([abort](../../core/spec/m-unit-work.md#abort)); so does a refusal settling any stage
+but the first.
 
 ## Predicate writes run at the call
 
@@ -308,7 +330,7 @@ and leaves every other key of the stored document standing.
   one row with the final values.
 - **Create a parent and its children.** Insert the parent without a key, and build each
   child from the key its insert answered, in the same transaction. Nothing cascades: you
-  insert each child yourself.
+  insert each child yourself, after its parent.
 - **Save a form shown earlier.** The value came from an earlier read, so state the
   revision it showed in a target write. If someone changed the row since, the write
   fails as your precondition, and a retry will not paper over it.

@@ -110,6 +110,7 @@ class TemporalSettlement:
             audit=flush.audit,
             payloads=self._payloads,
             guards=flush.guards,
+            continuation=flush.continuation,
         )
         if isinstance(ranged, DeferredRange):
             return ranged

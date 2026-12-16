@@ -56,8 +56,8 @@ objects of one categorical Entity, amends each through its own public verb,
 and commits, so its pre-commit flush plans and executes every amendment as
 Write Groups rather than as one step the planner collapsed. The read, what the
 caller authors, and admission all precede the flush. Production's planning and
-step-execution seams are wrapped to mark two regions inside it: finalization,
-ending at the finalized plan before anything executes, and each Write Group's
+step-execution seams are wrapped to mark two regions inside it: planning,
+ending at the planned stage before anything executes, and each Write Group's
 steps, with that group's completion between one region and the next. The
 port these flushes write through offers ordered write transport, serializes
 every statement it is presented on either path as the driver would, and counts
@@ -123,6 +123,8 @@ from parallax.core import (
 from parallax.core._execution._planning import build_write_preparation
 from parallax.core._execution._unit_work.acquisition_spans import SpanWriteGroups
 from parallax.core._execution._unit_work.preparation import TYPED_LANE
+from parallax.core._execution._unit_work.write_items import ComposedWrite
+from parallax.core._execution._unit_work.write_order import FlushStage
 from parallax.core._execution._unit_work.write_plan import WriteGroup, WritePlan
 from parallax.core._execution._unit_work.write_planner import WritePlanner, WritePlanningRequest
 from parallax.core._execution._write_step_executor import WriteStepExecutor
@@ -1740,9 +1742,10 @@ def unmarked() -> None:
 
 @dataclass(slots=True)
 class FlushRegions:
-    """The marks :func:`marked_flushes` calls: ``planning`` as finalization
-    begins and ``planned`` once it has answered the plan, which is still held
-    and has executed nothing; ``binding`` as each advance of a deferred span's
+    """The marks :func:`marked_flushes` calls: ``planning`` as placement
+    begins and ``planned`` once a stage's settlement has answered its plan,
+    which is still held and has executed nothing — one region for a flush of
+    one stage; ``binding`` as each advance of a deferred span's
     scoped range binding begins and ``bound`` once it has answered the next
     ready Write Group, or ended; and ``executing`` before each Write Group's
     steps are handed to execution and ``executed`` once they return, before
@@ -1769,18 +1772,27 @@ def _replaced(owner: type, name: str, replacement: object) -> Generator[None]:
 @contextmanager
 def marked_flushes(regions: FlushRegions) -> Generator[None]:
     """Every flush inside the block calling ``regions`` around production's
-    own planning, range binding, and step execution:
-    :meth:`WritePlanner.finalize`, ``SpanWriteGroups.__next__``, and
-    :meth:`WriteStepExecutor.execute` are wrapped for the block's whole life,
-    so the wrappers are installed once rather than around each flush, and the
-    marks are read from ``regions`` at each call."""
-    finalize = WritePlanner.finalize
+    own placement and settlement, range binding, and step execution:
+    :meth:`WritePlanner.plan_stages`, :meth:`WritePlanner.settle_stage`,
+    ``SpanWriteGroups.__next__``, and :meth:`WriteStepExecutor.execute` are
+    wrapped for the block's whole life, so the wrappers are installed once
+    rather than around each flush, and the marks are read from ``regions`` at
+    each call."""
+    plan_stages = WritePlanner.plan_stages
+    settle_stage = WritePlanner.settle_stage
     advance = SpanWriteGroups.__next__
     execute = WriteStepExecutor.execute
 
-    def finalized(planner: WritePlanner, request: WritePlanningRequest, /) -> WritePlan:
+    def staged(
+        planner: WritePlanner, composed_writes: Sequence[ComposedWrite], /
+    ) -> tuple[FlushStage, ...]:
         regions.planning()
-        plan = finalize(planner, request)
+        return plan_stages(planner, composed_writes)
+
+    def settled(
+        planner: WritePlanner, stage: FlushStage, request: WritePlanningRequest, /
+    ) -> WritePlan:
+        plan = settle_stage(planner, stage, request)
         regions.planned()
         return plan
 
@@ -1805,7 +1817,8 @@ def marked_flushes(regions: FlushRegions) -> Generator[None]:
         regions.executed()
 
     with (
-        _replaced(WritePlanner, "finalize", finalized),
+        _replaced(WritePlanner, "plan_stages", staged),
+        _replaced(WritePlanner, "settle_stage", settled),
         _replaced(SpanWriteGroups, "__next__", advanced),
         _replaced(WriteStepExecutor, "execute", executed),
     ):

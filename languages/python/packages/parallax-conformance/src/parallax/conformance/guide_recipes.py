@@ -20,6 +20,7 @@ from parallax.conformance.guide_models import (
     TicketNote,
 )
 from parallax.core import (
+    MANY_TO_ONE,
     TABLE_PER_CONCRETE_SUBTYPE,
     TX_TIME,
     VALID_TIME,
@@ -33,11 +34,13 @@ from parallax.core import (
     InvalidData,
     Password,
     Pin,
+    Rel,
     RetryPolicy,
     TemporalBound,
     TxnOptions,
     WritePreconditionError,
     attr,
+    rel,
 )
 from parallax.evolution import ABSENT, evolve, schema_delta
 from parallax.postgres import (
@@ -62,6 +65,8 @@ from parallax.snapshot import (
 
 __all__ = [
     "CarrierDelivery",
+    "Cart",
+    "CartLine",
     "CourierDelivery",
     "Delivery",
     "PostalDelivery",
@@ -146,6 +151,8 @@ __all__ = [
     "products_named",
     "record_an_order",
     "register_a_customer",
+    "remove_carts_in_passes",
+    "remove_carts_one_at_a_time",
     "rename_a_customer_through_wire",
     "rename_a_supplier",
     "replace_contact_details",
@@ -737,6 +744,53 @@ def forget_an_email_address(db: ScopedDatabase, email: str) -> int:
 def delete_the_shipments_of(db: ScopedDatabase, order_id: int) -> int:
     """Delete every shipment of an order; answers how many there were."""
     return db.transact(lambda tx: tx.delete_where(Shipment.where(Shipment.order_id == order_id)))
+
+
+class Cart(Entity, table="cart"):
+    id: Attr[int] = attr(primary_key=True)
+    current_line_id: Attr[int | None]
+    current_line: Rel[CartLine | None] = rel(
+        cardinality=MANY_TO_ONE, join=("current_line_id", "id")
+    )
+
+
+class CartLine(Entity, table="cart_line"):
+    id: Attr[int] = attr(primary_key=True)
+    cart_id: Attr[int]
+    sku: Attr[str] = attr(max_length=20)
+    cart: Rel[Cart] = rel(cardinality=MANY_TO_ONE, join=("cart_id", "id"))
+
+
+def remove_carts_one_at_a_time(db: ScopedDatabase, cart_ids: list[int]) -> None:
+    """Delete each cart's lines, then the cart, cart by cart."""
+
+    def remove(tx: TxnContext) -> None:
+        carts = tx.find(Cart.where(Cart.id.in_(list(cart_ids)))).results()
+        lines = tx.find(CartLine.where(CartLine.cart_id.in_(list(cart_ids)))).results()
+        for cart in carts:
+            for line in lines:
+                if line.cart_id == cart.id:
+                    tx.delete(line)
+            tx.delete(cart)
+
+    db.transact(remove)
+
+
+def remove_carts_in_passes(db: ScopedDatabase, cart_ids: list[int]) -> None:
+    """Clear each current line, then delete every line, then every cart."""
+
+    def remove(tx: TxnContext) -> None:
+        carts = tx.find(Cart.where(Cart.id.in_(list(cart_ids)))).results()
+        lines = tx.find(CartLine.where(CartLine.cart_id.in_(list(cart_ids)))).results()
+        for cart in carts:
+            if cart.current_line_id is not None:
+                tx.amend(cart.edit(current_line_id=None))
+        for line in lines:
+            tx.delete(line)
+        for cart in carts:
+            tx.delete(cart)
+
+    db.transact(remove)
 
 
 def add_a_customer_from_json(db: ScopedDatabase, payload: str) -> None:

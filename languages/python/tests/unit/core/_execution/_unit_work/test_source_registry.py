@@ -58,7 +58,7 @@ from parallax.core.internal.unit_work import (
 )
 from tests._support.bindings import bound_model
 from tests._support.errors import raises_code
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY
+from tests._support.planner_probes import TEST_ACTOR_IDENTITY, write_admission
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_identity_support import corpus_object_key
 from tests.unit._corpus_model_support import corpus_records, formed
@@ -290,7 +290,7 @@ def _position_insert() -> PreparedKeyedInstruction:
 
 def test_an_insertion_stands_until_a_completed_removal_of_its_rows_and_its_history_stays() -> None:
     registry = _registry(POSITION)
-    admission = WriteAdmission(POSITION, registry=registry)
+    admission = write_admission(POSITION, registry)
     identity = admission.admit_insert(
         admitted_write(_position_insert(), None, OBJECT), insertion_advice=None
     )
@@ -330,7 +330,7 @@ def test_clearing_forgets_every_fact_but_keeps_participation_and_freshness() -> 
         WIRE,
     )
     assert isinstance(insert, PreparedKeyedInstruction)
-    identity = WriteAdmission(_PERSON, registry=registry).admit_insert(
+    identity = write_admission(_PERSON, registry).admit_insert(
         admitted_write(insert, None, _person(9)), insertion_advice=None
     )
     assert identity is not None

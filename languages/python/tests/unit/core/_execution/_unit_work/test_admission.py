@@ -50,7 +50,6 @@ from parallax.core._execution._unit_work.write_items import (
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
-    PostRemovalInsert,
     StateObserved,
     TemporalCoverageWrite,
     TemporalIntent,
@@ -93,7 +92,13 @@ from parallax.core.internal.unit_work import (
     admitted_write,
 )
 from tests._support.errors import raises_code
-from tests._support.planner_probes import admit, admit_licensed, object_source, source_registry
+from tests._support.planner_probes import (
+    admit,
+    admit_licensed,
+    object_source,
+    source_registry,
+    write_admission,
+)
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import corpus_records, formed
 from tests.unit.core._execution._unit_work._temporal_targets_support import (
@@ -135,10 +140,7 @@ _INSERTED_AT = dt.datetime(2024, 1, 10, tzinfo=dt.UTC)
 def _admitted(
     *writes: AdmittedWrite, meta: Metamodel = POSITION, registry: SourceRegistry | None = None
 ) -> WriteAdmission:
-    admission = WriteAdmission(
-        meta,
-        registry=source_registry(meta) if registry is None else registry,
-    )
+    admission = write_admission(meta, registry)
     _admit(admission, *writes)
     return admission
 
@@ -422,7 +424,7 @@ def test_a_composed_removal_reaches_the_whole_insertion_only_with_every_row(
             admission.admit_insert(_position_insert(), insertion_advice=None)
         return
     admission.admit_insert(_position_insert(), insertion_advice=None)
-    assert isinstance(admission.composed_writes()[-1], PostRemovalInsert)
+    assert isinstance(admission.composed_writes()[-1], KeyedInsert)
 
 
 # --------------------------------------------------------------------------- #
@@ -509,9 +511,9 @@ def test_an_insert_after_a_pending_whole_removal_follows_it_as_a_first_opening(
     _admit(admission, removal(stored))
     again = admission.admit_insert(insert(), insertion_advice=_REPEATER)
     assert again is not None and again is not stored
-    assert isinstance(admission.composed_writes()[-1], PostRemovalInsert)
+    assert isinstance(admission.composed_writes()[-1], KeyedInsert)
     assert registry.insertion_anchor(stored) is NO_INSERTION_AUTHORITY
-    # Planning stores the reinsertion after the removal it follows, so the
+    # The reinsertion keeps its authored place after the removal, so the
     # removal retires nothing of it, and a further insert repeats it.
     admission.drain_planned()
     assert registry.insertion_anchor(again) is None
@@ -623,6 +625,14 @@ def test_an_object_inserted_again_after_its_cancellation_takes_only_the_later_wr
     assert registry.insertion_anchor(other) is None
     assert registry.insertion_anchor(cancelled) is NO_INSERTION_AUTHORITY
     assert registry.insertion_anchor(again) is NO_INSERTION_AUTHORITY
+
+
+def test_an_edit_composes_into_its_pending_insert_past_an_insert_cancelled_after_it() -> None:
+    admission = _admitted(meta=_ACCOUNT)
+    kept, cancelled = _inserted_accounts(admission, 1, 9)
+    admit_licensed(admission, _account_delete_through(cancelled))
+    _admit(admission, _amended_through(kept, 1))
+    assert _pending_owners(admission) == [(1, "Cy")]
 
 
 @pytest.mark.parametrize("beside", [(), (1,)], ids=["alone", "beside-another"])
@@ -811,8 +821,8 @@ def test_a_read_authorized_bitemporal_write_stays_apart_from_a_pending_opening(
     # The insertion's own coverage is untouched, and the read's change keeps
     # its own evidence as a write against the coverage that read observed.
     assert opening is insert
-    assert not isinstance(stored, KeyedInsert | ComposedBitemporalOpening | PostRemovalInsert)
-    assert (stored.phase, stored.object_key) == (
+    assert not isinstance(stored, KeyedInsert | ComposedBitemporalOpening)
+    assert (stored.kind, stored.object_key) == (
         "update" if mutation == "amendUntil" else "delete",
         OBJECT,
     )
@@ -832,28 +842,47 @@ def _through_the_insertion(
     return admit_licensed(admission, write)
 
 
-def test_a_write_through_the_insertion_still_composes_with_its_opening_beside_a_read() -> None:
+def test_a_write_through_the_insertion_after_a_read_composes_with_the_reads_write() -> None:
+    # The object's latest pending write is the read's, so the write through
+    # the insertion joins it there, after the insert it must follow, rather
+    # than the opening ahead of the read's write.
     admission, _registry, insert, identity = _pending_august_opening()
     source = ReadEvidence(ENTITY, OBJECT, ParticipationToken(), START)
     _admit(admission, _read_authorized("amendUntil", source))
     _through_the_insertion(admission, identity, "amendUntil", SEP, value="350.00")
     opening, stored = admission.composed_writes()
-    assert isinstance(opening, ComposedBitemporalOpening)
-    assert opening.insert is insert
-    assert opening.intents == (WriteIntent("assignment", TimeInterval(AUG, SEP)),)
-    assert not isinstance(stored, PostRemovalInsert)
+    assert opening is insert
+    assert isinstance(stored, ComposedTemporalWrite)
+    assert [intent.write_intent.kind for intent in stored.intents] == ["assignment"] * 2
+    assert is_licensed_by(stored.intents[-1], InsertionAuthorized)
     assert tuple(map(id, stored.source_evidence)) == (id(source),)
 
 
 def test_cancelling_an_opening_leaves_a_read_authorized_write_beside_it_standing() -> None:
     admission, registry, _insert, identity = _pending_august_opening()
-    source = ReadEvidence(ENTITY, OBJECT, ParticipationToken(), START)
-    _admit(admission, _read_authorized("amendUntil", source))
-    (_opening, stored) = admission.composed_writes()
     outcome = _through_the_insertion(admission, identity, "terminate", None)
     assert outcome is BufferOutcome.CANCELLED_PENDING_INSERT
-    assert admission.composed_writes() == (stored,)
+    source = ReadEvidence(ENTITY, OBJECT, ParticipationToken(), START)
+    _admit(admission, _read_authorized("amendUntil", source))
+    (stored,) = admission.composed_writes()
+    assert tuple(map(id, stored.source_evidence)) == (id(source),)
     assert registry.insertion_anchor(identity) is NO_INSERTION_AUTHORITY
+
+
+def test_a_destruction_through_the_insertion_after_a_read_ends_the_opening_once_it_runs() -> None:
+    # The destruction joins the read's write after the insert, so the insert
+    # still runs, and the insertion's authority ends when the destruction
+    # removes what it opened.
+    admission, registry, insert, identity = _pending_august_opening()
+    source = ReadEvidence(ENTITY, OBJECT, ParticipationToken(), START)
+    _admit(admission, _read_authorized("amendUntil", source))
+    outcome = _through_the_insertion(admission, identity, "terminate", None)
+    assert outcome is BufferOutcome.BUFFERED
+    opening, stored = admission.composed_writes()
+    assert opening is insert
+    assert isinstance(stored, ComposedTemporalWrite)
+    assert stored.intents[-1].write_intent.kind == "destructive"
+    assert registry.insertion_anchor(identity) is not NO_INSERTION_AUTHORITY
 
 
 def _balance_insert() -> KeyedInsert:
@@ -1181,10 +1210,10 @@ def test_a_lone_write_answers_what_its_one_intent_composition_holds(kind: str) -
     assert isinstance(composed, ComposedTemporalWrite)
     assert alone.intents == composed.intents
     assert alone.transform == composed.transform
-    assert (alone.target, alone.object_key, alone.phase) == (
+    assert (alone.target, alone.object_key, alone.kind) == (
         composed.target,
         composed.object_key,
-        composed.phase,
+        composed.kind,
     )
     assert [id(evidence) for evidence in alone.source_evidence] == [
         id(evidence) for evidence in composed.source_evidence
@@ -1243,7 +1272,9 @@ def test_repeated_assignments_of_one_observation_and_window_keep_one_intent_in_p
     assert named_members(segment.assigned) == {"value": Decimal("175.00"), "acctNum": "B"}
 
 
-def test_a_destruction_superseding_an_observed_run_moves_it_after_intervening_writes() -> None:
+def test_a_destruction_superseding_an_observed_run_keeps_its_place_before_unrelated_writes() -> (
+    None
+):
     earlier, later = _evidence(START), _evidence(START)
     assert earlier == later and earlier is not later
     admission = _admitted(
@@ -1251,16 +1282,16 @@ def test_a_destruction_superseding_an_observed_run_moves_it_after_intervening_wr
         _another_position_observed(),
         _sourced("terminateUntil", START, later),
     )
-    other, composed = admission.composed_writes()
+    composed, other = admission.composed_writes()
     assert is_licensed_by(other, StateObserved)
     assert isinstance(composed, ComposedTemporalWrite)
-    assert composed.phase == "delete"
+    assert composed.kind == "delete"
     (intent,) = _observed_intents(composed)
     assert intent.write_intent == WriteIntent("destructive", TimeInterval(MAR, SEP))
     assert intent.authority.retained_observation is START
     # Every source survives by identity, first authored first.
     assert [id(evidence) for evidence in composed.source_evidence] == [id(earlier), id(later)]
-    # A later write of the object meets the moved composition.
+    # A later write of the object meets the composition.
     _refused(admission, _sourced("amendUntil", START, later, value="1.00"))
 
 

@@ -917,8 +917,9 @@ call presented — its `flush`, its `statements`, and the reads it owes. Whereve
 scenario's statements are read as one sequence, a step's `flush` precedes its
 `statements`.
 
-Never split a Flush between steps, even when Write Group formation
-reorders or combines queued writes.
+Never split a Flush between steps, even when it settles in several stages
+(`m-unit-work` *Flush stages*) or Write Group formation combines queued
+writes.
 
 #### Settling against a grouped find
 
@@ -1026,7 +1027,7 @@ and must agree with its golden rows as the third oracle.
 A scenario write step MAY carry an **ordered buffer** in place of a single
 instruction: `/scenario/<n>/write` is then a list of **one or more submissions**
 a single unit of work accumulates and **flushes together** (`m-unit-work`
-buffered, batched, ordered writes), each addressed by its own pointer
+*Authored write order*), each addressed by its own pointer
 `/scenario/<n>/write/<k>`. Each entry **references** the canonical
 write-instruction `$defs` rather than redefining them: a keyed or target entry
 is one serialized write instruction — `mutation`, `entity`, its one `row`, and
@@ -1062,10 +1063,12 @@ the instructions themselves. Valid-Time bounds are `validFrom` and `until`; the
 Transaction-Time instant rides as Clock-context `at`, never an instruction field.
 
 A buffer can span one object or many. Check each keyed row's member
-names against its Entity independently. Grade coalescing and foreign-key
-ordering through the executed goldens and `tableState` or `expectRows`.
-For one identity an insert followed by amendment writes the final value
-once, and an insert followed by deletion cancels without DML.
+names against its Entity independently. Grade coalescing and authored write
+order through the executed goldens and `tableState` or `expectRows`. For one
+identity an insert followed by amendment writes the final value once, unless a
+write authored between them keeps the two apart, when the amendment emits its
+own statements after the insert's (`m-unit-work` *Where a combined write
+stands*); an insert followed by deletion cancels without DML.
 
 A case whose SQL depends on the Effective Concurrency Strategy SHOULD state
 the Concurrency Preference that produces it, through `when.uow.concurrency`

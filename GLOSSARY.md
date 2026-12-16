@@ -10,6 +10,7 @@ contract owners; this index does not add requirements.
 | Entity Identity | Namespace/name identity of a declaration, not a row's primary key | [Metamodel](core/spec/m-metamodel.md) |
 | Entity Namespace | The dotted lowercase qualifier of an Entity Identity; a Database Binding may select a location by it, but it places nothing | [Metamodel](core/spec/m-metamodel.md) |
 | Attribute / Relationship Identity | A member's declaration identity | [Metamodel](core/spec/m-metamodel.md) |
+| Reference | An Attribute through which an Entity's rows hold another Entity's primary key, on the side of a relationship its direction names, whichever side declared it | [Relationships](core/spec/m-relationship.md#reference-direction) |
 | Neutral Type / Neutral Value | Portable logical types and their managed values | [Core](core/spec/m-core.md) |
 | Model Formation | Validation and composition of model declarations | [Formation](core/spec/m-model-formation.md) |
 | Inheritance Family | One closed tree of entity declarations | [Inheritance](core/spec/m-inheritance.md) |
@@ -39,7 +40,7 @@ contract owners; this index does not add requirements.
 | Settled Write | One caller write after settlement: the completion facts it publishes and the Planned Steps it executes | [Unit of work](core/spec/m-unit-work.md) |
 | Write Group | Settled writes that execute as one sequence of Planned Steps and complete together, before any later group executes: a Write Plan's planned group, or the ready deferred writes of an Acquisition Span bound together at execution | [Unit of work](core/spec/m-unit-work.md) |
 | Acquisition Span | One or more consecutive deferred settled writes of distinct objects of one Entity that share their coverage reads, granting permission to read ahead while their Write Groups follow readiness | [Unit of work](core/spec/m-unit-work.md#shared-coverage-acquisition) |
-| Mutation Phase | The inserts, the updates, or the deletes of a flush, which run in that order; no Write Group spans two | [Unit of work](core/spec/m-unit-work.md) |
+| Write Batch / Flush Stage | A flush's writes of one concrete Entity and kind placed together in authored order, each object at most once — not a collapsed write's one statement, a driver batch, or a Stream Batch — and a run of consecutive Write Batches writing each object once, which settles only after every earlier stage of its flush completed | [Unit of work](core/spec/m-unit-work.md#write-batches) |
 | Planned Step | One semantic effect of a write on stored rows, distinct from the SQL that lowers it | [Planned steps](core/spec/m-planned-step.md) |
 | Object Key / Object State Key | A logical object across its states versus one version or temporal milestone of that object | [Planned steps](core/spec/m-planned-step.md) |
 | State Observation / Predecessor Row | The evidence a write against existing state retains, and the complete observed row a temporal one carries | [Planned steps](core/spec/m-planned-step.md) |

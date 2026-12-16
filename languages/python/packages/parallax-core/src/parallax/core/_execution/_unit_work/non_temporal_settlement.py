@@ -9,14 +9,14 @@ from parallax.core._execution._unit_work.preparation import (
 )
 from parallax.core._execution._unit_work.strategy import AuditDecoration
 from parallax.core._execution._unit_work.write_items import (
-    InsertBatch,
+    CollapsedInsert,
+    CollapsedWrite,
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
     NonTemporalOrderedWrite,
     StateObserved,
     UnversionedLocked,
-    UnversionedWriteBatch,
     VersionConditioned,
 )
 from parallax.core._execution._unit_work.write_plan import SettledWrite
@@ -114,7 +114,7 @@ def _non_temporal_concurrency(
 
 
 type _AddressedWrite = (
-    UnversionedWriteBatch
+    CollapsedWrite
     | LicensedWrite[StateObserved | UnversionedLocked | InsertionAuthorized | VersionConditioned]
 )
 """A Non-Temporal write of rows that already exist."""
@@ -150,7 +150,7 @@ class NonTemporalSettlement:
             view=entity_view(self._families, entity),
             version_attribute=self._versioning.version_attribute(entity.identity),
         )
-        if isinstance(item, (KeyedInsert, InsertBatch)):
+        if isinstance(item, (KeyedInsert, CollapsedInsert)):
             bound = BoundRange(steps=(_insert(facts, item.instruction, flush.audit),))
         else:
             bound = self._addressed(item, facts, flush)
@@ -165,7 +165,9 @@ class NonTemporalSettlement:
         A write advances from the version its source observed, or, in place
         of it, from the protected state its source's authority reaches, the
         version this attempt's own writes left a row it inserted at, or the
-        version a caller's condition requires; a gate binding that caller's
+        version a caller's condition requires — each continued through what
+        the flush's earlier stages advanced it to, since the write was admitted
+        against the state standing before them; a gate binding that caller's
         condition classifies its shortfall as the condition failing. A
         versioned update advances the state it starts from and a deletion
         destroys every object it addresses; an unversioned write changes each
@@ -176,7 +178,7 @@ class NonTemporalSettlement:
         own_version: int | None = None
         conditioned = False
         observation: StateObservation | None = None
-        if isinstance(item, UnversionedWriteBatch):
+        if isinstance(item, CollapsedWrite):
             objects = item.object_keys
         else:
             objects = (item.object_key,)
@@ -185,7 +187,7 @@ class NonTemporalSettlement:
                 observation = authority.retained_observation.evidence
             scope = item.claim_scope
             if isinstance(scope, VersionedObjectStateKey):
-                own_version = scope.version
+                own_version = flush.continuation.version(scope).version
             conditioned = isinstance(authority, VersionConditioned)
         gated = self._versioning.gates(entity.identity, flush.preference)
         version = facts.version_attribute

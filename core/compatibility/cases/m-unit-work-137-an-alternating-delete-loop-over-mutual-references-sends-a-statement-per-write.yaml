@@ -1,0 +1,41 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-sql, write-group, fk-ordering, delete, scenario, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: delete
+          entity: parallax.compatibility.BasketItem
+          row: { id: 11 }
+        - mutation: delete
+          entity: parallax.compatibility.Basket
+          row: { id: 1 }
+        - mutation: delete
+          entity: parallax.compatibility.BasketItem
+          row: { id: 21 }
+        - mutation: delete
+          entity: parallax.compatibility.Basket
+          row: { id: 2 }
+      databaseCalls: 6
+      note: a deletion removes every reference its Entity declares, a basket's never-set current item included, so each deletion follows the one before it and sends its own statement
+      statements:
+        - sql:
+            postgres: delete from px.basket_item where id = ?
+          binds: [11]
+        - sql:
+            postgres: delete from px.basket where id = ?
+          binds: [1]
+        - sql:
+            postgres: delete from px.basket_item where id = ?
+          binds: [21]
+        - sql:
+            postgres: delete from px.basket where id = ?
+          binds: [2]
+then:
+  databaseCalls: 6
+  tableState:
+    px:
+      basket: []
+      basket_item: []

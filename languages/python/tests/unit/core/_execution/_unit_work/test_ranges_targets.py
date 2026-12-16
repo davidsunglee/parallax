@@ -50,6 +50,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     admitted_writes,
     deferred_ranges,
+    plan_flush,
 )
 from tests.unit.core._execution._unit_work._acquired_rows_support import (
     alone,
@@ -104,15 +105,16 @@ def _plan(
     guards: bool = False,
     ownership: TemporalWriteOwnership = NO_TEMPORAL_WRITE_OWNERSHIP,
 ) -> WritePlan:
-    return build_write_planner(bound_model(POSITION)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(POSITION)),
+        admitted_writes(POSITION, list(writes)),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-10-01T00:00:00+00:00"),
             preference=concurrency,  # type: ignore[arg-type]
-            composed_writes=admitted_writes(POSITION, list(writes)),
             ownership=ownership,
             counts_unchanged_rows=guards,
-        )
+        ),
     )
 
 

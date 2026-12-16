@@ -192,28 +192,60 @@ def unit_resolving_reads(
 _ACQUISITION_SPAN_WRITES = 32
 _COVERAGE_READ_PARTS = 64
 
-_PHASES = ("insert", "update", "delete")
 _ASSIGNING_MUTATIONS = ("amend", "replace", "amendUntil", "replaceUntil")
 
 
+class OrderFacts(NamedTuple):
+    """What a write's Entity declares that may order it after another object's
+    write (`m-unit-work` *Authored write order*): whether it is Non-Temporal,
+    whether it declares any relationship, and the unique keys it declares or
+    inherits."""
+
+    non_temporal: bool = False
+    holds_references: bool = False
+    unique_keys: frozenset[str] = frozenset()
+
+
+def order_facts(entity: Entity) -> OrderFacts:
+    """The facts of ``entity`` that may order its writes after other objects'."""
+    facts = entity.runtime_facts
+    return OrderFacts(
+        non_temporal=not entity.is_temporal,
+        holds_references=bool(entity.relationships or facts.get("relationships")),
+        unique_keys=frozenset(
+            str(index["name"])
+            for index in (facts.get("indices") or [])
+            if index.get("unique", False)
+        ),
+    )
+
+
+_NO_ORDER_FACTS = OrderFacts()
+
+
 class SettledObject(NamedTuple):
-    """One object a unit's entry writes, as the flush that settles it orders it:
-    the object, its canonical Entity, the mutation phase the entry states, and
-    the ``(validFrom, until)`` region it states that phase over."""
+    """One object a unit's entry writes, as the flush that settles it places it:
+    the object, its canonical Entity, the write kind the entry states, the
+    ``(validFrom, until)`` region it states it over, and its Entity's
+    :class:`OrderFacts`."""
 
     key: tuple[str, tuple[Any, ...]]
     entity: str
     phase: str
     region: tuple[Any, Any] = (None, None)
+    facts: OrderFacts = _NO_ORDER_FACTS
 
 
 def settled_object(
-    key: tuple[str, tuple[Any, ...]], mutation: str, region: tuple[Any, Any] = (None, None)
+    key: tuple[str, tuple[Any, ...]],
+    mutation: str,
+    region: tuple[Any, Any] = (None, None),
+    facts: OrderFacts = _NO_ORDER_FACTS,
 ) -> SettledObject:
     """``key`` written by one entry of ``mutation`` over ``region``, in the
-    mutation phase that entry alone would put it in (`m-unit-work` *Write Group
-    formation*): an opening is an insert, an assignment an update, anything else
-    a removal. The region's bounds become instants, so two spellings of one
+    write kind that entry alone would give it (`m-unit-work` *Write batches*):
+    an opening is an insertion, an assignment an update, anything else a
+    deletion. The region's bounds become instants, so two spellings of one
     bound state one region."""
     if mutation in OPENING_MUTATIONS:
         phase = "insert"
@@ -222,7 +254,7 @@ def settled_object(
     else:
         phase = "delete"
     first, last = region
-    return SettledObject(key, key[0], phase, (window_instant(first), window_instant(last)))
+    return SettledObject(key, key[0], phase, (window_instant(first), window_instant(last)), facts)
 
 
 def binds_from_stated_start(case: Case, entity: Entity, mutations: Iterable[str]) -> bool:
@@ -260,13 +292,17 @@ def _settled_objects(
     if assigns_nothing(entity, entry):
         return []
     region = (entry.get("validFrom"), entry.get("until"))
-    return [settled_object(key, str(entry.get("mutation")), region) for key in keys]
+    facts = order_facts(entity)
+    return [settled_object(key, str(entry.get("mutation")), region, facts) for key in keys]
+
+
+_ObjectKey = tuple[str, tuple[Any, ...]]
 
 
 def flush_coverage_reads(
     case: Case,
     settled: list[SettledObject],
-    deferred: dict[tuple[str, tuple[Any, ...]], int],
+    deferred: dict[_ObjectKey, int],
 ) -> int:
     """The coverage reads one flush makes for ``settled``, the objects its
     entries write in authored order (`m-case-format` *Resolving reads a write
@@ -275,59 +311,136 @@ def flush_coverage_reads(
     ``deferred`` maps each object whose write defers to the uncovered parts it
     reads: one per uncovered Valid-Time interval, and one for a
     Transaction-Time-Only object's current row (`m-sql` *Requested ranges*).
-    Objects coalesce at their first entry and order by mutation phase, each
-    phase in authored order. Consecutive deferred objects of one Entity and
-    phase share reads in runs up to the corpus ceiling, whatever their temporal
-    shape, each run owing one read per ceiling of parts, rounded up; any other
-    object ends a run.
+    Objects coalesce at their first entry, and each in authored order joins the
+    earliest batch of its Entity and write kind at or after the last batch
+    holding a write it follows (`m-unit-work` *Write batches*). Consecutive
+    deferred objects of one batch share reads in runs up to the corpus ceiling,
+    whatever their temporal shape, each run owing one read per ceiling of
+    parts, rounded up; any other write of the batch, or its end, ends a run.
 
-    Where two deferred objects could share, an order the planner alone decides is
-    refused rather than guessed: a phase that sorts several Entities by
-    referential rank, an object whose entries another object's interrupts, or an
-    object both assigned and destroyed over different regions.
+    The harness reads which writes follow which only from object identity; the
+    references and unique keys that also order them stay unmodelled. Where two
+    deferred objects could share, a count those would change is refused rather
+    than guessed: one that differs once every write any of them may order is
+    taken to be ordered, an object whose entries another object's interrupts,
+    or an object both assigned and destroyed over different regions.
     """
     objects, undecided = _coalesced(settled)
-    if _shares_any(objects, deferred, undecided):
-        _refuse_planner_order(case, settled, objects, undecided)
-    reads = 0
-    run: tuple[str, str] | None = None
-    members = 0
-    parts = 0
-    for phase in _PHASES:
-        for item in (item for item in objects if item.phase == phase):
-            owed = deferred.get(item.key)
-            shares = (item.entity, phase) if owed is not None else None
-            if shares is None or shares != run or members == _ACQUISITION_SPAN_WRITES:
-                reads += _statements(parts)
-                run, members, parts = shares, 0, 0
-            if shares is None:
-                continue
-            members += 1
-            parts += owed or 0
-    return reads + _statements(parts)
+    if not _shares_any(objects, deferred, undecided):
+        return _batched_reads(_placed(objects, _barrier_only), deferred)
+    _refuse_undecided_placement(case, settled, objects, undecided)
+    reads = _batched_reads(_placed(objects, _barrier_only), deferred)
+    if reads != _batched_reads(_placed(objects, _may_follow), deferred):
+        raise CaseFailure(
+            f"{case.path.name}: a flush writing objects that may share coverage reads "
+            f"orders some of them after another object's write only where a reference "
+            f"or unique key it assigns says so; the reference count does not model "
+            f"which, so it does not decide their batches."
+        )
+    return reads
 
 
 def _statements(parts: int) -> int:
     return -(-parts // _COVERAGE_READ_PARTS)
 
 
+def _barrier_only(earlier: SettledObject, later: SettledObject) -> bool:
+    """Whether ``later`` follows ``earlier`` by what the harness knows: a
+    predicate-selected write, which names no object, flushes all preceding work
+    and starts the next after it."""
+    return not earlier.entity or not later.entity
+
+
+def _may_follow(earlier: SettledObject, later: SettledObject) -> bool:
+    """Whether some value ``later`` assigns may order it after ``earlier``
+    (`m-unit-work` *Authored write order*), taking every reference an Entity
+    declares, and every member of each unique key, to be assigned."""
+    if _barrier_only(earlier, later):
+        return True
+    inserts_referenced = (
+        earlier.phase == "insert"
+        and earlier.facts.non_temporal
+        and later.phase != "delete"
+        and later.facts.holds_references
+    )
+    removes_reference = (
+        earlier.phase != "insert"
+        and earlier.facts.holds_references
+        and later.phase == "delete"
+        and later.facts.non_temporal
+    )
+    releases_taken = earlier.phase != "insert" and bool(
+        earlier.facts.unique_keys & later.facts.unique_keys
+    )
+    return inserts_referenced or removes_reference or releases_taken
+
+
+def _placed(
+    objects: list[SettledObject], follows: Callable[[SettledObject, SettledObject], bool]
+) -> list[list[SettledObject]]:
+    """The batches ``objects`` form in authored order, each joining the earliest
+    batch of its Entity and kind no earlier than the last holding an object it
+    ``follows``; a predicate-selected write is a batch of its own."""
+    batches: list[list[SettledObject]] = []
+    for item in objects:
+        floor = max(
+            (
+                index
+                for index, batch in enumerate(batches)
+                if any(follows(earlier, item) for earlier in batch)
+            ),
+            default=0,
+        )
+        joined = next(
+            (
+                batch
+                for batch in batches[floor:]
+                if item.entity and (batch[0].entity, batch[0].phase) == (item.entity, item.phase)
+            ),
+            None,
+        )
+        if joined is None:
+            batches.append([item])
+        else:
+            joined.append(item)
+    return batches
+
+
+def _batched_reads(batches: list[list[SettledObject]], deferred: dict[_ObjectKey, int]) -> int:
+    reads = 0
+    for batch in batches:
+        members = 0
+        parts = 0
+        for item in batch:
+            owed = deferred.get(item.key)
+            if owed is None or members == _ACQUISITION_SPAN_WRITES:
+                reads += _statements(parts)
+                members, parts = 0, 0
+            if owed is None:
+                continue
+            members += 1
+            parts += owed
+        reads += _statements(parts)
+    return reads
+
+
 def _coalesced(
     settled: list[SettledObject],
-) -> tuple[list[SettledObject], frozenset[tuple[str, tuple[Any, ...]]]]:
-    """One entry per object, at its first entry, in the phase its composed write
-    settles in (`m-unit-work` *Observed-State Coalescing*), beside the objects
-    whose phase no rule decides.
+) -> tuple[list[SettledObject], frozenset[_ObjectKey]]:
+    """One entry per object, at its first entry, in the kind its composed write
+    settles as (`m-unit-work` *Observed-State Coalescing*), beside the objects
+    whose kind no rule decides.
 
     An insertion composes what follows it. A destruction supersedes the
-    assignments it shares one region with, so it settles as a removal; one
-    composed with assignments of other regions settles in a phase the contract
-    leaves to the planner, and is counted as a removal only where nothing could
+    assignments it shares one region with, so it settles as a deletion; one
+    composed with assignments of other regions settles as a kind the contract
+    leaves to the planner, and is counted as a deletion only where nothing could
     share with it."""
-    entries: dict[tuple[str, tuple[Any, ...]], list[SettledObject]] = {}
+    entries: dict[_ObjectKey, list[SettledObject]] = {}
     for item in settled:
         entries.setdefault(item.key, []).append(item)
     objects: list[SettledObject] = []
-    undecided: set[tuple[str, tuple[Any, ...]]] = set()
+    undecided: set[_ObjectKey] = set()
     for key, items in entries.items():
         phases = {item.phase for item in items}
         if "insert" in phases:
@@ -344,8 +457,8 @@ def _coalesced(
 
 def _shares_any(
     objects: list[SettledObject],
-    deferred: dict[tuple[str, tuple[Any, ...]], int],
-    undecided: frozenset[tuple[str, tuple[Any, ...]]],
+    deferred: dict[_ObjectKey, int],
+    undecided: frozenset[_ObjectKey],
 ) -> bool:
     candidates: dict[tuple[str, str], int] = {}
     for item in objects:
@@ -357,35 +470,26 @@ def _shares_any(
     return any(count > 1 for count in candidates.values())
 
 
-def _refuse_planner_order(
+def _refuse_undecided_placement(
     case: Case,
     settled: list[SettledObject],
     objects: list[SettledObject],
-    undecided: frozenset[tuple[str, tuple[Any, ...]]],
+    undecided: frozenset[_ObjectKey],
 ) -> None:
     for item in objects:
         if item.key in undecided:
             raise CaseFailure(
                 f"{case.path.name}: object {item.key} is both assigned and destroyed over "
                 f"different regions, beside objects that may share coverage reads; the "
-                f"reference count does not decide which mutation phase its composed write "
-                f"settles in."
+                f"reference count does not decide which kind its composed write settles as."
             )
-    for phase in ("insert", "delete"):
-        entities = {item.entity for item in objects if item.phase == phase}
-        if len(entities) > 1:
-            raise CaseFailure(
-                f"{case.path.name}: its {phase} phase writes {sorted(entities)}, which the "
-                f"flush orders by referential rank, beside objects that may share coverage "
-                f"reads; the reference count does not decide that order."
-            )
-    seen: list[tuple[str, tuple[Any, ...]]] = []
+    seen: list[_ObjectKey] = []
     for item in settled:
         if item.key in seen and seen[-1] != item.key:
             raise CaseFailure(
                 f"{case.path.name}: object {item.key} is written again after another "
                 f"object, beside objects that may share coverage reads; the reference "
-                f"count does not decide where its composed write settles."
+                f"count does not decide where its writes settle."
             )
         seen.append(item.key)
 

@@ -438,16 +438,21 @@ def test_enumeration_preserves_local_declaration_order() -> None:
 
 
 # --------------------------------------------------------------------------
-# Referential rank.
+# Reference direction.
 # --------------------------------------------------------------------------
 
 
-def _ranks(*declarations: UnresolvedEntityDeclaration) -> dict[str, int | None]:
-    """Each Entity's referential rank, keyed by name in canonical Entity order."""
+def _references(*declarations: UnresolvedEntityDeclaration) -> dict[str, list[tuple[str, str]]]:
+    """Each Entity's references as (holding attribute, target) names, keyed by
+    name in canonical Entity order."""
     model = form_metamodel(source(*declarations))
     facet = relationship_facet_of(model)
     return {
-        entity.identity.name: facet.referential_rank(entity.identity) for entity in model.entities
+        entity.identity.name: [
+            (reference.attribute.name, reference.target.name)
+            for reference in facet.references(entity.identity) or ()
+        ]
+        for entity in model.entities
     }
 
 
@@ -465,70 +470,77 @@ def _to_one(
     )
 
 
-def test_a_model_without_foreign_keys_ranks_in_canonical_entity_order() -> None:
-    ranks = _ranks(*_orders())
-    assert list(ranks) == ["Item", "Order", "Tag"]
-    assert ranks == {"Item": 0, "Order": 1, "Tag": 2}
+def test_a_model_without_relationships_holds_no_references() -> None:
+    assert _references(*_orders()) == {"Item": [], "Order": [], "Tag": []}
 
 
-def test_a_one_to_many_ranks_the_key_holding_target_after_its_source() -> None:
-    assert _ranks(*_orders((_ITEMS,))) == {"Item": 1, "Order": 0, "Tag": 2}
+def test_a_one_to_many_reference_is_held_by_its_target() -> None:
+    assert _references(*_orders((_ITEMS,))) == {
+        "Item": [("orderId", "Order")],
+        "Order": [],
+        "Tag": [],
+    }
 
 
-def test_a_many_to_one_ranks_the_key_holding_source_after_its_target() -> None:
+def test_a_many_to_one_reference_is_held_by_its_source() -> None:
     to_one = _to_one(_ITEM, "order", target=_ORDER, via="orderId")
-    assert _ranks(*_orders((), (to_one,))) == {"Item": 1, "Order": 0, "Tag": 2}
+    assert _references(*_orders((), (to_one,)))["Item"] == [("orderId", "Order")]
 
 
-def test_a_reverse_declaration_contributes_no_edge_of_its_own() -> None:
-    assert _ranks(*_orders((_ITEMS,), (_ORDER_OF_ITEM,))) == _ranks(*_orders((_ITEMS,)))
+def test_a_reverse_declaration_contributes_no_reference_of_its_own() -> None:
+    assert _references(*_orders((_ITEMS,), (_ORDER_OF_ITEM,))) == _references(*_orders((_ITEMS,)))
 
 
-def test_a_one_to_one_contributes_no_edge() -> None:
+def test_a_one_to_one_reference_is_held_by_its_side_off_the_primary_key() -> None:
     one = _defining(
-        _ORDER, "item", cardinality=Cardinality.ONE_TO_ONE, target=_ITEM, target_attribute="id"
+        _ORDER,
+        "item",
+        cardinality=Cardinality.ONE_TO_ONE,
+        target=_ITEM,
+        target_attribute="orderId",
     )
-    assert _ranks(*_orders((one,))) == {"Item": 0, "Order": 1, "Tag": 2}
+    assert _references(*_orders((one,))) == {
+        "Item": [("orderId", "Order")],
+        "Order": [],
+        "Tag": [],
+    }
 
 
-def test_a_self_reference_ranks_after_every_entity_that_becomes_ready() -> None:
+@pytest.mark.parametrize(
+    ("dependent", "expected"),
+    [
+        (True, {"Item": [("id", "Order")], "Order": [], "Tag": []}),
+        (False, {"Item": [("id", "Order")], "Order": [("id", "Item")], "Tag": []}),
+    ],
+    ids=["dependent", "ambiguous"],
+)
+def test_a_shared_key_one_to_one_is_held_by_its_owned_side_or_both(
+    dependent: bool, expected: dict[str, list[tuple[str, str]]]
+) -> None:
+    shared = _defining(
+        _ORDER,
+        "detail",
+        cardinality=Cardinality.ONE_TO_ONE,
+        target=_ITEM,
+        target_attribute="id",
+        dependent=dependent,
+    )
+    assert _references(*_orders((shared,))) == expected
+
+
+def test_a_self_reference_is_held_by_its_own_entity() -> None:
     order, _, tag = _orders()
     item = Declaration(
         identity=_ITEM,
         attributes=(key(_ITEM), attribute(_ITEM, "parentId")),
         relationships=(_to_one(_ITEM, "parent", target=_ITEM, via="parentId"),),
     )
-    assert _ranks(order, item, tag) == {"Item": 2, "Order": 0, "Tag": 1}
+    assert _references(order, item, tag)["Item"] == [("parentId", "Item")]
 
 
-def test_a_cycle_and_what_depends_on_it_follow_in_canonical_order() -> None:
-    order = Declaration(
-        identity=_ORDER,
-        attributes=(key(_ORDER), attribute(_ORDER, "itemId")),
-        relationships=(_to_one(_ORDER, "item", target=_ITEM, via="itemId"),),
-    )
-    item = Declaration(
-        identity=_ITEM,
-        attributes=(key(_ITEM), attribute(_ITEM, "orderId")),
-        relationships=(_to_one(_ITEM, "order", target=_ORDER, via="orderId"),),
-    )
-    alpha = identity("Alpha")
-    independent = identity("Zulu")
-    dependent = Declaration(
-        identity=alpha,
-        attributes=(key(alpha), attribute(alpha, "orderId")),
-        relationships=(_to_one(alpha, "order", target=_ORDER, via="orderId"),),
-    )
-    ranks = _ranks(
-        order, item, dependent, Declaration(identity=independent, attributes=(key(independent),))
-    )
-    assert list(ranks) == ["Alpha", "Item", "Order", "Zulu"]
-    assert ranks == {"Alpha": 1, "Item": 2, "Order": 3, "Zulu": 0}
-
-
-def test_an_entity_the_model_does_not_contain_has_no_rank() -> None:
+def test_an_entity_the_model_does_not_contain_has_no_references() -> None:
     facet = _facet(*_orders((_ITEMS,)))
-    assert facet.referential_rank(EntityIdentity("elsewhere", "Order")) is None
+    assert facet.references(EntityIdentity("elsewhere", "Order")) is None
 
 
 # --------------------------------------------------------------------------

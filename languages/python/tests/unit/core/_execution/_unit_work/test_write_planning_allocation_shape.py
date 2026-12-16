@@ -108,7 +108,7 @@ def _prepared_writes(model: Metamodel, count: int) -> Sequence[ComposedWrite]:
 
 
 def _flush_of(entities: int, writes: int) -> Seam:
-    """One ``finalize`` over ``writes`` prepared writes against ``entities``.
+    """One flush's planning over ``writes`` prepared writes against ``entities``.
 
     The planner, the buffer, and the request are built before the window, which
     is where a caller builds them: a planner is model-scoped and a Planning
@@ -121,11 +121,12 @@ def _flush_of(entities: int, writes: int) -> Seam:
         actor_identity=TEST_ACTOR_IDENTITY,
         transaction_instant=INSTANT,
         preference="optimistic",
-        composed_writes=tuple(_prepared_writes(model, writes)),
     )
+    prepared = tuple(_prepared_writes(model, writes))
 
     def run(sample: Callable[[], None]) -> None:
-        planner.finalize(request)
+        for stage in planner.plan_stages(prepared):
+            planner.settle_stage(stage, request)
         sample()
 
     return run

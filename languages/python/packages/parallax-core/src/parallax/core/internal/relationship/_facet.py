@@ -6,6 +6,7 @@ from types import MappingProxyType
 from typing import Final, Protocol, TypeGuard
 
 from parallax.core.internal.metamodel import (
+    AttributeIdentity,
     Cardinality,
     EntityIdentity,
     Metamodel,
@@ -18,6 +19,7 @@ from parallax.core.internal.metamodel._accepted import FacetKey, facet_of
 __all__ = [
     "FACET_KEY",
     "RELATIONSHIP_MODULE",
+    "EntityReference",
     "EntityRelationships",
     "RelationshipFacet",
     "RelationshipMetadata",
@@ -95,17 +97,23 @@ def is_back_reference(
 
 
 @dataclass(frozen=True, slots=True)
-class EntityRelationships:
-    """One Entity's compiled relationship record.
+class EntityReference:
+    """One reference an Entity's rows hold: ``attribute`` holds the primary
+    key of a row of ``target``, the Entity the relationship names."""
 
-    ``rank`` is the Entity's referential rank: every Entity whose foreign key it
-    holds ranks lower, so ascending rank is a safe insert order and descending
-    rank a safe delete order. Otherwise independent Entities, and the Entities
-    of a referential cycle, rank in canonical Entity order.
-    """
+    attribute: AttributeIdentity
+    target: EntityIdentity
+
+
+@dataclass(frozen=True, slots=True)
+class EntityRelationships:
+    """One Entity's compiled relationship record: the directions it declares,
+    and the references its rows hold, whichever side of each relationship
+    declared it and whichever ancestor holds it (`m-relationship` *Reference
+    direction*)."""
 
     directions: tuple[RelationshipMetadata, ...]
-    rank: int
+    references: tuple[EntityReference, ...]
 
 
 class RelationshipFacet(Protocol):
@@ -117,13 +125,13 @@ class RelationshipFacet(Protocol):
     Entity that declares no relationship answers an empty sequence. A known
     Entity's sequence preserves its local declaration order. There is no global
     enumeration and no separate reverse-pair lookup — a direction is reached by
-    its own Identity or through its Entity. ``referential_rank`` answers
-    :attr:`EntityRelationships.rank`, or ``None`` for an unknown Entity.
+    its own Identity or through its Entity. ``references`` answers
+    :attr:`EntityRelationships.references`, or ``None`` for an unknown Entity.
     """
 
     def relationship(self, identity: RelationshipIdentity) -> RelationshipMetadata | None: ...
     def relationships(self, entity: EntityIdentity) -> Sequence[RelationshipMetadata] | None: ...
-    def referential_rank(self, entity: EntityIdentity) -> int | None: ...
+    def references(self, entity: EntityIdentity) -> Sequence[EntityReference] | None: ...
 
 
 class _RelationshipFacet:
@@ -151,9 +159,9 @@ class _RelationshipFacet:
         record = self._by_entity.get(entity)
         return None if record is None else record.directions
 
-    def referential_rank(self, entity: EntityIdentity) -> int | None:
+    def references(self, entity: EntityIdentity) -> Sequence[EntityReference] | None:
         record = self._by_entity.get(entity)
-        return None if record is None else record.rank
+        return None if record is None else record.references
 
 
 def relationship_facet(

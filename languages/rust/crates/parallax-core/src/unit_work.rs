@@ -5,8 +5,9 @@ mod acquisition;
 mod ownership;
 mod planning;
 mod preparation;
+mod write_order;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::task::{Poll, Waker};
 
 use crate::concurrency::{Concurrency, VersionSource};
@@ -27,9 +28,10 @@ use crate::version::Version;
 
 pub(crate) use crate::temporal_write::TEMPORAL_CONFLICT;
 pub(crate) use acquisition::AcquisitionSpan;
-use ownership::WriteOwnership;
+use ownership::{FlushContinuation, WriteOwnership};
 pub(crate) use planning::{PlanEntry, WriteGroup, WritePlan};
 use preparation::{address, assignments, opening, replacement};
+use write_order::{FlushStage, WriteActions, WritePositions};
 
 /// The value a source-backed write was handed: the root and read or
 /// insertion that published it, a row holding at least its key and the
@@ -203,12 +205,14 @@ enum WriteAuthority {
     /// from the version this attempt's writes left a versioned row at; the
     /// insertion itself, and a write of an unversioned row, start from none.
     InsertionAuthorized(InsertionAuthority, Option<Version>),
-    /// The version its caller states the object stands at, which never
-    /// changes: no read or completed write of this attempt replaces it.
+    /// The version its caller states the object stands at: no read of this
+    /// attempt replaces it, and only an earlier stage of the write's own
+    /// flush carries it on, to the version that stage left.
     VersionConditioned(Version),
     /// The Transaction-Time start its caller states a temporal object's
     /// current milestone stands at where the write's window starts, which
-    /// never changes either.
+    /// never changes: a claim's condition records where an earlier stage of
+    /// its flush continued it.
     TxStartConditioned(Timestamp),
 }
 
@@ -258,10 +262,10 @@ impl WriteAuthority {
     }
 }
 
-/// What a buffered write does to its object's row, which decides its
-/// mutation phase.
+/// What a buffered write does to its object's row, which decides the
+/// batches it can join.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Change {
+enum WriteKind {
     Insert,
     /// Assigns members: a temporal object's amendment or replacement.
     Update,
@@ -273,7 +277,7 @@ enum Change {
 struct PendingWrite {
     /// The only holder of the object's entity and key.
     key: ObjectKey,
-    change: Change,
+    kind: WriteKind,
     /// The member the write's gate compares: the version member, or a
     /// temporal object's Transaction-Time start.
     gate: Option<MemberPosition>,
@@ -285,15 +289,14 @@ struct PendingWrite {
     /// The lineage an insertion of a temporal entity opens, which planning
     /// stamps at the attempt's Transaction Instant.
     opens: Option<NewLineage>,
-    /// Whether the write keeps a statement of its own, in its authored
-    /// place, whatever its neighbours, for how it was admitted: a
-    /// reinsertion, which follows every write authored before it, or a
-    /// write of a non-temporal object its insertion authorized.
-    barrier: bool,
+    /// Whether the write is a write of a non-temporal object its insertion
+    /// authorized that does not fold into that insertion's insert, which
+    /// keeps a statement of its own whatever its neighbours.
+    authorized_by_insertion: bool,
     /// Whether the write is an update assigning a member of a unique key
     /// other than the primary key, whose value one object may hand another,
-    /// so that it keeps its authored place as a barrier does.
-    hands_unique_value: bool,
+    /// so that it keeps its authored place among the updates of its batch.
+    assigns_unique_key: bool,
     /// What the composed writes of a temporal object do to it, and the
     /// milestones they observed; for an insertion of a temporal entity,
     /// what the writes it authorized do to its pending opening, where any.
@@ -326,11 +329,14 @@ struct Retained {
 
 /// A stated target's condition: the milestone holding its window's start,
 /// its current one on a Transaction-Time-only object, stands at the
-/// Transaction-Time start its caller states.
+/// Transaction-Time start its caller states, or at the instant `continued`
+/// names where an earlier stage of the flush replaced the stated milestone
+/// and opened its successors then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Condition {
     window: Option<TemporalInterval>,
     start: Timestamp,
+    continued: Option<Timestamp>,
 }
 
 impl Condition {
@@ -342,6 +348,12 @@ impl Condition {
             (Some(window), Some(valid)) => valid.contains(window.start()),
             _ => true,
         }
+    }
+
+    /// Whether a milestone standing at the Transaction-Time start `found`
+    /// meets the condition.
+    fn holds(self, found: Timestamp) -> bool {
+        found == self.start || Some(found) == self.continued
     }
 }
 
@@ -359,7 +371,9 @@ struct Held {
 /// authorized or its caller stated, whether an insertion authorized it, so
 /// that it starts at that insertion's anchor, the Transaction-Time start a
 /// stated target's caller requires of the milestone holding the window's
-/// start, and the intervals of each milestone its source holds.
+/// start, the instant that milestone's successors start at where an
+/// earlier stage of the flush replaced it, and the intervals of each
+/// milestone its source holds.
 #[derive(Debug, Clone, PartialEq)]
 struct Claim {
     window: Option<TemporalInterval>,
@@ -367,6 +381,7 @@ struct Claim {
     scope: Option<ObjectStateKey>,
     anchored: bool,
     condition: Option<Timestamp>,
+    continued: Option<Timestamp>,
     held: Vec<TemporalIntervals>,
 }
 
@@ -442,15 +457,19 @@ impl Claim {
 }
 
 impl TemporalChange {
-    /// This change followed by `later`'s, its observations after this
-    /// one's; none where a write of `later` does not compose after one of
-    /// this change.
-    fn followed_by(&self, later: &Self) -> Option<Self> {
-        let admitted = later
+    /// Whether every write of `later` composes after every write of this
+    /// change.
+    fn admits(&self, later: &Self) -> bool {
+        later
             .claims
             .iter()
-            .all(|arriving| self.claims.iter().all(|held| held.admits(arriving)));
-        admitted.then(|| {
+            .all(|arriving| self.claims.iter().all(|held| held.admits(arriving)))
+    }
+
+    /// This change followed by `later`'s, its observations after this
+    /// one's.
+    fn then(&self, later: &Self) -> Self {
+        {
             let held = self
                 .held
                 .iter()
@@ -473,7 +492,7 @@ impl TemporalChange {
                     .cloned()
                     .collect(),
             }
-        })
+        }
     }
 
     /// The distinct conditions the change's stated targets require, in the
@@ -486,6 +505,7 @@ impl TemporalChange {
                 claim.condition.map(|start| Condition {
                     window: claim.window,
                     start,
+                    continued: claim.continued,
                 })
             })
             .fold(Vec::new(), |mut conditions, condition| {
@@ -496,11 +516,11 @@ impl TemporalChange {
             })
     }
 
-    fn change(&self) -> Change {
+    fn kind(&self) -> WriteKind {
         if self.transform.destroys() {
-            Change::Delete
+            WriteKind::Delete
         } else {
-            Change::Update
+            WriteKind::Update
         }
     }
 
@@ -571,19 +591,30 @@ struct Observed {
 }
 
 impl PendingWrite {
-    fn keeps_place(&self) -> bool {
-        self.barrier || self.hands_unique_value
+    fn keeps_own_statement(&self) -> bool {
+        self.authorized_by_insertion || self.assigns_unique_key
     }
 
-    /// Whether the write removes any of its object: an insertion, which no
-    /// longer stands once a later one is admitted, a deletion, or a
-    /// temporal change destroying some of the coverage it reaches.
-    fn removes_any(&self) -> bool {
-        self.change != Change::Update
+    /// Whether the write inserts rows of its own, rather than only the
+    /// successors a write of existing coverage opens.
+    fn inserts(&self) -> bool {
+        self.kind == WriteKind::Insert
+    }
+
+    /// Whether the write writes existing state: every write but an
+    /// insertion does, and so does a Bitemporal opening whose composed
+    /// writes reach stored coverage past its window.
+    fn writes_existing(&self) -> bool {
+        self.kind != WriteKind::Insert
             || self
-                .temporal
-                .as_ref()
-                .is_some_and(|temporal| temporal.transform.destroys_any())
+                .opens
+                .and_then(NewLineage::valid)
+                .zip(
+                    self.temporal
+                        .as_ref()
+                        .and_then(|change| change.transform.window()),
+                )
+                .is_some_and(|(opened, reach)| reach.end() > opened.end())
     }
 
     /// Whether the write assigns `member`, through its row or its
@@ -595,20 +626,21 @@ impl PendingWrite {
         )
     }
 
-    /// Whether `next` joins this write's membership when it follows it: two
-    /// updates or deletions of one non-temporal entity and one shape,
-    /// neither of which is a barrier or starts from a version.
+    /// Whether `next` collapses with this write when it follows it in one
+    /// batch: two updates or deletions of one non-temporal entity and one
+    /// shape, neither of which keeps a statement of its own or starts from a
+    /// version.
     fn collapses_with(&self, next: &Self) -> bool {
         let collapsible = |write: &Self| {
-            !write.keeps_place()
-                && write.change != Change::Insert
+            !write.keeps_own_statement()
+                && write.kind != WriteKind::Insert
                 && write.temporal.is_none()
                 && write.authority.version().is_none()
         };
         collapsible(self)
             && collapsible(next)
             && self.key.entity() == next.key.entity()
-            && self.change == next.change
+            && self.kind == next.kind
             && self.gate == next.gate
             && self.row.members() == next.row.members()
     }
@@ -624,8 +656,9 @@ enum Verb {
 /// How an admitted write joins what the buffer holds for its object.
 #[derive(Debug)]
 enum Join {
-    /// It opens a pending write of its own.
-    Open,
+    /// It opens a pending write of its own, with the change it makes of a
+    /// temporal object's coverage where it edits a still-pending opening.
+    Open(Option<TemporalChange>),
     /// It deletes an object whose insertion is still pending, or destroys
     /// all of the coverage that insertion opens, which cancels that
     /// insertion.
@@ -636,10 +669,21 @@ enum Join {
     Supersede(usize),
     /// It deletes an object whose deletion is already pending.
     Repeat(usize),
-    /// It composes after the pending write of the temporal object it
+    /// It composes after the latest pending write of the temporal object it
     /// writes, or the pending opening of the insertion that authorized it,
-    /// the two becoming this change.
-    Compose(usize, TemporalChange),
+    /// the two becoming the first change; the second is its own, which it
+    /// keeps where it stays apart.
+    Compose(usize, TemporalChange, TemporalChange),
+}
+
+/// Where an admitted write and the pending write it combines with go: the
+/// combination at the pending write's place, the combination at the
+/// arriving write's own place, or both writes apart, each at its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    First,
+    Second,
+    Both,
 }
 
 /// A write judged and ready to join the buffer, beside what a write under
@@ -724,7 +768,7 @@ impl Standing {
     fn removed_by(&mut self, write: &PendingWrite, edits_opening: bool) -> bool {
         let window = self.lineage.and_then(NewLineage::valid);
         let (Some(window), Some(temporal)) = (window, &write.temporal) else {
-            return write.change == Change::Delete && !edits_opening;
+            return write.kind == WriteKind::Delete && !edits_opening;
         };
         // A write of the pending opening reaches all of it, and one a read
         // authorized only the rows it holds.
@@ -753,9 +797,10 @@ impl Standing {
 
 /// One writable attempt's buffered writes, in the order their verbs admitted
 /// them, with the insertions still standing, every object an insertion of
-/// this attempt opened, what its completed writes left, how many changes
-/// flushes took from the buffer and how many of those completed, and the
-/// source writes waiting for the changes in flight to complete.
+/// this attempt opened, what its completed writes left, the later stages of
+/// the flush in flight and what its completed stages advanced, how many
+/// changes flushes took from the buffer and how many of those completed,
+/// and the source writes waiting for the changes in flight to complete.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
@@ -766,12 +811,44 @@ pub(crate) struct UnitOfWork {
     /// key, from which every question about an object's pending writes is
     /// answered.
     by_object: HashMap<FamilyKey, Vec<usize>>,
+    /// What each slot performs and follows, and where, built by the first
+    /// write of an object that a write authored since separates from the
+    /// object's latest one, and kept current from then on: most buffers
+    /// never build it. Object identity is `by_object`'s.
+    order: Option<SlotOrder>,
     standing: HashMap<ObjectKey, Standing>,
     opened: HashSet<ObjectKey>,
     ownership: WriteOwnership,
+    staged: VecDeque<FlushStage<PendingWrite>>,
+    continuation: Option<FlushContinuation>,
     planned: u64,
     changes: u64,
     waiting: Vec<Waker>,
+}
+
+/// The actions of each buffer slot, a vacated one's none, and where the
+/// slots performing and following each action stand.
+#[derive(Debug, Default)]
+struct SlotOrder {
+    actions: Vec<WriteActions>,
+    positions: WritePositions,
+}
+
+impl SlotOrder {
+    /// The order of every slot of `pending`, a buffer of `entity`'s model.
+    fn over(entity: EntityMetadata<'_>, pending: &[Option<PendingWrite>]) -> Self {
+        pending
+            .iter()
+            .enumerate()
+            .fold(Self::default(), |mut order, (position, slot)| {
+                let actions = slot.as_ref().map_or_else(WriteActions::default, |write| {
+                    WriteActions::of(entity.entity_by_id(write.key.entity()), write)
+                });
+                order.positions.add(position, &actions);
+                order.actions.push(actions);
+                order
+            })
+    }
 }
 
 impl UnitOfWork {
@@ -780,9 +857,12 @@ impl UnitOfWork {
             attempt,
             pending: Vec::new(),
             by_object: HashMap::new(),
+            order: None,
             standing: HashMap::new(),
             opened: HashSet::new(),
             ownership: WriteOwnership::default(),
+            staged: VecDeque::new(),
+            continuation: None,
             planned: 0,
             changes: 0,
             waiting: Vec::new(),
@@ -819,18 +899,27 @@ impl UnitOfWork {
     }
 
     /// Buffers `write`, of the object `family` names, after every write
-    /// pending.
-    fn push(&mut self, family: FamilyKey, write: PendingWrite) {
-        self.by_object
-            .entry(family)
-            .or_default()
-            .push(self.pending.len());
+    /// pending. `entity` is any entity of the buffer's model.
+    fn push(&mut self, entity: EntityMetadata<'_>, family: FamilyKey, write: PendingWrite) {
+        let position = self.pending.len();
+        self.by_object.entry(family).or_default().push(position);
+        if let Some(order) = &mut self.order {
+            let actions = WriteActions::of(entity.entity_by_id(write.key.entity()), &write);
+            order.positions.add(position, &actions);
+            order.actions.push(actions);
+        }
         self.pending.push(Some(write));
     }
 
-    /// Empties the slot at `position`, a write of the object `family` names.
-    fn vacate(&mut self, family: &FamilyKey, position: usize) {
-        self.pending[position] = None;
+    /// Takes the write at `position`, of the object `family` names, out of
+    /// its slot, which it leaves empty.
+    fn take(&mut self, family: &FamilyKey, position: usize) -> PendingWrite {
+        let write = self.pending[position].take();
+        let write = write.unwrap_or_else(|| unreachable!("the index holds only live slots"));
+        if let Some(order) = &mut self.order {
+            let actions = std::mem::take(&mut order.actions[position]);
+            order.positions.remove(position, &actions);
+        }
         let positions = self.by_object.get_mut(family);
         let positions =
             positions.unwrap_or_else(|| unreachable!("the index holds every live slot"));
@@ -840,14 +929,70 @@ impl UnitOfWork {
         }
         if self.by_object.is_empty() {
             self.pending.clear();
+            self.order = None;
+        }
+        write
+    }
+
+    /// Empties the slot at `position`, a write of the object `family` names.
+    fn vacate(&mut self, family: &FamilyKey, position: usize) {
+        drop(self.take(family, position));
+    }
+
+    /// Keeps the order of the slot at `position` current once its write was
+    /// rewritten in place. `entity` is any entity of the buffer's model.
+    fn rewritten(&mut self, entity: EntityMetadata<'_>, position: usize) {
+        if let Some(order) = &mut self.order {
+            let write = self.pending[position].as_ref();
+            let write = write.unwrap_or_else(|| unreachable!("the index holds only live slots"));
+            let actions = WriteActions::of(entity.entity_by_id(write.key.entity()), write);
+            order.positions.remove(position, &order.actions[position]);
+            order.positions.add(position, &actions);
+            order.actions[position] = actions;
         }
     }
 
-    /// Every buffered write, in the order their verbs admitted them, leaving
-    /// the buffer empty.
-    fn drain(&mut self) -> impl Iterator<Item = PendingWrite> + '_ {
+    /// Where `arriving` and its object's latest pending write, at
+    /// `position`, go once combined: at `position` where `arriving` need
+    /// follow no write authored since, at `arriving`'s own place where no
+    /// write authored since had to follow the one at `position`, and apart
+    /// otherwise. `entity` is `arriving`'s.
+    fn placement(
+        &mut self,
+        entity: EntityMetadata<'_>,
+        position: usize,
+        arriving: &PendingWrite,
+    ) -> Place {
+        if self.pending.iter().rposition(Option::is_some) == Some(position) {
+            return Place::First;
+        }
+        let pending = &self.pending;
+        let order = self
+            .order
+            .get_or_insert_with(|| SlotOrder::over(entity, pending));
+        let authored_since = |latest: Option<usize>| latest.is_some_and(|latest| latest > position);
+        if !authored_since(
+            order
+                .positions
+                .last_performer(WriteActions::of(entity, arriving).follows()),
+        ) {
+            Place::First
+        } else if !authored_since(
+            order
+                .positions
+                .last_follower(order.actions[position].performs()),
+        ) {
+            Place::Second
+        } else {
+            Place::Both
+        }
+    }
+
+    /// Every buffered write, by its slot, leaving the buffer empty.
+    fn drain(&mut self) -> Vec<Option<PendingWrite>> {
         self.by_object.clear();
-        self.pending.drain(..).flatten()
+        self.order = None;
+        std::mem::take(&mut self.pending)
     }
 
     /// The count of completed changes while no change a flush took is still
@@ -932,23 +1077,18 @@ impl UnitOfWork {
         );
         self.opened.insert(key.clone());
         let family = key.family(entity);
-        // A pending write removing any of the object, of its stored rows or
-        // of an earlier insertion's opening, makes this a reinsertion.
-        let barrier = self
-            .writes_of(&family)
-            .any(|(_, pending)| pending.removes_any());
         let write = PendingWrite {
             key,
-            change: Change::Insert,
+            kind: WriteKind::Insert,
             gate: None,
             row: row.clone().without(|member| !written.contains(member)),
             authority: WriteAuthority::InsertionAuthorized(authority, None),
             opens: lineage,
-            barrier,
-            hands_unique_value: false,
+            authorized_by_insertion: false,
+            assigns_unique_key: false,
             temporal: None,
         };
-        self.push(family, write);
+        self.push(entity, family, write);
         Ok((row, authority))
     }
 
@@ -1008,7 +1148,7 @@ impl UnitOfWork {
             }
         };
         let Some(KeyedChange {
-            change,
+            kind,
             effect,
             window,
         }) = judged
@@ -1024,6 +1164,7 @@ impl UnitOfWork {
                     scope,
                     anchored: matches!(authority, WriteAuthority::InsertionAuthorized(..)),
                     condition: authority.stated_start(),
+                    continued: None,
                     held: held
                         .iter()
                         .filter_map(|held| held.row.intervals().copied())
@@ -1047,13 +1188,13 @@ impl UnitOfWork {
             participates: authority.is_conditioned() && gate.is_none(),
             write: PendingWrite {
                 key,
-                change,
+                kind,
                 gate,
                 row,
                 authority,
                 opens: None,
-                barrier: false,
-                hands_unique_value: false,
+                authorized_by_insertion: false,
+                assigns_unique_key: false,
                 temporal,
             },
             proved_at: None,
@@ -1198,7 +1339,7 @@ impl UnitOfWork {
                 asked: Stamp::now(),
             })));
         }
-        self.apply(family, prepared.write, join);
+        self.apply(prepared.entity, family, prepared.write, join);
         Ok(Buffered::Joined)
     }
 
@@ -1210,7 +1351,7 @@ impl UnitOfWork {
     fn stands_in(&self, family: &FamilyKey, write: &PendingWrite) -> bool {
         self.writes_of(family)
             .map(|(_, pending)| pending)
-            .filter(|pending| pending.key == write.key && pending.change != Change::Insert)
+            .filter(|pending| pending.key == write.key && pending.kind != WriteKind::Insert)
             .any(|pending| match (&pending.temporal, &write.temporal) {
                 (Some(pending), Some(arriving)) => pending.claims.iter().any(|held| {
                     arriving
@@ -1402,20 +1543,20 @@ impl UnitOfWork {
     /// read authorized is refused beside a pending insertion of its family's
     /// key, except on a Bitemporal object, whose read changes the stored
     /// coverage beside the opening.
+    ///
+    /// A write is judged against every pending write of its object, and
+    /// joins only the object's latest: where a write of the object stands
+    /// after the one it would join, it opens a write of its own. A repeated
+    /// destruction adds nothing at its first's place, and a destruction its
+    /// insertion authorized of a Non-Temporal or Transaction-Time-only
+    /// object still cancels the pending insertion.
     fn join(
         &self,
         entity: EntityMetadata<'_>,
         family: &FamilyKey,
         write: &PendingWrite,
     ) -> Result<Join, Error> {
-        let already_claimed = || {
-            refusal(
-                "write-evidence-already-claimed",
-                entity,
-                &write.key,
-                "is already claimed by a pending write this one cannot join",
-            )
-        };
+        let already_claimed = || already_claimed(entity, &write.key);
         if write.authority.is_conditioned() && self.opened.contains(&write.key) {
             return Err(refusal(
                 "write-evidence-inserted",
@@ -1434,38 +1575,106 @@ impl UnitOfWork {
                  cannot join: write the inserted row through the inserted object",
             ));
         }
+        let latest = self
+            .writes_of(family)
+            .next_back()
+            .map(|(position, _)| position);
+        let object = self
+            .writes_of(family)
+            .filter(|(_, pending)| pending.key == write.key);
+        let opening = write.authority.insertion().and_then(|insertion| {
+            object.clone().find(|(_, pending)| {
+                pending.kind == WriteKind::Insert
+                    && pending.authority.insertion() == Some(insertion)
+            })
+        });
+        if let Some(temporal) = &write.temporal {
+            return self.join_temporal(entity, family, write, temporal, opening);
+        }
+        let rival = object.clone().any(|(_, pending)| {
+            pending.kind != WriteKind::Insert
+                && pending.authority.version() != write.authority.version()
+                && (pending.authority.is_conditioned() || write.authority.is_conditioned())
+        });
+        if rival {
+            return Err(already_claimed());
+        }
+        match (opening, write.kind) {
+            (Some((index, _)), WriteKind::Delete) => return Ok(Join::CancelOpening(index)),
+            (Some((index, _)), WriteKind::Update) if Some(index) == latest => {
+                return Ok(Join::Overlay(index));
+            }
+            _ => {}
+        }
+        let held = object.clone().rfind(|(_, pending)| {
+            pending.kind != WriteKind::Insert
+                && pending.authority.version() == write.authority.version()
+        });
+        match (
+            held.map(|(index, pending)| (index, pending.kind)),
+            write.kind,
+        ) {
+            (None, _) => Ok(Join::Open(None)),
+            (Some((index, WriteKind::Delete)), WriteKind::Delete) => Ok(Join::Repeat(index)),
+            (Some((_, WriteKind::Delete)), _) | (Some(_), WriteKind::Insert) => {
+                Err(already_claimed())
+            }
+            (Some((index, _)), _) if Some(index) != latest => Ok(Join::Open(None)),
+            (Some((index, _)), WriteKind::Update) => Ok(Join::Overlay(index)),
+            (Some((index, _)), WriteKind::Delete) => Ok(Join::Supersede(index)),
+        }
+    }
+
+    /// How `write`, of a temporal object, joins what the buffer holds for
+    /// it, its `opening` the pending insertion that authorized it where one
+    /// is pending: as [`Self::join`] says, its change judged against every
+    /// other pending write of its object and the opening.
+    fn join_temporal(
+        &self,
+        entity: EntityMetadata<'_>,
+        family: &FamilyKey,
+        write: &PendingWrite,
+        temporal: &TemporalChange,
+        opening: Option<(usize, &PendingWrite)>,
+    ) -> Result<Join, Error> {
+        let latest = self
+            .writes_of(family)
+            .next_back()
+            .map(|(position, _)| position);
         let mut object = self
             .writes_of(family)
             .filter(|(_, pending)| pending.key == write.key);
-        if let Some(temporal) = &write.temporal {
-            // Only a write its insertion authorized edits that insertion's
-            // pending opening; one a read authorized changes the stored
-            // coverage beside it, and an opening whose insertion no longer
-            // stands takes no write at all.
-            let held = write
-                .authority
-                .insertion()
-                .and_then(|insertion| {
-                    object.clone().find(|(_, pending)| {
-                        pending.change == Change::Insert
-                            && pending.authority.insertion() == Some(insertion)
-                    })
-                })
-                .or_else(|| object.rfind(|(_, pending)| pending.change != Change::Insert));
-            let Some((index, pending)) = held else {
-                return Ok(Join::Open);
-            };
-            let opening = pending.opens;
-            let arriving = temporal.clone().editing(pending.temporal.as_ref(), opening);
-            let composed = match &pending.temporal {
-                Some(held) => held.followed_by(&arriving),
-                // Only a pending opening holds no change yet.
-                None => Some(arriving),
-            }
-            .ok_or_else(already_claimed)?;
-            let window = opening.and_then(NewLineage::valid);
-            let cancels = pending.change == Change::Insert
-                && composed.transform.successors(window).is_empty()
+        // Only a write its insertion authorized edits that insertion's
+        // pending opening; one a read authorized changes the stored
+        // coverage beside it, and an opening whose insertion no longer
+        // stands takes no write at all.
+        let arriving = opening.map_or_else(
+            || temporal.clone(),
+            |(_, pending)| {
+                temporal
+                    .clone()
+                    .editing(pending.temporal.as_ref(), pending.opens)
+            },
+        );
+        let admitted = object
+            .clone()
+            .filter(|(_, pending)| pending.kind != WriteKind::Insert)
+            .chain(opening)
+            .filter_map(|(_, pending)| pending.temporal.as_ref())
+            .all(|held| held.admits(&arriving));
+        if !admitted {
+            return Err(already_claimed(entity, &write.key));
+        }
+        let removes_whole =
+            entity.temporality() != Temporality::Bitemporal && arriving.transform.destroys();
+        let folds = |index: usize| Some(index) == latest || removes_whole;
+        if let Some((index, pending)) = opening.filter(|&(index, _)| folds(index)) {
+            let composed = pending
+                .temporal
+                .as_ref()
+                .map_or_else(|| arriving.clone(), |held| held.then(&arriving));
+            let window = pending.opens.and_then(NewLineage::valid);
+            let cancels = composed.transform.successors(window).is_empty()
                 && window.is_none_or(|window| {
                     composed
                         .transform
@@ -1475,34 +1684,19 @@ impl UnitOfWork {
             return Ok(if cancels {
                 Join::CancelOpening(index)
             } else {
-                Join::Compose(index, composed)
+                Join::Compose(index, composed, arriving)
             });
         }
-        let rival = object.clone().any(|(_, pending)| {
-            pending.change != Change::Insert
-                && pending.authority.version() != write.authority.version()
-                && (pending.authority.is_conditioned() || write.authority.is_conditioned())
-        });
-        if rival {
-            return Err(already_claimed());
-        }
-        let held = object.rfind(|(_, pending)| {
-            pending.change == Change::Insert
-                || pending.authority.version() == write.authority.version()
-        });
-        match (
-            held.map(|(index, pending)| (index, pending.change)),
-            write.change,
-        ) {
-            (None, _) => Ok(Join::Open),
-            (Some((index, Change::Insert)), Change::Delete) => Ok(Join::CancelOpening(index)),
-            (Some((index, Change::Insert | Change::Update)), Change::Update) => {
-                Ok(Join::Overlay(index))
+        Ok(match object.next_back() {
+            Some((index, pending))
+                if Some(index) == latest && pending.kind != WriteKind::Insert =>
+            {
+                let held = pending.temporal.as_ref();
+                let held = held.unwrap_or_else(|| unreachable!("a temporal write composes"));
+                Join::Compose(index, held.then(&arriving), arriving)
             }
-            (Some((index, Change::Update)), Change::Delete) => Ok(Join::Supersede(index)),
-            (Some((index, Change::Delete)), Change::Delete) => Ok(Join::Repeat(index)),
-            (Some(_), _) => Err(already_claimed()),
-        }
+            _ => Join::Open(Some(arriving)),
+        })
     }
 
     /// Whether `write` is a write a read authorized, of an object that is
@@ -1519,74 +1713,69 @@ impl UnitOfWork {
         ) && entity.temporality() != Temporality::Bitemporal
             && self
                 .writes_of(family)
-                .any(|(_, pending)| pending.change == Change::Insert)
+                .any(|(_, pending)| pending.kind == WriteKind::Insert)
     }
 
-    /// Buffers `write` as `join` says. A write that folds into a pending
-    /// one passes on its caller's condition, so a gated shortfall of the
-    /// folded write is that caller's failed precondition. The insertion of
-    /// the object stops standing once the writes buffered for it remove
-    /// everything it opened.
-    fn apply(&mut self, family: FamilyKey, write: PendingWrite, join: Join) {
-        let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
+    /// Buffers `write` as `join` says, at the place [`Self::placement`]
+    /// decides where it combines with a pending write. A write that folds
+    /// into a pending one passes on its caller's condition, so a gated
+    /// shortfall of the folded write is that caller's failed precondition.
+    /// A write of a non-temporal object its insertion authorized that does
+    /// not fold into that insertion's insert keeps a statement of its own.
+    /// The insertion of the object stops standing once the writes buffered
+    /// for it remove everything it opened.
+    fn apply(
+        &mut self,
+        entity: EntityMetadata<'_>,
+        family: FamilyKey,
+        write: PendingWrite,
+        join: Join,
+    ) {
         let key = write.key.clone();
         let edits_opening = matches!(
             join,
-            Join::Compose(index, _) if self.live(index).change == Change::Insert
+            Join::Compose(index, ..) if self.live(index).kind == WriteKind::Insert
         );
         let lapses = matches!(join, Join::CancelOpening(_))
             || self
                 .standing
                 .get_mut(&key)
                 .is_some_and(|standing| standing.removed_by(&write, edits_opening));
-        let change = write.change;
-        let fold = |pending: &mut PendingWrite, authority: WriteAuthority| {
-            pending.barrier |= authorized;
-            if authority.is_conditioned() {
-                pending.authority = authority;
-            }
+        let apart = |write: PendingWrite, change: Option<TemporalChange>| PendingWrite {
+            authorized_by_insertion: matches!(
+                write.authority,
+                WriteAuthority::InsertionAuthorized(..)
+            ) && write.temporal.is_none(),
+            temporal: change.or(write.temporal),
+            ..write
         };
         match join {
-            Join::Open => {
-                if change == Change::Update
+            Join::Open(change) => {
+                let assigns_nothing = write.kind == WriteKind::Update
                     && write.temporal.is_none()
                     && write.authority.version().is_none()
-                    && write.row.present().next().is_none()
-                {
-                    return;
-                }
-                self.push(
-                    family,
-                    PendingWrite {
-                        barrier: authorized && write.temporal.is_none(),
-                        ..write
-                    },
-                );
-            }
-            Join::CancelOpening(index) => self.vacate(&family, index),
-            Join::Overlay(index) => {
-                let pending = self.live_mut(index);
-                follow(&mut pending.row, &write.row);
-                if pending.change != Change::Insert {
-                    fold(pending, write.authority);
+                    && write.row.present().next().is_none();
+                if !assigns_nothing {
+                    self.push(entity, family, apart(write, change));
                 }
             }
-            Join::Supersede(index) => {
-                let pending = self.live_mut(index);
-                (pending.change, pending.gate, pending.row) = (write.change, write.gate, write.row);
-                fold(pending, write.authority);
-            }
+            Join::CancelOpening(index) => self.cancel_opening(&family, index),
             Join::Repeat(index) => {
                 if write.authority.is_conditioned() {
                     self.live_mut(index).authority = write.authority;
                 }
             }
-            Join::Compose(index, composed) => {
-                let pending = self.live_mut(index);
-                if pending.change != Change::Insert {
-                    pending.change = composed.change();
-                }
-                pending.temporal = Some(composed);
+            Join::Overlay(index) => {
+                let own = apart(write, None);
+                self.combine_at(entity, family, index, own, Combination::Overlay);
+            }
+            Join::Supersede(index) => {
+                let own = apart(write, None);
+                self.combine_at(entity, family, index, own, Combination::Supersede);
+            }
+            Join::Compose(index, composed, arriving) => {
+                let own = apart(write, Some(arriving));
+                self.combine_at(entity, family, index, own, Combination::Compose(composed));
             }
         }
         if lapses {
@@ -1594,12 +1783,57 @@ impl UnitOfWork {
         }
     }
 
+    /// Combines `arriving` with its object's latest pending write, at
+    /// `position`, as `combination` says, at the place
+    /// [`Self::placement`] decides, or buffers it apart after it.
+    fn combine_at(
+        &mut self,
+        entity: EntityMetadata<'_>,
+        family: FamilyKey,
+        position: usize,
+        arriving: PendingWrite,
+        combination: Combination,
+    ) {
+        match self.placement(entity, position, &arriving) {
+            Place::Both => self.push(entity, family, arriving),
+            Place::First => {
+                combine(self.live_mut(position), arriving, combination);
+                self.rewritten(entity, position);
+            }
+            Place::Second => {
+                let mut pending = self.take(&family, position);
+                combine(&mut pending, arriving, combination);
+                self.push(entity, family, pending);
+            }
+        }
+    }
+
+    /// Drops the pending insertion at `position`, with every write of its
+    /// object standing apart after it, each of which its insertion
+    /// authorized.
+    fn cancel_opening(&mut self, family: &FamilyKey, position: usize) {
+        let key = self.live(position).key.clone();
+        let cancelled: Vec<usize> = self
+            .writes_of(family)
+            .filter(|&(slot, write)| slot >= position && write.key == key)
+            .map(|(slot, _)| slot)
+            .collect();
+        for slot in cancelled {
+            self.vacate(family, slot);
+        }
+    }
+
     /// Records a Write Group the flush completed, once every one of its
     /// steps met its count, even where its writes needed none: what each
-    /// of its writes published.
+    /// of its writes published, and, while a later stage of the flush is to
+    /// settle, what it advanced and opened for that stage to continue
+    /// from.
     pub(crate) fn completed(&mut self, group: &WriteGroup) {
         self.changes += group.write_count() as u64;
         self.ownership.complete(group.effects());
+        if let Some(continuation) = &mut self.continuation {
+            continuation.record(group.effects(), group.openings());
+        }
         if self.settled().is_some() {
             self.wake();
         }
@@ -1641,7 +1875,7 @@ fn pinned(entity: EntityMetadata<'_>, pin: Option<TemporalPin>) -> Result<(), Er
 /// beside the object's key, and the Valid-Time window it does it over.
 #[derive(Debug)]
 pub struct KeyedChange {
-    change: Change,
+    kind: WriteKind,
     effect: SegmentEffect,
     window: Option<TemporalInterval>,
 }
@@ -1687,7 +1921,7 @@ fn keyed(
             let row = assignments(entity, payload)?;
             let assigns = row.present().next().is_some();
             assigns.then_some(KeyedChange {
-                change: Change::Update,
+                kind: WriteKind::Update,
                 effect: SegmentEffect::Assign(row),
                 window,
             })
@@ -1697,7 +1931,7 @@ fn keyed(
             family_judged(entity, Some(&payload), key_name)?;
             let row = replacement(entity, &key, payload)?;
             Some(KeyedChange {
-                change: Change::Update,
+                kind: WriteKind::Update,
                 effect: SegmentEffect::Replace(row),
                 window,
             })
@@ -1705,7 +1939,7 @@ fn keyed(
         WriteIntent::Delete | WriteIntent::Terminate => {
             family_judged(entity, None, key_name)?;
             Some(KeyedChange {
-                change: Change::Delete,
+                kind: WriteKind::Delete,
                 effect: SegmentEffect::Destroy,
                 window,
             })
@@ -1802,10 +2036,55 @@ fn family_judged(
     judge_write(entity, names.as_deref())
 }
 
-/// Whether `left` and `right` name one object by their family's key.
-/// `entity` is any entity of their model.
-fn same_family_object(entity: EntityMetadata<'_>, left: &ObjectKey, right: &ObjectKey) -> bool {
-    left.values() == right.values() && left.family(entity) == right.family(entity)
+/// The refusal of a write of the object `key`, of `entity`, that a pending
+/// write of it already claims.
+fn already_claimed(entity: EntityMetadata<'_>, key: &ObjectKey) -> Error {
+    refusal(
+        "write-evidence-already-claimed",
+        entity,
+        key,
+        "is already claimed by a pending write this one cannot join",
+    )
+}
+
+/// How a pending write and a later write of its object become one: the
+/// later one's row overlaid on the pending one's, its row in place of it,
+/// or the temporal change the two compose into.
+#[derive(Debug)]
+enum Combination {
+    Overlay,
+    Supersede,
+    Compose(TemporalChange),
+}
+
+/// `pending` combined with `arriving`, a later write of its object, as
+/// `combination` says.
+fn combine(pending: &mut PendingWrite, arriving: PendingWrite, combination: Combination) {
+    let fold = |pending: &mut PendingWrite, arriving: &PendingWrite| {
+        pending.authorized_by_insertion |= arriving.authorized_by_insertion;
+        if arriving.authority.is_conditioned() {
+            pending.authority = arriving.authority;
+        }
+    };
+    match combination {
+        Combination::Overlay => {
+            follow(&mut pending.row, &arriving.row);
+            if pending.kind != WriteKind::Insert {
+                fold(pending, &arriving);
+            }
+        }
+        Combination::Supersede => {
+            fold(pending, &arriving);
+            (pending.kind, pending.gate, pending.row) =
+                (arriving.kind, arriving.gate, arriving.row);
+        }
+        Combination::Compose(composed) => {
+            if pending.kind != WriteKind::Insert {
+                pending.kind = composed.kind();
+            }
+            pending.temporal = Some(composed);
+        }
+    }
 }
 
 fn refusal(code: &'static str, entity: EntityMetadata<'_>, key: &ObjectKey, why: &str) -> Error {
@@ -1911,11 +2190,30 @@ fn stated_start_failed(
     )
 }
 
+/// The failed precondition [`stated_start_failed`] describes, found in the
+/// coverage a flush read for the write: the write expected the one row
+/// standing at its caller's start and found none, which its write effect
+/// records as a gated statement's shortfall would.
+fn read_start_failed(
+    entity: EntityMetadata<'_>,
+    key: &ObjectKey,
+    stated: Timestamp,
+    valid_from: Option<Timestamp>,
+    found: Option<Timestamp>,
+) -> Error {
+    stated_start_failed(entity, key, stated, valid_from, found).with_write_effect(WriteEffect::new(
+        entity.identity().clone(),
+        Box::new([key.values().into()]),
+        1,
+        0,
+    ))
+}
+
 /// Holds `steps`, which own one affected-row count, to what they expect
 /// together, classifying a shortfall as their first step's authority and
 /// gate say: a gated step's is a detected concurrent write, which a later
-/// attempt may not meet. Several steps own one count only as a membership,
-/// whose steps classify alike.
+/// attempt may not meet. Several steps own one count only as a collapsed
+/// unit, whose steps classify alike.
 pub(crate) fn enforce(
     entity: EntityMetadata<'_>,
     steps: &[PlannedStep],

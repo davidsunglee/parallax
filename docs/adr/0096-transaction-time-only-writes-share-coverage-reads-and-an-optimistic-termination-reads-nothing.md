@@ -72,3 +72,7 @@ participation finds it cached
 [blind-write prevention](../research/reladomo/29-blind-write-prevention-for-deletes-and-terminates.md)).
 That is evidence that flush-time grouping of such writes is established
 practice, not the source of these semantics.
+
+*Superseded in part (2026-12, [ADR 0105](0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)):*
+a span's writes now belong to one Write Batch rather than one mutation phase,
+which also gives them one Entity and distinct objects.

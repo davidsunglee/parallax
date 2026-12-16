@@ -195,8 +195,8 @@ def test_a_baseline_equal_update_writes_literally_and_changes_its_claims_state()
 
     spent = _run(port, fn)
     writes = [call for call in port.calls if isinstance(call, WriteCall)]
-    assert [call.sql.split(" ", 1)[0] for call in writes] == ["insert", "update"]
-    update = writes[1]
+    assert [call.sql.split(" ", 1)[0] for call in writes] == ["update", "insert"]
+    update = writes[0]
     assert update.sql == UPDATE_SQL
     assert update.binds == (Decimal("10"), 2, 3, 1)
     assert spent.invalidated

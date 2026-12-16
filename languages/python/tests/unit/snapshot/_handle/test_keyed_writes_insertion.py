@@ -744,8 +744,9 @@ def test_removing_a_row_no_insertion_opened_leaves_the_insertions_standing() -> 
             Read(rows=[stored]),
             Write(times=2),
             Read(rows=[rewritten]),
+            Write(),
             Read(rows=[_balance_row(9, FIXED)]),
-            Write(times=2),
+            Write(),
         )
     )
 
@@ -762,8 +763,8 @@ def test_removing_a_row_no_insertion_opened_leaves_the_insertions_standing() -> 
         "insert",
         "update",
         "insert",
-        "update",
         "delete",
+        "update",
     ]
 
 

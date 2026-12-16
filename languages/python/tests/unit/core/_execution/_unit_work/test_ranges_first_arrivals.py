@@ -81,6 +81,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     admit,
     deferred_ranges,
+    plan_flush,
     plan_steps,
     settled_writes,
     write_admission,
@@ -124,14 +125,15 @@ def _plan(
     meta: Metamodel,
     ownership: TemporalWriteOwnership = NO_TEMPORAL_WRITE_OWNERSHIP,
 ) -> WritePlan:
-    return build_write_planner(bound_model(meta)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(meta)),
+        admission.composed_writes(),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=_instant(),
             preference="optimistic",
-            composed_writes=admission.composed_writes(),
             ownership=ownership,
-        )
+        ),
     )
 
 

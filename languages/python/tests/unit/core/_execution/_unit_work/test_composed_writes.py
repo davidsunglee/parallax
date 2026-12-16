@@ -69,9 +69,11 @@ from tests._support.planner_probes import (
     admit_licensed,
     admitted_writes,
     deferred_ranges,
+    plan_flush,
     plan_steps,
     settled_writes,
     source_registry,
+    write_admission,
 )
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import corpus_records, formed
@@ -145,13 +147,14 @@ def _write(
 
 
 def _plan(*writes: LicensedWrite[StateObserved]) -> WritePlan:
-    return build_write_planner(bound_model(_BALANCE)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(_BALANCE)),
+        admitted_writes(_BALANCE, writes),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-06-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=admitted_writes(_BALANCE, writes),
-        )
+        ),
     )
 
 
@@ -187,7 +190,7 @@ def test_terminations_through_two_observations_compose_to_destruction_alone() ->
     stale, current = _observation(_JAN, "100.00"), _observation(_MAR, "120.00")
     composed = admitted_writes(_BALANCE, [_write("terminate", stale), _write("terminate", current)])
     (write,) = composed
-    assert isinstance(write, ComposedTemporalWrite) and write.phase == "delete"
+    assert isinstance(write, ComposedTemporalWrite) and write.kind == "delete"
     steps = list(plan_steps(_plan(_write("terminate", stale), _write("terminate", current))))
     assert [type(step) for step in steps] == [PlannedClose, PlannedClose]
 
@@ -276,13 +279,14 @@ def test_a_bitemporal_write_carrying_no_temporal_observation_is_refused_as_unobs
     with raises_code(
         InternalError, WRITE_PLANNING_FAILED, match="requires the Temporal Observation"
     ):
-        build_write_planner(bound_model(model)).finalize(
+        plan_flush(
+            build_write_planner(bound_model(model)),
+            admitted_writes(model, [write]),
             WritePlanningRequest(
                 actor_identity=TEST_ACTOR_IDENTITY,
                 transaction_instant=instant_at("2024-06-01T00:00:00+00:00"),
                 preference="optimistic",
-                composed_writes=admitted_writes(model, [write]),
-            )
+            ),
         )
 
 
@@ -331,13 +335,14 @@ def test_two_observed_rectangles_bind_at_planning_when_they_cover_the_range() ->
             update(aug, "300.00", rectangle(jun, INFINITY, "200.00")),
         ],
     )
-    plan = build_write_planner(bound_model(model)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(model)),
+        writes,
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-10-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=writes,
-        )
+        ),
     )
     assert [type(step) for step in plan_steps(plan)] == [PlannedClose] * 2 + [PlannedInsert] * 3
     assert len(settled_writes(plan)) == 1
@@ -372,22 +377,16 @@ def _opened_rows(steps: Sequence[PlannedStep]) -> list[tuple[object, object, obj
 def test_a_read_corrects_its_stored_period_beside_an_independent_pending_opening() -> None:
     # Position 1 is stored over [January, June). The attempt read it at March,
     # then inserted an independent [August, December) and, while that insert is
-    # pending, corrected March to May through the read and August to September
-    # through the insertion. The opening opens its own two pieces; the
+    # pending, corrected August to September through the insertion and March
+    # to May through the read. The opening opens its own two pieces; the
     # correction closes the stored rectangle it observed and keeps its source.
     registry = source_registry(POSITION)
-    admission = WriteAdmission(POSITION, registry=registry)
+    admission = write_admission(POSITION, registry)
     identity = admission.admit_insert(
         admitted_write(
             _position_write("insertUntil", AUG, DEC, acctNum="N", value="300.00"), None, OBJECT
         ),
         insertion_advice=None,
-    )
-    source = ReadEvidence(OBJECT.entity, OBJECT, _PARTICIPATION, START)
-    admission.admit(
-        admitted_write(
-            _position_write("amendUntil", MAR, MAY, value="150.00"), START, OBJECT, source=source
-        ),
     )
     assert identity is not None
     admission.admit(
@@ -398,14 +397,21 @@ def test_a_read_corrects_its_stored_period_beside_an_independent_pending_opening
             insertion=identity,
         ),
     )
-    plan = build_write_planner(bound_model(POSITION)).finalize(
+    source = ReadEvidence(OBJECT.entity, OBJECT, _PARTICIPATION, START)
+    admission.admit(
+        admitted_write(
+            _position_write("amendUntil", MAR, MAY, value="150.00"), START, OBJECT, source=source
+        ),
+    )
+    plan = plan_flush(
+        build_write_planner(bound_model(POSITION)),
+        admission.composed_writes(),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-10-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=admission.composed_writes(),
             ownership=registry.planning_ownership(concluding=False),
-        )
+        ),
     )
     opening, correction = settled_writes(plan)
     assert not deferred_ranges(plan)
@@ -431,7 +437,8 @@ def test_a_read_corrects_its_stored_period_beside_an_independent_pending_opening
 
 
 # --------------------------------------------------------------------------- #
-# A destruction superseding an observed run executes where it was authored.    #
+# A destruction superseding an observed run takes the run's place where it    #
+# need follow nothing authored since.                                          #
 # --------------------------------------------------------------------------- #
 def _balance_key(balance_id: int) -> ObjectKey:
     return ObjectKey(_ENTITY, (("id", balance_id),))
@@ -484,22 +491,23 @@ def _closed(plan: WritePlan) -> list[tuple[object, ...]]:
 
 def _admission() -> tuple[WriteAdmission, SourceRegistry]:
     registry = source_registry(_BALANCE)
-    return WriteAdmission(_BALANCE, registry=registry), registry
+    return write_admission(_BALANCE, registry), registry
 
 
 def _admitted_plan(admission: WriteAdmission, registry: SourceRegistry) -> WritePlan:
-    return build_write_planner(bound_model(_BALANCE)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(_BALANCE)),
+        admission.composed_writes(),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-06-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=admission.composed_writes(),
             ownership=registry.planning_ownership(concluding=False),
-        )
+        ),
     )
 
 
-def test_a_superseding_destruction_follows_a_same_rank_destruction_authored_before_it() -> None:
+def test_a_superseding_destruction_takes_its_runs_place_before_a_later_destruction() -> None:
     first, other = _balance_observation(1), _balance_observation(3)
     admission, registry = _admission()
     for write in (
@@ -508,12 +516,12 @@ def test_a_superseding_destruction_follows_a_same_rank_destruction_authored_befo
         _observed_balance("terminate", first),
     ):
         admit_licensed(admission, write)
-    # Ordering keeps authored order among same-rank deletions, and the run's
-    # destruction was authored last.
-    assert _closed(_admitted_plan(admission, registry)) == [(3,), (1,)]
+    # The run's destruction follows nothing the other destruction does, so it
+    # runs at the run's place.
+    assert _closed(_admitted_plan(admission, registry)) == [(1,), (3,)]
 
 
-def test_a_superseding_destruction_after_a_reinsertion_executes_after_that_reinsertion() -> None:
+def test_a_superseding_destruction_runs_at_its_runs_place_before_a_later_reinsertion() -> None:
     admission, registry = _admission()
     stored = _balance_key(2)
     identity = admission.admit_insert(
@@ -535,11 +543,11 @@ def test_a_superseding_destruction_after_a_reinsertion_executes_after_that_reins
         _observed_balance("terminate", observed),
     ):
         admit(admission, write)
-    removal, reinsertion, termination = _admitted_plan(admission, registry).entries
-    assert isinstance(removal, AcquisitionSpan)
-    assert isinstance(reinsertion, WriteGroup)
-    assert [type(step) for step in reinsertion.steps] == [PlannedInsert]
+    termination, removal, reinsertion = _admitted_plan(admission, registry).entries
     assert isinstance(termination, WriteGroup)
     assert [
         step.target.key_values for step in termination.steps if isinstance(step, PlannedClose)
     ] == [(1,)]
+    assert isinstance(removal, AcquisitionSpan)
+    assert isinstance(reinsertion, WriteGroup)
+    assert [type(step) for step in reinsertion.steps] == [PlannedInsert]

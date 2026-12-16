@@ -92,13 +92,9 @@ fn milestone(
         .with_intervals(Some(TemporalIntervals::new(days(1, None), Some(valid))))
 }
 
-fn same_object(left: &ObjectKey, right: &ObjectKey) -> bool {
-    left == right
-}
-
 /// Each span's read key and the ids of its writes' objects.
 fn formed(run: Vec<DeferredWrite>) -> Vec<(CoverageReadKey, Vec<i64>)> {
-    AcquisitionSpan::formed(run, &same_object)
+    AcquisitionSpan::formed(run)
         .map(|span| {
             let ids = span
                 .writes
@@ -114,7 +110,7 @@ fn formed(run: Vec<DeferredWrite>) -> Vec<(CoverageReadKey, Vec<i64>)> {
 }
 
 #[test]
-fn a_span_ends_at_its_bound_another_entity_another_lock_decision_or_an_object_it_holds() {
+fn a_span_ends_at_its_bound_another_entity_or_another_lock_decision() {
     let model = model();
     let price = |id| deferred(key(&model, &PRICE, id), vec![days(2, None)], true);
     let bounded = formed(
@@ -137,7 +133,6 @@ fn a_span_ends_at_its_bound_another_entity_another_lock_decision_or_an_object_it
         price(4),
         deferred(key(&model, &PRICE, 5), vec![days(2, None)], false),
         price(6),
-        price(6),
     ]);
     assert_eq!(
         cut,
@@ -146,7 +141,6 @@ fn a_span_ends_at_its_bound_another_entity_another_lock_decision_or_an_object_it
             (read(&RATE, true), vec![3]),
             (read(&PRICE, true), vec![4]),
             (read(&PRICE, false), vec![5]),
-            (read(&PRICE, true), vec![6]),
             (read(&PRICE, true), vec![6]),
         ]
     );
@@ -385,6 +379,7 @@ fn conditioned(model: &DomainModel, conditions: &[(u32, u32)], locked: bool) -> 
             .map(|&(from, start)| Condition {
                 window: Some(days(from, None)),
                 start: day(start),
+                continued: None,
             })
             .collect(),
         ..deferred(key(model, &PRICE, 1), vec![days(2, None)], locked)

@@ -63,6 +63,7 @@ from parallax.core._execution._unit_work.write_items import (
     UnversionedLocked,
     is_licensed_by,
 )
+from parallax.core._execution._unit_work.write_order import FlushStage
 from parallax.core._execution._unit_work.write_plan import SettledWrite, WriteGroup, WritePlan
 from parallax.core._execution._unit_work.write_runner import ExecuteCountedStep, ExecuteWriteSteps
 from parallax.core.internal import predicate as predicate_algebra
@@ -439,21 +440,23 @@ def test_a_flush_assembles_the_audit_its_ranges_bind_under_once_and_only_for_a_r
     assembled: list[AuditDecoration] = []
     planned: list[tuple[int, int]] = []
     assemble = WritePlanner.audit_decoration
-    finalize = WritePlanner.finalize
+    settle = WritePlanner.settle_stage
 
     def assembling(planner: WritePlanner, **keywords: Any) -> AuditDecoration:
         assembled.append(assemble(planner, **keywords))
         return assembled[-1]
 
-    def planning(planner: WritePlanner, request: WritePlanningRequest) -> WritePlan:
-        plan = finalize(planner, request)
+    def planning(
+        planner: WritePlanner, stage: FlushStage, request: WritePlanningRequest
+    ) -> WritePlan:
+        plan = settle(planner, stage, request)
         planned.append(
             (len(assembled), sum(isinstance(entry, AcquisitionSpan) for entry in plan.entries))
         )
         return plan
 
     monkeypatch.setattr(WritePlanner, "audit_decoration", assembling)
-    monkeypatch.setattr(WritePlanner, "finalize", planning)
+    monkeypatch.setattr(WritePlanner, "settle_stage", planning)
     rows = [{**rectangle(_JAN, INFINITY, "100.00").members, "id": key} for key in (1, 2)]
     held = HeldRows(TARGET_POSITION, [PredecessorRow(row) for row in rows], overlapping=True)
     uow = _uow(TARGET_POSITION, _simulated(TARGET_POSITION), rows=held)
@@ -475,13 +478,15 @@ def test_a_deferred_write_executes_its_group_then_the_exact_steps_its_range_boun
 ) -> None:
     plans: list[WritePlan] = []
     yielded: list[WriteGroup] = []
-    finalize = WritePlanner.finalize
+    settle = WritePlanner.settle_stage
 
-    def planning(planner: WritePlanner, request: WritePlanningRequest) -> WritePlan:
-        plans.append(finalize(planner, request))
+    def planning(
+        planner: WritePlanner, stage: FlushStage, request: WritePlanningRequest
+    ) -> WritePlan:
+        plans.append(settle(planner, stage, request))
         return plans[-1]
 
-    monkeypatch.setattr(WritePlanner, "finalize", planning)
+    monkeypatch.setattr(WritePlanner, "settle_stage", planning)
     _yielded(monkeypatch, yielded.append)
     executed: list[tuple[PlannedStep, ...]] = []
     steps = ObservedSteps(
@@ -516,11 +521,13 @@ def test_planning_and_deferred_binding_borrow_the_one_ownership_view_of_their_fl
     # demanding nothing a write leaves for a source.
     planned: list[TemporalWriteOwnership] = []
     bound: list[tuple[TemporalWriteOwnership, bool]] = []
-    finalize = WritePlanner.finalize
+    settle = WritePlanner.settle_stage
 
-    def planning(planner: WritePlanner, request: WritePlanningRequest) -> WritePlan:
+    def planning(
+        planner: WritePlanner, stage: FlushStage, request: WritePlanningRequest
+    ) -> WritePlan:
         planned.append(request.ownership)
-        return finalize(planner, request)
+        return settle(planner, stage, request)
 
     def opening(span: AcquisitionSpan, **collaborators: Any) -> SpanWriteGroups:
         ownership = collaborators["ownership"]
@@ -531,7 +538,7 @@ def test_planning_and_deferred_binding_borrow_the_one_ownership_view_of_their_fl
         bound.append((ownership, ownership.owns(opened)))
         return write_groups(span, **collaborators)
 
-    monkeypatch.setattr(WritePlanner, "finalize", planning)
+    monkeypatch.setattr(WritePlanner, "settle_stage", planning)
     monkeypatch.setattr(uow_module, "write_groups", opening)
     simulated = _simulated(TARGET_POSITION)
     held = HeldRows(TARGET_POSITION, [rectangle(_JAN, INFINITY, "100.00")], overlapping=True)

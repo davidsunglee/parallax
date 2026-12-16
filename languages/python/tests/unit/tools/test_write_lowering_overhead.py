@@ -1620,24 +1620,31 @@ def test_a_requesting_deferred_flush_hands_each_write_the_rows_its_source_contin
 
 
 def test_marked_flushes_restore_production_on_every_exit() -> None:
-    finalize = WritePlanner.finalize
+    plan_stages = WritePlanner.plan_stages
+    settle_stage = WritePlanner.settle_stage
     advance = SpanWriteGroups.__next__
     execute = WriteStepExecutor.execute
+
+    def restored() -> bool:
+        return (
+            WritePlanner.plan_stages is plan_stages
+            and WritePlanner.settle_stage is settle_stage
+            and SpanWriteGroups.__next__ is advance
+            and WriteStepExecutor.execute is execute
+        )
+
     with lowering_support.marked_flushes(lowering_support.FlushRegions()):
-        assert WritePlanner.finalize is not finalize
+        assert WritePlanner.plan_stages is not plan_stages
+        assert WritePlanner.settle_stage is not settle_stage
         assert SpanWriteGroups.__next__ is not advance
         assert WriteStepExecutor.execute is not execute
-    assert WritePlanner.finalize is finalize
-    assert SpanWriteGroups.__next__ is advance
-    assert WriteStepExecutor.execute is execute
+    assert restored()
     with (
         pytest.raises(RuntimeError, match="left"),
         lowering_support.marked_flushes(lowering_support.FlushRegions()),
     ):
         raise RuntimeError("left")
-    assert WritePlanner.finalize is finalize
-    assert SpanWriteGroups.__next__ is advance
-    assert WriteStepExecutor.execute is execute
+    assert restored()
 
 
 # --------------------------------------------------------------------------- #

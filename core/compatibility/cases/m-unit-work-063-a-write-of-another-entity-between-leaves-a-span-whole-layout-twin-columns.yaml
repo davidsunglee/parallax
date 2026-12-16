@@ -47,22 +47,26 @@ when:
         - { mutation: amend, "on": 0, entity: parallax.compatibility.CoverageSpan, row: { id: 1, amount: 150 }, validFrom: "2024-03-01T00:00:00.000000Z", at: "2024-10-01T00:00:00.000000Z" }
         - { mutation: amend, "on": 1, entity: parallax.compatibility.CoverageLedger, row: { id: 1, amount: 150 }, validFrom: "2024-03-01T00:00:00.000000Z", at: "2024-10-01T00:00:00.000000Z" }
         - { mutation: amend, "on": 0, entity: parallax.compatibility.CoverageSpan, row: { id: 2, amount: 150 }, validFrom: "2024-03-01T00:00:00.000000Z", at: "2024-10-01T00:00:00.000000Z" }
-      databaseCalls: 9
-      note: the ledger's write between the spans' ends their acquisition span, so each of the three objects reads its uncovered June onward alone, at its own turn
+      databaseCalls: 6
+      note: the ledger's amendment follows nothing either span's did, so span 2's amendment joins span 1's batch ahead of it; one shared coverage read names both spans' uncovered June onward, their heads close in one grouped effect before one insert, and the ledger reads and writes alone after them
       statements:
         - sql:
-            postgres: update px.coverage_span set out_z = ? where id = ? and thru_z = ? and out_z = ?
-          binds: ["2024-10-01T00:00:00.000000Z", 1, "2024-06-01T00:00:00.000000Z", infinity]
+            postgres: update px.coverage_span t set out_z = v.c3 from unnest(cast(? as bigint[]), cast(? as timestamptz[]), cast(? as timestamptz[])) with ordinality v(c1, c2, c3, ord) where t.id = v.c1 and t.thru_z = v.c2 and t.out_z = ? returning v.ord
+          binds:
+            - [1, 2]
+            - ["2024-06-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
+            - ["2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z"]
+            - infinity
         - sql:
             postgres: insert into px.coverage_span(id, amount, label, from_z, thru_z, in_z, out_z) select * from unnest(cast(? as bigint[]), cast(? as bigint[]), cast(? as text[]), cast(? as timestamptz[]), cast(? as timestamptz[]), cast(? as timestamptz[]), cast(? as timestamptz[]))
           binds:
-            - [1, 1]
-            - [100, 150]
-            - [a, a]
-            - ["2024-01-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z"]
-            - ["2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
-            - ["2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z"]
-            - [infinity, infinity]
+            - [1, 1, 2, 2]
+            - [100, 150, 100, 150]
+            - [a, a, b, b]
+            - ["2024-01-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z", "2024-01-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z"]
+            - ["2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
+            - ["2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z"]
+            - [infinity, infinity, infinity, infinity]
         - sql:
             postgres: update px.coverage_ledger set out_z = ? where id = ? and thru_z = ? and out_z = ?
           binds: ["2024-10-01T00:00:00.000000Z", 1, "2024-06-01T00:00:00.000000Z", infinity]
@@ -76,21 +80,8 @@ when:
             - ["2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
             - ["2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z"]
             - [infinity, infinity]
-        - sql:
-            postgres: update px.coverage_span set out_z = ? where id = ? and thru_z = ? and out_z = ?
-          binds: ["2024-10-01T00:00:00.000000Z", 2, "2024-06-01T00:00:00.000000Z", infinity]
-        - sql:
-            postgres: insert into px.coverage_span(id, amount, label, from_z, thru_z, in_z, out_z) select * from unnest(cast(? as bigint[]), cast(? as bigint[]), cast(? as text[]), cast(? as timestamptz[]), cast(? as timestamptz[]), cast(? as timestamptz[]), cast(? as timestamptz[]))
-          binds:
-            - [2, 2]
-            - [100, 150]
-            - [b, b]
-            - ["2024-01-01T00:00:00.000000Z", "2024-03-01T00:00:00.000000Z"]
-            - ["2024-03-01T00:00:00.000000Z", "2024-06-01T00:00:00.000000Z"]
-            - ["2024-10-01T00:00:00.000000Z", "2024-10-01T00:00:00.000000Z"]
-            - [infinity, infinity]
 then:
-  databaseCalls: 11
+  databaseCalls: 8
   tableState:
     px:
       coverage_span:

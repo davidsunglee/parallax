@@ -276,10 +276,10 @@ def test_a_seeded_retained_duplicate_of_every_prepared_row_trips_the_retained_ga
 
 @in_a_child_interpreter
 def test_a_seeded_duplicate_plan_registry_trips_the_deferred_plan_retention_gate() -> None:
-    finalize = WritePlanner.finalize
+    settle = WritePlanner.settle_stage
 
-    def duplicated(planner: Any, request: Any) -> Any:
-        plan = finalize(planner, request)
+    def duplicated(planner: Any, stage: Any, request: Any) -> Any:
+        plan = settle(planner, stage, request)
         _REGISTRY.keep(
             [
                 {field.name: getattr(deferred, field.name) for field in fields(deferred)}
@@ -291,7 +291,7 @@ def test_a_seeded_duplicate_plan_registry_trips_the_deferred_plan_retention_gate
         return plan
 
     with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(WritePlanner, "finalize", duplicated)
+        patched.setattr(WritePlanner, "settle_stage", duplicated)
         reading = _Reading(DEFERRED_PLAN_CASE)
         assert _REGISTRY.kept
         assert _outside(DEFERRED_PLAN_CASE, "plan.retainedBytes", reading)

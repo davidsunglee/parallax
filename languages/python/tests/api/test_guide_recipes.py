@@ -18,6 +18,7 @@ from typing import Any, assert_type, cast
 import pytest
 
 from parallax.conformance import guide_recipes
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.guide_models import (
     SHOP_MODEL,
     Address,
@@ -37,6 +38,8 @@ from parallax.conformance.guide_models import (
 )
 from parallax.conformance.guide_recipes import (
     CarrierDelivery,
+    Cart,
+    CartLine,
     CourierDelivery,
     Delivery,
     PostalDelivery,
@@ -121,6 +124,8 @@ from parallax.conformance.guide_recipes import (
     products_named,
     record_an_order,
     register_a_customer,
+    remove_carts_in_passes,
+    remove_carts_one_at_a_time,
     rename_a_customer_through_wire,
     rename_a_supplier,
     replace_contact_details,
@@ -551,6 +556,74 @@ def test_each_concrete_subtype_is_stored_and_read_through_a_table_of_its_own(
         (CourierDelivery, "C-1"),
         (PostalDelivery, "P-2"),
     ]
+
+
+_CARTS = DomainModel(Cart, CartLine)
+
+
+def _carts(
+    profile_run: Any, observation: LifecycleObservation, current_lines: Mapping[int, int]
+) -> ScopedDatabase:
+    """Carts 1 to 3, each holding line ``10 * id``; ``current_lines`` names the
+    carts whose current line is set."""
+    profile_run.reset(model_of(_CARTS), {}, TEST_BINDING)
+    db = own_root(
+        connect(
+            profile_run.port, _CARTS, binding=TEST_BINDING, lifecycle_provider=observation.provider
+        )
+    ).using_database_login()
+
+    def seed(tx: TxnContext) -> None:
+        for cart_id in (1, 2, 3):
+            tx.insert(Cart(id=cart_id, current_line_id=None))
+            tx.insert(CartLine(id=cart_id * 10, cart_id=cart_id, sku="TEA-1"))
+
+    def point(tx: TxnContext) -> None:
+        for cart in tx.find(Cart.where(Cart.id.in_(list(current_lines)))).results():
+            tx.amend(cart.edit(current_line_id=current_lines[cart.id]))
+
+    db.transact(seed)
+    if current_lines:
+        db.transact(point)
+    return db
+
+
+def _stored_carts(profile_run: Any) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    with contextlib.closing(profile_run.control()) as control:
+        carts = control.execute("select id, current_line_id from px.cart order by id", ())
+        lines = control.execute("select id, cart_id from px.cart_line order by id", ())
+    return [tuple(row) for row in carts], [tuple(row) for row in lines]
+
+
+def test_removing_mutual_references_cart_by_cart_sends_a_statement_per_write(
+    profile_run: Any,
+) -> None:
+    observation = LifecycleObservation()
+    db = _carts(profile_run, observation, {})
+    mark = observation.database_calls
+
+    remove_carts_one_at_a_time(db, [1, 2])
+
+    assert len(observation.since(mark, "write")) == 4
+    assert _stored_carts(profile_run) == ([(3, None)], [(30, 3)])
+
+
+def test_removing_mutual_references_in_passes_sends_a_statement_per_pass(
+    profile_run: Any,
+) -> None:
+    observation = LifecycleObservation()
+    db = _carts(profile_run, observation, {1: 10, 2: 20, 3: 30})
+    mark = observation.database_calls
+
+    remove_carts_in_passes(db, [1, 2])
+
+    written = observation.since(mark, "write")
+    assert [statement.sql.split(" px.")[0] for statement in written] == [
+        "update",
+        "delete from",
+        "delete from",
+    ]
+    assert _stored_carts(profile_run) == ([(3, 30)], [(30, 3)])
 
 
 def test_a_document_layout_entity_reads_like_a_column_one(profile_run: Any) -> None:
@@ -2387,6 +2460,8 @@ def test_every_recipe_the_module_exports_has_a_driver() -> None:
         recipe.__name__
         for recipe in (
             CarrierDelivery,
+            Cart,
+            CartLine,
             CourierDelivery,
             Delivery,
             PostalDelivery,
@@ -2470,6 +2545,8 @@ def test_every_recipe_the_module_exports_has_a_driver() -> None:
             products_named,
             record_an_order,
             register_a_customer,
+            remove_carts_in_passes,
+            remove_carts_one_at_a_time,
             rename_a_customer_through_wire,
             rename_a_supplier,
             replace_contact_details,

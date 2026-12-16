@@ -167,6 +167,26 @@ the issue `metamodel-entity-reference-not-expressible`. Such a model used to for
 descriptor export wrote a bare reference, which reloads as the Entity of that name in the
 referring Entity's own namespace. Give both Entities a namespace, or neither.
 
+**Breaking:** a transaction's writes now reach the database in the order you made them.
+A flush used to send every insert, then every update, then every delete, with parents
+inserted before their children and deleted after them, and so it repaired code that
+inserted a child before its parent. It no longer does: a child inserted before its
+parent, or a parent deleted before one of its children, is sent in that order and fails
+wherever the database has the foreign key. Batching can still happen to send some
+longer sequences in an order the database accepts, but nothing promises it, so insert
+each parent before its children and delete children first. Similar writes are still
+batched: a write joins an earlier statement of its kind unless something authored in
+between must run first, such as writing the same object, inserting a row of a
+non-temporal entity it references, removing a reference to a row it deletes, or freeing
+a unique value it takes. So deleting a row and then inserting one that takes its unique
+value now works, and a loop inserting each order and then its items still sends one
+insert per entity. One-to-one relationships now count too, and references to temporal
+entities never do. Loops whose rows reference each other both
+ways, such as deleting an item and then its order where `Order` also references its
+current item, send a statement per write; finish one entity before starting the next.
+[Modeling](guide/02-modeling.md#relationships) says which relationships keep their
+order.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

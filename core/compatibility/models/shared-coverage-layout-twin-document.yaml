@@ -6,8 +6,8 @@
 # submissions, so which coverage reads a flush's deferred writes share is what the
 # pair proves layout cannot change.
 #
-# Two Bitemporal Entities, so a write of the other Entity between two writes of one
-# ends their acquisition span. Every member name is its Column's name, so a read
+# Two Bitemporal Entities, so a write of one can be authored between two writes of
+# the other. Every member name is its Column's name, so a read
 # publishes the same row under either layout.
 entities:
   - name: CoverageSpan

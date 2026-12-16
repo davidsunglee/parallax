@@ -13,7 +13,9 @@ and first cause. The unit of work consults and can doom that lifetime.
 Read-only attempts have no unit of work. Bindings choose boundary syntax.
 
 Buffer writes until one of exactly three **flush triggers**. Every flush
-finalizes pending work, combining, batching and ordering it in one pass.
+finalizes all pending work, which keeps its authored order (*Authored write
+order*), and settles it in one or more stages of that one flush (*Flush
+stages*).
 
 - **Read dependency** — flush before serving a dependent read, which MUST
   observe the attempt's own writes.
@@ -55,7 +57,9 @@ triggered the flush. A doomed attempt accepts no further reads, writes, or
 flushes, refuses commit, withholds the callback's return value, and rolls back,
 even when the callback caught the failure and returned normally; the first
 cause is retained. A refusal raised while a write is prepared, admitted, or
-planned precedes execution and does not doom the attempt. That holds for a
+planned in its flush's first stage precedes execution and does not doom the
+attempt; a refusal settling a later stage follows the execution of an earlier
+one and dooms it (*Flush stages*). That holds for a
 predicate-selected write's own statement too: a refusal building or auditing it
 after its flush executed the writes buffered before it fails that flush without
 dooming the attempt and returns none of those writes to the buffer, while a
@@ -312,7 +316,9 @@ current row covers when the write executes fails it as a missing target, which
 dooms the attempt.
 
 While the insert is pending, the writes it licenses compose over the coverage it
-opens (*Same-transaction write coalescing*). Once a flush has executed it, the
+opens wherever their authored order lets them combine (*Same-transaction write
+coalescing*). Once a flush has executed it — or an earlier stage of the same
+flush, for a write kept apart from it (*Where a combined write stands*) — the
 same writes transform the stored rows: the object's current coverage from the
 anchor is read inside the flush — under the shared row lock where the
 Entity's Effective Concurrency Strategy is Locking — and every row the attempt
@@ -337,12 +343,9 @@ insertion is a **reinsertion** while a pending write removes any of its object
 under its Inheritance Family's primary key: a deletion or termination of a
 stored row, a removal of what an earlier insertion opened, or, on a Bitemporal
 object, a termination of any of its coverage, whatever that write's window and
-the insertion's. A reinsertion executes after every write authored before it,
-so the removal it depends on precedes it whatever the batching, and writes
-authored after it order with it as usual. This authored order takes precedence
-over inserting referenced parents before children (*Buffered, batched, ordered
-writes*): a caller reinserting a referenced row inserts it before any child of
-it, new or reinserted. A failed removal or reinsertion dooms the attempt. A
+the insertion's. A reinsertion follows that removal as every write of one
+object follows an earlier one (*Authored write order*), so the removal precedes
+it whatever the batching. A failed removal or reinsertion dooms the attempt. A
 temporal removal and its reinsertion share the attempt's Transaction Instant, so
 the milestone closed and the one opened meet. A versioned reinsertion starts
 again at the first version (`m-concurrency` *Version arithmetic*).
@@ -626,7 +629,10 @@ and reaches the clock only through the attempt's lazy Transaction Instant.
 ownership and lifetime*). Planning reads it to decide what a temporal mutation
 does to its predecessor and which of its sources continue; it never changes it.
 
-The resulting **Write Plan** is execution-ordered, and its settled writes carry
+Planning places a flush's writes in Write Batches and cuts them into stages
+before it settles any (*Authored write order*), then settles each stage once
+every earlier one has completed, under the Attempt Ownership they left (*Flush
+stages*). Each stage's resulting **Write Plan** is execution-ordered, and its settled writes carry
 the source evidence of **every** write admitted against
 existing state — a write coalesced into another, superseded, or overwritten by a
 later composed assignment included (*Observed-State Coalescing*). A write keeps
@@ -653,7 +659,7 @@ The term **step** is reserved for one logical Planned Step.
 
 ### The planning pipeline
 
-How planning is staged is private. Coalescing happens as each write is admitted
+How planning is organized is private. Coalescing happens as each write is admitted
 (*Same-transaction write coalescing*). **Write Settlement** is the part of
 planning that turns the ordered surviving writes into Planned Steps, validating
 each write's observation as it settles that write. These orderings are normative:
@@ -664,8 +670,8 @@ each write's observation as it settles that write. These orderings are normative
   a surviving write lacks is a planning error, never a value that reaches
   lowering. A gate binds evidence about the row its write addresses, never about
   another.
-- **Temporal expansion follows ordering.** A surviving temporal mutation stays one
-  indivisible write through batching and ordering and expands at its
+- **Temporal expansion follows placement.** A surviving temporal mutation stays one
+  indivisible write through placement and collapse and expands at its
   already-decided position (ADR 0045), so its own steps hold its closes ahead of
   its successors. In a Write Group of several settled writes, other objects' steps
   may also come between them.
@@ -686,8 +692,8 @@ each write's observation as it settles that write. These orderings are normative
 
 ### Write Plan and Planned Steps
 
-A **Write Plan** is the execution-ordered result of planning one flush: its Write
-Groups, its deferred settled writes, and every Planned Step that survives
+A **Write Plan** is the execution-ordered result of planning one stage of a
+flush (*Flush stages*): its Write Groups, its deferred settled writes, and every Planned Step that survives
 coalescing, cancellation, and known no-op elimination, with temporal topology and
 correctness semantics already decided. Complete cancellation or no-op elimination
 leaves nothing to execute.
@@ -729,47 +735,65 @@ work runs*) hold are read; a
 part that read finds nothing in is a gap, read once, and a rectangle created
 concurrently inside a held row's interval is not reached (`m-temporal-write`
 *Concurrent creation in gaps*). Each caller's start holds
-only where a current row stands at the stated start, literally; any other
-caller's start is a failed precondition.
+only where a current row stands at the stated start, literally, or continues
+through a row an earlier stage of the same flush changed (*Flush stages*); any
+other caller's start is a failed precondition.
 
 Each settled write — one keyed write with its expanded temporal topology, or
-one batch — retains its own completion facts, produced values like its steps,
+one collapsed write (*Collapse is a membership decision*) — retains its own completion facts, produced values like its steps,
 and executes in exactly one Write Group: the plan's group holding it, or, for a
 deferred settled write, the group its binding forms.
 
 ### Write Group formation
 
 A **Write Group** is a run of settled writes that execute and complete together.
-Which writes share one is the implementation's, within these rules:
+A stage's Write Plan holds its Write Batches in order (*Write batches*), and
+consecutive batches may share a group. Which writes share one is the
+implementation's, within these rules:
 
-- Inserts, then updates, then deletes run as **mutation phases**, in referential
-  order, and a reinsertion runs after every write authored before it
-  (*Insertion authority*). No group spans two phases.
-- No group holds two writes of one object under its Inheritance Family's primary
-  key, so a later write of an object observes the completion of the earlier.
+- A group holds settled writes of consecutive batches, in batch order, and never
+  two writes of one object under its Inheritance Family's primary key, so a
+  later write of an object observes the completion of the earlier. A stage
+  writes each object once (*Flush stages*), so its groups meet this rule by
+  construction.
 - Within a group every effect — each step that is not an insert — precedes every
-  insert, and each write's own steps keep their order.
-- On a dialect with array parameters, keyed effects of distinct objects in one
-  group that share a step kind, Entity, key, assigned members, gate kind, and
-  As-Of Axis ends apply as one grouped effect (`m-sql` *Grouped effects*), each
-  enforced against its own count, unless a write's own step order or an effect
-  keeping its authored place separates them.
-- An effect assigning a member of a unique key other than the primary key, an
-  As-Of Axis end excepted, keeps its authored place, since a unique value one
-  object hands another must be released in authored order.
+  insert, and each write's own steps keep their order. Once a group holds a write
+  that inserts rows of its own, it therefore takes no further write of existing
+  state, so no effect runs ahead of an insertion it may follow. A Bitemporal
+  opening whose composed writes reach stored coverage past its window
+  (*Same-transaction write coalescing*) counts as both. A successor that a write
+  of existing state opens is no insertion here: no later write of the group
+  depends on it.
+- A deferred settled write joins no planned group. A run of deferred writes of
+  one batch forms acquisition spans between groups (*Shared coverage
+  acquisition*).
+- Effects keep the order of their batches. On a dialect with array parameters,
+  keyed effects of distinct objects of one batch that share a step kind, Entity,
+  key, assigned members, gate kind, and As-Of Axis ends apply as one grouped
+  effect (`m-sql` *Grouped effects*), each enforced against its own count,
+  unless a write's own step order or an effect keeping its authored place
+  separates them. Effects of different batches never share one.
+- An update assigning a member of a declared unique key other than the primary
+  key (*Unique values a write takes and releases*) keeps its authored place among
+  the effects of its batch, since a unique value one object hands another must
+  be released in authored order.
+- Inserts keep the order of their writes. Adjacent inserts of one Entity may
+  join one statement whichever batches they come from, so successors and new
+  rows can share an `INSERT`.
 
 A group's size is bounded, and no smaller than an acquisition span's bound
 (*Shared coverage acquisition*), so a group's inserts wait behind the non-insert
 steps of a bounded number of settled writes, however many the flush holds. Within
-that bound, writes of distinct objects adjacent in one phase, or separated only by
+that bound, writes of distinct objects adjacent in one batch, or separated only by
 writes with no step, share a group wherever that lets their effects apply as one
 grouped effect or their inserts join one statement
 (`m-sql` *Batched insert / update*). Writes that another write's steps separate
-need not share one, so the statement count of a flush interleaving unlike writes is
-the implementation's. Above the bound, like effects split across groups, so a
-flush's statement count there is the implementation's too.
+need not share one, so the statement count of a flush interleaving unlike writes
+within a batch is the implementation's. Above the bound, like effects split
+across groups, so a flush's statement count there is the implementation's too.
 
-Beyond these rules, the order of effects of distinct objects is not promised.
+Beyond these rules, the order of effects of distinct objects of one batch is not
+promised.
 
 ### Write Groups complete before later work runs
 
@@ -792,7 +816,7 @@ deletion changes the state it addresses — a versioned row's observed state, or
 an unversioned row's object, which observes no state — whether or not its
 values equal what was stored; an update of a versioned row advances that state
 to the version it writes, and a keyed deletion destroys every object it
-addresses, all of a batch's included (*Observation ownership and lifetime*).
+addresses, all of a collapsed write's included (*Observation ownership and lifetime*).
 A predicate-selected write is no settled write: it identifies no object and
 publishes none of these.
 A row removed and reopened at one physical address remains owned, and an insertion
@@ -830,13 +854,13 @@ releases them all.
 An **acquisition span** is a bounded run of one or more consecutive deferred
 settled writes of the plan, each naming its one complete Object Key, whatever
 its Entity's temporal shape or the verb that wrote it. Its writes belong to one
-mutation phase, target one concrete Entity — so one key attribute and one member
-selection — and either all take the shared lock their coverage read takes under
-Locking or none do. Each names an object no earlier write of the span names
-under its Inheritance Family's primary key. A span never skips a write: any
-Write Group, a deferred write of another Entity or lock requirement, a repeated
-object, a phase boundary, or the bound, which is the implementation's, ends it,
-and the next deferred write starts another.
+Write Batch (*Write batches*), so they target one concrete Entity — one key
+attribute and one member selection — and each names an object no earlier write
+of the span names under its Inheritance Family's primary key; either all take
+the shared lock their coverage read takes under Locking or none do. A span
+never skips a write: any Write Group, a deferred write of another lock
+requirement, the end of its batch, or the bound, which is the implementation's,
+ends it, and the next deferred write starts another.
 
 Whenever the first remaining write is ready, bind, execute and complete
 the maximal ready prefix as one Write Group before reading another
@@ -942,7 +966,9 @@ These rules follow, and an implementation **MUST** exhibit all of them:
   is written or reinserted since. A write through an ended source is refused
   at the verb as `write-evidence-consumed`. Lineage serves sources, never
   conditions: a caller's stated start is judged literally against the current
-  rows, whatever this attempt wrote before it. A failed flush dooms the
+  rows, whatever an earlier flush of this attempt wrote. Within one flush, a
+  later stage's write continues its caller's condition only through what an
+  earlier stage of it changed (*Flush stages*). A failed flush dooms the
   attempt, so nothing needs restoring.
 - **Own writes continue Non-Temporal sources.** A Non-Temporal source's
   authority follows the protected state it reaches, and its values and
@@ -1024,14 +1050,142 @@ even when every value it writes equals the observed one. Neither an empty write
 nor a temporal milestone kept unchanged needs to advance a version: a concurrent
 editor that races it advances the version itself, so nothing slips through.
 
-## Buffered, batched, ordered writes
+## Authored write order
 
-Insert referenced parents before children and delete them after children,
-except that a reinsertion runs after every write authored before it, whatever
-it references (*Insertion authority*). Subject to *Write Group formation*,
-ordering is otherwise unconstrained.
-No batch crosses a predicate-selected write, which flushes all preceding
-work at its call (`m-predicate-write`).
+A flush sends its writes in the order they were authored, except that a write
+may move earlier to join a batch of like writes (*Write batches*). It never
+moves ahead of a write it **follows**. A later write follows an earlier one
+when:
+
+1. both write one object under its Inheritance Family's primary key;
+2. the earlier one inserts a row of a Non-Temporal Inheritance Family, and the
+   later one gives a reference to that family a value other than null;
+3. the earlier one removes a reference to a row of a Non-Temporal Inheritance
+   Family, and the later one deletes a row of that family; or
+4. the earlier one may release a value of a declared unique key that the later
+   one may take (*Unique values a write takes and releases*).
+
+Each reason is read from the model and from the members a write assigns: the
+object it writes, the references its Entity holds (`m-relationship` *Reference
+direction*), the unique keys it declares, and whether an assigned reference is
+null. No reason compares one row's values with another's. A reference to an
+Entity of an Inheritance Family is a reference to the family, since the row it
+names may belong to any of the family's concrete Entities.
+
+- An **insertion** gives each reference its row states a value. Every reference
+  names a primary key (`m-relationship`), so only an insertion creates a row a
+  reference can name.
+- An **update or amendment** removes each reference it assigns, whatever value
+  it assigns, null included, and gives it a value unless that value is null. A
+  replacement assigns every reference.
+- A **deletion or termination** states no row, so it removes every reference its
+  Entity holds.
+
+A write composed of several writes — a temporal composition, or a pending
+Bitemporal opening with the writes its insertion authorized — performs and
+follows what each of its parts does. A reinsertion therefore follows the removal
+of its object by the first reason alone.
+
+References to a temporal Entity are not ordered, since its object key alone is
+not the physical key of its rows (`m-storage-layout` *Physical primary key*). A
+reference a temporal Entity holds to a Non-Temporal one still counts, and the
+first and fourth reasons hold for every temporal shape.
+
+These reasons cover what the model declares: object identity, relationships and
+unique keys. A constraint, trigger, or cascade that only the database knows is
+not considered, so moving a write past one can make it fail or change its
+effect. Declare a relationship to a Non-Temporal Entity to have its order kept;
+a reference to a temporal Entity is not considered, even where the database can
+enforce it. An application relies on no other order between distinct objects.
+In particular, a child inserted before its parent, or a parent deleted before
+its child, reaches the database in the order authored and fails wherever the
+database enforces the reference. Batching can send some longer such sequences in
+an order the database accepts; that is incidental, and nothing promises it.
+
+No batch crosses a predicate-selected write, which flushes all preceding work at
+its call (`m-predicate-write`).
+
+### Unique values a write takes and releases
+
+The fourth reason applies between writes of one declared unique key: a unique
+Index the Entity or one of its ancestors authors, other than its primary key,
+with its authored components alone. The As-Of Axis ends storage appends to a
+temporal Table's unique indexes (`m-storage-layout` *Physical indices*) belong to
+no declared key.
+
+| Write | May release a value of the key | May take a value of the key |
+| -- | -- | -- |
+| insertion | no | yes, unless it states a member of the key null |
+| update or amendment assigning a member of the key | yes | yes, unless a member it assigns is null |
+| deletion or termination | yes | no |
+| any other write | no | no |
+
+A null takes no unique value, since unique indexes treat nulls as distinct.
+Every write of a Bitemporal Entity may also take a value of each of its keys,
+whatever it assigns: splitting coverage writes the value its row holds at a new
+Valid-Time end, which another object's row may still hold until a write releases
+it. An amendment merging two periods of a Bitemporal object frees the end
+between them uncounted; another object can need that end only where both hold
+the value over overlapping periods afterwards.
+
+### Write batches
+
+A **Write Batch** holds writes of one concrete Entity and one kind — insertions,
+updates, or deletions — in authored order, writing each object under its
+Inheritance Family's primary key at most once. An insertion or a pending
+Bitemporal opening is an insertion; an amendment or replacement, and a temporal
+composition that still assigns somewhere, is an update; any other write is a
+deletion.
+
+At a flush, after known no-op work is removed, each write in authored order joins
+the earliest batch of its Entity and kind that comes no earlier than the last
+batch holding a write it follows and does not already write its object; with
+none, it opens a new batch after every other. Joining a batch runs a write after
+everything already in it, so no write runs before one it follows. This module
+fixes the placement, so one buffer forms the same batches in the same order in
+every implementation; how unlike writes of one batch are laid out, and the
+bounds of groups and spans, are each implementation's (*Write Group formation*).
+
+```text
+amend Order 1 (status)               batch 1  amend Orders 1, 3
+insert Customer 9                    batch 2  insert Customer 9
+amend Order 2 (customer_id = 9)      batch 3  amend Order 2
+amend Order 3 (status)
+```
+
+### Flush stages
+
+A **Flush Stage** is a run of consecutive batches that writes each object at most
+once. A stage ends before the batch that would write an object it already
+writes, so a flush has more than one stage only where two writes of one object
+stay separate (*Where a combined write stands*). Each stage settles once every
+earlier stage of the flush has completed, from the coverage, revisions, Attempt
+Ownership, and sources they left, and executes as its own Write Plan (*Write
+Groups complete before later work runs*). A later stage's write binds the
+current rows earlier stages left wherever the attempt holds them and reads only
+coverage none holds, so cutting stages adds no statement and no coverage read of
+its own: no Write Group holds two writes of one object in any case.
+
+The stages of one flush are one Flush (`m-execution-lifecycle`) under one
+trigger and the attempt's one Transaction Instant, so a temporal object written
+in two stages still gains one milestone: the later stage revises or removes in
+place what the earlier one opened (*Rows the attempt opened*). A
+predicate-selected write still executes after every stage of the writes buffered
+before it. Settling a later stage differs from settling a later flush:
+
+- **Revisions continue from what the flush did.** Every write of a flush was
+  admitted against the state that stood before it. A versioned write takes the
+  version it starts from when its stage settles: the version an earlier stage's
+  update advanced its state to, or the one it was admitted with. A caller's
+  stated revision continues likewise through a predecessor an earlier stage of
+  the flush advanced or replaced, as a source does (*Observation ownership and
+  lifetime*); a predecessor no earlier stage touched is still judged literally
+  against the stated revision, with the same refusals and classification
+  (*Target writes*).
+- **A refusal dooms the attempt.** A refusal settling the first stage precedes
+  execution: it fails the flush and leaves every write buffered in a usable
+  attempt. Once a stage has executed, a refusal settling a later one dooms the
+  attempt as an execution failure does (*Abort*).
 
 ### Collapse is a membership decision
 
@@ -1058,10 +1212,10 @@ For eligible runs of one Entity:
 The planner decides eligibility, statement identity, member-presence shape,
 and whole-run value uniformity together, using the admitted writes and their
 prepared rows. It removes known no-op writes first. Only adjacent compatible
-single-row inserts and writes of unversioned objects may collapse; observed-state
-writes, insertion-authorized writes, caller-conditioned writes, and reinsertions
-are barriers. A same-shape update run with differing values
-stays decomposed as a whole, without smaller uniform sub-batches. A collapsed
+single-row inserts and writes of unversioned objects of one Write Batch may
+collapse; observed-state writes, insertion-authorized writes, and
+caller-conditioned writes end a run. A same-shape update run with differing values
+stays decomposed as a whole, without smaller uniform sub-runs. A collapsed
 write retains row order, each addressed object, and every distinct source
 evidence in first-occurrence order.
 
@@ -1084,13 +1238,14 @@ ends the source.
 
 ## Same-transaction write coalescing
 
-Coalesce pending writes to one object before flush.
+Coalesce pending writes to one object before flush, at the place their authored
+order allows (*Where a combined write stands*).
 
-- **Insert-then-amend coalesces in place.** An amendment or replacement
-  covering a pending insertion writes only the final state. Emit a single
-  insert for Non-Temporal and Transaction-Time-Only rows and for a
-  Bitemporal opening edited as a whole. Never fabricate an intermediate
-  milestone.
+- **Insert-then-amend coalesces.** An amendment or replacement covering a
+  pending insertion writes only the final state. Emit a single insert for
+  Non-Temporal and Transaction-Time-Only rows and for a Bitemporal opening
+  edited as a whole. Never fabricate an intermediate milestone. An edit that no
+  place allows to combine stands apart and emits separately (below).
 - **A pending Bitemporal opening takes each edit over its own coverage.** An edit
   of a still-pending opening is a temporal edit, composed with the opening as
   observed writes compose over stored coverage (*Observed-State Coalescing*): an
@@ -1117,9 +1272,11 @@ Coalesce pending writes to one object before flush.
   *Observed-State Coalescing* composes it, and the opening keeps its own
   coverage and edits. Nothing reconciles such a write with an opening whose
   coverage it reaches.
-- **Insert-then-delete cancels.** Emit no DML for the cancelled pair.
-  A bounded termination removes only its window from a pending Bitemporal
-  opening. Open what survives.
+- **Insert-then-delete cancels.** A destruction of a pending Non-Temporal or
+  Transaction-Time-Only insertion cancels the pair wherever it was authored, and
+  every edit of it standing apart goes with it; emit no DML for any of them. A
+  termination of a pending Bitemporal opening combines with it as any of its
+  edits does, and a bounded one removes only its window. Open what survives.
 - **Only a write the insertion authorized joins a pending Non-Temporal or
   Transaction-Time-Only insertion.** A write a read authorized — an amendment,
   replacement, deletion or termination, whether or not a pending write already
@@ -1134,6 +1291,46 @@ Coalesce pending writes to one object before flush.
 A flush, including a predicate write's, ends coalescing with a pending
 insertion. Later edits revise or remove what it opened (*Insertion
 authority*). Across committed transactions apply `m-temporal-write`.
+
+### Where a combined write stands
+
+Only an object's latest pending write can combine with a new write of it, since
+the new one follows every other (*Authored write order*); the new write is still
+judged compatible with every pending write of its object, as the coalescing rules
+state. Where the two combine, the result takes the first of these places
+the authored order allows:
+
+1. **The earlier write's place**, when the new write follows no write authored
+   since the earlier one.
+2. **The new write's place**, when no write authored since the earlier one
+   follows the earlier one.
+3. **Both places.** The two stay separate pending writes, and the later starts
+   from what the earlier leaves (*Flush stages*).
+
+```text
+first place     amend(order, status); insert(audit); amend(order, note)
+                → UPDATE order; INSERT audit
+
+second place    amend(order, status); delete(item); delete(order)
+                → DELETE item; DELETE order
+
+both places     amend(old, slot=B); insert(Step 2, slot=A); amend(old, next=2)
+                → UPDATE old; INSERT Step 2; UPDATE old
+```
+
+The combined write performs and follows what both writes did. A repeated
+destruction adds nothing and keeps the first's place. Two writes kept separate
+advance a versioned row once each, and a temporal object still gains one
+milestone (*Flush stages*).
+
+An edit an insertion authorized that stands apart from its pending insertion
+keeps that insertion's authority and the claim scope of the row it opens. It
+emits after the insertion, as a write of what the insertion opened (*Insertion
+authority*): an update after a Non-Temporal or Transaction-Time-Only insert, a
+revision of the rows a Bitemporal opening opened. Cancelling the insertion removes
+every such edit with it (*Insert-then-delete cancels*, above), except that what a
+composed replacement reaching past a Bitemporal opening's window does to stored
+coverage still settles.
 
 ### Observed-State Coalescing
 
@@ -1235,8 +1432,10 @@ window.
 
 **A temporal object's observed writes compose by object.** Writes of one temporal
 object through observed sources — whichever states they observed and whatever
-Valid-Time windows they request — form one pending composition at the position
-of the first, judged against every write of the object still pending:
+Valid-Time windows they request — form one pending composition, at the place
+*Where a combined write stands* gives it, judged against every write of the
+object still pending; where that rule keeps two of them apart, each is a
+composition of its own:
 
 - an **assignment** composes in authored order: where requested windows
   overlap, the later assignment's value wins member by member, and outside the

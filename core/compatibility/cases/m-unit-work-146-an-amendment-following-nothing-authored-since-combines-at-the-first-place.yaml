@@ -1,0 +1,43 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-concurrency, scenario, coalescing, insertion, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: which place the combined write takes shows in whether the insertion's sku is free and how far the version advances (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: combined
+      objectQuery:
+        target: parallax.compatibility.Product
+        predicate:
+          eq: { path: parallax.compatibility.Product.id, value: 1 }
+      note: observe product 1, the holder of sku A
+      expectRows:
+        - { id: 1, sku: A, label: one, version: 1 }
+    - uow: combined
+      write:
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, sku: Z }
+        - mutation: insert
+          entity: parallax.compatibility.Product
+          row: { id: 3, sku: A, label: three }
+        - mutation: amend
+          "on": 0
+          entity: parallax.compatibility.Product
+          row: { id: 1, label: renamed }
+      note: the relabelling follows nothing the insertion did, so it combines into the first update's place, ahead of the insertion that takes the sku it releases; at the insertion's place the sku would still be held, and kept apart the version would advance twice
+then:
+  units:
+    combined: { outcome: committed }
+  tableState:
+    px:
+      product:
+        - { id: 1, sku: Z, label: renamed, version: 2 }
+        - { id: 2, sku: B, label: two, version: 1 }
+        - { id: 3, sku: A, label: three, version: 1 }

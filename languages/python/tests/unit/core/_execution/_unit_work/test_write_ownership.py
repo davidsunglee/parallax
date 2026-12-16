@@ -66,7 +66,7 @@ from parallax.core.internal.temporal_write.coverage import NO_TRANSFORM
 from parallax.core.internal.unit_work import KeyedWriteInstruction, admitted_write
 from tests._support.errors import raises_code
 from tests._support.managed_rows import managed_row_of
-from tests._support.planner_probes import admit_licensed, source_registry
+from tests._support.planner_probes import admit_licensed, source_registry, write_admission
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_identity_support import corpus_object_key
 from tests.unit._where_position_model import WHERE_POSITION_META
@@ -114,7 +114,7 @@ def _stored(
     ``advice``, beside the buffer and the source registry's live helper it was
     planned into."""
     registry = source_registry(_POSITION)
-    admission = WriteAdmission(_POSITION, registry=registry)
+    admission = write_admission(_POSITION, registry)
     identity = admission.admit_insert(_insert(start, until), insertion_advice=advice)
     assert identity is not None
     admission.drain_planned()

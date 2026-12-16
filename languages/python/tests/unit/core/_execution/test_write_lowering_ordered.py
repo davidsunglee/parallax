@@ -80,7 +80,12 @@ from tests._support.case_corpus import reachable_cases
 from tests._support.clock_probes import inert_instant
 from tests._support.errors import raises_code
 from tests._support.managed_rows import managed_row_of
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY, plan_steps, unobserved_write
+from tests._support.planner_probes import (
+    TEST_ACTOR_IDENTITY,
+    plan_flush,
+    plan_steps,
+    unobserved_write,
+)
 from tests._support.sweep_goldens import is_adapter_write
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import model
@@ -279,13 +284,14 @@ def _planned(
             prepared, actor_identity=TEST_ACTOR_IDENTITY, transaction_instant=inert_instant()
         )
     (step,) = plan_steps(
-        planner.finalize(
+        plan_flush(
+            planner,
+            [unobserved_write(prepared, meta)],
             WritePlanningRequest(
                 actor_identity=TEST_ACTOR_IDENTITY,
                 transaction_instant=inert_instant(),
                 preference="locking",
-                composed_writes=[unobserved_write(prepared, meta)],
-            )
+            ),
         )
     )
     return step

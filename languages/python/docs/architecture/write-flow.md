@@ -276,10 +276,7 @@ everything it opened is removed, or a later insertion of the object supersedes i
               │   insert                   open_insertion issues an InsertionIdentity,
               │                            superseding an earlier insertion's; a repeat
               │                            of a standing insertion → UsageError
-              │                            (write-value-already-stored); an insert of
-              │                            an object a pending write removes any of,
-              │                            by family key, is a reinsertion
-              │                            (→ PostRemovalInsert)
+              │                            (write-value-already-stored)
               │   insertion-authorized     resolve_insertion_authorized_write: refused
               │     write                  once that insertion no longer stands; takes
               │                            the claim scope its stored row has
@@ -318,10 +315,14 @@ everything it opened is removed, or a later insertion of the object supersedes i
               │                            kept on the authority by its own coordinates
               │   anything else            UsageError
               │                            (write-evidence-already-claimed)
+              │   combining with the       _placement: the latest slot's place
+              │     object's latest        ("first"), the arriving write's ("second"),
+              │     pending write          or both slots kept ("both"), from
+              │                            WritePositions over the live slots
               ▼
- COMPOSED   WriteAdmission.composed_writes()
+ COMPOSED   WriteAdmission.composed_writes(), in authored order
             ComposedWrite = AdmittedWrite | ComposedTemporalWrite
-              | ComposedBitemporalOpening | PostRemovalInsert
+              | ComposedBitemporalOpening
 ```
 
 Every refusal on this path happens at the verb, before anything is buffered, and leaves
@@ -356,13 +357,19 @@ attempt's `reservation_read` runs one reservation Read on the runtime's
 allocator checks the live definition the statement returns before handing out the new
 block. The answered value carries no Read Evidence, and no flush writes into it.
 
-`PostRemovalInsert` is not something admission builds while composing. It is the marker
-`composed_writes` wraps around a reinsertion: an insert, or an opening composed over
-one, of an object, by its family's key, of which a pending write removes a stored row,
-any Bitemporal coverage, or an earlier insertion, so ordering runs it after every write
-authored before it. Whether an insertion repeats one still standing is a separate
-question, answered per concrete Entity by `open_insertion` from the objects the pending
-writes remove whole.
+Admission keeps the buffer in authored order, one slot per pending write, and indexes
+each object's live slots by its family key. Only the object's latest slot is a
+candidate to combine with, though compatibility is judged against all of them.
+`_placement` decides where a combination stands
+([where a combined write stands](../../../../core/spec/m-unit-work.md#where-a-combined-write-stands)):
+it asks `WriteOrderRules.actions` what each write performs and follows, and builds
+`WritePositions` over the slots only the first time a write combines across another
+one, so most transactions never build it. Replacing, moving or vacating a slot keeps
+both directions of those positions current. A write that neither place admits stays
+in a slot of its own; one its insertion authorized keeps that insertion's identity
+and the claim scope of the row it opens (`SourceRegistry.apart_from_opening`).
+Whether an insertion repeats one still standing is a separate question, answered per
+concrete Entity by `open_insertion` from the objects the pending writes remove whole.
 
 ### Symbols
 
@@ -427,7 +434,6 @@ writes remove whole.
 - `parallax.core._execution._unit_work.write_items:distinct_evidence`
 - `parallax.core._execution._unit_work.write_items:ComposedTemporalWrite`
 - `parallax.core._execution._unit_work.write_items:compact_observed_run`
-- `parallax.core._execution._unit_work.write_items:PostRemovalInsert`
 - `parallax.core._execution._unit_work.write_items:ComposedWrite`
 - `parallax.core._execution._unit_work.admission:WriteAdmission`
 - `parallax.core._execution._unit_work.admission:WriteAdmission.admit`
@@ -444,6 +450,13 @@ writes remove whole.
 - `parallax.core._execution._unit_work._write_ownership:InsertionRecord`
 - `parallax.core._execution._unit_work._errors:KeyedWriteValueCode`
 - `parallax.core._execution._unit_work.admission:WriteAdmission.composed_writes`
+- `parallax.core._execution._unit_work.admission:WriteAdmission._placement`
+- `parallax.core._execution._unit_work.source_registry:SourceRegistry.apart_from_opening`
+- `parallax.core._execution._unit_work.write_order:WriteOrderRules`
+- `parallax.core._execution._unit_work.write_order:WriteOrderRules.actions`
+- `parallax.core._execution._unit_work.write_order:WriteActions`
+- `parallax.core._execution._unit_work.write_order:WriteAction`
+- `parallax.core._execution._unit_work.write_order:WritePositions`
 - `parallax.core._execution._unit_work.claims:admits`
 
 ## From buffer to the database
@@ -454,40 +467,48 @@ writes remove whole.
               │
               ▼
  UnitOfWork.flush → _flush_buffer                                                   uow
-   SourceRegistry.planning_ownership(concluding: a pre_commit flush) → ownership
-   WritePlanner.finalize(WritePlanningRequest(actor_identity, transaction_instant,   write_planner
-                         concurrency, composed_writes, ownership, ...))
-     FlushFacts           what every write this finalization settles shares: the    flush_facts
-                          preference, instant, ownership, audit, guards, read keys
+   WritePlanner.plan_stages(composed_writes)                                        write_planner
      _without_noop_rows   drop known no-op work
-     collapse_writes      KeyedInsert runs → InsertBatch, LicensedWrite[UnversionedLocked]
-                          runs → UnversionedWriteBatch; a PostRemovalInsert closes any
-                          batch
-     _mutation_phases     per region: inserts by referential rank, updates in authored
-                          order, deletes by reverse rank; a PostRemovalInsert starts a
-                          new region and is unwrapped
-                          → MutationPhase = tuple[OrderedWrite, ...], in flush order
-     each OrderedWrite, by its target's temporal shape, settles once:
-       TemporalSettlement.settle                                                   temporal_settlement
-         temporal write or composition → settle_range                              ranges
-         pending Bitemporal opening    → settle_opening
-         keyed insert                  → its opening, directly
-       NonTemporalSettlement.settle                                                non_temporal_settlement
-         insert, or update or delete of existing rows → its Planned Steps
-       → SettledWrite (steps, effects, source_evidence) | DeferredRange (no step yet)
-     _WritePlanBuilder
-       add_settled    consecutive SettledWrites of one phase over distinct objects,
-                      up to the group bound → WriteGroup.from_writes; effects before
-                      inserts
-       add_deferred   each unbroken run → form_spans → AcquisitionSpans          acquisition_spans
-                      reading alike, each object once, up to the span bound
-       close_phase    no group or span crosses a mutation phase
+     place_writes         each write, in authored order, joins the earliest          write_order
+                          WriteBatch of its Entity and WriteKind at or after the
+                          last batch performing an action it follows or writing
+                          its object, else opens one at the end
+                          → FlushStage …: a stage ends before a batch that would
+                          write an object again; almost always one
+   for each FlushStage, once every earlier one completed:
+     SourceRegistry.planning_ownership(concluding: the pre_commit flush's last
+                          stage) → ownership
+     WritePlanner.settle_stage(stage, WritePlanningRequest(actor_identity,
+                          transaction_instant, preference, ownership,
+                          continuation, ...))
+       FlushFacts         what every write the stage settles shares: the            flush_facts
+                          preference, instant, ownership, audit, guards, read
+                          keys, and the FlushContinuation earlier stages recorded
+       per WriteBatch     _WritePlanBuilder.start_batch: no grouped effect or
+                          acquisition span crosses into the batch
+       collapse_writes    KeyedInsert runs → CollapsedInsert,                       write_collapse
+                          LicensedWrite[UnversionedLocked] runs → CollapsedWrite
+       each OrderedWrite, by its target's temporal shape, settles once:
+         TemporalSettlement.settle                                                 temporal_settlement
+           temporal write or composition → settle_range                            ranges
+           pending Bitemporal opening    → settle_opening
+           keyed insert                  → its opening, directly
+         NonTemporalSettlement.settle                                              non_temporal_settlement
+           insert, or update or delete of existing rows → its Planned Steps
+         → SettledWrite (steps, effects, source_evidence) | DeferredRange (no step yet)
+       _WritePlanBuilder
+         add_settled      consecutive SettledWrites up to the group bound
+                          → WriteGroup.from_writes; effects before inserts, effect
+                          shapes merged only within a batch; a write of existing
+                          state closes a group that holds an insertion
+         add_deferred     each unbroken run of one batch → form_spans             acquisition_spans
+                          → AcquisitionSpans reading alike, up to the span bound
               ▼
- WritePlan(entries: (WriteGroup | AcquisitionSpan) …)                              write_plan
+     WritePlan(entries: (WriteGroup | AcquisitionSpan) …)                          write_plan
               │
-              │ WriteAdmission.drain_planned: the buffer empties, and the          admission
-              │   insertions it held are stored or retired
-              │   (SourceRegistry.finish_insertion_planning)
+              │ after the first stage settles: WriteAdmission.drain_planned:      admission
+              │   the buffer empties, and the insertions it held are stored or
+              │   retired (SourceRegistry.finish_insertion_planning)
               │
               │ UnitOfWork._run_write_plan, entry by entry, in order               uow
               │   WriteGroup        → _execute_write_group
@@ -500,14 +521,15 @@ writes remove whole.
               │
               │ _execute_write_group
               │   _GroupRowCapture where its writes describe current rows, unless  write_runner
-              │     the flush is pre_commit
+              │     this is the pre_commit flush's last stage
               │   execute_write_steps(capture) → WriteStepExecutor.execute       _write_step_executor
               │     per step, at its turn: LayoutPayloadPreparer prepares the payload,
               │     compile_write_step lowers it, the connection executes it,
               │     enforce_affected_rows checks its count; lowering hands the
               │     capture each demanded payload's stored document or patches
               │   then, for each write in order,                                   source_registry
-              │     SourceRegistry.complete_write → WriteOwnership.complete
+              │     SourceRegistry.complete_write → WriteOwnership.complete,
+              │     and FlushContinuation.record where a later stage follows
               ▼
  database
 
@@ -524,13 +546,17 @@ implements on the attempt's connection. Write steps and coverage reads run as ca
 of the current Flush; a target write's starting-row read, made at its verb, is a Read
 of its own.
 
-Planning is pure: `finalize` performs no I/O and reads no clock, and the
-`TransactionInstant` it threads is captured only when settlement reaches a surviving
-temporal write. `UnitOfWork` hands the planner the buffer as admission composed it, so
-the planner indexes nothing again and starts by dropping known no-op work in
-`_without_noop_rows`. Write Settlement is one module per temporal profile, each built
+Planning is pure: `plan_stages` and `settle_stage` perform no I/O and read no clock,
+and the `TransactionInstant` they thread is captured only when settlement reaches a
+surviving temporal write. `UnitOfWork` hands the planner the buffer as admission
+composed it, so the planner indexes nothing again and starts by dropping known no-op
+work in `_without_noop_rows`. `place_writes` answers which writes a write follows from
+the same `WriteOrderRules` admission uses, remembering the last batch that performed
+each action, so placing a write looks only at the actions its own references and
+unique keys name and never scans the buffer
+([authored write order](../../../../core/spec/m-unit-work.md#authored-write-order)). Write Settlement is one module per temporal profile, each built
 once when the planner is wired over only the facets it reads. Every value one flush
-shares reaches settlement in that finalization's `FlushFacts`, which no plan reaches.
+shares reaches settlement in that stage's `FlushFacts`, which no plan reaches.
 `ConcurrencyFacet.gates` decides whether an Entity's writes gate under the flush's
 preference, for both settlement modules and for `SourceRegistry.resolve_read_evidence`;
 a pending Bitemporal opening gates only where a replacement it authorized reaches past
@@ -541,10 +567,10 @@ planned or bound at execution, is built by `SettledWrite.from_bound` from the
 ```text
 WritePlan
 └ entries: (WriteGroup | AcquisitionSpan) …    in execution order
-   ├ WriteGroup       writes: SettledWrite …   one per ordered item, a batch included;
+   ├ WriteGroup       writes: SettledWrite …   one per ordered item, a collapsed write included;
    │                                           each carries its own steps and effects
    │                  steps:  PlannedStep …    laid out across its writes: effects shape
-   │                                           by shape, then inserts
+   │                                           by shape within each batch, then inserts
    └ AcquisitionSpan  ranges: DeferredRange …  a run's deferred writes, bound into
                                                WriteGroups at execution
 ```
@@ -563,10 +589,16 @@ states it updated or deleted, retires the owned rows it removed before registeri
 rows it opened, and records what it left for the temporal sources that continue through
 it. A deferred write binds against the same facts: its span's `SpanWriteGroups` asks
 `SourceRegistry.is_unchanged_since` whether a retained starting row is still current.
-The pre-commit flush plans under a concluding view of the same ownership, which demands
-nothing its writes leave, since no later write follows it. A failure while executing,
-binding or completing dooms the attempt; a refusal while planning precedes execution
-and leaves the attempt usable.
+The last stage of the pre-commit flush plans under a concluding view of the same
+ownership, which demands nothing its writes leave, since no later write follows it.
+A later stage of a flush starts from what earlier stages published, and from the
+`FlushContinuation` they recorded: the versions their updates advanced and the
+Transaction-Time revisions they replaced, through which a versioned write's starting
+version and a caller's stated revision continue
+([flush stages](../../../../core/spec/m-unit-work.md#flush-stages)). A failure while
+executing, binding or completing dooms the attempt, and so does a refusal settling
+any stage but the first; a refusal settling the first stage precedes execution and
+leaves the writes buffered and the attempt usable.
 
 The Storage Layout decides no write’s meaning: instructions, admitted writes and
 Planned Steps describe members. The planner’s `collapse_writes` compares neighbouring
@@ -601,15 +633,20 @@ member in its Column or at its path in the shared Structured Column, and
 - `parallax.core._execution._unit_work.uow:FlushTrigger`
 - `parallax.core._execution._transaction._attempt:TxnAttempt.complete`
 - `parallax.core._execution._unit_work.write_planner:WritePlanner`
-- `parallax.core._execution._unit_work.write_planner:WritePlanner.finalize`
+- `parallax.core._execution._unit_work.write_planner:WritePlanner.plan_stages`
+- `parallax.core._execution._unit_work.write_planner:WritePlanner.settle_stage`
+- `parallax.core._execution._unit_work.write_order:place_writes`
+- `parallax.core._execution._unit_work.write_order:WriteBatch`
+- `parallax.core._execution._unit_work.write_order:FlushStage`
+- `parallax.core._execution._unit_work.write_items:WriteKind`
+- `parallax.core._execution._unit_work.flush_facts:FlushContinuation`
+- `parallax.core._execution._unit_work.flush_facts:FlushContinuation.record`
 - `parallax.core._execution._unit_work.write_planner:WritePlanner.predicate_step`
 - `parallax.core._execution._unit_work.write_collapse:collapse_writes`
-- `parallax.core._execution._unit_work.write_planner:WritePlanner._mutation_phases`
 - `parallax.core._execution._unit_work.write_planner:WritePlanningRequest`
 - `parallax.core._execution._unit_work.write_planner:_without_noop_rows`
-- `parallax.core._execution._unit_work.write_items:InsertBatch`
-- `parallax.core._execution._unit_work.write_items:UnversionedWriteBatch`
-- `parallax.core._execution._unit_work.write_items:MutationPhase`
+- `parallax.core._execution._unit_work.write_items:CollapsedInsert`
+- `parallax.core._execution._unit_work.write_items:CollapsedWrite`
 - `parallax.core._execution._unit_work.write_items:OrderedWrite`
 - `parallax.core._execution._unit_work.flush_facts:FlushFacts`
 - `parallax.core._execution._unit_work.flush_facts:FlushFacts.coverage_read_key`
@@ -621,7 +658,7 @@ member in its Column or at its path in the shared Structured Column, and
 - `parallax.core._execution._unit_work.write_planner:_WritePlanBuilder`
 - `parallax.core._execution._unit_work.write_planner:_WritePlanBuilder.add_settled`
 - `parallax.core._execution._unit_work.write_planner:_WritePlanBuilder.add_deferred`
-- `parallax.core._execution._unit_work.write_planner:_WritePlanBuilder.close_phase`
+- `parallax.core._execution._unit_work.write_planner:_WritePlanBuilder.start_batch`
 - `parallax.core._execution._unit_work.ranges:settle_range`
 - `parallax.core._execution._unit_work.ranges:settle_opening`
 - `parallax.core._execution._unit_work.ranges:DeferredRange`
@@ -735,6 +772,7 @@ owns it and so revises or removes it in place, and the successors it opens.
 | Gates and versions | [`m-concurrency`](../../../../core/spec/m-concurrency.md) |
 | Coalescing and composition | [`m-unit-work`](../../../../core/spec/m-unit-work.md#same-transaction-write-coalescing), [ADR 0023](../../../../docs/adr/0023-same-transaction-writes-coalesce-in-the-unit-of-work.md) |
 | Readless predicate writes | [`m-predicate-write`](../../../../core/spec/m-predicate-write.md), [ADR 0075](../../../../docs/adr/0075-predicate-writes-are-readless-only.md), [ADR 0077](../../../../docs/adr/0077-predicate-writes-execute-at-the-call-and-sources-continue-across-flushes.md) |
+| Authored write order, Write Batches, Flush Stages | [`m-unit-work`](../../../../core/spec/m-unit-work.md#authored-write-order), [ADR 0105](../../../../docs/adr/0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md) |
 | Write Planner, planning order, Write Plan, Write Groups | [`m-unit-work`](../../../../core/spec/m-unit-work.md#write-finalization), [ADR 0041](../../../../docs/adr/0041-write-finalization-is-centralized-behind-a-typed-planner.md), [ADR 0076](../../../../docs/adr/0076-write-groups-run-every-effect-before-any-insert.md), [ADR 0080](../../../../docs/adr/0080-write-groups-hold-up-to-1024-settled-writes.md) |
 | Planned Steps and State Observations | [`m-planned-step`](../../../../core/spec/m-planned-step.md), [ADR 0068](../../../../docs/adr/0068-the-planned-write-algebra-is-its-own-module.md) |
 | Temporal expansion | [`m-temporal-write`](../../../../core/spec/m-temporal-write.md#temporal-expansion), [ADR 0042](../../../../docs/adr/0042-temporal-plans-retain-complete-predecessor-state-and-close-cause.md), [ADR 0045](../../../../docs/adr/0045-temporal-mutations-expand-in-place-after-ordering.md), [ADR 0069](../../../../docs/adr/0069-temporal-writes-settle-through-one-coverage-transform-and-predecessor-expansion.md) |

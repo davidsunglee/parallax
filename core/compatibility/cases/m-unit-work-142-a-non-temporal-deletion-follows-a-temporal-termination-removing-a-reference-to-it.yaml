@@ -1,0 +1,55 @@
+model: models/lease.yaml
+tags: [m-unit-work, m-sql, temporal, audit-only, write-group, fk-ordering, delete, scenario, slice-snapshot-1]
+shape: scenario
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "the termination's close is gated on the start its resolving read observes"
+given:
+  fixtures: true
+when:
+  scenario:
+    - write:
+        - mutation: insert
+          entity: parallax.compatibility.Tenant
+          row: { id: 2, name: Globex }
+          at: "2024-11-01T00:00:00.000000Z"
+      databaseCalls: 1
+      note: a second tenant holding no lease
+      statements:
+        - sql:
+            postgres: insert into px.tenant(id, name) values (?, ?)
+          binds: [2, Globex]
+    - write:
+        - mutation: delete
+          entity: parallax.compatibility.Tenant
+          row: { id: 2 }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: terminate
+          entity: parallax.compatibility.Lease
+          row: { id: 10 }
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: delete
+          entity: parallax.compatibility.Tenant
+          row: { id: 1 }
+          at: "2024-11-01T00:00:00.000000Z"
+      databaseCalls: 5
+      note: a termination removes the reference its Transaction-Time-Only lease holds to a Non-Temporal tenant, so the second tenant's deletion follows it and the two deletions share no batch
+      statements:
+        - sql:
+            postgres: delete from px.tenant where id = ?
+          binds: [2]
+        - sql:
+            postgres: update px.lease set out_z = ? where id = ? and out_z = ? and in_z = ?
+          binds: ["2024-11-01T00:00:00.000000Z", 10, infinity, "2024-04-01T00:00:00.000000Z"]
+        - sql:
+            postgres: delete from px.tenant where id = ?
+          binds: [1]
+then:
+  databaseCalls: 6
+  tableState:
+    px:
+      tenant: []
+      lease:
+        - { id: 10, tenant_id: 1, term: "12mo", in_z: "2024-01-01T00:00:00.000000Z", out_z: "2024-04-01T00:00:00.000000Z" }
+        - { id: 10, tenant_id: 1, term: "24mo", in_z: "2024-04-01T00:00:00.000000Z", out_z: "2024-11-01T00:00:00.000000Z" }

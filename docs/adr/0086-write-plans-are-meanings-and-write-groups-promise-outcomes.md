@@ -43,3 +43,9 @@ Two alternatives were rejected. Adding the write plan to the overview's seam lis
 would give bindings a shared vocabulary that nothing could grade. Keeping the layout
 algorithm normative with new witnesses would preserve determinacy across bindings,
 at the price of mandating an algorithm chosen for one binding's measurements.
+
+*Superseded in part (2026-12, [ADR 0105](0105-a-flush-keeps-authored-order-and-moves-a-write-only-to-batch-it.md)):*
+which Write Batch a write joins is now core's, so one buffer forms the same
+batches in the same order in every binding, and the statement order of
+interleaved writes of distinct batches is determinate. Group and span bounds,
+and the layout of unlike writes within one batch, stay each binding's.

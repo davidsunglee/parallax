@@ -552,9 +552,11 @@ def derive_keyed_instruction(
     *,
     mutation: KeyedMutation | None = None,
     assigns: bool | None = None,
+    valid_time_window: TimeInterval | None = None,
 ) -> PreparedKeyedInstruction:
     """Derive a keyed prepared product over already-managed ``rows``, under
-    ``mutation`` where composition changed the verb over the same window.
+    ``mutation`` where composition changed the verb, over
+    ``valid_time_window`` where composition narrowed the window.
 
     ``rows`` keep ``prepared``'s ``assigns`` unless ``assigns`` states another:
     a derivation keeping or splitting its assigning rows keeps it, and one
@@ -564,7 +566,7 @@ def derive_keyed_instruction(
         prepared.assigns if assigns is None else assigns,
         prepared.target,
         rows,
-        prepared.valid_time_window,
+        prepared.valid_time_window if valid_time_window is None else valid_time_window,
     )
 
 

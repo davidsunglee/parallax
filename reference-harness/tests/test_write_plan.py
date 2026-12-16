@@ -20,9 +20,11 @@ from reference_harness.case import Case, discover_cases, load_model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.database_binding import PhysicalTable
 from reference_harness.write_plan import (
+    OrderFacts,
     SettledObject,
     flush_coverage_reads,
     insert_value_rows,
+    order_facts,
     parse_insert_columns,
     parse_set_columns,
     settled_object,
@@ -95,7 +97,9 @@ def test_write_grading_offers_operations_and_no_lexical_primitive() -> None:
         "is_milestone_guard_statement",
         "parse_insert_columns",
         "parse_set_columns",
+        "OrderFacts",
         "SettledObject",
+        "order_facts",
         "settled_object",
         "flush_coverage_reads",
         "statement_object",
@@ -374,14 +378,21 @@ def test_a_subquerys_own_predicate_is_not_this_statements_address(dialect: str) 
 #
 # Counted from the spans `m-unit-work` *Shared coverage acquisition* defines, under
 # the corpus ceilings on a span's writes and a statement's parts, never from a
-# runtime's planner: consecutive deferred objects of one Entity and phase share
-# reads in runs of at most 32, whatever their temporal shape.
+# runtime's planner: consecutive deferred objects of one Write Batch share reads
+# in runs of at most 32, whatever their temporal shape.
+
+
+_NO_ORDER_FACTS = OrderFacts()
 
 
 def _object(
-    key: int, entity: str = "Span", phase: str = "update", region: tuple = (None, None)
+    key: int,
+    entity: str = "Span",
+    phase: str = "update",
+    region: tuple = (None, None),
+    facts: OrderFacts = _NO_ORDER_FACTS,
 ) -> SettledObject:
-    return SettledObject((entity, (repr(key),)), entity, phase, region)
+    return SettledObject((entity, (repr(key),)), entity, phase, region, facts)
 
 
 def _deferred(objects: list[SettledObject], parts: dict[int, int]) -> dict:
@@ -426,22 +437,77 @@ def test_a_span_owes_one_read_per_sixty_four_parts_it_holds(parts: list[int], re
 @pytest.mark.parametrize(
     ("objects", "reads"),
     [
-        ([_object(1), _object(2, entity="Other"), _object(3)], 3),
+        ([_object(1), _object(2, entity="Other"), _object(3)], 2),
         ([_object(1), _object(3), _object(2, entity="Other")], 2),
         ([_object(1), _object(9), _object(3)], 2),
         ([_object(1), _object(3, phase="delete"), _object(2, phase="delete")], 2),
+        ([_object(1), _object(9, phase="delete"), _object(3)], 1),
+        ([_object(1), _object(0, entity=""), _object(3)], 2),
     ],
     ids=[
-        "another-entity-between-ends-the-run",
+        "another-entity-between-leaves-the-run-whole",
         "another-entity-after-the-run",
         "a-planned-write-between-ends-the-run",
-        "a-phase-boundary-ends-the-run",
+        "another-kind-starts-another-batch",
+        "another-kind-between-leaves-the-run-whole",
+        "a-predicate-write-between-ends-the-run",
     ],
 )
-def test_a_run_ends_at_any_write_it_cannot_share_with(
+def test_a_run_holds_the_deferred_writes_of_one_batch(
     objects: list[SettledObject], reads: int
 ) -> None:
     assert _reads(objects, {1: 1, 2: 1, 3: 1}) == reads
+
+
+_NON_TEMPORAL_HOLDER = OrderFacts(non_temporal=True, holds_references=True)
+_REFERENCING = OrderFacts(holds_references=True)
+_UNIQUE = OrderFacts(unique_keys=frozenset({"span_code"}))
+
+
+@pytest.mark.parametrize(
+    "objects",
+    [
+        [
+            _object(1, facts=_REFERENCING),
+            _object(2, "Parent", "insert", facts=_NON_TEMPORAL_HOLDER),
+            _object(3, facts=_REFERENCING),
+        ],
+        [
+            _object(1, phase="delete", facts=_UNIQUE),
+            _object(2, phase="delete", facts=_UNIQUE),
+            _object(9, facts=_UNIQUE),
+            _object(3, phase="delete", facts=_UNIQUE),
+        ],
+    ],
+    ids=["after-a-non-temporal-insertion", "after-a-unique-key-release"],
+)
+def test_a_count_an_unmodelled_reason_could_change_is_refused(
+    objects: list[SettledObject],
+) -> None:
+    with pytest.raises(CaseFailure, match="does not decide their batches"):
+        _reads(objects, {1: 1, 2: 1, 3: 1})
+
+
+def test_a_reason_that_cannot_split_a_run_leaves_the_count_decided() -> None:
+    # Object 3 may follow object 2's insertion, which comes after object 1's
+    # batch, but object 3 shares no reads with anything after it.
+    objects = [
+        _object(1, facts=_REFERENCING),
+        _object(4, facts=_REFERENCING),
+        _object(2, "Parent", "insert", facts=_NON_TEMPORAL_HOLDER),
+        _object(3, "Other", facts=_REFERENCING),
+    ]
+    assert _reads(objects, {1: 1, 4: 1, 3: 1}) == 2
+
+
+def test_the_facts_an_order_reads_come_from_the_model() -> None:
+    model = load_model(COMPATIBILITY_ROOT, "models/write-order.yaml")
+    assert order_facts(model.entity("parallax.compatibility.Product")) == OrderFacts(
+        non_temporal=True, holds_references=False, unique_keys=frozenset({"product_sku"})
+    )
+    assert order_facts(model.entity("parallax.compatibility.Cart")) == OrderFacts(
+        non_temporal=False, holds_references=True, unique_keys=frozenset()
+    )
 
 
 def test_an_object_composed_after_another_beside_a_possible_span_is_refused() -> None:
@@ -452,7 +518,7 @@ def test_an_object_composed_after_another_beside_a_possible_span_is_refused() ->
 
 def test_a_destruction_superseding_its_objects_assignment_settles_as_a_removal() -> None:
     # An amendment then a termination of one region is one termination, so the
-    # object leaves the update phase and the next object's run.
+    # object leaves the update batch and the next object's run.
     march = ("2024-03-01T00:00:00.000000Z", "2024-09-01T00:00:00.000000Z")
     objects = [
         _object(1, region=march),
@@ -481,16 +547,6 @@ def test_an_object_assigned_and_destroyed_over_other_regions_beside_a_span_is_re
         _object(2),
     ]
     with pytest.raises(CaseFailure, match="assigned and destroyed over different regions"):
-        _reads(objects, {1: 1, 2: 1})
-
-
-def test_a_ranked_phase_of_several_entities_beside_a_possible_span_is_refused() -> None:
-    objects = [
-        _object(1, phase="delete"),
-        _object(2, phase="delete"),
-        _object(3, "Other", "delete"),
-    ]
-    with pytest.raises(CaseFailure, match="referential rank"):
         _reads(objects, {1: 1, 2: 1})
 
 

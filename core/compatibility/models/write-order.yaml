@@ -1,0 +1,122 @@
+# Entities whose declared references and unique keys decide which writes of a
+# flush must follow which (m-unit-work *Authored write order*):
+#
+#   Basket, BasketItem      Non-Temporal, referencing each other; a basket's
+#                           current item is nullable
+#   Holder, HolderProfile   Non-Temporal, sharing one primary key; the profile is
+#                           dependent, so it alone references its holder
+#   Seat, SeatPass          Non-Temporal, sharing one primary key without
+#                           `dependent`, so each may reference the other
+#   Product                 Non-Temporal and versioned, with a declared unique sku
+#   Cart, CartLine          Transaction-Time-Only, referencing each other, with no
+#                           declared unique key
+#
+# Row data lives in fixtures/write-order.yaml.
+entities:
+  - name: Basket
+    namespace: parallax.compatibility
+    table: basket
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: label, type: string, maxLength: 32 }
+      - { name: currentItemId, type: int64, nullable: true }
+    relationships:
+      - name: items
+        cardinality: one-to-many
+        join:
+          source: id
+          target: { entity: parallax.compatibility.BasketItem, attribute: basketId }
+      - name: currentItem
+        cardinality: many-to-one
+        join:
+          source: currentItemId
+          target: { entity: parallax.compatibility.BasketItem, attribute: id }
+  - name: BasketItem
+    namespace: parallax.compatibility
+    table: basket_item
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: basketId, type: int64 }
+      - { name: sku, type: string, maxLength: 32 }
+    relationships:
+      - { name: basket, reverseOf: parallax.compatibility.Basket.items }
+    indices:
+      - { name: basket_item_basket, attributes: [basketId] }
+  - name: Holder
+    namespace: parallax.compatibility
+    table: holder
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: name, type: string, maxLength: 32 }
+    relationships:
+      - name: profile
+        cardinality: one-to-one
+        join:
+          source: id
+          target: { entity: parallax.compatibility.HolderProfile, attribute: id }
+        dependent: true
+  - name: HolderProfile
+    namespace: parallax.compatibility
+    table: holder_profile
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: bio, type: string, maxLength: 32 }
+  - name: Seat
+    namespace: parallax.compatibility
+    table: seat
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: label, type: string, maxLength: 32 }
+    relationships:
+      - name: pass
+        cardinality: one-to-one
+        join:
+          source: id
+          target: { entity: parallax.compatibility.SeatPass, attribute: id }
+  - name: SeatPass
+    namespace: parallax.compatibility
+    table: seat_pass
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: code, type: string, maxLength: 32 }
+  - name: Product
+    namespace: parallax.compatibility
+    table: product
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: sku, type: string, maxLength: 32 }
+      - { name: label, type: string, maxLength: 32 }
+      - { name: version, type: int32, optimisticLocking: true }
+    indices:
+      - { name: product_sku, attributes: [sku], unique: true }
+  - name: Cart
+    namespace: parallax.compatibility
+    table: cart
+    temporality: transaction-time
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: label, type: string, maxLength: 32 }
+      - { name: currentLineId, type: int64, nullable: true }
+    relationships:
+      - name: lines
+        cardinality: one-to-many
+        join:
+          source: id
+          target: { entity: parallax.compatibility.CartLine, attribute: cartId }
+      - name: currentLine
+        cardinality: many-to-one
+        join:
+          source: currentLineId
+          target: { entity: parallax.compatibility.CartLine, attribute: id }
+  - name: CartLine
+    namespace: parallax.compatibility
+    table: cart_line
+    temporality: transaction-time
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: cartId, type: int64 }
+      - { name: sku, type: string, maxLength: 32 }
+    relationships:
+      - { name: cart, reverseOf: parallax.compatibility.Cart.lines }
+    indices:
+      - { name: cart_line_cart, attributes: [cartId] }

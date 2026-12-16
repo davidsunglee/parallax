@@ -42,7 +42,7 @@ from parallax.core.internal.unit_work import (
 )
 from tests._support.bindings import bound_model
 from tests._support.clock_probes import instant_at
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY, admitted_writes
+from tests._support.planner_probes import TEST_ACTOR_IDENTITY, admitted_writes, plan_flush
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 
 __all__ = [
@@ -189,11 +189,12 @@ def plan(
     instant: TransactionInstant | None = None,
 ) -> WritePlan:
     """``writes`` admitted in order and planned as one flush."""
-    return build_write_planner(bound_model(MODEL)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(MODEL)),
+        admitted_writes(MODEL, list(writes)),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant or instant_at(AT.isoformat()),
             preference=concurrency,
-            composed_writes=admitted_writes(MODEL, list(writes)),
-        )
+        ),
     )

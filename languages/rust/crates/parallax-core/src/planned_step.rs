@@ -46,6 +46,12 @@ impl ObjectStateKey {
     pub(crate) fn key(&self) -> &ObjectKey {
         &self.key
     }
+
+    /// Whether the state is a milestone's starting at `start` in
+    /// Transaction Time.
+    pub(crate) fn starts_at(&self, start: Timestamp) -> bool {
+        matches!(self.state, ObservedState::Milestone(edge) if edge.tx_start() == start)
+    }
 }
 
 /// One milestone's address: its object's key and the end of each interval
@@ -476,22 +482,22 @@ impl MilestoneStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EffectSpan {
     steps: Range<usize>,
-    /// Whether the steps are the planner's one membership of unversioned
+    /// Whether the steps are the planner's one collapsed unit of unversioned
     /// effects assigning equal values, whose statement owns one aggregate
     /// count for all of them.
-    membership: bool,
+    collapsed: bool,
 }
 
 impl EffectSpan {
-    pub(crate) fn new(steps: Range<usize>, membership: bool) -> Self {
-        Self { steps, membership }
+    pub(crate) fn new(steps: Range<usize>, collapsed: bool) -> Self {
+        Self { steps, collapsed }
     }
 
     pub(crate) fn steps(&self) -> Range<usize> {
         self.steps.clone()
     }
 
-    pub(crate) fn is_membership(&self) -> bool {
-        self.membership
+    pub(crate) fn is_collapsed(&self) -> bool {
+        self.collapsed
     }
 }

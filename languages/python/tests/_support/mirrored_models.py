@@ -1003,6 +1003,12 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "already relates an owner to an abstract root, so two independent families in one "
             "descriptor add no construct"
         ),
+        "write-order": (
+            "no mirror authored; its mutual many-to-one references, primary-key one-to-one "
+            "pairs, versioned unique key and Transaction-Time-Only owners repeat the mirrored "
+            "`orders`, `person`, `account` and `balance` declarations, and the foreign-key API "
+            "tests declare their own classes"
+        ),
     }
 )
 """Corpus model stem -> why the class frontend does not mirror it.

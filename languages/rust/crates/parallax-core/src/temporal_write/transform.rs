@@ -165,6 +165,11 @@ impl CoverageTransform {
         }
     }
 
+    /// What each segment does over its extent, in Valid-Time order.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &SegmentEffect> {
+        self.segments.iter().map(|segment| &segment.effect)
+    }
+
     /// Whether some segment assigns `member`.
     pub(crate) fn assigns(&self, member: MemberPosition) -> bool {
         self.segments.iter().any(|segment| {
@@ -181,13 +186,6 @@ impl CoverageTransform {
         self.segments
             .iter()
             .all(|segment| segment.effect == SegmentEffect::Destroy)
-    }
-
-    /// Whether some segment destroys the coverage it names.
-    pub(crate) fn destroys_any(&self) -> bool {
-        self.segments
-            .iter()
-            .any(|segment| segment.effect == SegmentEffect::Destroy)
     }
 
     /// The Valid-Time extent of each segment that destroys the coverage

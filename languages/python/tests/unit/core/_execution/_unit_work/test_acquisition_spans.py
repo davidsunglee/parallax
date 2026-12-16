@@ -90,7 +90,12 @@ from parallax.core.internal.unit_work import (
 from tests._support.bindings import bound_model
 from tests._support.clock_probes import instant_at
 from tests._support.errors import raises_code
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY, admitted_writes, deferred_ranges
+from tests._support.planner_probes import (
+    TEST_ACTOR_IDENTITY,
+    admitted_writes,
+    deferred_ranges,
+    plan_flush,
+)
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 from tests.unit._corpus_model_support import model as corpus_model
 from tests.unit._positional_row_support import positional_row
@@ -145,13 +150,14 @@ def _transaction_time_only(*keys: int) -> tuple[DeferredRange, ...]:
         )
         for key in keys
     ]
-    planned = build_write_planner(bound_model(_BALANCE)).finalize(
+    planned = plan_flush(
+        build_write_planner(bound_model(_BALANCE)),
+        admitted_writes(_BALANCE, targets),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at("2024-06-01T00:00:00+00:00"),
             preference="optimistic",
-            composed_writes=admitted_writes(_BALANCE, targets),
-        )
+        ),
     )
     return deferred_ranges(planned)
 
@@ -181,17 +187,6 @@ def test_a_run_forms_spans_of_at_most_the_bound(
 
 def test_no_range_forms_no_span() -> None:
     assert _formed(()) == []
-
-
-@_SHAPES
-def test_a_range_of_an_object_the_open_span_holds_starts_the_next_span(
-    settled: Callable[..., tuple[DeferredRange, ...]],
-) -> None:
-    # One finalization settles one range per object, so the repeat is another's.
-    first, second = settled(1, 2)
-    (repeated,) = settled(2)
-    (third,) = settled(3)
-    assert _formed((first, second, repeated, third)) == [(1, 2), (2, 3)]
 
 
 def _keyed_by_label(deferred: DeferredRange) -> DeferredRange:
@@ -787,13 +782,14 @@ def _log_target(key: int, *, covered: bool = False) -> LicensedWrite[TxStartCond
 def _log_plan(
     writes: Sequence[AdmittedWrite], *, concurrency: ConcurrencyPreference = "optimistic"
 ) -> WritePlan:
-    return build_write_planner(bound_model(_LOG_MODEL)).finalize(
+    return plan_flush(
+        build_write_planner(bound_model(_LOG_MODEL)),
+        admitted_writes(_LOG_MODEL, list(writes)),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=instant_at(AT.isoformat()),
             preference=concurrency,
-            composed_writes=admitted_writes(_LOG_MODEL, list(writes)),
-        )
+        ),
     )
 
 

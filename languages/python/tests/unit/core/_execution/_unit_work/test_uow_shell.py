@@ -126,6 +126,7 @@ from tests._support.planner_probes import (
     TEST_ACTOR_IDENTITY,
     object_source,
     observed_buffer,
+    plan_flush,
     plan_steps,
     settled_writes,
 )
@@ -925,15 +926,18 @@ def test_each_settled_write_publishes_its_change_before_the_next_group_executes(
     def body(uow: UnitOfWork) -> None:
         for observation in retained:
             assert uow.source_registry.retain(observation) is observation
-        for write in writes:
-            uow.buffer(write)
+        amend_one, amend_two, delete = writes
+        uow.buffer(amend_one)
+        uow.buffer(amend_two)
+        uow.buffer_insert(_account_insert(4), insertion_advice=None)
+        uow.buffer(delete)
 
     _run(
         body,
         steps=ObservedSteps(_simulated(), observe=lambda _position, _steps: seen.append(spent())),
     )
-    # The two amendments share the update phase's group; the deletion is the
-    # delete phase's own.
+    # The two amendments and the insert share a group, which takes no further
+    # write of an existing object; the deletion opens the next.
     assert [*seen, spent()] == [
         (False, False, False),
         (True, True, False),
@@ -1196,6 +1200,7 @@ def test_a_failed_group_publishes_nothing_while_the_group_before_it_stays_publis
             uow.buffer(_account_amend(account_id, claim))
         deleted = uow.source_registry.retain(_account_claim(3, 1))
         claims.append(deleted)
+        uow.buffer_insert(_account_insert(4), insertion_advice=None)
         uow.buffer(
             admitted_write(
                 _prepared_keyed(KeyedWriteInstruction("delete", "Account", {"id": 3}), _ACCOUNT),
@@ -1702,13 +1707,14 @@ def test_a_pending_opening_settles_as_one_write_of_the_new_lineages_its_edits_le
         "amendUntil", "WherePosition", {"id": 1, "value": Decimal("2.00")}, _FEB, _APR
     )
     destroy = KeyedWriteInstruction("terminateUntil", "WherePosition", {"id": 1}, _JUN, _AUG)
-    plan = build_write_planner(bound_model(_PREDICATED)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(_PREDICATED)),
+        observed_buffer([insert, edit, destroy], _PREDICATED, None),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=TransactionInstant(FixedClock(_FIXED)),
             preference="optimistic",
-            composed_writes=observed_buffer([insert, edit, destroy], _PREDICATED, None),
-        )
+        ),
     )
     # No predecessor is fabricated for the insert: every surviving part of its
     # own window opens as a new lineage, together, as one write.

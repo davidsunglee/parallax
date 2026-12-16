@@ -62,6 +62,12 @@ The compiler returns one directional value for every accepted declaration,
 swapping join sides and inverting cardinality for reverse directions. The target
 is `join.target.entity`.
 
+The facet also answers, per Entity, the **references** its rows hold: each a
+holding Attribute and the Entity whose primary key it holds. An Entity's
+references include those an ancestor holds and those formed by a relationship
+declared on either side, whatever the target's temporal shape (*Reference
+direction*).
+
 `RelationshipOrder` contains one target Attribute Identity, Ascending or
 Descending Sort Direction, and NullsFirst or NullsLast Null Placement. An
 omitted authored direction normalizes to Ascending and an omitted authored
@@ -70,3 +76,22 @@ Placement is independent of direction and is observable only on a nullable
 Attribute (`m-dialect`). A term orders by one scalar value, so it never names a
 scalar collection, which has no whole-collection ordering. Direct many-to-many
 is invalid; applications use an explicit association Entity.
+
+### Reference direction
+
+Every accepted relationship joins a side its cardinality calls One on that
+side's primary key (`relationship-cardinality-join-mismatch`), so every reference
+names a primary key. A defining declaration forms the references of its
+association, and a reverse declaration adds none:
+
+| Relationship | The side that holds the reference |
+| -- | -- |
+| many-to-one or one-to-many | the many side |
+| one-to-one, one side joined on its primary key | the side joined on another Attribute |
+| one-to-one, both joined on their primary keys, `dependent` | the owned side, the target |
+| one-to-one, both joined on their primary keys, not `dependent` | both sides, each holding the other |
+
+A `dependent` relationship marks its target as **owned** by its source; between
+two primary keys that also says which side holds the reference. A database
+whose foreign key points from the owner to the owned side does not match a
+`dependent` declaration.

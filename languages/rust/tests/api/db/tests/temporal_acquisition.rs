@@ -188,9 +188,6 @@ const GROUPED_CLOSE: &str = "update px.coverage_span t set out_z = v.c3 from \
      with ordinality v(c1, c2, c3, ord) where t.id = v.c1 and t.thru_z = v.c2 and t.out_z = $4 \
      returning v.ord";
 
-const SPAN_CLOSE: &str =
-    "update px.coverage_span set out_z = $1 where id = $2 and thru_z = $3 and out_z = $4";
-
 const LEDGER_CLOSE: &str =
     "update px.coverage_ledger set out_z = $1 where id = $2 and thru_z = $3 and out_z = $4";
 
@@ -245,7 +242,7 @@ async fn writes_missing_coverage_share_one_locking_read_and_complete_as_one_grou
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_write_of_another_entity_between_two_ends_their_span() {
+async fn writes_of_one_entity_around_another_entity_s_share_one_span() {
     let database = database().await;
     log_writes(&database, "px.coverage_span").await;
     database
@@ -273,15 +270,8 @@ async fn a_write_of_another_entity_between_two_ends_their_span() {
     .unwrap();
     assert_eq!(
         logged_writes(&database).await,
-        [
-            SPAN_CLOSE,
-            SPAN_OPEN,
-            LEDGER_CLOSE,
-            LEDGER_OPEN,
-            SPAN_CLOSE,
-            SPAN_OPEN
-        ],
-        "each object reads and writes at its own turn, in the order written"
+        [GROUPED_CLOSE, SPAN_OPEN, LEDGER_CLOSE, LEDGER_OPEN],
+        "neither span depends on the ledger, so both join one batch and are read together"
     );
     assert_eq!(
         current(&database, "coverage_ledger", 1).await,
@@ -443,7 +433,7 @@ async fn plain_writes_around_a_deferred_one_keep_their_order() {
         tx.amend(first.edit(|r| r.text.set("before"))).await?;
         tx.amend(covered.edit(|s| s.amount.set(3))).await?;
         tx.amend(march.edit(|s| s.amount.set(1))).await?;
-        tx.amend(second.edit(|r| r.text.set("after"))).await?;
+        tx.delete(&second).await?;
         Ok::<_, parallax::Error>(())
     })
     .await
@@ -750,7 +740,7 @@ async fn a_reinsertion_after_a_removal_past_its_window_takes_edits_of_its_own_op
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_reinsertion_after_a_removal_past_its_window_follows_every_earlier_write() {
+async fn a_reinsertion_after_a_removal_past_its_window_opens_a_batch_after_every_earlier_one() {
     let database = database().await;
     database
         .query("insert into px.remark (id, text) values (1, 'one')")
@@ -785,7 +775,7 @@ async fn a_reinsertion_after_a_removal_past_its_window_follows_every_earlier_wri
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_later_reinsertion_follows_every_write_authored_before_it_across_an_earlier_one() {
+async fn reinsertions_share_one_statement_around_an_update_neither_depends_on() {
     let database = database().await;
     database
         .query("insert into px.remark (id, text) values (1, 'one')")
@@ -812,8 +802,8 @@ async fn a_later_reinsertion_follows_every_write_authored_before_it_across_an_ea
     let written = logged_writes(&database).await;
     assert_eq!(
         tables(&written),
-        ["coverage_span", "remark", "coverage_span"],
-        "the second fresh insertion runs after the update authored before it: {written:?}"
+        ["coverage_span", "remark"],
+        "both fresh insertions follow only their own removals: {written:?}"
     );
     assert_eq!(
         current(&database, "coverage_span", 9).await,

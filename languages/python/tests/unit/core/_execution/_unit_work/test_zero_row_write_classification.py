@@ -67,7 +67,12 @@ from parallax.core.internal.unit_work import STALE_WRITE as STALE_WRITE_CODE
 from tests._support.bindings import bound_model
 from tests._support.clock_probes import inert_instant
 from tests._support.errors import raises_code
-from tests._support.planner_probes import TEST_ACTOR_IDENTITY, observed_buffer, plan_steps
+from tests._support.planner_probes import (
+    TEST_ACTOR_IDENTITY,
+    observed_buffer,
+    plan_flush,
+    plan_steps,
+)
 from tests.unit._corpus_model_support import model as corpus_model
 
 _ACCOUNT = corpus_model("account")
@@ -88,13 +93,14 @@ def _locking_policy(
     observations = (
         None if observed is None else {key: VersionObservation(observed_version=observed)}
     )
-    plan = build_write_planner(bound_model(model)).finalize(
+    plan = plan_flush(
+        build_write_planner(bound_model(model)),
+        observed_buffer([write], model, observations),
         WritePlanningRequest(
             actor_identity=TEST_ACTOR_IDENTITY,
             transaction_instant=inert_instant(),
             preference="locking",
-            composed_writes=observed_buffer([write], model, observations),
-        )
+        ),
     )
     (step,) = plan_steps(plan)
     assert isinstance(step, PlannedUpdate | PlannedDelete)  # neither write opens a row

@@ -4,7 +4,7 @@ import datetime as dt
 from collections.abc import Iterator
 from dataclasses import replace
 from enum import Enum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from parallax.core._execution._unit_work._errors import (
     WRITE_EVIDENCE_ALREADY_CLAIMED,
@@ -44,7 +44,6 @@ from parallax.core._execution._unit_work.write_items import (
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
-    PostRemovalInsert,
     SourceBacked,
     StateObserved,
     TemporalCoverageAuthority,
@@ -58,6 +57,12 @@ from parallax.core._execution._unit_work.write_items import (
     compose_temporal_write,
     distinct_evidence,
     is_licensed_by,
+)
+from parallax.core._execution._unit_work.write_order import (
+    NO_ACTIONS,
+    WriteActions,
+    WriteOrderRules,
+    WritePositions,
 )
 from parallax.core.internal import inheritance, temporal_read
 from parallax.core.internal.base import UsageError
@@ -94,6 +99,12 @@ type _PendingItem = _LiveItem | None
 
 type _Claimed = LicensedWrite[WriteAuthority]
 
+type _Place = Literal["first", "second", "both"]
+"""Where a write of an object that combines with the object's latest pending
+write goes (`m-unit-work` *Authored write order*): the combination at the
+latest write's place, the combination at the arriving write's own place, or
+both writes apart, each at its own place."""
+
 
 class HoldStatedRevision(Protocol):
     """Hold the revision a target write's caller stated, answering the write
@@ -117,9 +128,9 @@ class WriteAdmission:
 
     * an amendment or replacement its insertion authorized of an object whose
       insert is still pending folds into that insert, and such a destructive
-      write cancels the pair; a Bitemporal opening composes over its coverage,
-      and a write a read authorized changes the coverage that read observed
-      beside it
+      write cancels the pair and every write the insertion authorized beside
+      it; a Bitemporal opening composes over its coverage, and a write a read
+      authorized changes the coverage that read observed beside it
       (:class:`~parallax.core._execution._unit_work.write_items.ComposedBitemporalOpening`),
       while one beside any other pending insert of its family's key is refused;
     * writes claiming one non-temporal scope coalesce by the claim algebra
@@ -132,26 +143,35 @@ class WriteAdmission:
       :class:`~parallax.core._execution._unit_work.write_items.ComposedTemporalWrite`,
       whose transform keeps only surviving values while every write's
       condition stays. An initial run of writes of one observed state over one
-      window keeps one intent, as a non-temporal pair coalesces, and a
-      destruction superseding that run moves the composition to the buffer's
-      tail. Writes of the object over disjoint windows stay separate
-      operations inside it, each with its own condition.
+      window keeps one intent, as a non-temporal pair coalesces. Writes of the
+      object over disjoint windows stay separate operations inside it, each
+      with its own condition.
+
+    A write joins only its object's latest pending write, and is judged
+    against every pending write of the object. The combination takes the
+    latest write's place where the arriving write need follow nothing
+    authored since, else the arriving write's own place where nothing
+    authored since had to follow the latest write; otherwise the two stay
+    apart, and the later starts from what the earlier leaves.
 
     Planning borrows :meth:`composed_writes` without changing it; only a
     successfully planned buffer is drained (:meth:`drain_planned`).
     """
 
     __slots__ = (
-        "_after_removal",
-        "_any_removals",
+        "_actions",
         "_families",
+        "_order",
         "_pending_by_object",
+        "_positions",
         "_registry",
         "_temporal_facet",
         "_writes",
     )
 
-    def __init__(self, meta: Metamodel, *, registry: SourceRegistry) -> None:
+    def __init__(
+        self, meta: Metamodel, *, registry: SourceRegistry, order: WriteOrderRules
+    ) -> None:
         self._families = inheritance.inheritance_facet_of(meta)
         self._temporal_facet = temporal_read.temporal_facet_of(meta)
         self._registry = registry
@@ -163,12 +183,13 @@ class WriteAdmission:
         # answered from those slots, matching each slot's concrete identity
         # where the question needs it.
         self._pending_by_object: dict[FamilyKey, int | list[int]] = {}
-        # Objects, by their family's key, a pending write removes any of, so
-        # an insert of one is a reinsertion; and the positions of reinsertions
-        # — each allocated by the first write it records, since most buffers
-        # hold none.
-        self._any_removals: set[FamilyKey] | None = None
-        self._after_removal: set[int] | None = None
+        # What each slot performs and follows, and where, built by the first
+        # write of an object that a write authored since separates from the
+        # object's latest one, and kept current from then on: most buffers
+        # never build it. Object identity is the index above's.
+        self._order = order
+        self._positions: WritePositions | None = None
+        self._actions: list[WriteActions] = []
 
     def __bool__(self) -> bool:
         """Whether the buffer has anything for a flush to process —
@@ -203,7 +224,6 @@ class WriteAdmission:
             return folded
         # Only a write folding into its object's pending insert claims nothing.
         assert outcome is not None
-        self._note_destruction(item.instruction, family)
         self._combine_claimed(item, family, outcome)
         return BufferOutcome.BUFFERED
 
@@ -237,10 +257,7 @@ class WriteAdmission:
         with nothing pending changed
         (:meth:`~parallax.core._execution._unit_work.source_registry.SourceRegistry.open_insertion`).
 
-        ``insertion_advice`` is kept for a repeat of this insertion. A
-        reinsertion executes after every write authored before it: an insert of
-        an object, by its family's key, of which a pending write removes a
-        stored row, any coverage, or what an earlier insertion opened.
+        ``insertion_advice`` is kept for a repeat of this insertion.
         """
         key = insert.object_key
         family = family_key(key, self._families)
@@ -252,18 +269,8 @@ class WriteAdmission:
             removes_object=not self._is_bitemporal(target) and self._removes_whole(family, key),
             insertion_advice=insertion_advice,
         )
-        position = self._append(insert, family)
-        if self._is_reinsertion(family):
-            if self._after_removal is None:
-                self._after_removal = set()
-            self._after_removal.add(position)
+        self._append(insert, family)
         return identity
-
-    def _is_reinsertion(self, family: FamilyKey) -> bool:
-        """Whether a pending write removes any of the object ``family``
-        names."""
-        removed = self._any_removals
-        return removed is not None and family in removed
 
     def _slots(self, family: FamilyKey) -> Iterator[tuple[int, _LiveItem]]:
         """Each live slot of the object ``family`` names, with its position,
@@ -277,9 +284,9 @@ class WriteAdmission:
             assert write is not None  # the index holds only live slots
             yield position, write
 
-    def _append(self, item: _LiveItem, family: FamilyKey) -> int:
+    def _append(self, item: _LiveItem, family: FamilyKey) -> None:
         """Buffer ``item``, a write of the object ``family`` names, after
-        every write pending, answering its position."""
+        every write pending."""
         writes = self._writes
         position = len(writes)
         writes.append(item)
@@ -291,12 +298,32 @@ class WriteAdmission:
             index[family] = [held, position]
         else:
             held.append(position)
-        return position
+        positions = self._positions
+        if positions is not None:
+            actions = self._order.actions(item)
+            self._actions.append(actions)
+            positions.add(position, actions)
+
+    def _replace(self, position: int, item: _LiveItem) -> None:
+        """Rewrite the slot at ``position`` as ``item``, a combination of the
+        write there with a later one of its object."""
+        self._writes[position] = item
+        positions = self._positions
+        if positions is not None:
+            actions = self._actions
+            positions.remove(position, actions[position])
+            actions[position] = self._order.actions(item)
+            positions.add(position, actions[position])
 
     def _vacate(self, family: FamilyKey, position: int) -> None:
         """Empty the slot at ``position``, a write of the object ``family``
         names that composition moved or cancelled."""
         self._writes[position] = None
+        positions = self._positions
+        if positions is not None:
+            actions = self._actions
+            positions.remove(position, actions[position])
+            actions[position] = NO_ACTIONS
         index = self._pending_by_object
         held = index[family]
         if isinstance(held, int):
@@ -306,6 +333,59 @@ class WriteAdmission:
         held.remove(position)
         if len(held) == 1:
             index[family] = held[0]
+
+    def _latest(self, family: FamilyKey) -> int:
+        """The position of the latest live slot of the object ``family``
+        names, which has one."""
+        held = self._pending_by_object[family]
+        return held if isinstance(held, int) else held[-1]
+
+    def _placement(self, position: int, arriving: AdmittedWrite) -> _Place:
+        """Where ``arriving`` and its object's latest pending write, at
+        ``position``, go once combined: at ``position`` where ``arriving`` need
+        follow no write authored since, at ``arriving``'s own place where no
+        write authored since had to follow the one at ``position``, or apart."""
+        writes = self._writes
+        last = len(writes) - 1
+        while writes[last] is None:
+            last -= 1
+        if last == position:
+            return "first"
+        positions = self._positions
+        if positions is None:
+            positions = self._positions = WritePositions()
+            actions = self._actions
+            for slot, write in enumerate(writes):
+                done = NO_ACTIONS if write is None else self._order.actions(write)
+                actions.append(done)
+                positions.add(slot, done)
+        order = self._order
+        if positions.last_performer(order.actions(arriving).follows) <= position:
+            return "first"
+        if positions.last_follower(self._actions[position].performs) <= position:
+            return "second"
+        return "both"
+
+    def _combine_at(
+        self,
+        family: FamilyKey,
+        position: int,
+        arriving: AdmittedWrite,
+        combined: _LiveItem,
+        apart: _LiveItem | None = None,
+    ) -> None:
+        """Combine ``arriving`` with its object's latest pending write at
+        ``position`` as ``combined``, at the place :meth:`_placement`
+        decides, or buffer ``apart`` — ``arriving`` itself unless given — after
+        it."""
+        match self._placement(position, arriving):
+            case "first":
+                self._replace(position, combined)
+            case "second":
+                self._vacate(family, position)
+                self._append(combined, family)
+            case "both":
+                self._append(arriving if apart is None else apart, family)
 
     def _pending_insert(self, family: FamilyKey, key: ObjectKey) -> int | None:
         """The position of ``key``'s latest pending insert, a composition its
@@ -349,7 +429,6 @@ class WriteAdmission:
         folded = self._folded(item, family)
         if folded is not None:
             return folded
-        self._note_destruction(instruction, family)
         self._add_temporal(item, arriving, family)
         return BufferOutcome.BUFFERED
 
@@ -363,21 +442,24 @@ class WriteAdmission:
         An object's indexed insert is still pending unless composition ended
         it as a Bitemporal opening, and only a write that opening's insertion
         authorized could fold there: that authority ended with it, so such a
-        write was already refused. A destruction folded into a Bitemporal
-        opening that composition keeps may reach stored coverage, so a later
-        insert of the object under its family's key is a reinsertion.
+        write was already refused. A write joins the insert only while it is
+        the object's latest pending write: once a write of the insertion's
+        stands apart after it, a later one joins that write instead, except
+        that a destruction of a Non-Temporal or Transaction-Time-Only object
+        still cancels the insert and every write beside it.
         """
         if not is_licensed_by(item, InsertionAuthorized):
             return None
         position = self._pending_insert(family, item.object_key)
         if position is None:
             return None
-        if not self._is_bitemporal(item.target):
+        bitemporal = self._is_bitemporal(item.target)
+        destroys = item.instruction.mutation in DESTRUCTIVE_MUTATIONS
+        if position != self._latest(family) and (bitemporal or not destroys):
+            return None
+        if not bitemporal:
             return self._fold_into_pending_insert(item, family, position)
-        outcome = self._fold_bitemporal_opening(item, family, position)
-        if outcome is BufferOutcome.BUFFERED:
-            self._note_destruction(item.instruction, family)
-        return outcome
+        return self._fold_bitemporal_opening(item, family, position)
 
     def _is_beside_pending_insertion(
         self, item: LicensedWrite[SourceBacked], family: FamilyKey
@@ -389,21 +471,9 @@ class WriteAdmission:
 
     def composed_writes(self) -> tuple[ComposedWrite, ...]:
         """The buffer's composed writes, in authored order, with every
-        cancelled write gone, every Bitemporal opening composed with the writes
-        its insertion authorized, and every insert that must follow a removal
-        marked as such."""
-        written: list[ComposedWrite] = []
-        after_removal = self._after_removal or ()
-        for index, item in enumerate(self._writes):
-            if item is None:
-                continue
-            if index in after_removal:
-                # Only an insert, or an opening composed over one, follows a removal.
-                assert isinstance(item, KeyedInsert | ComposedBitemporalOpening)
-                written.append(PostRemovalInsert(item))
-            else:
-                written.append(item)
-        return tuple(written)
+        cancelled write gone and every Bitemporal opening composed with the
+        writes its insertion authorized."""
+        return tuple(item for item in self._writes if item is not None)
 
     def drain_planned(self) -> None:
         """End the buffer its flush planned.
@@ -451,7 +521,6 @@ class WriteAdmission:
             if held.authority is not item.authority:
                 arriving = TemporalIntent(arriving.write_intent, held.authority)
             item = held
-        self._note_destruction(instruction, family)
         self._add_temporal(item, arriving, family)
 
     def _admit_versioned_target(
@@ -470,7 +539,6 @@ class WriteAdmission:
             raise _already_claimed(key)
         if hold_stated_revision is not None and held is None:
             item = hold_stated_revision(item)
-        self._note_destruction(item.instruction, family)
         self._combine_claimed(item, family, outcome)
 
     def _target_intent(self, item: LicensedWrite[CallerConditioned]) -> WriteIntent:
@@ -498,12 +566,20 @@ class WriteAdmission:
 
         The registry is asked again here, after preparation, because
         preparation runs caller-owned code that can retire or supersede the
-        insertion.
+        insertion. A Non-Temporal write beside a write of the insertion's that
+        stands apart from its still-pending insert claims that write's scope.
         """
         item = self._registry.resolve_insertion_authorized_write(item)
-        position = self._pending_insert(family, item.object_key)
-        if position is not None and not self._opening_admits(position, item.instruction):
-            raise _already_claimed(item.object_key)
+        key = item.object_key
+        position = self._pending_insert(family, key)
+        if position is None:
+            return item
+        if not self._opening_admits(position, item.instruction):
+            raise _already_claimed(key)
+        if item.claim_scope is None and not self._is_temporal(item.target):
+            latest = self._writes[self._latest(family)]
+            if isinstance(latest, LicensedWrite) and latest.object_key == key:
+                item = self._registry.apart_from_opening(item)
         return item
 
     def _check_keyed_claim(
@@ -533,13 +609,14 @@ class WriteAdmission:
         )
 
     def _claimed_at(self, family: FamilyKey, scope: ClaimScope) -> int | None:
-        """The position of the Non-Temporal write that claims ``scope``, if
-        any: a scope names one concrete object, so no other object's write
+        """The position of the latest Non-Temporal write that claims ``scope``,
+        if any: a scope names one concrete object, so no other object's write
         matches it."""
+        claimed = None
         for position, write in self._slots(family):
             if isinstance(write, LicensedWrite) and write.claim_scope == scope:
-                return position
-        return None
+                claimed = position
+        return claimed
 
     def _intent_at(self, position: int | None) -> WriteIntent | None:
         """What the claim held by the write at ``position`` intends, or
@@ -594,20 +671,39 @@ class WriteAdmission:
         cancelled, unless a composed replacement reached stored coverage past
         it: the composed destruction still settles there, though the insert no
         longer stands, so a further insert of the object follows it.
+
+        Where a write authored since keeps the two from combining, the write
+        stands apart after the opening and reaches what the opening stored,
+        over the window it would have written composed with the opening.
         """
-        writes = self._writes
-        base = writes[position]
+        base = self._writes[position]
         if not isinstance(base, ComposedBitemporalOpening):
             assert isinstance(base, KeyedInsert)  # a pending insertion holds its insert
             base = ComposedBitemporalOpening(insert=base, transform=NO_TRANSFORM, intents=())
         instruction = write.instruction
+        place = self._placement(position, write)
+        if place == "both":
+            window = base.reach(instruction)
+            if window != instruction.valid_time_window:
+                write = replace(
+                    write,
+                    instruction=derive_keyed_instruction(
+                        instruction, instruction.rows, valid_time_window=window
+                    ),
+                )
+            self._append(write, family)
+            return BufferOutcome.BUFFERED
         opening = base.followed_by(instruction, self._key_name(instruction.target))
         composition = self._registry.apply_insertion_composition(
             write.object_key, arriving=write, proposed_opening=opening
         )
         if composition is InsertionComposition.CANCELLED:
             return self._cancel_opening(family, position)
-        writes[position] = opening
+        if place == "first":
+            self._replace(position, opening)
+        else:
+            self._vacate(family, position)
+            self._append(opening, family)
         return BufferOutcome.BUFFERED
 
     def _fold_into_pending_insert(
@@ -615,43 +711,41 @@ class WriteAdmission:
     ) -> BufferOutcome:
         """Fold a write its insertion authorized into that insertion's
         still-pending Non-Temporal or Transaction-Time-Only insert at
-        ``position``, which takes an amendment's values in place and is
-        cancelled by any destruction, which removes all of it."""
+        ``position``, which takes an amendment's values and is cancelled by
+        any destruction, which removes all of it. An amendment that a write
+        authored since keeps from combining with the insert stands apart after
+        it, claiming the row the insert stores."""
         composition = self._registry.apply_insertion_composition(
             item.object_key, arriving=item, proposed_opening=None
         )
         if composition is InsertionComposition.CANCELLED:
             return self._cancel_opening(family, position)
-        writes = self._writes
-        base = writes[position]
+        base = self._writes[position]
         # Only a Bitemporal opening composes, so this slot holds the insert
         # itself, which the amendment leaves an insert.
         assert isinstance(base, KeyedInsert)
         instruction = item.instruction
-        writes[position] = replace(
+        merged = replace(
             base,
             instruction=_merge_assignment_into_insert(
                 base.instruction, instruction, self._key_name(instruction.target)
             ),
         )
+        apart = None if self._is_temporal(item.target) else self._registry.apart_from_opening(item)
+        self._combine_at(family, position, item, merged, apart)
         return BufferOutcome.BUFFERED
 
     def _cancel_opening(self, family: FamilyKey, position: int) -> BufferOutcome:
         """Drop the pending insert at ``position`` that composition left
-        nothing of."""
-        self._vacate(family, position)
-        if self._after_removal is not None:
-            self._after_removal.discard(position)
+        nothing of, with every write of its object standing apart after it,
+        each of which its insertion authorized."""
+        insert = self._writes[position]
+        assert insert is not None  # a pending insert is live
+        key = insert.object_key
+        for slot, write in tuple(self._slots(family)):
+            if slot >= position and write.object_key == key:
+                self._vacate(family, slot)
         return BufferOutcome.CANCELLED_PENDING_INSERT
-
-    def _note_destruction(self, instruction: PreparedKeyedInstruction, family: FamilyKey) -> None:
-        """Record that a destruction removes some of the object ``family``
-        names, which makes a later insert of it a reinsertion."""
-        if instruction.mutation not in DESTRUCTIVE_MUTATIONS:
-            return
-        if self._any_removals is None:
-            self._any_removals = set()
-        self._any_removals.add(family)
 
     def _combine_claimed(self, item: _Claimed, family: FamilyKey, outcome: ClaimOutcome) -> None:
         """Combine ``item`` with the write pending at its own scope, or open
@@ -670,24 +764,24 @@ class WriteAdmission:
         scope = item.claim_scope
         assert scope is not None  # admission gave every claimed write its scope
         index = self._claimed_at(family, scope)
-        if outcome == "coalesce":
-            assert index is not None  # an unclaimed scope admits
-            base = writes[index]
-            assert isinstance(base, LicensedWrite)
-            writes[index] = _merged_claimed(base, item)
+        if index is None or outcome == "admit":
+            self._append(item, family)
             return
+        base = writes[index]
+        assert isinstance(base, LicensedWrite)
         if outcome == "deduplicate":
-            assert index is not None  # an unclaimed scope admits
-            base = writes[index]
-            assert isinstance(base, LicensedWrite)
-            writes[index] = _merged_survivor(base, item, base.instruction)
+            # The repeated destruction says what the first said, at its place.
+            self._replace(index, _merged_survivor(base, item, base.instruction))
             return
-        if index is not None and outcome == "supersede":
-            base = writes[index]
-            assert isinstance(base, LicensedWrite)
-            self._vacate(family, index)
-            item = _merged_survivor(item, base, item.instruction)
-        self._append(item, family)
+        if index != self._latest(family):
+            self._append(item, family)
+            return
+        combined = (
+            _merged_claimed(base, item)
+            if outcome == "coalesce"
+            else _merged_survivor(item, base, item.instruction)
+        )
+        self._combine_at(family, index, item, combined)
 
     def _add_temporal(
         self,
@@ -695,34 +789,35 @@ class WriteAdmission:
         arriving: TemporalIntent[TemporalCoverageAuthority],
         family: FamilyKey,
     ) -> None:
-        """Compose ``item``, which keeps ``arriving``, with its object's
-        pending writes, or buffer it alone as the object's first.
+        """Compose ``item``, which keeps ``arriving``, with its object's latest
+        pending write against existing coverage, or buffer it alone as the
+        object's first, or apart where that write is not the object's latest.
 
         A first write stays the admitted write it is until a second arrives,
         which composes the two. While the pending writes keep one observed
         intent, an arriving write of the identical observation over the same
-        window takes the claim algebra's outcome instead of another intent: a
-        destruction superseding the run's assignments moves the composition to
-        the buffer's tail, after everything authored before it, and the run
-        otherwise keeps its position.
+        window takes the claim algebra's outcome instead of another intent; a
+        repeated destruction adds nothing at the run's place.
         """
-        writes = self._writes
         slot = self._composition_slot(family, item.object_key)
-        if slot is None:
+        if slot is None or slot[0] != self._latest(family):
             self._append(item, family)
             return
         index, held = slot
         key_name = self._key_name(item.target)
         if is_licensed_by(arriving, StateObserved):
             outcome = _observed_run_outcome(held, arriving)
-            if outcome == "supersede":
-                self._vacate(family, index)
-                self._append(compact_observed_run(held, item, arriving, key_name), family)
+            if outcome == "deduplicate":
+                self._replace(index, compact_observed_run(held, item, arriving, key_name))
                 return
             if outcome is not None:
-                writes[index] = compact_observed_run(held, item, arriving, key_name)
+                self._combine_at(
+                    family, index, item, compact_observed_run(held, item, arriving, key_name)
+                )
                 return
-        writes[index] = compose_temporal_write(held, item, arriving, key_name)
+        self._combine_at(
+            family, index, item, compose_temporal_write(held, item, arriving, key_name)
+        )
 
     def _admits_temporal(
         self,
@@ -752,10 +847,9 @@ class WriteAdmission:
         completed writes left is judged by the current row the attempt holds
         there, not by the rectangle its source observed.
         """
-        held = self._composition(family, key)
-        if held is None:
+        intents = self._intents(family, key)
+        if not intents:
             return True
-        intents = held.intents
         targeted = isinstance(arriving.authority, TxStartConditioned)
         scope = _observed_scope(arriving)
         write_intent = arriving.write_intent
@@ -890,33 +984,39 @@ class WriteAdmission:
     ) -> bool:
         """Whether a pending write of temporal object ``key`` states exactly
         ``window`` as its own."""
-        held = self._composition(family, key)
-        return held is not None and any(
-            prior.write_intent.valid_time_window == window for prior in held.intents
+        return any(
+            prior.write_intent.valid_time_window == window for prior in self._intents(family, key)
+        )
+
+    def _intents(
+        self, family: FamilyKey, key: ObjectKey
+    ) -> tuple[TemporalIntent[TemporalCoverageAuthority], ...]:
+        """Every intent the pending writes of temporal object ``key`` against
+        its existing coverage keep, in authored order."""
+        return tuple(
+            intent
+            for _, write in self._slots(family)
+            if isinstance(write, LicensedWrite | ComposedTemporalWrite) and write.object_key == key
+            for intent in _coverage_write(write).intents
         )
 
     def _composition(self, family: FamilyKey, key: ObjectKey) -> TemporalCoverageWrite | None:
-        """The pending writes of temporal object ``key`` against its existing
-        coverage — one alone, or their composition — if any."""
+        """The latest pending write of temporal object ``key`` against its
+        existing coverage — one alone, or a composition — if any."""
         slot = self._composition_slot(family, key)
         return None if slot is None else slot[1]
 
     def _composition_slot(
         self, family: FamilyKey, key: ObjectKey
     ) -> tuple[int, TemporalCoverageWrite] | None:
-        """Temporal object ``key``'s one slot of writes against its existing
-        coverage, with its position, if any: every licensed write of a
-        temporal object is one."""
+        """Temporal object ``key``'s latest slot of writes against its
+        existing coverage, with its position, if any: every licensed write of
+        a temporal object is one."""
+        latest = None
         for position, write in self._slots(family):
             if isinstance(write, LicensedWrite | ComposedTemporalWrite) and write.object_key == key:
-                assert (
-                    isinstance(write, ComposedTemporalWrite)
-                    or is_licensed_by(write, StateObserved)
-                    or is_licensed_by(write, InsertionAuthorized)
-                    or is_licensed_by(write, TxStartConditioned)
-                )  # an object's temporal slot holds its writes against its coverage
-                return position, write
-        return None
+                latest = position, _coverage_write(write)
+        return latest
 
     def _is_temporal(self, entity: CompiledEntity) -> bool:
         """Whether ``entity`` is temporal, so a write of its existing coverage
@@ -938,8 +1038,22 @@ class WriteAdmission:
     def _clear_buffer(self) -> None:
         self._writes.clear()
         self._pending_by_object.clear()
-        self._any_removals = None
-        self._after_removal = None
+        self._positions = None
+        self._actions.clear()
+
+
+def _coverage_write(
+    write: LicensedWrite[WriteAuthority] | ComposedTemporalWrite,
+) -> TemporalCoverageWrite:
+    """``write``, a pending write of a temporal object against its existing
+    coverage."""
+    assert (
+        isinstance(write, ComposedTemporalWrite)
+        or is_licensed_by(write, StateObserved)
+        or is_licensed_by(write, InsertionAuthorized)
+        or is_licensed_by(write, TxStartConditioned)
+    )  # an object's temporal slot holds its writes against its coverage
+    return write
 
 
 def _destroys(write: _PendingItem, key: ObjectKey) -> bool:

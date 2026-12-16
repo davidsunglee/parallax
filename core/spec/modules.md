@@ -505,11 +505,14 @@ construction it may reference any behavioral module it harnesses.
   and nothing it holds is encoded back through the codec. The
   direction stays one-way — `m-document-codec` names no write, instruction, or
   transaction construct.
-- **`m-unit-work --> m-relationship`.** Foreign-key ordering is fixed by the
-  accepted model: which side of an association holds the key is a relationship
-  fact, decided by its compiled cardinality, so unit work orders a flush from
-  what the relationship module compiled rather than re-reading raw
-  declarations. What unit work keeps is how each write kind uses that order.
+- **`m-unit-work --> m-relationship`.** Authored write order follows the
+  references the accepted model declares: which side of an association holds
+  the reference is a relationship fact
+  ([`m-relationship` *Reference direction*](m-relationship.md#reference-direction)),
+  so unit work orders a flush from the references the relationship module
+  compiled rather than re-reading raw declarations. What unit work keeps is
+  which references it orders and how each write kind performs and follows them
+  ([`m-unit-work` *Authored write order*](m-unit-work.md#authored-write-order)).
   The direction stays one-way — `m-relationship` names no write, instruction,
   or transaction construct.
 - **`m-unit-work --> m-wire`.** Serialized keyed rows, assignments, and

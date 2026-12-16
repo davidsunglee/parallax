@@ -5,6 +5,7 @@ write-lowering seam, or the Write Planner directly, without a full
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from typing import Final
 
@@ -18,6 +19,7 @@ from parallax.core._execution._unit_work.evidence import (
     ReadEvidence,
     RetainedObservation,
 )
+from parallax.core._execution._unit_work.flush_facts import FlushContinuation
 from parallax.core._execution._unit_work.instructions import (
     INSERT_MUTATIONS,
 )
@@ -35,7 +37,6 @@ from parallax.core._execution._unit_work.write_items import (
     InsertionAuthorized,
     KeyedInsert,
     LicensedWrite,
-    PostRemovalInsert,
     StateObserved,
     TxStartConditioned,
     UnversionedLocked,
@@ -43,7 +44,14 @@ from parallax.core._execution._unit_work.write_items import (
     WriteAuthority,
     is_licensed_by,
 )
-from parallax.core._execution._unit_work.write_plan import SettledWrite, WriteGroup, WritePlan
+from parallax.core._execution._unit_work.write_order import WriteOrderRules
+from parallax.core._execution._unit_work.write_plan import (
+    PlanEntry,
+    SettledWrite,
+    WriteGroup,
+    WritePlan,
+)
+from parallax.core._execution._unit_work.write_planner import WritePlanner, WritePlanningRequest
 from parallax.core._execution._unit_work.write_runner import ExecuteCountedStep
 from parallax.core.internal import concurrency, temporal_read
 from parallax.core.internal.concurrency import ConcurrencyPreference
@@ -72,6 +80,7 @@ __all__ = [
     "object_source",
     "observed_buffer",
     "observed_write",
+    "plan_flush",
     "plan_steps",
     "retained_observation",
     "settled_writes",
@@ -148,7 +157,7 @@ def observed_buffer(
     :func:`unobserved_write` admits it.
     """
     registry = source_registry(model)
-    admission = WriteAdmission(model, registry=registry)
+    admission = write_admission(model, registry)
     retained: dict[ObjectKey, RetainedObservation] = {}
     handles: dict[ObjectKey, InsertionIdentity] = {}
     for item in buffer:
@@ -166,7 +175,7 @@ def observed_buffer(
         identity = admit(admission, item)
         if identity is not None:
             handles[identity.object_key] = identity
-    return [_settled(item) for item in admission.composed_writes()]
+    return list(admission.composed_writes())
 
 
 def _authorized(
@@ -200,7 +209,7 @@ def observed_write(
             object_key(instruction, model),
         )
     (only,) = admitted_writes(model, [item])
-    return _settled(only)
+    return only
 
 
 def unobserved_write(instruction: PreparedKeyedInstruction, model: Metamodel) -> AdmittedWrite:
@@ -268,9 +277,13 @@ def source_registry(
     )
 
 
-def write_admission(model: Metamodel) -> WriteAdmission:
-    """An empty buffer over its own :func:`source_registry`."""
-    return WriteAdmission(model, registry=source_registry(model))
+def write_admission(model: Metamodel, registry: SourceRegistry | None = None) -> WriteAdmission:
+    """An admission of ``model``'s writes into ``registry``, or a fresh one."""
+    return WriteAdmission(
+        model,
+        registry=source_registry(model) if registry is None else registry,
+        order=WriteOrderRules(model),
+    )
 
 
 def retained_observation(
@@ -287,13 +300,27 @@ def retained_observation(
     )
 
 
-def _settled(
-    item: ComposedWrite,
-) -> AdmittedWrite | ComposedTemporalWrite | ComposedBitemporalOpening:
-    """``item`` as settlement reads it: these suites buffer no insert that
-    waits on an earlier removal."""
-    assert not isinstance(item, PostRemovalInsert)
-    return item
+def plan_flush(
+    planner: WritePlanner, writes: Sequence[ComposedWrite], request: WritePlanningRequest
+) -> WritePlan:
+    """``writes`` planned as one flush under ``request``: every stage settled
+    in turn, each after every write settled in the stages before it
+    completed, as a flush that executes them in order, and their entries
+    joined in execution order."""
+    stages = planner.plan_stages(writes)
+    if len(stages) < 2:
+        return WritePlan() if not stages else planner.settle_stage(stages[0], request)
+    continuation = FlushContinuation()
+    staged = dataclasses.replace(request, continuation=continuation)
+    entries: list[PlanEntry] = []
+    for stage in stages:
+        plan = planner.settle_stage(stage, staged)
+        entries.extend(plan.entries)
+        for entry in plan.entries:
+            if isinstance(entry, WriteGroup):
+                for write in entry.writes:
+                    continuation.record(write)
+    return WritePlan(tuple(entries))
 
 
 def plan_steps(plan: WritePlan) -> tuple[PlannedStep, ...]:
