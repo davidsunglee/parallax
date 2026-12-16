@@ -1,0 +1,53 @@
+model: models/write-order.yaml
+tags: [m-unit-work, m-sql, write-group, fk-ordering, scenario, insertion, slice-snapshot-1]
+shape: scenario
+given:
+  fixtures: true
+when:
+  scenario:
+    - uow: staged
+      write:
+        - mutation: insert
+          entity: parallax.compatibility.Basket
+          row: { id: 3, label: third, currentItemId: null }
+        - mutation: insert
+          entity: parallax.compatibility.BasketItem
+          row: { id: 9, basketId: 1, sku: N-9 }
+        - mutation: insert
+          entity: parallax.compatibility.Basket
+          row: { id: 4, label: fourth, currentItemId: null }
+        - mutation: amend
+          "on": "/scenario/0/write/0"
+          entity: parallax.compatibility.Basket
+          row: { id: 3, label: renamed }
+        - mutation: delete
+          "on": "/scenario/0/write/1"
+          entity: parallax.compatibility.BasketItem
+          row: { id: 9 }
+        - mutation: amend
+          "on": "/scenario/0/write/0"
+          entity: parallax.compatibility.Basket
+          row: { id: 3, currentItemId: 11 }
+      databaseCalls: 1
+      note: the deletion cancels the pending insertion of item 9, so nothing authored since basket 3's insertion inserts an item, and the assignment of its current item joins that insertion, which joins basket 4's in one statement
+      statements:
+        - sql:
+            postgres: insert into px.basket(id, label, current_item_id) select * from unnest(cast(? as bigint[]), cast(? as text[]), cast(? as bigint[]))
+          binds:
+            - [3, 4]
+            - [renamed, fourth]
+            - [11, null]
+then:
+  units:
+    staged: { outcome: committed }
+  databaseCalls: 1
+  tableState:
+    px:
+      basket:
+        - { id: 1, label: first, current_item_id: null }
+        - { id: 2, label: second, current_item_id: null }
+        - { id: 3, label: renamed, current_item_id: 11 }
+        - { id: 4, label: fourth, current_item_id: null }
+      basket_item:
+        - { id: 11, basket_id: 1, sku: X-11 }
+        - { id: 21, basket_id: 2, sku: X-21 }

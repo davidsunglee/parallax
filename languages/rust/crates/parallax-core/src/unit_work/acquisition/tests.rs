@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{Acquiring, AcquisitionSpan, DeferredWrite, PARTS_PER_READ, WRITES_PER_SPAN};
 use crate::error::ErrorKind;
 use crate::form_model;
@@ -14,7 +16,7 @@ use crate::temporal_read::{
 };
 use crate::temporal_write::{CoverageTransform, SegmentEffect};
 use crate::unit_work::ownership::WriteOwnership;
-use crate::unit_work::{Anchor, Condition, Retained, UnitOfWork};
+use crate::unit_work::{Anchor, Condition, Retained, UnitOfWork, WriteOrderRules};
 use crate::value::{EntityRow, ObjectKey, Value};
 use crate::value_types::Timestamp;
 
@@ -278,7 +280,7 @@ fn a_ready_prefix_binds_every_write_before_any_runs_and_stops_at_its_first_refus
             milestone(&model, &PRICE, 3, days(1, None)),
         ],
     );
-    let unit = UnitOfWork::new(AttemptId::next());
+    let unit = UnitOfWork::new(AttemptId::next(), Arc::new(WriteOrderRules::of(&model)));
     let refused = unit.bound(&model, &mut acquiring, &|| day(40)).unwrap_err();
     assert_eq!(
         (

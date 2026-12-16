@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::model::{EntityId, EntityMetadata, MemberPosition, Temporality};
+use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition, Temporality};
 use crate::temporal_write::SegmentEffect;
 use crate::value::{EntityRow, FamilyKey, Value};
 
@@ -47,38 +47,6 @@ pub(super) struct WriteActions {
 }
 
 impl WriteActions {
-    /// What `write`, of an object of `entity`, performs and follows. A
-    /// composed write does what each of its parts does: an insertion and the
-    /// writes it authorized over the coverage it opens, and each segment of
-    /// a temporal composition.
-    pub(super) fn of(entity: EntityMetadata<'_>, write: &PendingWrite) -> Self {
-        let order = EntityOrder::of(entity);
-        if order.orders_nothing() {
-            return Self::default();
-        }
-        let mut actions = Self::default();
-        if write.kind == WriteKind::Insert {
-            order.inserted(&write.row, &mut actions);
-        }
-        match (&write.temporal, write.kind) {
-            (Some(change), _) => change.transform.effects().for_each(|effect| match effect {
-                SegmentEffect::Assign(row) => order.changed(Some((row, false)), &mut actions),
-                SegmentEffect::Replace(row) => order.changed(Some((row, true)), &mut actions),
-                SegmentEffect::Destroy => order.changed(None, &mut actions),
-            }),
-            (None, WriteKind::Insert) => {}
-            (None, WriteKind::Update) => order.changed(Some((&write.row, false)), &mut actions),
-            (None, WriteKind::Delete) => order.changed(None, &mut actions),
-        }
-        if order.takes_every_key {
-            order
-                .unique
-                .iter()
-                .for_each(|(key, _)| actions.follow(WriteAction::ValueReleased(*key)));
-        }
-        actions
-    }
-
     pub(super) fn follows(&self) -> &[WriteAction] {
         &self.follows
     }
@@ -100,6 +68,28 @@ impl WriteActions {
     }
 }
 
+/// What each write of one model performs and follows, compiled once for
+/// every entity from the model's declared relationships and unique keys.
+#[derive(Debug)]
+pub(crate) struct WriteOrderRules {
+    entities: Box<[EntityOrder]>,
+}
+
+impl WriteOrderRules {
+    pub(crate) fn of(model: &DomainModel) -> Self {
+        Self {
+            entities: model.entities().map(EntityOrder::of).collect(),
+        }
+    }
+
+    /// What `write` performs and follows. A composed write does what each
+    /// of its parts does: an insertion and the writes it authorized over
+    /// the coverage it opens, and each segment of a temporal composition.
+    pub(super) fn actions(&self, write: &PendingWrite) -> WriteActions {
+        self.entities[write.key.entity().index()].actions(write)
+    }
+}
+
 /// What one entity's writes perform and follow: the Non-Temporal family its
 /// insertions add to and its deletions remove from, its primary key's
 /// members, which every write gives a value and no row states, the
@@ -107,6 +97,7 @@ impl WriteActions {
 /// keys with their members, and whether each of its writes may take a value
 /// of every key, as a Bitemporal write splitting coverage can write a key's
 /// value at a new end.
+#[derive(Debug)]
 struct EntityOrder {
     family: Option<EntityId>,
     key: Vec<MemberPosition>,
@@ -150,6 +141,32 @@ impl EntityOrder {
 
     fn orders_nothing(&self) -> bool {
         self.family.is_none() && self.references.is_empty() && self.unique.is_empty()
+    }
+
+    fn actions(&self, write: &PendingWrite) -> WriteActions {
+        if self.orders_nothing() {
+            return WriteActions::default();
+        }
+        let mut actions = WriteActions::default();
+        if write.kind == WriteKind::Insert {
+            self.inserted(&write.row, &mut actions);
+        }
+        match (&write.temporal, write.kind) {
+            (Some(change), _) => change.transform.effects().for_each(|effect| match effect {
+                SegmentEffect::Assign(row) => self.changed(Some((row, false)), &mut actions),
+                SegmentEffect::Replace(row) => self.changed(Some((row, true)), &mut actions),
+                SegmentEffect::Destroy => self.changed(None, &mut actions),
+            }),
+            (None, WriteKind::Insert) => {}
+            (None, WriteKind::Update) => self.changed(Some((&write.row, false)), &mut actions),
+            (None, WriteKind::Delete) => self.changed(None, &mut actions),
+        }
+        if self.takes_every_key {
+            self.unique
+                .iter()
+                .for_each(|(key, _)| actions.follow(WriteAction::ValueReleased(*key)));
+        }
+        actions
     }
 
     /// An insertion of `row`: it inserts a row of its family, follows the

@@ -29,7 +29,7 @@ use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, bind
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
     AcquisitionSpan, AuthoredMembers, Buffered, Opening, PlanEntry, UnitOfWork, WriteEvidence,
-    WriteGroup, WriteIntent, WritePlan, enforce,
+    WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
@@ -86,6 +86,7 @@ pub struct Runtime {
     id: RootId,
     port: Box<dyn DatabasePort>,
     model: DomainModel,
+    write_order: Arc<WriteOrderRules>,
     binding: ResolvedBinding,
     statements: StatementCache,
     keys: KeyAllocator,
@@ -153,6 +154,7 @@ impl Runtime {
         Ok(Self {
             id: RootId::next(),
             port,
+            write_order: Arc::new(WriteOrderRules::of(&model)),
             model,
             binding,
             statements: StatementCache::new(capacity),
@@ -390,7 +392,8 @@ impl TxnAttempt {
                 AccessMode::ReadOnly => Access::ReadOnly,
                 AccessMode::ReadWrite => {
                     let attempt = AttemptId::next();
-                    Access::ReadWrite(attempt, Box::new(Mutex::new(UnitOfWork::new(attempt))))
+                    let unit = UnitOfWork::new(attempt, Arc::clone(&runtime.write_order));
+                    Access::ReadWrite(attempt, Box::new(Mutex::new(unit)))
                 }
             },
             options: options.clone(),

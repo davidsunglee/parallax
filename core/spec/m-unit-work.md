@@ -1083,8 +1083,10 @@ names may belong to any of the family's concrete Entities.
 
 A write composed of several writes — a temporal composition, or a pending
 Bitemporal opening with the writes its insertion authorized — performs and
-follows what each of its parts does. A reinsertion therefore follows the removal
-of its object by the first reason alone.
+follows what each part of what it writes does: its insertion, and each window
+its composed writes leave changed. A value one write assigned and a later one
+overwrote never reaches the database, so nothing counts for it. A reinsertion
+follows the removal of its object by the first reason alone.
 
 References to a temporal Entity are not ordered, since its object key alone is
 not the physical key of its rows (`m-storage-layout` *Physical primary key*). A
@@ -1318,7 +1320,8 @@ both places     amend(old, slot=B); insert(Step 2, slot=A); amend(old, next=2)
                 → UPDATE old; INSERT Step 2; UPDATE old
 ```
 
-The combined write performs and follows what both writes did. A repeated
+The combined write performs and follows what it writes, as a composed write
+does (*Authored write order*). A repeated
 destruction adds nothing and keeps the first's place. Two writes kept separate
 advance a versioned row once each, and a temporal object still gains one
 milestone (*Flush stages*).

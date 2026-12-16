@@ -49,13 +49,18 @@ class FlushContinuation:
                 self._replaced.add((state.object, state.milestone.tx_time))
 
     def version(self, state: VersionedObjectStateKey) -> VersionedObjectStateKey:
-        """``state``, or the state the flush's completed updates advanced it to."""
+        """``state``, or the state the flush's completed updates advanced it
+        to. Where it reaches is remembered for ``state``, so each later stage
+        continuing from it walks only the updates completed since."""
         versions = self._versions
-        produced = versions.get(state)
+        reached = state
+        produced = versions.get(reached)
         while produced is not None:
-            state = VersionedObjectStateKey(state.object, produced)
-            produced = versions.get(state)
-        return state
+            reached = VersionedObjectStateKey(reached.object, produced)
+            produced = versions.get(reached)
+        if reached is not state:
+            versions[state] = reached.version
+        return reached
 
     def replaced(self, target: ObjectKey, revision: object) -> bool:
         """Whether a completed write of the flush replaced a milestone of

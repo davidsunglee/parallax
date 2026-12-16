@@ -217,15 +217,22 @@ impl FlushContinuation {
     }
 
     /// The version the flush's completed updates carried the object `key`
-    /// at `version` to, through any number of them.
-    pub(super) fn version(&self, key: &ObjectKey, version: Version) -> Version {
-        std::iter::successors(Some(version), |version| {
+    /// at `version` to, through any number of them. Where it reaches is
+    /// remembered for `version`, so each later stage continuing from it
+    /// walks only the updates completed since.
+    pub(super) fn version(&mut self, key: &ObjectKey, version: Version) -> Version {
+        let reached = std::iter::successors(Some(version), |version| {
             self.advanced
                 .get(&ObjectStateKey::versioned(key.clone(), *version))
                 .copied()
         })
         .last()
-        .unwrap_or(version)
+        .unwrap_or(version);
+        if reached != version {
+            let started = ObjectStateKey::versioned(key.clone(), version);
+            self.advanced.insert(started, reached);
+        }
+        reached
     }
 
     /// Whether a completed write of the flush changed a milestone of the

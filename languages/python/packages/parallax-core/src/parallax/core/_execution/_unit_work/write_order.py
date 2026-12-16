@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-from bisect import bisect_left, insort
-from collections.abc import Iterable, Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from heapq import heappop, heappush
+from operator import attrgetter
 from typing import Final
 
 from parallax.core._execution._unit_work.instructions import (
@@ -333,50 +335,87 @@ def _changed(
 
 
 class WritePositions:
-    """Where the writes that perform and follow each action stand, by
-    ascending position: a buffer slot, kept current as slots are appended,
-    replaced, and vacated."""
+    """What each buffer slot performs and follows, kept current as slots are
+    appended, replaced, and vacated, and the latest slot doing each action.
 
-    __slots__ = ("_followers", "_performers")
+    The latest is found in logarithmic time: each action keeps a heap of the
+    slots that took it on, from which a slot that no longer does is dropped
+    only when it surfaces.
+    """
+
+    __slots__ = ("_actions", "_followers", "_performers")
 
     def __init__(self) -> None:
+        self._actions: list[WriteActions] = []
         self._performers: dict[WriteAction, list[int]] = {}
         self._followers: dict[WriteAction, list[int]] = {}
 
-    def add(self, position: int, actions: WriteActions) -> None:
-        for action in actions.performs:
-            insort(self._performers.setdefault(action, []), position)
-        for action in actions.follows:
-            insort(self._followers.setdefault(action, []), position)
+    def at(self, position: int) -> WriteActions:
+        """What the slot at ``position`` performs and follows."""
+        return self._actions[position]
 
-    def remove(self, position: int, actions: WriteActions) -> None:
-        for action in actions.performs:
-            _discard(self._performers, action, position)
-        for action in actions.follows:
-            _discard(self._followers, action, position)
+    def append(self, actions: WriteActions) -> None:
+        """Record a slot appended after every other, doing ``actions``."""
+        position = len(self._actions)
+        self._actions.append(actions)
+        _push(self._performers, actions.performs, (), position)
+        _push(self._followers, actions.follows, (), position)
+
+    def replace(self, position: int, actions: WriteActions) -> None:
+        """Record that the slot at ``position`` now does ``actions``."""
+        held = self._actions[position]
+        self._actions[position] = actions
+        _push(self._performers, actions.performs, held.performs, position)
+        _push(self._followers, actions.follows, held.follows, position)
+
+    def vacate(self, position: int) -> None:
+        """Record that the slot at ``position`` holds no write."""
+        self._actions[position] = NO_ACTIONS
 
     def last_performer(self, actions: Iterable[WriteAction]) -> int:
         """The latest position performing any of ``actions``, or -1."""
-        return _latest(self._performers, actions)
+        return _latest(self._performers, actions, self._actions, _PERFORMS)
 
     def last_follower(self, actions: Iterable[WriteAction]) -> int:
         """The latest position following any of ``actions``, or -1."""
-        return _latest(self._followers, actions)
+        return _latest(self._followers, actions, self._actions, _FOLLOWS)
 
 
-def _discard(index: dict[WriteAction, list[int]], action: WriteAction, position: int) -> None:
-    positions = index[action]
-    del positions[bisect_left(positions, position)]
-    if not positions:
-        del index[action]
+def _push(
+    index: dict[WriteAction, list[int]],
+    actions: tuple[WriteAction, ...],
+    held: tuple[WriteAction, ...],
+    position: int,
+) -> None:
+    """Enter ``position`` in the heap of each of ``actions`` it did not
+    already do as one of ``held``; heaps hold negated positions, so the
+    latest is first."""
+    for action in actions:
+        if action not in held:
+            heappush(index.setdefault(action, []), -position)
 
 
-def _latest(index: dict[WriteAction, list[int]], actions: Iterable[WriteAction]) -> int:
+_PERFORMS: Final[Callable[[WriteActions], tuple[WriteAction, ...]]] = attrgetter("performs")
+_FOLLOWS: Final[Callable[[WriteActions], tuple[WriteAction, ...]]] = attrgetter("follows")
+
+
+def _latest(
+    index: dict[WriteAction, list[int]],
+    actions: Iterable[WriteAction],
+    slots: Sequence[WriteActions],
+    side: Callable[[WriteActions], tuple[WriteAction, ...]],
+) -> int:
+    """The latest of the slots doing any of ``actions`` on ``side``, or -1,
+    dropping each slot that surfaces in ``index`` no longer doing it."""
     latest = -1
     for action in actions:
-        positions = index.get(action)
-        if positions and positions[-1] > latest:
-            latest = positions[-1]
+        heap = index.get(action)
+        if heap is None:
+            continue
+        while heap and action not in side(slots[-heap[0]]):
+            heappop(heap)
+        if heap and -heap[0] > latest:
+            latest = -heap[0]
     return latest
 
 
