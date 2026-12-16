@@ -30,7 +30,15 @@ from parallax.conformance.vo_models import (
     ContactGeo,
     ContactPoint,
 )
-from parallax.core import ConflictError
+from parallax.core import (
+    AbstractRoot,
+    Attr,
+    Bitemporal,
+    ConcreteSubtype,
+    ConflictError,
+    TablePerHierarchy,
+    attr,
+)
 from parallax.core.internal.base import DocumentValue, StructuredDocument, UsageError
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import MappingRow
@@ -1079,6 +1087,55 @@ def test_a_destruction_of_all_a_pending_replacement_reached_admits_a_reinsertion
     assert port.calls.index(coverage) < port.calls.index(_writes(port)[-1])
     reached = [(Decimal("200.00"), _JUN, _AUG)] if stored else []
     assert _opened(port) == [*reached, (Decimal("400.00"), _JAN, _JUN)]
+
+
+class FamilyPayment(
+    Bitemporal,
+    table="family_payment",
+    namespace="parallax.compatibility",
+    inheritance=AbstractRoot(TablePerHierarchy(tag_column="kind")),
+):
+    id: Attr[int] = attr(primary_key=True)
+
+
+class ZebraPayment(
+    FamilyPayment,
+    namespace="parallax.compatibility",
+    inheritance=ConcreteSubtype(tag_value="zebra"),
+):
+    pass
+
+
+class AlphaPayment(
+    FamilyPayment,
+    namespace="parallax.compatibility",
+    inheritance=ConcreteSubtype(tag_value="alpha"),
+):
+    pass
+
+
+def test_a_sibling_insert_follows_the_stored_coverage_an_ended_opening_removed() -> None:
+    stored = {"id": 1, "from_z": _MAY, "thru_z": _SEP, "in_z": _T0, "out_z": INFINITY_INSTANT}
+    port = ScriptedAdapter(Transact(Read(rows=[stored]), Write(times=2)))
+
+    def fn(tx: TxnContext) -> None:
+        zebra = ZebraPayment(id=1)
+        tx.insert(zebra, valid_from=_JAN, until=_MAY)
+        tx.replace(zebra, until=_SEP)
+        tx.terminate(zebra, until=_SEP)
+        tx.insert(AlphaPayment(id=1), valid_from=_JAN, until=_SEP)
+
+    own_root(
+        Database.connect(
+            port,
+            DomainModel(FamilyPayment, ZebraPayment, AlphaPayment),
+            clock=FixedClock(FIXED),
+            binding=TEST_BINDING,
+        )
+    ).using_database_login().transact(fn)
+    close, reinsertion = _writes(port)
+    assert close.sql.startswith("update px.family_payment set out_z = ?")
+    assert inserted_rows(reinsertion) == ((1, "alpha", _JAN, _SEP, FIXED, INFINITY_INSTANT),)
 
 
 @pytest.mark.parametrize("replaced_first", [False, True], ids=["amended-first", "replaced-first"])

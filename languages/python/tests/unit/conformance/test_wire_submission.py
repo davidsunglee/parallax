@@ -233,6 +233,34 @@ def test_own_insertion_and_its_pointer_need_no_read(key: int, named: bool) -> No
     assert "Grace" in _bound(port.writes[0][1])
 
 
+@pytest.mark.parametrize("declared", [None, 1, 2])
+def test_a_write_before_its_units_insert_of_the_row_settles_against_the_units_read(
+    declared: int | None,
+) -> None:
+    port = FakeWritePort(find_rows=[dict(_ACCOUNT)])
+    removal = {"id": 1} | ({} if declared is None else {"observedVersion": declared})
+
+    def body(submitter: WireSubmitter, tx: TxnContext, model: AcceptedMetamodel) -> object:
+        return submitter.submit_unit(
+            read_submissions(
+                model,
+                [
+                    _entry("delete", removal),
+                    _entry("insert", {"id": 1, "owner": "Grace", "balance": "10.00"}),
+                ],
+            )
+        )
+
+    if declared == 2:
+        with pytest.raises(UnclassifiedEngineError, match=r"observedVersion: 2.*source observed 1"):
+            _run("account", port, body)
+        assert len(port.reads) == 1 and port.writes == []
+        return
+    assert _run("account", port, body) == (Buffered(), Buffered())
+    assert len(port.reads) == 1
+    assert [sql.split()[0] for sql, _ in port.writes] == ["delete", "insert"]
+
+
 def test_a_refused_insert_opens_no_pointer_to_an_earlier_insertion() -> None:
     port = FakeWritePort()
 
