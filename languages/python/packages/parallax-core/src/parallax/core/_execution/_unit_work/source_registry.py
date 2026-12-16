@@ -471,10 +471,9 @@ class SourceRegistry:
         pending_composition: CoverageTransform | None,
         removes_object: bool,
         insertion_advice: KeyedWriteRefusalAdvice | None,
-    ) -> tuple[InsertionIdentity, bool]:
+    ) -> InsertionIdentity:
         """Open an insertion of the object ``insert`` names, answering the
-        identity it issues and whether the insert must follow a pending
-        removal, or refuse a repeat with nothing changed
+        identity it issues, or refuse a repeat with nothing changed
         (:meth:`~parallax.core._execution._unit_work._write_ownership.WriteOwnership.open_insertion`)."""
         return self._ownership.open_insertion(
             insert,

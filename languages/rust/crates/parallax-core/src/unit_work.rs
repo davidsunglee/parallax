@@ -1419,7 +1419,6 @@ impl UnitOfWork {
         if rival {
             return Err(already_claimed());
         }
-        let authorized = matches!(write.authority, WriteAuthority::InsertionAuthorized(..));
         let held = self.pending.iter().rposition(|pending| {
             pending.key == write.key
                 && (pending.change == Change::Insert
@@ -1430,13 +1429,10 @@ impl UnitOfWork {
             write.change,
         ) {
             (None, _) => Ok(Join::Open),
-            (Some((index, Change::Insert)), Change::Delete) if authorized => {
-                Ok(Join::CancelOpening(index))
-            }
-            (Some((index, Change::Insert)), Change::Update) if authorized => {
+            (Some((index, Change::Insert)), Change::Delete) => Ok(Join::CancelOpening(index)),
+            (Some((index, Change::Insert | Change::Update)), Change::Update) => {
                 Ok(Join::Overlay(index))
             }
-            (Some((index, Change::Update)), Change::Update) => Ok(Join::Overlay(index)),
             (Some((index, Change::Update)), Change::Delete) => Ok(Join::Supersede(index)),
             (Some((index, Change::Delete)), Change::Delete) => Ok(Join::Repeat(index)),
             (Some(_), _) => Err(already_claimed()),

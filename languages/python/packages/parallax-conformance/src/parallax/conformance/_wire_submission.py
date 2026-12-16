@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, cast
 
@@ -186,25 +186,17 @@ class WireSubmitter:
     def submit_unit(
         self, submissions: Sequence[Submission], *, before_writes: Callable[[], None] | None = None
     ) -> tuple[Outcome, ...]:
-        translated = tuple(s.instruction for s in submissions)
-        for query in _unit_source_reads(self._model, translated):
+        for query in _unit_source_reads(self._model, submissions):
             self._held.published.extend(_published_nodes(self._tx.wire.find(query)))
-        opened_keys: set[ObjectKey] = set()
-        opened_pointers: set[str] = set()
-        for submission in submissions:
-            instruction = submission.instruction
-            if not isinstance(instruction, KeyedWriteInstruction):
-                continue
-            key = _instruction_key(instruction, self._model)
-            if instruction.mutation in INSERT_MUTATIONS:
-                if key is not None:
-                    opened_keys.add(key)
-                opened_pointers.add(submission.pointer)
+        for submission, _instruction, key, inserted in _unit_existing_writes(
+            self._model, submissions
+        ):
             if submission.declared_observation is None:
                 continue
             # An insertion publishes its value only when its verb has accepted it.
-            if (submission.on is None and key in opened_keys) or (
-                isinstance(submission.on, str) and submission.on in opened_pointers
+            on = submission.on
+            if (on is None and key in inserted.keys) or (
+                isinstance(on, str) and on in inserted.pointers
             ):
                 continue
             named = _source_nodes({"on": submission.on}, submission.step, self._held)
@@ -360,17 +352,51 @@ def _unit_source_query(
     return query
 
 
+@dataclass(frozen=True, slots=True)
+class _UnitInsertions:
+    """The rows earlier entries of one choreography unit inserted: each
+    object's key, and each inserting entry's pointer."""
+
+    keys: set[ObjectKey] = field(default_factory=set[ObjectKey])
+    pointers: set[str] = field(default_factory=set[str])
+
+
+def _unit_existing_writes(
+    model: AcceptedMetamodel, submissions: Iterable[Submission]
+) -> Iterator[tuple[Submission, KeyedWriteInstruction, ObjectKey | None, _UnitInsertions]]:
+    """Each keyed write of one choreography unit other than an insert, in
+    order, with its instruction, the key of the object it writes, and the rows
+    the unit's entries before it inserted.
+
+    Only an EARLIER entry's insert counts: a write before the unit's insert of
+    its row, such as the removal a reinsertion follows, writes the stored row.
+    The insertions grow as the iteration passes later inserts, so a caller
+    reads them before moving on.
+    """
+    inserted = _UnitInsertions()
+    for submission in submissions:
+        instruction = submission.instruction
+        if not isinstance(instruction, KeyedWriteInstruction):
+            continue
+        key = _instruction_key(instruction, model)
+        if instruction.mutation not in INSERT_MUTATIONS:
+            yield submission, instruction, key, inserted
+            continue
+        if key is not None:
+            inserted.keys.add(key)
+        inserted.pointers.add(submission.pointer)
+
+
 def _unit_source_reads(
-    model: AcceptedMetamodel, translated: Sequence[WriteInstruction]
+    model: AcceptedMetamodel, submissions: Sequence[Submission]
 ) -> list[dict[str, object]]:
     """Every resolving read one choreography unit owes, in target order.
 
     A keyed verb is stated against a value the caller holds, so each Entity this
     unit writes against EXISTING state needs one read to hold it by — except for
-    a row an earlier entry of this same unit opened, which read-your-own-writes
-    covers and which no read could return anyway, since the insert has not
-    flushed. A write before the unit's insert of its row, such as the removal a
-    reinsertion follows, writes the stored row and owes its read.
+    a row an earlier entry of this same unit opened (:func:`_unit_existing_writes`),
+    which read-your-own-writes covers and which no read could return anyway,
+    since the insert has not flushed.
 
     The membership is over OBJECTS rather than over authored rows: two entries
     writing one row — an update the delete after it supersedes — address one
@@ -383,18 +409,9 @@ def _unit_source_reads(
     (`m-case-format`), so two entries spelling one target differently owe one
     read between them rather than one each.
     """
-    opened: set[ObjectKey] = set()
     needed: dict[tuple[str, dt.datetime | None], dict[ObjectKey, None]] = {}
-    for instruction in translated:
-        if not isinstance(instruction, KeyedWriteInstruction):
-            continue
-        key = _instruction_key(instruction, model)
-        if key is None:
-            continue
-        if instruction.mutation in INSERT_MUTATIONS:
-            opened.add(key)
-            continue
-        if key in opened:
+    for _submission, instruction, key, inserted in _unit_existing_writes(model, submissions):
+        if key is None or key in inserted.keys:
             continue
         canonical = case_entity(model, instruction.entity).identity.canonical
         needed.setdefault((canonical, instruction.valid_from), {})[key] = None
