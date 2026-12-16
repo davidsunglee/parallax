@@ -1332,10 +1332,11 @@ authority*): an update after a Non-Temporal or Transaction-Time-Only insert, a
 revision of the rows a Bitemporal opening opened. An amendment or termination
 standing apart from the opening reaches past its window only as far as a
 replacement the insertion authorized does, whether composed with the opening or
-standing apart, the stored coverage there included. Cancelling the insertion
-removes every such edit with it (*Insert-then-delete cancels*, above), except
-that what a composed replacement reaching past a Bitemporal opening's window
-does to stored coverage still settles.
+standing apart, alone or beside writes a read authorized, the stored coverage
+there included. Cancelling the insertion removes every such edit with it
+(*Insert-then-delete cancels*, above), except that what a composed replacement
+reaching past a Bitemporal opening's window does to stored coverage still
+settles.
 
 ### Observed-State Coalescing
 

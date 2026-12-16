@@ -79,6 +79,7 @@ __all__ = [
     "distinct_evidence",
     "is_licensed_by",
     "target_write",
+    "temporal_intent",
 ]
 
 
@@ -425,9 +426,7 @@ class LicensedWrite(Generic[Authority_co]):  # noqa: UP046 - PEP 695 infers inva
         """This write of a temporal object alone, as the one intent a
         composition of it keeps — under this write's own authority — built
         when asked."""
-        write_intent = keyed_intent(self.instruction)
-        assert write_intent is not None  # a write against existing coverage is no insert
-        return (TemporalIntent(write_intent, self.authority),)
+        return (temporal_intent(self.instruction, self.authority),)
 
     @property
     def transform(self: LicensedWrite[TemporalCoverageAuthority]) -> CoverageTransform:
@@ -450,7 +449,8 @@ CoverageAuthority_co = TypeVar(
 @dataclass(frozen=True, slots=True)
 class TemporalIntent(Generic[CoverageAuthority_co]):  # noqa: UP046 - PEP 695 infers invariance through the synthesized __replace__
     """What one write of a temporal object keeps once composed: the window and
-    kind it states, and the very authority it was admitted under.
+    kind it states, whether it states a complete state there, and the very
+    authority it was admitted under.
 
     Its values live in the composed transform, where a later write may
     overwrite them; its authority stays whatever happens to them.
@@ -458,6 +458,19 @@ class TemporalIntent(Generic[CoverageAuthority_co]):  # noqa: UP046 - PEP 695 in
 
     write_intent: WriteIntent
     authority: CoverageAuthority_co
+    replaces: bool = False
+
+
+def temporal_intent[A: TemporalCoverageAuthority](
+    instruction: PreparedKeyedInstruction, authority: A
+) -> TemporalIntent[A]:
+    """What ``instruction``, a write of a temporal object against its existing
+    coverage, keeps under ``authority`` once composed."""
+    write_intent = keyed_intent(instruction)
+    assert write_intent is not None  # a write against existing coverage is no insert
+    return TemporalIntent(
+        write_intent, authority, replaces=instruction.mutation in REPLACE_MUTATIONS
+    )
 
 
 @overload
@@ -677,10 +690,13 @@ def compose_temporal_write(
     The arriving write's values replace earlier ones per member inside its own
     window and destroy coverage there if it is destructive; every earlier
     intent stays. A caller's condition already held over the same window adds
-    nothing to keep.
+    nothing to keep, whether the write restating it replaces or not.
     """
     intents = held.intents
-    if not isinstance(arriving.authority, TxStartConditioned) or arriving not in intents:
+    if not isinstance(arriving.authority, TxStartConditioned) or not any(
+        (prior.write_intent, prior.authority) == (arriving.write_intent, arriving.authority)
+        for prior in intents
+    ):
         intents = (*intents, arriving)
     return ComposedTemporalWrite(
         target=held.target,
@@ -711,9 +727,9 @@ def compact_observed_run(
     authority = only.authority
     evidence = distinct_evidence((authority.source_evidence, arriving.authority.source_evidence))
     if evidence is not authority.source_evidence:
-        only = TemporalIntent(arriving.write_intent, replace(authority, source_evidence=evidence))
-    elif only.write_intent != arriving.write_intent:
-        only = TemporalIntent(arriving.write_intent, authority)
+        only = replace(arriving, authority=replace(authority, source_evidence=evidence))
+    elif (only.write_intent, only.replaces) != (arriving.write_intent, arriving.replaces):
+        only = replace(arriving, authority=authority)
     return ComposedTemporalWrite(
         target=held.target,
         object_key=held.object_key,
@@ -758,9 +774,9 @@ class ComposedBitemporalOpening:
     seeded with the insert's own state. A replacement reaching past the
     opening establishes its complete state over that reach too
     (:attr:`beyond`), and every other write reaches no further than the
-    opening and its replacements do, a replacement standing apart after it
-    included. ``intents`` keeps each composed write's window so admission can
-    judge the next one.
+    opening and the replacements its insertion authorized do, those standing
+    apart after it included. ``intents`` keeps each composed write's window so
+    admission can judge the next one.
     """
 
     insert: KeyedInsert
@@ -809,13 +825,13 @@ class ComposedBitemporalOpening:
     def reach(
         self,
         instruction: PreparedKeyedInstruction,
-        apart: Iterable[TemporalCoverageWrite] = (),
+        apart: Iterable[TimeInterval] = (),
     ) -> TimeInterval:
         """The window ``instruction``, a write the opening's insertion
         authorized, writes: a replacement's own, and an amendment's or a
         destruction's clipped to the coverage the opening and its replacements
-        establish — those composed over it, and those among ``apart``, the
-        writes standing apart after it that its insertion authorized."""
+        establish — those composed over it, and those standing apart after it,
+        whose windows are ``apart``."""
         window = instruction.valid_time_window
         assert window is not None  # a Bitemporal write states its window
         if instruction.mutation in REPLACE_MUTATIONS:
@@ -848,12 +864,12 @@ class ComposedBitemporalOpening:
         return bool(self._surviving())
 
     def _covered_end(
-        self, apart: Iterable[TemporalCoverageWrite]
+        self, apart: Iterable[TimeInterval]
     ) -> dt.datetime | Literal[TemporalBound.INFINITY]:
         """Where the coverage the opening and its replacements establish ends:
         only a replacement writes past the opening, so where the furthest of
-        its composed writes and of ``apart`` ends, if past the opening's own
-        end."""
+        its composed writes and of the windows ``apart`` ends, if past the
+        opening's own end."""
         beyond = self.beyond
         if beyond is not None:
             end = beyond.end
@@ -861,9 +877,7 @@ class ComposedBitemporalOpening:
             window = self.insert.instruction.valid_time_window
             assert window is not None  # a Bitemporal opening states its window
             end = window.end
-        for write in apart:
-            reach = write.transform.valid_time_window
-            assert reach is not None  # every segment of a Valid-Time transform has an extent
+        for reach in apart:
             if end is not INFINITY and reach.ends_after(end):
                 end = reach.end
         return end
