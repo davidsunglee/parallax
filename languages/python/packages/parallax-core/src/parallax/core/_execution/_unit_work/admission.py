@@ -824,7 +824,8 @@ class WriteAdmission:
     ) -> None:
         """Compose ``item``, which keeps ``arriving``, with its object's latest
         pending write against existing coverage, or buffer it alone as the
-        object's first, or apart where that write is not the object's latest.
+        object's first, or apart where that write is not the object's latest or
+        the two cannot share a place.
 
         A first write stays the admitted write it is until a second arrives,
         which composes the two. While the pending writes keep one observed
@@ -832,9 +833,10 @@ class WriteAdmission:
         window takes the claim algebra's outcome instead of another intent; a
         repeated destruction adds nothing at the run's place.
         """
+        alone = _alone(item, arriving)
         slot = self._composition_slot(family, item.object_key)
         if slot is None or slot[0] != self._latest(family):
-            self._append(_alone(item, arriving), family)
+            self._append(alone, family)
             return
         index, held = slot
         key_name = self._key_name(item.target)
@@ -845,11 +847,11 @@ class WriteAdmission:
                 return
             if outcome is not None:
                 self._combine_at(
-                    family, index, item, compact_observed_run(held, item, arriving, key_name)
+                    family, index, item, compact_observed_run(held, item, arriving, key_name), alone
                 )
                 return
         self._combine_at(
-            family, index, item, compose_temporal_write(held, item, arriving, key_name)
+            family, index, item, compose_temporal_write(held, item, arriving, key_name), alone
         )
 
     def _admits_temporal(

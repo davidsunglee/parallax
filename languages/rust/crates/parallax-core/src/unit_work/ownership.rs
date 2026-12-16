@@ -17,7 +17,7 @@ use crate::version::Version;
 /// when and into which states, beside each current row they left.
 #[derive(Debug, Default)]
 pub(super) struct WriteOwnership {
-    advanced: HashMap<ObjectStateKey, Version>,
+    advanced: Advances,
     destroyed: HashMap<ObjectKey, Stamp>,
     opened: HashMap<MilestoneTarget, TemporalIntervals>,
     /// Each change of a milestone state, in completion order: when it
@@ -36,13 +36,7 @@ impl WriteOwnership {
     /// reaches: the one completed updates carried that state to, through
     /// any number of them.
     pub(super) fn reached(&self, key: &ObjectKey, observed: Version) -> Version {
-        std::iter::successors(Some(observed), |version| {
-            self.advanced
-                .get(&ObjectStateKey::versioned(key.clone(), *version))
-                .copied()
-        })
-        .last()
-        .unwrap_or(observed)
+        self.advanced.reached(key, observed)
     }
 
     /// When the deletion of the object `key` completed, where one did.
@@ -112,10 +106,10 @@ impl WriteOwnership {
     pub(super) fn complete<'e>(&mut self, published: impl IntoIterator<Item = &'e WriteEffects>) {
         let completed = Stamp::now();
         for effects in published {
-            self.advanced.extend(effects.advances().iter().cloned());
+            self.advanced.record(effects.advances());
             for key in effects.destructions() {
                 self.destroyed.insert(key.clone(), completed);
-                self.advanced.retain(|state, _| state.key() != key);
+                self.advanced.forget(key);
             }
             for removed in effects.removals() {
                 self.opened.remove(removed);
@@ -172,7 +166,7 @@ pub(super) fn narrowed<R>(
 pub(super) struct FlushContinuation {
     /// When the flush began, which every change it made follows.
     since: Stamp,
-    advanced: HashMap<ObjectStateKey, Version>,
+    advanced: Advances,
     replaced: HashMap<ObjectKey, Vec<ObjectStateKey>>,
     opened: HashMap<ObjectKey, Vec<EntityRow>>,
 }
@@ -181,7 +175,7 @@ impl FlushContinuation {
     pub(super) fn new() -> Self {
         Self {
             since: Stamp::now(),
-            advanced: HashMap::new(),
+            advanced: Advances::default(),
             replaced: HashMap::new(),
             opened: HashMap::new(),
         }
@@ -197,9 +191,9 @@ impl FlushContinuation {
         opened: impl IntoIterator<Item = &'g PlannedStep>,
     ) {
         for effects in published {
-            self.advanced.extend(effects.advances().iter().cloned());
+            self.advanced.record(effects.advances());
             for key in effects.destructions() {
-                self.advanced.retain(|state, _| state.key() != key);
+                self.advanced.forget(key);
             }
             for derivation in effects.derivations() {
                 let predecessor = derivation.predecessor();
@@ -227,16 +221,10 @@ impl FlushContinuation {
     /// remembered for `version`, so each later stage continuing from it
     /// walks only the updates completed since.
     pub(super) fn version(&mut self, key: &ObjectKey, version: Version) -> Version {
-        let reached = std::iter::successors(Some(version), |version| {
-            self.advanced
-                .get(&ObjectStateKey::versioned(key.clone(), *version))
-                .copied()
-        })
-        .last()
-        .unwrap_or(version);
+        let reached = self.advanced.reached(key, version);
         if reached != version {
             let started = ObjectStateKey::versioned(key.clone(), version);
-            self.advanced.insert(started, reached);
+            self.advanced.record(&[(started, reached)]);
         }
         reached
     }
@@ -252,6 +240,41 @@ impl FlushContinuation {
     /// The rows the flush's completed inserts opened of the object `key`.
     pub(super) fn opened(&self, key: &ObjectKey) -> &[EntityRow] {
         self.opened.get(key).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The versions completed updates carried each versioned object's states
+/// to, by object, so a deletion forgets its object's at once.
+#[derive(Debug, Default)]
+struct Advances(HashMap<ObjectKey, HashMap<ObjectStateKey, Version>>);
+
+impl Advances {
+    fn record(&mut self, advances: &[(ObjectStateKey, Version)]) {
+        for (state, produced) in advances {
+            self.0
+                .entry(state.key().clone())
+                .or_default()
+                .insert(state.clone(), *produced);
+        }
+    }
+
+    fn forget(&mut self, key: &ObjectKey) {
+        self.0.remove(key);
+    }
+
+    /// The version the recorded updates carried the object `key` at
+    /// `version` to, through any number of them.
+    fn reached(&self, key: &ObjectKey, version: Version) -> Version {
+        let Some(advances) = self.0.get(key) else {
+            return version;
+        };
+        std::iter::successors(Some(version), |version| {
+            advances
+                .get(&ObjectStateKey::versioned(key.clone(), *version))
+                .copied()
+        })
+        .last()
+        .unwrap_or(version)
     }
 }
 
