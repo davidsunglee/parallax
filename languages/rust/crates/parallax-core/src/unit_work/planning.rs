@@ -39,14 +39,14 @@ impl UnitOfWork {
         model: &DomainModel,
         instant: impl Fn() -> Timestamp,
     ) -> Result<WritePlan, Error> {
-        for write in &mut self.pending {
+        for write in self.pending.iter_mut().flatten() {
             let entity = model.entity_by_id(write.key.entity());
             if write.change == Change::Update && write.temporal.is_none() {
                 advance(entity, write)?;
             }
             write.hands_unique_value = hands_unique_value(entity, write);
         }
-        let units = memberships(self.pending.drain(..));
+        let units = memberships(self.drain());
         let same_object = |left: &ObjectKey, right: &ObjectKey| {
             same_family_object(model.entity_by_id(left.entity()), left, right)
         };

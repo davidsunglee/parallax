@@ -219,7 +219,24 @@ impl ObjectKey {
     pub(crate) fn values(&self) -> &[Value] {
         &self.values
     }
+
+    /// The object the key names by its Inheritance Family's key, whichever
+    /// concrete entity of that family it names. `entity` is any entity of
+    /// the key's model.
+    pub(crate) fn family(&self, entity: EntityMetadata<'_>) -> FamilyKey {
+        FamilyKey(Self {
+            entity: entity.entity_by_id(self.entity).family_root().id(),
+            values: self.values.clone(),
+        })
+    }
 }
+
+/// One object by its Inheritance Family's key: its key values under the
+/// family's root, whose entities share one key space, so two entities of one
+/// family sharing a key value name one object and two unrelated entities
+/// never do.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FamilyKey(ObjectKey);
 
 /// A key holds no float, so equality is reflexive.
 impl Eq for ObjectKey {}
