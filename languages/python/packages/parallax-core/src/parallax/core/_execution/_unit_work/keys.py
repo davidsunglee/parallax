@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final
+from typing import Final, NewType
 
 from parallax.core._execution._unit_work.instructions import (
     KeyedWriteInstruction,
@@ -27,10 +27,9 @@ __all__ = [
     "resolve_object_key",
 ]
 
-type FamilyKey = tuple[AttributeIdentity, object]
-"""One object by its Inheritance Family's key: the family's primary-key
-Attribute and the value it holds, so two Entities of one family sharing a key
-value name one object and two unrelated Entities never do."""
+FamilyKey = NewType("FamilyKey", ObjectKey)
+"""One object as its Inheritance Family's root names it, so two Entities of one
+family sharing a key value name one object and two unrelated Entities never do."""
 
 
 def object_key(
@@ -76,12 +75,14 @@ def resolve_object_key(
 
 def family_key(key: ObjectKey, families: inheritance.InheritanceFacet) -> FamilyKey:
     """The object ``key`` names, by its Inheritance Family's key, whichever
-    concrete Entity of that family ``key`` names."""
+    concrete Entity of that family ``key`` names: ``key`` itself where that
+    Entity is the family's root."""
     position = families.entity(key.entity)
     if position is None:  # pragma: no cover - the facet covers every accepted Entity
         raise ValueError(f"{key.entity.canonical}: the model declares no such entity")
-    ((_, value),) = key.primary_key
-    return (position.primary_key.identity, value)
+    if position.root == key.entity:
+        return FamilyKey(key)
+    return FamilyKey(ObjectKey(position.root, key.primary_key))
 
 
 _UNSTATED: Final = object()

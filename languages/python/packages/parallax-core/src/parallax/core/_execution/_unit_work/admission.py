@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from enum import Enum
 from typing import Literal, Protocol
@@ -105,6 +105,86 @@ latest write's place, the combination at the arriving write's own place, or
 both writes apart, each at its own place."""
 
 
+class _ObjectSlots:
+    """The ascending positions of each object's live slots, by its family's
+    key: one position until the object's second slot, a list from then on.
+
+    While one object has slots, they stay in the two lone fields; a second
+    object's first slot moves both objects into the map, which holds every
+    object for as long as it holds any: most buffers write one object, and a
+    map entry retains far more than two fields."""
+
+    __slots__ = ("_by_object", "_lone", "_lone_slots")
+
+    def __init__(self) -> None:
+        self._lone: FamilyKey | None = None
+        self._lone_slots: int | list[int] = 0
+        self._by_object: dict[FamilyKey, int | list[int]] = {}
+
+    def positions(self, family: FamilyKey) -> Sequence[int]:
+        held = self._held(family)
+        if held is None:
+            return ()
+        return (held,) if isinstance(held, int) else held
+
+    def latest(self, family: FamilyKey) -> int:
+        """The latest position of the object ``family`` names, which has one."""
+        held = self._held(family)
+        assert held is not None  # the object has a live slot
+        return held if isinstance(held, int) else held[-1]
+
+    def add(self, family: FamilyKey, position: int) -> None:
+        """Record ``position``, after every position recorded, for the object
+        ``family`` names."""
+        lone = self._lone
+        if lone is None and not self._by_object:
+            self._lone = family
+            self._lone_slots = position
+        elif family == lone:
+            self._lone_slots = _with(self._lone_slots, position)
+        else:
+            by_object = self._by_object
+            if lone is not None:
+                by_object[lone] = self._lone_slots
+                self._lone = None
+            held = by_object.get(family)
+            by_object[family] = position if held is None else _with(held, position)
+
+    def remove(self, family: FamilyKey, position: int) -> None:
+        """Forget ``position``, a recorded position of the object ``family``
+        names."""
+        if family == self._lone:
+            if not _remains_after(self._lone_slots, position):
+                self._lone = None
+        elif not _remains_after(self._by_object[family], position):
+            del self._by_object[family]
+
+    def clear(self) -> None:
+        self._lone = None
+        self._by_object.clear()
+
+    def _held(self, family: FamilyKey) -> int | list[int] | None:
+        if family == self._lone:
+            return self._lone_slots
+        return self._by_object.get(family)
+
+
+def _with(held: int | list[int], position: int) -> int | list[int]:
+    if isinstance(held, int):
+        return [held, position]
+    held.append(position)
+    return held
+
+
+def _remains_after(held: int | list[int], position: int) -> bool:
+    """Whether ``held`` keeps a position once ``position`` leaves it."""
+    if isinstance(held, int):
+        assert held == position  # the index holds every live slot
+        return False
+    held.remove(position)
+    return bool(held)
+
+
 class HoldStatedRevision(Protocol):
     """Hold the revision a target write's caller stated, answering the write
     as holding it left it — with any row it read that the write keeps — or
@@ -179,13 +259,11 @@ class WriteAdmission:
         self._temporal_facet = temporal_read.temporal_facet_of(meta)
         self._registry = registry
         self._writes: list[_PendingItem] = []
-        # The ascending positions of each object's live slots, by its family's
-        # key; a list only from an object's second slot on. Every question
-        # about an object's pending writes — its insertions, its claims at
-        # their scopes, its temporal composition, its whole removal — is
-        # answered from those slots, matching each slot's concrete identity
-        # where the question needs it.
-        self._pending_by_object: dict[FamilyKey, int | list[int]] = {}
+        # Every question about an object's pending writes — its insertions,
+        # its claims at their scopes, its temporal composition, its whole
+        # removal — is answered from its slots, matching each slot's concrete
+        # identity where the question needs it.
+        self._pending_by_object = _ObjectSlots()
         # What each slot performs and follows, and where, built by the first
         # write of an object that a write authored since separates from the
         # object's latest one, and kept current from then on: most buffers
@@ -277,11 +355,8 @@ class WriteAdmission:
     def _slots(self, family: FamilyKey) -> Iterator[tuple[int, _LiveItem]]:
         """Each live slot of the object ``family`` names, with its position,
         in authored order."""
-        held = self._pending_by_object.get(family)
-        if held is None:
-            return
         writes = self._writes
-        for position in (held,) if isinstance(held, int) else held:
+        for position in self._pending_by_object.positions(family):
             write = writes[position]
             assert write is not None  # the index holds only live slots
             yield position, write
@@ -292,14 +367,7 @@ class WriteAdmission:
         writes = self._writes
         position = len(writes)
         writes.append(item)
-        index = self._pending_by_object
-        held = index.get(family)
-        if held is None:
-            index[family] = position
-        elif isinstance(held, int):
-            index[family] = [held, position]
-        else:
-            held.append(position)
+        self._pending_by_object.add(family, position)
         positions = self._positions
         if positions is not None:
             positions.append(self._order.actions(item))
@@ -319,21 +387,12 @@ class WriteAdmission:
         positions = self._positions
         if positions is not None:
             positions.vacate(position)
-        index = self._pending_by_object
-        held = index[family]
-        if isinstance(held, int):
-            assert held == position  # the index holds every live slot
-            del index[family]
-            return
-        held.remove(position)
-        if len(held) == 1:
-            index[family] = held[0]
+        self._pending_by_object.remove(family, position)
 
     def _latest(self, family: FamilyKey) -> int:
         """The position of the latest live slot of the object ``family``
         names, which has one."""
-        held = self._pending_by_object[family]
-        return held if isinstance(held, int) else held[-1]
+        return self._pending_by_object.latest(family)
 
     def _placement(self, position: int, arriving: AdmittedWrite) -> _Place:
         """Where ``arriving`` and its object's latest pending write, at
