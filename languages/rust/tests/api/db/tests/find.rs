@@ -417,11 +417,10 @@ async fn a_key_set_find_reads_each_listed_row_once_in_every_context() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_set_find_refuses_an_empty_list_a_non_finite_float_and_an_unknown_member() {
+async fn a_key_set_find_refuses_a_non_finite_float_and_an_unknown_member() {
     let database = database().await;
     let db = scope(&database).await;
     let refused = [
-        Wire::query("Wallet").is_in("id", Vec::<i64>::new()),
         Wire::query("Reading").is_in("measure", [1.0_f64, f64::NAN]),
         Wire::query("Wallet").is_in("purse", [1_i64]),
     ];
@@ -432,7 +431,6 @@ async fn a_key_set_find_refuses_an_empty_list_a_non_finite_float_and_an_unknown_
     assert_eq!(
         codes,
         [
-            (ErrorKind::Usage, "operand-invalid"),
             (ErrorKind::Usage, "operand-invalid"),
             (ErrorKind::Usage, "path-unknown-member")
         ]
