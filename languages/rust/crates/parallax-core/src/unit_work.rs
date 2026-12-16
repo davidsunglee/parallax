@@ -8,6 +8,7 @@ mod preparation;
 mod write_order;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::concurrency::{Concurrency, VersionSource};
@@ -31,6 +32,7 @@ pub(crate) use acquisition::AcquisitionSpan;
 use ownership::{FlushContinuation, WriteOwnership};
 pub(crate) use planning::{PlanEntry, WriteGroup, WritePlan};
 use preparation::{address, assignments, opening, replacement};
+pub(crate) use write_order::WriteOrderRules;
 use write_order::{FlushStage, WriteActions, WritePositions};
 
 /// The value a source-backed write was handed: the root and read or
@@ -816,6 +818,7 @@ pub(crate) struct UnitOfWork {
     /// object's latest one, and kept current from then on: most buffers
     /// never build it. Object identity is `by_object`'s.
     order: Option<SlotOrder>,
+    rules: Arc<WriteOrderRules>,
     standing: HashMap<ObjectKey, Standing>,
     opened: HashSet<ObjectKey>,
     ownership: WriteOwnership,
@@ -835,15 +838,16 @@ struct SlotOrder {
 }
 
 impl SlotOrder {
-    /// The order of every slot of `pending`, a buffer of `entity`'s model.
-    fn over(entity: EntityMetadata<'_>, pending: &[Option<PendingWrite>]) -> Self {
+    /// The order of every slot of `pending`, a buffer of the model `rules`
+    /// compiled.
+    fn over(rules: &WriteOrderRules, pending: &[Option<PendingWrite>]) -> Self {
         pending
             .iter()
             .enumerate()
             .fold(Self::default(), |mut order, (position, slot)| {
-                let actions = slot.as_ref().map_or_else(WriteActions::default, |write| {
-                    WriteActions::of(entity.entity_by_id(write.key.entity()), write)
-                });
+                let actions = slot
+                    .as_ref()
+                    .map_or_else(WriteActions::default, |write| rules.actions(write));
                 order.positions.add(position, &actions);
                 order.actions.push(actions);
                 order
@@ -852,9 +856,10 @@ impl SlotOrder {
 }
 
 impl UnitOfWork {
-    pub(crate) fn new(attempt: AttemptId) -> Self {
+    pub(crate) fn new(attempt: AttemptId, rules: Arc<WriteOrderRules>) -> Self {
         Self {
             attempt,
+            rules,
             pending: Vec::new(),
             by_object: HashMap::new(),
             order: None,
@@ -899,12 +904,12 @@ impl UnitOfWork {
     }
 
     /// Buffers `write`, of the object `family` names, after every write
-    /// pending. `entity` is any entity of the buffer's model.
-    fn push(&mut self, entity: EntityMetadata<'_>, family: FamilyKey, write: PendingWrite) {
+    /// pending.
+    fn push(&mut self, family: FamilyKey, write: PendingWrite) {
         let position = self.pending.len();
         self.by_object.entry(family).or_default().push(position);
         if let Some(order) = &mut self.order {
-            let actions = WriteActions::of(entity.entity_by_id(write.key.entity()), &write);
+            let actions = self.rules.actions(&write);
             order.positions.add(position, &actions);
             order.actions.push(actions);
         }
@@ -940,12 +945,12 @@ impl UnitOfWork {
     }
 
     /// Keeps the order of the slot at `position` current once its write was
-    /// rewritten in place. `entity` is any entity of the buffer's model.
-    fn rewritten(&mut self, entity: EntityMetadata<'_>, position: usize) {
+    /// rewritten in place.
+    fn rewritten(&mut self, position: usize) {
         if let Some(order) = &mut self.order {
             let write = self.pending[position].as_ref();
             let write = write.unwrap_or_else(|| unreachable!("the index holds only live slots"));
-            let actions = WriteActions::of(entity.entity_by_id(write.key.entity()), write);
+            let actions = self.rules.actions(write);
             order.positions.remove(position, &order.actions[position]);
             order.positions.add(position, &actions);
             order.actions[position] = actions;
@@ -956,25 +961,20 @@ impl UnitOfWork {
     /// `position`, go once combined: at `position` where `arriving` need
     /// follow no write authored since, at `arriving`'s own place where no
     /// write authored since had to follow the one at `position`, and apart
-    /// otherwise. `entity` is `arriving`'s.
-    fn placement(
-        &mut self,
-        entity: EntityMetadata<'_>,
-        position: usize,
-        arriving: &PendingWrite,
-    ) -> Place {
+    /// otherwise.
+    fn placement(&mut self, position: usize, arriving: &PendingWrite) -> Place {
         if self.pending.iter().rposition(Option::is_some) == Some(position) {
             return Place::First;
         }
-        let pending = &self.pending;
+        let (pending, rules) = (&self.pending, &self.rules);
         let order = self
             .order
-            .get_or_insert_with(|| SlotOrder::over(entity, pending));
+            .get_or_insert_with(|| SlotOrder::over(rules, pending));
         let authored_since = |latest: Option<usize>| latest.is_some_and(|latest| latest > position);
         if !authored_since(
             order
                 .positions
-                .last_performer(WriteActions::of(entity, arriving).follows()),
+                .last_performer(rules.actions(arriving).follows()),
         ) {
             Place::First
         } else if !authored_since(
@@ -1088,7 +1088,7 @@ impl UnitOfWork {
             assigns_unique_key: false,
             temporal: None,
         };
-        self.push(entity, family, write);
+        self.push(family, write);
         Ok((row, authority))
     }
 
@@ -1339,7 +1339,7 @@ impl UnitOfWork {
                 asked: Stamp::now(),
             })));
         }
-        self.apply(prepared.entity, family, prepared.write, join);
+        self.apply(family, prepared.write, join);
         Ok(Buffered::Joined)
     }
 
@@ -1724,13 +1724,7 @@ impl UnitOfWork {
     /// not fold into that insertion's insert keeps a statement of its own.
     /// The insertion of the object stops standing once the writes buffered
     /// for it remove everything it opened.
-    fn apply(
-        &mut self,
-        entity: EntityMetadata<'_>,
-        family: FamilyKey,
-        write: PendingWrite,
-        join: Join,
-    ) {
+    fn apply(&mut self, family: FamilyKey, write: PendingWrite, join: Join) {
         let key = write.key.clone();
         let edits_opening = matches!(
             join,
@@ -1756,7 +1750,7 @@ impl UnitOfWork {
                     && write.authority.version().is_none()
                     && write.row.present().next().is_none();
                 if !assigns_nothing {
-                    self.push(entity, family, apart(write, change));
+                    self.push(family, apart(write, change));
                 }
             }
             Join::CancelOpening(index) => self.cancel_opening(&family, index),
@@ -1767,15 +1761,15 @@ impl UnitOfWork {
             }
             Join::Overlay(index) => {
                 let own = apart(write, None);
-                self.combine_at(entity, family, index, own, Combination::Overlay);
+                self.combine_at(family, index, own, Combination::Overlay);
             }
             Join::Supersede(index) => {
                 let own = apart(write, None);
-                self.combine_at(entity, family, index, own, Combination::Supersede);
+                self.combine_at(family, index, own, Combination::Supersede);
             }
             Join::Compose(index, composed, arriving) => {
                 let own = apart(write, Some(arriving));
-                self.combine_at(entity, family, index, own, Combination::Compose(composed));
+                self.combine_at(family, index, own, Combination::Compose(composed));
             }
         }
         if lapses {
@@ -1788,22 +1782,21 @@ impl UnitOfWork {
     /// [`Self::placement`] decides, or buffers it apart after it.
     fn combine_at(
         &mut self,
-        entity: EntityMetadata<'_>,
         family: FamilyKey,
         position: usize,
         arriving: PendingWrite,
         combination: Combination,
     ) {
-        match self.placement(entity, position, &arriving) {
-            Place::Both => self.push(entity, family, arriving),
+        match self.placement(position, &arriving) {
+            Place::Both => self.push(family, arriving),
             Place::First => {
                 combine(self.live_mut(position), arriving, combination);
-                self.rewritten(entity, position);
+                self.rewritten(position);
             }
             Place::Second => {
                 let mut pending = self.take(&family, position);
                 combine(&mut pending, arriving, combination);
-                self.push(entity, family, pending);
+                self.push(family, pending);
             }
         }
     }

@@ -380,7 +380,7 @@ async fn a_later_stage_s_exhausted_version_dooms_the_attempt_its_earlier_stage_w
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rows_the_attempt_inserted_continue_their_versions_through_a_flush_s_stages() {
+async fn later_stages_continue_only_the_versions_earlier_stages_advanced() {
     let (database, db) = database().await;
     db.transact(async |tx| {
         let first = tx
@@ -395,12 +395,14 @@ async fn rows_the_attempt_inserted_continue_their_versions_through_a_flush_s_sta
                 code: "d".to_owned(),
             })
             .await?;
-        tx.find(Tag::all()).await?;
+        let stored = tx.find(Tag::all().order_by(|t| t.id.asc())).await?;
         tx.amend(first.edit(|t| t.code.set("spare".to_owned())))
             .await?;
         tx.amend(second.edit(|t| t.code.set("c".to_owned())))
             .await?;
         tx.amend(first.edit(|t| t.code.set("d".to_owned()))).await?;
+        tx.amend(stored.get(0).unwrap().edit(|t| t.code.set("e".to_owned())))
+            .await?;
         Ok::<_, AppError>(())
     })
     .await
@@ -408,10 +410,12 @@ async fn rows_the_attempt_inserted_continue_their_versions_through_a_flush_s_sta
     assert_eq!(
         common::stored_rows(
             &database,
-            "select id, code, version from px.wg_tag where id > 2 order by id"
+            "select id, code, version from px.wg_tag order by id"
         )
         .await,
-        ["3 d 3", "4 c 2"]
+        ["1 e 2147483647", "2 b 2147483646", "3 d 3", "4 c 2"],
+        "the inserted tags continue from the versions the first stage advanced, and the stored \
+         tag joining the second stage starts from the version it was read at"
     );
 }
 

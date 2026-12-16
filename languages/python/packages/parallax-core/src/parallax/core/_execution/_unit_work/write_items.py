@@ -626,7 +626,8 @@ class ComposedTemporalWrite:
     """Every pending write of one temporal object against its existing
     coverage once a second arrives, composed in authored order at the position
     of the first; a first write stays alone until then and answers its intents
-    and transform when asked.
+    and transform when asked, unless it writes less than the window it claims,
+    as an edit kept apart from a pending Bitemporal opening does.
 
     ``intents`` keeps each admitted write's authority and window, overwritten
     ones included, except that an initial run of observed writes of one

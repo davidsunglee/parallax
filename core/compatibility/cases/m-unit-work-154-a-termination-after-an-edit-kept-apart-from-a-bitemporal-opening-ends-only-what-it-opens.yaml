@@ -1,0 +1,71 @@
+model: models/temporal-authored-index.yaml
+tags: [m-unit-work, m-temporal-write, bitemporal, temporal, scenario, insertion, slice-snapshot-1]
+shape: scenario
+grading: state
+compileEligibility:
+  mode: run-only
+  reason: query-result-dependent
+  note: "state-graded: the edit kept apart from the opening and the termination composed after it settle in a later stage of the flush, against the rows the opening opened (m-case-format 'State-graded scenarios')"
+given:
+  fixtures: true
+when:
+  uow:
+    concurrency: optimistic
+  scenario:
+    - uow: seed
+      write:
+        - mutation: insert
+          entity: parallax.compatibility.Assignment
+          row: { id: 3, code: S, label: stored, rate: 300 }
+          validFrom: "2024-06-01T00:00:00.000000Z"
+          at: "2024-05-01T00:00:00.000000Z"
+      note: "assignment 3 is stored from June on"
+    - uow: staged
+      write:
+        - mutation: insertUntil
+          entity: parallax.compatibility.Assignment
+          row: { id: 3, code: X, label: opened, rate: 310 }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          until: "2024-06-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          "on": "/scenario/1/write/0"
+          entity: parallax.compatibility.Assignment
+          row: { id: 3, code: W }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: insert
+          entity: parallax.compatibility.Assignment
+          row: { id: 5, code: X, label: new, rate: 500 }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          "on": "/scenario/1/write/2"
+          entity: parallax.compatibility.Assignment
+          row: { id: 5, code: V }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: amend
+          "on": "/scenario/1/write/0"
+          entity: parallax.compatibility.Assignment
+          row: { id: 3, label: apart }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+        - mutation: terminate
+          "on": "/scenario/1/write/0"
+          entity: parallax.compatibility.Assignment
+          row: { id: 3 }
+          validFrom: "2024-01-01T00:00:00.000000Z"
+          at: "2024-11-01T00:00:00.000000Z"
+      note: "the relabelling stands apart from the opening as in the amendment case; the termination states the window the relabelling states, so the two compose, and together they end only the coverage the opening opens, leaving the stored coverage from June on alone"
+then:
+  units:
+    seed: { outcome: committed }
+    staged: { outcome: committed }
+  tableState:
+    px:
+      assignment:
+        - { id: 1, code: Y, label: first, rate: 100, from_z: "2024-01-01T00:00:00.000000Z", thru_z: "2024-06-01T00:00:00.000000Z", in_z: "2024-01-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 2, code: Y, label: second, rate: 200, from_z: "2024-03-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-03-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 3, code: S, label: stored, rate: 300, from_z: "2024-06-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-05-01T00:00:00.000000Z", out_z: infinity }
+        - { id: 5, code: V, label: new, rate: 500, from_z: "2024-01-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity }

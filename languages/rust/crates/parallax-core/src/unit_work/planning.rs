@@ -16,7 +16,7 @@ use crate::version::Version;
 
 use super::acquisition::{AcquisitionSpan, DeferredWrite};
 use super::ownership::{FlushContinuation, WriteOwnership, narrowed};
-use super::write_order::{FlushStage, Placing, WriteActions, WriteBatch, placed};
+use super::write_order::{FlushStage, Placing, WriteBatch, placed};
 use super::{Held, PendingWrite, UnitOfWork, WriteAuthority, WriteKind};
 
 impl UnitOfWork {
@@ -52,7 +52,7 @@ impl UnitOfWork {
                     entity: write.key.entity(),
                     kind: write.kind,
                     family: write.key.family(entity),
-                    actions: WriteActions::of(entity, write),
+                    actions: self.rules.actions(write),
                 };
                 (slot, placing)
             })
@@ -115,14 +115,14 @@ impl UnitOfWork {
         let Some(mut stage) = self.staged.pop_front() else {
             return Ok(None);
         };
-        let continuation = self.continuation.as_ref();
+        let continuation = self.continuation.as_mut();
         let continuation =
             continuation.unwrap_or_else(|| unreachable!("a flush with later stages continues"));
         let continued = stage.writes_mut().try_for_each(|write| {
             continue_from(
                 model.entity_by_id(write.key.entity()),
                 write,
-                (continuation, &self.ownership),
+                (&mut *continuation, &self.ownership),
                 instant,
             )
         });
@@ -142,7 +142,7 @@ impl UnitOfWork {
 fn continue_from(
     entity: EntityMetadata<'_>,
     write: &mut PendingWrite,
-    (continuation, ownership): (&FlushContinuation, &WriteOwnership),
+    (continuation, ownership): (&mut FlushContinuation, &WriteOwnership),
     instant: &dyn Fn() -> Timestamp,
 ) -> Result<(), Error> {
     let key = &write.key;
