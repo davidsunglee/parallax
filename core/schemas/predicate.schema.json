@@ -440,7 +440,7 @@
       }
     },
     "membership": {
-      "description": "A membership test of an object field or the bound scalar element against a non-empty list of typed literals.",
+      "description": "A membership test of an object field or the bound scalar element against a list of typed literals.",
       "oneOf": [
         {
           "type": "object",
@@ -455,7 +455,6 @@
             },
             "values": {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "$ref": "#/$defs/literal"
               }
@@ -471,7 +470,6 @@
           "properties": {
             "values": {
               "type": "array",
-              "minItems": 1,
               "items": {
                 "$ref": "#/$defs/literal"
               }

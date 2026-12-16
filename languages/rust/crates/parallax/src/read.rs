@@ -681,7 +681,7 @@ impl WireQuery {
         })
     }
 
-    /// The rows whose member `member` equals one of `values`, which is not
+    /// The rows whose member `member` equals one of `values`, none where it is
     /// empty, in place of any condition the query held.
     #[must_use]
     pub fn is_in<V: Into<Value>>(

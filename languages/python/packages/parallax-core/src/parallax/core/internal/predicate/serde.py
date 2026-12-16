@@ -140,8 +140,8 @@ def _scalar(value: object, tag: str) -> ScalarLiteral:
 
 def _values(body: Mapping[str, object], tag: str) -> tuple[ScalarLiteral, ...]:
     raw = body.get("values")
-    if not isinstance(raw, list) or not raw:
-        raise UsageError(PREDICATE_DOCUMENT_INVALID, f"{tag}: `values` must be a non-empty list")
+    if not isinstance(raw, list):
+        raise UsageError(PREDICATE_DOCUMENT_INVALID, f"{tag}: `values` must be a list")
     return tuple(_scalar(item, tag) for item in cast("list[object]", raw))
 
 

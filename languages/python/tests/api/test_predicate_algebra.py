@@ -247,6 +247,9 @@ def test_scalar_quantifiers_read_each_element_by_its_declared_type(profile_run: 
     assert _ids(db, Basket, Basket.tags.all(tag.in_(["a", "b"]))) == {1, 2}
     # A nonempty universal is the explicit conjunction of occupancy and `all`.
     assert _ids(db, Basket, Basket.tags.any() & Basket.tags.all(tag.in_(["a", "b"]))) == {1}
+    assert _ids(db, Basket, Basket.tags.any(tag.in_([]))) == set()
+    assert _ids(db, Basket, Basket.tags.all(tag.in_([]))) == {2}
+    assert _ids(db, Basket, Basket.tags.any(tag.not_in([]))) == {1, 3}
     assert _ids(db, Basket, Basket.scores.any(Basket.scores.element.between(2, 5))) == {1, 3}
     assert _ids(db, Basket, Basket.tags.any(tag.starts_with("c"))) == {3}
     assert _ids(db, Basket, ~Basket.tags.any(~(tag == "a"))) == {2}

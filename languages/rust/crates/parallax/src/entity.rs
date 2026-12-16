@@ -497,7 +497,7 @@ impl<S, T> Field<S, T> {
         )
     }
 
-    /// The rows whose member equals one of `values`, which is not empty.
+    /// The rows whose member equals one of `values`: none where it is empty.
     #[must_use]
     pub fn is_in<V: Into<T::Operand>, O>(&self, values: impl IntoIterator<Item = V>) -> Predicate<O>
     where
@@ -507,8 +507,8 @@ impl<S, T> Field<S, T> {
         self.membership(values, false)
     }
 
-    /// The rows whose member holds none of `values`, which is not empty; a
-    /// null member is neither.
+    /// The rows whose member holds none of `values`: every one that is not null
+    /// where it is empty. A null member is neither in nor out of any list.
     #[must_use]
     pub fn not_in<V: Into<T::Operand>, O>(
         &self,

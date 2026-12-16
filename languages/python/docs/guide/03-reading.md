@@ -266,10 +266,11 @@ def customers_named(db: ScopedDatabase, prefix: str) -> list[Customer]:
 
 Besides `==`, `!=`, `<`, `<=`, `>` and `>=`, an attribute offers `between`, `in_` and
 `not_in`, and a string attribute `starts_with`, `ends_with`, `contains`, `like` and
-`not_like`, each of which takes `case_insensitive=True`. `like` and `not_like` take a
-SQL pattern, in which `%` matches any run of characters and `_` any one character, with
-no escaping; `starts_with`, `ends_with` and `contains` match their text literally, `%`
-and `_` included. A boolean attribute is tested
+`not_like`, each of which takes `case_insensitive=True`. Given an empty list, `in_`
+matches nothing and `not_in` matches every value that isn't null. `like` and `not_like`
+take a SQL pattern, in which `%` matches any run of characters and `_` any one character,
+with no escaping; `starts_with`, `ends_with` and `contains` match their text literally,
+`%` and `_` included. A boolean attribute is tested
 with `.is_(True)` or `.is_(False)`. A nullable one is tested with `.is_null()` or
 `.is_not_null()`; comparing with `None` raises a `UsageError` whose `code` is
 `query-expression-invalid` as you build the query. The [Predicate](../../../../core/spec/m-predicate.md#predicate-set) contract

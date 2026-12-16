@@ -774,9 +774,10 @@ def _render_membership(
     A dialect that binds arrays binds a list as one array cast to the type
     ``subject`` compares in, which keeps the text of the statement independent
     of the list's length; another dialect lists one placeholder per element,
-    which a deferred list expands into when its template renders. An empty authored list keeps its
-    literal `in ()` on every dialect: an empty array would answer a negated
-    membership true even for a null subject.
+    which a deferred list expands into when its template renders. An empty
+    authored list binds nothing and is false, or unknown for a null subject, on
+    every dialect: an empty array would answer a negated membership true even
+    for a null subject.
     """
     array = scope.dialect.binds_arrays
     if isinstance(values, DeferredKeySet):
@@ -788,7 +789,9 @@ def _render_membership(
         if array:
             return f"{subject.compared} = any({scope.dialect.array_parameter(values.neutral_type)})"
         return f"{subject.compared} in ({EXPANDING_PLACEHOLDER})"
-    if not values or (source is None and not array):
+    if not values:
+        fragment = f"({subject.compared} is null and null)"
+    elif source is None and not array:
         for value in values:
             _bind_operand(value, subject, scope)
         fragment = f"{subject.compared} in ({', '.join('?' for _ in values)})"

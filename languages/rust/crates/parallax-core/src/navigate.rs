@@ -59,8 +59,8 @@ impl<'m> Scope<'m> {
 
     fn place(&mut self, shape: PredicateShape) -> PredicateShape {
         use PredicateShape::{
-            And, Between, Compare, Group, Match, Membership, Narrow, Not, NullCheck, Or, Presence,
-            Quantified, TargetNarrow,
+            And, Between, Compare, EmptyMembership, Group, Match, Membership, Narrow, Not,
+            NullCheck, Or, Presence, Quantified, TargetNarrow,
         };
         match shape {
             Compare(operator, field) => Compare(operator, self.field(field)),
@@ -81,6 +81,10 @@ impl<'m> Scope<'m> {
                 escaped,
             },
             Membership { field, negated } => Membership {
+                field: self.field(field),
+                negated,
+            },
+            EmptyMembership { field, negated } => EmptyMembership {
                 field: self.field(field),
                 negated,
             },
@@ -344,7 +348,8 @@ fn reads_its_row(condition: &JoinedPredicate) -> bool {
             | PredicateShape::Between(field)
             | PredicateShape::NullCheck { field, .. }
             | PredicateShape::Match { field, .. }
-            | PredicateShape::Membership { field, .. } => field.reach == Reach::Row,
+            | PredicateShape::Membership { field, .. }
+            | PredicateShape::EmptyMembership { field, .. } => field.reach == Reach::Row,
             PredicateShape::And(operands) | PredicateShape::Or(operands) => {
                 operands.iter().all(reads)
             }
