@@ -339,6 +339,29 @@ impl<'m> core::marker::Unpin for parallax_core::FieldMetadata<'m>
 impl<'m> core::marker::UnsafeUnpin for parallax_core::FieldMetadata<'m>
 impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::FieldMetadata<'m>
 impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::FieldMetadata<'m>
+pub enum parallax_core::FieldPlacement<'m>
+pub parallax_core::FieldPlacement::Column(&'m parallax_core::Column)
+pub parallax_core::FieldPlacement::DocumentKey
+pub parallax_core::FieldPlacement::DocumentKey::column: &'m parallax_core::Column
+pub parallax_core::FieldPlacement::DocumentKey::key: &'m str
+impl<'m> core::clone::Clone for parallax_core::FieldPlacement<'m>
+pub fn parallax_core::FieldPlacement<'m>::clone(&self) -> Self
+impl<'m> core::cmp::Eq for parallax_core::FieldPlacement<'m>
+impl<'m> core::cmp::PartialEq for parallax_core::FieldPlacement<'m>
+pub fn parallax_core::FieldPlacement<'m>::eq(&self, &Self) -> bool
+impl<'m> core::fmt::Debug for parallax_core::FieldPlacement<'m>
+pub fn parallax_core::FieldPlacement<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'m> core::marker::Copy for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::StructuralPartialEq for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Forget for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Freeze for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Move for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Send for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Sync for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::Unpin for parallax_core::FieldPlacement<'m>
+impl<'m> core::marker::UnsafeUnpin for parallax_core::FieldPlacement<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for parallax_core::FieldPlacement<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for parallax_core::FieldPlacement<'m>
 pub enum parallax_core::FieldValue
 pub parallax_core::FieldValue::Document(core::option::Option<parallax_core::Document>)
 pub parallax_core::FieldValue::Documents(alloc::boxed::Box<[parallax_core::Document]>)
@@ -2092,7 +2115,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::EntityIdentity
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::EntityIdentity
 pub struct parallax_core::EntityMapping<'m>
 impl<'m> parallax_core::EntityMapping<'m>
-pub fn parallax_core::EntityMapping<'m>::column_of(&self, parallax_core::FieldPosition) -> core::option::Option<parallax_core::ColumnPosition>
+pub fn parallax_core::EntityMapping<'m>::placement(&self, parallax_core::FieldPosition) -> parallax_core::FieldPlacement<'m>
 pub fn parallax_core::EntityMapping<'m>::shape(&self, parallax_core::FieldPosition) -> &'m parallax_core::FieldShape
 pub fn parallax_core::EntityMapping<'m>::table(&self) -> &'m parallax_core::Table
 impl<'m> core::clone::Clone for parallax_core::EntityMapping<'m>
@@ -2274,10 +2297,10 @@ impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::FetchedGraph
 impl !core::panic::unwind_safe::UnwindSafe for parallax_core::FetchedGraph
 pub struct parallax_core::FetchedRow<'f>
 impl<'f> parallax_core::FetchedRow<'f>
-pub fn parallax_core::FetchedRow<'f>::decoded<T>(&self, parallax_core::FieldPosition, impl core::ops::function::FnOnce(parallax_core::FieldValue) -> core::result::Result<T, parallax_core::ConversionError>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::FetchedRow<'f>::decoded<T>(&mut self, parallax_core::FieldPosition, impl core::ops::function::FnOnce(parallax_core::FieldValue) -> core::result::Result<T, parallax_core::ConversionError>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::FetchedRow<'f>::entity(&self) -> parallax_core::EntityMetadata<'f>
 pub fn parallax_core::FetchedRow<'f>::entity_row(self) -> core::result::Result<parallax_core::EntityRow, parallax_core::Error>
-pub fn parallax_core::FetchedRow<'f>::field_value(&self, parallax_core::FieldPosition) -> core::result::Result<parallax_core::FieldValue, parallax_core::Error>
+pub fn parallax_core::FetchedRow<'f>::field_value(&mut self, parallax_core::FieldPosition) -> core::result::Result<parallax_core::FieldValue, parallax_core::Error>
 pub fn parallax_core::FetchedRow<'f>::intervals(&self) -> core::result::Result<core::option::Option<parallax_core::TemporalIntervals>, parallax_core::Error>
 pub fn parallax_core::FetchedRow<'f>::value(&self, parallax_core::FieldPosition) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 impl<'f> core::marker::Forget for parallax_core::FetchedRow<'f>
@@ -3056,6 +3079,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ResolvedSequence
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::ResolvedSequence
 pub struct parallax_core::ResolvedTable
 impl parallax_core::ResolvedTable
+pub fn parallax_core::ResolvedTable::document_root_check(&self) -> core::option::Option<&str>
 pub fn parallax_core::ResolvedTable::name(&self) -> &str
 pub fn parallax_core::ResolvedTable::qualifier(&self) -> &[alloc::string::String]
 pub fn parallax_core::ResolvedTable::sql_reference(&self) -> &str
@@ -3335,6 +3359,7 @@ pub struct parallax_core::Table
 impl parallax_core::Table
 pub fn parallax_core::Table::column(&self, parallax_core::ColumnPosition) -> &parallax_core::Column
 pub fn parallax_core::Table::columns(&self) -> &[parallax_core::Column]
+pub fn parallax_core::Table::document_root(&self) -> core::option::Option<parallax_core::ColumnPosition>
 pub fn parallax_core::Table::mapping_owner(&self) -> parallax_core::EntityId
 pub fn parallax_core::Table::primary_key(&self) -> &[parallax_core::ColumnPosition]
 pub fn parallax_core::Table::temporal_constraints(&self) -> core::option::Option<&parallax_core::TemporalConstraints>

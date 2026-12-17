@@ -1,14 +1,19 @@
 //! Document cells: the stored value of a value object or a scalar
 //! collection a fetched row holds, read from the cell its placement gives
-//! it and decoded by its field's shape.
+//! it and decoded by its field's shape, and the shared document of a row
+//! whose fields a document holds, decoded once and fanned out to them.
 
-use crate::document_codec::Finding;
-use crate::model::{EntityMetadata, FieldForm, FieldPosition, FieldShape};
+use std::sync::Arc;
+
+use crate::document_codec::{Finding, PathStep, member};
+use crate::error::Error;
+use crate::model::{DocumentShape, EntityMetadata, FieldForm, FieldPosition, FieldShape};
+use crate::neutral_type::NeutralType;
 use crate::port::CellError;
-use crate::value::FieldValue;
+use crate::value::{Document, FetchedCell, FieldValue, Value};
 
 use super::StoredDataIssue;
-use super::rows::FetchedRow;
+use super::rows::{FetchedRow, cell_refusal};
 
 /// Why a document cell holds no value of its field: the provider could
 /// not read it as JSON, or its document contradicts the field's shape.
@@ -17,14 +22,36 @@ pub(super) enum InvalidDocument {
     Contradicting(Vec<Finding>),
 }
 
-/// The shape of `entity`'s `field` where it is stored as a document: a
-/// value object or a scalar collection.
+/// The shape of `entity`'s `field` where it is stored as a document of its
+/// own: a value object or a scalar collection in a column of its own.
 pub(super) fn document_shape(
     entity: EntityMetadata<'_>,
     field: FieldPosition,
 ) -> Option<&FieldShape> {
-    let shape = entity.mapping()?.shape(field);
-    (!matches!(shape.form(), FieldForm::Scalar(_))).then_some(shape)
+    let mapping = entity.mapping()?;
+    let shape = mapping.shape(field);
+    let own = mapping.resident(field).is_none();
+    (own && !matches!(shape.form(), FieldForm::Scalar(_))).then_some(shape)
+}
+
+/// The shared document of `entity`, as its shape and the entity's field
+/// each of the shape's fields is, where its rows lay fields out in one.
+fn shared(entity: EntityMetadata<'_>) -> Option<Shared<'_>> {
+    let shared = entity.mapping()?.shared_document()?;
+    Some((shared.shape, shared.fields))
+}
+
+/// A shared document's shape and the entity's field each of its fields is.
+type Shared<'m> = (&'m DocumentShape, &'m [FieldPosition]);
+
+/// The shared document of `entity` and `field`'s index among its fields,
+/// where it holds `field`.
+pub(super) fn resident(
+    entity: EntityMetadata<'_>,
+    field: FieldPosition,
+) -> Option<(Shared<'_>, usize)> {
+    let index = entity.mapping()?.resident(field)?;
+    shared(entity).map(|shared| (shared, index))
 }
 
 impl<'f> FetchedRow<'f> {
@@ -73,5 +100,118 @@ impl<'f> FetchedRow<'f> {
                     .collect()
             }
         }
+    }
+
+    /// The value of the field at `index` among `shared`'s fields, which
+    /// the row's shared document holds, decoding that document the first
+    /// time one of its fields is asked for. Each field is asked for once.
+    pub(super) fn resident_value(
+        &mut self,
+        (shared, index): (Shared<'f>, usize),
+    ) -> Result<FieldValue, Error> {
+        if self.shared.is_none() {
+            self.shared = Some(self.shared_values(shared)?);
+        }
+        let values = self.shared.as_mut().unwrap_or_else(|| unreachable!());
+        Ok(values[index]
+            .take()
+            .unwrap_or_else(|| unreachable!("each field of a row is read once")))
+    }
+
+    /// The value of each of `shared`'s fields the row's shared document
+    /// holds.
+    fn shared_values(&self, shared: Shared<'f>) -> Result<Box<[Option<FieldValue>]>, Error> {
+        match self.shared_document(shared)? {
+            Ok(document) => Ok(document
+                .into_fields()
+                .into_vec()
+                .into_iter()
+                .map(Some)
+                .collect()),
+            Err(findings) => {
+                let first = findings.into_iter().next();
+                let first = first.unwrap_or_else(|| unreachable!("a refusal has a finding"));
+                Err(self.resident_issue(shared, self.key(), first).1.refusal())
+            }
+        }
+    }
+
+    /// The document the row's shared column holds, or every finding of
+    /// it, at its path from the document's root.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a cell the provider cannot read as JSON, or that
+    /// holds no JSON object, which the table's root check rules out.
+    fn shared_document(
+        &self,
+        (shape, fields): Shared<'f>,
+    ) -> Result<Result<Document, Vec<Finding>>, Error> {
+        let cell = self.cells[fields[0].index()];
+        let text = self.row.json(cell).map_err(cell_refusal)?;
+        text.and_then(|text| shape.decode(text)).ok_or_else(|| {
+            cell_refusal(CellError::new(
+                cell,
+                NeutralType::String,
+                "the shared document is no JSON object",
+            ))
+        })
+    }
+
+    /// The issues the row's shared document raises, each with the field it
+    /// is about, in the document's field order: none where it holds no
+    /// field.
+    pub(super) fn shared_issues(&self) -> Vec<(FieldPosition, StoredDataIssue)> {
+        let shared = shared(self.entity).filter(|(_, fields)| !fields.is_empty());
+        let Some((shared, Ok(Err(findings)))) =
+            shared.map(|shared| (shared, self.shared_document(shared)))
+        else {
+            return Vec::new();
+        };
+        let key = self.key();
+        findings
+            .into_iter()
+            .map(|finding| self.resident_issue(shared, key.clone(), finding))
+            .collect()
+    }
+
+    /// The issue `finding`, at its path from the shared document's root,
+    /// reports, and the field the path's first step names.
+    fn resident_issue(
+        &self,
+        (shape, fields): Shared<'f>,
+        key: Option<Arc<[Value]>>,
+        finding: Finding,
+    ) -> (FieldPosition, StoredDataIssue) {
+        let (first, below) = finding.path.split_first().unwrap_or_else(|| {
+            unreachable!("a shared document's finding is below one of its fields")
+        });
+        let index = shape
+            .fields()
+            .iter()
+            .position(|field| matches!(first, PathStep::Field(name) if **name == *field.name()));
+        let field = fields[index.unwrap_or_else(|| unreachable!("a declared name"))];
+        let finding = Finding {
+            kind: finding.kind,
+            path: below.into(),
+            rejected: finding.rejected,
+        };
+        (
+            field,
+            StoredDataIssue::document(self.entity, field, key, finding),
+        )
+    }
+
+    /// What the row's shared document holds for the resident `field`, as
+    /// its JSON text, validated no further.
+    pub(super) fn resident_cell(
+        &self,
+        field: FieldPosition,
+        key: &str,
+    ) -> Result<FetchedCell, CellError> {
+        let text = self.document_text(field)?;
+        Ok(FetchedCell::Json(
+            text.and_then(|text| member(text, key)).map(Into::into),
+        ))
     }
 }

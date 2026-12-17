@@ -167,13 +167,14 @@ impl std::error::Error for BindingRefusal {}
 
 /// One mapping owner's physical table: its qualifier, its local name, its
 /// reference in SQL, each component quoted alone, and the names its temporal
-/// constraints take.
+/// constraints and its document root check take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTable {
     qualifier: Vec<String>,
     name: String,
     reference: String,
     temporal_constraint_names: Option<TemporalConstraintNames>,
+    document_root_check: Option<String>,
 }
 
 impl ResolvedTable {
@@ -199,6 +200,13 @@ impl ResolvedTable {
     #[must_use]
     pub fn temporal_constraint_names(&self) -> Option<&TemporalConstraintNames> {
         self.temporal_constraint_names.as_ref()
+    }
+
+    /// The name of the check holding the table's shared structured column
+    /// to a JSON object, where its layout has a [`Table::document_root`].
+    #[must_use]
+    pub fn document_root_check(&self) -> Option<&str> {
+        self.document_root_check.as_deref()
     }
 }
 
@@ -778,16 +786,24 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         BindingIssue::new("binding-table-unresolved", entry_path),
     )?;
     let reference = relation.reference(binding.backend);
-    let temporal_constraint_names = owner.owned_table().and_then(|layout| {
+    let layout = owner.owned_table();
+    let temporal_constraint_names = layout.and_then(|layout| {
         layout
             .temporal_constraints()
             .map(|constraints| TemporalConstraintNames::of(&relation.name, layout, constraints))
+    });
+    let document_root_check = layout.and_then(|layout| {
+        layout.document_root().map(|root| {
+            let column = layout.column(root).name();
+            constraint_name(&relation.name, "doc", &[("object", vec![column])])
+        })
     });
     Ok(ResolvedTable {
         qualifier: relation.qualifier,
         name: relation.name,
         reference,
         temporal_constraint_names,
+        document_root_check,
     })
 }
 

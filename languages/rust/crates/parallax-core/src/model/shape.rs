@@ -12,8 +12,9 @@ use super::metadata::{
 };
 use crate::neutral_type::NeutralType;
 
-/// A value object's shape: its fields, its scalar attributes first and its
-/// nested value objects after them, each kind in declaration order.
+/// A document's shape: a value object's fields, its scalar attributes first
+/// and its nested value objects after them, each kind in declaration order,
+/// or the fields an entity's shared document holds, in field order.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DocumentShape {
     fields: Box<[FieldShape]>,
@@ -39,6 +40,13 @@ pub enum FieldForm {
 }
 
 impl DocumentShape {
+    /// The shape of a document holding `fields`, in their order.
+    pub(crate) fn of(fields: impl IntoIterator<Item = FieldShape>) -> Self {
+        Self {
+            fields: fields.into_iter().collect(),
+        }
+    }
+
     /// Each field's shape, in the value object's field order.
     #[must_use]
     pub fn fields(&self) -> &[FieldShape] {
@@ -166,12 +174,12 @@ impl Shapes {
             )
         });
         let nested: Vec<NestedValueObjectMetadata<'m>> = nested.collect();
-        let fields = attributes
+        let fields: Vec<FieldShape> = attributes
             .collect::<Vec<_>>()
             .into_iter()
             .chain(nested.iter().map(|occurrence| self.nested(occurrence)))
             .collect();
-        let shape = Arc::new(DocumentShape { fields });
+        let shape = Arc::new(DocumentShape::of(fields));
         self.0.insert(id, Arc::clone(&shape));
         shape
     }

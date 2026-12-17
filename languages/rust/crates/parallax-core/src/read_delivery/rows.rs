@@ -13,7 +13,7 @@ use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
-use super::documents::{InvalidDocument, document_shape};
+use super::documents::{InvalidDocument, document_shape, resident};
 use super::grouping::{ConcreteRows, RowLocation};
 use super::{FetchedGraph, StoredDataIssue, read_index};
 
@@ -46,8 +46,12 @@ impl<'f> FetchedConcreteRows<'f> {
 pub struct FetchedRow<'f> {
     pub(super) row: &'f dyn ResultSetRow,
     pub(super) entity: EntityMetadata<'f>,
-    /// Each field's cell, in field order.
+    /// Each field's cell, in field order: a document-resident field's is
+    /// its shared document's.
     pub(super) cells: &'f [usize],
+    /// The values of the shared document's fields, once one is read, each
+    /// until it is taken.
+    pub(super) shared: Option<Box<[Option<FieldValue>]>>,
 }
 
 impl<'f> FetchedRow<'f> {
@@ -76,7 +80,10 @@ impl<'f> FetchedRow<'f> {
     ///
     /// An [`ErrorKind::InvalidData`] error coded as the first stored-data
     /// issue the stored value raises.
-    pub fn field_value(&self, field: FieldPosition) -> Result<FieldValue, Error> {
+    pub fn field_value(&mut self, field: FieldPosition) -> Result<FieldValue, Error> {
+        if let Some(resident) = resident(self.entity, field) {
+            return self.resident_value(resident);
+        }
         let Some(shape) = self.document_shape(field) else {
             return self.value(field).map(FieldValue::Scalar);
         };
@@ -119,7 +126,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
     /// the first stored value its field does not admit raises.
-    pub fn entity_row(self) -> Result<EntityRow, Error> {
+    pub fn entity_row(mut self) -> Result<EntityRow, Error> {
         let row: EntityRow = (0..self.cells.len())
             .map(FieldPosition::new)
             .map(|field| {
@@ -160,7 +167,7 @@ impl<'f> FetchedRow<'f> {
     /// does not admit, and an [`ErrorKind::Usage`] error when `decode`'s
     /// type cannot hold the field's value.
     pub fn decoded<T>(
-        &self,
+        &mut self,
         field: FieldPosition,
         decode: impl FnOnce(FieldValue) -> Result<T, ConversionError>,
     ) -> Result<T, Error> {
@@ -186,7 +193,10 @@ impl<'f> FetchedRow<'f> {
     /// validated no further: what two observations of one logical row are
     /// compared by.
     pub(super) fn stored_value(&self, field: FieldPosition) -> Result<FetchedCell, CellError> {
-        stored_cell(self.row, self.cells[field.index()], (self.entity, field))
+        match resident(self.entity, field) {
+            Some(((shape, _), index)) => self.resident_cell(field, shape.fields()[index].name()),
+            None => stored_cell(self.row, self.cells[field.index()], (self.entity, field)),
+        }
     }
 
     /// The end `field` holds, where it is one an axis admits.
@@ -226,18 +236,25 @@ impl<'f> FetchedRow<'f> {
     /// The issue each field's stored value raises where the field does
     /// not admit it, in field order.
     pub(super) fn stored_data_issues(&self) -> Vec<StoredDataIssue> {
-        (0..self.cells.len())
+        let mut issues: Vec<(FieldPosition, StoredDataIssue)> = (0..self.cells.len())
             .map(FieldPosition::new)
-            .flat_map(|field| match self.document_shape(field) {
-                Some(shape) => self.document_issues(field, shape),
-                None => self
-                    .admitted(field)
-                    .err()
-                    .map(|invalid| self.issue(field, &invalid))
-                    .into_iter()
-                    .collect(),
+            .filter(|&field| resident(self.entity, field).is_none())
+            .flat_map(|field| {
+                let issues = match self.document_shape(field) {
+                    Some(shape) => self.document_issues(field, shape),
+                    None => self
+                        .admitted(field)
+                        .err()
+                        .map(|invalid| self.issue(field, &invalid))
+                        .into_iter()
+                        .collect(),
+                };
+                issues.into_iter().map(move |issue| (field, issue))
             })
-            .collect()
+            .chain(self.shared_issues())
+            .collect();
+        issues.sort_by_key(|&(field, _)| field.index());
+        issues.into_iter().map(|(_, issue)| issue).collect()
     }
 
     /// The issue of `field`, whose stored value `invalid` says the field

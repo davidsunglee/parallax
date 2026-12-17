@@ -28,6 +28,7 @@ pub use parallax::EntityRow
 pub use parallax::Error
 pub use parallax::ErrorKind
 pub use parallax::FieldForm
+pub use parallax::FieldPlacement
 pub use parallax::FieldPosition
 pub use parallax::FieldShape
 pub use parallax::FieldValue

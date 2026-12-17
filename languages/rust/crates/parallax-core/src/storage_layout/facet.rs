@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
-    Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId,
-    EntityMetadata, FieldPosition, FieldShape, InheritanceMetadata, Multiplicity, Name, Shapes,
-    TemporalDimension, ValueObjectId,
+    Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, DocumentShape,
+    EntityId, EntityMetadata, FieldMetadata, FieldPosition, FieldShape, InheritanceMetadata,
+    Multiplicity, Name, Shapes, TemporalDimension, ValueObjectId,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
@@ -91,6 +91,7 @@ pub struct Table {
     columns: Box<[Column]>,
     primary_key: Box<[ColumnPosition]>,
     temporal_constraints: Option<TemporalConstraints>,
+    document_root: Option<ColumnPosition>,
 }
 
 /// The columns one As-Of Axis of a temporal table's family root occupies in
@@ -181,6 +182,14 @@ impl Table {
         self.temporal_constraints.as_ref()
     }
 
+    /// The shared structured column whose every row the table requires to
+    /// hold a JSON object, where its rows lay their fields out as a
+    /// document: core's Document root constraint.
+    #[must_use]
+    pub fn document_root(&self) -> Option<ColumnPosition> {
+        self.document_root
+    }
+
     #[must_use]
     pub fn column(&self, position: ColumnPosition) -> &Column {
         &self.columns[position.index()]
@@ -207,13 +216,49 @@ pub(crate) struct StorageLayoutFacet {
 #[derive(Debug)]
 struct EntityMappingData {
     mapping_owner: EntityId,
-    /// Each field's column, by field position; a document-resident field
-    /// has none.
-    field_columns: Box<[Option<ColumnPosition>]>,
+    /// Each field's place, by field position.
+    places: Box<[Place]>,
     /// Each field that has a column, with it, in table order.
     stored_fields: Box<[(FieldPosition, ColumnPosition)]>,
-    /// Each field's shape, by field position.
-    shapes: Box<[FieldShape]>,
+    /// The structured column the entity's document-resident fields share,
+    /// where its rows lay them out as a document.
+    shared: Option<SharedDocumentData>,
+}
+
+/// Where one field is stored: in a column of its own, with its shape, or
+/// in the shared document, at its index among the document's fields.
+#[derive(Debug)]
+enum Place {
+    Column(ColumnPosition, FieldShape),
+    Shared(usize),
+}
+
+#[derive(Debug)]
+struct SharedDocumentData {
+    column: ColumnPosition,
+    shape: DocumentShape,
+    fields: Box<[FieldPosition]>,
+}
+
+/// Where one field of an entity is stored: a column of its own, or a key
+/// of the shared structured column its rows lay their document-resident
+/// fields out in. A path into a value object continues below either with
+/// the names its own path holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldPlacement<'m> {
+    Column(&'m Column),
+    DocumentKey { column: &'m Column, key: &'m str },
+}
+
+/// The shared structured column of an entity whose rows lay their fields
+/// out as a document: the column, the shape of the document it holds, and
+/// the entity's field each of the shape's fields is, in the shape's order.
+/// Another concrete's keys in a shared table are undeclared in this one's.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SharedDocument<'m> {
+    pub(crate) column: ColumnPosition,
+    pub(crate) shape: &'m DocumentShape,
+    pub(crate) fields: &'m [FieldPosition],
 }
 
 /// How one row-owning entity's fields are stored in its mapping owner's
@@ -241,14 +286,21 @@ impl<'m> EntityMapping<'m> {
             .expect("a mapping names a mapping owner's table")
     }
 
-    /// The column that stores `field`, if it has one of its own.
+    /// Where `field` is stored: the one answer every read, write and
+    /// filter of it asks for.
     #[must_use]
-    pub fn column_of(&self, field: FieldPosition) -> Option<ColumnPosition> {
-        self.data
-            .field_columns
-            .get(field.index())
-            .copied()
-            .flatten()
+    pub fn placement(&self, field: FieldPosition) -> FieldPlacement<'m> {
+        let table = self.table();
+        match &self.data.places[field.index()] {
+            Place::Column(column, _) => FieldPlacement::Column(table.column(*column)),
+            Place::Shared(index) => {
+                let shared = self.shared();
+                FieldPlacement::DocumentKey {
+                    column: table.column(shared.column),
+                    key: shared.shape.fields()[*index].name(),
+                }
+            }
+        }
     }
 
     /// Each field that has a column of its own, with that column, in table
@@ -260,11 +312,62 @@ impl<'m> EntityMapping<'m> {
         self.data.stored_fields.iter().copied()
     }
 
+    /// The shared structured column, where the entity's rows lay their
+    /// fields out as a document.
+    pub(crate) fn shared_document(&self) -> Option<SharedDocument<'m>> {
+        self.data.shared.as_ref().map(|shared| SharedDocument {
+            column: shared.column,
+            shape: &shared.shape,
+            fields: &shared.fields,
+        })
+    }
+
+    /// The index of `field` among the shared document's fields, where the
+    /// document holds it.
+    pub(crate) fn resident(&self, field: FieldPosition) -> Option<usize> {
+        match self.data.places[field.index()] {
+            Place::Shared(index) => Some(index),
+            Place::Column(..) => None,
+        }
+    }
+
     /// The shape of `field`: what it holds and, for a value object, how
     /// its fields nest.
     #[must_use]
     pub fn shape(&self, field: FieldPosition) -> &'m FieldShape {
-        &self.data.shapes[field.index()]
+        match &self.data.places[field.index()] {
+            Place::Column(_, shape) => shape,
+            Place::Shared(index) => &self.shared().shape.fields()[*index],
+        }
+    }
+
+    /// The columns a read of the entity's rows selects, in table order:
+    /// each field's own, and the shared structured column.
+    fn read_columns(&self) -> impl Iterator<Item = ColumnPosition> + use<'m> {
+        self.stored_fields()
+            .map(|(_, column)| column)
+            .chain(self.data.shared.as_ref().map(|shared| shared.column))
+    }
+
+    /// The column `field` is read from: its own, or the shared document.
+    fn field_column(&self, field: FieldPosition) -> ColumnPosition {
+        match &self.data.places[field.index()] {
+            Place::Column(column, _) => *column,
+            Place::Shared(_) => self.shared().column,
+        }
+    }
+
+    /// The field whose own column `column` is; none for the shared
+    /// document.
+    fn column_field(&self, column: ColumnPosition) -> Option<FieldPosition> {
+        self.stored_fields()
+            .find(|&(_, stored)| stored == column)
+            .map(|(field, _)| field)
+    }
+
+    fn shared(&self) -> SharedDocument<'m> {
+        self.shared_document()
+            .unwrap_or_else(|| unreachable!("a document-resident field has a shared document"))
     }
 }
 
@@ -380,13 +483,16 @@ impl<'m> ConcreteSelectionMapping<'m> {
     /// The mapping of a read of the `selected` concretes of `entity`, at
     /// least one. Concretes sharing one table
     /// read the columns of that table storing a field of at least one of
-    /// them, one cell each in table order, and for an abstract position the
-    /// tag column besides, so a concrete's read projects neither its tag
-    /// column nor a sibling's columns. Concretes of a family storing each
-    /// one in a table of its own read one cell per declared attribute any of
-    /// them stores, ordered as a table orders its columns, by tier and then
-    /// by the family's declaration sequence, and each table gives a cell its
-    /// own column of the attribute or none.
+    /// them, one cell each in table order, the shared structured column
+    /// among them, and for an abstract position the tag column besides, so
+    /// a concrete's read projects neither its tag column nor a sibling's
+    /// columns. Concretes of a family storing each one in a table of its
+    /// own read one cell per declared field any of them stores in a column
+    /// of its own, and one for their shared structured columns, ordered as
+    /// a table orders its columns, by tier and then by the family's
+    /// declaration sequence, and each table gives a cell its own column or
+    /// none. Every document-resident field is read from its shared
+    /// column's cell.
     pub(crate) fn of(entity: EntityMetadata<'m>, selected: &[EntityId]) -> Self {
         let mappings: Vec<(EntityMetadata<'m>, EntityMapping<'m>)> = selected
             .iter()
@@ -416,7 +522,7 @@ impl<'m> ConcreteSelectionMapping<'m> {
         let tag = table.tag_column().filter(|_| entity.is_abstract());
         let stored: HashSet<ColumnPosition> = mappings
             .iter()
-            .flat_map(|(_, mapping)| mapping.stored_fields().map(|(_, column)| column))
+            .flat_map(|(_, mapping)| mapping.read_columns())
             .chain(tag)
             .collect();
         let cell_columns: Vec<ColumnPosition> = (0..table.columns().len())
@@ -431,7 +537,7 @@ impl<'m> ConcreteSelectionMapping<'m> {
         let concretes = mappings
             .iter()
             .map(|&(concrete, mapping)| {
-                MappedConcrete::of(concrete, 0, mapping, |_, column| cells[&column])
+                MappedConcrete::of(concrete, 0, mapping, |column| cells[&column])
             })
             .collect();
         Self {
@@ -455,37 +561,43 @@ impl<'m> ConcreteSelectionMapping<'m> {
             reason = "only a family stores rows in several tables"
         )]
         let placement = entity.placement().expect("a family member");
-        let declared = |concrete: EntityMetadata<'m>, field: FieldPosition| {
-            let attribute = concrete.field(field).id();
-            (
-                placement.declaration_rank(attribute.entity),
-                attribute.position,
-            )
+        let declared = |concrete: EntityMetadata<'m>, mapping: EntityMapping<'m>, column| {
+            let field = mapping.column_field(column);
+            let rank = |owner: EntityId| placement.declaration_rank(owner);
+            let declared = match field.map(|field| concrete.field_at(field)) {
+                Some(FieldMetadata::Attribute(attribute)) => {
+                    let id = attribute.id();
+                    Declared::Attribute(rank(id.entity), id.position)
+                }
+                Some(FieldMetadata::ValueObject(value_object)) => {
+                    let id = value_object.id();
+                    Declared::ValueObject(rank(id.entity), id.position)
+                }
+                None => Declared::Document,
+            };
+            (mapping.table().column(column).tier, declared)
         };
-        let mut cells: Vec<(ColumnTier, (usize, usize))> = mappings
+        let mut cells: Vec<(ColumnTier, Declared)> = mappings
             .iter()
             .flat_map(|&(concrete, mapping)| {
-                mapping.stored_fields().map(move |(field, column)| {
-                    (
-                        mapping.table().column(column).tier,
-                        declared(concrete, field),
-                    )
-                })
+                mapping
+                    .read_columns()
+                    .map(move |column| declared(concrete, mapping, column))
             })
             .collect();
         cells.sort_unstable();
         cells.dedup();
-        let cell_of: HashMap<(usize, usize), usize> = cells
+        let cell_of: HashMap<(ColumnTier, Declared), usize> = cells
             .iter()
             .enumerate()
-            .map(|(cell, &(_, attribute))| (attribute, cell))
+            .map(|(cell, &cell_key)| (cell_key, cell))
             .collect();
         let tables = mappings
             .iter()
             .map(|&(concrete, mapping)| {
                 let mut cell_columns = vec![None; cells.len()];
-                for (field, column) in mapping.stored_fields() {
-                    cell_columns[cell_of[&declared(concrete, field)]] = Some(column);
+                for column in mapping.read_columns() {
+                    cell_columns[cell_of[&declared(concrete, mapping, column)]] = Some(column);
                 }
                 MappedTable {
                     table: mapping.table(),
@@ -497,8 +609,8 @@ impl<'m> ConcreteSelectionMapping<'m> {
             .iter()
             .enumerate()
             .map(|(table, &(concrete, mapping))| {
-                MappedConcrete::of(concrete, table, mapping, |field, _| {
-                    cell_of[&declared(concrete, field)]
+                MappedConcrete::of(concrete, table, mapping, |column| {
+                    cell_of[&declared(concrete, mapping, column)]
                 })
             })
             .collect();
@@ -531,26 +643,34 @@ impl<'m> ConcreteSelectionMapping<'m> {
 
 impl MappedConcrete {
     /// `concrete`, read from the mapping's table at `table` through its
-    /// `mapping`, each field at the cell `cell` gives it and its column.
+    /// `mapping`, each field at the cell `cell` gives the column storing
+    /// it, a document-resident field at its shared document's.
     fn of(
         concrete: EntityMetadata<'_>,
         table: usize,
         mapping: EntityMapping<'_>,
-        cell: impl Fn(FieldPosition, ColumnPosition) -> usize,
+        cell: impl Fn(ColumnPosition) -> usize,
     ) -> Self {
-        let mut field_cells = vec![None; concrete.field_count()];
-        for (field, column) in mapping.stored_fields() {
-            field_cells[field.index()] = Some(cell(field, column));
-        }
         Self {
             entity: concrete.id(),
             table,
-            field_cells: field_cells
-                .into_iter()
-                .map(|cell| cell.unwrap_or_else(|| unreachable!()))
+            field_cells: (0..concrete.field_count())
+                .map(|field| cell(mapping.field_column(FieldPosition::new(field))))
                 .collect(),
         }
     }
+}
+
+/// What a cell of a union of concrete tables holds, the same in every
+/// branch: an attribute's column or a value object's, by its declaring
+/// entity's place in the family's declaration sequence and its position
+/// there, or the shared structured column. Ordered by tier first, cells
+/// follow the order a table's claims take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Declared {
+    Attribute(usize, usize),
+    ValueObject(usize, usize),
+    Document,
 }
 
 /// A column claim before the stable partition by tier.
@@ -601,6 +721,10 @@ pub(crate) fn compile<'m>(
             )
         }));
         let (primary_key, temporal_constraints) = keys(owner.group.root, &claims);
+        let document_root = claims
+            .iter()
+            .position(|claim| matches!(claim.contributor, Contributor::Document))
+            .map(ColumnPosition);
         let columns = claims
             .into_iter()
             .map(|claim| Column {
@@ -620,6 +744,7 @@ pub(crate) fn compile<'m>(
                 columns,
                 primary_key,
                 temporal_constraints,
+                document_root,
             },
         );
     }
@@ -819,9 +944,9 @@ impl<'m> RowOwner<'m> {
         }
     }
 
-    /// Each of the entity's fields' column among `claims`, in table order,
-    /// and each field's shape, which `shapes` builds once per value object
-    /// shape.
+    /// Each of the entity's fields' place among `claims`, its column in
+    /// table order or its key in the shared document, and each field's
+    /// shape, which `shapes` builds once per value object shape.
     fn mapping(
         &self,
         mapping_owner: EntityId,
@@ -840,11 +965,11 @@ impl<'m> RowOwner<'m> {
                 field.map(|&field| (field, ColumnPosition(position)))
             })
             .collect();
-        let mut field_columns = vec![None; self.entity.field_count()];
+        let mut columns = vec![None; self.entity.field_count()];
         for &(field, column) in &stored_fields {
-            field_columns[field.index()] = Some(column);
+            columns[field.index()] = Some(column);
         }
-        let field_shapes = self
+        let field_shapes: Vec<FieldShape> = self
             .entity
             .attributes()
             .map(FieldShape::attribute)
@@ -856,11 +981,35 @@ impl<'m> RowOwner<'m> {
                     .map(|value_object| shapes.value_object(value_object)),
             )
             .collect();
+        // A field with no column of its own is the shared document's next.
+        let mut resident = Vec::new();
+        let mut places = Vec::with_capacity(columns.len());
+        for (column, shape) in columns.into_iter().zip(field_shapes) {
+            places.push(if let Some(column) = column {
+                Place::Column(column, shape)
+            } else {
+                resident.push(shape);
+                Place::Shared(resident.len() - 1)
+            });
+        }
+        let shared = claims
+            .iter()
+            .position(|claim| matches!(claim.contributor, Contributor::Document))
+            .map(|column| SharedDocumentData {
+                column: ColumnPosition(column),
+                shape: DocumentShape::of(resident),
+                fields: places
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, place)| matches!(place, Place::Shared(_)))
+                    .map(|(field, _)| FieldPosition::new(field))
+                    .collect(),
+            });
         EntityMappingData {
             mapping_owner,
-            field_columns: field_columns.into(),
+            places: places.into(),
             stored_fields,
-            shapes: field_shapes,
+            shared,
         }
     }
 }

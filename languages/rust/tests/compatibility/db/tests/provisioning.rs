@@ -1,8 +1,9 @@
 //! The fixture's provisioning graded against the corpus: for each provisioning
 //! case the binding claims, the statements the fixture creates tables with are
 //! the shipped schema generator's, and they provision a live database. The
-//! temporal schema-delta goldens grade the history constraints and the names
-//! production resolves for them, which the live database then enforces.
+//! temporal and structured-column schema-delta goldens grade the history
+//! constraints, the shared document's root check and the names production
+//! resolves for them, which the live database then enforces.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -394,6 +395,52 @@ async fn the_temporal_statements_provision_a_live_database() {
             created.into_iter().map(str::to_owned).collect()
         )
     );
+}
+
+const STRUCTURED_COLUMNS_ARRIVE: &str =
+    "m-schema-delta-009-scalar-collections-arrive-as-structured-columns";
+
+#[test]
+fn the_fixture_provisions_structured_columns_and_the_shared_root_check_with_the_golden_statements()
+{
+    let case = Case::named(STRUCTURED_COLUMNS_ARRIVE);
+    let earlier = provisioning_statements(&case.earlier_model(), case.binding());
+    let added: Vec<String> = provisioning_statements(&case.model(), case.binding())
+        .into_iter()
+        .filter(|statement| !earlier.contains(statement))
+        .collect();
+    assert_eq!(added, case.statements(), "{}", case.name);
+    let model = case.model();
+    let resolved = resolve(&case.binding().into(), &model).unwrap();
+    let checks: BTreeSet<(String, String)> = model
+        .entities()
+        .filter_map(|entity| resolved.table(entity)?.document_root_check())
+        .map(|name| (name.to_owned(), "c".to_owned()))
+        .collect();
+    assert_eq!(checks, named_constraints(case.statements()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_document_column_admits_only_an_object() {
+    let case = Case::named(STRUCTURED_COLUMNS_ARRIVE);
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database.create_tables(&case.model(), case.binding()).await;
+    let connection = connection(&database).await;
+    let table = "px.evolution_bundle";
+    assert_eq!(insert(&*connection, table, "(1, '{}')").await.unwrap(), 1);
+    for refused in ["(2, '[]')", "(3, '\"text\"')", "(4, 'null')"] {
+        let refusal = insert(&*connection, table, refused).await.unwrap_err();
+        assert_eq!(
+            violation(&refusal),
+            (
+                Some("pxc_doc_evolution_bundle_1d9a82b1ce1a8f7d241b364a680a040d"),
+                Some(("px", "evolution_bundle")),
+                Some(Category::ConstraintViolation),
+                Some("23514")
+            ),
+            "{refused}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

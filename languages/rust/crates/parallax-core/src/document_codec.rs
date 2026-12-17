@@ -7,7 +7,7 @@
 mod decode;
 mod encode;
 
-pub(crate) use decode::same_json;
+pub(crate) use decode::{member, same_json};
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
@@ -226,6 +226,29 @@ impl PlacedInput {
 }
 
 impl DocumentShape {
+    /// The values of the fields the JSON text of an entity's shared
+    /// document holds as this shape reads it, its undeclared keys kept;
+    /// none where the text holds no JSON object.
+    ///
+    /// # Errors
+    ///
+    /// Every finding of a stored value that contradicts the shape, each at
+    /// its path from the document's root, in the shape's field order.
+    pub(crate) fn decode(&self, text: &str) -> Option<Result<Document, Vec<Finding>>> {
+        decode::shared(self, text)
+    }
+
+    /// The JSON object holding each of `fields`, a field of this shape by
+    /// its index here, that has a value, in the order given: a shared
+    /// document's every field for an insert, or the fields an update
+    /// assigns.
+    pub(crate) fn encode<'v>(
+        &self,
+        fields: impl Iterator<Item = (usize, &'v FieldValue)>,
+    ) -> String {
+        encode::object(self, fields)
+    }
+
     fn canonical(&self, document: Document) -> Document {
         let (fields, undeclared) = document.into_parts();
         let fields: Vec<FieldValue> = self

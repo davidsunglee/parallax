@@ -191,6 +191,7 @@ impl FetchRows {
             row: statement.rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.field_cells,
+            shared: None,
         }
         .stored(field)
     }
@@ -242,6 +243,7 @@ impl FetchRows {
             row: self.statement().rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
             cells: &concrete.field_cells,
+            shared: None,
         }
     }
 
