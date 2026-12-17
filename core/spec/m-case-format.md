@@ -463,10 +463,10 @@ position and repeated in every position that reaches the same invalid node. A
 conforming read authors the key not at all.
 
 Beside `then.rows`, an `ordinal` also indexes the stated row, so those rows are
-stated in result order. A key-only row that no entry names is refused, and so is
-an entry whose row states a column outside the Object Key. At a named position,
-the comparison reads only the key columns, both against `referenceSql` and
-against the binding's published record; every other row is compared whole.
+stated in result order. An entry whose row states a column outside the Object
+Key is refused. At a named position, the comparison reads only the key columns,
+both against `referenceSql` and against the binding's published record; every
+other row is compared whole.
 
 A **streamed** read states the key exactly as its eager peer does. A delivery
 classifies the same positions at the same ordinals — a page size decides nothing

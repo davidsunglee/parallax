@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, KeysView, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
 from types import MappingProxyType
@@ -101,6 +101,9 @@ class _MembersByName(Mapping[str, MemberDefinition]):
 
     def __len__(self) -> int:
         return len(self.positions)
+
+    def keys(self) -> KeysView[str]:
+        return self.positions.keys()
 
 
 @dataclass(frozen=True, slots=True)

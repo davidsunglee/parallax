@@ -396,7 +396,6 @@ class _ShapeDecodePlan:
         "_kinds",
         "_members",
         "_missing",
-        "_names",
         "_nested",
         "_occurrences",
         "_unavailable",
@@ -414,7 +413,6 @@ class _ShapeDecodePlan:
             for member in shape.members
             if isinstance(member, OccurrenceDefinition)
         )
-        self._names = frozenset(member.name for member in shape.members)
         self._occurrences = tuple(
             (member.name, member.multiplicity is Multiplicity.MANY, plan)
             for member, plan in zip(
@@ -503,7 +501,7 @@ class _ShapeDecodePlan:
     def holds_undeclared(self, document: Mapping[str, Any]) -> bool:
         """Whether the stored object, or an object nested in it, holds a key
         its shape does not declare."""
-        if not document.keys() <= self._names:
+        if not document.keys() <= self.shape.by_name.keys():
             return True
         for name, many, plan in self._occurrences:
             raw = document.get(name)
