@@ -267,6 +267,7 @@ _GRADED_BY: dict[str, Callable[[list[case_format.Case]], set[str]]] = {
     "m-pk-gen model refusal": _graded_by_owner("m-pk-gen"),
     "m-relationship model refusal": _graded_by_owner("m-relationship"),
     "m-storage-layout model refusal": _graded_by_owner("m-storage-layout"),
+    "m-value-object model refusal": _graded_by_owner("m-value-object"),
 }
 
 
