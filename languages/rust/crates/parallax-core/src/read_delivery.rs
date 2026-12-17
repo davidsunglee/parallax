@@ -7,6 +7,7 @@
 //! to the entries of the position they relate to.
 
 mod classification;
+mod documents;
 mod grouping;
 mod rows;
 
@@ -17,6 +18,7 @@ use std::sync::Arc;
 use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
+use crate::document_codec::PathStep;
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::neutral_type::NeutralType;
@@ -27,11 +29,11 @@ use crate::sql::{
     Window, binds,
 };
 use crate::value::{FetchedCell, KeyValue, Value};
-use classification::StoredDataIssueCode;
+use classification::{Rejected, StoredDataIssueCode};
 use grouping::{ConcreteRows, GroupedRows, RowLocation, group_by_concrete};
 use rows::{cell_refusal, stored_cell};
 
-pub use classification::{ClassifiedRoot, RootOutcomes};
+pub use classification::{ClassifiedRoot, RejectedValue, RootOutcomes};
 pub use rows::{FetchedConcreteRows, FetchedRow};
 
 /// What a read fetched: each fetch's rows, those rows grouped by the
@@ -269,17 +271,18 @@ impl FetchRows {
 }
 
 /// One diagnosis of stored data that contradicts the model: its code, the
-/// entity it is reported at, the field and object it is about where it has
-/// them, and the stored value it rejected where the provider could read one.
-/// The rejected value is reached only by asking for it, and `Debug` and
-/// `Display` leave it out.
+/// entity it is reported at, the field, place and object it is about where
+/// it has them, and the stored value it rejected where the provider could
+/// read one. The rejected value is reached only by asking for it, and
+/// `Debug` and `Display` leave it out.
 #[derive(Clone, PartialEq)]
 pub struct StoredDataIssue {
     code: StoredDataIssueCode,
     entity: EntityIdentity,
     field: Option<Arc<str>>,
+    path: Arc<[PathStep]>,
     key: Option<Arc<[Value]>>,
-    rejected: Option<Value>,
+    rejected: Option<Rejected>,
 }
 
 impl FetchedGraph {

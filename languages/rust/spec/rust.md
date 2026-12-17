@@ -157,7 +157,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-db-port` | `parallax_core` |
 | `m-descriptor` | `parallax_descriptor` |
 | `m-dialect` | `parallax_core::dialect` |
-| `m-document-codec` | `parallax_core` |
+| `m-document-codec` | `parallax_core::document_codec` |
 | `m-edit` | `parallax_core::edit` |
 | `m-execution` | `parallax_core::execution` |
 | `m-execution-authority` | `parallax_core` |
@@ -209,6 +209,7 @@ declares.
 | `parallax_core::database_binding` | `parallax_core` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
+| `parallax_core::document_codec` | (none) |
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read` |
 | `parallax_core::formation` | (none) |
@@ -279,6 +280,7 @@ crate of its own.
 | `parallax_core::database_binding` | `parallax_core` | ordinary |
 | `parallax_core::db_error` | `parallax_core` | ordinary |
 | `parallax_core::dialect` | `parallax_core` | ordinary |
+| `parallax_core::document_codec` | `parallax_core` | ordinary |
 | `parallax_core::edit` | `parallax_core` | ordinary |
 | `parallax_core::execution` | `parallax_core` | ordinary |
 | `parallax_core::formation` | `parallax_core` | ordinary |

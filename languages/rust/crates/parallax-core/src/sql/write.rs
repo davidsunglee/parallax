@@ -11,6 +11,7 @@ use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, FieldPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
+use crate::storage_layout::ColumnType;
 use crate::temporal_read::{axis_fields, is_endpoint};
 use crate::value::{FieldMask, Value};
 
@@ -31,11 +32,12 @@ enum Form {
     Array,
 }
 
-/// What a written column holds: a field's value, or the tag of the
-/// concrete subtype whose rows share its family's table.
+/// What a written column holds: a field's value, a field's document, or
+/// the tag of the concrete subtype whose rows share its family's table.
 #[derive(Clone, Copy)]
 enum Cell<'c> {
     Field(FieldPosition),
+    Document(FieldPosition),
     Tag(&'c Value),
 }
 
@@ -45,9 +47,7 @@ struct WrittenColumns<'c>(Vec<(Cow<'c, str>, Cell<'c>)>);
 
 impl<'c> WrittenColumns<'c> {
     fn keys(entity: EntityMetadata<'c>, dialect: &Dialect) -> Self {
-        Self::of(entity, dialect, |field| {
-            entity.field(field).is_primary_key()
-        })
+        Self::of(entity, dialect, |field| is_key(entity, field))
     }
 
     /// The columns `entity`'s mapping stores the fields `written` names in,
@@ -76,7 +76,14 @@ impl<'c> WrittenColumns<'c> {
         let mut columns: Vec<_> = mapping
             .stored_fields()
             .filter(|&(field, _)| written(field))
-            .map(|(field, column)| (column.index(), table.column(column), Cell::Field(field)))
+            .map(|(field, position)| {
+                let column = table.column(position);
+                let cell = match column.data_type() {
+                    ColumnType::Document => Cell::Document(field),
+                    ColumnType::Scalar { .. } => Cell::Field(field),
+                };
+                (position.index(), column, cell)
+            })
             .collect();
         if let Some(guard) = guard {
             let place = columns.partition_point(|&(position, _, _)| position < guard.position);
@@ -137,6 +144,14 @@ impl<'c> WrittenColumns<'c> {
                     placeholders.push(Placeholder::Scalar(input(field)));
                     "?".to_owned()
                 }
+                (Form::Scalar, Cell::Document(field)) => {
+                    placeholders.push(Placeholder::Json(input(field)));
+                    "?".to_owned()
+                }
+                (Form::Array, Cell::Document(field)) => {
+                    placeholders.push(Placeholder::JsonArray(input(field)));
+                    dialect.document_array_parameter()
+                }
                 (Form::Scalar, Cell::Tag(tag)) => {
                     placeholders.push(Placeholder::Fixed(tag.clone()));
                     "?".to_owned()
@@ -178,6 +193,12 @@ impl<'c> WrittenColumns<'c> {
     }
 }
 
+fn is_key(entity: EntityMetadata<'_>, field: FieldPosition) -> bool {
+    entity
+        .attribute_at(field)
+        .is_some_and(|attribute| attribute.is_primary_key())
+}
+
 /// A write names its columns unqualified, in table order: an insert's
 /// present columns and every As-Of Axis endpoint, which each opened
 /// milestone states, a shared table's tag column among them, an update's
@@ -199,9 +220,7 @@ pub(super) fn render_write(
                 entity,
                 dialect,
                 |field| {
-                    entity.field(field).is_primary_key()
-                        || stated.contains(field)
-                        || is_endpoint(entity, field)
+                    is_key(entity, field) || stated.contains(field) || is_endpoint(entity, field)
                 },
                 family_tags(entity),
             );

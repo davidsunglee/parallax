@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use super::{ReadInputs, ReadLock, StatementCache, StatementShape};
+use super::{InputSupplier, ReadInput, ReadInputs, ReadLock, StatementCache, StatementShape};
 use crate::database_binding::{Binding, Location, resolve};
 use crate::dialect::Dialect;
 use crate::form_model;
@@ -87,6 +87,17 @@ fn rendered_with(model: &DomainModel, plan: &ReadPlan, lock: ReadLock) -> (Strin
         template.sql().to_string(),
         super::binds(template.read_placeholders(), &inputs),
     )
+}
+
+#[test]
+fn a_read_supplies_no_document() {
+    let model = model();
+    let plan = planned(&model, ObjectQuery::filtered(id_is(1)));
+    let inputs = ReadInputs {
+        plan: &plan,
+        parent_keys: &[],
+    };
+    assert_eq!(inputs.document(&ReadInput::Operand(0), 0), None);
 }
 
 #[test]

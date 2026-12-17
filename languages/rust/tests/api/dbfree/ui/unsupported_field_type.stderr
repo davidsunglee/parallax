@@ -18,11 +18,11 @@ help: the following other types implement trait `FieldType`
   |               `i64`
 ...
   | / field_types! {
-  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
-  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
-  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
 ... |
-  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -56,11 +56,11 @@ help: the following other types implement trait `FieldType`
   |               `i64`
 ...
   | / field_types! {
-  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
-  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
-  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
 ... |
-  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -96,11 +96,11 @@ help: the following other types implement trait `FieldType`
   |               `i64`
 ...
   | / field_types! {
-  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
-  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
-  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
 ... |
-  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`
@@ -136,11 +136,11 @@ help: the following other types implement trait `FieldType`
   |               `i64`
 ...
   | / field_types! {
-  | |     bool => Kind::Fixed(NeutralType::Boolean) => one optional,
-  | |     i32 => Kind::Fixed(NeutralType::Int32) => one optional,
-  | |     i64 => Kind::Fixed(NeutralType::Int64) => one optional,
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
 ... |
-  | |     Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
   | | }
   | |_- in this macro invocation
   = note: required for `u8` to implement `FieldType`

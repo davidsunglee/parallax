@@ -18,9 +18,25 @@ pub(crate) fn field_value(
         .key_fields()
         .position(|key_field| key_field == field)
         .map(|index| &step.key().values()[index])
-        .or_else(|| step.row().get(field))
+        .or_else(|| step.row().scalar(field))
         .cloned()
         .unwrap_or(Value::Null)
+}
+
+/// The JSON text of the document `step` states for `field`, a value object
+/// or a scalar collection stored in a structured column of its own: none
+/// for SQL NULL.
+pub(crate) fn field_document(
+    entity: EntityMetadata<'_>,
+    step: &PlannedStep,
+    field: FieldPosition,
+) -> Option<String> {
+    #[expect(clippy::expect_used, reason = "only a row-owning entity is written")]
+    let mapping = entity
+        .mapping()
+        .expect("a write addresses a row-owning entity");
+    let shape = mapping.shape(field);
+    step.row().get(field).and_then(|value| shape.encode(value))
 }
 
 /// The endpoint `step` holds for `field` where it names an As-Of Axis
@@ -33,7 +49,7 @@ pub(crate) fn field_bound(
 ) -> Option<TemporalBound> {
     match step.row().row_value(entity, field) {
         Some(RowValue::TemporalBound(bound)) => Some(bound),
-        Some(RowValue::Value(_)) | None => None,
+        Some(RowValue::Field(_)) | None => None,
     }
 }
 

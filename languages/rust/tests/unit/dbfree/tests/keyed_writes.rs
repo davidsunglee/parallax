@@ -4,9 +4,11 @@
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, AuthoredFields, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Inheritance, InheritanceStrategy, NeutralType, PersistenceMode,
-    PrimaryKeyGeneration, StatedKey, Value, WriteIntent, form_model, judge_keyed,
+    AttributeDeclaration, AuthoredFields, Document, DomainModel, EntityDeclaration, EntityIdentity,
+    EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy, Multiplicity,
+    NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
+    ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
+    ValueObjectSource, WireInput, WriteIntent, form_model, judge_keyed,
 };
 
 const PAYMENT: EntityIdentity = EntityIdentity::new(Some("billing"), "Payment");
@@ -49,9 +51,9 @@ fn billing() -> DomainModel {
 }
 
 fn amending(fields: &[(&str, Value)]) -> WriteIntent<'static> {
-    let fields: Vec<(String, Value)> = fields
+    let fields: Vec<(String, WireInput)> = fields
         .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .map(|(name, value)| ((*name).to_owned(), value.clone().into()))
         .collect();
     WriteIntent::Amend(Box::new(move |_| Ok(AuthoredFields::ByName(fields))))
 }
@@ -107,4 +109,88 @@ fn an_amendment_assigning_nothing_asks_nothing() {
 
     assert!(judged(amending(&[])).is_none());
     assert!(judged(amending(&[("network", Value::String("visa".to_owned()))])).is_some());
+}
+
+const SHOPPER: EntityIdentity = EntityIdentity::new(Some("billing"), "Shopper");
+
+/// A shopper with a name, codes, a required address of one street, and
+/// previous addresses.
+fn shoppers() -> DomainModel {
+    let street = || {
+        ValueObjectSource::Inline(Box::new(ValueObjectDeclaration::new(
+            [ValueObjectAttributeDeclaration::new(
+                "street",
+                NeutralType::String,
+                false,
+                Multiplicity::One,
+            )],
+            [],
+        )))
+    };
+    form_model(vec![
+        EntityDeclaration::new(SHOPPER)
+            .table(Some("shopper"))
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None)
+                    .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
+                AttributeDeclaration::new("name", NeutralType::String, None),
+                AttributeDeclaration::new("codes", NeutralType::String, None)
+                    .multiplicity(Multiplicity::Many),
+            ])
+            .value_objects([
+                ValueObjectOccurrence::new("address", None, Multiplicity::One, false, street()),
+                ValueObjectOccurrence::new("previous", None, Multiplicity::Many, false, street()),
+            ]),
+    ])
+    .unwrap()
+}
+
+/// The code a Typed amendment of shopper 1 assigning `value` to the field
+/// at `field` is refused with.
+fn typed_refusal(field: usize, value: FieldValue) -> &'static str {
+    let model = shoppers();
+    let intent = WriteIntent::Amend(Box::new(move |_| {
+        Ok(AuthoredFields::ByPosition(vec![(
+            FieldPosition::new(field),
+            Ok(value),
+        )]))
+    }));
+    judge_keyed(
+        model.entity(&SHOPPER).unwrap(),
+        StatedKey::Wire(Value::Int64(1)),
+        intent,
+    )
+    .unwrap_err()
+    .code()
+}
+
+#[test]
+fn a_typed_value_of_another_form_than_its_field_or_holding_no_value_it_requires_is_refused() {
+    let street =
+        |street: &str| Document::new([FieldValue::Scalar(Value::String(street.to_owned()))]);
+    let no_street = Document::new([]);
+    assert_eq!(
+        typed_refusal(1, FieldValue::Scalars(Box::new([]))),
+        "field-value-unstorable"
+    );
+    assert_eq!(
+        typed_refusal(2, FieldValue::Scalars(Box::new([Value::Null]))),
+        "write-required-attribute-missing"
+    );
+    assert_eq!(
+        typed_refusal(3, FieldValue::Document(None)),
+        "write-required-value-object-missing"
+    );
+    assert_eq!(
+        typed_refusal(3, FieldValue::Scalar(Value::Null)),
+        "write-value-type-mismatch"
+    );
+    assert_eq!(
+        typed_refusal(3, FieldValue::Document(Some(no_street.clone()))),
+        "write-value-type-mismatch"
+    );
+    assert_eq!(
+        typed_refusal(4, FieldValue::Documents(Box::new([street("s"), no_street]))),
+        "write-value-type-mismatch"
+    );
 }

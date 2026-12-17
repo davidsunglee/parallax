@@ -23,9 +23,10 @@ use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
 use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
-use crate::value::{EntityRow, FamilyKey, FieldMask, ObjectKey, Value};
+use crate::value::{EntityRow, FamilyKey, FieldMask, FieldValue, ObjectKey, Value};
 use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
+use crate::wire::WireInput;
 
 pub(crate) use crate::temporal_write::TEMPORAL_CONFLICT;
 pub(crate) use acquisition::AcquisitionSpan;
@@ -77,8 +78,8 @@ impl<'s> Source<'s> {
 /// where it judges that field.
 #[derive(Debug, Clone)]
 pub enum AuthoredFields {
-    ByPosition(Vec<(FieldPosition, Result<Value, ConversionError>)>),
-    ByName(Vec<(String, Value)>),
+    ByPosition(Vec<(FieldPosition, Result<FieldValue, ConversionError>)>),
+    ByName(Vec<(String, WireInput)>),
 }
 
 /// What a write of an existing object presents as its license.
@@ -1433,7 +1434,7 @@ impl UnitOfWork {
                 let stored = stored.and_then(|row| {
                     entity
                         .version_field()
-                        .and_then(|version| row.get(version))
+                        .and_then(|version| row.scalar(version))
                         .and_then(Version::of)
                 });
                 if stored != stated {
@@ -1552,7 +1553,7 @@ impl UnitOfWork {
             (Some(version), _) => {
                 let observed = source
                     .row
-                    .get(version)
+                    .scalar(version)
                     .and_then(Version::of)
                     .ok_or_else(unavailable)?;
                 WriteAuthority::StateObserved(self.ownership.reached(key, observed))
@@ -2072,7 +2073,7 @@ fn family_judged(
         let authored: Vec<&str> = match fields {
             AuthoredFields::ByPosition(fields) => fields
                 .iter()
-                .map(|&(field, _)| entity.field(field).name())
+                .map(|&(field, _)| entity.field_at(field).name())
                 .collect(),
             AuthoredFields::ByName(fields) => {
                 fields.iter().map(|(name, _)| name.as_str()).collect()

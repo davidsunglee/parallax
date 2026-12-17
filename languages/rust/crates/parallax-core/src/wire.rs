@@ -2,6 +2,7 @@
 //! field declares, and every managed value's one canonical spelling.
 
 use std::fmt;
+use std::fmt::Write as _;
 
 use crate::neutral_type::NeutralType;
 use crate::value::Value;
@@ -18,6 +19,58 @@ pub enum Literal {
     Boolean(bool),
     Number(LiteralNumber),
     String(String),
+}
+
+/// A value Wire input states for a field: a scalar, a list of values for
+/// a collection, or a value object's fields by name. The field the value
+/// is stated for judges it when the write is awaited.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WireInput {
+    Value(Value),
+    List(Vec<WireInput>),
+    ValueObject(Vec<(String, WireInput)>),
+}
+
+impl From<Value> for WireInput {
+    fn from(value: Value) -> Self {
+        Self::Value(value)
+    }
+}
+
+macro_rules! wire_inputs_from {
+    ($($from:ty),* $(,)?) => {
+        $(
+            impl From<$from> for WireInput {
+                fn from(value: $from) -> Self {
+                    Self::Value(value.into())
+                }
+            }
+        )*
+    };
+}
+
+wire_inputs_from! {
+    bool, i32, i64, f32, f64, crate::value_types::Numeric, String, &str, &[u8],
+    Date, Time, Timestamp, crate::value_types::Uuid,
+}
+
+impl<T: Into<WireInput>> From<Vec<T>> for WireInput {
+    fn from(values: Vec<T>) -> Self {
+        Self::List(values.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Into<WireInput>, const N: usize> From<[T; N]> for WireInput {
+    fn from(values: [T; N]) -> Self {
+        Self::List(values.into_iter().map(Into::into).collect())
+    }
+}
+
+/// `None` states no value, as [`Value::Null`] does.
+impl<T: Into<WireInput>> From<Option<T>> for WireInput {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Value(Value::Null), Into::into)
+    }
 }
 
 /// Why a literal decodes to no value of a declared type.
@@ -117,16 +170,25 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
         .flatten()
 }
 
+/// Bytes as `m-wire` spells them: two lowercase hexadecimal digits each.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
 #[cfg(feature = "serde")]
 mod serde_impls {
     use std::fmt;
-    use std::fmt::Write as _;
 
     use serde::de::{self, IgnoredAny, MapAccess, Visitor};
     use serde::ser;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::{Literal, LiteralNumber};
+    use super::{Literal, LiteralNumber, hex};
     use crate::value::Value;
 
     /// A managed value in its canonical Wire spelling: a number for the
@@ -154,16 +216,6 @@ mod serde_impls {
                 Self::Uuid(value) => value.serialize(serializer),
             }
         }
-    }
-
-    /// Bytes as `m-wire` spells them: two lowercase hexadecimal digits each.
-    fn hex(bytes: &[u8]) -> String {
-        bytes
-            .iter()
-            .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
-                let _ = write!(text, "{byte:02x}");
-                text
-            })
     }
 
     /// Reads a string, a number or a boolean, and refuses a null and every

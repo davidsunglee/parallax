@@ -1,0 +1,463 @@
+//! The document codec: a structured column's JSON text decoded into each
+//! field's value and encoded back from it by the field's shape, the keys no
+//! field declares kept as stored, the findings of a stored document that
+//! contradicts its shape, and authored values judged against the shape
+//! before a write carries them.
+
+mod decode;
+mod encode;
+
+use crate::model::{DocumentShape, FieldForm, FieldShape};
+use crate::neutral_type::NeutralType;
+use crate::value::{Document, FieldValue, Inadmissible, Value};
+use crate::wire::WireInput;
+
+/// One position of a stored document that contradicts its shape: what it
+/// was found to be, its path below the field the document fills, and the
+/// stored value judged there.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Finding {
+    pub(crate) kind: FindingKind,
+    pub(crate) path: Box<[PathStep]>,
+    pub(crate) rejected: Rejected,
+}
+
+/// Core's closed stored-shape findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FindingKind {
+    RequiredMemberAbsent,
+    RequiredMemberNull,
+    OneWrongKind,
+    ManyWrongKind,
+    LeafUndecodable,
+}
+
+/// One step of a path to a stored value: a declared field by name, or a
+/// collection's element by its position.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PathStep {
+    Field(Box<str>),
+    Index(usize),
+}
+
+/// `field` followed by `below`, spelled `field.name[index]`.
+pub(crate) fn place(field: &str, below: &[PathStep]) -> String {
+    below.iter().fold(field.to_owned(), |mut place, step| {
+        match step {
+            PathStep::Field(name) => {
+                place.push('.');
+                place.push_str(name);
+            }
+            PathStep::Index(index) => {
+                place.push('[');
+                place.push_str(&index.to_string());
+                place.push(']');
+            }
+        }
+        place
+    })
+}
+
+/// The stored value a finding judged: its JSON text, a JSON null, or a
+/// key the document does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Rejected {
+    Json(Box<str>),
+    Null,
+    Missing,
+}
+
+/// Why an authored value is no value of the field it is stated for, at its
+/// path below that field.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Refusal {
+    pub(crate) path: Box<[PathStep]>,
+    pub(crate) kind: RefusalKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RefusalKind {
+    /// A required scalar, or a collection's element, with no value.
+    RequiredAttributeMissing,
+    /// A required value object with no value, or a collection of them
+    /// stated null.
+    RequiredValueObjectMissing,
+    /// A value object, or a collection of them, stated as something else.
+    ValueTypeMismatch,
+    /// A value object's field the shape does not declare, by its name.
+    NameUndeclared(Box<str>),
+    /// A leaf that is no member of its type's value space.
+    Inadmissible(NeutralType, Inadmissible),
+}
+
+impl Refusal {
+    /// The refusal `kind` of the field's own value.
+    pub(crate) fn at_field(kind: RefusalKind) -> Self {
+        Self {
+            path: Box::new([]),
+            kind,
+        }
+    }
+}
+
+impl FieldShape {
+    /// The value a structured column holding `text`, its JSON text or none
+    /// for SQL NULL, holds for this field.
+    ///
+    /// # Errors
+    ///
+    /// Every finding of a stored value that contradicts the shape, in the
+    /// shape's field order.
+    pub(crate) fn decode(&self, text: Option<&str>) -> Result<FieldValue, Vec<Finding>> {
+        decode::field(self, text)
+    }
+
+    /// The JSON text a structured column stores for `value` of this field,
+    /// or none for SQL NULL.
+    pub(crate) fn encode(&self, value: &FieldValue) -> Option<String> {
+        encode::field(self, value)
+    }
+
+    /// `value`, which a Typed field holds, as this field stores it: each
+    /// leaf a member of its type's value space.
+    ///
+    /// # Errors
+    ///
+    /// The first position, in shape order, that holds no value the shape
+    /// admits.
+    pub(crate) fn admitted(&self, value: FieldValue) -> Result<FieldValue, Refusal> {
+        let mut judge = Judge::default();
+        let admitted = judge.admitted(self, value);
+        admitted.ok_or_else(|| judge.refusal())
+    }
+
+    /// `value` with every leaf as its declared type spells it, a numeric
+    /// at its declared scale and a float's zero positive.
+    #[must_use]
+    pub fn canonical(&self, value: FieldValue) -> FieldValue {
+        match (self.form(), value) {
+            (FieldForm::Scalar(neutral_type), FieldValue::Scalar(value)) => {
+                FieldValue::Scalar(value.canonical(*neutral_type))
+            }
+            (FieldForm::Scalars(neutral_type), FieldValue::Scalars(values)) => FieldValue::Scalars(
+                values
+                    .into_vec()
+                    .into_iter()
+                    .map(|value| value.canonical(*neutral_type))
+                    .collect(),
+            ),
+            (FieldForm::Document(shape), FieldValue::Document(Some(document))) => {
+                FieldValue::Document(Some(shape.canonical(document)))
+            }
+            (FieldForm::Documents(shape), FieldValue::Documents(documents)) => {
+                FieldValue::Documents(
+                    documents
+                        .into_vec()
+                        .into_iter()
+                        .map(|document| shape.canonical(document))
+                        .collect(),
+                )
+            }
+            (_, value) => value,
+        }
+    }
+
+    /// What this field stores where a write omits it: no value, or an
+    /// empty collection.
+    ///
+    /// # Errors
+    ///
+    /// Where the field requires a value.
+    pub(crate) fn omitted(&self) -> Result<FieldValue, Refusal> {
+        let mut judge = Judge::default();
+        let omitted = judge.omitted(self);
+        omitted.ok_or_else(|| judge.refusal())
+    }
+
+    /// Whether every name `input` states for a value object's fields, at
+    /// any depth, is one the shape declares.
+    ///
+    /// # Errors
+    ///
+    /// The first undeclared name, in the order `input` states them.
+    pub(crate) fn names(&self, input: &WireInput) -> Result<(), Refusal> {
+        let mut judge = Judge::default();
+        judge.names(self, input).ok_or_else(|| judge.refusal())
+    }
+
+    /// The value Wire input states for this field, as it stores it.
+    ///
+    /// # Errors
+    ///
+    /// The first position, in shape order, whose input the shape does not
+    /// admit: a value object's undeclared names before any of its values.
+    pub(crate) fn authored(&self, input: WireInput) -> Result<FieldValue, Refusal> {
+        let mut judge = Judge::default();
+        let authored = judge.authored(self, input);
+        authored.ok_or_else(|| judge.refusal())
+    }
+}
+
+impl DocumentShape {
+    fn canonical(&self, document: Document) -> Document {
+        let (fields, undeclared) = document.into_parts();
+        let fields: Vec<FieldValue> = self
+            .fields()
+            .iter()
+            .zip(fields.into_vec())
+            .map(|(field, value)| field.canonical(value))
+            .collect();
+        Document::new(fields).with_undeclared(undeclared)
+    }
+}
+
+/// One judgment's path and the first refusal it met.
+#[derive(Default)]
+struct Judge {
+    path: Vec<PathStep>,
+    refused: Option<RefusalKind>,
+}
+
+impl Judge {
+    fn refusal(self) -> Refusal {
+        Refusal {
+            path: self.path.into(),
+            kind: self.refused.unwrap_or(RefusalKind::ValueTypeMismatch),
+        }
+    }
+
+    fn refuse<T>(&mut self, kind: RefusalKind) -> Option<T> {
+        self.refused = Some(kind);
+        None
+    }
+
+    /// `step`'s value as `judge` judges it, the path at `step` kept where
+    /// it refuses.
+    fn at<T>(&mut self, step: PathStep, judge: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        self.path.push(step);
+        let judged = judge(self)?;
+        self.path.pop();
+        Some(judged)
+    }
+
+    fn leaf(&mut self, neutral_type: NeutralType, value: Value) -> Option<Value> {
+        match value.admitted_as(neutral_type) {
+            Ok(value) => Some(value),
+            Err(inadmissible) => self.refuse(RefusalKind::Inadmissible(neutral_type, inadmissible)),
+        }
+    }
+
+    /// A scalar collection's element, which is never null.
+    fn element(&mut self, neutral_type: NeutralType, value: Value) -> Option<Value> {
+        match value {
+            Value::Null => self.refuse(RefusalKind::RequiredAttributeMissing),
+            value => self.leaf(neutral_type, value),
+        }
+    }
+
+    fn nullable_leaf(
+        &mut self,
+        shape: &FieldShape,
+        neutral_type: NeutralType,
+        value: Value,
+    ) -> Option<Value> {
+        match value {
+            Value::Null if shape.nullable() => Some(Value::Null),
+            Value::Null => self.refuse(RefusalKind::RequiredAttributeMissing),
+            value => self.leaf(neutral_type, value),
+        }
+    }
+
+    fn admitted(&mut self, shape: &FieldShape, value: FieldValue) -> Option<FieldValue> {
+        match (shape.form(), value) {
+            (FieldForm::Scalar(neutral_type), FieldValue::Scalar(value)) => self
+                .nullable_leaf(shape, *neutral_type, value)
+                .map(FieldValue::Scalar),
+            (FieldForm::Scalars(neutral_type), FieldValue::Scalars(values)) => values
+                .into_vec()
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    self.at(PathStep::Index(index), |judge| {
+                        judge.element(*neutral_type, value)
+                    })
+                })
+                .collect::<Option<Box<[Value]>>>()
+                .map(FieldValue::Scalars),
+            (FieldForm::Document(_), FieldValue::Document(None)) if shape.nullable() => {
+                Some(FieldValue::Document(None))
+            }
+            (FieldForm::Document(_), FieldValue::Document(None)) => {
+                self.refuse(RefusalKind::RequiredValueObjectMissing)
+            }
+            (FieldForm::Document(document), FieldValue::Document(Some(object))) => self
+                .admitted_document(document, object)
+                .map(|object| FieldValue::Document(Some(object))),
+            (FieldForm::Documents(document), FieldValue::Documents(objects)) => objects
+                .into_vec()
+                .into_iter()
+                .enumerate()
+                .map(|(index, object)| {
+                    self.at(PathStep::Index(index), |judge| {
+                        judge.admitted_document(document, object)
+                    })
+                })
+                .collect::<Option<Box<[Document]>>>()
+                .map(FieldValue::Documents),
+            _ => self.refuse(RefusalKind::ValueTypeMismatch),
+        }
+    }
+
+    fn admitted_document(&mut self, shape: &DocumentShape, object: Document) -> Option<Document> {
+        let fields = object.into_fields();
+        if fields.len() != shape.fields().len() {
+            return self.refuse(RefusalKind::ValueTypeMismatch);
+        }
+        shape
+            .fields()
+            .iter()
+            .zip(fields.into_vec())
+            .map(|(field, value)| {
+                self.at(PathStep::Field(field.name().into()), |judge| {
+                    judge.admitted(field, value)
+                })
+            })
+            .collect::<Option<Vec<FieldValue>>>()
+            .map(Document::new)
+    }
+
+    fn authored(&mut self, shape: &FieldShape, input: WireInput) -> Option<FieldValue> {
+        match (shape.form(), input) {
+            (FieldForm::Scalar(neutral_type), WireInput::Value(value)) => self
+                .nullable_leaf(shape, *neutral_type, value)
+                .map(FieldValue::Scalar),
+            (FieldForm::Scalars(_), WireInput::Value(Value::Null)) => {
+                self.refuse(RefusalKind::RequiredAttributeMissing)
+            }
+            (FieldForm::Scalars(neutral_type), WireInput::List(inputs)) => inputs
+                .into_iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    self.at(PathStep::Index(index), |judge| match input {
+                        WireInput::Value(value) => judge.element(*neutral_type, value),
+                        WireInput::List(_) | WireInput::ValueObject(_) => judge.refuse(
+                            RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
+                        ),
+                    })
+                })
+                .collect::<Option<Box<[Value]>>>()
+                .map(FieldValue::Scalars),
+            (FieldForm::Scalar(neutral_type) | FieldForm::Scalars(neutral_type), _) => self.refuse(
+                RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
+            ),
+            (FieldForm::Document(_), WireInput::Value(Value::Null)) if shape.nullable() => {
+                Some(FieldValue::Document(None))
+            }
+            (FieldForm::Document(_) | FieldForm::Documents(_), WireInput::Value(Value::Null)) => {
+                self.refuse(RefusalKind::RequiredValueObjectMissing)
+            }
+            (FieldForm::Document(document), WireInput::ValueObject(fields)) => self
+                .authored_document(document, fields)
+                .map(|object| FieldValue::Document(Some(object))),
+            (FieldForm::Documents(document), WireInput::List(inputs)) => inputs
+                .into_iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    self.at(PathStep::Index(index), |judge| match input {
+                        WireInput::ValueObject(fields) => judge.authored_document(document, fields),
+                        WireInput::Value(_) | WireInput::List(_) => {
+                            judge.refuse(RefusalKind::ValueTypeMismatch)
+                        }
+                    })
+                })
+                .collect::<Option<Box<[Document]>>>()
+                .map(FieldValue::Documents),
+            (FieldForm::Document(_) | FieldForm::Documents(_), _) => {
+                self.refuse(RefusalKind::ValueTypeMismatch)
+            }
+        }
+    }
+
+    fn names(&mut self, shape: &FieldShape, input: &WireInput) -> Option<()> {
+        match (shape.form(), input) {
+            (FieldForm::Document(document), WireInput::ValueObject(fields)) => {
+                self.document_names(document, fields)
+            }
+            (FieldForm::Documents(document), WireInput::List(inputs)) => inputs
+                .iter()
+                .enumerate()
+                .try_for_each(|(index, input)| match input {
+                    WireInput::ValueObject(fields) => self.at(PathStep::Index(index), |judge| {
+                        judge.document_names(document, fields)
+                    }),
+                    WireInput::Value(_) | WireInput::List(_) => Some(()),
+                }),
+            _ => Some(()),
+        }
+    }
+
+    fn document_names(
+        &mut self,
+        shape: &DocumentShape,
+        fields: &[(String, WireInput)],
+    ) -> Option<()> {
+        fields.iter().try_for_each(|(name, input)| {
+            match shape.fields().iter().find(|field| field.name() == name) {
+                Some(field) => self.at(PathStep::Field(field.name().into()), |judge| {
+                    judge.names(field, input)
+                }),
+                None => self.refuse(RefusalKind::NameUndeclared(name.as_str().into())),
+            }
+        })
+    }
+
+    /// The value object `fields` state, its names judged before any value,
+    /// each field judged in shape order, an omitted one with no value.
+    fn authored_document(
+        &mut self,
+        shape: &DocumentShape,
+        fields: Vec<(String, WireInput)>,
+    ) -> Option<Document> {
+        let declared = shape.fields();
+        if let Some((name, _)) = fields
+            .iter()
+            .find(|(name, _)| declared.iter().all(|field| field.name() != name))
+        {
+            return self.refuse(RefusalKind::NameUndeclared(name.as_str().into()));
+        }
+        let mut stated: Vec<Option<WireInput>> = declared.iter().map(|_| None).collect();
+        let positioned = fields.into_iter().filter_map(|(name, input)| {
+            let index = declared.iter().position(|field| field.name() == name);
+            index.map(|index| (index, input))
+        });
+        for (index, input) in positioned {
+            stated[index] = Some(input);
+        }
+        declared
+            .iter()
+            .zip(stated)
+            .map(|(field, input)| {
+                self.at(PathStep::Field(field.name().into()), |judge| match input {
+                    Some(input) => judge.authored(field, input),
+                    None => judge.omitted(field),
+                })
+            })
+            .collect::<Option<Vec<FieldValue>>>()
+            .map(Document::new)
+    }
+
+    /// What a value object field its author omits holds.
+    fn omitted(&mut self, shape: &FieldShape) -> Option<FieldValue> {
+        match shape.form() {
+            FieldForm::Scalars(_) => Some(FieldValue::Scalars(Box::new([]))),
+            FieldForm::Documents(_) => Some(FieldValue::Documents(Box::new([]))),
+            FieldForm::Scalar(_) if shape.nullable() => Some(FieldValue::Scalar(Value::Null)),
+            FieldForm::Document(_) if shape.nullable() => Some(FieldValue::Document(None)),
+            FieldForm::Scalar(_) => self.refuse(RefusalKind::RequiredAttributeMissing),
+            FieldForm::Document(_) => self.refuse(RefusalKind::RequiredValueObjectMissing),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

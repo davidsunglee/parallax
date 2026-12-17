@@ -294,7 +294,7 @@ async fn a_uuid_key_selects_amends_and_deletes_its_object() {
             .find(Wire::query("Sample").eq("id", full().id))
             .one()
             .await?;
-        tx.amend(full.edit(|s| s.set("payload", vec![1_u8, 2])))
+        tx.amend(full.edit(|s| s.set("payload", Value::Bytes(vec![1, 2]))))
             .await?;
         let sparse = tx
             .find(Sample::filter(|s| s.id.eq(sparse().id)))

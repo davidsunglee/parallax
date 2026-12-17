@@ -48,7 +48,7 @@ pub struct Address {
 }
 
 #[derive(Entity, Debug)]
-#[parallax(table = "nav_patron")]
+#[parallax(table = "nav_patron", temporality = transaction_time)]
 #[parallax(one_to_many(purchases: Purchase, join(id = patron_id)))]
 pub struct Patron {
     #[parallax(primary_key)]
@@ -336,8 +336,9 @@ async fn a_path_the_model_refuses_fails_when_the_read_is_awaited() {
     );
 }
 
-/// A purchase of a patron, which holds a scalar collection and a value
-/// object, so no read reaches a patron. Each refusal precedes any statement.
+/// A purchase of a patron, a temporal entity holding a scalar collection
+/// and a value object, so no read reaches a patron. Each refusal precedes
+/// any statement.
 async fn purchases() -> (TestDatabase, ScopedDatabase) {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     let model = TypedModel::builder()

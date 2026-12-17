@@ -167,7 +167,7 @@ fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
             let ty = named_type(ident, position, &field.ty);
             let name = &field.ident;
             if field.primary_key || field.read_only {
-                (None, quote!(writer.skip();))
+                (None, quote!(writer.skip::<#ty>();))
             } else {
                 let doc = format!(
                     "The assignment of the `{}` field, of type {}.",

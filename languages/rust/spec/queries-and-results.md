@@ -169,6 +169,14 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
   family tag issue has neither, and a primary-key issue has no key. Only
   `rejected_value()` exposes the rejected value, absent where the provider
   could not read the cell, and printing the issue or root omits it.
+  A stored document that contradicts its value object's or scalar
+  collection's shape ([Invalid stored data](../../../core/spec/m-document-codec.md#invalid-stored-data))
+  yields an issue per finding, in the order of the shape's fields. Its
+  `path()` steps from the field to the judged position as `PathStep`s, its
+  `field()` joins their names with dots, and the printed issue places it as
+  `billing.phones[0].number`. `rejected_value()` answers a `RejectedValue`:
+  `Scalar` for a column's value, `Json` for the stored JSON text at the
+  path, and `MissingField` for a key the document does not hold.
   `?` converts an `InvalidRoot` to `InvalidData` with its first issue's
   `stored-data-*` code. An unchecked find or page reports only the first invalid
   root after preparing the whole result. An unchecked stream stops at that root.
@@ -303,7 +311,13 @@ takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
 reads an attribute, and `field` and `iter` also reach the included
-relationships, as `WireField::Value`, `ToOne` or `ToMany`. An As-Of Axis's
+relationships, as `WireField::Value`, `ToOne` or `ToMany`. A scalar
+collection is a `WireField::Scalars` slice, and a value object a
+`WireField::ValueObject` or, for many, `ValueObjects`: views borrowing the
+node, whose `get`, `field` and `iter` read the value object's fields as a
+`WireObject`'s do and agree with its serialized form, so a field with no
+value and a name the shape lacks both answer `None`. A nullable value object
+with no value is `WireField::Value(&Value::Null)`. An As-Of Axis's
 endpoint is a `WireField::TemporalBound`, a start always `At(instant)`, which
 `temporal_bound` reads and `get` does not; it serializes as its instant or
 `infinity`. A `Node<Wire>`'s `temporal_pin()` answers an `Option`, none for a

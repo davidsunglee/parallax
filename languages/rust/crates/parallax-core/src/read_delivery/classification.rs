@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::document_codec::{Finding, FindingKind, PathStep, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::port::CellError;
@@ -39,6 +40,10 @@ pub struct ClassifiedRoot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoredDataIssueCode {
     AttributeNull,
+    RequiredMemberAbsent,
+    RequiredMemberNull,
+    OneWrongKind,
+    ManyWrongKind,
     LeafUndecodable,
     FamilyTagUnknown,
     PrimaryKeyNull,
@@ -49,6 +54,10 @@ impl StoredDataIssueCode {
     fn as_str(self) -> &'static str {
         match self {
             Self::AttributeNull => "stored-data-attribute-null",
+            Self::RequiredMemberAbsent => "stored-data-required-member-absent",
+            Self::RequiredMemberNull => "stored-data-required-member-null",
+            Self::OneWrongKind => "stored-data-one-wrong-kind",
+            Self::ManyWrongKind => "stored-data-many-wrong-kind",
             Self::LeafUndecodable => "stored-data-leaf-undecodable",
             Self::FamilyTagUnknown => "stored-data-family-tag-unknown",
             Self::PrimaryKeyNull => "stored-data-primary-key-null",
@@ -59,7 +68,12 @@ impl StoredDataIssueCode {
     /// What the stored row was found to hold, spelling no stored value.
     fn found(self) -> &'static str {
         match self {
-            Self::AttributeNull => "holds a null, which it does not admit",
+            Self::AttributeNull | Self::RequiredMemberNull => {
+                "holds a null, which it does not admit"
+            }
+            Self::RequiredMemberAbsent => "holds no value, which it requires",
+            Self::OneWrongKind => "holds something other than one value object",
+            Self::ManyWrongKind => "holds something other than a list of value objects",
             Self::LeafUndecodable => "holds a value outside its declared type",
             Self::FamilyTagUnknown => "holds a tag that names no concrete subtype the read selects",
             Self::PrimaryKeyNull => "holds a null, which a primary key does not admit",
@@ -84,8 +98,9 @@ impl StoredDataIssue {
             code: StoredDataIssueCode::FamilyTagUnknown,
             entity: family.identity().clone(),
             field: None,
+            path: Arc::new([]),
             key: None,
-            rejected: tag,
+            rejected: tag.map(Rejected::Scalar),
         }
     }
 
@@ -108,8 +123,70 @@ impl StoredDataIssue {
             code,
             entity: entity.identity().clone(),
             field: Some(Arc::from(attribute.name())),
+            path: Arc::new([]),
             key,
-            rejected: invalid.rejected(),
+            rejected: invalid.rejected().map(Rejected::Scalar),
+        }
+    }
+
+    /// The issue `finding` reports of the stored value of `field`, a value
+    /// object or a scalar collection, in a row of `entity` whose key values
+    /// are `key`: placed at the field's name followed by the finding's
+    /// path, about the declared field that path names.
+    pub(super) fn document(
+        entity: EntityMetadata<'_>,
+        field: FieldPosition,
+        key: Option<Arc<[Value]>>,
+        finding: Finding,
+    ) -> Self {
+        let code = match finding.kind {
+            FindingKind::RequiredMemberAbsent => StoredDataIssueCode::RequiredMemberAbsent,
+            FindingKind::RequiredMemberNull => StoredDataIssueCode::RequiredMemberNull,
+            FindingKind::OneWrongKind => StoredDataIssueCode::OneWrongKind,
+            FindingKind::ManyWrongKind => StoredDataIssueCode::ManyWrongKind,
+            FindingKind::LeafUndecodable => StoredDataIssueCode::LeafUndecodable,
+        };
+        let path: Arc<[PathStep]> =
+            std::iter::once(PathStep::Field(entity.field_at(field).name().into()))
+                .chain(finding.path)
+                .collect();
+        let field = path
+            .iter()
+            .filter_map(|step| match step {
+                PathStep::Field(name) => Some(&**name),
+                PathStep::Index(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join(".");
+        Self {
+            code,
+            entity: entity.identity().clone(),
+            field: Some(field.into()),
+            path,
+            key,
+            rejected: Some(match finding.rejected {
+                crate::document_codec::Rejected::Json(text) => Rejected::Json(text),
+                crate::document_codec::Rejected::Null => Rejected::Scalar(Value::Null),
+                crate::document_codec::Rejected::Missing => Rejected::Missing,
+            }),
+        }
+    }
+
+    /// The issue of a document `field` of a row of `entity` whose key
+    /// values are `key`, whose cell the provider could not read as JSON.
+    pub(super) fn unreadable_document(
+        entity: EntityMetadata<'_>,
+        field: FieldPosition,
+        key: Option<Arc<[Value]>>,
+    ) -> Self {
+        let name = entity.field_at(field).name();
+        Self {
+            code: StoredDataIssueCode::LeafUndecodable,
+            entity: entity.identity().clone(),
+            field: Some(name.into()),
+            path: Arc::new([PathStep::Field(name.into())]),
+            key,
+            rejected: None,
         }
     }
 
@@ -126,11 +203,21 @@ impl StoredDataIssue {
         &self.entity
     }
 
-    /// The field whose stored value the issue is about; none for a family
-    /// tag.
+    /// The declared field whose stored value the issue is about, a value
+    /// object's field by the names from the entity down, dot-separated:
+    /// `address.phones.number`. None for a family tag.
     #[must_use]
     pub fn field(&self) -> Option<&str> {
         self.field.as_deref()
+    }
+
+    /// Where the stored value the issue is about sits in its row: each
+    /// field's name and each collection element's position from the entity
+    /// down. Empty where [`field`](Self::field) places it already: a
+    /// single-valued field of the entity's own, or a family tag.
+    #[must_use]
+    pub fn path(&self) -> &[PathStep] {
+        &self.path
     }
 
     /// The key values of the object the issue is about, in key order: an
@@ -145,8 +232,12 @@ impl StoredDataIssue {
     /// The stored value the issue rejected, which is diagnosis only; none
     /// where the provider could not read the cell as its declared type.
     #[must_use]
-    pub fn rejected_value(&self) -> Option<&Value> {
-        self.rejected.as_ref()
+    pub fn rejected_value(&self) -> Option<RejectedValue<'_>> {
+        self.rejected.as_ref().map(|rejected| match rejected {
+            Rejected::Scalar(value) => RejectedValue::Scalar(value),
+            Rejected::Json(text) => RejectedValue::Json(text),
+            Rejected::Missing => RejectedValue::MissingField,
+        })
     }
 
     /// The [`ErrorKind::InvalidData`] error a read refusing the issue's
@@ -156,11 +247,35 @@ impl StoredDataIssue {
     }
 }
 
+/// The stored value an issue rejected: a scalar, a JSON null as
+/// [`Value::Null`] among them, a document's JSON text, or a field a stored
+/// value object holds no key for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RejectedValue<'i> {
+    Scalar(&'i Value),
+    Json(&'i str),
+    MissingField,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Rejected {
+    Scalar(Value),
+    Json(Box<str>),
+    Missing,
+}
+
 /// What the issue found, spelling no stored value.
 impl std::fmt::Display for StoredDataIssue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let found = self.code.found();
-        match (&self.field, &self.key) {
+        let field = self
+            .field
+            .as_deref()
+            .map(|field| match self.path.split_first() {
+                Some((PathStep::Field(name), below)) => place(name, below),
+                _ => field.to_owned(),
+            });
+        match (&field, &self.key) {
             (None, _) => write!(formatter, "a row of the {} family {found}", self.entity),
             (Some(field), Some(key)) => write!(
                 formatter,
@@ -183,6 +298,7 @@ impl std::fmt::Debug for StoredDataIssue {
             .field("code", &self.code.as_str())
             .field("entity", &self.entity)
             .field("field", &self.field)
+            .field("path", &self.path)
             .field("key", &self.key)
             .finish_non_exhaustive()
     }
@@ -349,9 +465,9 @@ impl FetchedGraph {
             let entity = self.model.entity_by_id(concrete_rows.entity);
             let fetched = concrete_rows.at(location.object);
             let rows = &self.fetch_rows[fetched.fetch as usize];
-            let stored = (0..entity.attributes().count())
+            let stored = (0..entity.field_count())
                 .map(|field| {
-                    rows.stored(&self.model, fetched.row as usize, FieldPosition::new(field))
+                    rows.stored_value(&self.model, fetched.row as usize, FieldPosition::new(field))
                         .map_err(cell_refusal)
                 })
                 .collect::<Result<Vec<_>, _>>();

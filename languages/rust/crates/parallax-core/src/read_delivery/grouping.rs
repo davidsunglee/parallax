@@ -281,7 +281,7 @@ pub(super) fn differing<'m>(
     let concrete = |location: RowLocation| rows(location).concrete(location.row as usize).entity;
     let entity = model.entity_by_id(concrete(left));
     let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);
-    let compared = unlike.map_or(entity.attributes().count(), |_| 0);
+    let compared = unlike.map_or(entity.field_count(), |_| 0);
     let value = |location: RowLocation, field| {
         rows(location)
             .stored_value(model, location.row as usize, field)
@@ -295,7 +295,7 @@ pub(super) fn differing<'m>(
                 .map(FieldPosition::new)
                 .map(|field| {
                     let same = same_stored(&value(left, field)?, &value(right, field)?);
-                    Ok((!same).then(|| entity.field(field).name()))
+                    Ok((!same).then(|| entity.field_at(field).name()))
                 })
                 .filter_map(Result::transpose),
         )

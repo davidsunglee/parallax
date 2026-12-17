@@ -6,8 +6,8 @@ use common::{
 };
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, Database, ErrorKind, InvalidRoot, ScopedDatabase, Snapshot, Value, Version, Wire,
-    WireField, WireQuery,
+    Concurrency, Database, ErrorKind, InvalidRoot, RejectedValue, ScopedDatabase, Snapshot, Value,
+    Version, Wire, WireField, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -391,7 +391,7 @@ async fn a_checked_find_puts_each_root_whose_tag_names_no_concrete_in_its_place(
     let issue = &invalid.issues()[0];
     assert_eq!(
         issue.rejected_value(),
-        Some(&Value::String("bus".to_owned()))
+        Some(RejectedValue::Scalar(&Value::String("bus".to_owned())))
     );
     for printed in [
         format!("{invalid}"),

@@ -31,7 +31,7 @@ use crate::write::{Edit, WireDraft, WriteLicense};
 use arena::ObjectArena;
 
 pub(crate) use arena::{AnyObjectArena, PartialArena};
-pub use wire::{WireField, WireObject};
+pub use wire::{WireField, WireObject, WireValueObject, WireValueObjects};
 
 /// The Wire representation, whose nodes are rows in field order.
 #[derive(Debug, Clone, Copy)]

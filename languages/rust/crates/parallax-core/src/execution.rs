@@ -33,7 +33,7 @@ use crate::unit_work::{
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
-use crate::write_payload::{field_bound, field_value, starting};
+use crate::write_payload::{field_bound, field_document, field_value, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -1046,18 +1046,20 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
     /// Each step's endpoint, where `input` names an As-Of Axis endpoint of
     /// the milestones the steps open, close or address.
     fn temporal_bounds(&self, input: &WriteInput) -> Option<Vec<TemporalBound>> {
-        match *input {
-            WriteInput::Field(field) => self
-                .steps
-                .iter()
-                .map(|step| field_bound(self.entity, step, field))
-                .collect(),
-            WriteInput::Starting => None,
-        }
+        let field = input.field()?;
+        self.steps
+            .iter()
+            .map(|step| field_bound(self.entity, step, field))
+            .collect()
     }
 
     fn native(&self, _: &WriteInput) -> Option<NativeCell> {
         None
+    }
+
+    fn document(&self, input: &WriteInput, row: usize) -> Option<String> {
+        let field = input.field()?;
+        field_document(self.entity, &self.steps[row], field)
     }
 }
 

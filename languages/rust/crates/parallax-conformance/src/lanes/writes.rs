@@ -14,7 +14,9 @@ use parallax::{
     Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, TxnContext, Value, Version,
     Wire, WireDraft, WireQuery, WireRow,
 };
-use parallax_core::{AuthoredFields, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
+use parallax_core::{
+    AuthoredFields, DeferredPayload, StatedKey, WireInput, WriteIntent, judge_keyed,
+};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
 use super::recording::Purpose;
@@ -409,11 +411,11 @@ impl Write {
     fn judged(&self, context: &Context<'_>) -> Result<(), Failure> {
         let entity = context.entity(&self.entity)?;
         let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
-        let assigned: Vec<(String, Value)> = self
+        let assigned: Vec<(String, WireInput)> = self
             .row
             .iter()
             .filter(|(name, _)| *name != self.key)
-            .cloned()
+            .map(|(name, value)| (name.clone(), value.clone().into()))
             .collect();
         let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredFields::ByName(assigned)));
         let intent = match self.mutation {

@@ -2,13 +2,13 @@ use std::any::TypeId;
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, ConversionError, Date, EntityDeclaration, KeySequence, Multiplicity,
-    NestedValueObjectOccurrence, NeutralType, Numeric, PrimaryKeyGeneration, Time, Timestamp, Uuid,
-    Value, ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
-    ValueObjectSource,
+    AttributeDeclaration, ConversionError, Date, Document, EntityDeclaration, FieldValue,
+    KeySequence, Multiplicity, NestedValueObjectOccurrence, NeutralType, Numeric,
+    PrimaryKeyGeneration, Time, Timestamp, Uuid, Value, ValueObjectAttributeDeclaration,
+    ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
 };
 
-use crate::value_object::ValueObject;
+use crate::value_object::{DocumentReader, DocumentWriter, ValueObject};
 
 /// Closes every trait of this module to the types implemented here: each
 /// states a fact core checks, which a downstream implementation could
@@ -29,29 +29,45 @@ pub trait FieldType: sealed::Sealed + Sized {
     #[doc(hidden)]
     const KIND: FieldKind;
 
-    /// How a value of the type crosses the port, for a type a read carries.
+    /// How a value of the type crosses the port.
     #[doc(hidden)]
-    const CODEC: Option<Codec<Self>> = None;
+    const CODEC: Codec<Self>;
 }
 
 /// How values of a field type become managed values and back.
 #[doc(hidden)]
 pub struct Codec<T> {
-    decode: fn(Value) -> Result<T, Option<ConversionError>>,
-    encode: fn(&T) -> Result<Value, ConversionError>,
+    decode: fn(FieldValue) -> Result<T, Option<ConversionError>>,
+    encode: fn(&T) -> Result<FieldValue, ConversionError>,
 }
 
 impl<T> Codec<T> {
     /// The field value `value` holds: `Err(None)` for a value of another
-    /// type, and the conversion's failure for one the field's type cannot
-    /// hold.
-    pub(crate) fn decode(&self, value: Value) -> Result<T, Option<ConversionError>> {
+    /// type or form, and the conversion's failure for one the field's type
+    /// cannot hold.
+    pub(crate) fn decode(&self, value: FieldValue) -> Result<T, Option<ConversionError>> {
         (self.decode)(value)
     }
 
     /// The managed value of `field`, or why Parallax cannot store it.
-    pub(crate) fn encode(&self, field: &T) -> Result<Value, ConversionError> {
+    pub(crate) fn encode(&self, field: &T) -> Result<FieldValue, ConversionError> {
         (self.encode)(field)
+    }
+}
+
+impl<T: ScalarFieldType> Codec<T> {
+    /// The field value the scalar `value` holds, as [`decode`](Self::decode)
+    /// answers.
+    pub(crate) fn decode_scalar(&self, value: Value) -> Result<T, Option<ConversionError>> {
+        self.decode(FieldValue::Scalar(value))
+    }
+
+    /// The managed scalar of a single scalar `field`, or why Parallax
+    /// cannot store it.
+    pub(crate) fn encode_scalar(&self, field: &T) -> Result<Value, ConversionError> {
+        #[expect(clippy::expect_used, reason = "a single scalar field encodes a scalar")]
+        self.encode(field)
+            .map(|value| value.scalar().cloned().expect("a scalar field's value"))
     }
 }
 
@@ -203,27 +219,61 @@ converted_scalars! {
     rust_decimal::Decimal => Numeric, try_into, into;
 }
 
+fn decode_one<T: CarriedScalar>(value: FieldValue) -> Result<T, Option<ConversionError>> {
+    match value {
+        FieldValue::Scalar(value) => T::carried(value),
+        _ => Err(None),
+    }
+}
+
+fn encode_one<T: CarriedScalar>(field: &T) -> Result<FieldValue, ConversionError> {
+    field.managed().map(FieldValue::Scalar)
+}
+
 #[expect(
     clippy::ref_option,
     reason = "a codec encodes every field type through a reference to the field"
 )]
-fn encode_optional<T: CarriedScalar>(field: &Option<T>) -> Result<Value, ConversionError> {
+fn encode_optional<T: CarriedScalar>(field: &Option<T>) -> Result<FieldValue, ConversionError> {
     field
         .as_ref()
         .map_or(Ok(Value::Null), CarriedScalar::managed)
+        .map(FieldValue::Scalar)
 }
 
-fn decode_optional<T: CarriedScalar>(value: Value) -> Result<Option<T>, Option<ConversionError>> {
+fn decode_optional<T: CarriedScalar>(
+    value: FieldValue,
+) -> Result<Option<T>, Option<ConversionError>> {
     match value {
-        Value::Null => Ok(None),
-        value => T::carried(value).map(Some),
+        FieldValue::Scalar(Value::Null) => Ok(None),
+        FieldValue::Scalar(value) => T::carried(value).map(Some),
+        _ => Err(None),
     }
+}
+
+fn decode_many<T: CarriedScalar>(value: FieldValue) -> Result<Vec<T>, Option<ConversionError>> {
+    match value {
+        FieldValue::Scalars(values) => values.into_vec().into_iter().map(T::carried).collect(),
+        _ => Err(None),
+    }
+}
+
+#[expect(
+    clippy::ptr_arg,
+    reason = "a codec encodes every field type through a reference to the field"
+)]
+fn encode_many<T: CarriedScalar>(field: &Vec<T>) -> Result<FieldValue, ConversionError> {
+    field
+        .iter()
+        .map(CarriedScalar::managed)
+        .collect::<Result<_, _>>()
+        .map(FieldValue::Scalars)
 }
 
 const fn one<T: CarriedScalar>() -> Codec<T> {
     Codec {
-        decode: T::carried,
-        encode: T::managed,
+        decode: decode_one::<T>,
+        encode: encode_one::<T>,
     }
 }
 
@@ -231,6 +281,13 @@ const fn optional<T: CarriedScalar>() -> Codec<Option<T>> {
     Codec {
         decode: decode_optional::<T>,
         encode: encode_optional::<T>,
+    }
+}
+
+const fn many<T: CarriedScalar>() -> Codec<Vec<T>> {
+    Codec {
+        decode: decode_many::<T>,
+        encode: encode_many::<T>,
     }
 }
 
@@ -309,7 +366,7 @@ impl Scalar {
 /// Each type, `Option` of it for a nullable attribute, and `Vec` of it for
 /// a collection of its values.
 macro_rules! field_types {
-    ($($field_type:ty => $kind:expr $(=> $one:ident $optional:ident)?),* $(,)?) => {
+    ($($field_type:ty => $kind:expr),* $(,)?) => {
         $(
             impl sealed::Sealed for $field_type {}
             impl sealed::Sealed for Option<$field_type> {}
@@ -329,46 +386,47 @@ macro_rules! field_types {
 
             impl FieldType for $field_type {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
-                $(const CODEC: Option<Codec<Self>> = Some($one::<$field_type>());)?
+                const CODEC: Codec<Self> = one::<$field_type>();
             }
 
             impl FieldType for Option<$field_type> {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
-                $(const CODEC: Option<Codec<Self>> = Some($optional::<$field_type>());)?
+                const CODEC: Codec<Self> = optional::<$field_type>();
             }
 
             impl FieldType for Vec<$field_type> {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
+                const CODEC: Codec<Self> = many::<$field_type>();
             }
         )*
     };
 }
 
 field_types! {
-    bool => Kind::Fixed(NeutralType::Boolean) => one optional,
-    i32 => Kind::Fixed(NeutralType::Int32) => one optional,
-    i64 => Kind::Fixed(NeutralType::Int64) => one optional,
-    f32 => Kind::Fixed(NeutralType::Float32) => one optional,
-    f64 => Kind::Fixed(NeutralType::Float64) => one optional,
-    String => Kind::Fixed(NeutralType::String) => one optional,
+    bool => Kind::Fixed(NeutralType::Boolean),
+    i32 => Kind::Fixed(NeutralType::Int32),
+    i64 => Kind::Fixed(NeutralType::Int64),
+    f32 => Kind::Fixed(NeutralType::Float32),
+    f64 => Kind::Fixed(NeutralType::Float64),
+    String => Kind::Fixed(NeutralType::String),
     // Bytes, which no list of `u8` stands for: core has no 8-bit integer.
-    Vec<u8> => Kind::Fixed(NeutralType::Bytes) => one optional,
-    Timestamp => Kind::Fixed(NeutralType::Timestamp) => one optional,
-    Date => Kind::Fixed(NeutralType::Date) => one optional,
-    Time => Kind::Fixed(NeutralType::Time) => one optional,
-    Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+    Vec<u8> => Kind::Fixed(NeutralType::Bytes),
+    Timestamp => Kind::Fixed(NeutralType::Timestamp),
+    Date => Kind::Fixed(NeutralType::Date),
+    Time => Kind::Fixed(NeutralType::Time),
+    Uuid => Kind::Fixed(NeutralType::Uuid),
 }
 
 #[cfg(feature = "jiff")]
 field_types! {
-    jiff::Timestamp => Kind::Fixed(NeutralType::Timestamp) => one optional,
-    jiff::civil::Date => Kind::Fixed(NeutralType::Date) => one optional,
-    jiff::civil::Time => Kind::Fixed(NeutralType::Time) => one optional,
+    jiff::Timestamp => Kind::Fixed(NeutralType::Timestamp),
+    jiff::civil::Date => Kind::Fixed(NeutralType::Date),
+    jiff::civil::Time => Kind::Fixed(NeutralType::Time),
 }
 
 #[cfg(feature = "uuid")]
 field_types! {
-    uuid::Uuid => Kind::Fixed(NeutralType::Uuid) => one optional,
+    uuid::Uuid => Kind::Fixed(NeutralType::Uuid),
 }
 
 impl<T: ValueObject> sealed::Sealed for T {}
@@ -392,16 +450,78 @@ const fn occurrence<T: ValueObject>(nullable: bool, multiplicity: Multiplicity) 
     })
 }
 
+/// The value object `document` holds: `Err(None)` where its fields are
+/// not the ones `T` declares.
+fn decode_document<T: ValueObject>(document: Document) -> Result<T, Option<ConversionError>> {
+    T::decode(&mut DocumentReader::new(document, T::ATTRIBUTES))
+}
+
+fn encode_document<T: ValueObject>(object: &T) -> Result<Document, ConversionError> {
+    let mut writer = DocumentWriter::default();
+    object.encode(&mut writer);
+    writer.document()
+}
+
 impl<T: ValueObject> FieldType for T {
     const KIND: FieldKind = occurrence::<T>(false, Multiplicity::One);
+    const CODEC: Codec<Self> = Codec {
+        decode: |value| match value {
+            FieldValue::Document(Some(document)) => decode_document(document),
+            _ => Err(None),
+        },
+        encode: |object| {
+            encode_document(object).map(|document| FieldValue::Document(Some(document)))
+        },
+    };
 }
 
 impl<T: ValueObject> FieldType for Option<T> {
     const KIND: FieldKind = occurrence::<T>(true, Multiplicity::One);
+    const CODEC: Codec<Self> = Codec {
+        decode: |value| match value {
+            FieldValue::Document(document) => document.map(decode_document).transpose(),
+            _ => Err(None),
+        },
+        encode: |object| {
+            object
+                .as_ref()
+                .map(encode_document)
+                .transpose()
+                .map(FieldValue::Document)
+        },
+    };
 }
 
 impl<T: ValueObject> FieldType for Vec<T> {
     const KIND: FieldKind = occurrence::<T>(false, Multiplicity::Many);
+    const CODEC: Codec<Self> = Codec {
+        decode: |value| match value {
+            FieldValue::Documents(documents) => documents
+                .into_vec()
+                .into_iter()
+                .map(decode_document)
+                .collect(),
+            _ => Err(None),
+        },
+        encode: |objects| {
+            objects
+                .iter()
+                .map(encode_document)
+                .collect::<Result<_, _>>()
+                .map(FieldValue::Documents)
+        },
+    };
+}
+
+/// How many of a value object's fields of type `T` are scalar attributes,
+/// which its document holds before its nested value objects: one for a
+/// scalar field type, none for a value object's.
+#[must_use]
+pub const fn attribute_count<T: FieldType>() -> usize {
+    match T::KIND {
+        FieldKind::Scalar(_) => 1,
+        FieldKind::ValueObject(_) => 0,
+    }
 }
 
 /// A numeric field type, and the most digits its values hold.
@@ -416,7 +536,7 @@ pub trait NumericFieldType: ScalarFieldType {
 macro_rules! numeric_field_types {
     ($($field_type:ty => $max_precision:expr),* $(,)?) => {
         $(
-            field_types! { $field_type => Kind::Numeric => one optional }
+            field_types! { $field_type => Kind::Numeric }
 
             impl NumericFieldType for $field_type {
                 const MAX_PRECISION: u32 = $max_precision;

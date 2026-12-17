@@ -48,7 +48,8 @@ mod stage {
 }
 
 /// A field's position in its entity: its attribute's place in
-/// [`EntityMetadata::attributes`].
+/// [`EntityMetadata::attributes`], or for a value object occurrence its
+/// place in [`EntityMetadata::value_objects`] after every attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldPosition(usize);
 
@@ -171,6 +172,33 @@ pub struct ValueObjectAttributeMetadata<'m> {
     entity: &'m EntityIdentity,
     path: Vec<&'m Name>,
     attribute: &'m ValueObjectAttributeDeclaration,
+}
+
+/// One field of an entity's rows: a scalar attribute or a value object
+/// occurrence.
+#[derive(Debug, Clone, Copy)]
+pub enum FieldMetadata<'m> {
+    Attribute(AttributeMetadata<'m>),
+    ValueObject(ValueObjectMetadata<'m>),
+}
+
+impl<'m> FieldMetadata<'m> {
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        match self {
+            Self::Attribute(attribute) => attribute.name(),
+            Self::ValueObject(value_object) => value_object.name(),
+        }
+    }
+
+    /// The attribute the field is; none for a value object occurrence.
+    #[must_use]
+    pub fn attribute(&self) -> Option<AttributeMetadata<'m>> {
+        match self {
+            Self::Attribute(attribute) => Some(*attribute),
+            Self::ValueObject(_) => None,
+        }
+    }
 }
 
 /// An As-Of Axis of an entity.
@@ -555,10 +583,58 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         ModelLocation::Entity(self.identity().clone())
     }
 
-    /// The attribute at `field` among [`attributes`](Self::attributes).
+    /// The attribute at `field` among [`attributes`](Self::attributes),
+    /// a position below their count.
     #[must_use]
     pub fn field(&self, field: FieldPosition) -> AttributeMetadata<'m> {
         self.attribute_metadata(self.data().attributes[field.index()])
+    }
+
+    /// How many fields the entity's rows hold: every attribute, then every
+    /// value object occurrence.
+    #[must_use]
+    pub fn field_count(&self) -> usize {
+        self.data().attributes.len() + self.data().value_objects.len()
+    }
+
+    /// Every field of the entity's rows, in field order: its attributes,
+    /// then its value object occurrences.
+    pub fn fields(&self) -> impl Iterator<Item = FieldMetadata<'m>> + use<'m, S> {
+        self.attributes()
+            .map(FieldMetadata::Attribute)
+            .chain(self.value_objects().map(FieldMetadata::ValueObject))
+    }
+
+    /// The field at `field`, a position below [`field_count`](Self::field_count).
+    #[must_use]
+    pub fn field_at(&self, field: FieldPosition) -> FieldMetadata<'m> {
+        let attributes = self.data().attributes.len();
+        match field.index().checked_sub(attributes) {
+            None => FieldMetadata::Attribute(self.field(field)),
+            Some(index) => FieldMetadata::ValueObject(ValueObjectMetadata {
+                model: self.model,
+                id: self.data().value_objects[index],
+            }),
+        }
+    }
+
+    /// The attribute at `field`; none where the field is a value object
+    /// occurrence.
+    #[must_use]
+    pub fn attribute_at(&self, field: FieldPosition) -> Option<AttributeMetadata<'m>> {
+        (field.index() < self.data().attributes.len()).then(|| self.field(field))
+    }
+
+    /// The position of the field of this name the entity has, its own or
+    /// inherited: an attribute's, or a value object occurrence's.
+    pub(crate) fn any_field_named(&self, name: &str) -> Option<FieldPosition> {
+        self.field_named(name).or_else(|| {
+            self.data()
+                .value_objects
+                .iter()
+                .position(|&id| self.model.value_object(id).name == name)
+                .map(|index| FieldPosition::new(self.data().attributes.len() + index))
+        })
     }
 
     /// The entity of `id` in this entity's model.

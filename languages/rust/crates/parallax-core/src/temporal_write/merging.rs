@@ -3,7 +3,7 @@
 
 use crate::model::{EntityMetadata, FieldPosition};
 use crate::temporal_read::{TemporalInterval, TemporalIntervals, is_endpoint};
-use crate::value::{EntityRow, Value};
+use crate::value::{EntityRow, FieldValue};
 
 /// One row a write produces for its object, complete and stamped: a piece
 /// of the predecessor at `reached` among the write's reached predecessors,
@@ -65,10 +65,15 @@ fn continues(entity: EntityMetadata<'_>, previous: &Produced, next: &Produced) -
 /// The value `row` stores for each field of `entity` beside its key and
 /// endpoints, in field order; none where one is not known until the
 /// database writes it, as a field an insertion left to its default.
-fn known<'r>(entity: EntityMetadata<'_>, row: &'r EntityRow) -> Option<Vec<&'r Value>> {
-    (0..entity.attributes().count())
+fn known<'r>(entity: EntityMetadata<'_>, row: &'r EntityRow) -> Option<Vec<&'r FieldValue>> {
+    (0..entity.field_count())
         .map(FieldPosition::new)
-        .filter(|&field| !entity.field(field).is_primary_key() && !is_endpoint(entity, field))
+        .filter(|&field| {
+            !entity
+                .attribute_at(field)
+                .is_some_and(|attribute| attribute.is_primary_key())
+                && !is_endpoint(entity, field)
+        })
         .map(|field| row.get(field))
         .collect()
 }
