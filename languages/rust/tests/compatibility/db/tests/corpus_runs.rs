@@ -867,6 +867,95 @@ fn check_claimed_runs(prefix: &str) {
     assert!(graded > 0, "the claim selects a case");
 }
 
+/// What the candidate claim adds to the committed one: the modules and
+/// feature tag shared-document storage needs.
+const LAYOUT_CANDIDATE: [&str; 4] = [
+    "m-document-codec",
+    "m-storage-layout",
+    "m-value-object",
+    "document-layout",
+];
+
+/// The committed binding page with `claimed` struck from its manifest's
+/// unclaimed list.
+fn candidate_page(root: &Path, claimed: &[&str]) -> String {
+    let page = fs::read_to_string(root.join("languages/rust/spec/rust.md")).unwrap();
+    claimed.iter().fold(page, |page, claimed| {
+        let quoted = format!("\"{claimed}\"");
+        let struck = [
+            format!("{quoted}, "),
+            format!(", {quoted}"),
+            format!("{quoted},"),
+        ]
+        .into_iter()
+        .find(|spelling| page.contains(spelling.as_str()))
+        .unwrap_or_else(|| panic!("the manifest leaves {claimed} unclaimed nowhere"));
+        page.replacen(&struck, "", 1)
+    })
+}
+
+/// The withheld cases the candidate claim adds, each graded as the run
+/// sweep grades a claimed case: fixtures and corruption written through
+/// the setup model's placement, table state read back through it, and each
+/// classified root's issues with their member and Object Key.
+#[test]
+fn the_layout_candidate_runs_its_withheld_cases_as_they_state() {
+    let root = root();
+    let committed = claim::capabilities(&Adapter::load(&root).unwrap());
+    let adapter = Adapter::candidate(&root, &candidate_page(&root, &LAYOUT_CANDIDATE))
+        .unwrap()
+        .with_provisioner(provisioner());
+    let candidate = claim::capabilities(&adapter);
+    let failures: Vec<String> = LAYOUT_CASES
+        .iter()
+        .filter_map(|name| {
+            let path = root.join(format!("core/compatibility/cases/{name}.yaml"));
+            let case = parse_yaml(&fs::read_to_string(&path).unwrap()).unwrap();
+            assert!(
+                !claim::claims(&committed, "run", "postgres", &case)
+                    && claim::claims(&candidate, "run", "postgres", &case),
+                "{name} is withheld by the committed claim alone"
+            );
+            let envelope = parse_json(&adapter.run(&path, "pg-full").unwrap().to_json()).unwrap();
+            let found = match text(get(&envelope, "status")) {
+                "ok" => disagreements(&path, &case, &envelope),
+                status => vec![format!(
+                    "{status} {:?}",
+                    sequence(get(&envelope, "diagnostics"))
+                        .first()
+                        .and_then(|diagnostic| get(diagnostic, "message"))
+                )],
+            };
+            (!found.is_empty()).then(|| format!("{name}: {}", found.join("; ")))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} cases disagree:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// The cases [`the_layout_candidate_runs_its_withheld_cases_as_they_state`]
+/// grades.
+const LAYOUT_CASES: [&str; 14] = [
+    "m-inheritance-123-document-layout-tph-broad-read",
+    "m-inheritance-125-document-layout-tph-partial-applicability",
+    "m-inheritance-126-document-layout-tpcs-union-read",
+    "m-inheritance-128-document-layout-tpcs-write",
+    "m-inheritance-137-tpcs-union-vo-placeholder",
+    "m-inheritance-139-scalar-collection-tph-read-layout-twin-columns",
+    "m-storage-layout-025-valid-read-layout-twin-columns",
+    "m-storage-layout-026-valid-read-layout-twin-document",
+    "m-storage-layout-027-classified-read-layout-twin-columns",
+    "m-storage-layout-028-classified-read-layout-twin-document",
+    "m-storage-layout-035-scalar-collection-read-layout-twin-columns",
+    "m-storage-layout-036-scalar-collection-read-layout-twin-document",
+    "m-storage-layout-039-scalar-collection-classified-read-layout-twin-columns",
+    "m-storage-layout-040-scalar-collection-classified-read-layout-twin-document",
+];
+
 /// A replay of the case whose file name starts with `prefix`, reporting
 /// `error` under `round` and `node` and every other stated step answering
 /// cleanly.

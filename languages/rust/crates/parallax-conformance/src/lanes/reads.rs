@@ -5,7 +5,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use parallax::{
-    InvalidRoot, Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
+    AttributeMetadata, DomainModel, InvalidRoot, Node, Readable, StoredDataIssue,
+    TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
@@ -90,7 +91,7 @@ impl Context<'_> {
                 )?,
             )]);
         }
-        let issues = stored_data_issues(&roots);
+        let issues = stored_data_issues(&self.model, &roots);
         Ok(std::iter::once(("graph", self.graph(target, &roots)?))
             .chain(
                 (!issues.is_empty()).then_some(("storedDataIssues", JsonValue::Sequence(issues))),
@@ -432,21 +433,43 @@ impl Delivery {
 }
 
 /// The `storedDataIssues` observation of `roots`: for each invalid root, its
-/// ordinal and its issues' codes and entities.
-fn stored_data_issues(roots: &[Result<Node<Wire>, InvalidRoot>]) -> Vec<JsonValue> {
+/// ordinal and its distinct issues, each by its code, entity, member and
+/// Object Key, in code, member and entity order.
+fn stored_data_issues(
+    model: &DomainModel,
+    roots: &[Result<Node<Wire>, InvalidRoot>],
+) -> Vec<JsonValue> {
     roots
         .iter()
         .enumerate()
         .filter_map(|(ordinal, root)| root.as_ref().err().map(|invalid| (ordinal, invalid)))
         .map(|(ordinal, invalid)| {
-            let issues = invalid
+            let mut issues: Vec<(&str, Option<String>, String, Option<JsonValue>)> = invalid
                 .issues()
                 .iter()
                 .map(|issue| {
-                    object([
-                        ("code", JsonValue::String(issue.code().to_owned())),
-                        ("entity", JsonValue::String(issue.entity().to_string())),
-                    ])
+                    let entity = issue.entity().to_string();
+                    let member = issue.field().map(|field| format!("{entity}.{field}"));
+                    (issue.code(), member, entity, object_key(model, issue))
+                })
+                .collect();
+            issues.sort_by(|left, right| {
+                (left.0, &left.1, &left.2).cmp(&(right.0, &right.1, &right.2))
+            });
+            issues.dedup();
+            let issues = issues
+                .into_iter()
+                .map(|(code, member, entity, key)| {
+                    object(
+                        [
+                            ("code", Some(JsonValue::String(code.to_owned()))),
+                            ("entity", Some(JsonValue::String(entity))),
+                            ("member", member.map(JsonValue::String)),
+                            ("objectKey", key),
+                        ]
+                        .into_iter()
+                        .filter_map(|(name, value)| value.map(|value| (name, value))),
+                    )
                 })
                 .collect();
             object([
@@ -455,6 +478,23 @@ fn stored_data_issues(roots: &[Result<Node<Wire>, InvalidRoot>]) -> Vec<JsonValu
             ])
         })
         .collect()
+}
+
+/// The Object Key of the object `issue` affects, `{entity, key}` with each
+/// primary-key value by its attribute's name: none where its key did not
+/// decode.
+fn object_key(model: &DomainModel, issue: &StoredDataIssue) -> Option<JsonValue> {
+    let values = issue.key()?;
+    let entity = model.entity(issue.entity())?;
+    let key = entity
+        .attributes()
+        .filter(AttributeMetadata::is_primary_key)
+        .zip(values)
+        .map(|(attribute, value)| (attribute.name().to_owned(), wire::literal(value)));
+    Some(object([
+        ("entity", JsonValue::String(issue.entity().to_string())),
+        ("key", object(key)),
+    ]))
 }
 
 /// Where one root of a milestone-set read stands: its own start on each

@@ -57,6 +57,12 @@ impl Profile {
     }
 }
 
+/// The binding page whose manifest narrows the claim, beneath the root.
+const BINDING_PAGE: &str = "languages/rust/spec/rust.md";
+
+/// The slice catalog the manifest narrows, beneath the root.
+const SLICE_CATALOG: &str = "core/spec/slices.md";
+
 /// The profiles `run` answers under.
 const PROFILES: [Profile; 1] = [Profile {
     name: "pg-full",
@@ -82,14 +88,24 @@ impl Adapter {
     /// [`ClaimError`] when either page is unreadable or yields no claim.
     pub fn load(root: impl AsRef<Path>) -> Result<Self, ClaimError> {
         let root = root.as_ref();
-        let page = |path: &str| {
-            fs::read_to_string(root.join(path))
-                .map_err(|error| ClaimError::unreadable(path, &error))
-        };
-        let claim = Claim::effective(
-            &page("core/spec/slices.md")?,
-            &page("languages/rust/spec/rust.md")?,
-        )?;
+        let binding = fs::read_to_string(root.join(BINDING_PAGE))
+            .map_err(|error| ClaimError::unreadable(BINDING_PAGE, &error))?;
+        Self::candidate(root, &binding)
+    }
+
+    /// The adapter whose claim the binding page `binding`, a candidate for
+    /// `languages/rust/spec/rust.md`, derives from `core/spec/slices.md`
+    /// beneath `root`: a claim graded before the page states it.
+    ///
+    /// # Errors
+    ///
+    /// [`ClaimError`] when the slice catalog is unreadable or the pages
+    /// yield no claim.
+    pub fn candidate(root: impl AsRef<Path>, binding: &str) -> Result<Self, ClaimError> {
+        let root = root.as_ref();
+        let slices = fs::read_to_string(root.join(SLICE_CATALOG))
+            .map_err(|error| ClaimError::unreadable(SLICE_CATALOG, &error))?;
+        let claim = Claim::effective(&slices, binding)?;
         Ok(Self {
             root: root
                 .canonicalize()
