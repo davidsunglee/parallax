@@ -260,15 +260,15 @@ impl FetchRows {
         self.fetched_row(model, row).stored(field)
     }
 
-    /// What the row at `row` holds for `field`, an axis end as a bound,
-    /// read as its concrete declares it and validated no further.
-    fn stored_value(
+    /// What the row at `row` holds for each field, in field order, an axis
+    /// end as a bound, read as its concrete declares it and validated no
+    /// further.
+    fn stored_values(
         &self,
         model: &DomainModel,
         row: usize,
-        field: FieldPosition,
-    ) -> Result<FetchedCell, CellError> {
-        self.fetched_row(model, row).stored_value(field)
+    ) -> Result<Box<[FetchedCell]>, CellError> {
+        self.fetched_row(model, row).stored_values()
     }
 }
 

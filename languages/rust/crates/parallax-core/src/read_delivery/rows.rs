@@ -189,14 +189,22 @@ impl<'f> FetchedRow<'f> {
         self.row.value(self.cells[field.index()], neutral_type)
     }
 
-    /// What the row's cell holds for `field`, an axis end as a bound,
+    /// What the row's cells hold for each field, in field order, an axis
+    /// end as a bound and a document-resident field as its JSON text,
     /// validated no further: what two observations of one logical row are
     /// compared by.
-    pub(super) fn stored_value(&self, field: FieldPosition) -> Result<FetchedCell, CellError> {
-        match resident(self.entity, field) {
-            Some(((shape, _), index)) => self.resident_cell(field, shape.fields()[index].name()),
-            None => stored_cell(self.row, self.cells[field.index()], (self.entity, field)),
-        }
+    pub(super) fn stored_values(&self) -> Result<Box<[FetchedCell]>, CellError> {
+        let texts = self.resident_texts()?;
+        (0..self.cells.len())
+            .map(FieldPosition::new)
+            .map(|field| match resident(self.entity, field) {
+                Some((_, index)) => {
+                    let text = texts.as_ref().and_then(|texts| texts[index]);
+                    Ok(FetchedCell::Json(text.map(Into::into)))
+                }
+                None => stored_cell(self.row, self.cells[field.index()], (self.entity, field)),
+            })
+            .collect()
     }
 
     /// The end `field` holds, where it is one an axis admits.
@@ -279,7 +287,7 @@ impl<'f> FetchedRow<'f> {
     /// Whether the provider reads every field's stored value, so that the
     /// row compares with another observation of its logical row.
     pub(super) fn readable(&self) -> bool {
-        (0..self.cells.len()).all(|field| self.stored_value(FieldPosition::new(field)).is_ok())
+        self.stored_values().is_ok()
     }
 }
 

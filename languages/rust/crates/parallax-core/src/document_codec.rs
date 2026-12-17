@@ -7,7 +7,7 @@
 mod decode;
 mod encode;
 
-pub(crate) use decode::{member, same_json};
+pub(crate) use decode::same_json;
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
@@ -236,6 +236,14 @@ impl DocumentShape {
     /// its path from the document's root, in the shape's field order.
     pub(crate) fn decode(&self, text: &str) -> Option<Result<Document, Vec<Finding>>> {
         decode::shared(self, text)
+    }
+
+    /// The JSON text each of this shape's fields holds in the object
+    /// `text`, in the shape's field order, validated no further: a field's
+    /// last where the object repeats its key, none where it holds none.
+    /// None where `text` is no JSON object.
+    pub(crate) fn members<'t>(&self, text: &'t str) -> Option<Box<[Option<&'t str>]>> {
+        decode::members(self, text)
     }
 
     /// The JSON object holding each of `fields`, a field of this shape by

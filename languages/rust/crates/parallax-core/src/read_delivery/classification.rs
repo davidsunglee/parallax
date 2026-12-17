@@ -51,6 +51,17 @@ pub(super) enum StoredDataIssueCode {
 }
 
 impl StoredDataIssueCode {
+    /// The code a document finding of `kind` is published as.
+    fn found_in_document(kind: FindingKind) -> Self {
+        match kind {
+            FindingKind::RequiredMemberAbsent => Self::RequiredMemberAbsent,
+            FindingKind::RequiredMemberNull => Self::RequiredMemberNull,
+            FindingKind::OneWrongKind => Self::OneWrongKind,
+            FindingKind::ManyWrongKind => Self::ManyWrongKind,
+            FindingKind::LeafUndecodable => Self::LeafUndecodable,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::AttributeNull => "stored-data-attribute-null",
@@ -139,13 +150,8 @@ impl StoredDataIssue {
         key: Option<Arc<[Value]>>,
         finding: Finding,
     ) -> Self {
-        let code = match finding.kind {
-            FindingKind::RequiredMemberAbsent => StoredDataIssueCode::RequiredMemberAbsent,
-            FindingKind::RequiredMemberNull => StoredDataIssueCode::RequiredMemberNull,
-            FindingKind::OneWrongKind => StoredDataIssueCode::OneWrongKind,
-            FindingKind::ManyWrongKind => StoredDataIssueCode::ManyWrongKind,
-            FindingKind::LeafUndecodable => StoredDataIssueCode::LeafUndecodable,
-        };
+        let code = StoredDataIssueCode::found_in_document(finding.kind);
+        let rejected = Rejected::found(finding.rejected);
         let path: Arc<[PathStep]> =
             std::iter::once(PathStep::Field(entity.field_at(field).name().into()))
                 .chain(finding.path)
@@ -164,11 +170,34 @@ impl StoredDataIssue {
             field: Some(field.into()),
             path,
             key,
-            rejected: Some(match finding.rejected {
-                crate::document_codec::Rejected::Json(text) => Rejected::Json(text),
-                crate::document_codec::Rejected::Null => Rejected::Scalar(Value::Null),
-                crate::document_codec::Rejected::Missing => Rejected::Missing,
-            }),
+            rejected: Some(rejected),
+        }
+    }
+
+    /// The issue `finding` reports of the stored value of the scalar
+    /// `field`, which the shared document of a row of `entity` whose key
+    /// values are `key` holds: what its own column would report, a missing
+    /// or null value as the field's null, placed by the field alone, with
+    /// the stored value the finding rejected.
+    pub(super) fn resident_scalar(
+        entity: EntityMetadata<'_>,
+        field: FieldPosition,
+        key: Option<Arc<[Value]>>,
+        finding: Finding,
+    ) -> Self {
+        let code = match finding.kind {
+            FindingKind::RequiredMemberAbsent | FindingKind::RequiredMemberNull => {
+                StoredDataIssueCode::AttributeNull
+            }
+            kind => StoredDataIssueCode::found_in_document(kind),
+        };
+        Self {
+            code,
+            entity: entity.identity().clone(),
+            field: Some(entity.field_at(field).name().into()),
+            path: Arc::new([]),
+            key,
+            rejected: Some(Rejected::found(finding.rejected)),
         }
     }
 
@@ -262,6 +291,17 @@ pub(super) enum Rejected {
     Scalar(Value),
     Json(Box<str>),
     Missing,
+}
+
+impl Rejected {
+    /// The evidence of the stored value a document finding rejected.
+    fn found(rejected: crate::document_codec::Rejected) -> Self {
+        match rejected {
+            crate::document_codec::Rejected::Json(text) => Self::Json(text),
+            crate::document_codec::Rejected::Null => Self::Scalar(Value::Null),
+            crate::document_codec::Rejected::Missing => Self::Missing,
+        }
+    }
 }
 
 /// What the issue found, spelling no stored value.
@@ -465,14 +505,11 @@ impl FetchedGraph {
             let entity = self.model.entity_by_id(concrete_rows.entity);
             let fetched = concrete_rows.at(location.object);
             let rows = &self.fetch_rows[fetched.fetch as usize];
-            let stored = (0..entity.field_count())
-                .map(|field| {
-                    rows.stored_value(&self.model, fetched.row as usize, FieldPosition::new(field))
-                        .map_err(cell_refusal)
-                })
-                .collect::<Result<Vec<_>, _>>();
+            let stored = rows
+                .stored_values(&self.model, fetched.row as usize)
+                .map_err(cell_refusal)?;
             ordered.push((
-                format!("{} {:?}", entity.identity(), stored?),
+                format!("{} {stored:?}", entity.identity()),
                 fetched.fetch,
                 fetched.row,
             ));

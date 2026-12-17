@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use crate::document_codec::{Finding, PathStep, member};
+use crate::document_codec::{Finding, PathStep};
 use crate::error::Error;
 use crate::model::{DocumentShape, EntityMetadata, FieldForm, FieldPosition, FieldShape};
 use crate::neutral_type::NeutralType;
 use crate::port::CellError;
-use crate::value::{Document, FetchedCell, FieldValue, Value};
+use crate::value::{Document, FieldValue, Value};
 
 use super::StoredDataIssue;
 use super::rows::{FetchedRow, cell_refusal};
@@ -175,7 +175,8 @@ impl<'f> FetchedRow<'f> {
     }
 
     /// The issue `finding`, at its path from the shared document's root,
-    /// reports, and the field the path's first step names.
+    /// reports, and the field the path's first step names: a scalar field's
+    /// as its own column would report it.
     fn resident_issue(
         &self,
         (shape, fields): Shared<'f>,
@@ -188,28 +189,32 @@ impl<'f> FetchedRow<'f> {
             .fields()
             .iter()
             .position(|field| matches!(first, PathStep::Field(name) if **name == *field.name()));
-        let field = fields[index.unwrap_or_else(|| unreachable!("a declared name"))];
+        let index = index.unwrap_or_else(|| unreachable!("a declared name"));
+        let field = fields[index];
         let finding = Finding {
             kind: finding.kind,
             path: below.into(),
             rejected: finding.rejected,
         };
-        (
-            field,
-            StoredDataIssue::document(self.entity, field, key, finding),
-        )
+        let issue = if matches!(shape.fields()[index].form(), FieldForm::Scalar(_)) {
+            StoredDataIssue::resident_scalar(self.entity, field, key, finding)
+        } else {
+            StoredDataIssue::document(self.entity, field, key, finding)
+        };
+        (field, issue)
     }
 
-    /// What the row's shared document holds for the resident `field`, as
-    /// its JSON text, validated no further.
-    pub(super) fn resident_cell(
-        &self,
-        field: FieldPosition,
-        key: &str,
-    ) -> Result<FetchedCell, CellError> {
-        let text = self.document_text(field)?;
-        Ok(FetchedCell::Json(
-            text.and_then(|text| member(text, key)).map(Into::into),
-        ))
+    /// The JSON text the row's shared document holds for each of its
+    /// fields, in the document's field order, validated no further: none
+    /// for a field it holds no key for. None where the row holds no
+    /// document, its document is no object, or the entity's rows lay no
+    /// field out in one.
+    pub(super) fn resident_texts(&self) -> Result<Option<Box<[Option<&'f str>]>>, CellError> {
+        let Some((shape, fields)) = shared(self.entity).filter(|(_, fields)| !fields.is_empty())
+        else {
+            return Ok(None);
+        };
+        let text = self.document_text(fields[0])?;
+        Ok(text.and_then(|text| shape.members(text)))
     }
 }

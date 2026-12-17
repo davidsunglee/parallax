@@ -63,19 +63,21 @@ pub(super) fn shared(shape: &DocumentShape, text: &str) -> Option<Result<Documen
     complete.then_some(outcome)
 }
 
-/// The text of the value the object `text` holds under `key`, its last
-/// where it repeats the key; none where it holds none, or `text` is no
-/// object.
-pub(crate) fn member<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+/// The text of the value the object `text` holds under each of `shape`'s
+/// fields' names, in the shape's field order, read in one pass: a field's
+/// last where the object repeats its key, none where it holds none. None
+/// where `text` is no object.
+pub(super) fn members<'t>(shape: &DocumentShape, text: &'t str) -> Option<Box<[Option<&'t str>]>> {
+    let fields = shape.fields();
+    let mut found = vec![None; fields.len()];
     let mut scanner = Scanner::new(text);
-    let mut found = None;
     let walked = scanner.members(|name, scanner| {
         let value = scanner.skip_value();
-        if name == key {
-            found = Some(value);
+        if let Some(index) = fields.iter().position(|field| field.name() == name) {
+            found[index] = Some(value);
         }
     });
-    walked.ok().and(found)
+    walked.ok().map(|()| found.into())
 }
 
 /// One decoding's findings, and the path of the position it reads, each
