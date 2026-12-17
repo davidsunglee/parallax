@@ -58,19 +58,19 @@ fn column_type(neutral_type: NeutralType, max_length: Option<u32>) -> String {
     }
 }
 
-/// The definition of `column`, which holds a scalar.
+/// The definition of `column`: a scalar's, or a structured document's as
+/// `jsonb`.
 fn column(column: &Column) -> String {
-    let ColumnType::Scalar {
-        neutral_type,
-        max_length,
-    } = column.data_type()
-    else {
-        failed("the fixture generates only scalar columns", column.name())
+    let data_type = match column.data_type() {
+        ColumnType::Scalar {
+            neutral_type,
+            max_length,
+        } => column_type(neutral_type, max_length),
+        ColumnType::Document => "jsonb".to_owned(),
     };
     format!(
-        "{} {}{}",
+        "{} {data_type}{}",
         quote(column.name()),
-        column_type(neutral_type, max_length),
         if column.nullable() { "" } else { " not null" },
     )
 }

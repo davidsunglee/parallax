@@ -178,6 +178,53 @@ impl<'r> FromSql<'r> for Encoded<'r> {
     }
 }
 
+/// Postgres's version of the binary `jsonb` format: the one byte before the
+/// JSON text.
+const JSONB_VERSION: u8 = 1;
+
+/// A structured column's JSON text, none for a whole JSON null, which
+/// holds no document as SQL NULL does: `jsonb` behind its version byte, or
+/// `json` as it is.
+pub(super) struct Json<'r>(pub(super) Option<&'r str>);
+
+impl<'r> FromSql<'r> for Json<'r> {
+    fn from_sql(ty: &Type, raw: &'r [u8]) -> Result<Self, Failure> {
+        let text = if *ty == Type::JSONB {
+            match raw.split_first() {
+                Some((&JSONB_VERSION, text)) => text,
+                _ => return Err("a jsonb cell of an unknown binary version".into()),
+            }
+        } else {
+            raw
+        };
+        let text = std::str::from_utf8(text)?;
+        Ok(Self((text.trim() != "null").then_some(text)))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSONB || *ty == Type::JSON
+    }
+}
+
+/// A document's JSON text, `jsonb` behind its version byte or `json` as it
+/// is, or SQL NULL for none, refusing a parameter of another type.
+pub(super) fn put_json(
+    text: Option<&str>,
+    ty: &Type,
+    out: &mut BytesMut,
+) -> Result<IsNull, Failure> {
+    let Some(text) = text else {
+        return Ok(IsNull::Yes);
+    };
+    if *ty == Type::JSONB {
+        out.put_u8(JSONB_VERSION);
+    } else {
+        expect(ty, &Type::JSON)?;
+    }
+    out.put_slice(text.as_bytes());
+    Ok(IsNull::No)
+}
+
 /// `cell` as the server encoded it, refusing a parameter of another type.
 pub(super) fn put_native(
     cell: &NativeCell,

@@ -125,6 +125,14 @@ impl ResultSetRow for Cells {
         ))
     }
 
+    fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::String,
+            "not a value of the type",
+        ))
+    }
+
     fn native(&self, _: usize) -> Option<NativeCell> {
         None
     }

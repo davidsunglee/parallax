@@ -175,6 +175,14 @@ pub trait ResultSetRow: Send + Sync {
     /// as the dialect's negative infinity.
     fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError>;
 
+    /// The cell at `column`, a structured column, as its JSON text: none for
+    /// SQL NULL and for a whole JSON null alike, which hold no document.
+    ///
+    /// # Errors
+    ///
+    /// When the cell is no JSON document.
+    fn json(&self, column: usize) -> Result<Option<&str>, CellError>;
+
     /// The cell at `column` as the adapter fetched it, undecoded; none for a
     /// null, or where the adapter keeps no undecoded form.
     fn native(&self, column: usize) -> Option<NativeCell>;
@@ -257,6 +265,12 @@ pub enum Bind {
     /// field's type, which the adapter that fetched it binds back as it
     /// fetched it.
     Native(NativeCell),
+    /// One structured column's document as JSON text, none for SQL NULL.
+    Json(Option<String>),
+    /// Documents in order, one for each row a statement carries, each as
+    /// JSON text or none for SQL NULL, which the adapter binds as one array
+    /// of its dialect's documents.
+    JsonArray(Vec<Option<String>>),
 }
 
 /// What releasing a connection established.

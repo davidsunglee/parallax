@@ -145,7 +145,8 @@ fn carried(statement: &Statement) -> usize {
         .filter_map(|bind| match bind {
             Bind::Array(_, values) => Some(values.len()),
             Bind::TemporalBounds(bounds) => Some(bounds.len()),
-            Bind::Scalar(_) | Bind::TemporalBound(_) | Bind::Native(_) => None,
+            Bind::JsonArray(texts) => Some(texts.len()),
+            Bind::Scalar(_) | Bind::TemporalBound(_) | Bind::Native(_) | Bind::Json(_) => None,
         })
         .max()
         .unwrap_or(1)
@@ -285,6 +286,14 @@ impl ResultSetRow for AnsweredRow {
                 "the stand-in answered no axis end",
             )),
         }
+    }
+
+    fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::String,
+            "the stand-in answers no document",
+        ))
     }
 
     fn native(&self, _: usize) -> Option<NativeCell> {

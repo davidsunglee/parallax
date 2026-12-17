@@ -38,6 +38,10 @@ impl ResultSetRow for Row {
         ))
     }
 
+    fn json(&self, _: usize) -> Result<Option<&str>, CellError> {
+        Ok(None)
+    }
+
     fn native(&self, _: usize) -> Option<NativeCell> {
         None
     }
