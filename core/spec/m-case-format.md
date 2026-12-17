@@ -1806,7 +1806,7 @@ atomically as one whole document):
   absent (or null) at any depth.
 - `write-required-value-object-missing` — a required `one` value object is absent
   (or null) at any depth, or a `many` occurrence is present as an explicit null. An
-  **absent** `many` is not a violation: `Missing` and the empty array are one
+  **absent** `many` is not a violation: a missing key and the empty array are one
   logical zero state, so an unnamed `many` occurrence stores `[]`
   (`m-value-object`, `m-document-codec`).
 - `write-value-type-mismatch` — a Value Object occurrence has the wrong

@@ -1,8 +1,8 @@
-# A change-free Value Object edit leaves an unassigned optional weight present as
-# explicit null while deriving a distinct value, preserves application-owned auxiliary
-# state behind a read-only property by shallow identity with independent bindings,
-# invokes no assignment hook, drops a warm declared cache, and leaves source and
-# occurrence unchanged.
+# A change-free Value Object edit leaves an unassigned optional weight authored as
+# null with no value, as one left out has, while deriving a distinct value,
+# preserves application-owned auxiliary state behind a read-only property by
+# shallow identity with independent bindings, invokes no assignment hook, drops a
+# warm declared cache, and leaves source and occurrence unchanged.
 model: models/note.yaml
 tags: [m-edit, m-value-object, slice-snapshot-1]
 shape: edit

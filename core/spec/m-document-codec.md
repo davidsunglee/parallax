@@ -189,7 +189,7 @@ kind contradicts the member it names. The pairing is exclusive both ways and
 whatever the patch carries: a whole occurrence is written only through
 `SetValueObject` — its JSON null included — and a leaf only through `SetScalar`, so a
 `SetScalar` naming an occurrence is refused even when its presence is
-`ExplicitNull` or `Missing`. What a patch *carries* stays the caller's: removing
+`Absent`. What a patch *carries* stays the caller's: removing
 a required member's key, writing JSON null over it, or assigning an occurrence a
 document of some other shape all produce a document the same shape then reads
 back as invalid stored data, and nothing here refuses them.
