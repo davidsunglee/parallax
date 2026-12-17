@@ -2,14 +2,14 @@ use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
-use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate};
+use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate, Quantifier};
 use crate::value::{FetchedCell, Value};
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
     EntityReference, Multiplicity, NullPlacement, PrimaryKeyGeneration, RelationshipDeclaration,
-    SortDirection, ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
-    ValueObjectSource, form_model,
+    SortDirection, SubtypeSelection, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
+    ValueObjectOccurrence, ValueObjectSource, form_model,
 };
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
@@ -308,6 +308,57 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
 }
 
 #[test]
+fn a_scalar_element_has_no_field_and_is_no_entity_to_narrow() {
+    let model = model();
+    let tagged = model.entity(&TAGGED).unwrap();
+    let within_a_tag = |condition| {
+        ReadPlan::new(
+            tagged,
+            ObjectQuery::filtered(Predicate::Quantified {
+                quantifier: Quantifier::Any,
+                path: Path::parse("Tagged.tags").unwrap(),
+                condition: Some(Box::new(condition)),
+            }),
+        )
+        .unwrap_err()
+        .code()
+    };
+    assert_eq!(
+        within_a_tag(Predicate::NullCheck {
+            subject: Path::parse("length").unwrap(),
+            is_null: true,
+        }),
+        "predicate-subject-outside-scope"
+    );
+    assert_eq!(
+        within_a_tag(Predicate::Narrow {
+            path: None,
+            selection: SubtypeSelection {
+                alternatives: vec!["Tagged".to_owned()],
+            },
+            operand: Box::new(Predicate::Constant(true)),
+        }),
+        "predicate-subject-outside-scope"
+    );
+    assert_eq!(
+        planned(
+            &model,
+            ObjectQuery::filtered(Predicate::Narrow {
+                path: Some(Path::field("note")),
+                selection: SubtypeSelection {
+                    alternatives: vec!["Wallet".to_owned()],
+                },
+                operand: Box::new(Predicate::Constant(true)),
+            }),
+        )
+        .unwrap_err()
+        .code(),
+        "path-target-kind-mismatch",
+        "a narrowing's path reaches a related entity"
+    );
+}
+
+#[test]
 fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
     let model = model();
     let between = |lower: i64, upper: i64| {
@@ -388,6 +439,31 @@ fn orders() -> DomainModel {
             )]),
     ])
     .unwrap()
+}
+
+#[test]
+fn a_value_object_s_field_is_one_it_declares_and_orders_no_read() {
+    let model = orders();
+    let shipment = model.entity(&SHIPMENT).unwrap();
+    let code = |query| ReadPlan::new(shipment, query).unwrap_err().code();
+    assert_eq!(
+        code(ObjectQuery::filtered(Predicate::NullCheck {
+            subject: Path::parse("Shipment.address.zip").unwrap(),
+            is_null: true,
+        })),
+        "path-unknown-member"
+    );
+    assert_eq!(
+        code(ObjectQuery {
+            order_by: vec![SortKey {
+                attribute: Path::parse("Shipment.address.city").unwrap(),
+                direction: SortDirection::Ascending,
+                nulls: NullPlacement::NullsLast,
+            }],
+            ..ObjectQuery::filtered(Predicate::Constant(true))
+        }),
+        "query-clause-invalid"
+    );
 }
 
 fn including(paths: &[&[&'static str]]) -> Result<ReadPlan, Error> {

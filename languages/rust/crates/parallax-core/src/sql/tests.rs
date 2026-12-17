@@ -8,7 +8,9 @@ use crate::form_model;
 use crate::inheritance::SubtypeSelection;
 use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityReference,
-    Inheritance, InheritanceStrategy, NullPlacement, PrimaryKeyGeneration, SortDirection,
+    Inheritance, InheritanceStrategy, Multiplicity, NestedValueObjectOccurrence, NullPlacement,
+    PrimaryKeyGeneration, SortDirection, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
+    ValueObjectOccurrence, ValueObjectSource,
 };
 use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
@@ -98,6 +100,69 @@ fn a_read_supplies_no_document() {
         parent_keys: &[],
     };
     assert_eq!(inputs.document(&ReadInput::Operand(0), 0), None);
+}
+
+#[test]
+fn a_contained_element_binds_its_candidate_as_one_document_and_no_value() {
+    let field = |name, neutral_type| {
+        ValueObjectAttributeDeclaration::new(name, neutral_type, false, Multiplicity::One)
+    };
+    let geo = ValueObjectDeclaration::new(
+        [
+            field("country", NeutralType::String),
+            field("score", NeutralType::Int32),
+        ],
+        [],
+    );
+    let address = ValueObjectDeclaration::new(
+        [field("city", NeutralType::String)],
+        [NestedValueObjectOccurrence::new(
+            "geo",
+            Multiplicity::One,
+            false,
+            ValueObjectSource::Inline(Box::new(geo)),
+        )],
+    );
+    let model = form_model(vec![
+        EntityDeclaration::new(SALES)
+            .table(Some("wallet"))
+            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))])
+            .value_objects([ValueObjectOccurrence::new(
+                "addresses",
+                None,
+                Multiplicity::Many,
+                false,
+                ValueObjectSource::Inline(Box::new(address)),
+            )]),
+    ])
+    .unwrap();
+    let equals = |path, value| Predicate::Compare {
+        operator: Comparison::Eq,
+        subject: Path::parse(path).unwrap(),
+        operand: Operand::Managed(value),
+    };
+    let plan = planned(
+        &model,
+        ObjectQuery::filtered(Predicate::Quantified {
+            quantifier: Quantifier::Any,
+            path: Path::parse("Wallet.addresses").unwrap(),
+            condition: Some(Box::new(Predicate::And(vec![
+                equals("geo.country", Value::String("NO".to_owned())),
+                equals("geo.score", Value::Int32(7)),
+                equals("city", Value::String("Oslo".to_owned())),
+            ]))),
+        }),
+    );
+    let inputs = ReadInputs {
+        plan: &plan,
+        parent_keys: &[],
+    };
+    assert_eq!(
+        inputs.document(&ReadInput::Operand(0), 0).as_deref(),
+        Some(r#"[{"geo":{"country":"NO","score":7},"city":"Oslo"}]"#)
+    );
+    assert_eq!(inputs.rows(&ReadInput::Operand(0)), 0);
 }
 
 #[test]

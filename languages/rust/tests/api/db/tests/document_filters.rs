@@ -39,6 +39,7 @@ pub struct Patron {
     pub billing: Address,
     pub shipping: Option<Address>,
     pub tags: Vec<String>,
+    pub flags: Vec<bool>,
     pub previous: Vec<Address>,
     pub region: Option<String>,
 }
@@ -102,6 +103,7 @@ fn patrons() -> [Patron; 3] {
             },
             shipping: None,
             tags: strings(&["gift", "rush"]),
+            flags: vec![true, false],
             previous: vec![
                 address("Bergen", None, Vec::new()),
                 address("Tromsø", None, Vec::new()),
@@ -113,6 +115,7 @@ fn patrons() -> [Patron; 3] {
             billing: address("Bergen", None, vec![phone(Some("work"), "555-0200")]),
             shipping: Some(address("Oslo", None, Vec::new())),
             tags: Vec::new(),
+            flags: Vec::new(),
             previous: Vec::new(),
             region: None,
         },
@@ -121,6 +124,7 @@ fn patrons() -> [Patron; 3] {
             billing: address("Oslo", Some(("SE", Some(12))), Vec::new()),
             shipping: Some(address("Stockholm", None, Vec::new())),
             tags: strings(&["gift"]),
+            flags: vec![true],
             previous: vec![address("Oslo", None, vec![phone(Some("home"), "555-0300")])],
             region: Some("south".to_owned()),
         },
@@ -366,10 +370,19 @@ async fn a_scalar_list_quantifier_reads_its_element() {
                 |p| p.tags.all(|tag| tag.starts_with("g")),
                 |p| p.tags.is_empty(),
                 |p| p.billing.codes.any(|code| code.eq("a")),
+                |p| p.flags.any(|flag| flag.ne(true)),
+                |p| p.flags.all(|flag| flag.eq(true)),
             ],
         )
         .await,
-        [vec![2, 3], vec![2, 3], vec![2], vec![1]]
+        [
+            vec![2, 3],
+            vec![2, 3],
+            vec![2],
+            vec![1],
+            vec![1],
+            vec![2, 3]
+        ]
     );
 }
 
@@ -416,6 +429,7 @@ async fn a_closure_reads_a_related_entity_s_value_objects() {
         Purchase::filter(|p| p.patron().shipping.exists()),
         Purchase::filter(|p| p.patron().tags.any(|tag| tag.eq("rush"))),
         Purchase::filter(|p| p.patron().billing.phones.any(|phone| phone.kind.eq("work"))),
+        Purchase::filter(|p| p.patron().exists_where(|patron| patron.shipping.exists())),
     ] {
         let snapshot = db.find(query.order_by(|p| p.id.asc())).await.unwrap();
         purchases.push(
@@ -425,5 +439,8 @@ async fn a_closure_reads_a_related_entity_s_value_objects() {
                 .collect::<Vec<_>>(),
         );
     }
-    assert_eq!(purchases, [vec![1, 3], vec![2, 3], vec![1], vec![2]]);
+    assert_eq!(
+        purchases,
+        [vec![1, 3], vec![2, 3], vec![1], vec![2], vec![2, 3]]
+    );
 }
