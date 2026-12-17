@@ -72,3 +72,32 @@ machine-readable report is the nonempty result-ordered
 `invalid_data: tuple[InvalidData[object], ...]`. It exposes no singular code,
 flattened issue collection, duplicate records alias, or decoding cause; its message is
 a derived summary.
+
+## Amendment (2026-12): a classified root carries no data
+
+The paragraphs above let a record carry the hydrated root when hydration
+required no invented value, made that data an ordinary observed write source, and
+typed the record by its root as `InvalidData[T]`.
+
+**Superseding decision:** a classified root publishes its issues and the
+locators that decoded for it — Object Key, observed version or milestone Edge,
+and result ordinal — and no data, whatever its codes. The record is
+`InvalidData`, with no type parameter. Nothing a classified root reached is
+published through it, so it carries no Read Evidence and is never a write
+source; a valid root sharing Entity State with it keeps its own. Structured
+rejected evidence may cross as its JSON text, compared structurally like the
+detached value. Where a flat row observation states a result, a classified
+position states only its Object Key columns, beside its issues.
+
+Hydration covered four of the nine issue codes, so whether a caller received data
+depended on which contradiction the stored state held rather than on anything the
+caller asked for. Admitting that data as a write source then needed its own
+eligibility rule and a refusal for every other classified node. The issues
+already name the entity, key, member, place and rejected value a repair needs,
+and Parallax authors no corrective write, so the data bought little and cost a
+second publication path. JSON text lets a binding that decodes straight from
+text report a rejected object or array without materializing it. Stating a
+classified row by its key keeps a filter's selection of a corrupt row checkable
+against an independent query without inventing the rest of that row.
+
+Everything else recorded above is unchanged.

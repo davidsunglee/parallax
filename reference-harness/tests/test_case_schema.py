@@ -737,9 +737,9 @@ def _stored_data_issues_read_case() -> dict[str, Any]:
     """A read case carrying `then.storedDataIssues`.
 
     A result position whose stored state contradicted the model carries `null` in
-    `then.graph` when nothing could be hydrated, and its diagnoses ride
-    `then.storedDataIssues` — one `{ordinal, hydrated, issues}` entry per invalid
-    position, each issue naming its closed code, entity, member, and object key.
+    `then.graph`, and its diagnoses ride `then.storedDataIssues` — one
+    `{ordinal, issues}` entry per invalid position, each issue naming its closed
+    code, entity, member, and object key.
     """
     return {
         "model": "models/orders.yaml",
@@ -761,7 +761,6 @@ def _stored_data_issues_read_case() -> dict[str, Any]:
             "storedDataIssues": [
                 {
                     "ordinal": 0,
-                    "hydrated": False,
                     "issues": [
                         {
                             "code": "stored-data-leaf-undecodable",
@@ -1493,13 +1492,13 @@ def _graphs_entry_stray_key() -> dict[str, Any]:
     return doc
 
 
-def _stored_data_record_missing_hydration() -> dict[str, Any]:
-    """A `then.storedDataIssues` entry missing `hydrated` — the entry requires it.
+def _stored_data_record_stating_hydration() -> dict[str, Any]:
+    """A `then.storedDataIssues` entry stating whether its position hydrated.
 
-    Whether the collapse produced a value is the one fact the graph position cannot
-    state on its own, so a record that omits it is rejected."""
+    A classified position publishes no value, so there is nothing for such a key
+    to distinguish."""
     doc = _stored_data_issues_read_case()
-    del doc["then"]["storedDataIssues"][0]["hydrated"]
+    doc["then"]["storedDataIssues"][0]["hydrated"] = True
     return doc
 
 
@@ -1721,7 +1720,6 @@ def _statementless_read_with_stored_data_issues() -> dict[str, Any]:
     doc["then"]["storedDataIssues"] = [
         {
             "ordinal": 0,
-            "hydrated": False,
             "issues": [{"code": "stored-data-family-tag-unknown", "entity": "Order"}],
         }
     ]
@@ -2273,7 +2271,7 @@ REJECTED_CASES = {
     "expect-graph-stating-no-entity": _expect_graph_stating_no_entity,
     "graphs-entry-missing-pin": _graphs_entry_missing_pin,
     "graphs-entry-stray-key": _graphs_entry_stray_key,
-    "stored-data-record-missing-hydration": _stored_data_record_missing_hydration,
+    "stored-data-record-stating-hydration": _stored_data_record_stating_hydration,
     "stored-data-issue-unknown-code": _stored_data_issue_unknown_code,
     "streamed-without-page-size": _streamed_without_page_size,
     "streamed-zero-page-size": _streamed_zero_page_size,

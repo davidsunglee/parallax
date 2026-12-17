@@ -75,7 +75,6 @@ from parallax.snapshot import Database, Snapshot
 from parallax.snapshot._inspection import (
     NarrowedViews,
     NodeProvenance,
-    RootConformance,
     SnapshotNodeState,
 )
 from tests._support.bindings import TEST_BINDING
@@ -394,7 +393,6 @@ def test_a_closed_eager_typed_result_retains_only_projection_metadata_not_execut
         (ReadEvidence, "origin"),
         (EntityIdentity, "entity-identity"),
         (Pin, "pin"),
-        (RootConformance, "shared"),
         (type, "shared"),
     )
     exact_kinds: dict[type, str] = {

@@ -23,5 +23,12 @@ then:
     - { id: 1, name: Ada }
     - { id: 2, name: Linus }
     - { id: 3, name: Grace }
-    - { id: 6, name: Rin }
+    - { id: 6 }
+  storedDataIssues:
+    - ordinal: 3
+      issues:
+        - code: stored-data-one-wrong-kind
+          entity: parallax.compatibility.Customer
+          member: parallax.compatibility.Customer.address.geo
+          objectKey: { entity: parallax.compatibility.Customer, key: { id: 6 } }
   databaseCalls: 1

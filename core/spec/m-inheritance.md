@@ -234,10 +234,10 @@ their effective tags. TPCS reads only the composed leaves' tables.
 
 This applies to query targets, Includes and relationship predicates.
 An unknown tag may belong to an omitted leaf or be corrupt. Classify
-the row as `stored-data-family-tag-unknown` without hydration
-(`m-read-delivery`). Predicate candidates contribute without delivery or
-diagnosis. Variant-partitioned reads exclude unknown tags (`m-sql`,
-*Variant partitioning for a non-uniform path*).
+the row as `stored-data-family-tag-unknown` (`m-read-delivery`).
+Predicate candidates contribute without delivery or diagnosis.
+Variant-partitioned reads exclude unknown tags (`m-sql`, *Variant
+partitioning for a non-uniform path*).
 
 ### Positions with no composed concrete subtype
 

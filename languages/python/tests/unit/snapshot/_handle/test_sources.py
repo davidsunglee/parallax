@@ -19,7 +19,7 @@ from typing import Final, Literal, cast
 
 import pytest
 
-from parallax.conformance.vo_models import CONTACT_MODEL, Contact
+from parallax.conformance.vo_models import CONTACT_MODEL
 from parallax.core import LATEST, DomainModel
 from parallax.core._execution._keyed_writes import (
     Provenance,
@@ -67,7 +67,7 @@ _POSITION_ROW: Final[MappingRow] = {
     "out_z": INFINITY_INSTANT,
 }
 # `Contact` requires every member of its address, so a stored address stating
-# no `city` publishes a hydratable classified root.
+# no `city` publishes a classified root.
 _INCOMPLETE_CONTACT_ROW: Final[MappingRow] = {
     "id": 1,
     "name": "Ada",
@@ -117,13 +117,6 @@ def _pinned_typed() -> WherePosition:
     port = ScriptedAdapter(Read(rows=[dict(_POSITION_ROW)]))
     query = WherePosition.where(WherePosition.id == 1).as_of(valid_time=LATEST, tx_time=_TX_PIN)
     return db_for(WHERE_POSITION_META, port).find(query).result()
-
-
-def _diagnostic_typed() -> Contact:
-    port = ScriptedAdapter(Read(rows=[dict(_INCOMPLETE_CONTACT_ROW)]))
-    published = db_for(CONTACT_MODEL, port).find(Contact.where(Contact.id == 1)).checked().result()
-    assert isinstance(published, InvalidData)
-    return cast("Contact", published.data)
 
 
 class _OtherLifecycleState:
@@ -177,18 +170,12 @@ def _pinned_wire() -> WireEntity:
     return db_for(WHERE_POSITION_META, port).wire.find(query).result()
 
 
-def _invalid_wire() -> InvalidData[WireEntity]:
+def _invalid_wire() -> InvalidData:
     port = ScriptedAdapter(Read(rows=[dict(_INCOMPLETE_CONTACT_ROW)]))
     published = db_for(CONTACT_MODEL, port).wire.find(_wire_query(_CONTACT_NAME)).checked()
     invalid = published.result()
     assert isinstance(invalid, InvalidData)
     return invalid
-
-
-def _diagnostic_wire() -> WireEntity:
-    node = _invalid_wire().data
-    assert isinstance(node, WireEntity)
-    return node
 
 
 def _inserted_wire() -> WireEntity:
@@ -232,7 +219,6 @@ _SOURCE_ROWS: Final = (
     _Row("typed-writable-read", "typed", ACCOUNT, _writable_typed, "this", evidence=True),
     _Row("typed-edit", "typed", ACCOUNT, _edited_writable_typed, "this", evidence=True),
     _Row("typed-pinned-read", "typed", WHERE_POSITION_META, _pinned_typed, "this", pinned=True),
-    _Row("typed-diagnostic", "typed", CONTACT_MODEL, _diagnostic_typed, "none"),
     _Row("typed-foreign-lifecycle", "typed", ACCOUNT, _foreign_typed, "foreign"),
     _Row("typed-inserted", "typed", ACCOUNT, _inserted_typed, "none", insertion=True),
     _Row("wire-standalone-read", "wire", ACCOUNT, _standalone_wire, "this"),
@@ -242,23 +228,20 @@ _SOURCE_ROWS: Final = (
     _Row("wire-pinned-read", "wire", WHERE_POSITION_META, _pinned_wire, "this", pinned=True),
     _Row("wire-inserted", "wire", ACCOUNT, _inserted_wire, "none", insertion=True),
 )
-"""What a source-backed write's adapter answers for each carrier. Typed
-diagnostic data keeps its inspection state yet is no stored value, and the node
-a Wire insert answered is published by no read: both answer ``none``, which only
-standing insertion authority lifts."""
+"""What a source-backed write's adapter answers for each carrier. The node a
+Wire insert answered is published by no read, so it answers ``none``, which
+only standing insertion authority lifts."""
 
 _INSERT_ROWS: Final = (
     _Row("typed-constructed", "typed", ACCOUNT, new_account, "none"),
     _Row("typed-standalone-read", "typed", ACCOUNT, _standalone_typed, "this"),
     _Row("typed-pinned-read", "typed", WHERE_POSITION_META, _pinned_typed, "this", pinned=True),
-    _Row("typed-diagnostic", "typed", CONTACT_MODEL, _diagnostic_typed, "none"),
     _Row("typed-foreign-lifecycle", "typed", ACCOUNT, _foreign_typed, "foreign"),
     _Row("typed-inserted", "typed", ACCOUNT, _inserted_typed, "none"),
     _Row("wire-fresh-payload", "wire", ACCOUNT, lambda: {"id": 7, "owner": "N"}, "none"),
     _Row("wire-standalone-read", "wire", ACCOUNT, _standalone_wire, "this"),
     _Row("wire-pinned-read", "wire", WHERE_POSITION_META, _pinned_wire, "this", pinned=True),
     _Row("wire-inserted", "wire", ACCOUNT, _inserted_wire, "this"),
-    _Row("wire-diagnostic", "wire", CONTACT_MODEL, _diagnostic_wire, "none"),
     _Row("wire-converted", "wire", ACCOUNT, lambda: dict(_standalone_wire()), "none"),
 )
 """What an insert's adapter answers for each payload. An insertion-only Typed
@@ -345,10 +328,9 @@ def test_an_insert_payload_answers_where_it_came_from(row: _Row) -> None:
     [
         lambda: {"id": 1, "owner": "Ada"},
         lambda: dict(_standalone_wire()),
-        _diagnostic_wire,
         _invalid_wire,
     ],
-    ids=["mapping", "converted", "diagnostic", "invalid-data"],
+    ids=["mapping", "converted", "invalid-data"],
 )
 def test_a_wire_value_published_by_no_read_or_insert_is_no_keyed_source(
     obtain: Callable[[], object],

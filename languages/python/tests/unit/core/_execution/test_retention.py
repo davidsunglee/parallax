@@ -186,7 +186,7 @@ def _hint(
 # What the deferred sources hold before and after resolving.                  #
 # --------------------------------------------------------------------------- #
 def test_a_collector_that_observed_nothing_retains_no_sources() -> None:
-    # A read that materialized no row — or whose every row was non-hydrating —
+    # A read that materialized no row — or whose every root was classified —
     # hands the retention an empty collector, and every value it publishes
     # carries no hint rather than a hint over nothing.
     assert _retained(_accepted("account"), corpus_entity("Account")) == {}

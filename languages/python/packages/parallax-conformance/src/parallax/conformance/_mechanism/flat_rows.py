@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import cast
 
 from parallax.conformance._actual_wire import ActualWireProjection
 from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
 from parallax.conformance._mechanism.model_facts import case_entity
-from parallax.core.internal import inheritance, storage_layout
+from parallax.core.internal import inheritance, read_delivery, storage_layout
+from parallax.core.internal.base import ManagedValue
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.dialect import scalar_result
 from parallax.core.internal.metamodel import (
@@ -16,13 +18,13 @@ from parallax.core.internal.metamodel import (
     EntityIdentity,
     MemberIdentity,
     Multiplicity,
-    ValueObjectIdentity,
     ValueObjectMetadata,
 )
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
 from parallax.core.internal.object_query import ObjectQueryNode
+from parallax.core.internal.wire import encode_wire
 
-__all__ = ["flat_rows", "omitted_value_objects"]
+__all__ = ["flat_rows"]
 
 type _Member = AttributeMetadata | ValueObjectMetadata
 type _MemberColumns = Mapping[str, tuple[tuple[str, _Member], ...]]
@@ -55,6 +57,10 @@ def flat_rows(
     carries, which is exactly why the format names the variant instead. A concrete
     position states its own members, and that same key where a family participant
     published it.
+
+    A classified position publishes no value, so its row states only the
+    columns of the Object Key its record decoded (`m-case-format` *Classified
+    stored data*).
     """
     columns, family = _read_projection(model, query, value_objects=value_objects)
     superset = (
@@ -64,22 +70,33 @@ def flat_rows(
     )
     projection = ActualWireProjection(model)
     return [
-        _projected_row(model, projection, columns, superset, envelope.graph_root(root) or {})
+        _classified_row(columns, root)
+        if isinstance(root, read_delivery.InvalidData)
+        else _projected_row(model, projection, columns, superset, envelope.graph_root(root) or {})
         for root in roots
     ]
 
 
-def omitted_value_objects(
-    model: AcceptedMetamodel, query: ObjectQueryNode
-) -> frozenset[ValueObjectIdentity]:
-    """The top-level occurrences ``value_objects=False`` leaves out of ``query``'s rows."""
-    columns, _abstract = _read_projection(model, query, value_objects=True)
-    return frozenset(
-        member.identity
-        for options in columns.values()
-        for _column, member in options
-        if not isinstance(member, AttributeMetadata)
-    )
+def _classified_row(columns: _MemberColumns, record: read_delivery.InvalidData) -> MappingRow:
+    """One classified position as its decoded Object Key columns."""
+    if record.object_key is None:
+        raise UnclassifiedEngineError(
+            f"the classified position at ordinal {record.ordinal} decoded no Object Key, "
+            "so no row can state it"
+        )
+    row: dict[str, object] = {}
+    for name, value in record.object_key.primary_key:
+        options = columns.get(name, ())
+        if len(options) != 1:
+            raise UnclassifiedEngineError(
+                f"the classified position at ordinal {record.ordinal} names key member "
+                f"{name!r}, which the read projects {len(options)} times"
+            )
+        column, member = options[0]
+        row[column] = encode_wire(
+            cast("AttributeMetadata", member).type, cast("ManagedValue", value)
+        )
+    return row
 
 
 def _projected_row(

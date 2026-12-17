@@ -17,16 +17,17 @@ from parallax.conformance._lanes import scenario
 from parallax.conformance._mechanism import flat_rows as flat_rows_module
 from parallax.conformance._mechanism import model_facts
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
-from parallax.conformance._mechanism.flat_rows import flat_rows, omitted_value_objects
+from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.metamodel import (
     EntityIdentity,
     Metamodel,
-    ValueObjectIdentity,
 )
 from parallax.core.internal.object_query import ObjectQueryNode
 from parallax.core.internal.object_query import deserialize as deserialize_query
+from parallax.core.internal.planned_step import ObjectKey
+from parallax.core.internal.read_delivery import InvalidData
 from tests._support.case_corpus import case as corpus_case
 
 
@@ -77,6 +78,22 @@ _ALPHA = "snapshot.materialization.Alpha"
 _COLLECTION_ITEM = "parallax.compatibility.CollectionTwinItem"
 _POSITION = "parallax.compatibility.Position"
 _CUSTOMER = "parallax.compatibility.Customer"
+
+
+def _record(object_key: ObjectKey | None) -> InvalidData:
+    return InvalidData(
+        issues=frozenset(), object_key=object_key, version=None, edge=None, ordinal=3
+    )
+
+
+def test_a_classified_position_states_its_key_columns_alone() -> None:
+    key = ObjectKey(EntityIdentity("parallax.compatibility", "Customer"), (("id", 6),))
+    assert _rendered("customer", _CUSTOMER, [cast("Any", _record(key))]) == [{"id": 6}]
+
+
+def test_a_classified_position_whose_key_never_decoded_states_no_row() -> None:
+    with pytest.raises(UnclassifiedEngineError, match="ordinal 3 decoded no Object Key"):
+        _rendered("customer", _CUSTOMER, [cast("Any", _record(None))])
 
 
 def test_a_column_resident_bytes_scalar_takes_its_result_spelling() -> None:
@@ -158,36 +175,6 @@ def test_a_value_object_is_stated_only_where_the_row_asks_for_it() -> None:
     assert _rendered("customer", _CUSTOMER, [node], value_objects=True) == [
         {"id": 1, "name": "Ada", "address": {"city": "Oslo"}}
     ]
-
-
-def test_the_omitted_value_objects_are_every_top_level_occurrence_of_a_concrete_read() -> None:
-    traveler = EntityIdentity("parallax.compatibility", "Traveler")
-    assert omitted_value_objects(
-        models.load_models()["document-layout"], _query("parallax.compatibility.Traveler")
-    ) == {
-        ValueObjectIdentity(traveler, ("address",)),
-        ValueObjectIdentity(traveler, ("tags",)),
-    }
-
-
-def test_the_omitted_value_objects_keep_an_inherited_occurrences_declaring_identity() -> None:
-    assert omitted_value_objects(
-        models.load_models()["storage-layout"],
-        _query("parallax.compatibility.LayoutMeterReading"),
-    ) == {
-        ValueObjectIdentity(EntityIdentity("parallax.compatibility", "LayoutReading"), ("probe",))
-    }
-
-
-def test_the_omitted_value_objects_of_an_abstract_position_follow_its_narrowing() -> None:
-    model = models.load_models()["document"]
-    target = "parallax.compatibility.Document"
-    memo = EntityIdentity("parallax.compatibility", "Memo")
-    assert omitted_value_objects(model, _query(target)) == {
-        ValueObjectIdentity(memo, ("annotation",))
-    }
-    narrowed = _query(target, "parallax.compatibility.FinancialDocument")
-    assert omitted_value_objects(model, narrowed) == frozenset()
 
 
 def test_an_abstract_position_pads_its_superset_and_states_the_variant() -> None:

@@ -23,22 +23,13 @@ import pytest
 
 from parallax.conformance.scripted_clock import FixedClock
 from parallax.conformance.story_models import Wallet
-from parallax.conformance.vo_models import (
-    CONTACT_MODEL,
-    Contact,
-    ContactAddress,
-    ContactGeo,
-    ContactPoint,
-)
 from parallax.core import ConflictError
-from parallax.core.internal.base import DocumentValue, StructuredDocument, UsageError
+from parallax.core.internal.base import UsageError
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity import DomainModel
 from parallax.core.internal.execution import RetryPolicy
-from parallax.core.internal.read_delivery import InvalidData
 from parallax.snapshot import Database, TxnContext
-from parallax.snapshot._inspection import snapshot_state_of, typed_insertion_of
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
@@ -766,48 +757,6 @@ def test_removing_a_row_no_insertion_opened_leaves_the_insertions_standing() -> 
         "delete",
         "update",
     ]
-
-
-def test_an_inserted_value_keeps_the_node_state_a_classified_read_gave_it() -> None:
-    # A classified read hands back a hydrated root with no Read Evidence; a copy
-    # of it completed by an edit is a value no read published, so it may be
-    # inserted. The insertion's authority is bound beside the node state that
-    # value already carries, which stays the node's own — its pin and views
-    # still answer, and it still refuses to pickle.
-    stored: dict[str, DocumentValue] = {
-        "street": "Main",
-        "geo": {"country": "DE", "point": {"lat": 1.0, "lon": 2.0}},
-        "phones": [],
-    }
-    port = ScriptedAdapter(
-        Transact(
-            Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument(stored)}]),
-            Write(),
-        )
-    )
-    complete = ContactAddress(
-        street="Main",
-        city="Berlin",
-        geo=ContactGeo(country="DE", point=ContactPoint(lat=1.0, lon=2.0)),
-        phones=(),
-    )
-
-    def fn(tx: TxnContext) -> None:
-        published = tx.find(Contact.where(Contact.id == 1)).checked().result()
-        assert isinstance(published, InvalidData)
-        value = cast("Contact", published.data).edit(address=complete)
-        node = snapshot_state_of(value)
-        assert node is not None and node.provenance.read_evidence is None
-        tx.insert(value)
-        assert snapshot_state_of(value) is node
-        assert typed_insertion_of(value) is not None
-        with pytest.raises(pickle.PicklingError):
-            pickle.dumps(value)
-        tx.amend(value.edit(name="Grace"))
-
-    db_for(CONTACT_MODEL, port).transact(fn)
-    (insert,) = _writes(port)
-    assert "Grace" in insert.binds
 
 
 def test_a_retry_admits_the_insertion_afresh_and_expires_the_first_attempts_drafts() -> None:

@@ -734,7 +734,10 @@ def _assert_authored_observation(
         expected_rows = cast("list[dict[str, object]]", row_oracle)
         expected_fields = {key for row in expected_rows for key in row}
         compare_rows(
-            [{key: row[key] for key in expected_fields} for row in observed_rows],
+            [
+                {key: value for key, value in row.items() if key in expected_fields}
+                for row in observed_rows
+            ],
             expected_rows,
         )
         return

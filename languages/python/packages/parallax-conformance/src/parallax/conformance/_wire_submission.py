@@ -10,7 +10,7 @@ from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
 from parallax.conformance._mechanism.model_facts import case_entity, family_declarer
 from parallax.core._execution._keyed_writes import validate_source_pin
 from parallax.core._execution._unit_work import instructions
-from parallax.core.internal import concurrency, read_delivery
+from parallax.core.internal import concurrency
 from parallax.core.internal.base import ParallaxError, UsageError
 from parallax.core.internal.metamodel import (
     AttributeIdentity,
@@ -438,20 +438,12 @@ def _published_from(roots: Iterable[object]) -> tuple[WireEntity, ...]:
     How the roots ARRIVED is not among the things this reads: a Snapshot's whole
     result and a Snapshot Stream's delivered roots walk identically, which is the
     claim `m-unit-work-030` states in the corpus — evidence belongs to the value
-    rather than to the delivery that carried it. A HYDRATABLE record's collapse
-    produced legal member values, so the node in its ``data`` is an ordinary
-    observed source and enters the walk unwrapped, while a NON-HYDRATING record
-    carries no value to publish and contributes none — which is what leaves the
-    wrapper itself unwritable.
+    rather than to the delivery that carried it. A classified root's record
+    carries no value and contributes none — which is what leaves it unwritable.
     """
     nodes: list[WireEntity] = []
     visited: set[int] = set()
-    frontier: list[object] = [
-        cast("read_delivery.InvalidData[object]", root).data
-        if isinstance(root, read_delivery.InvalidData)
-        else root
-        for root in roots
-    ]
+    frontier: list[object] = list(roots)
     cursor = 0
     while cursor < len(frontier):
         value = frontier[cursor]

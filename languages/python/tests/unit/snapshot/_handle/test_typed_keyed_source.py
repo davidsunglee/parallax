@@ -19,27 +19,19 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Iterator
 from decimal import Decimal
-from typing import Any, Final, cast
+from typing import Any, Final
 
 import pytest
 
-from parallax.conformance.vo_models import (
-    CONTACT_MODEL,
-    Contact,
-    ContactAddress,
-    ContactGeo,
-    ContactPoint,
-)
 from parallax.core import Attr, attr
 from parallax.core._execution._planning import prepare_model
 from parallax.core._execution._publication import write_projection
-from parallax.core.internal.base import INFINITY, DocumentValue, StructuredDocument, UsageError
+from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity import Entity as EntityBase
 from parallax.core.internal.entity import _entity as entity_module
 from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.planned_step.managed_row import named_members
-from parallax.core.internal.read_delivery import InvalidData
 from parallax.core.internal.temporal_read import TimeInterval
 from parallax.snapshot._handle._typed_writes import (
     TypedKeyedInsertSource,
@@ -90,30 +82,6 @@ def _published_account() -> mm.Account:
     """One `Account` as a standalone read of this store hands it back."""
     port = ScriptedAdapter(Read(rows=[dict(_ACCOUNT_ROW)]))
     return db_for(ACCOUNT, port).find(mm.Account.where(mm.Account.id == 1)).result()
-
-
-_STORED_ADDRESS: Final[dict[str, DocumentValue]] = {
-    "street": "Main",
-    "geo": {"country": "DE", "point": {"lat": 1.0, "lon": 2.0}},
-    "phones": [],
-}
-_COMPLETE_ADDRESS: Final = ContactAddress(
-    street="Main",
-    city="Berlin",
-    geo=ContactGeo(country="DE", point=ContactPoint(lat=1.0, lon=2.0)),
-    phones=(),
-)
-
-
-def _published_contact() -> Contact:
-    """One `Contact` whose stored address states no `city`, as the read that
-    classifies it still hands the hydrated root back."""
-    port = ScriptedAdapter(
-        Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument(dict(_STORED_ADDRESS))}])
-    )
-    published = db_for(CONTACT_MODEL, port).find(Contact.where(Contact.id == 1)).checked().result()
-    assert isinstance(published, InvalidData)
-    return cast("Contact", published.data)
 
 
 # --------------------------------------------------------------------------- #
@@ -182,29 +150,6 @@ def test_a_wholly_restoring_chain_still_assigns_the_member_it_took_back() -> Non
     )
 
     assert named_members(prepared.rows[0]) == {"id": 1, "balance": Decimal("100.00")}
-    assert prepared.assigns
-
-
-def test_a_correction_states_what_current_authoring_admits_over_any_stored_original() -> None:
-    # `Contact` requires every member inside its address, and the stored document
-    # states no `city`: readable state a read publishes as a hydratable
-    # classified record, which authoring refuses — assigning that same document
-    # is `Contact.address.city: required attribute is absent (or null)`. The
-    # write repairing it is a correction, judged on the authored side alone, so
-    # the state it revises never refuses it.
-    meta = cataloged_for(CONTACT_MODEL).meta
-    source = TypedKeyedWriteSource(_published_contact().edit(address=_COMPLETE_ADDRESS))
-
-    prepared = source.prepare(
-        preparation_for(meta), "amend", source.resolve(meta, "amend"), valid_from=None, until=None
-    )
-
-    assert named_members(prepared.rows[0])["address"] == {
-        "street": "Main",
-        "city": "Berlin",
-        "geo": {"country": "DE", "point": {"lat": 1.0, "lon": 2.0}},
-        "phones": (),
-    }
     assert prepared.assigns
 
 

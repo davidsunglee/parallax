@@ -778,15 +778,13 @@ def test_equal_witnesses_share_across_roots_but_unequal_witnesses_do_not() -> No
 
 def test_an_invalid_descendant_classifies_the_reachable_root() -> None:
     # Classification is root-granular: a clean root cannot hide an invalid
-    # included child merely because the root's own members are constructible,
-    # and the child's undecodable leaf leaves no value to hydrate the root from.
+    # included child merely because the root's own members are constructible.
     fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS)
     order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
     invalid = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"})
     fixture.attach(order, _ENCODED_ITEMS, (invalid,))
 
     published = invalid_record(fixture.materialize(order)[0])
-    assert published.data is None
     assert {(issue.code, issue.member) for issue in published.issues} == {
         ("stored-data-leaf-undecodable", AttributeIdentity(_ENCODED_ITEM, "code"))
     }

@@ -22,24 +22,16 @@ from parallax.conformance import case_format
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.read_models import CardPayment, DepositRate, Person
 from parallax.conformance.scripted_clock import FixedClock
-from parallax.conformance.vo_models import (
-    CONTACT_MODEL,
-    Contact,
-    ContactAddress,
-    ContactGeo,
-    ContactPoint,
-)
 from parallax.core import LATEST, Attr, ConflictError, DomainModel, Entity, attr
 from parallax.core._execution._options import OMITTED
 from parallax.core.internal import unit_work
-from parallax.core.internal.base import INT64, DocumentValue, StructuredDocument, UsageError
+from parallax.core.internal.base import INT64, UsageError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import ArrayBind, MappingRow
 from parallax.core.internal.execution import (
     KeyedWriteValueCode,
     RetryPolicy,
 )
-from parallax.core.internal.read_delivery import InvalidData
 from parallax.core.internal.unit_work import (
     OPTIMISTIC_LOCK_CONFLICT,
     STALE_WRITE,
@@ -158,41 +150,6 @@ def test_update_lowers_to_its_keyed_dml() -> None:
         ),
         CommitCall(),
     ]
-
-
-def test_a_correction_authored_from_diagnostic_data_is_not_a_keyed_write_source() -> None:
-    # `Contact` requires every member inside its address and the stored document
-    # states no `city`, so the read publishes a hydratable classified record.
-    # Hydration makes the diagnostic data readable but does not admit it as valid
-    # stored Entity State. Even a complete replacement document therefore reaches
-    # the NotStored provenance refusal before row derivation or buffering.
-    stored: dict[str, DocumentValue] = {
-        "street": "Main",
-        "geo": {"country": "DE", "point": {"lat": 1.0, "lon": 2.0}},
-        "phones": [],
-    }
-    port = ScriptedAdapter(
-        Transact(Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument(dict(stored))}]))
-    )
-
-    def fn(tx: TxnContext) -> None:
-        published = tx.find(Contact.where(Contact.id == 1)).checked().result()
-        assert isinstance(published, InvalidData)
-        current = cast("Contact", published.data)
-        tx.amend(
-            current.edit(
-                address=ContactAddress(
-                    street="Main",
-                    city="Berlin",
-                    geo=ContactGeo(country="DE", point=ContactPoint(lat=1.0, lon=2.0)),
-                    phones=(),
-                )
-            )
-        )
-
-    with raises_code(UsageError, "write-value-not-stored"):
-        db_for(CONTACT_MODEL, port).transact(fn)
-    assert not any(isinstance(op, WriteCall) for op in port.calls)
 
 
 def test_delete_of_an_observed_versioned_row_is_ungated_in_locking_mode() -> None:

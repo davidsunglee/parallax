@@ -347,18 +347,18 @@ Data written outside Parallax can contradict the model you read it with.
 succeeds, and the accessor you call, such as `.results()`, raises `InvalidDataError`
 when a result it would return breaks the model. The error's `invalid_data` holds one
 `InvalidData` record for each affected result, in result order. Each record has the
-`issues` found, and as much of the value as Parallax could build without inventing
-anything. `checked()` hands you the same records in their place among the results
-instead of raising, so a report can carry on past damaged rows:
+`issues` found and where its result stands, and no value. `checked()` hands you the
+same records in their place among the results instead of raising, so a report can
+carry on past damaged rows:
 
 <!-- example: read-rows-that-break-the-model -->
 ```python
 def products_and_unreadable_rows(
     db: ScopedDatabase,
-) -> tuple[list[Product], list[InvalidData[Product]]]:
+) -> tuple[list[Product], list[InvalidData]]:
     """Every product, with rows whose stored data breaks the model set aside."""
     readable: list[Product] = []
-    unreadable: list[InvalidData[Product]] = []
+    unreadable: list[InvalidData] = []
     for item in db.find(Product.where(Product.all)).checked().results():
         if isinstance(item, InvalidData):
             unreadable.append(item)

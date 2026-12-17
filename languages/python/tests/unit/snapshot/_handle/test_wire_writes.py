@@ -35,7 +35,6 @@ from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import Attr, DomainModel, Entity, ValueObject, attr
 from parallax.core.internal.base import InvalidValueError, StructuredDocument, UsageError
 from parallax.core.internal.db_port import MappingRow
-from parallax.core.internal.read_delivery import InvalidData
 from parallax.snapshot import (
     Database,
     Snapshot,
@@ -540,40 +539,6 @@ def test_a_copy_of_a_published_node_keeps_its_provenance() -> None:
 
     db_for(ACCOUNT, port).transact(fn)
     assert len(_writes(port)) == 1
-
-
-def test_a_hydratable_classified_row_cannot_author_its_own_correction() -> None:
-    # The stored `address` omits the required `street`, so the read publishes the
-    # row as a classified record whose `data` still hydrates. That node is a
-    # diagnostic data with no Read Evidence. The update supplying the missing
-    # member is refused before buffering rather than treating invalid state as
-    # write authority.
-    stored: MappingRow = {
-        "id": 1,
-        "name": "Ada",
-        "address": StructuredDocument(
-            {"city": "C", "geo": {"country": "NO", "point": {"lat": 1.0, "lon": 2.0}}, "phones": []}
-        ),
-    }
-    corrected: dict[str, object] = {
-        "street": "S",
-        "city": "C",
-        "geo": {"country": "NO", "point": {"lat": 1.0, "lon": 2.0}},
-        "phones": [],
-    }
-    port = ScriptedAdapter(Transact(Read(rows=[stored])))
-
-    def fn(tx: TxnContext) -> None:
-        published = tx.wire.find(_CONTACT_QUERY).checked().result()
-        assert isinstance(published, InvalidData)
-        record = cast("InvalidData[object]", published)
-        assert {issue.code for issue in record.issues} == {"stored-data-required-member-absent"}
-        with raises_code(UsageError, "write-instruction-invalid", match="no such provenance"):
-            tx.wire.amend(cast("WireEntity", record.data), {"address": corrected})
-
-    db_for(CONTACT, port).transact(fn)
-
-    assert _writes(port) == []
 
 
 def test_none_and_a_non_mapping_are_refused_as_keyed_sources() -> None:
@@ -1550,7 +1515,7 @@ def test_an_insert_of_a_family_subtype_answers_a_node_carrying_its_variant() -> 
     assert read_evidence_of(opened[0]) is None
     assert stored_provenance_of(opened[0]) is None
     provenance = cast("Any", opened[0])._provenance
-    assert (provenance.entity.name, provenance.root_conformance) == ("CardPayment", None)
+    assert provenance.entity.name == "CardPayment"
     with raises_code(UsageError, "snapshot-node-required", match="an insert answered"):
         edge_of(opened[0])
     with raises_code(UsageError, "snapshot-node-required", match="an insert answered"):

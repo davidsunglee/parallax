@@ -55,7 +55,6 @@ from parallax.snapshot._inspection import (
     SNAPSHOT_WIRE_INPUT_INCOMPATIBLE,
     NodeProvenance,
     PageProvenance,
-    RootConformance,
     SnapshotNodeState,
     inspection_refusal,
     pin_for_shape,
@@ -252,8 +251,7 @@ class _WireEntityNode(_FrozenMapping, WireEntity):
     slots are why: a nested Value Object mapping has none to put it in.
 
     Its :class:`~parallax.snapshot._inspection.NodeProvenance` is the one a
-    Typed node's Snapshot state holds for the same facts, and its root
-    conformance is absent only on the node an insert answered.
+    Typed node's Snapshot state holds for the same facts.
 
     Provenance rides a slot rather than a mapping entry, so it is not a key, not
     iterated, not compared, not serialized, and not carried by ``dict(value)`` —
@@ -268,7 +266,7 @@ class _WireEntityNode(_FrozenMapping, WireEntity):
 
 class _WireInsertionNode(_WireEntityNode):
     """The node a Wire insert answers: no read published it, so its provenance
-    states no pin, Read Evidence, or conformance, and the authority the
+    states no pin or Read Evidence, and the authority the
     insertion's admission granted rides a slot of its own.
 
     The authority is private exactly as Read Evidence is — not a key, not
@@ -323,21 +321,20 @@ def read_evidence_of(entity: WireEntity) -> ReadEvidence | None:
 
 
 def stored_provenance_of(entity: WireEntity) -> NodeProvenance | None:
-    """The provenance of a node a read published from conforming stored state,
-    or ``None`` for any other mapping — diagnostic data under a classified root,
-    the node an insert answered, or one Parallax never published.
+    """The provenance of a node a read published from stored state, or ``None``
+    for any other mapping — the node an insert answered, or one Parallax never
+    published.
 
     A fact about provenance alone, with or without Read Evidence beside it.
     """
-    provenance: NodeProvenance | None = getattr(entity, "_provenance", None)
-    if provenance is None or provenance.root_conformance is not RootConformance.CONFORMING:
+    if type(entity) is not _WireEntityNode:
         return None
-    return provenance
+    return entity._provenance  # pyright: ignore[reportPrivateUsage] - the carrier's own slot
 
 
 def required_wire_provenance(node: object, operation: str) -> NodeProvenance:
-    """The provenance of a node a Wire read published, conforming or diagnostic,
-    refusing every other carrier on behalf of inspection ``operation``.
+    """The provenance of a node a Wire read published, refusing every other
+    carrier on behalf of inspection ``operation``.
 
     Only the exact read-published carrier answers: the node an insert answered
     subclasses it, and matching keys on any other mapping never do.
@@ -353,7 +350,7 @@ _VALID_START: Final = TEMPORAL_MEMBERS[TemporalDimension.VALID_TIME][0].name
 
 def wire_edge_of(node: object) -> Edge:
     """The milestone :class:`~parallax.core.internal.temporal_read.Edge` of a node a
-    Wire read published, conforming or diagnostic, decoded from its own
+    Wire read published, decoded from its own
     published milestone starts on every call.
 
     The Pin decides whether the node is temporal at all, never where its
@@ -440,26 +437,22 @@ class GraphViewReader:
     a Root View node, and every answer borrows the Root View's own state for
     the root it currently names.
 
-    :meth:`begin_root` sets the verdict every node of the root being published
-    carries, and ``temporal`` answers which nodes stand at the Root View's pin.
-    A node's Read Evidence is what the Root View captured for it, which is none
-    for a root publishing a finding; a node carrying none shares its Page's
-    provenance for its concrete, conformance and pin.
+    :meth:`begin_root` starts the root being published, and ``temporal``
+    answers which nodes stand at the Root View's pin. A node's Read Evidence is
+    what the Root View captured for it; a node carrying none shares its Page's
+    provenance for its concrete and pin.
     """
 
-    __slots__ = ("_by_concrete", "_conformance", "_page", "_root", "_temporal")
+    __slots__ = ("_by_concrete", "_page", "_root", "_temporal")
 
     def __init__(self, root: GraphView, temporal: TemporalFacet) -> None:
         self._root = root
         self._temporal = temporal
-        self._conformance = RootConformance.CONFORMING
         self._page = PageProvenance()
         self._by_concrete: dict[EntityIdentity, NodeProvenance] = {}
 
-    def begin_root(self, conformance: RootConformance) -> None:
-        """Answer every later node with ``conformance`` at the Root View's
-        current pin."""
-        self._conformance = conformance
+    def begin_root(self) -> None:
+        """Answer every later node at the Root View's current pin."""
         self._by_concrete.clear()
 
     @property
@@ -493,7 +486,6 @@ class GraphViewReader:
         if read_evidence is not None:
             return NodeProvenance(
                 concrete,
-                self._conformance,
                 pin_for_shape(self._temporal.shape(concrete), root.pin),
                 read_evidence,
             )
@@ -501,7 +493,6 @@ class GraphViewReader:
         if held is None:
             held = self._by_concrete[concrete] = self._page.provenance_for(
                 concrete,
-                self._conformance,
                 pin_for_shape(self._temporal.shape(concrete), root.pin),
             )
         return held
@@ -781,6 +772,6 @@ def opened_wire_entity(
     if layout.wire_type is not None:
         _put(rendered, WIRE_TYPE_KEY, layout.wire_type)
     node = _frozen_mapping(_WireInsertionNode, rendered)
-    object.__setattr__(node, "_provenance", NodeProvenance(entity, None))
+    object.__setattr__(node, "_provenance", NodeProvenance(entity))
     object.__setattr__(node, "_insertion", insertion)
     return node

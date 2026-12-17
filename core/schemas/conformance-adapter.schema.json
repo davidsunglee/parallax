@@ -12,13 +12,12 @@
   ],
   "$defs": {
     "storedDataRecord": {
-      "description": "One result position a read classified rather than published as itself. `ordinal` is its zero-based place in the ordered result, `hydrated` states whether the normative collapse produced a value at that position, and `issues` is the deduplicated diagnosis set the position carries.",
+      "description": "One result position a read classified rather than published as itself. `ordinal` is its zero-based place in the ordered result, and `issues` is the deduplicated diagnosis set the position carries.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ordinal", "hydrated", "issues"],
+      "required": ["ordinal", "issues"],
       "properties": {
         "ordinal": { "type": "integer", "minimum": 0 },
-        "hydrated": { "type": "boolean" },
         "issues": {
           "type": "array",
           "minItems": 1,

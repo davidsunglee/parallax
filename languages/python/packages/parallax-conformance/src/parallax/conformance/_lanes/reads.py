@@ -16,7 +16,7 @@ from parallax.conformance._mechanism import case_document, envelope
 from parallax.conformance._mechanism.case_document import ByFind, ByPage, ByStream, CaseDelivery
 from parallax.conformance._mechanism.dialects import dialect_for
 from parallax.conformance._mechanism.envelope import READ_ERRORS, Emission, UnclassifiedEngineError
-from parallax.conformance._mechanism.flat_rows import flat_rows, omitted_value_objects
+from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_corrupt
 from parallax.conformance._mechanism.model_facts import (
     case_serving_model,
@@ -148,7 +148,7 @@ def run_read_case(
     case: case_format.Case,
     port: CaseDatabase,
     lifecycle: LifecycleRun | None = None,
-) -> tuple[list[Emission], list[MappingRow], int]:
+) -> tuple[list[Emission], list[MappingRow], int, list[dict[str, object]] | None]:
     """Run a `then.rows` read case through production's ordinary Wire read.
 
     The whole read is ``wire.find`` on the surface :func:`_case_read` selects:
@@ -172,12 +172,11 @@ def run_read_case(
     model = load_case_metamodel(case)
     query = _read_query(case, model)
     delivered = _deliver(case, query, ByFind(), port, lifecycle, "root")
-    omitted = omitted_value_objects(model, query)
-    roots = [_conforming_row(case, omitted, root) for root in delivered.roots]
     return (
         _read_emissions(delivered.observed),
-        flat_rows(model, query, roots, value_objects=False),
+        flat_rows(model, query, delivered.roots, value_objects=False),
         delivered.observed.database_calls,
+        _stored_data_records(delivered.roots, model),
     )
 
 
@@ -198,45 +197,6 @@ def _case_read[T](case: case_format.Case, db: ScopedDatabase, read: Callable[[_R
             **case_format.read_only_keywords(keywords, where=f"{case.path.name}: when.uow"),
         )
     return transact(db, read, **keywords)
-
-
-def _conforming_row(
-    case: case_format.Case, omitted: frozenset[ValueObjectIdentity], root: object
-) -> object:
-    """One published result position as the root a `then.rows` case grades.
-
-    A record whose every issue lies on the root itself, under a top-level Value
-    Object `then.rows` leaves out, still reads as a row, because no diagnosis
-    touches what the case states, so its hydrated data is what is graded. Any
-    other record is no row, and this lane names the shape rather than grading it
-    as though it were one: graph cases grade `InvalidData` through
-    `then.storedDataIssues`.
-
-    The declaration alone cannot place an issue on the root: an Include reentering
-    the root's own family reaches a different object through the same inherited
-    occurrence, so the affected object is compared as well.
-    """
-    if not isinstance(root, read_delivery.InvalidData):
-        return root
-    record = cast("read_delivery.InvalidData[object]", root)
-    if record.data is None or not all(
-        issue.object_key == record.object_key and _outermost_occurrence(issue.member) in omitted
-        for issue in record.issues
-    ):
-        raise UnclassifiedEngineError(
-            f"{case.path.name}: a `then.rows` read published an InvalidData record that is no "
-            "row — stored data contradicting what a row states is graded through a "
-            "`then.graph` case's own `storedDataIssues`"
-        )
-    return record.data
-
-
-def _outermost_occurrence(member: MemberIdentity | None) -> ValueObjectIdentity | None:
-    """The top-level occurrence holding ``member``, or ``None`` for one outside any."""
-    occurrence = member.value_object if isinstance(member, ValueObjectAttributeIdentity) else member
-    if not isinstance(occurrence, ValueObjectIdentity):
-        return None
-    return ValueObjectIdentity(occurrence.entity, occurrence.path[:1])
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,14 +425,17 @@ def _milestone_rank(entity: CompiledEntity, pin: Pin) -> tuple[object, ...]:
 def _milestone_pin(root: object) -> Pin:
     """The milestone pin production retained for one milestone-set root.
 
-    The empty Pin a root with an undecoded start retains is faithful inspection
-    but no observation: `then.graphs` states every pin with at least one
-    coordinate, so it is refused rather than reported as ``{}``.
+    An invalid root stands at the milestone its decoded edge names. The empty Pin
+    a root with an undecoded start retains is faithful inspection but no
+    observation: `then.graphs` states every pin with at least one coordinate, so
+    it is refused rather than reported as ``{}``.
     """
-    node = envelope.graph_root(root)
-    if node is None:
-        raise UnclassifiedEngineError("a milestone-set root published no value to pin")
-    pin = pin_of(node)
+    if isinstance(root, read_delivery.InvalidData):
+        if root.edge is None:
+            raise UnclassifiedEngineError("a milestone-set root decoded no milestone edge")
+        pin = Pin(tx_time=root.edge.tx_time_or_none, valid_time=root.edge.valid_time_or_none)
+    else:
+        pin = pin_of(root)
     if pin == Pin():
         raise UnclassifiedEngineError("a milestone-set root published no decoded milestone start")
     return pin
@@ -488,13 +451,13 @@ def _stored_data_records(
 ) -> list[dict[str, object]] | None:
     """The `then.storedDataIssues` observation, or ``None`` for a clean read.
 
-    One entry per INVALID result position, in result order: the position itself,
-    whether hydration completed, and the closed diagnosis set the root carries.
+    One entry per INVALID result position, in result order: the position itself
+    and the closed diagnosis set the root carries.
     A conforming read reports nothing at all, so a case that authors no
     expectation is never handed an empty array to explain.
     """
     records = [
-        _stored_data_record(cast("read_delivery.InvalidData[object]", root), model)
+        _stored_data_record(root, model)
         for root in roots
         if isinstance(root, read_delivery.InvalidData)
     ]
@@ -502,17 +465,11 @@ def _stored_data_records(
 
 
 def _stored_data_record(
-    record: read_delivery.InvalidData[object], model: AcceptedMetamodel
+    record: read_delivery.InvalidData, model: AcceptedMetamodel
 ) -> dict[str, object]:
-    """One published :class:`~parallax.core.internal.read_delivery.InvalidData` on the wire.
-
-    ``hydrated`` states the one thing the graph position cannot: whether the
-    ``null`` at that position means "no value could be produced without inventing
-    one" or is the node's own collapsed value.
-    """
+    """One published :class:`~parallax.core.internal.read_delivery.InvalidData` on the wire."""
     return {
         "ordinal": record.ordinal,
-        "hydrated": record.data is not None,
         "issues": sorted(
             (_stored_data_issue(issue, model) for issue in record.issues),
             key=lambda issue: (

@@ -72,9 +72,8 @@ therefore equal under `Columns` and `Document`; neither a physical Structured
 Column boundary nor the depth of a derived Document Path is a judging boundary.
 
 For a requested non-nullable top-level Entity Attribute, an absent or
-JSON-null member under `Document` yields `stored-data-attribute-null`
-without hydration. SQL NULL under `Columns` yields the same where the
-host checks the native Column
+JSON-null member under `Document` yields `stored-data-attribute-null`.
+SQL NULL under `Columns` yields the same where the host checks the native Column
 ([`m-read-delivery`](m-read-delivery.md#invalid-stored-data)). A
 shared Column is non-SQL-null and constrained to a root object
 (*Document root constraint*). Judge occurrences and collections by the same presence and kind rules

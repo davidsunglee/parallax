@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterator
-from typing import Any, Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol
 
 from parallax.core.execution_lifecycle._activity import (
     INERT,
@@ -454,9 +454,7 @@ class StreamDelivery[R: StreamRead[Any], Q: QueryClauses, P: Publication[Any, An
             )
             for root in roots:
                 if not checked and isinstance(root, InvalidData):
-                    raise invalid_result_refusal(
-                        (cast("InvalidData[object]", root),), edition=publication.edition
-                    )
+                    raise invalid_result_refusal((root,), edition=publication.edition)
                 yield root
             outcome = page.outcome
             assert outcome is not None

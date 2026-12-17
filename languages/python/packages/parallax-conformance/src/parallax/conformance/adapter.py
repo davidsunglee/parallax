@@ -276,11 +276,13 @@ def _read_observations(
         if stored_data_issues is not None:
             observations["storedDataIssues"] = stored_data_issues
     else:
-        emissions, rows, database_calls = engine.run_read_case(case, port, lifecycle)
-        return {
-            "emissions": emissions,
-            "observations": {"rows": rows, "databaseCalls": database_calls},
-        }
+        emissions, rows, database_calls, stored_data_issues = engine.run_read_case(
+            case, port, lifecycle
+        )
+        observations = {"rows": rows, "databaseCalls": database_calls}
+        if stored_data_issues is not None:
+            observations["storedDataIssues"] = stored_data_issues
+        return {"emissions": emissions, "observations": observations}
     if has_next is not None:
         observations["page"] = {"hasNext": has_next}
     return {"emissions": emissions, "observations": observations}

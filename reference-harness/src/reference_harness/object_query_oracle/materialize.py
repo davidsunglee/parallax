@@ -69,16 +69,16 @@ from .execute import (
     golden_projection_columns,
 )
 
-# --- unhydratable stored state ----------------------------------------------
+# --- classified stored state ------------------------------------------------
 
 
 class UnavailableLeaf(NamedTuple):
-    """A stored leaf that left its result position UNHYDRATABLE (m-snapshot-read).
+    """A stored leaf that classified its result position (m-snapshot-read).
 
     A non-null document leaf the declared type does not admit, and a non-nullable
-    top-level Entity Attribute that read absent or JSON null, both make the whole
-    root unavailable rather than collapsing to a producible value. The judged
-    value rides along so a failure names what was stored rather than only where.
+    top-level Entity Attribute that read absent or JSON null, both leave the whole
+    root without a published value. The judged value rides along so a failure
+    names what was stored rather than only where.
     """
 
     stored: Any
@@ -89,7 +89,7 @@ class UnknownFamilyTag(NamedTuple):
 
     It stands where the row's ``_type`` would, so the row keeps its place
     in the result and its correlation columns while claiming no concrete
-    identity. The position is unhydratable (`m-read-delivery`), and
+    identity. The position is classified (`m-read-delivery`), and
     :func:`family_tag_issues` reports it at *family*, the canonical spelling of
     the reader's family root — never at a variant another model composes.
     """
@@ -101,8 +101,17 @@ class UnknownFamilyTag(NamedTuple):
 FAMILY_TAG_UNKNOWN = "stored-data-family-tag-unknown"
 
 
+class ContradictedOccurrence(Exception):
+    """A Value Object occurrence whose stored state its declaration contradicts.
+
+    A required member absent or JSON null, and an occurrence of the wrong kind,
+    classify the result position as an undecodable leaf does: a classified root
+    publishes no value (`m-read-delivery`).
+    """
+
+
 def is_unavailable(row: Mapping[str, Any]) -> bool:
-    """Whether *row*'s stored state left its result position unhydratable."""
+    """Whether *row*'s stored state classified its result position."""
     return any(isinstance(value, UnavailableLeaf | UnknownFamilyTag) for value in row.values())
 
 
@@ -476,14 +485,14 @@ def _materialize_document_layout(
 
 def _decoded_leaf(entity: Entity, member: DocumentMember, stored: Any) -> Any:
     """One document-resident leaf as the read publishes it, or the judgement that
-    left its root unhydratable.
+    classified its root.
 
-    Two stored states are unhydratable and the rest are ordinary values: a
-    non-null leaf the declared type does not admit, and — for a top-level Entity
-    Attribute alone — an absent or JSON-null one the model declares non-nullable.
-    The second is `m-snapshot-read`'s layout-parity rule: a document member and a
-    SQL `NULL` Column are one logical state, so the document arm may not publish
-    a hydratable absence where the Column arm publishes none.
+    Two stored states classify and the rest are ordinary values: a non-null leaf
+    the declared type does not admit, and — for a top-level Entity Attribute
+    alone — an absent or JSON-null one the model declares non-nullable. The second
+    is `m-snapshot-read`'s layout-parity rule: a document member and a SQL `NULL`
+    Column are one logical state, so the document arm may not publish an absence
+    where the Column arm publishes none.
     """
     try:
         if member.many:
@@ -499,7 +508,7 @@ def _with_direct_collections_decoded(
     model: Model, entity: Entity, row: dict[str, Any]
 ) -> dict[str, Any]:
     """*row* with each scalar collection stored in a Column of its own decoded to
-    the elements a read publishes, or to the judgement leaving its root unhydratable.
+    the elements a read publishes, or to the judgement classifying its root.
 
     A collection the Relational Document Layout fan-out already read out of the
     shared document is left alone, so every published row — golden or
@@ -893,29 +902,32 @@ def _project_value_object(occurrence: dict[str, Any], decoded: Any) -> Any:
     The projection answers one occurrence's own value once its parent has decided
     the position exists at all (:func:`_project_members`):
 
-    * a ``one`` member is a nested object when the slot is a JSON object, else
-      ``None`` — a SQL-NULL column, a JSON ``null``, and a non-object intermediate
-      all collapse the composite (m-document-codec);
+    * a ``one`` member is a nested object when the slot is a JSON object, and
+      ``None`` for a SQL-NULL column or a JSON ``null`` where it is nullable;
     * a ``many`` member is the collection of its element projections when the
-      slot is a JSON array of objects, else ``[]``, because a ``many`` has no
-      absent state: an omitted key, a JSON ``null``, and ``[]`` are three stored
-      spellings of one zero value. A non-array, and an array holding any
-      non-object element, are one wrong-kind ``many`` AT THE OCCURRENCE
-      POSITION — the whole collection collapses and no element is projected, so
-      a conforming sibling element never survives a malformed one
-      (m-document-codec).
+      slot is a JSON array of objects, and ``[]`` for an omitted key or a JSON
+      ``null``, because a ``many`` has no absent state.
+
+    Every other stored state contradicts the declaration and raises
+    :class:`ContradictedOccurrence`: a non-object ``one``, a required ``one``
+    with no value, and a non-array ``many`` or one holding any non-object
+    element (m-document-codec).
 
     Element order within a ``many`` member is semantic (m-value-object), so this
     projection preserves JSON document order and metadata-aware graph comparison
     checks those elements positionally.
     """
     if occurrence.get("multiplicity", "one") == "many":
+        if decoded is None:
+            return []
         if isinstance(decoded, list) and all(isinstance(element, dict) for element in decoded):
             return [_project_members(occurrence, element) for element in decoded]
-        return []
+        raise ContradictedOccurrence(f"{occurrence['name']}: {decoded!r} is not a many")
     if isinstance(decoded, dict):
         return _project_members(occurrence, decoded)
-    return None
+    if decoded is None and occurrence.get("nullable"):
+        return None
+    raise ContradictedOccurrence(f"{occurrence['name']}: {decoded!r} is not a one")
 
 
 def _project_members(occurrence: dict[str, Any], obj: Any) -> dict[str, Any]:
@@ -925,21 +937,19 @@ def _project_members(occurrence: dict[str, Any], obj: Any) -> dict[str, Any]:
     "What a materialized value carries"): a member the document holds is decoded by
     its declared type (:func:`decode_leaf`) rather than copied out, because the
     document stores the codec's portable spelling, and one it lacks or holds as JSON
-    ``null`` reads as no value — ``None``, or ``[]`` for a collection. The one
-    position that runs the other way has no case here, because :func:`decode_leaf`
-    raises on an undecodable leaf instead of classifying it, which is also why a
-    stored state a hydration rule collapses projects that collapse whole rather than
-    element by element.
+    ``null`` reads as no value — ``None``, or ``[]`` for a collection — where it is
+    nullable, and raises :class:`ContradictedOccurrence` where it is required.
     """
     source = obj if isinstance(obj, dict) else {}
     node: dict[str, Any] = {}
     for attribute in occurrence.get("attributes", []):
+        stored = source.get(attribute["name"])
         if is_scalar_collection(attribute):
-            node[attribute["name"]] = decode_collection(
-                attribute["type"], source.get(attribute["name"])
-            )
+            node[attribute["name"]] = decode_collection(attribute["type"], stored)
+        elif stored is None and not attribute.get("nullable"):
+            raise ContradictedOccurrence(f"{attribute['name']}: required member has no value")
         else:
-            node[attribute["name"]] = decode_leaf(attribute["type"], source.get(attribute["name"]))
+            node[attribute["name"]] = decode_leaf(attribute["type"], stored)
     for nested in occurrence.get("valueObjects", []):
         node[nested["name"]] = _project_value_object(nested, source.get(nested["name"]))
     return node
@@ -1205,8 +1215,8 @@ def _materialize_tpcs_document_row(
 
 def _decoded_branch_attribute(attribute: Mapping[str, Any], stored: Any) -> Any:
     """One branch document's top-level Attribute as the read publishes it: a
-    scalar collection decodes element by element, or leaves its root
-    unhydratable, as :func:`_decoded_leaf` judges one."""
+    scalar collection decodes element by element, or classifies its root, as
+    :func:`_decoded_leaf` judges one."""
     if not is_scalar_collection(attribute):
         return decode_leaf(attribute["type"], stored)
     try:

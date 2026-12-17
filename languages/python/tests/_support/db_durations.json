@@ -2144,7 +2144,6 @@
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-018]": 0.069,
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-019]": 0.068,
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-020]": 0.06,
- "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-028]": 0.092,
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-055]": 0.062,
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-056]": 0.065,
  "tests/api/test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs[m-unit-work-057]": 0.055,

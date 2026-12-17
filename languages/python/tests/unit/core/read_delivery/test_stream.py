@@ -207,7 +207,7 @@ def _delivery(
     return delivery, read, publication
 
 
-def _invalid_root(ordinal: int) -> InvalidData[object]:
+def _invalid_root(ordinal: int) -> InvalidData:
     order = entity_of(ORDERS, "Order").identity
     key = ObjectKey(order, (("id", ordinal),))
     issue = StoredDataIssue(
@@ -220,7 +220,6 @@ def _invalid_root(ordinal: int) -> InvalidData[object]:
     )
     return InvalidData(
         issues=frozenset({issue}),
-        data=None,
         object_key=key,
         version=None,
         edge=None,

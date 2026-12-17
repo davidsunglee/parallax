@@ -13,7 +13,6 @@ from parallax.core.internal.entity import Entity as EntityBase
 from parallax.core.internal.entity import lifecycle_state_of
 from parallax.core.internal.metamodel import CompiledEntity
 from parallax.snapshot._inspection import (
-    RootConformance,
     SnapshotNodeState,
     snapshot_state_of,
     typed_insertion_of,
@@ -142,15 +141,13 @@ def _typed_provenance(value: EntityBase, state: SnapshotNodeState | None) -> Pro
     """Which framework-managed source published Typed ``value``.
 
     ``state`` is the narrowed answer that authenticates THIS Snapshot
-    lifecycle, and its root conformance says whether that lifecycle published
-    valid stored Entity State: diagnostic data from an invalid root is ``none``
-    whatever it carries. Without it, the un-narrowed lifecycle state separates
-    another framework-managed source's value from one no managed source
-    produced, and an admitted insertion's authority is no read.
+    lifecycle, which published ``value`` from valid stored Entity State. Without
+    it, the un-narrowed lifecycle state separates another framework-managed
+    source's value from one no managed source produced, and an admitted
+    insertion's authority is no read.
     """
     if state is not None:
-        conformance = state.provenance.root_conformance
-        return "this" if conformance is RootConformance.CONFORMING else "none"
+        return "this"
     if lifecycle_state_of(value) is None or typed_insertion_of(value) is not None:
         return "none"
     return "foreign"

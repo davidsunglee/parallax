@@ -25,6 +25,19 @@ then:
     - { id: 5, name: Kavi }
     - { id: 7, name: Nils }
     - { id: 8, name: Iris }
-    - { id: 9, name: Omar }
-    - { id: 10, name: Priya }
+    - { id: 9 }
+    - { id: 10 }
+  storedDataIssues:
+    - ordinal: 4
+      issues:
+        - code: stored-data-many-wrong-kind
+          entity: parallax.compatibility.Customer
+          member: parallax.compatibility.Customer.address.phones
+          objectKey: { entity: parallax.compatibility.Customer, key: { id: 9 } }
+    - ordinal: 5
+      issues:
+        - code: stored-data-many-wrong-kind
+          entity: parallax.compatibility.Customer
+          member: parallax.compatibility.Customer.address.phones
+          objectKey: { entity: parallax.compatibility.Customer, key: { id: 10 } }
   databaseCalls: 1

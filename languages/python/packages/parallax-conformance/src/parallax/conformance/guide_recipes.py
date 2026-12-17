@@ -396,10 +396,10 @@ def orders_placed_on(db: ScopedDatabase, day: dt.date) -> list[Order]:
 
 def products_and_unreadable_rows(
     db: ScopedDatabase,
-) -> tuple[list[Product], list[InvalidData[Product]]]:
+) -> tuple[list[Product], list[InvalidData]]:
     """Every product, with rows whose stored data breaks the model set aside."""
     readable: list[Product] = []
-    unreadable: list[InvalidData[Product]] = []
+    unreadable: list[InvalidData] = []
     for item in db.find(Product.where(Product.all)).checked().results():
         if isinstance(item, InvalidData):
             unreadable.append(item)

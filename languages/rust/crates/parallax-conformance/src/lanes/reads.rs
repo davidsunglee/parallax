@@ -432,8 +432,7 @@ impl Delivery {
 }
 
 /// The `storedDataIssues` observation of `roots`: for each invalid root, its
-/// ordinal, that no value of it was published, and its issues' codes and
-/// entities.
+/// ordinal and its issues' codes and entities.
 fn stored_data_issues(roots: &[Result<Node<Wire>, InvalidRoot>]) -> Vec<JsonValue> {
     roots
         .iter()
@@ -452,7 +451,6 @@ fn stored_data_issues(roots: &[Result<Node<Wire>, InvalidRoot>]) -> Vec<JsonValu
                 .collect();
             object([
                 ("ordinal", count(ordinal)),
-                ("hydrated", JsonValue::Bool(false)),
                 ("issues", JsonValue::Sequence(issues)),
             ])
         })

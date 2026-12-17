@@ -63,8 +63,8 @@
 # NULL column (4). id 9's scalar VALUE ("555-0000") equals a real element's number
 # (id 7), and id 10's OBJECT content matches the same-element candidate; both still
 # collapse to not-present because they are not arrays (cases 021, 019/020). The two
-# wrong-kind values are also INVALID stored data, so a read of those rows publishes
-# its collapse beside the diagnosis (m-snapshot-read; m-value-object-023). Rows
+# wrong-kind values are also INVALID stored data, so a read classifies those rows
+# and states each by its key (m-snapshot-read; m-value-object-023). Rows
 # 8-10 also carry no `city`/`geo`, so — like Kavi (5) — they read as not-present
 # for the scalar nested predicates (projected null in 003, matched by isNull in
 # 007 / 013).

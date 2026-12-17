@@ -70,8 +70,8 @@ class RecordedFetchedRows:
     Fetched-row references paired with their row provenance, recorded through
     :meth:`observe_fetched_row`: each receives its members only from the judged,
     Page-owned Entity State, and :func:`defer_read_evidence` is the only
-    consumer. A fetched row whose state turns out not to hydrate is recorded like
-    any other and simply resolves to no origin.
+    consumer. A fetched row whose state turns out to carry a finding is recorded
+    like any other and simply resolves to no origin.
     """
 
     __slots__ = ("_rows",)

@@ -896,33 +896,27 @@ def test_either_model_provenance_publishes_one_conforming_wire_root(provenance: 
     address = _mapping(published["address"])
     assert address["street"] == "Storgata 1"
     # The document held no `geo`, so the published occurrence reports it as
-    # null, as the hydrated Typed value reads it.
+    # null, as the Typed value reads it.
     assert address["geo"] is None
 
 
+@pytest.mark.parametrize(
+    ("address", "code"),
+    [
+        ({"city": "Oslo"}, "stored-data-required-member-absent"),
+        ({"street": "Storgata 1", "city": 7}, "stored-data-leaf-undecodable"),
+    ],
+    ids=["required-member-absent", "leaf-undecodable"],
+)
 @pytest.mark.parametrize("provenance", list(_CUSTOMER_MODELS))
-def test_either_model_provenance_publishes_a_hydratable_record(provenance: str) -> None:
+def test_either_model_provenance_publishes_a_record(
+    provenance: str, address: Mapping[str, object], code: str
+) -> None:
     published = _customer_wire(
-        _CUSTOMER_MODELS[provenance], {"id": 1, "name": "Ada", "address": {"city": "Oslo"}}
+        _CUSTOMER_MODELS[provenance], {"id": 1, "name": "Ada", "address": address}
     )
     assert isinstance(published, InvalidData)
-    record = cast("InvalidData[object]", published)
-    assert {issue.code for issue in record.issues} == {"stored-data-required-member-absent"}
-    # The collapse a hydratable root is published under answers what the required
-    # member READS as: a required leaf the document omits is reported as null.
-    assert _mapping(cast("Mapping[str, object]", record.data)["address"])["street"] is None
-
-
-@pytest.mark.parametrize("provenance", list(_CUSTOMER_MODELS))
-def test_either_model_provenance_publishes_a_non_hydrating_record(provenance: str) -> None:
-    published = _customer_wire(
-        _CUSTOMER_MODELS[provenance],
-        {"id": 1, "name": "Ada", "address": {"street": "Storgata 1", "city": 7}},
-    )
-    assert isinstance(published, InvalidData)
-    record = cast("InvalidData[object]", published)
-    assert {issue.code for issue in record.issues} == {"stored-data-leaf-undecodable"}
-    assert record.data is None
+    assert {issue.code for issue in published.issues} == {code}
 
 
 def test_a_classless_connection_serves_wire_and_refuses_typed_before_any_io() -> None:
@@ -1539,7 +1533,7 @@ def test_a_deep_narrowed_wire_node_keeps_its_roots_pin_on_its_own_edge(delivery:
     assert tuple(edge_of(node) for node in nodes) == deep.TEMPORAL_READ_EDGES
 
 
-def _hydrated_branch() -> InvalidData[WireEntity]:
+def _invalid_branch() -> InvalidData:
     port = QueuePort(
         [
             [
@@ -1566,15 +1560,10 @@ def _hydrated_branch() -> InvalidData[WireEntity]:
     return published
 
 
-def test_a_hydrated_diagnostic_node_answers_its_milestone_without_write_authority() -> None:
-    record = _hydrated_branch()
-    assert record.data is not None
+def test_an_invalid_temporal_root_publishes_the_milestone_it_decoded() -> None:
+    record = _invalid_branch()
     assert {issue.code for issue in record.issues} == {"stored-data-many-wrong-kind"}
-    assert edge_of(record.data) == Edge(tx_time=_OPENED, valid_time=_EFFECTIVE)
-    assert pin_of(record.data) == Pin(tx_time=LATEST, valid_time=LATEST)
-    # Inspection is structural: the node remains no keyed write source.
-    assert stored_provenance_of(record.data) is None
-    assert read_evidence_of(record.data) is None
+    assert record.edge == Edge(tx_time=_OPENED, valid_time=_EFFECTIVE)
 
 
 def test_a_non_temporal_wire_read_node_stands_on_no_milestone_and_at_no_pin() -> None:
@@ -1596,14 +1585,13 @@ def test_a_non_temporal_wire_read_node_stands_on_no_milestone_and_at_no_pin() ->
 
 def _unpublished_inputs() -> dict[str, object]:
     (root,) = _published_roots(POLICY, _policy_port(), _POLICY_QUERY, "eager")
-    record = _hydrated_branch()
-    assert record.data is not None
+    customer = _entity(_customer_wire(CUSTOMER, _VALID_CUSTOMER))
     return {
         "converted": dict(root),
         "pickled": pickle.loads(pickle.dumps(root)),
         "matching-keys": {"txStart": root["txStart"], "validStart": root["validStart"]},
-        "nested-value-object": record.data["address"],
-        "invalid-record": record,
+        "nested-value-object": customer["address"],
+        "invalid-record": _invalid_branch(),
     }
 
 

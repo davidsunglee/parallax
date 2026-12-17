@@ -1143,16 +1143,14 @@ class _FanoutRead:
 
 
 def _unique_nodes(lane: str, hops: tuple[str, str], roots: Sequence[Any]) -> int:
-    """The distinct published objects along the read's one include path, an
-    invalid root's counted from the diagnostic graph it carries."""
+    """The distinct published objects along the read's one include path, to
+    which an invalid root, publishing none, adds nothing."""
     parent, children = hops
     nodes: set[int] = set()
     for delivered in roots:
-        root: Any = (
-            cast("InvalidData[Any]", delivered).data
-            if isinstance(delivered, InvalidData)
-            else delivered
-        )
+        if isinstance(delivered, InvalidData):
+            continue
+        root: Any = delivered
         reached: Any = getattr(root, parent) if lane == "typed" else root[parent]
         below: Sequence[object] = (
             getattr(reached, children) if lane == "typed" else reached[children]

@@ -463,7 +463,9 @@ def _preflight_expected(case: Case) -> None:
     if isinstance(query, Mapping) and isinstance(rows, Sequence):
         target = query.get("target")
         if isinstance(target, str):
-            _expected_rows(case, case.model.entity(target), rows, "then.rows")
+            entity = case.model.entity(target)
+            _expected_rows(case, entity, rows, "then.rows")
+            _classified_rows(case, entity, rows)
     for name in ("graph", "graphs", "stepGraphs"):
         expected = case.then.get(name)
         if expected is not None:
@@ -481,6 +483,27 @@ def _expected_rows(case: Case, entity: Entity, rows: object, where: str) -> None
     for index, row in enumerate(rows):
         if isinstance(row, Mapping):
             _expected_entity_row(case, entity, row, f"{where}[{index}]")
+
+
+def _classified_rows(case: Case, entity: Entity, rows: Sequence[object]) -> None:
+    """Each key-only row of ``then.rows`` is a position ``then.storedDataIssues``
+    names, and each position it names states its Object Key columns alone."""
+    classified = case.classified_ordinals
+    columns = entity.key_columns
+    for ordinal in sorted(classified):
+        stated = rows[ordinal] if ordinal < len(rows) else None
+        if not isinstance(stated, Mapping) or set(stated) != columns:
+            raise CaseFailure(
+                f"{case.path.name}: then.storedDataIssues names ordinal {ordinal}, whose "
+                f"then.rows row must state the Object Key columns {sorted(columns)} and no "
+                f"other; it states {stated!r}"
+            )
+    for index, stated in enumerate(rows):
+        if isinstance(stated, Mapping) and set(stated) == columns and index not in classified:
+            raise CaseFailure(
+                f"{case.path.name}: then.rows[{index}] states only the Object Key columns "
+                f"{sorted(columns)}, but then.storedDataIssues names no ordinal {index}"
+            )
 
 
 def _expected_step(case: Case, step: Mapping[str, object], where: str) -> None:

@@ -584,10 +584,9 @@ def _keyed_source(mutation: KeyedMutation, observed: object) -> tuple[WireEntity
     insert answered names, or refuse the value as a keyed source.
 
     One refusal covers every non-source a caller can reach for — an ordinary
-    mapping, ``dict(node)``, a JSON or pickle round trip, an
-    :class:`~parallax.core.internal.read_delivery.InvalidData` wrapper, and every node
-    published as diagnostic data under an invalid root. They differ only in how
-    the provenance is absent; none can authorize a keyed write.
+    mapping, ``dict(node)``, a JSON or pickle round trip, and an
+    :class:`~parallax.core.internal.read_delivery.InvalidData` record. They differ
+    only in how the provenance is absent; none can authorize a keyed write.
     """
     stored = stored_provenance_of(observed) if isinstance(observed, WireEntity) else None
     insertion = wire_insertion_of(observed) if isinstance(observed, WireEntity) else None

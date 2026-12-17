@@ -87,14 +87,14 @@ class SnapshotStream[T]:
         """
         return cast("Iterator[T]", self._delivery.view(checked=False))
 
-    def checked(self) -> Iterator[T | InvalidData[T]]:
+    def checked(self) -> Iterator[T | InvalidData]:
         """The checked view: the same delivery, with a root whose stored state
         contradicted the model arriving as its record in band.
 
         Taking it locks the delivery exactly as iterating does, and the two
         exclude each other: a stream delivers through one view, once.
         """
-        return cast("Iterator[T | InvalidData[T]]", self._delivery.view(checked=True))
+        return cast("Iterator[T | InvalidData]", self._delivery.view(checked=True))
 
     @overload
     def wire[R: Entity](
@@ -105,19 +105,19 @@ class SnapshotStream[T]:
     ) -> WireEntity: ...
 
     @overload
-    def wire[R: Entity, E: Entity](
+    def wire[R: Entity](
         self: SnapshotStream[R],
-        value: InvalidData[E],
+        value: InvalidData,
         *,
         at: IncludePath[Entity, Any] | None = None,
-    ) -> InvalidData[WireEntity]: ...
+    ) -> InvalidData: ...
 
     def wire(
         self,
         value: object,
         *,
         at: IncludePath[Entity, Any] | None = None,
-    ) -> WireEntity | InvalidData[WireEntity]:
+    ) -> WireEntity | InvalidData:
         """Publish one eligible node under the current delivery Page's request shape."""
         publication = self._publication
         if publication is None:

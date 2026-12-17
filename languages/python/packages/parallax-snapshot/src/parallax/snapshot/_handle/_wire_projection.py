@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from typing import Any, Final, cast
+from dataclasses import dataclass
+from typing import Any, Final
 
 from parallax.core.internal import read_planning
 from parallax.core.internal.entity import Entity, EntityGraphConstruction, IncludePath
@@ -103,32 +103,26 @@ class TypedWireProjection:
 
     def project(
         self, value: object, at: IncludePath[Entity, Any] | None
-    ) -> WireEntity | InvalidData[WireEntity]:
+    ) -> WireEntity | InvalidData:
         """One published node, or its record, at ``at`` or the query root.
 
-        The node is validated before ``at`` resolves, and a data-less record
-        passes through once it has. A reader this call creates is retained only
-        once every check has passed, so a refusal leaves the projection as it was.
+        The node is validated before ``at`` resolves, and a record passes
+        through once it has. A reader this call creates is retained only once
+        every check has passed, so a refusal leaves the projection as it was.
         """
-        record = cast("InvalidData[object]", value) if isinstance(value, InvalidData) else None
-        node: object | None = record.data if record is not None else cast("object", value)
+        if isinstance(value, InvalidData):
+            projection_position(self._includes, self._construction, at, operation=self._operation)
+            return value
         reader = self._reader
-        concrete: EntityIdentity | None = None
-        if node is not None:
-            if reader is None:
-                reader = InstanceReader(self._construction, operation=self._operation)
-            concrete = reader.concrete(node)
+        if reader is None:
+            reader = InstanceReader(self._construction, operation=self._operation)
+        concrete = reader.concrete(value)
         position = projection_position(
             self._includes, self._construction, at, operation=self._operation
         )
-        if node is None:
-            return cast("InvalidData[WireEntity]", record)
-        assert reader is not None and concrete is not None
-        return self._rendered(reader, node, record, concrete, position)
+        return self._rendered(reader, value, concrete, position)
 
-    def project_roots(
-        self, roots: tuple[object, ...]
-    ) -> tuple[WireEntity | InvalidData[WireEntity], ...]:
+    def project_roots(self, roots: tuple[object, ...]) -> tuple[WireEntity | InvalidData, ...]:
         """Every root, or its record, at the query root.
 
         A failure leaves no input, output, or loop reference in this frame,
@@ -136,32 +130,22 @@ class TypedWireProjection:
         """
         position = self._includes.root
         reader = self._reader
-        projected: list[WireEntity | InvalidData[WireEntity]] = []
+        projected: list[WireEntity | InvalidData] = []
         value: object | None = None
-        record: InvalidData[object] | None = None
-        node: object | None = None
         try:
             for index in range(len(roots)):
                 value = roots[index]
-                record = (
-                    cast("InvalidData[object]", value) if isinstance(value, InvalidData) else None
-                )
-                node = record.data if record is not None else cast("object", value)
-                if node is None:
-                    projected.append(cast("InvalidData[WireEntity]", record))
+                if isinstance(value, InvalidData):
+                    projected.append(value)
                     continue
                 if reader is None:
                     reader = InstanceReader(self._construction, operation=self._operation)
-                projected.append(
-                    self._rendered(reader, node, record, reader.concrete(node), position)
-                )
+                projected.append(self._rendered(reader, value, reader.concrete(value), position))
             return tuple(projected)
         finally:
             projected.clear()
             roots = ()
             value = None
-            record = None
-            node = None
 
     def begin_page(self, includes: read_planning.IncludeTree) -> None:
         """Drop the previous Page's reader, renderer, and memo, take ``includes``,
@@ -182,10 +166,9 @@ class TypedWireProjection:
         self,
         reader: InstanceReader,
         node: object,
-        record: InvalidData[object] | None,
         concrete: EntityIdentity,
         position: read_planning.PositionId,
-    ) -> WireEntity | InvalidData[WireEntity]:
+    ) -> WireEntity:
         if not self._includes.admits(position, concrete):
             raise inspection_refusal(
                 SNAPSHOT_WIRE_AT_CONCRETE_MISMATCH,
@@ -195,12 +178,7 @@ class TypedWireProjection:
         renderer = self._renderer
         if renderer is None:
             renderer = self._start_rendering(reader)
-        rendered = renderer.render_at(node, position)
-        return (
-            rendered
-            if record is None
-            else cast("InvalidData[WireEntity]", replace(record, data=rendered))
-        )
+        return renderer.render_at(node, position)
 
     def _start_rendering(self, reader: InstanceReader) -> WireRenderer[object]:
         self._reader = reader

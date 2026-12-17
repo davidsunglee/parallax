@@ -90,12 +90,10 @@ def _sole[T](roots: tuple[T, ...], *, empty_is_absence: bool) -> T | None:
 
 
 def _invalid_records[T](
-    roots: tuple[T | InvalidData[T], ...],
-) -> tuple[InvalidData[object], ...]:
+    roots: tuple[T | InvalidData, ...],
+) -> tuple[InvalidData, ...]:
     """Every invalid root in result order — empty for a wholly conforming read."""
-    return tuple(
-        cast("InvalidData[object]", root) for root in roots if isinstance(root, InvalidData)
-    )
+    return tuple(cast("InvalidData", root) for root in roots if isinstance(root, InvalidData))
 
 
 _WIRE_ALL = object()
@@ -109,15 +107,15 @@ class _PublishedRoots[T]:
 
     __slots__ = ("_edition", "_invalid", "_pin", "_roots", "_source")
 
-    _roots: tuple[T | InvalidData[T], ...]
-    _invalid: tuple[InvalidData[object], ...]
+    _roots: tuple[T | InvalidData, ...]
+    _invalid: tuple[InvalidData, ...]
     _pin: Pin
     _edition: str
     _source: TypedWireSource | None
 
     def __init__(
         self,
-        roots: tuple[T | InvalidData[T], ...],
+        roots: tuple[T | InvalidData, ...],
         pin: Pin,
         edition: str,
         source: TypedWireSource | None = None,
@@ -279,19 +277,19 @@ class Snapshot[T](_PublishedRoots[T]):
         ) -> WireEntity: ...
 
         @overload
-        def wire[R: Entity, E: Entity](
+        def wire[R: Entity](
             self: Snapshot[R],
-            value: InvalidData[E],
+            value: InvalidData,
             *,
             at: IncludePath[Entity, Any] | None = None,
-        ) -> InvalidData[WireEntity]: ...
+        ) -> InvalidData: ...
 
         def wire(
             self,
             value: object = ...,
             *,
             at: IncludePath[Entity, Any] | object | None = ...,
-        ) -> Snapshot[WireEntity] | WireEntity | InvalidData[WireEntity]: ...
+        ) -> Snapshot[WireEntity] | WireEntity | InvalidData: ...
 
     def _with_roots(self) -> Callable[[tuple[object, ...]], object]:
         pin, edition = self._pin, self._edition
@@ -317,7 +315,7 @@ class SnapshotPage[T](_PublishedRoots[T]):
 
     def __init__(
         self,
-        roots: tuple[T | InvalidData[T], ...],
+        roots: tuple[T | InvalidData, ...],
         pin: Pin,
         edition: str,
         source: TypedWireSource | None = None,
@@ -352,19 +350,19 @@ class SnapshotPage[T](_PublishedRoots[T]):
         ) -> WireEntity: ...
 
         @overload
-        def wire[R: Entity, E: Entity](
+        def wire[R: Entity](
             self: SnapshotPage[R],
-            value: InvalidData[E],
+            value: InvalidData,
             *,
             at: IncludePath[Entity, Any] | None = None,
-        ) -> InvalidData[WireEntity]: ...
+        ) -> InvalidData: ...
 
         def wire(
             self,
             value: object = ...,
             *,
             at: IncludePath[Entity, Any] | object | None = ...,
-        ) -> SnapshotPage[WireEntity] | WireEntity | InvalidData[WireEntity]: ...
+        ) -> SnapshotPage[WireEntity] | WireEntity | InvalidData: ...
 
     def _with_roots(self) -> Callable[[tuple[object, ...]], object]:
         pin, edition, has_next = self._pin, self._edition, self._has_next
@@ -383,16 +381,16 @@ class _CheckedRoots[T]:
 
     __slots__ = ("_edition", "_pin", "_roots")
 
-    _roots: tuple[T | InvalidData[T], ...]
+    _roots: tuple[T | InvalidData, ...]
     _pin: Pin
     _edition: str
 
-    def __init__(self, roots: tuple[T | InvalidData[T], ...], pin: Pin, edition: str) -> None:
+    def __init__(self, roots: tuple[T | InvalidData, ...], pin: Pin, edition: str) -> None:
         self._roots = roots
         self._pin = pin
         self._edition = edition
 
-    def results(self) -> list[T | InvalidData[T]]:
+    def results(self) -> list[T | InvalidData]:
         """Every matched root, valid or classified, as a fresh ``list`` the
         caller owns and may partition with ordinary collection operations."""
         return list(self._roots)
@@ -407,7 +405,7 @@ class _CheckedRoots[T]:
 
 
 class CheckedSnapshot[T](_CheckedRoots[T]):
-    """A `Snapshot` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
+    """A `Snapshot` whose roots are `T | InvalidData`, so reads continue past bad rows.
 
     The whole eager checked surface: the same three arity accessors, the same
     :attr:`pin`, the same :attr:`edition`, and nothing else. It shares the
@@ -418,12 +416,12 @@ class CheckedSnapshot[T](_CheckedRoots[T]):
 
     __slots__ = ()
 
-    def result(self) -> T | InvalidData[T]:
+    def result(self) -> T | InvalidData:
         """The single matched root, valid or classified; raises on zero or more
         than one."""
-        return cast("T | InvalidData[T]", _sole(self._roots, empty_is_absence=False))
+        return cast("T | InvalidData", _sole(self._roots, empty_is_absence=False))
 
-    def result_or_none(self) -> T | InvalidData[T] | None:
+    def result_or_none(self) -> T | InvalidData | None:
         """The single matched root, valid or classified, or ``None`` on zero;
         raises on more than one."""
         return _sole(self._roots, empty_is_absence=True)
@@ -433,7 +431,7 @@ class CheckedSnapshot[T](_CheckedRoots[T]):
 
 
 class CheckedSnapshotPage[T](_CheckedRoots[T]):
-    """A `SnapshotPage` whose roots are `T | InvalidData[T]`, so reads continue past bad rows.
+    """A `SnapshotPage` whose roots are `T | InvalidData`, so reads continue past bad rows.
 
     It shares the page's roots rather than copying them, does no I/O, and
     forwards :attr:`has_next`, :attr:`pin`, and :attr:`edition` unchanged. It
@@ -445,7 +443,7 @@ class CheckedSnapshotPage[T](_CheckedRoots[T]):
 
     def __init__(
         self,
-        roots: tuple[T | InvalidData[T], ...],
+        roots: tuple[T | InvalidData, ...],
         pin: Pin,
         edition: str,
         *,
@@ -565,7 +563,7 @@ class TypedPublication:
 
     def project(
         self, value: object, at: IncludePath[Entity, Any] | None
-    ) -> WireEntity | InvalidData[WireEntity]:
+    ) -> WireEntity | InvalidData:
         """``value`` projected as Wire under the open Page's include shape."""
         includes = self._open_page
         if includes is None:

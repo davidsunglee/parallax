@@ -37,7 +37,6 @@ from tests._support.db_port import (
     WriteCall,
 )
 from tests._support.root_ownership import own_root
-from tests._support.write_values import invalid_customer_root
 from tests.unit._transact_support import FIXED
 
 _CASES = write_value_runner.reachable_write_value_cases(cases=cases())
@@ -73,16 +72,11 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
     foreign = ForeignLifecycleSource(
         prepare_model(ACCOUNT_MODEL, edition=engine.case_edition(case), binding=TEST_BINDING), port
     )
-    domain_model = (
-        vo_models.CUSTOMER_MODEL if Path(case.model).stem == "customer" else ACCOUNT_MODEL
-    )
-    db = _db(port, domain_model)
+    db = _db(port)
     outside = write_value_runner.read_outside_the_attempt(db, steps)
 
     def fn(tx: TxnContext) -> list[str | None]:
-        return write_value_runner.graded_outcomes(
-            tx, steps, foreign, lambda: invalid_customer_root(vo_models.CUSTOMER_MODEL), outside
-        )
+        return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
 
     outcomes = db.transact(fn)
     assert outcomes == [step.expect_error for step in steps]

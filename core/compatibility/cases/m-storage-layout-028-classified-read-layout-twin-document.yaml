@@ -42,39 +42,24 @@ then:
   referenceSql: select id, payload from px.classification_twin order by id
   graph:
     ClassificationTwinItem:
-      - id: 1
-        profile: { street: 1 Main, city: null }
-        children:
-          - { id: 11, itemId: 1, profile: { street: null, city: Berlin } }
-      - id: 2
-        profile: { street: null, city: Oslo }
-        children:
-          - { id: 12, itemId: 2, profile: { street: 12 Main, city: null } }
-      - id: 3
-        profile: { street: null, city: Berlin }
-        children:
-          - { id: 13, itemId: 3, profile: { street: null, city: Oslo } }
-      - id: 4
-        profile: { street: null, city: Boston }
-        children:
-          - { id: 14, itemId: 4, profile: { street: 14 Main, city: null } }
+      - null
+      - null
+      - null
+      - null
   storedDataIssues:
     - ordinal: 0
-      hydrated: true
       issues:
         - code: stored-data-required-member-absent
           entity: parallax.compatibility.ClassificationTwinChild
           member: parallax.compatibility.ClassificationTwinChild.profile.street
           objectKey: { entity: parallax.compatibility.ClassificationTwinChild, key: { id: 11 } }
     - ordinal: 1
-      hydrated: true
       issues:
         - code: stored-data-required-member-absent
           entity: parallax.compatibility.ClassificationTwinItem
           member: parallax.compatibility.ClassificationTwinItem.profile.street
           objectKey: { entity: parallax.compatibility.ClassificationTwinItem, key: { id: 2 } }
     - ordinal: 2
-      hydrated: true
       issues:
         - code: stored-data-required-member-absent
           entity: parallax.compatibility.ClassificationTwinChild
@@ -85,7 +70,6 @@ then:
           member: parallax.compatibility.ClassificationTwinItem.profile.street
           objectKey: { entity: parallax.compatibility.ClassificationTwinItem, key: { id: 3 } }
     - ordinal: 3
-      hydrated: true
       issues:
         - code: stored-data-required-member-null
           entity: parallax.compatibility.ClassificationTwinItem

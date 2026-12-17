@@ -134,13 +134,11 @@ def graph_root(root: object) -> MappingRow | None:
     """One published result position as the value `then.graph` grades.
 
     A conforming root IS the graph node. A classified root publishes its record
-    instead, carrying the hydrated node when the collapse produced one and
-    nothing when no value could be produced without inventing it — and the graph
-    position then carries ``null``, because a record is graded through
-    `then.storedDataIssues` rather than rendered as though it were a node.
+    instead, which carries no value, so the graph position carries ``null`` and
+    the record is graded through `then.storedDataIssues`.
     """
     if isinstance(root, read_delivery.InvalidData):
-        return cast("MappingRow | None", cast("read_delivery.InvalidData[object]", root).data)
+        return None
     return cast("MappingRow", root)
 
 

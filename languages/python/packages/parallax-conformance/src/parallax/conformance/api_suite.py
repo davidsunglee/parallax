@@ -2249,10 +2249,8 @@ _SHARED_STATE_ROOT_AUTHORITY_REASON: Final[str] = (
     "the root-local authority sibling of the corrupt-storage lane: the run sweep "
     "grades this case's two-root graph and stored-data diagnosis against the real "
     "provider, while `tests/unit/snapshot/test_read_evidence.py` proves the additional "
-    "authority claim the graph cannot render — two root-local Customer nodes may borrow "
-    "one page-owned Entity State, but only the node reached through the valid root "
-    "carries Read Evidence. m-unit-work-028 separately grades the invalid node's "
-    "write-visible refusal"
+    "authority claim the graph cannot render — the valid root's Customer node carries "
+    "Read Evidence, and the invalid root publishes no node at all"
 )
 
 _CONFLICT_RUN_GRADED_REASON: Final[str] = (

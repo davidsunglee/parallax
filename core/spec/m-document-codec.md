@@ -310,7 +310,7 @@ A stored document whose content contradicts its shape is **invalid stored data**
 At a judged member position, the verdict is closed over the five
 `StoredShapeFinding` values:
 
-| Stored state | Verdict | Read hydration |
+| Stored state | Verdict | Classified decoding |
 |---|---|---|
 | non-nullable, non-`Many` member key absent | `RequiredMemberAbsent` | retain the normative absence collapse |
 | non-nullable, non-`Many` member key present with JSON null | `RequiredMemberNull` | retain the normative null collapse |
@@ -330,8 +330,8 @@ so a collection below it is neither judged nor invented. The `ManyWrongKind`
 collapse belongs to Value Object occurrences alone and never applies to a scalar
 collection.
 
-Never repair or default a contradiction. Only the first four verdicts
-allow hydration through their specified collapses. Predicate absence
-collapse (`m-predicate`) and database cast failures do not change
-these verdicts. Cross-dialect corruption error normalization is outside
-this contract.
+Never repair or default a contradiction. A collapse only decides what
+classified decoding traverses; a root carrying any verdict publishes no
+value (`m-read-delivery`). Predicate absence collapse (`m-predicate`)
+and database cast failures do not change these verdicts. Cross-dialect
+corruption error normalization is outside this contract.
