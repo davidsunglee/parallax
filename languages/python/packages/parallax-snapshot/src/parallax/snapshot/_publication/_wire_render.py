@@ -358,17 +358,14 @@ def _record(
     for key, encoding, detail, value in zip(
         facts.keys, facts.encodings, facts.details, values, strict=True
     ):
-        if value is ABSENT:
+        if value is ABSENT or value is None:
             if encoding == OCCURRENCE:
-                rendered[key] = (
-                    _new_list(_FrozenSequence) if cast("WireOccurrenceFacts", detail).many else None
-                )
-            elif encoding in (PASS, ENCODE):
-                rendered[key] = None
-            else:
+                if cast("WireOccurrenceFacts", detail).many:
+                    rendered[key] = _new_list(_FrozenSequence)
+            elif encoding != PASS and encoding != ENCODE:
                 rendered[key] = _new_list(_FrozenSequence)
             continue
-        if encoding == PASS or value is None:
+        if encoding == PASS:
             rendered[key] = cast("WireValue", value)
         elif encoding == ENCODE:
             rendered[key] = (

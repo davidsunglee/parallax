@@ -65,7 +65,7 @@ when:
         - { id: 301, name: Bea, address: null }
         - id: 302
           name: Cai
-          address: { street: 2 Birch Rd, city: null, geo: null, phones: [] }
+          address: { street: 2 Birch Rd, phones: [] }
         - { id: 303, name: Dag, address: null }
 then:
   databaseCalls: 2

@@ -91,7 +91,7 @@ def _expected(order_id: int) -> dict[str, object]:
         "id": order_id,
         "name": f"order-{order_id}",
         "badge": "0a",
-        "address": {"street": f"{order_id} Main", "city": "Oslo", "geo": None, "phones": []},
+        "address": {"street": f"{order_id} Main", "city": "Oslo", "phones": []},
     }
     return {
         **order,
@@ -206,7 +206,7 @@ def test_a_relationship_resolves_each_target_plan_once_on_its_first_node() -> No
     assert items.target(order_entity) is None
 
 
-def test_an_absent_collection_member_renders_empty_and_any_other_absent_member_null() -> None:
+def test_an_absent_collection_member_renders_empty_and_any_other_absent_member_is_omitted() -> None:
     nested = WireOccurrenceFacts(many=True, keys=(), encodings=(), details=())
     facts = WireOccurrenceFacts(
         many=False,
@@ -215,7 +215,7 @@ def test_an_absent_collection_member_renders_empty_and_any_other_absent_member_n
         details=(STRING, STRING, DATE, nested),
     )
 
-    rendered = _occurrence((ABSENT,) * 4, facts, encode_managed_wire, None)
-
-    assert rendered == {"tags": [], "label": None, "days": [], "children": []}
+    for no_value in (ABSENT, None):
+        rendered = _occurrence((no_value,) * 4, facts, encode_managed_wire, None)
+        assert rendered == {"tags": [], "days": [], "children": []}
     assert _occurrence(None, nested, encode_managed_wire, None) == []

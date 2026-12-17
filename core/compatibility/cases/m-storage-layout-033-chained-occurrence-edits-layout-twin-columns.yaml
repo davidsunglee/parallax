@@ -95,8 +95,6 @@ when:
           label: south
           spec:
             title: Meridian
-            note: null
-            origin: null
             stops:
               - { port: Kiel }
           marks:

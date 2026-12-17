@@ -130,16 +130,12 @@ when:
           label: null
           spec:
             title: Beta
-            note: null
-            origin: null
             stops: []
           marks: []
         - id: 12
           label: null
           spec:
             title: Gamma
-            note: null
-            origin: null
             stops: []
           marks: []
         - id: 13

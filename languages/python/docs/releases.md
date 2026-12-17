@@ -210,9 +210,10 @@ only equalities tests the array with `@>`, which a GIN index on it can serve.
 whether you left it out or set it to `None`; Parallax never writes a JSON `null` for a
 declared field, and a list is always stored, as `[]` when empty. A JSON `null` that other
 software wrote reads as no value, like a missing key. Setting such a field to `None`
-removes its key. A Wire result now reports every declared field of a value object, `None`
-where it has no value, and every list as a list; keys no model declares are still left
-out. Whether a write changes a value object ignores the difference between a missing key
+removes its key. A Wire value object leaves out every field with no value, so a JSON
+`null` stored inside one, which used to appear as `None`, now has no key: read such a field
+with `.get()`. Lists still appear, as `[]` when empty, an entity's own fields and included
+relationships still show `None`, and keys no model declares are still left out. Whether a write changes a value object ignores the difference between a missing key
 and a `null`, so an edit that only swaps one for the other writes nothing. Keys a newer
 model wrote survive a temporal update that doesn't assign the value object holding them
 under `Columns` too, not only under `Document`; assigning a value object still replaces it

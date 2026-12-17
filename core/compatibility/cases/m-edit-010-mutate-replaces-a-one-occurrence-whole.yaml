@@ -27,7 +27,7 @@ when:
           tag: { label: a, weight: 3 }
           marks:
             - { kind: pin, weight: 2 }
-            - { kind: flag, weight: null }
+            - { kind: flag }
     - action: mutate
       "on": 0
       set: { tag: { label: b } }
@@ -36,10 +36,10 @@ when:
         - id: 1
           title: alpha
           body: first
-          tag: { label: b, weight: null }
+          tag: { label: b }
           marks:
             - { kind: pin, weight: 2 }
-            - { kind: flag, weight: null }
+            - { kind: flag }
     - action: mutate
       "on": 0
       databaseCalls: 0
@@ -50,6 +50,6 @@ when:
           tag: { label: a, weight: 3 }
           marks:
             - { kind: pin, weight: 2 }
-            - { kind: flag, weight: null }
+            - { kind: flag }
 then:
   databaseCalls: 1

@@ -215,7 +215,7 @@ def test_whole_result_projection_preserves_envelope_and_origin_without_io() -> N
     assert wire == {
         "id": 1,
         "name": "Ada",
-        "address": {"street": "1 Park Ave", "city": "Oslo", "geo": None, "phones": []},
+        "address": {"street": "1 Park Ave", "city": "Oslo", "phones": []},
     }
     assert projected.pin == typed.pin
     assert projected.edition == typed.edition

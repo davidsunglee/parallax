@@ -53,8 +53,6 @@ when:
           label: north
           spec:
             title: Pilot
-            note: null
-            origin: null
             stops: []
           marks:
             - { code: Z }
