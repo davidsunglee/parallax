@@ -61,6 +61,27 @@ pub struct Order {
     pub customer_id: i64,
 }
 
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "branches")]
+pub struct Branch {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub address: Address,
+}
+
+/// Two relationships to one entity, so that one read fetches a branch
+/// twice and compares the two observations of its row.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "transfers")]
+#[parallax(many_to_one(source: Branch, join(source_id = id)))]
+#[parallax(many_to_one(target: Branch, join(target_id = id)))]
+pub struct Transfer {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub source_id: i64,
+    pub target_id: i64,
+}
+
 fn binding() -> PostgresBinding {
     PostgresBinding::default().default_schema("px")
 }
@@ -69,6 +90,8 @@ fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Customer>()
         .entity::<Order>()
+        .entity::<Branch>()
+        .entity::<Transfer>()
         .build()
         .unwrap()
 }
@@ -657,4 +680,37 @@ async fn a_customer_read_twice_through_a_back_reference_is_one_object() {
     let orders = customer.orders().unwrap();
     let order = orders.iter().next().unwrap();
     assert_eq!(*order.customer().unwrap().unwrap(), ada());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_two_relationships_reach_is_compared_by_its_stored_document() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let branch = Branch {
+        id: 1,
+        address: oslo(),
+    };
+    db.transact(async |tx| {
+        tx.insert(branch.clone()).await?;
+        tx.insert(Transfer {
+            id: 10,
+            source_id: 1,
+            target_id: 1,
+        })
+        .await
+        .map(drop)
+    })
+    .await
+    .unwrap();
+    let transfer = db
+        .find(
+            Transfer::all()
+                .include(TransferFields::source)
+                .include(TransferFields::target),
+        )
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(*transfer.source().unwrap().unwrap(), branch);
+    assert_eq!(*transfer.target().unwrap().unwrap(), branch);
 }

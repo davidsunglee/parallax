@@ -246,7 +246,7 @@ fn json(text: &str) -> Rejected {
 #[test]
 fn every_position_that_contradicts_the_shape_is_one_finding_at_its_path_in_shape_order() {
     let model = model();
-    let stored = r#"{"phones": [{"kind": null}, {"number": null}], "geo": "51.5,-0.1", "floor": 7.0, "price": "7.0", "unit": 4}"#;
+    let stored = r#"{"phones": [{"kind": null}, {"number": null}], "geo": "51.5,-0.1", "floor": 7.5, "price": "7.0", "unit": 4}"#;
     assert_eq!(
         shape(&model, ADDRESS).decode(Some(stored)),
         Err(vec![
@@ -261,7 +261,7 @@ fn every_position_that_contradicts_the_shape_is_one_finding_at_its_path_in_shape
                 &[field("price")],
                 json("\"7.0\"")
             ),
-            at(FindingKind::LeafUndecodable, &[field("floor")], json("7.0")),
+            at(FindingKind::LeafUndecodable, &[field("floor")], json("7.5")),
             at(
                 FindingKind::OneWrongKind,
                 &[field("geo")],
@@ -358,6 +358,11 @@ fn refused(path: &[PathStep], kind: RefusalKind) -> Refusal {
     }
 }
 
+/// Wire input as preparation judges it: its names, then its values.
+fn wire(shape: &FieldShape, input: WireInput) -> Result<FieldValue, Refusal> {
+    shape.names(input).and_then(|placed| shape.authored(placed))
+}
+
 #[test]
 fn wire_input_is_judged_against_the_shape_names_before_values() {
     let model = model();
@@ -370,10 +375,13 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
         )
     };
     assert_eq!(
-        shape(&model, ADDRESS).authored(address(vec![
-            ("street", "s".into()),
-            ("phones", vec![address(vec![("number", "1".into())])].into()),
-        ])),
+        wire(
+            shape(&model, ADDRESS),
+            address(vec![
+                ("street", "s".into()),
+                ("phones", vec![address(vec![("number", "1".into())])].into()),
+            ])
+        ),
         Ok(FieldValue::Document(Some(Document::new([
             FieldValue::Scalar(text("s")),
             FieldValue::Scalar(Value::Null),
@@ -384,38 +392,56 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
         ]))))
     );
     assert_eq!(
-        shape(&model, ADDRESS).authored(address(vec![("floor", "x".into()), ("color", 1.into())])),
+        wire(
+            shape(&model, ADDRESS),
+            address(vec![("floor", "x".into()), ("color", 1.into())])
+        ),
         Err(refused(&[], RefusalKind::NameUndeclared("color".into())))
     );
     assert_eq!(
-        shape(&model, ADDRESS).authored(address(vec![("unit", "u".into())])),
+        wire(shape(&model, ADDRESS), address(vec![("unit", "u".into())])),
         Err(refused(
             &[field("street")],
             RefusalKind::RequiredAttributeMissing
         ))
     );
     assert_eq!(
-        shape(&model, ADDRESS).authored("New York".into()),
+        wire(shape(&model, ADDRESS), "New York".into()),
         Err(refused(&[], RefusalKind::ValueTypeMismatch))
     );
     assert_eq!(
-        shape(&model, ADDRESS).authored(Value::Null.into()),
+        wire(shape(&model, ADDRESS), Value::Null.into()),
         Err(refused(&[], RefusalKind::RequiredValueObjectMissing))
     );
     assert_eq!(
-        shape(&model, BILLING).authored(Value::Null.into()),
+        wire(shape(&model, BILLING), Value::Null.into()),
         Ok(FieldValue::Document(None))
     );
     assert_eq!(
-        shape(&model, TAGS).authored(vec![WireInput::from(1), Value::Null.into()].into()),
+        wire(
+            shape(&model, TAGS),
+            vec![WireInput::from(1), Value::Null.into()].into()
+        ),
         Err(refused(
             &[PathStep::Index(1)],
             RefusalKind::RequiredAttributeMissing
         ))
     );
     assert_eq!(
-        shape(&model, ADDRESS)
-            .authored(address(vec![("street", "s".into()), ("floor", "x".into())])),
+        wire(
+            shape(&model, ADDRESS),
+            address(vec![("street", "s".into()), ("floor", "x".into())])
+        ),
+        Err(refused(
+            &[field("floor")],
+            RefusalKind::Inadmissible(NeutralType::Int32, Inadmissible::TypeMismatch)
+        ))
+    );
+    assert_eq!(
+        wire(
+            shape(&model, ADDRESS),
+            address(vec![("street", "s".into()), ("floor", address(vec![]))])
+        ),
         Err(refused(
             &[field("floor")],
             RefusalKind::Inadmissible(NeutralType::Int32, Inadmissible::TypeMismatch)
@@ -485,11 +511,79 @@ fn a_leaf_spelled_otherwise_than_its_type_or_its_canonical_form_is_undecodable()
     assert_eq!(failing(1, "[fals]"), element("fals"));
     assert_eq!(failing(2, "[[1]]"), element("[1]"));
     assert_eq!(failing(2, "[01]"), element("01"));
-    assert_eq!(failing(3, "[1e3]"), element("1e3"));
+    assert_eq!(failing(4, "[16777217]"), element("16777217"));
+    assert_eq!(failing(4, "[1048576.3]"), element("1048576.3"));
+    assert_eq!(
+        failing(5, "[0.10000000000000001]"),
+        element("0.10000000000000001")
+    );
+    assert_eq!(failing(5, "[-0.0]"), element("-0.0"));
     assert_eq!(failing(8, r#"["2024-2-29"]"#), element(r#""2024-2-29""#));
     assert_eq!(
         failing(2, "[1 2]"),
         vec![at(FindingKind::LeafUndecodable, &[], json("[1 2]"))]
+    );
+}
+
+#[test]
+fn a_leaf_decodes_from_every_spelling_of_its_canonical_value() {
+    let model = sampled();
+    let decoded = |field: usize, stored: &str| {
+        entity_shape(&model, "Sample", field)
+            .decode(Some(stored))
+            .unwrap()
+    };
+    assert_eq!(
+        decoded(3, "[1e3,1.0,-0]"),
+        FieldValue::Scalars([Value::Int64(1000), Value::Int64(1), Value::Int64(0)].into())
+    );
+    assert_eq!(
+        decoded(5, "[0.10,1E-1,2e1]"),
+        FieldValue::Scalars(
+            [
+                Value::Float64(0.1),
+                Value::Float64(0.1),
+                Value::Float64(20.0)
+            ]
+            .into()
+        )
+    );
+    assert_eq!(
+        decoded(8, r#"["\u0032024-02-29"]"#),
+        decoded(8, r#"["2024-02-29"]"#)
+    );
+}
+
+/// Halfway between `1048576.2` and `1048576.3`, and exactly a binary32.
+const BINARY32_TIE: f32 = 1_048_576.0 + 0.25;
+
+/// Halfway between `562949953421312.2` and `562949953421312.3`, and exactly
+/// a binary64.
+const BINARY64_TIE: f64 = 562_949_953_421_312.0 + 0.25;
+
+#[test]
+fn a_float_encodes_as_its_fewest_digits_and_a_tie_between_two_as_the_even_one() {
+    let model = sampled();
+    let encoded = |field: usize, values: Vec<Value>| {
+        entity_shape(&model, "Sample", field).encode(&FieldValue::Scalars(values.into()))
+    };
+    assert_eq!(
+        encoded(4, vec![Value::Float32(BINARY32_TIE)]).as_deref(),
+        Some("[1048576.2]")
+    );
+    assert_eq!(
+        encoded(
+            5,
+            [BINARY64_TIE, 20.0, 1e-7, 0.0, -2.5]
+                .map(Value::Float64)
+                .into()
+        )
+        .as_deref(),
+        Some("[562949953421312.2,20,0.0000001,0,-2.5]")
+    );
+    assert_eq!(
+        entity_shape(&model, "Sample", 4).decode(Some("[1048576.2]")),
+        Ok(FieldValue::Scalars([Value::Float32(BINARY32_TIE)].into()))
     );
 }
 

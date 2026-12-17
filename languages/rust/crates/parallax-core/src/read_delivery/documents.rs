@@ -3,7 +3,7 @@
 //! it and decoded by its field's shape.
 
 use crate::document_codec::Finding;
-use crate::model::{FieldForm, FieldPosition, FieldShape};
+use crate::model::{EntityMetadata, FieldForm, FieldPosition, FieldShape};
 use crate::port::CellError;
 use crate::value::FieldValue;
 
@@ -17,12 +17,19 @@ pub(super) enum InvalidDocument {
     Contradicting(Vec<Finding>),
 }
 
+/// The shape of `entity`'s `field` where it is stored as a document: a
+/// value object or a scalar collection.
+pub(super) fn document_shape(
+    entity: EntityMetadata<'_>,
+    field: FieldPosition,
+) -> Option<&FieldShape> {
+    let shape = entity.mapping()?.shape(field);
+    (!matches!(shape.form(), FieldForm::Scalar(_))).then_some(shape)
+}
+
 impl<'f> FetchedRow<'f> {
-    /// The shape of `field` where it is stored as a document: a value
-    /// object or a scalar collection.
     pub(super) fn document_shape(&self, field: FieldPosition) -> Option<&'f FieldShape> {
-        let shape = self.entity.mapping()?.shape(field);
-        (!matches!(shape.form(), FieldForm::Scalar(_))).then_some(shape)
+        document_shape(self.entity, field)
     }
 
     /// The JSON text `field`'s cell holds, none for no document.

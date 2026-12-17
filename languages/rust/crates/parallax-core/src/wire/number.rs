@@ -1,3 +1,5 @@
+use std::fmt::{Display, LowerExp};
+
 use super::LiteralRefusal::{self, OutOfSpace, TypeMismatch};
 
 /// A literal's number, as precisely as its deserializer handed it over.
@@ -110,34 +112,116 @@ impl LiteralNumber {
 /// The integer JSON number text names exactly: a type mismatch when it
 /// names a fraction, and out of space beyond 19 digits.
 fn integral(digits: &str) -> Result<i128, LiteralRefusal> {
-    let (negative, unsigned) = digits
-        .strip_prefix('-')
-        .map_or((false, digits), |unsigned| (true, unsigned));
-    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let written = format!("{whole}{fraction}");
-    let leading = written.trim_start_matches('0');
-    let significant = leading.trim_end_matches('0');
+    let Exact {
+        negative,
+        significant,
+        scale,
+    } = Exact::of(digits)?;
     if significant.is_empty() {
         return Ok(0);
     }
-    let exponent = exponent.parse::<i64>().map_err(|_| {
-        if exponent.starts_with('-') {
-            TypeMismatch
-        } else {
-            OutOfSpace
-        }
-    })?;
-    let count = |text: &str| i64::try_from(text.len()).unwrap_or(i64::MAX);
-    let scale = exponent
-        .saturating_sub(count(fraction))
-        .saturating_add(count(leading) - count(significant));
     let power = u32::try_from(scale).map_err(|_| TypeMismatch)?;
-    if count(significant).saturating_add(scale) > 19 {
+    let count = i64::try_from(significant.len()).unwrap_or(i64::MAX);
+    if count.saturating_add(scale) > 19 {
         return Err(OutOfSpace);
     }
     let magnitude = significant.parse::<i128>().unwrap_or(0) * 10_i128.pow(power);
     Ok(if negative { -magnitude } else { magnitude })
+}
+
+/// The number JSON number text writes, whatever its spelling: its sign,
+/// its significant digits, with no zero at either end and none at all for
+/// a zero, and the power of ten the last of them stands for.
+#[derive(Debug, PartialEq)]
+struct Exact {
+    negative: bool,
+    significant: String,
+    scale: i64,
+}
+
+impl Exact {
+    /// The number `text` writes; for an exponent beyond `i64`, a type
+    /// mismatch where it is negative, naming no integer, and else out of
+    /// space.
+    fn of(text: &str) -> Result<Self, LiteralRefusal> {
+        let (negative, unsigned) = text
+            .strip_prefix('-')
+            .map_or((false, text), |unsigned| (true, unsigned));
+        let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let written = format!("{whole}{fraction}");
+        let leading = written.trim_start_matches('0');
+        let significant = leading.trim_end_matches('0');
+        if significant.is_empty() {
+            return Ok(Self {
+                negative,
+                significant: String::new(),
+                scale: 0,
+            });
+        }
+        let exponent = exponent.parse::<i64>().map_err(|_| {
+            if exponent.starts_with('-') {
+                TypeMismatch
+            } else {
+                OutOfSpace
+            }
+        })?;
+        let count = |text: &str| i64::try_from(text.len()).unwrap_or(i64::MAX);
+        Ok(Self {
+            negative,
+            significant: significant.to_owned(),
+            scale: exponent
+                .saturating_sub(count(fraction))
+                .saturating_add(count(leading) - count(significant)),
+        })
+    }
+
+    /// The number, which is no zero, written out in full, with no
+    /// exponent.
+    fn write(&self, text: &mut String) {
+        if self.negative {
+            text.push('-');
+        }
+        let digits = &self.significant;
+        let point = i64::try_from(digits.len())
+            .unwrap_or(i64::MAX)
+            .saturating_add(self.scale);
+        let zeros = |count: i64| std::iter::repeat_n('0', usize::try_from(count).unwrap_or(0));
+        match usize::try_from(point) {
+            Ok(point) if point >= digits.len() => {
+                text.push_str(digits);
+                text.extend(zeros(self.scale));
+            }
+            Ok(point) if point > 0 => {
+                let (whole, fraction) = digits.split_at(point);
+                text.push_str(whole);
+                text.push('.');
+                text.push_str(fraction);
+            }
+            _ => {
+                text.push_str("0.");
+                text.extend(zeros(-point));
+                text.push_str(digits);
+            }
+        }
+    }
+}
+
+/// Whether two JSON number texts write one number, a zero's sign included.
+pub(crate) fn same_number(left: &str, right: &str) -> bool {
+    Exact::of(left).is_ok_and(|left| Exact::of(right).is_ok_and(|right| left == right))
+}
+
+/// A finite float's canonical Wire number at its width, written in full:
+/// the number of fewest significant digits that reads back as it, the
+/// nearest such, and of two the one whose last digit is even.
+pub(crate) fn write_float(float: impl Display + LowerExp, text: &mut String) {
+    let shortest = float.to_string();
+    let digits = Exact::of(&shortest).map_or(0, |exact| exact.significant.len());
+    match Exact::of(&format!("{float:.*e}", digits.saturating_sub(1))) {
+        Ok(nearest) if digits > 0 => nearest.write(text),
+        _ => text.push_str(&shortest),
+    }
 }
 
 /// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?`
