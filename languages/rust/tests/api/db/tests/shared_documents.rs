@@ -10,8 +10,8 @@ use common::{
 };
 use parallax::prelude::*;
 use parallax::{
-    Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue, ScopedDatabase, TypedQuery,
-    Value, Wire, WireField,
+    Concurrency, Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue,
+    ScopedDatabase, TypedQuery, Value, Wire, WireField,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -133,6 +133,39 @@ pub struct Lot {
     pub area: Option<i32>,
 }
 
+#[derive(ValueObject, Debug, Clone, PartialEq)]
+pub struct Badge {
+    pub label: String,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "members", storage(document(column = "payload")))]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Guest, Host))]
+#[parallax(many_to_one(sponsor: Traveler, join(sponsor_id = id)))]
+pub struct Member {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub sponsor_id: i64,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "guest")]
+pub struct Guest {
+    #[parallax(parent)]
+    pub member: Member,
+    pub badge: Option<Badge>,
+    pub passes: Vec<String>,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "host")]
+pub struct Host {
+    #[parallax(parent)]
+    pub member: Member,
+    pub passes: i32,
+}
+
 /// Two relationships to one traveler, so that one read fetches its row
 /// twice and compares the two observations of it.
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -166,6 +199,9 @@ fn model() -> TypedModel {
         .entity::<Listing>()
         .entity::<Flat>()
         .entity::<Lot>()
+        .entity::<Member>()
+        .entity::<Guest>()
+        .entity::<Host>()
         .build()
         .unwrap()
 }
@@ -908,4 +944,80 @@ async fn a_concrete_table_family_lays_each_concrete_s_fields_out_in_its_own_docu
         })
         .collect();
     assert_eq!(read, ["attic with 2 rooms", "meadow of None"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_variant_s_own_document_fields_reads_only_that_variant_s_rows() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let guest = |id, sponsor_id, badge: Option<&str>, passes: &[&str]| Guest {
+        member: Member { id, sponsor_id },
+        badge: badge.map(|label| Badge {
+            label: label.to_owned(),
+        }),
+        passes: passes.iter().map(|&pass| pass.to_owned()).collect(),
+    };
+    db.transact(async |tx| {
+        tx.insert(Traveler {
+            tags: vec!["patron".to_owned()],
+            ..dagny()
+        })
+        .await?;
+        tx.insert(Traveler {
+            id: 7,
+            display_name: "Hugo".to_owned(),
+            ..dagny()
+        })
+        .await?;
+        for member in [
+            guest(1, 6, Some("gold"), &["vip", "day"]),
+            guest(2, 7, Some("gold"), &["vip"]),
+            guest(3, 6, None, &["vip"]),
+            guest(4, 6, Some("gold"), &["day"]),
+            guest(5, 6, Some("gold"), &["vip"]),
+        ] {
+            tx.insert(member).await?;
+        }
+        tx.insert(Host {
+            member: Member {
+                id: 9,
+                sponsor_id: 6,
+            },
+            passes: 3,
+        })
+        .await
+        .map(drop)
+    })
+    .await
+    .unwrap();
+    let query = || {
+        Guest::filter(|g| {
+            g.badge
+                .exists()
+                .and(g.passes.any(|pass| pass.starts_with("v")))
+                .and(g.member.sponsor().display_name.eq("Dagny"))
+                .and(g.member.sponsor().tags.any(|tag| tag.eq("patron")))
+        })
+        .order_by(|g| g.member.id.asc())
+    };
+    let found = db.find(query()).await.unwrap();
+    let ids: Vec<i64> = found.iter().map(|guest| guest.member.id).collect();
+    assert_eq!(ids, [1, 5]);
+    let streamed = db
+        .with_concurrency_preference(Concurrency::Locking)
+        .transact(async |tx| {
+            let mut stream = tx.stream(query()).page_size(1);
+            let mut streamed = Vec::new();
+            while let Some(guest) = stream.try_next().await? {
+                streamed.push(guest.member.id);
+            }
+            Ok::<_, AppError>(streamed)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        streamed,
+        [1, 5],
+        "each page locks the variant's rows past the last"
+    );
 }
