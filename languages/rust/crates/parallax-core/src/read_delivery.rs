@@ -190,7 +190,7 @@ impl FetchRows {
         FetchedRow::new(
             statement.rows.row(fetched),
             model.entity_by_id(concrete.entity),
-            &concrete.field_cells,
+            concrete,
         )
         .stored(field)
     }
@@ -241,7 +241,7 @@ impl FetchRows {
         FetchedRow::new(
             self.statement().rows.row(fetched),
             model.entity_by_id(concrete.entity),
-            &concrete.field_cells,
+            concrete,
         )
     }
 

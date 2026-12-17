@@ -86,7 +86,7 @@ impl<'f> FieldReader<'f> {
 
     /// What a write starting from the struct read from the row carries that
     /// the struct cannot hold, once every field is read.
-    pub(crate) fn retained(self) -> Option<Box<EntityRow>> {
+    pub(crate) fn retained(self) -> Result<Option<Box<EntityRow>>, Error> {
         self.row.retained()
     }
 }

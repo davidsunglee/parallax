@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::port::{CellError, PortError, ResultSetRow};
+use crate::sql::MappedConcrete;
 use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
 use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
@@ -49,7 +50,10 @@ pub struct FetchedRow<'f> {
     /// Each field's cell, in field order: a document-resident field's is
     /// its shared document's.
     pub(super) cells: &'f [usize],
-    /// The values of the shared document's fields, once one is read, each
+    /// The shared document's cell, where the entity's rows lay fields out
+    /// in one.
+    pub(super) shared_cell: Option<usize>,
+    /// The values of the shared document's fields, once it is decoded, each
     /// until it is taken, and its root's keys no field declares.
     pub(super) shared: Option<SharedValues>,
     /// Each value a struct's decoding took that kept keys no field of its
@@ -61,12 +65,13 @@ impl<'f> FetchedRow<'f> {
     pub(super) fn new(
         row: &'f dyn ResultSetRow,
         entity: EntityMetadata<'f>,
-        cells: &'f [usize],
+        concrete: &'f MappedConcrete,
     ) -> Self {
         Self {
             row,
             entity,
-            cells,
+            cells: &concrete.field_cells,
+            shared_cell: concrete.shared_cell,
             shared: None,
             retained: Vec::new(),
         }
@@ -154,7 +159,7 @@ impl<'f> FetchedRow<'f> {
                 }
             })
             .collect::<Result<_, Error>>()?;
-        let undeclared = self.shared.take().and_then(|shared| shared.undeclared);
+        let undeclared = self.undeclared()?;
         Ok(row
             .with_intervals(self.intervals()?)
             .with_undeclared(undeclared))
@@ -167,20 +172,27 @@ impl<'f> FetchedRow<'f> {
     /// keys no field declares at the root of its shared document; none
     /// where the row kept no such key or its entity is not temporal, whose
     /// updates leave such keys to the database.
-    #[must_use]
-    pub fn retained(self) -> Option<Box<EntityRow>> {
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a shared document no field it holds was read from
+    /// whose cell the provider cannot read as JSON or that holds no JSON
+    /// object.
+    pub fn retained(mut self) -> Result<Option<Box<EntityRow>>, Error> {
         if self.entity.temporality() == Temporality::Nontemporal {
-            return None;
+            return Ok(None);
         }
-        let undeclared = self.shared.and_then(|shared| shared.undeclared);
-        (!self.retained.is_empty() || undeclared.is_some()).then(|| {
-            Box::new(
-                self.retained
-                    .into_iter()
-                    .collect::<EntityRow>()
-                    .with_undeclared(undeclared),
-            )
-        })
+        let undeclared = self.undeclared()?;
+        Ok(
+            (!self.retained.is_empty() || undeclared.is_some()).then(|| {
+                Box::new(
+                    self.retained
+                        .into_iter()
+                        .collect::<EntityRow>()
+                        .with_undeclared(undeclared),
+                )
+            }),
+        )
     }
 
     /// What `read` reads of `field`, or the refusal of the stored value

@@ -126,7 +126,7 @@ impl<T: Entity> Representation for T {
         Ok(TypedObject {
             fields,
             framework_owned,
-            retained: reader.retained(),
+            retained: reader.retained()?,
         })
     }
 

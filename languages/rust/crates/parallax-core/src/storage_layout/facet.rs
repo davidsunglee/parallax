@@ -481,13 +481,15 @@ impl<'m> MappedTable<'m> {
 }
 
 /// One concrete a read statement's rows may be, the table it reads them
-/// from, by its place among the mapping's tables, and each of its fields'
-/// result cell, by field position.
+/// from, by its place among the mapping's tables, each of its fields'
+/// result cell, by field position, and its shared document's, where its
+/// rows lay fields out in one, whether or not it holds any.
 #[derive(Debug, Clone)]
 pub(crate) struct MappedConcrete {
     pub(crate) entity: EntityId,
     pub(crate) table: usize,
     pub(crate) field_cells: Box<[usize]>,
+    pub(crate) shared_cell: Option<usize>,
 }
 
 impl<'m> ConcreteSelectionMapping<'m> {
@@ -668,6 +670,7 @@ impl MappedConcrete {
             field_cells: (0..concrete.field_count())
                 .map(|field| cell(mapping.field_column(FieldPosition::new(field))))
                 .collect(),
+            shared_cell: mapping.shared_document().map(|shared| cell(shared.column)),
         }
     }
 }
