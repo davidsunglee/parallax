@@ -91,15 +91,43 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredFields;
 }
 
+/// What a snapshot holds for one struct: the struct, the framework-owned
+/// values beside it, and for a temporal entity's row that kept keys no
+/// field declares, the stored state a write through the struct carries
+/// that the struct cannot hold.
+#[doc(hidden)]
+pub struct TypedObject<T: Entity> {
+    fields: T,
+    framework_owned: T::FrameworkOwned,
+    retained: Option<Box<EntityRow>>,
+}
+
+impl<T: Entity> TypedObject<T> {
+    /// The object an insertion of `fields` publishes, which retains
+    /// nothing: its row holds only what its author stated.
+    pub(crate) fn inserted(fields: T, framework_owned: T::FrameworkOwned) -> Self {
+        Self {
+            fields,
+            framework_owned,
+            retained: None,
+        }
+    }
+}
+
 impl<T: Entity> Representation for T {
     type Row = T;
     type Draft = T::Draft;
-    type SnapshotObject = (T, T::FrameworkOwned);
+    type SnapshotObject = TypedObject<T>;
 
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error> {
         let mut reader = FieldReader::new(row);
         let fields = T::decode(&mut reader)?;
-        Ok((fields, reader.framework_owned()?))
+        let framework_owned = reader.framework_owned()?;
+        Ok(TypedObject {
+            fields,
+            framework_owned,
+            retained: reader.retained(),
+        })
     }
 
     /// A Typed read decodes every entity it reaches with the struct its
@@ -108,13 +136,11 @@ impl<T: Entity> Representation for T {
         root.decoder(rows.entity())(rows)
     }
 
-    fn object_as(
-        (fields, framework_owned): &Self::SnapshotObject,
-        row: TypeId,
-    ) -> Option<(&dyn Any, &dyn Any)> {
-        fields
+    fn object_as(object: &Self::SnapshotObject, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
+        object
+            .fields
             .as_ancestor(row)
-            .map(|fields| (fields, framework_owned as &dyn Any))
+            .map(|fields| (fields, &object.framework_owned as &dyn Any))
     }
 
     fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow {
@@ -122,7 +148,8 @@ impl<T: Entity> Representation for T {
     }
 
     /// A temporal object's source is its complete row, which a write
-    /// carries into the milestones it opens after the one it reached.
+    /// carries into the milestones it opens after the one it reached, with
+    /// the stored state its read retained beside the struct.
     fn source<'r>(
         object: &'r Self::SnapshotObject,
         entity: EntityMetadata<'_>,
@@ -132,7 +159,8 @@ impl<T: Entity> Representation for T {
         } else {
             FieldWriter::all(entity)
         };
-        Cow::Owned(written(object, writer).row())
+        let row = written(object, writer).row();
+        Cow::Owned(row.retaining(object.retained.as_deref()))
     }
 
     fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredFields {
@@ -144,12 +172,9 @@ impl<T: Entity> Representation for T {
 
 /// `writer` holding a struct's fields and the framework-owned values beside
 /// it.
-fn written<'m, T: Entity>(
-    (fields, framework_owned): &(T, T::FrameworkOwned),
-    writer: FieldWriter<'m>,
-) -> FieldWriter<'m> {
-    let mut writer = framework_owned.write(writer);
-    fields.encode(&mut writer);
+fn written<'m, T: Entity>(object: &TypedObject<T>, writer: FieldWriter<'m>) -> FieldWriter<'m> {
+    let mut writer = object.framework_owned.write(writer);
+    object.fields.encode(&mut writer);
     writer
 }
 

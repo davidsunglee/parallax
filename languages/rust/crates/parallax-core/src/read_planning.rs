@@ -21,7 +21,6 @@ use crate::predicate::{
     PredicateShape, Resolution,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::supported::readable;
 use crate::temporal_read::{
     self, CoverageTerm, TemporalInterval, TemporalIntervals, TemporalPin, TemporalStance,
     axis_fields,
@@ -183,15 +182,6 @@ impl ReadPlan {
         let paths = canonical(&query.includes, entity, &selection)?;
         let temporal = temporal_read::complete(entity, query.temporal)?;
         staged(&temporal, &paths)?;
-        readable(entity)?;
-        resolution
-            .reached
-            .iter()
-            .try_for_each(|&reached| readable(entity.entity_by_id(reached)))?;
-        paths
-            .iter()
-            .flat_map(|path| &path.navigations)
-            .try_for_each(|navigation| readable(navigation.followed.relationship.target()))?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
             selection,

@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::model::{DocumentShape, EntityMetadata, FieldForm, FieldPosition, FieldShape};
 use crate::neutral_type::NeutralType;
 use crate::port::CellError;
-use crate::value::{Document, FieldValue, Value};
+use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
 
 use super::StoredDataIssue;
 use super::rows::{FetchedRow, cell_refusal};
@@ -20,6 +20,13 @@ use super::rows::{FetchedRow, cell_refusal};
 pub(super) enum InvalidDocument {
     Unreadable(CellError),
     Contradicting(Vec<Finding>),
+}
+
+/// The values of a row's shared document's fields, each until it is taken,
+/// and the keys no field declares at its root.
+pub(super) struct SharedValues {
+    values: Box<[Option<FieldValue>]>,
+    pub(super) undeclared: Option<Box<UndeclaredKeys>>,
 }
 
 /// The shape of `entity`'s `field` where it is stored as a document of its
@@ -113,20 +120,21 @@ impl<'f> FetchedRow<'f> {
             self.shared = Some(self.shared_values(shared)?);
         }
         let values = self.shared.as_mut().unwrap_or_else(|| unreachable!());
-        let value = values[index].take();
+        let value = values.values[index].take();
         Ok(value.unwrap_or_else(|| unreachable!("each field is read once")))
     }
 
     /// The value of each of `shared`'s fields the row's shared document
-    /// holds.
-    fn shared_values(&self, shared: Shared<'f>) -> Result<Box<[Option<FieldValue>]>, Error> {
+    /// holds, and the keys no field declares at its root.
+    fn shared_values(&self, shared: Shared<'f>) -> Result<SharedValues, Error> {
         match self.shared_document(shared)? {
-            Ok(document) => Ok(document
-                .into_fields()
-                .into_vec()
-                .into_iter()
-                .map(Some)
-                .collect()),
+            Ok(document) => {
+                let (fields, undeclared) = document.into_parts();
+                Ok(SharedValues {
+                    values: fields.into_vec().into_iter().map(Some).collect(),
+                    undeclared,
+                })
+            }
             Err(findings) => {
                 let first = findings.into_iter().next();
                 let first = first.unwrap_or_else(|| unreachable!("a refusal has a finding"));

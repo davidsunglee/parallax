@@ -2304,6 +2304,7 @@ pub fn parallax_core::FetchedRow<'f>::entity(&self) -> parallax_core::EntityMeta
 pub fn parallax_core::FetchedRow<'f>::entity_row(self) -> core::result::Result<parallax_core::EntityRow, parallax_core::Error>
 pub fn parallax_core::FetchedRow<'f>::field_value(&mut self, parallax_core::FieldPosition) -> core::result::Result<parallax_core::FieldValue, parallax_core::Error>
 pub fn parallax_core::FetchedRow<'f>::intervals(&self) -> core::result::Result<core::option::Option<parallax_core::TemporalIntervals>, parallax_core::Error>
+pub fn parallax_core::FetchedRow<'f>::retained(self) -> core::option::Option<alloc::boxed::Box<parallax_core::EntityRow>>
 pub fn parallax_core::FetchedRow<'f>::value(&self, parallax_core::FieldPosition) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 impl<'f> core::marker::Forget for parallax_core::FetchedRow<'f>
 impl<'f> core::marker::Freeze for parallax_core::FetchedRow<'f>

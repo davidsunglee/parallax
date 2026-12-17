@@ -11,8 +11,21 @@ pub(crate) use decode::same_json;
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
-use crate::value::{Document, FieldValue, Inadmissible, Value};
+use crate::value::{Document, FieldValue, Inadmissible, UndeclaredKeys, Value};
 use crate::wire::WireInput;
+
+/// Undeclared keys compare as persisted equality says: the same keys, each
+/// holding the same JSON value, numbers by their meaning and object members
+/// in any order.
+impl PartialEq for UndeclaredKeys {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries().count() == other.entries().count()
+            && self
+                .entries()
+                .zip(other.entries())
+                .all(|((key, left), (other_key, right))| key == other_key && same_json(left, right))
+    }
+}
 
 /// One position of a stored document that contradicts its shape: what it
 /// was found to be, its path below the field the document fills, and the
@@ -247,14 +260,16 @@ impl DocumentShape {
     }
 
     /// The JSON object holding each of `fields`, a field of this shape by
-    /// its index here, that has a value, in the order given: a shared
-    /// document's every field for an insert, or the fields an update
-    /// assigns.
+    /// its index here, that has a value, in the order given, then each of
+    /// `undeclared` as it was stored: a shared document's every field for
+    /// an insert, with the keys a temporal successor carries, or the fields
+    /// an update assigns.
     pub(crate) fn encode<'v>(
         &self,
         fields: impl Iterator<Item = (usize, &'v FieldValue)>,
+        undeclared: Option<&UndeclaredKeys>,
     ) -> String {
-        encode::object(self, fields)
+        encode::object(self, fields, undeclared)
     }
 
     fn canonical(&self, document: Document) -> Document {

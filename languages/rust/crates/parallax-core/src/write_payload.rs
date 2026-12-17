@@ -41,15 +41,17 @@ pub(crate) fn field_document(
 
 /// The JSON object of the fields `step` states that its entity's shared
 /// document holds, in the document's field order: an insertion's every
-/// one, or an update's assigned ones.
+/// one, after them the keys no field declares that a temporal successor
+/// carries from its predecessor, or an update's assigned ones.
 pub(crate) fn shared_document(entity: EntityMetadata<'_>, step: &PlannedStep) -> Option<String> {
     let shared = entity.mapping()?.shared_document()?;
+    let row = step.row();
     let stated = shared
         .fields
         .iter()
         .enumerate()
-        .filter_map(|(index, &field)| step.row().get(field).map(|value| (index, value)));
-    Some(shared.shape.encode(stated))
+        .filter_map(|(index, &field)| row.get(field).map(|value| (index, value)));
+    Some(shared.shape.encode(stated, row.undeclared()))
 }
 
 /// The endpoint `step` holds for `field` where it names an As-Of Axis

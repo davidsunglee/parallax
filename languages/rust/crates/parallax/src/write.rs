@@ -21,7 +21,7 @@ use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
 use crate::read::FieldWriter;
 use crate::read::sealed::ReadSource;
-use crate::snapshot::{Node, Representation, Wire, WireObject};
+use crate::snapshot::{Node, Representation, TypedObject, Wire, WireObject};
 
 /// One editable field of a draft: unassigned until `set`, which records
 /// the value it is handed, null included, and when the field was first
@@ -230,13 +230,13 @@ impl<T: ConcreteEntity> InsertPayload for T {
         self,
         entity: EntityMetadata<'_>,
         opened: EntityRow,
-    ) -> Result<(T, T::FrameworkOwned), Error> {
+    ) -> Result<TypedObject<T>, Error> {
         T::FrameworkOwned::of(
             entity,
             |field| Ok(opened.scalar(field).cloned().unwrap_or(Value::Null)),
             opened.intervals().copied(),
         )
-        .map(|framework_owned| (self, framework_owned))
+        .map(|framework_owned| TypedObject::inserted(self, framework_owned))
     }
 }
 

@@ -337,7 +337,7 @@ async fn a_path_the_model_refuses_fails_when_the_read_is_awaited() {
 }
 
 /// A purchase of a patron, a temporal entity holding a scalar collection
-/// and a value object, so no read reaches a patron. Each refusal precedes
+/// and a value object, which no filter reaches into. Each refusal precedes
 /// any statement.
 async fn purchases() -> (TestDatabase, ScopedDatabase) {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
@@ -428,19 +428,14 @@ async fn a_bound_scope_reads_relative_paths_and_the_queried_position_qualified_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_entity_a_query_reaches_is_judged_after_the_query_is_diagnosed() {
+async fn a_related_entity_s_fields_are_judged_as_the_query_names_them() {
     let (_database, db) = purchases().await;
-    let name_is = |value: Json| json!({ "eq": { "path": "Purchase.patron.name", "value": value } });
     refusals(
         &db,
-        [
-            (name_is(json!(true)), "neutral-literal-type-mismatch"),
-            (name_is(json!("Ada")), "entity-shape-unsupported"),
-            (
-                json!({ "exists": { "path": "Purchase.patron" } }),
-                "entity-shape-unsupported",
-            ),
-        ],
+        [(
+            json!({ "eq": { "path": "Purchase.patron.name", "value": true } }),
+            "neutral-literal-type-mismatch",
+        )],
     )
     .await;
     assert_eq!(
