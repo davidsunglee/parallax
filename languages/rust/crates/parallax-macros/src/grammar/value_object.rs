@@ -5,11 +5,12 @@
 use std::collections::HashSet;
 
 use syn::meta::ParseNestedMeta;
-use syn::{Data, DeriveInput, Error, Fields, Ident, LitStr, Result, Type};
+use syn::{Data, DeriveInput, Error, Fields, Ident, LitStr, Result, Type, Visibility};
 
 use super::{NumericInput, field_name, numeric, once, parallax_attributes, refuse_generics};
 
 pub(crate) struct ValueObjectInput {
+    pub(crate) vis: Visibility,
     pub(crate) ident: Ident,
     pub(crate) fields: Vec<ValueObjectFieldInput>,
 }
@@ -84,6 +85,7 @@ impl ValueObjectInput {
             .collect::<Result<Vec<_>>>()?;
         refuse_colliding_names(&fields)?;
         Ok(Self {
+            vis: input.vis,
             ident: input.ident,
             fields,
         })

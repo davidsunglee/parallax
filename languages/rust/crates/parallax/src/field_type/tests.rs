@@ -10,6 +10,7 @@ use super::{
     occurrence, one, optional, scalar,
 };
 use crate::ValueObject;
+use crate::entity::{TokenPath, Tokens};
 use crate::value_object::{DocumentReader, DocumentWriter};
 
 fn facts(scalar: ScalarAttribute) -> (NeutralType, bool, Multiplicity) {
@@ -78,7 +79,19 @@ mod numeric {
 
 struct Probe;
 
+struct ProbeFields;
+
+impl Tokens for ProbeFields {
+    const SCOPE: Self = Self;
+
+    fn under(_: &TokenPath) -> Self {
+        Self
+    }
+}
+
 impl ValueObject for Probe {
+    type Fields<S> = ProbeFields;
+
     const ATTRIBUTES: usize = 0;
 
     fn declaration() -> ValueObjectDeclaration {

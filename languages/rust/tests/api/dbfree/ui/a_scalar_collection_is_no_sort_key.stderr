@@ -23,7 +23,7 @@ help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
 note: required by a bound in `parallax::Field::<S, T>::asc`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<S, T> Field<S, T> {
+   | impl<S, T: FieldType> Field<S, T> {
 ...
    |     pub fn asc(&self) -> SortKey<S>
    |     where
@@ -53,13 +53,13 @@ help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
    | |     Uuid => Uuid,
    | | }
    | |_- in this macro invocation
-note: required by a bound in `parallax::Field::<S, T>::gt`
+note: required by a bound in `parallax::Field::<S, T, R>::gt`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<S, T> Field<S, T> {
+   | impl<S, T: FieldType, R> Field<S, T, R> {
 ...
    |     pub fn gt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
    |     where
    |         T: Comparable,
-   |            ^^^^^^^^^^ required by this bound in `Field::<S, T>::gt`
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T, R>::gt`
    = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)

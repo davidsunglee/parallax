@@ -84,8 +84,11 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             type Fields<S> = #fields_ident<S>;
             #fields_at
             type Paths<S> = #paths_ident<S>;
-            const FIELDS: Self::Fields<Self> =
-                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
+            const FIELDS: &'static Self::Fields<Self> = {
+                static FIELDS: <#ident as ::parallax::Entity>::Fields<#ident> =
+                    ::parallax::__private::Tokens::SCOPE;
+                &FIELDS
+            };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(#namespace, #entity_name);
             type Draft = #draft_ident;

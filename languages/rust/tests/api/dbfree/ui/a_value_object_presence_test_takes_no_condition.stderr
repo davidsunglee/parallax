@@ -1,0 +1,13 @@
+error[E0599]: no method named `exists_where` found for struct `parallax::Field<Customer, Option<Address>>` in the current scope
+  --> ui/a_value_object_presence_test_takes_no_condition.rs:25:45
+   |
+25 |     let _ = Customer::filter(|c| c.shipping.exists_where(|a| a.city.eq("Oslo")));
+   |                                             ^^^^^^^^^^^^
+   |
+help: there is a method `exists` with a similar name, but with different arguments
+  --> $WORKSPACE/crates/parallax/src/entity/value_objects.rs
+   |
+   | /     pub fn exists<O>(&self) -> Predicate<O>
+   | |     where
+   | |         S: Within<O>,
+   | |_____________________^

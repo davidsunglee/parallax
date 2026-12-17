@@ -1,5 +1,6 @@
 use std::any::TypeId;
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use parallax_core::{
     AttributeDeclaration, ConversionError, Date, Document, EntityDeclaration, FieldValue,
@@ -8,6 +9,7 @@ use parallax_core::{
     ValueObjectDeclaration, ValueObjectOccurrence, ValueObjectSource,
 };
 
+use crate::entity::{Bound, Collection, Field, Inner, NestedTokens, Unnested};
 use crate::value_object::{DocumentReader, DocumentWriter, ValueObject};
 
 /// Closes every trait of this module to the types implemented here: each
@@ -32,6 +34,10 @@ pub trait FieldType: sealed::Sealed + Sized {
     /// How a value of the type crosses the port.
     #[doc(hidden)]
     const CODEC: Codec<Self>;
+
+    /// The tokens a field token of the type reaches past its field.
+    #[doc(hidden)]
+    type Nested<S>: NestedTokens;
 }
 
 /// How values of a field type become managed values and back.
@@ -387,16 +393,29 @@ macro_rules! field_types {
             impl FieldType for $field_type {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
                 const CODEC: Codec<Self> = one::<$field_type>();
+                type Nested<S> = Unnested;
             }
 
             impl FieldType for Option<$field_type> {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
                 const CODEC: Codec<Self> = optional::<$field_type>();
+                type Nested<S> = Unnested;
             }
 
             impl FieldType for Vec<$field_type> {
                 const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
                 const CODEC: Codec<Self> = many::<$field_type>();
+                type Nested<S> = Unnested;
+            }
+
+            impl Collection for Vec<$field_type> {
+                type Element = $field_type;
+
+                type Tokens<'s> = Field<Bound<'s, $field_type>, $field_type, Inner>;
+
+                fn tokens<'s>() -> Field<Bound<'s, $field_type>, $field_type, Inner> {
+                    Field::element()
+                }
             }
         )*
     };
@@ -464,6 +483,7 @@ fn encode_document<T: ValueObject>(object: &T) -> Result<Document, ConversionErr
 
 impl<T: ValueObject> FieldType for T {
     const KIND: FieldKind = occurrence::<T>(false, Multiplicity::One);
+    type Nested<S> = OnceLock<Arc<T::Fields<S>>>;
     const CODEC: Codec<Self> = Codec {
         decode: |value| match value {
             FieldValue::Document(Some(document)) => decode_document(document),
@@ -477,6 +497,7 @@ impl<T: ValueObject> FieldType for T {
 
 impl<T: ValueObject> FieldType for Option<T> {
     const KIND: FieldKind = occurrence::<T>(true, Multiplicity::One);
+    type Nested<S> = OnceLock<Arc<T::Fields<S>>>;
     const CODEC: Codec<Self> = Codec {
         decode: |value| match value {
             FieldValue::Document(document) => document.map(decode_document).transpose(),
@@ -494,6 +515,7 @@ impl<T: ValueObject> FieldType for Option<T> {
 
 impl<T: ValueObject> FieldType for Vec<T> {
     const KIND: FieldKind = occurrence::<T>(false, Multiplicity::Many);
+    type Nested<S> = Unnested;
     const CODEC: Codec<Self> = Codec {
         decode: |value| match value {
             FieldValue::Documents(documents) => documents

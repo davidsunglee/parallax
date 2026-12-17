@@ -66,6 +66,8 @@ from ancestors.
 | An operator the field's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
 | `is_null` or `is_not_null` on a field that is not optional | The field token of a field whose type is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
+| A read past a list of value objects without a quantifier, a comparison of a whole list, or a presence test of a required value object | The field token of the list, which offers its elements only inside a quantifier's closure, and of the value object, which offers `exists` only where its type is an `Option` ([Queries and results](queries-and-results.md#value-objects-and-lists)). |
+| A Sort Key on a field inside a value object or a list element | The `Inner` field token, which offers no `asc` or `desc`. |
 | A predicate inside a relationship's closure that reads a token of another scope | The closure, whose parameter builds predicates of a scope it alone binds ([Queries and results](queries-and-results.md#scope-errors)). |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)` or `at_pin(..)`. |
 | `valid_time(..)` on an entity that is not bitemporal, or `tx_time(..)` or `at_pin(..)` on one that is not temporal | The entity's `TypedQuery<T>`. |

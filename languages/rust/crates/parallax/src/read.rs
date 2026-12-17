@@ -601,7 +601,7 @@ impl<T: Entity, V> TypedQuery<T, V> {
     #[must_use]
     pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields<T>) -> K) -> Self {
         Self {
-            order_by: keys(&T::FIELDS).into_sort_keys(),
+            order_by: keys(T::FIELDS).into_sort_keys(),
             ..self
         }
     }
@@ -614,7 +614,7 @@ impl<T: Entity, V> TypedQuery<T, V> {
         path: impl FnOnce(&T::Fields<T>) -> P,
     ) -> Self {
         let mut includes = self.includes;
-        includes.push(path(&T::FIELDS).into().into_path());
+        includes.push(path(T::FIELDS).into().into_path());
         Self { includes, ..self }
     }
 
@@ -623,7 +623,7 @@ impl<T: Entity, V> TypedQuery<T, V> {
     /// a `U` alone.
     #[must_use]
     pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
-        let mut guarded = path(&U::FIELDS).into().into_path();
+        let mut guarded = path(U::FIELDS).into().into_path();
         guarded.applies_to = Some(SubtypeSelection {
             alternatives: vec![U::IDENTITY.to_string()],
         });

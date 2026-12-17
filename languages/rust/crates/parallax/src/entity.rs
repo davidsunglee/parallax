@@ -12,12 +12,16 @@ use parallax_core::{
 };
 
 use crate::family::IsA;
-use crate::field_type::{CarriedScalar, Comparable, Nullable, Textual};
+use crate::field_type::{CarriedScalar, Comparable, FieldType, Nullable, Textual};
 use crate::framework_owned::FrameworkOwned;
 use crate::key_generation::KeyGeneration;
 use crate::read::{FieldReader, FieldWriter, Predicate, TypedQuery};
 use crate::snapshot::{Node, NodeList, Representation, Unloaded};
 use crate::typed_model::StructType;
+
+mod value_objects;
+
+pub use value_objects::{Collection, ElementScope, NestedTokens, Unnested};
 
 /// A struct that `#[derive(Entity)]` declares as an entity.
 ///
@@ -38,8 +42,10 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// scope `S`, which a to-many relationship's token dereferences to.
     type Paths<S>: Tokens;
 
-    /// The tokens of the queried scope, which every path starts from.
-    const FIELDS: Self::Fields<Self>;
+    /// The tokens of the queried scope, which every path starts from. They
+    /// live in a static, which builds the tokens of a value object field
+    /// once, on first use.
+    const FIELDS: &'static Self::Fields<Self>;
 
     const IDENTITY: EntityIdentity;
 
@@ -102,32 +108,49 @@ pub trait Entity: Sized + Send + Sync + 'static {
     fn filter(
         select: impl FnOnce(&Self::Fields<Self>) -> Predicate<Self>,
     ) -> TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection> {
-        TypedQuery::new(select(&Self::FIELDS))
+        TypedQuery::new(select(Self::FIELDS))
     }
 }
 
-/// The relationships a token follows from the scope whose predicates it
-/// builds, by canonical name, each with the subtype a narrowing of its
-/// target names.
+/// The relationships and single value objects a token follows from the
+/// scope whose predicates it builds, by canonical name, each relationship
+/// with the subtype a narrowing of its target names; or the element a
+/// scalar-list quantifier binds.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct TokenPath(Option<Arc<[Navigation]>>);
+pub struct TokenPath {
+    steps: Option<Arc<[Navigation]>>,
+    element: bool,
+}
 
 #[derive(Clone)]
 struct Navigation {
-    relationship: &'static str,
+    name: &'static str,
     narrow_to: Option<EntityIdentity>,
 }
 
 impl TokenPath {
     /// The scope itself.
-    pub const SCOPE: Self = Self(None);
+    pub const SCOPE: Self = Self::new(None);
 
-    /// This path, then the relationship `name`.
+    /// The scalar element a list quantifier binds, which follows no field.
+    const ELEMENT: Self = Self {
+        steps: None,
+        element: true,
+    };
+
+    const fn new(steps: Option<Arc<[Navigation]>>) -> Self {
+        Self {
+            steps,
+            element: false,
+        }
+    }
+
+    /// This path, then the relationship or value object field `name`.
     #[must_use]
     pub fn then(&self, name: &'static str) -> Self {
         self.extended(Navigation {
-            relationship: name,
+            name,
             narrow_to: None,
         })
     }
@@ -135,26 +158,30 @@ impl TokenPath {
     /// This path with its last relationship's target narrowed to `to`.
     fn narrowed(&self, to: EntityIdentity) -> Self {
         let (last, before) = self.steps().split_last().unwrap_or_else(|| unreachable!());
-        Self(Some(before.into())).extended(Navigation {
-            relationship: last.relationship,
+        Self::new(Some(before.into())).extended(Navigation {
+            name: last.name,
             narrow_to: Some(to),
         })
     }
 
     fn extended(&self, navigation: Navigation) -> Self {
-        Self(Some(
+        Self::new(Some(
             self.steps().iter().cloned().chain([navigation]).collect(),
         ))
     }
 
     fn steps(&self) -> &[Navigation] {
-        self.0.as_deref().unwrap_or_default()
+        self.steps.as_deref().unwrap_or_default()
     }
 
-    /// The path to the field `name` past these relationships, as a Sort
-    /// Key names it.
+    /// The path to the field `name` past these steps, as a Sort Key names
+    /// it, or the bound element itself.
     fn to(&self, name: &'static str) -> Path {
-        Path::through(relationships(self.steps()).chain([name]))
+        if self.element {
+            Path::element()
+        } else {
+            Path::through(names(self.steps()).chain([name]))
+        }
     }
 
     /// The Include Path following these relationships, each narrowed as
@@ -166,7 +193,7 @@ impl TokenPath {
                 .steps()
                 .iter()
                 .map(|navigation| IncludeSegment {
-                    relationship: Path::field(navigation.relationship),
+                    relationship: Path::field(navigation.name),
                     narrow_to: navigation.narrow_to.as_ref().map(selection),
                 })
                 .collect(),
@@ -177,32 +204,35 @@ impl TokenPath {
     /// narrowing names.
     fn viewed(&self) -> Result<(&'static str, Option<&EntityIdentity>), Unloaded> {
         match self.steps() {
-            [navigation] => Ok((navigation.relationship, navigation.narrow_to.as_ref())),
+            [navigation] => Ok((navigation.name, navigation.narrow_to.as_ref())),
             navigations => Err(Unloaded::named(
-                &relationships(navigations).collect::<Vec<_>>().join("."),
+                &names(navigations).collect::<Vec<_>>().join("."),
             )),
         }
     }
 
     /// The predicate `build` states over the path to `tail` past these
-    /// relationships, read where the last narrowed relationship's target
-    /// stands, inside the narrowing of each narrowed relationship.
+    /// steps, read where the last narrowed relationship's target stands,
+    /// inside the narrowing of each narrowed relationship; or over the
+    /// bound element itself.
     fn lowered(
         &self,
         tail: &[&'static str],
         build: impl FnOnce(Path) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
+        if self.element {
+            return build(Path::element());
+        }
         let navigations = self.steps();
         match navigations
             .iter()
             .rposition(|navigation| navigation.narrow_to.is_some())
         {
             None => build(Path::through(
-                relationships(navigations).chain(tail.iter().copied()),
+                names(navigations).chain(tail.iter().copied()),
             )),
             Some(narrowed) => {
-                let relative =
-                    relationships(&navigations[narrowed + 1..]).chain(tail.iter().copied());
+                let relative = names(&navigations[narrowed + 1..]).chain(tail.iter().copied());
                 narrowing(&navigations[..=narrowed], build(Path::through(relative)))
             }
         }
@@ -216,7 +246,7 @@ impl TokenPath {
         build: impl FnOnce(Path, Option<EntityIdentity>) -> parallax_core::Predicate,
     ) -> parallax_core::Predicate {
         let (last, before) = self.steps().split_last().unwrap_or_else(|| unreachable!());
-        Self(Some(before.into())).lowered(&[last.relationship], |relationship| {
+        Self::new(Some(before.into())).lowered(&[last.name], |relationship| {
             build(relationship, last.narrow_to.clone())
         })
     }
@@ -262,12 +292,12 @@ fn narrowing(
         .iter()
         .rposition(|navigation| navigation.narrow_to.is_some())
         .map_or(0, |narrowed| narrowed + 1);
-    let path = Path::through(relationships(&navigations[start..]));
+    let path = Path::through(names(&navigations[start..]));
     narrowing(&navigations[..start], narrow(Some(path), to, operand))
 }
 
-fn relationships(navigations: &[Navigation]) -> impl Iterator<Item = &'static str> + '_ {
-    navigations.iter().map(|navigation| navigation.relationship)
+fn names(navigations: &[Navigation]) -> impl Iterator<Item = &'static str> + '_ {
+    navigations.iter().map(|navigation| navigation.name)
 }
 
 /// The Subtype Selection naming the entity `to` alone.
@@ -355,34 +385,51 @@ pub trait Tokens {
     fn under(path: &TokenPath) -> Self;
 }
 
-/// The token of one field of type `T` that the scope `S` reaches. Each
-/// operation builds a predicate of `S` alone: its scope `O` is `S` wherever
-/// it compiles.
-pub struct Field<S, T> {
+/// The token of one field of type `T` that the scope `S` reaches, which
+/// is the entity's own field or, where `R` is [`Inner`], one a value
+/// object or a list element holds. Each operation builds a predicate of `S`
+/// alone: its scope `O` is `S` wherever it compiles.
+///
+/// The field's type chooses what the token offers: a scalar's operators, a
+/// value object's fields and, where it is optional, presence tests, and a
+/// list's quantifiers.
+pub struct Field<S, T: FieldType, R = Direct> {
     path: TokenPath,
     name: &'static str,
-    marker: PhantomData<fn() -> (S, T)>,
+    nested: T::Nested<S>,
+    marker: PhantomData<Marker<S, T, R>>,
 }
 
-impl<S, T> Field<S, T> {
+type Marker<S, T, R> = fn() -> (S, T, R);
+
+/// The reach of a [`Field`] token of the entity's own field, which a Sort
+/// Key may name.
+pub struct Direct;
+
+/// The reach of a [`Field`] token of a field a value object or a list
+/// element holds, which no Sort Key names.
+pub struct Inner;
+
+impl<S, T: FieldType, R> Field<S, T, R> {
     /// The token of the scope's own field `name`.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
-        Self {
-            path: TokenPath::SCOPE,
-            name,
-            marker: PhantomData,
-        }
+        Self::at(TokenPath::SCOPE, name)
     }
 
-    /// The token of the field `name` past the relationships of `path`.
+    /// The token of the field `name` past the steps of `path`.
     #[doc(hidden)]
     #[must_use]
     pub fn under(path: &TokenPath, name: &'static str) -> Self {
+        Self::at(path.clone(), name)
+    }
+
+    const fn at(path: TokenPath, name: &'static str) -> Self {
         Self {
-            path: path.clone(),
+            path,
             name,
+            nested: <T::Nested<S> as NestedTokens>::EMPTY,
             marker: PhantomData,
         }
     }
@@ -613,24 +660,6 @@ impl<S, T> Field<S, T> {
         }
     }
 
-    /// The Sort Key ordering by this field, smallest first.
-    #[must_use]
-    pub fn asc(&self) -> SortKey<S>
-    where
-        T: Comparable,
-    {
-        SortKey::new(self.subject(), SortDirection::Ascending)
-    }
-
-    /// The Sort Key ordering by this field, largest first.
-    #[must_use]
-    pub fn desc(&self) -> SortKey<S>
-    where
-        T: Comparable,
-    {
-        SortKey::new(self.subject(), SortDirection::Descending)
-    }
-
     fn compared<O>(&self, operator: Comparison, value: impl Into<T::Operand>) -> Predicate<O>
     where
         T: Comparable,
@@ -676,6 +705,26 @@ impl<S, T> Field<S, T> {
             self.subject(),
             Ok(self.lowered(|subject| parallax_core::Predicate::NullCheck { subject, is_null })),
         )
+    }
+}
+
+impl<S, T: FieldType> Field<S, T> {
+    /// The Sort Key ordering by this field, smallest first.
+    #[must_use]
+    pub fn asc(&self) -> SortKey<S>
+    where
+        T: Comparable,
+    {
+        SortKey::new(self.subject(), SortDirection::Ascending)
+    }
+
+    /// The Sort Key ordering by this field, largest first.
+    #[must_use]
+    pub fn desc(&self) -> SortKey<S>
+    where
+        T: Comparable,
+    {
+        SortKey::new(self.subject(), SortDirection::Descending)
     }
 }
 

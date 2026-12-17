@@ -104,7 +104,7 @@ pub trait parallax::prelude::Entity: core::marker::Sized + core::marker::Send + 
 pub type parallax::prelude::Entity::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::prelude::Entity::Fields<S>: Tokens
 pub type parallax::prelude::Entity::Paths<S>: Tokens
-pub const parallax::prelude::Entity::FIELDS: Self::Fields
+pub const parallax::prelude::Entity::FIELDS: &'static Self::Fields
 pub const parallax::prelude::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
 pub fn parallax::prelude::Entity::all() -> parallax::TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection>
 pub fn parallax::prelude::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection>
@@ -123,6 +123,7 @@ impl<T: parallax::ConcreteEntity> parallax::StatedTargets for T
 pub fn T::if_tx_start(Self::Key, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
+pub type parallax::prelude::ValueObject::Fields<S>: Tokens
 #[non_exhaustive] pub enum parallax::BuildError
 pub parallax::BuildError::Model(parallax_core::formation::ModelIssues)
 pub parallax::BuildError::Registration(alloc::vec::Vec<parallax::RegistrationIssue>)
@@ -454,6 +455,16 @@ impl<'t, R> core::marker::Unpin for parallax::Delete<'t, R>
 impl<'t, R> core::marker::UnsafeUnpin for parallax::Delete<'t, R>
 impl<'t, R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Delete<'t, R>
 impl<'t, R> !core::panic::unwind_safe::UnwindSafe for parallax::Delete<'t, R>
+pub struct parallax::Direct
+impl core::marker::Forget for parallax::Direct
+impl core::marker::Freeze for parallax::Direct
+impl core::marker::Move for parallax::Direct
+impl core::marker::Send for parallax::Direct
+impl core::marker::Sync for parallax::Direct
+impl core::marker::Unpin for parallax::Direct
+impl core::marker::UnsafeUnpin for parallax::Direct
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Direct
+impl core::panic::unwind_safe::UnwindSafe for parallax::Direct
 pub struct parallax::Edit<R: parallax::Representation, S>
 impl core::convert::From<parallax::Edit<parallax::Wire>> for parallax::Replacement<parallax::Wire>
 pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edit<parallax::Wire>) -> Self
@@ -468,36 +479,65 @@ impl<R, S> core::marker::Unpin for parallax::Edit<R, S> where <R as parallax::Re
 impl<R, S> core::marker::UnsafeUnpin for parallax::Edit<R, S> where <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
 impl<R, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R, S>
 impl<R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Edit<R, S>
-pub struct parallax::Field<S, T>
-impl<S, T> parallax::Field<S, T>
+pub struct parallax::ElementScope<'s, L: Collection>
+impl<'s, L: Collection> core::ops::deref::Deref for parallax::ElementScope<'s, L>
+pub type parallax::ElementScope<'s, L>::Target = <L as Collection>::Tokens
+pub fn parallax::ElementScope<'s, L>::deref(&self) -> &Self::Target
+impl<'s, L> core::marker::Forget for parallax::ElementScope<'s, L>
+impl<'s, L> core::marker::Freeze for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::Freeze
+impl<'s, L> core::marker::Move for parallax::ElementScope<'s, L>
+impl<'s, L> core::marker::Send for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::Send
+impl<'s, L> core::marker::Sync for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::Sync
+impl<'s, L> core::marker::Unpin for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::Unpin
+impl<'s, L> core::marker::UnsafeUnpin for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::marker::UnsafeUnpin
+impl<'s, L> core::panic::unwind_safe::RefUnwindSafe for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::panic::unwind_safe::RefUnwindSafe
+impl<'s, L> core::panic::unwind_safe::UnwindSafe for parallax::ElementScope<'s, L> where <L as Collection>::Tokens: core::panic::unwind_safe::UnwindSafe
+pub struct parallax::Field<S, T: parallax::FieldType, R>
+impl<S, T: Collection, R> parallax::Field<S, T, R>
+pub fn parallax::Field<S, T, R>::all<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::ElementScope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, <T as >::Element>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::Field<S, T, R>::any<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::ElementScope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, <T as >::Element>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::Field<S, T, R>::is_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::Field<S, T, R>::none<O>(&self, impl for<'s> core::ops::function::FnOnce(&parallax::ElementScope<'s, T>) -> parallax::Predicate<parallax::Bound<'s, <T as >::Element>>) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::Field<S, T, R>::not_empty<O>(&self) -> parallax::Predicate<O> where S: Within<O>
+impl<S, T: parallax::FieldType, R> parallax::Field<S, T, R>
+pub fn parallax::Field<S, T, R>::between<O>(&self, impl core::convert::Into<<T as >::Operand>, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::contains<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
+pub fn parallax::Field<S, T, R>::ends_with<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
+pub fn parallax::Field<S, T, R>::eq<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::ge<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::gt<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::ignoring_case(&self) -> parallax::IgnoringCase<S> where T: Textual
+pub fn parallax::Field<S, T, R>::is_in<V: core::convert::Into<<T as >::Operand>, O>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::is_not_null<O>(&self) -> parallax::Predicate<O> where T: Nullable, S: Within<O>
+pub fn parallax::Field<S, T, R>::is_null<O>(&self) -> parallax::Predicate<O> where T: Nullable, S: Within<O>
+pub fn parallax::Field<S, T, R>::le<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::like<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
+pub fn parallax::Field<S, T, R>::lt<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::ne<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::not_in<V: core::convert::Into<<T as >::Operand>, O>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
+pub fn parallax::Field<S, T, R>::not_like<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
+pub fn parallax::Field<S, T, R>::starts_with<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
+impl<S, T: parallax::FieldType> parallax::Field<S, T>
 pub fn parallax::Field<S, T>::asc(&self) -> parallax::SortKey<S> where T: Comparable
-pub fn parallax::Field<S, T>::between<O>(&self, impl core::convert::Into<<T as >::Operand>, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::contains<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
 pub fn parallax::Field<S, T>::desc(&self) -> parallax::SortKey<S> where T: Comparable
-pub fn parallax::Field<S, T>::ends_with<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
-pub fn parallax::Field<S, T>::eq<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::ge<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::gt<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::ignoring_case(&self) -> parallax::IgnoringCase<S> where T: Textual
-pub fn parallax::Field<S, T>::is_in<V: core::convert::Into<<T as >::Operand>, O>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::is_not_null<O>(&self) -> parallax::Predicate<O> where T: Nullable, S: Within<O>
-pub fn parallax::Field<S, T>::is_null<O>(&self) -> parallax::Predicate<O> where T: Nullable, S: Within<O>
-pub fn parallax::Field<S, T>::le<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::like<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
-pub fn parallax::Field<S, T>::lt<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::ne<O>(&self, impl core::convert::Into<<T as >::Operand>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::not_in<V: core::convert::Into<<T as >::Operand>, O>(&self, impl core::iter::traits::collect::IntoIterator<Item = V>) -> parallax::Predicate<O> where T: Comparable, S: Within<O>
-pub fn parallax::Field<S, T>::not_like<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
-pub fn parallax::Field<S, T>::starts_with<O>(&self, impl core::convert::Into<alloc::string::String>) -> parallax::Predicate<O> where T: Textual, S: Within<O>
-impl<S, T> core::marker::Forget for parallax::Field<S, T>
-impl<S, T> core::marker::Freeze for parallax::Field<S, T>
-impl<S, T> core::marker::Move for parallax::Field<S, T>
-impl<S, T> core::marker::Send for parallax::Field<S, T>
-impl<S, T> core::marker::Sync for parallax::Field<S, T>
-impl<S, T> core::marker::Unpin for parallax::Field<S, T>
-impl<S, T> core::marker::UnsafeUnpin for parallax::Field<S, T>
-impl<S, T> core::panic::unwind_safe::RefUnwindSafe for parallax::Field<S, T>
-impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::Field<S, T>
+impl<S, V: parallax::ValueObject, R> parallax::Field<S, core::option::Option<V>, R>
+pub fn parallax::Field<S, core::option::Option<V>, R>::exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
+pub fn parallax::Field<S, core::option::Option<V>, R>::not_exists<O>(&self) -> parallax::Predicate<O> where S: Within<O>
+impl<S, V: parallax::ValueObject, R> core::ops::deref::Deref for parallax::Field<S, V, R>
+pub type parallax::Field<S, V, R>::Target = <V as parallax::ValueObject>::Fields
+pub fn parallax::Field<S, V, R>::deref(&self) -> &Self::Target
+impl<S, V: parallax::ValueObject, R> core::ops::deref::Deref for parallax::Field<S, core::option::Option<V>, R>
+pub type parallax::Field<S, core::option::Option<V>, R>::Target = <V as parallax::ValueObject>::Fields
+pub fn parallax::Field<S, core::option::Option<V>, R>::deref(&self) -> &Self::Target
+impl<S, T, R> core::marker::Forget for parallax::Field<S, T, R>
+impl<S, T, R> core::marker::Freeze for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::marker::Freeze
+impl<S, T, R> core::marker::Move for parallax::Field<S, T, R>
+impl<S, T, R> core::marker::Send for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::marker::Send
+impl<S, T, R> core::marker::Sync for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::marker::Sync
+impl<S, T, R> core::marker::Unpin for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::marker::Unpin
+impl<S, T, R> core::marker::UnsafeUnpin for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::marker::UnsafeUnpin
+impl<S, T, R> core::panic::unwind_safe::RefUnwindSafe for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::panic::unwind_safe::RefUnwindSafe
+impl<S, T, R> core::panic::unwind_safe::UnwindSafe for parallax::Field<S, T, R> where <T as parallax::FieldType>::Nested: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::Find<'r, S, Q>
 impl<'r, S: parallax::read::sealed::ReadSource, Q: parallax::Query + 'r> parallax::Find<'r, S, Q>
 pub fn parallax::Find<'r, S, Q>::checked(self) -> parallax::FindChecked<'r, S, Q>
@@ -608,6 +648,16 @@ impl<E> core::marker::Unpin for parallax::IncludePath<E>
 impl<E> core::marker::UnsafeUnpin for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::RefUnwindSafe for parallax::IncludePath<E>
 impl<E> core::panic::unwind_safe::UnwindSafe for parallax::IncludePath<E>
+pub struct parallax::Inner
+impl core::marker::Forget for parallax::Inner
+impl core::marker::Freeze for parallax::Inner
+impl core::marker::Move for parallax::Inner
+impl core::marker::Send for parallax::Inner
+impl core::marker::Sync for parallax::Inner
+impl core::marker::Unpin for parallax::Inner
+impl core::marker::UnsafeUnpin for parallax::Inner
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::Inner
+impl core::panic::unwind_safe::UnwindSafe for parallax::Inner
 pub struct parallax::Insert<'t, P, S>
 impl parallax::Insert<'_, parallax::WireRow, parallax::Ready>
 pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
@@ -1428,7 +1478,7 @@ pub trait parallax::Entity: core::marker::Sized + core::marker::Send + core::mar
 pub type parallax::Entity::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Entity::Fields<S>: Tokens
 pub type parallax::Entity::Paths<S>: Tokens
-pub const parallax::Entity::FIELDS: Self::Fields
+pub const parallax::Entity::FIELDS: &'static Self::Fields
 pub const parallax::Entity::IDENTITY: parallax_core::model::identity::EntityIdentity
 pub fn parallax::Entity::all() -> parallax::TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection>
 pub fn parallax::Entity::filter(impl core::ops::function::FnOnce(&Self::Fields) -> parallax::Predicate<Self>) -> parallax::TypedQuery<Self, <Self::FrameworkOwned as FrameworkOwned>::Selection>
@@ -1560,3 +1610,4 @@ impl parallax::TemporalSelection for parallax::AsOf
 impl parallax::TemporalSelection for parallax::History
 impl parallax::TemporalSelection for parallax::Latest
 pub trait parallax::ValueObject: core::marker::Sized + 'static
+pub type parallax::ValueObject::Fields<S>: Tokens

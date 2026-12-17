@@ -40,7 +40,7 @@ help: `Customer` implements trait `parallax::__private::Peer<KEY>`
    |          `parallax::__private::Peer<628021283683842752>`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0609]: no field `customer_ref` on type `MissingJoinSourceFields`
+error[E0609]: no field `customer_ref` on type `&'static MissingJoinSourceFields`
   --> ui/relationship_names_a_missing_field.rs:21:49
    |
 21 | #[parallax(many_to_one(customer: Customer, join(customer_ref = id)))]
@@ -52,7 +52,7 @@ help: a field with a similar name exists
 21 + #[parallax(many_to_one(customer: Customer, join(customer = id)))]
    |
 
-error[E0609]: no field `buyer_id` on type `OrderFields`
+error[E0609]: no field `buyer_id` on type `&'static OrderFields`
   --> ui/relationship_names_a_missing_field.rs:29:49
    |
 29 | #[parallax(one_to_many(orders: Order, join(id = buyer_id)))]
@@ -60,7 +60,7 @@ error[E0609]: no field `buyer_id` on type `OrderFields`
    |
    = note: available fields are: `id`, `customer_id`
 
-error[E0609]: no field `placed_at` on type `OrderFields`
+error[E0609]: no field `placed_at` on type `&'static OrderFields`
   --> ui/relationship_names_a_missing_field.rs:37:72
    |
 37 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at)))]
@@ -68,7 +68,7 @@ error[E0609]: no field `placed_at` on type `OrderFields`
    |
    = note: available fields are: `id`, `customer_id`
 
-error[E0609]: no field `purchases` on type `CustomerFields`
+error[E0609]: no field `purchases` on type `&'static CustomerFields`
   --> ui/relationship_names_a_missing_field.rs:45:42
    |
 45 | #[parallax(reverse_of(customer: Customer.purchases))]
