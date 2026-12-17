@@ -169,8 +169,9 @@ impl Dialect {
         }
     }
 
-    /// `text`, a document's extracted text, cast to the type a value of
-    /// `neutral_type` compares in, which is not one compared as text.
+    /// `text`, a document's extracted text, as a value of `neutral_type`
+    /// compares: itself where that type compares as text, and otherwise
+    /// cast to the type it compares in.
     pub(crate) fn typed_cast(&self, text: &str, neutral_type: NeutralType) -> String {
         let target = match self.array_cast {
             ArrayCast::Postgres => match neutral_type {
@@ -233,9 +234,9 @@ impl Dialect {
     }
 
     /// The scalar an unnested element `value` holds where its JSON kind is
-    /// `kind`, its text cast to the type a value of `cast` compares in where
-    /// it names one, and otherwise SQL NULL; with the kind and the empty
-    /// path its two `?`s bind.
+    /// `kind`, its text as a value of `cast` compares where it names one,
+    /// and otherwise SQL NULL; with the kind and the empty path its two
+    /// `?`s bind.
     pub(crate) fn scalar_element(
         &self,
         value: &str,

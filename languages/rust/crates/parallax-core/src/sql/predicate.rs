@@ -284,12 +284,21 @@ impl<'t> Text<'t> {
         match shape {
             PredicateShape::Constant(true) => "1 = 1".to_owned(),
             PredicateShape::Constant(false) => "1 = 0".to_owned(),
-            PredicateShape::Compare(..)
-            | PredicateShape::Between(_)
-            | PredicateShape::NullCheck { .. }
-            | PredicateShape::Match { .. }
-            | PredicateShape::Membership { .. }
-            | PredicateShape::EmptyMembership { .. } => self.read(shape, rows),
+            PredicateShape::Compare(operator, subject) => self.compare(*operator, subject, rows),
+            PredicateShape::Between(subject) => self.between(subject, rows),
+            PredicateShape::NullCheck { subject, is_null } => {
+                self.null_check(subject, *is_null, rows)
+            }
+            PredicateShape::Match {
+                subject,
+                negated,
+                case_insensitive,
+                escaped,
+            } => self.matched(subject, *negated, *case_insensitive, *escaped, rows),
+            PredicateShape::Membership { subject, negated } => self.is_in(subject, *negated, rows),
+            PredicateShape::EmptyMembership { subject, negated } => {
+                self.is_in_none(subject, *negated, rows)
+            }
             PredicateShape::Elements {
                 quantifier,
                 collection,
@@ -395,67 +404,63 @@ impl<'t> Text<'t> {
             present
         }
     }
+    /// `subject` compared to its operand by `operator`.
+    fn compare(&self, operator: Comparison, subject: &Subject, rows: &Scoped<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+        let operand = self.compared_operand(subject);
+        // A value object's field keeps the negated equality an inequality of
+        // its value is.
+        match operator {
+            Comparison::NotEq if !subject.place.path.is_empty() => {
+                format!("not {value} = {operand}")
+            }
+            _ => format!("{value} {} {operand}", comparator(operator)),
+        }
+    }
 
-    /// An operation reading one value at its subject's place.
-    fn read(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
-        match shape {
-            PredicateShape::Compare(operator, subject) => {
-                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
-                let operand = self.compared_operand(subject);
-                // A value object's field keeps the negated equality an
-                // inequality of its value is.
-                match operator {
-                    Comparison::NotEq if !subject.place.path.is_empty() => {
-                        format!("not {value} = {operand}")
-                    }
-                    _ => format!("{value} {} {operand}", comparator(*operator)),
-                }
-            }
-            PredicateShape::Between(subject) => {
-                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
-                let lower = self.compared_operand(subject);
-                format!(
-                    "{value} between {lower} and {}",
-                    self.compared_operand(subject)
-                )
-            }
-            PredicateShape::NullCheck { subject, is_null } => {
-                let check = format!("{} is null", self.subject(subject, Read::Text, rows));
-                if *is_null {
-                    check
-                } else {
-                    format!("not {check}")
-                }
-            }
-            PredicateShape::Match {
-                subject,
-                negated,
-                case_insensitive,
-                escaped,
-            } => self.matched(subject, *negated, *case_insensitive, *escaped, rows),
-            PredicateShape::Membership { subject, negated } => {
-                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
-                let (element, operand) = self.compared(subject);
-                let membership =
-                    self.membership(&value, element, Placeholder::Array(element, operand));
-                if *negated {
-                    format!("not {membership}")
-                } else {
-                    membership
-                }
-            }
-            // An empty array would be false for a null subject too, and its
-            // negation would select that row.
-            PredicateShape::EmptyMembership { subject, negated } => {
-                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
-                let membership = format!("({value} is null and null)");
-                if *negated {
-                    format!("not {membership}")
-                } else {
-                    membership
-                }
-            }
-            _ => unreachable!("only an operation on one value reads its subject"),
+    /// `subject` between its two operands.
+    fn between(&self, subject: &Subject, rows: &Scoped<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+        let lower = self.compared_operand(subject);
+        format!(
+            "{value} between {lower} and {}",
+            self.compared_operand(subject)
+        )
+    }
+
+    /// Whether `subject` is null, or where `is_null` is false not null.
+    fn null_check(&self, subject: &Subject, is_null: bool, rows: &Scoped<'_, 't>) -> String {
+        let check = format!("{} is null", self.subject(subject, Read::Text, rows));
+        if is_null {
+            check
+        } else {
+            format!("not {check}")
+        }
+    }
+
+    /// Whether `subject` is one of its operand's values, or where `negated`
+    /// none of them.
+    fn is_in(&self, subject: &Subject, negated: bool, rows: &Scoped<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+        let (element, operand) = self.compared(subject);
+        let membership = self.membership(&value, element, Placeholder::Array(element, operand));
+        if negated {
+            format!("not {membership}")
+        } else {
+            membership
+        }
+    }
+
+    /// Membership of `subject` in no value, or where `negated` its negation.
+    /// An empty array would be false for a null subject too, and its
+    /// negation would select that row.
+    fn is_in_none(&self, subject: &Subject, negated: bool, rows: &Scoped<'_, 't>) -> String {
+        let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+        let membership = format!("({value} is null and null)");
+        if negated {
+            format!("not {membership}")
+        } else {
+            membership
         }
     }
 

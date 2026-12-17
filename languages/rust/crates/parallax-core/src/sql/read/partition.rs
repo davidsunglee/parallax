@@ -216,11 +216,8 @@ impl<'m> Partitions<'_, 'm> {
                 format!(" where {}", text.tag_test(table, &guard))
             });
         let fence = self.binding.dialect().optimizer_fence();
-        let mut sql = format!(
-            "select {cells} from (select * from {}{tagged} {fence}) {}",
-            text.source(table),
-            row.alias
-        );
+        let partition = format!("(select * from {}{tagged} {fence})", text.source(table));
+        let mut sql = format!("select {cells} from {}", row.alias.introducing(&partition));
         let (joins, rows) = text.joins(clauses.predicate, row);
         sql.push_str(&joins);
         let conditions = conditions(text, (row, &rows), clauses, None, Continued::Start);
@@ -273,7 +270,11 @@ impl<'m> Partitions<'_, 'm> {
             Outer::Identity => vec![SelectList::identity(&text, row)],
         };
         let union = text.verbatim(Cow::Owned(union));
-        let mut sql = format!("select {} from ({union}) {}", cells.join(", "), row.alias);
+        let mut sql = format!(
+            "select {} from {}",
+            cells.join(", "),
+            row.alias.introducing(&format!("({union})"))
+        );
         if let Window::Stream { seek: Some(nulls) } = clauses.window {
             let _ = write!(
                 sql,

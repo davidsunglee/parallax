@@ -19,7 +19,6 @@ use crate::document_codec::json_kind;
 use crate::inheritance::Placement;
 use crate::storage_layout::{Column, EntityMapping, FieldPlacement};
 use crate::value::Value;
-use crate::wire::orders_as_text;
 
 /// The marker opening a table alias where its table source introduces it.
 const SOURCE: char = '\u{1}';
@@ -453,17 +452,16 @@ impl<'t> Text<'t> {
         read: Read,
     ) -> String {
         let path = path.iter().map(AsRef::as_ref);
-        match self.placement(row, owner, field) {
-            Some(FieldPlacement::Column(column)) => {
-                let segments: Vec<&str> = path.collect();
+        self.placement(row, owner, field)
+            .map_or_else(String::new, |placement| {
+                let (column, segments): (_, Vec<&str>) = match placement {
+                    FieldPlacement::Column(column) => (column, path.collect()),
+                    FieldPlacement::DocumentKey { column, key } => {
+                        (column, std::iter::once(key).chain(path).collect())
+                    }
+                };
                 self.document_value(&self.qualified(row, column), &segments, read)
-            }
-            Some(FieldPlacement::DocumentKey { column, key }) => {
-                let segments: Vec<&str> = std::iter::once(key).chain(path).collect();
-                self.document_value(&self.qualified(row, column), &segments, read)
-            }
-            None => String::new(),
-        }
+            })
     }
 
     /// The value at `segments` into the document `base` holds, as `read`
@@ -475,9 +473,6 @@ impl<'t> Text<'t> {
             _ if segments.is_empty() => base.to_owned(),
             Read::Document => dialect.document_path(base, segments),
             Read::Text => dialect.text_path(base, segments),
-            Read::Compared(neutral_type) if orders_as_text(neutral_type) => {
-                dialect.text_path(base, segments)
-            }
             Read::Compared(neutral_type) => {
                 dialect.typed_cast(&dialect.text_path(base, segments), neutral_type)
             }
@@ -493,13 +488,11 @@ impl<'t> Text<'t> {
         neutral_type: NeutralType,
         read: Read,
     ) -> String {
+        debug_assert!(read != Read::Document, "a scalar element is no document");
         let value = format!("{element}.value");
-        if read == Read::Document {
-            return value;
-        }
         let cast = match read {
-            Read::Compared(neutral_type) if !orders_as_text(neutral_type) => Some(neutral_type),
-            Read::Document | Read::Text | Read::Compared(_) => None,
+            Read::Compared(neutral_type) => Some(neutral_type),
+            Read::Document | Read::Text => None,
         };
         let (projection, [kind, path]) =
             self.dialect()

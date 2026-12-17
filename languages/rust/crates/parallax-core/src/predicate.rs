@@ -375,9 +375,7 @@ impl Path {
                 nullable: attribute.nullable(),
                 many: attribute.multiplicity() == Multiplicity::Many,
             },
-            None => field_shape(entity, field)
-                .map(Ending::of)
-                .ok_or_else(|| self.unknown(entity, name, at == 0))?,
+            None => Ending::of(field_shape(entity, field)),
         })
     }
 
@@ -690,12 +688,13 @@ impl Walked<'_> {
 }
 
 /// The shape of `entity`'s `field`, as a concrete at or below it stores it.
-fn field_shape(entity: EntityMetadata<'_>, field: FieldPosition) -> Option<&FieldShape> {
+fn field_shape(entity: EntityMetadata<'_>, field: FieldPosition) -> &FieldShape {
     let name = entity.field_at(field).name();
-    entity.concretes().find_map(|concrete| {
+    let shape = entity.concretes().find_map(|concrete| {
         let mapping = concrete.mapping()?;
         Some(mapping.shape(concrete.any_field_named(name)?))
-    })
+    });
+    shape.unwrap_or_else(|| unreachable!("a formed model maps every concrete's value objects"))
 }
 
 /// The scalar an operation reads, and the declared type it reads it in.
