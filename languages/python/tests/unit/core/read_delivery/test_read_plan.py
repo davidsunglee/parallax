@@ -22,7 +22,13 @@ from parallax.conformance.story_models import ORDERS_MODEL, Order
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.execution_lifecycle._activity import INERT
 from parallax.core.internal import continuation, read_planning
-from parallax.core.internal.base import INFINITY, INT64, InternalError, TemporalBound
+from parallax.core.internal.base import (
+    INFINITY,
+    INT64,
+    InternalError,
+    StructuredDocument,
+    TemporalBound,
+)
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES, Dialect
@@ -1925,7 +1931,39 @@ _RENDERED_OPERANDS: tuple[
                 "where": {"eq": {"path": "type", "value": "work"}},
             }
         },
-        [(str, "work")],
+        [(StructuredDocument, StructuredDocument([{"type": "work"}]))],
+    ),
+    (
+        "document-collection-conjunction",
+        _CUSTOMER,
+        "Customer",
+        {
+            "any": {
+                "path": "Customer.address.phones",
+                "where": {
+                    "and": {
+                        "operands": [
+                            _PHONE_HOME,
+                            {"eq": {"path": "number", "value": "1"}},
+                        ]
+                    }
+                },
+            }
+        },
+        {
+            "any": {
+                "path": "Customer.address.phones",
+                "where": {
+                    "and": {
+                        "operands": [
+                            {"eq": {"path": "type", "value": "work"}},
+                            {"eq": {"path": "number", "value": "2"}},
+                        ]
+                    }
+                },
+            }
+        },
+        [(StructuredDocument, StructuredDocument([{"type": "work", "number": "2"}]))],
     ),
     (
         "relationship-quantifier",

@@ -229,7 +229,7 @@ class SharedDocumentMapping:
 class DirectDocumentMappings:
     """Each concrete's projected documents stored in a Column of their own.
 
-    A provider folds every selected document pair before materialization,
+    A provider manages every selected document cell before materialization,
     regardless of whether the carrier is the Table's shared Structured Column, a
     Value Object's own Column, or a scalar collection's own Column. These are the
     latter two carriers, each with its member's declared definition, resolved

@@ -115,23 +115,13 @@ def test_a_text_compared_resident_carrier_crosses_as_the_text_it_already_is() ->
     node = plan.stream_page(after=ContinuationCoordinate(("2024-01-05", 1)), limit=2)
     statement = _lowered(DOCUMENT_LAYOUT, node)
     assert statement.sql.endswith(
-        "where (jsonb_extract_path_text(t0.payload, ?) > ? "
-        "or jsonb_extract_path_text(t0.payload, ?) is null "
-        "or (jsonb_extract_path_text(t0.payload, ?) = ? and (t0.id > ? or t0.id is null))) "
-        "order by jsonb_extract_path_text(t0.payload, ?) asc, t0.id asc limit ?"
+        "where (t0.payload ->> 'joinedOn' > ? "
+        "or t0.payload ->> 'joinedOn' is null "
+        "or (t0.payload ->> 'joinedOn' = ? and (t0.id > ? or t0.id is null))) "
+        "order by t0.payload ->> 'joinedOn' asc, t0.id asc limit ?"
     )
-    assert statement.binds == (
-        "joinedOn",
-        "joinedOn",
-        "2024-01-05",
-        "joinedOn",
-        "joinedOn",
-        "2024-01-05",
-        1,
-        "joinedOn",
-        2,
-    )
-    assert statement.wire_binds()[2] == "2024-01-05"
+    assert statement.binds == ("2024-01-05", "2024-01-05", 1, 2)
+    assert statement.wire_binds()[0] == "2024-01-05"
 
 
 def test_a_coordinate_the_ordering_placed_last_admits_no_root() -> None:
@@ -279,10 +269,8 @@ def test_a_null_tail_wrapper_preserves_structured_document_presence() -> None:
         result_form="instance",
     )
 
-    assert "select u.id, u.from_z, u.thru_z, u.in_z, u.out_z, not u.payload is null, u.payload" in (
-        compiled.statement.sql
-    )
-    assert compiled.document_reads == ((5, 6),)
+    assert "select u.id, u.from_z, u.thru_z, u.in_z, u.out_z, u.payload" in (compiled.statement.sql)
+    assert compiled.document_reads == (5,)
 
 
 def test_a_postgres_locking_continuation_joins_the_ordinary_physical_identity() -> None:
@@ -506,12 +494,7 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
         result_form="instance" if instance else "row",
     )
     alias = "t0" if shared_lock else "u"
-    occurrences = (
-        f", not {alias}.origin is null, {alias}.origin, not {alias}.home is null, {alias}.home, "
-        f"not {alias}.right_home is null, {alias}.right_home"
-        if instance
-        else ""
-    )
+    occurrences = f", {alias}.origin, {alias}.home, {alias}.right_home" if instance else ""
     digest = "encode(t0.digest, ?) digest_hex" if shared_lock else "u.digest_hex"
     coordinates = (
         "t0.holder_id parallax_seek_0, t0.id parallax_seek_1"
@@ -520,7 +503,7 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
     )
     assert compiled.statement.sql.startswith(
         f"select {alias}.id, {alias}.kind, {alias}.holder_id, {digest}, {alias}.note, "
-        f"not {alias}.tags is null, {alias}.tags{occurrences}, {coordinates} from ((select "
+        f"{alias}.tags{occurrences}, {coordinates} from ((select "
     )
     assert compiled.statement.sql.endswith(
         (") u join px.mx_tph_columns t0 on u.id = t0.id" if shared_lock else ") u")
@@ -543,9 +526,7 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
         3,
         3,
     )
-    assert compiled.document_reads == (
-        ((5, 6), (7, 8), (9, 10), (11, 12)) if instance else ((5, 6),)
-    )
+    assert compiled.document_reads == ((5, 6, 7, 8) if instance else (5,))
 
     rows = [
         {
@@ -622,9 +603,9 @@ def test_a_document_resident_leading_term_hoists_no_range() -> None:
     )
     seek = statement.sql.partition(" where ")[2].partition(" order by ")[0]
     assert seek == (
-        "(cast(jsonb_extract_path_text(t0.payload, ?) as bigint) > ? "
-        "or jsonb_extract_path_text(t0.payload, ?) is null "
-        "or (cast(jsonb_extract_path_text(t0.payload, ?) as bigint) = ? "
+        "(cast(t0.payload ->> 'rank' as bigint) > ? "
+        "or t0.payload ->> 'rank' is null "
+        "or (cast(t0.payload ->> 'rank' as bigint) = ? "
         "and (t0.id > ? or t0.id is null)))"
     )
 
@@ -668,7 +649,7 @@ def test_a_corrupt_text_compared_carrier_still_reports_the_text_it_crossed_as() 
     plan = _planned(DOCUMENT_LAYOUT, "Traveler", OrderKey(attr=_TRAVELER_JOINED))
     node = plan.stream_page(after=ContinuationCoordinate(("0000-13-99", 1)), limit=2)
     statement = _lowered(DOCUMENT_LAYOUT, node)
-    assert statement.wire_binds()[2] == "0000-13-99"
+    assert statement.wire_binds()[0] == "0000-13-99"
 
 
 def test_a_direct_column_carrier_outside_its_declared_type_has_no_reported_form() -> None:

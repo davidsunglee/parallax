@@ -160,7 +160,7 @@ def _requires_reference(when: dict[str, Any], tree: Expr) -> bool:
         return True
     if any("history" not in choice for choice in query.get("temporal", {}).values()):
         return True
-    if tree.find(exp.Join, exp.Exists):
+    if tree.find(exp.Join, exp.Exists, exp.ArrayContainsAll):
         return True
     return any(where.find(exp.Select) is not None for where in tree.find_all(exp.Where))
 

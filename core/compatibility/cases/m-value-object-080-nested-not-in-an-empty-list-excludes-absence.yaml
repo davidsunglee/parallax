@@ -1,0 +1,27 @@
+model: models/customer.yaml
+tags: [m-value-object, m-predicate, m-sql, nested, json, notIn, membership, absence-collapse, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Customer
+    predicate:
+      notIn:
+        path: parallax.compatibility.Customer.address.city
+        values: []
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.name, t0.address from px.customer t0 where not (t0.address ->> 'city' is null and null)
+        mariadb: select t0.id, t0.name, t0.address from px.customer t0 where not (json_value(t0.address, ?) is null and null)
+      binds:
+        postgres: []
+        mariadb: ['$.city']
+  referenceSql:
+    postgres: select id, name from px.customer where address ->> 'city' is not null
+    mariadb: select id, name from px.customer where nullif(json_unquote(json_extract(address, '$.city')), 'null') is not null
+  rows:
+    - { id: 1, name: Ada }
+    - { id: 2, name: Linus }
+    - { id: 3, name: Grace }
+    - { id: 6, name: Rin }
+  databaseCalls: 1

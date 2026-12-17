@@ -1,49 +1,34 @@
-"""Provider-neutral document folding for structural database-port fakes."""
+"""Provider-neutral document cells for structural database-port fakes."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
-from parallax.core.internal.base import SQL_NULL, SqlNull, StructuredDocument, is_document_value
+from parallax.core.internal.base import StructuredDocument, is_document_value
 from parallax.core.internal.db_port import DocumentReadOrdinals, MappingRow, Row
 
 
 def fold_mapping_document_reads(
     row: Mapping[str, object], document_reads: Sequence[DocumentReadOrdinals]
 ) -> MappingRow:
-    """Fold a logical fake row according to a compiled adjacent projection contract."""
-    if not document_reads:
-        return dict(row)
-    values = list(row.values())
-    width = len(values) + len(document_reads)
-    presences = {presence for presence, _document in document_reads}
-    documents = {document for _presence, document in document_reads}
-    managed: MappingRow = {}
-    source = iter(row.items())
-    for ordinal in range(width):
-        document = ordinal in documents
-        if not document and ordinal in presences:
-            continue
-        try:
-            name, value = next(source)
-        except StopIteration as exc:
-            raise ValueError("a fake row does not match its document-read projection") from exc
-        if not document:
-            managed[name] = value
-        elif value is None:
-            managed[name] = SQL_NULL
-        elif isinstance(value, (SqlNull, StructuredDocument)):
-            managed[name] = value
-        elif is_document_value(value):
-            managed[name] = StructuredDocument(value)
-        else:
-            raise ValueError("a fake document cell is not a portable document value")
-    try:
-        next(source)
-    except StopIteration:
-        return managed
-    raise ValueError("a fake row does not match its document-read projection")
+    """A fake row with each cell at a ``document_reads`` ordinal managed as the
+    adapter manages it: ``None`` for no document, else a structured document."""
+    documents = frozenset(document_reads)
+    if any(ordinal >= len(row) for ordinal in documents):
+        raise ValueError("a fake row does not match its document-read projection")
+    return {
+        name: _document_read(value) if ordinal in documents else value
+        for ordinal, (name, value) in enumerate(row.items())
+    }
+
+
+def _document_read(value: object) -> object:
+    if value is None or isinstance(value, StructuredDocument):
+        return value
+    if is_document_value(value):
+        return StructuredDocument(value)
+    raise ValueError("a fake document cell is not a portable document value")
 
 
 def fold_mapping_rows(
@@ -51,42 +36,31 @@ def fold_mapping_rows(
     document_reads: Sequence[DocumentReadOrdinals],
     sql: str | None = None,
 ) -> list[Row]:
-    """Fold every logical row returned by a structural database-port fake."""
+    """Every logical row returned by a structural database-port fake, its cells
+    in ``sql``'s select-list order where ``sql`` is given."""
     projection = _projection(sql) if sql is not None else ()
     nested = _nested_projection(sql) if sql is not None else {}
-    if not document_reads:
-        return [
-            tuple(
-                _projection_value(row, result_key, nested.get(source_key, source_key))
-                for result_key, source_key in projection
-            )
-            if projection
-            else tuple(row.values())
-            for row in rows
-        ]
-    presence_ordinals = {presence for presence, _payload in document_reads}
-    folded: list[Row] = []
-    for row in rows:
-        projected = (
-            {
-                result_key: _projection_value(row, result_key, nested.get(source_key, source_key))
-                for ordinal, (result_key, source_key) in enumerate(projection)
-                if ordinal not in presence_ordinals
-            }
-            if projection
-            else row
+    return [
+        tuple(
+            fold_mapping_document_reads(
+                {
+                    result_key: _projection_value(
+                        row, result_key, nested.get(source_key, source_key)
+                    )
+                    for result_key, source_key in projection
+                }
+                if projection
+                else row,
+                document_reads,
+            ).values()
         )
-        folded.append(tuple(fold_mapping_document_reads(projected, document_reads).values()))
-    return folded
+        for row in rows
+    ]
 
 
-def folded_names(sql: str, document_reads: Sequence[DocumentReadOrdinals]) -> tuple[str, ...]:
-    """The names a select statement's folded row cells are selected under, in
-    row order: each document pair is one cell, named by its document."""
-    presences = {presence for presence, _document in document_reads}
-    return tuple(
-        name for ordinal, (name, _source) in enumerate(_projection(sql)) if ordinal not in presences
-    )
+def selected_names(sql: str) -> tuple[str, ...]:
+    """The names a select statement's row cells are selected under, in row order."""
+    return tuple(name for name, _source in _projection(sql))
 
 
 _RESULT_ALIAS = re.compile(r"\s+as\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*$", re.IGNORECASE)

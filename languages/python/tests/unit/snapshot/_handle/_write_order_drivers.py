@@ -47,7 +47,7 @@ from typing import Any, Final, Literal, cast
 from parallax.conformance.vo_models import ContactAddress, ContactGeo, ContactPhone, ContactPoint
 from parallax.core import DomainModel, ParallaxError
 from parallax.core.internal import object_query
-from parallax.core.internal.base import SQL_NULL, DocumentValue, StructuredDocument
+from parallax.core.internal.base import DocumentValue, StructuredDocument
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity import AttributeAssignment
 from parallax.core.internal.entity import Entity as EntityBase
@@ -547,12 +547,12 @@ BLANK_CONTACT_TARGET: Final = Target(
     gate="none",
     model=CONTACT,
     entity=_CONTACT,
-    row={"id": 2, "name": "Ada", "address": SQL_NULL},
+    row={"id": 2, "name": "Ada", "address": None},
     typed_query=_contact_query(2),
     wire_query=_wire_query(_CONTACT, 2),
     fresh=lambda: mm.Contact(id=6, name="Newton", address=None),
     payload={"id": 6, "name": "Newton", "address": None},
-    inserted_row={"id": 6, "name": "Newton", "address": SQL_NULL},
+    inserted_row={"id": 6, "name": "Newton", "address": None},
     inserted_typed_query=_contact_query(6),
     inserted_wire_query=_wire_query(_CONTACT, 6),
     change_typed={"address": _STORED_ADDRESS},

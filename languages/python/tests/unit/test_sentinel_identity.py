@@ -22,7 +22,6 @@ import pickle
 import pytest
 
 from parallax.core.execution_lifecycle._activity import INERT
-from parallax.core.internal.base import SQL_NULL
 from parallax.core.internal.document_codec import MISSING, NULL, UNAVAILABLE
 from parallax.core.internal.entity._construction_input import ABSENT, UNLOADED
 from parallax.core.internal.object_query import LATEST
@@ -36,7 +35,6 @@ _SENTINELS: list[tuple[str, object]] = [
     ("NULL", NULL),
     ("MISSING", MISSING),
     ("UNAVAILABLE", UNAVAILABLE),
-    ("SQL_NULL", SQL_NULL),
     ("MISSING_STORED_VALUE", MISSING_STORED_VALUE),
 ]
 

@@ -66,7 +66,7 @@ def test_locking_continuation_binds_document_coordinates_in_projection_order(
             compiled.statement.wire_binds(),
             compiled.document_reads,
         )
-    assert compiled.document_reads == ((2, 3),)
+    assert compiled.document_reads == (2,)
     assert [tuple(row[:2]) for row in rows] == [(51, 1), (53, 2)]
     assert [tuple(row[-3:]) for row in rows] == [(1, 3, 51), (2, 7, 53)]
     assert all(len(row) == 6 for row in rows)

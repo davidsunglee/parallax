@@ -557,21 +557,21 @@ def test_a_document_resident_sort_key_seeks_through_the_extraction_seam() -> Non
     # is m-sql's own expansion over the member, and `m-sql` lowers the capture
     # cell, the ordering term, and every seek comparison through one derivation
     # of the dialect's extraction and typed cast — each in its own spelling: a
-    # comparison against the typed cast, a null check against the bare
-    # extraction, and one path bind ahead of every one of them.
+    # comparison against the typed cast and a null check against the bare
+    # extraction, each spelling the path as literal segments that bind nothing.
     plan = _planned(DOCUMENT_LAYOUT, "Traveler", order_by=(OrderKey(attr=_TRAVELER_SCORE),))
     node = plan.stream_page(after=ContinuationCoordinate((7, 1)), limit=2)
     statement = _lowered(DOCUMENT_LAYOUT, node)
     assert statement.sql.endswith(
-        "cast(jsonb_extract_path_text(t0.payload, ?) as bigint) parallax_seek_0, "
+        "cast(t0.payload ->> 'score' as bigint) parallax_seek_0, "
         "t0.id parallax_seek_1 from px.traveler t0 "
-        "where (cast(jsonb_extract_path_text(t0.payload, ?) as bigint) > ? "
-        "or jsonb_extract_path_text(t0.payload, ?) is null "
-        "or (cast(jsonb_extract_path_text(t0.payload, ?) as bigint) = ? "
+        "where (cast(t0.payload ->> 'score' as bigint) > ? "
+        "or t0.payload ->> 'score' is null "
+        "or (cast(t0.payload ->> 'score' as bigint) = ? "
         "and (t0.id > ? or t0.id is null))) "
-        "order by cast(jsonb_extract_path_text(t0.payload, ?) as bigint) asc, t0.id asc limit ?"
+        "order by cast(t0.payload ->> 'score' as bigint) asc, t0.id asc limit ?"
     )
-    assert statement.binds == ("score", "score", 7, "score", "score", 7, 1, "score", 2)
+    assert statement.binds == (7, 7, 1, 2)
 
 
 # --------------------------------------------------------------------------- #

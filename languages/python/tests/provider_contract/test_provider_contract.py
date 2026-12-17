@@ -31,12 +31,7 @@ from parallax.conformance import concurrency_runner, engine, models, provision
 from parallax.conformance._postgres_control import PostgresControl
 from parallax.conformance.case_format import default_cases_dir, load_case
 from parallax.conformance.models import default_models_dir
-from parallax.core.internal.base import (
-    SQL_NULL,
-    DocumentValue,
-    StructuredDocument,
-    retain_document_value,
-)
+from parallax.core.internal.base import DocumentValue, StructuredDocument, retain_document_value
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
     ISOLATION_LEVELS,
@@ -149,26 +144,25 @@ def test_scalar_read_returns_managed_values(profile_run: Any) -> None:
     assert row == (1, "x")
 
 
-def test_live_structured_document_reads_preserve_sql_null_and_json_null(
-    profile_run: Any,
-) -> None:
-    sql = "select false as present, null::jsonb as document union all select true, 'null'::jsonb"
-    assert profile_run.port.execute(sql, [], document_reads=((0, 1),)) == [
-        (SQL_NULL,),
-        (StructuredDocument(None),),
-    ]
-    assert profile_run.port.execute(
-        "select null::jsonb as sql_null, 'null'::jsonb as json_null", []
-    ) == [(None, None)]
-
-
-def test_live_paired_rows_match_between_execute_and_pipeline(profile_run: Any) -> None:
+def test_live_structured_document_reads_sql_null_and_json_null_alike(profile_run: Any) -> None:
     sql = (
-        "select 7 as id, true as left_present, '{\"a\": 1}'::jsonb as left_document, "
-        "'kept' as label, false as right_present, null::jsonb as right_document"
+        "select null::jsonb as document union all select 'null'::jsonb "
+        "union all select '{\"a\": 1}'::jsonb"
     )
-    expected = [(7, StructuredDocument({"a": 1}), "kept", SQL_NULL)]
-    for document_reads in (((1, 2), (4, 5)), ((4, 5), (1, 2))):
+    assert profile_run.port.execute(sql, [], document_reads=(0,)) == [
+        (None,),
+        (None,),
+        (StructuredDocument({"a": 1}),),
+    ]
+
+
+def test_live_document_rows_match_between_execute_and_pipeline(profile_run: Any) -> None:
+    sql = (
+        "select 7 as id, '{\"a\": 1}'::jsonb as left_document, "
+        "'kept' as label, 'null'::jsonb as right_document"
+    )
+    expected = [(7, StructuredDocument({"a": 1}), "kept", None)]
+    for document_reads in ((1, 3), (3, 1)):
         assert profile_run.port.execute(sql, [], document_reads) == expected
         assert profile_run.port.execute_pipeline(
             (
@@ -178,13 +172,13 @@ def test_live_paired_rows_match_between_execute_and_pipeline(profile_run: Any) -
         ) == [expected, [(None, None)]]
 
 
-def test_live_malformed_pair_metadata_is_refused_without_losing_the_session(
+def test_live_malformed_document_ordinals_are_refused_without_losing_the_session(
     profile_run: Any,
 ) -> None:
-    malformed = PipelineStatement("select true, 'null'::jsonb", (), ((0, 2),))
-    with pytest.raises(ValueError, match="adjacent, zero-based"):
+    malformed = PipelineStatement("select true, 'null'::jsonb", (), (2,))
+    with pytest.raises(ValueError, match="zero-based and within the projection"):
         profile_run.port.execute_pipeline((malformed, PipelineStatement("select 1")))
-    with pytest.raises(ValueError, match="adjacent, zero-based"):
+    with pytest.raises(ValueError, match="zero-based and within the projection"):
         profile_run.port.execute(malformed.sql, [], malformed.document_reads)
     assert profile_run.port.execute_pipeline((PipelineStatement("select 1"),)) == [[(1,)]]
 
@@ -248,15 +242,15 @@ def test_all_adapter_submission_paths_accept_canonical_sql_with_literal_placehol
 
 
 def test_designated_reads_answer_exactly_what_undesignated_ones_do(profile_run: Any) -> None:
-    sql = "select unnest(?::bigint[]), true, '{\"a\": 1}'::jsonb"
+    sql = "select unnest(?::bigint[]), '{\"a\": 1}'::jsonb"
     statements = (
-        PipelineStatement(sql, ([1, 2],), ((1, 2),)),
+        PipelineStatement(sql, ([1, 2],), (1,)),
         PipelineStatement("select ?::text", ("second",)),
     )
     expected_rows = [(1, StructuredDocument({"a": 1})), (2, StructuredDocument({"a": 1}))]
 
-    assert profile_run.port.execute(sql, [[1, 2]], ((1, 2),), read_only=True) == expected_rows
-    assert profile_run.port.execute(sql, [[1, 2]], ((1, 2),)) == expected_rows
+    assert profile_run.port.execute(sql, [[1, 2]], (1,), read_only=True) == expected_rows
+    assert profile_run.port.execute(sql, [[1, 2]], (1,)) == expected_rows
     assert profile_run.port.execute_pipeline(statements, read_only=True) == [
         expected_rows,
         [("second",)],

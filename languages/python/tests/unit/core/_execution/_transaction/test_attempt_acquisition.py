@@ -54,7 +54,7 @@ from parallax.core.execution_lifecycle import (
 )
 from parallax.core.internal import inheritance
 from parallax.core.internal import predicate as predicate_algebra
-from parallax.core.internal.base import INFINITY, SQL_NULL, DocumentValue, StructuredDocument
+from parallax.core.internal.base import INFINITY, DocumentValue, StructuredDocument
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import ArrayBind, MappingRow
 from parallax.core.internal.document_codec import _document as document_module
@@ -549,7 +549,7 @@ def _hull_row(entity: type[Any], occurrences: Mapping[str, object]) -> MappingRo
     row: dict[str, object] = {"id": 1, "amount": 100, **axes}
     for name, value in occurrences.items():
         row[name] = (
-            SQL_NULL
+            None
             if value is _SQL_NULL_OCCURRENCE
             else StructuredDocument(cast("DocumentValue", value))
         )
@@ -603,10 +603,7 @@ def _member_rows(
     ("retains", "projection"),
     [
         (False, "t0.id, t0.from_z, t0.thru_z, t0.in_z, t0.out_z"),
-        (
-            True,
-            "t0.id, t0.from_z, t0.thru_z, t0.in_z, t0.out_z, not t0.payload is null, t0.payload",
-        ),
+        (True, "t0.id, t0.from_z, t0.thru_z, t0.in_z, t0.out_z, t0.payload"),
     ],
     ids=["revision", "retained"],
 )

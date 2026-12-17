@@ -46,7 +46,7 @@ from parallax.core import (
     attr,
     rel,
 )
-from parallax.core.internal.base import INFINITY, SQL_NULL, StructuredDocument, UsageError
+from parallax.core.internal.base import INFINITY, StructuredDocument, UsageError
 from parallax.core.internal.db_port import Row
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.entity._model import model_of
@@ -265,7 +265,7 @@ def test_an_invalid_root_preserves_its_result_position_without_allocating_a_node
     # allocation indices their own walk order gives them.
     roots = observed_roots(
         encoded_identity_page(
-            (KEY_TEXT, None, SQL_NULL), (None, None, SQL_NULL), (OTHER_KEY_TEXT, None, SQL_NULL)
+            (KEY_TEXT, None, None), (None, None, None), (OTHER_KEY_TEXT, None, None)
         ),
         ENCODED_IDENTITY,
     )
@@ -294,7 +294,7 @@ def _publication_issues(page: Page, model: Metamodel) -> list[tuple[object, obje
 
 def test_publication_issue_reads_the_first_invalid_root_issue() -> None:
     ((issue, first),) = _publication_issues(
-        encoded_identity_page((None, None, SQL_NULL)), ENCODED_IDENTITY
+        encoded_identity_page((None, None, None)), ENCODED_IDENTITY
     )
     assert issue is first is not None
 
@@ -331,7 +331,7 @@ def test_an_issue_bearing_root_view_is_refused_with_its_first_issue() -> None:
     # the Root View before deriving anything from it, naming the issue the
     # publication order reaches first; a conforming one passes untouched.
     ((first, _carried),) = _publication_issues(
-        encoded_identity_page((None, None, SQL_NULL)), ENCODED_IDENTITY
+        encoded_identity_page((None, None, None)), ENCODED_IDENTITY
     )
     first = cast("StoredDataIssueInput", first)
 
@@ -340,11 +340,11 @@ def test_an_issue_bearing_root_view_is_refused_with_its_first_issue() -> None:
             require_publishable(root)
         return refused.value.args[1]
 
-    assert each_root(encoded_identity_page((None, None, SQL_NULL)), ENCODED_IDENTITY, refusal) == [
+    assert each_root(encoded_identity_page((None, None, None)), ENCODED_IDENTITY, refusal) == [
         f"{first.entity.canonical} holds invalid stored data at id ({first.code})"
     ]
     assert each_root(
-        encoded_identity_page((KEY_TEXT, None, SQL_NULL)),
+        encoded_identity_page((KEY_TEXT, None, None)),
         ENCODED_IDENTITY,
         lambda root, _ordinal: require_publishable(root),
     ) == [None]
@@ -353,8 +353,8 @@ def test_an_issue_bearing_root_view_is_refused_with_its_first_issue() -> None:
 def test_one_converter_records_each_page_it_converts_as_a_fresh_converter_would() -> None:
     converter = encoded_identity_read()
     for rows in (
-        ((KEY_TEXT, None, SQL_NULL), (None, None, SQL_NULL)),
-        ((None, None, SQL_NULL), (OTHER_KEY_TEXT, None, StructuredDocument({"street": "Main"}))),
+        ((KEY_TEXT, None, None), (None, None, None)),
+        ((None, None, None), (OTHER_KEY_TEXT, None, StructuredDocument({"street": "Main"}))),
     ):
         recorded = _recorded_page(converter, rows)
 
@@ -407,7 +407,7 @@ def test_an_invalid_root_ordinal_is_its_result_position_by_construction() -> Non
     # the root occupies, so the mismatch a whole-Page validation pass used to
     # look for is unrepresentable rather than checked.
     roots = observed_roots(
-        encoded_identity_page((KEY_TEXT, None, SQL_NULL), (None, None, SQL_NULL)), ENCODED_IDENTITY
+        encoded_identity_page((KEY_TEXT, None, None), (None, None, None)), ENCODED_IDENTITY
     )
     assert [None if root.invalid_root is None else root.invalid_root.ordinal for root in roots] == [
         None,
@@ -803,7 +803,7 @@ def test_an_unrequested_invalid_projection_does_not_refuse_a_clean_root() -> Non
 
 
 def test_an_invalid_encoded_key_publishes_no_logical_identity() -> None:
-    page = encoded_identity_page((None, None, SQL_NULL))
+    page = encoded_identity_page((None, None, None))
     assert page_rows(page).keys[0] is None
     (root,) = observed_roots(page, ENCODED_IDENTITY)
     assert len(root.layouts) == 0
@@ -1308,9 +1308,7 @@ def test_every_root_view_accessor_answers_the_identical_object_on_a_second_call(
     first = fixture.node("EncodedOrderItem", _ENCODED_ITEM_ROW)
     second = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "id": 12})
     duplicate = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    keyless = encoded_identity_read().record_row((None, None, SQL_NULL), fixture.builder, source=0)[
-        0
-    ]
+    keyless = encoded_identity_read().record_row((None, None, None), fixture.builder, source=0)[0]
     fixture.attach(order, _ENCODED_ITEMS, (first, second))
 
     def answers_identically(root: GraphView, _ordinal: int) -> tuple[object, ...]:
@@ -1361,10 +1359,10 @@ def test_two_unreadable_projections_of_one_row_never_share_with_each_other() -> 
     # diagnosed twice — which is what keeps each physical finding attributable.
     roots = observed_roots(
         encoded_identity_page(
-            (None, None, SQL_NULL),
-            (None, None, SQL_NULL),
-            (KEY_TEXT, None, SQL_NULL),
-            (KEY_TEXT, None, SQL_NULL),
+            (None, None, None),
+            (None, None, None),
+            (KEY_TEXT, None, None),
+            (KEY_TEXT, None, None),
         ),
         ENCODED_IDENTITY,
     )

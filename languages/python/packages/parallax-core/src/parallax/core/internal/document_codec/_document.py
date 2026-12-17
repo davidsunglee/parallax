@@ -5,12 +5,10 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal, Self, TypeGuard, cast
 
 from parallax.core.internal.base import (
-    SQL_NULL,
     DocumentValue,
     FrozenMap,
     ManagedValue,
     NeutralType,
-    SqlNull,
     StructuredDocument,
     UsageError,
     adopt_frozen_map,
@@ -147,12 +145,13 @@ class _PresentJsonNull:
 
 
 _PRESENT_JSON_NULL: Final = _PresentJsonNull()
-type RawLocatedMemberInput = SqlNull | Missing | _PresentJsonNull | DocumentValue
+type RawLocatedMemberInput = Missing | _PresentJsonNull | DocumentValue
 """An allocation-free direct-member witness that distinguishes present JSON null."""
 
-type StoredMember = RawLocatedMemberInput | StructuredDocument
+type StoredMember = RawLocatedMemberInput | StructuredDocument | None
 """What a :class:`MemberDecodePlan` classifies: a direct member located in its
-Entity's document, or the Document Read of a Structured Column of its own."""
+Entity's document, or the Document Read of a Structured Column of its own, where
+``None`` is no document."""
 
 
 def _is_document_object(value: object) -> TypeGuard[Mapping[str, object]]:
@@ -213,14 +212,14 @@ def locate_raw_entity_member(document: DocumentValue, member: str) -> RawLocated
     return _PRESENT_JSON_NULL if value is None else cast("DocumentValue", value)
 
 
-def located_occurrence(located: object) -> SqlNull | StructuredDocument:
+def located_occurrence(located: object) -> StructuredDocument | None:
     """The Document Read an occurrence :func:`locate_raw_entity_member`
-    ``located`` is classified from as though stored in a Column of its own: SQL
-    null where the member or its whole document is missing, the present
-    document otherwise — a present JSON null included — whose contents are not
-    examined here."""
-    if isinstance(located, (SqlNull, Missing)):
-        return SQL_NULL
+    ``located`` is classified from as though stored in a Column of its own: no
+    document where the member or its whole document (``None``) is missing, the
+    present document otherwise — a present JSON null included — whose contents
+    are not examined here."""
+    if located is None or isinstance(located, Missing):
+        return None
     return StructuredDocument(
         None if located is _PRESENT_JSON_NULL else cast("DocumentValue", located)
     )
@@ -461,10 +460,10 @@ class _ShapeDecodePlan:
 
 def _raw_member(stored: object) -> object:
     """The stored value a member's classification reads: :data:`MISSING` for
-    SQL null and an absent member alike, ``None`` for a present JSON null."""
+    no document and an absent member alike, ``None`` for a present JSON null."""
     if isinstance(stored, StructuredDocument):
         return stored.document
-    if stored is SQL_NULL or stored is MISSING:
+    if stored is None or stored is MISSING:
         return MISSING
     if stored is _PRESENT_JSON_NULL:
         return None
@@ -612,6 +611,26 @@ def comparison_text(neutral_type: NeutralType, value: object) -> str:
             "own type system through a dialect cast, which binds the managed value"
         )
     return cast("str", encode_leaf(neutral_type, value))
+
+
+def encode_candidate(
+    leaves: Iterable[tuple[tuple[str, ...], NeutralType, object]],
+) -> DocumentValue:
+    """The containment probe carrying exactly ``leaves``, each a path, the
+    declared type of the scalar it reaches, and the value constrained there:
+    each value's leaf encoding at its path, nesting through objects, or the
+    one leaf itself where its path is empty. Every path occurs once."""
+    probe: dict[str, DocumentValue] = {}
+    for path, neutral_type, value in leaves:
+        encoded = cast("DocumentValue", encode_leaf(neutral_type, value))
+        if not path:
+            return encoded
+        *steps, last = path
+        node = probe
+        for step in steps:
+            node = cast("dict[str, DocumentValue]", node.setdefault(step, {}))
+        node[last] = encoded
+    return probe
 
 
 @dataclass(frozen=True, slots=True)

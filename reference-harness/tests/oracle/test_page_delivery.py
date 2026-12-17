@@ -593,11 +593,7 @@ def test_a_page_over_concrete_tables_reaches_root_execution(
     statement.update(sql={dialect: sql}, binds=binds)
     case.raw["then"]["page"] = {"hasNext": True}
     whole = case.then["referenceSql"]
-    title = (
-        "jsonb_extract_path_text(payload, 'title')"
-        if dialect == "postgres"
-        else "json_value(payload, '$.title')"
-    )
+    title = "payload ->> 'title'" if dialect == "postgres" else "json_value(payload, '$.title')"
     case.raw["then"]["referenceSql"] = (
         f"select id, payload, family_variant from ({whole}) publications order by {title} desc, id"
     )
@@ -1025,17 +1021,29 @@ def test_a_page_over_concrete_tables_bounding_its_branches_without_the_offset_is
         assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "mariadb"])
-def test_a_page_over_concrete_tables_extracting_another_path_in_a_branch_is_refused(
-    damaged_case: CaseLoader, dialect: str
+def test_a_page_over_concrete_tables_binding_another_path_in_a_branch_is_refused(
+    damaged_case: CaseLoader,
 ) -> None:
     case = damaged_case(_CONCRETE_TABLES_PAGE)
-    binds = case.then["statements"][0]["binds"][dialect]
+    binds = case.then["statements"][0]["binds"]["mariadb"]
     assert binds[2] == binds[0]
-    binds[2] = "detail" if dialect == "postgres" else "$.detail"
+    binds[2] = "$.detail"
 
     with pytest.raises(CaseFailure, match="branch 1 ends its binds"):
-        assert_case_read(case, ScriptedReads(dialect, results=[[], []]))
+        assert_case_read(case, ScriptedReads("mariadb", results=[[], []]))
+
+
+def test_a_page_over_concrete_tables_spelling_another_path_in_a_branch_is_refused(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_CONCRETE_TABLES_PAGE)
+    sql = case.then["statements"][0]["sql"]
+    branch = "from px.publication_film t0 order by t0.payload ->> 'title'"
+    assert branch in sql["postgres"]
+    sql["postgres"] = sql["postgres"].replace(branch, branch.replace("'title'", "'detail'"))
+
+    with pytest.raises(CaseFailure, match="branch 1's `order by`"):
+        assert_case_read(case, ScriptedReads("postgres", results=[[], []]))
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])

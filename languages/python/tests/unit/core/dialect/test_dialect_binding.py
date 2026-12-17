@@ -122,8 +122,6 @@ def test_two_connections_over_one_model_execute_in_their_own_ports_dialects() ->
     assert "t0.`id`" in backticked_port.statements[0]
 
 
-def test_owned_document_reads_validate_presence_and_document_carriers() -> None:
-    with pytest.raises(ValueError, match="SQL boolean"):
-        POSTGRES.parse_owned_document_read(1, None)
+def test_owned_document_reads_validate_their_carriers() -> None:
     with pytest.raises(ValueError, match="portable JSON value"):
-        POSTGRES.parse_owned_document_read(True, object())
+        POSTGRES.parse_owned_document_read(object())

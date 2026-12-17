@@ -28,7 +28,6 @@ from parallax.core.internal.base import (
     INT32,
     INT64,
     JSON,
-    SQL_NULL,
     STRING,
     TIME,
     TIMESTAMP,
@@ -277,7 +276,7 @@ def test_classified_member_variants_report_each_detection_without_inventing_valu
         )
     )
     leaf = entity_member_plan(shape, "leaf").value
-    assert leaf(SQL_NULL) == (
+    assert leaf(None) == (
         None,
         (DocumentFinding("required-member-absent", ("leaf",), MISSING),),
     )
@@ -520,7 +519,7 @@ def test_every_member_state_reaches_the_builders_as_one_stream_with_one_finding_
 def test_top_level_occurrence_classification_uses_the_sql_null_aware_carrier() -> None:
     shape = MemberShape(members=(ScalarDefinition("required", INT32, False),))
     absent = MemberDecodePlan(OccurrenceDefinition("", Multiplicity.ONE, False, shape)).classified(
-        SQL_NULL
+        None
     )
     wrong_many = MemberDecodePlan(
         OccurrenceDefinition("", Multiplicity.MANY, False, shape)

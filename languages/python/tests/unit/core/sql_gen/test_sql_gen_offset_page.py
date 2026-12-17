@@ -45,7 +45,7 @@ _BEACONS: Final = formed(
     )
 )
 _PROJECTION = read_planning.ReadProjectionRequest("none", False)
-_RANK = "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)"
+_RANK = "cast(t0.payload ->> 'rank' as bigint)"
 
 
 def _page(
@@ -91,10 +91,10 @@ def test_a_locking_temporal_page_joins_back_on_every_physical_key_column() -> No
     assert statement.binds == (INFINITY, INFINITY, 3, 4)
 
 
-def test_a_locking_page_binds_its_text_order_through_document_ordering_paths() -> None:
-    # The candidate's predicate and ordering paths, then its window, then the
-    # outer ordering's own path: the locking select repeats the order over the
-    # locked row and carries no window of its own.
+def test_a_locking_page_repeats_its_document_ordering_over_the_locked_row() -> None:
+    # The candidate binds its predicate operand, then its window; the locking
+    # select repeats the order over the locked row and carries no window of its
+    # own.
     page = _page(
         _BEACONS,
         "Beacon",
@@ -103,11 +103,11 @@ def test_a_locking_page_binds_its_text_order_through_document_ordering_paths() -
     )
     statement = _lowered(_BEACONS, page, shared_lock=True)
     assert statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from (select t0.id from px.beacon t0 "
+        "select t0.id, t0.payload from (select t0.id from px.beacon t0 "
         f"where {_RANK} > ? order by {_RANK} asc, t0.id asc limit ? offset ?) p "
         f"join px.beacon t0 on p.id = t0.id order by {_RANK} asc, t0.id asc for share of t0"
     )
-    assert statement.binds == ("rank", 5, "rank", 3, 4, "rank")
+    assert statement.binds == (5, 3, 4)
 
 
 def test_an_unlocked_union_page_bounds_each_branch_and_skips_on_the_outer_select_alone() -> None:

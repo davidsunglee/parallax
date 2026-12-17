@@ -453,8 +453,8 @@ class DatabaseConnection(Protocol):
     ) -> list[Row]:
         """Run a row-returning statement and return managed rows.
 
-        Each document-read pair is folded into one :class:`DocumentRead` under
-        the document cell's result key before the row crosses this boundary.
+        Each cell at a ``document_reads`` ordinal crosses this boundary as a
+        :class:`StructuredDocument`, or as ``None`` where it holds no document.
 
         ``read_only`` is the caller's read intent (m-db-port): an assertion that
         the submission has no write effect, never a request for a database

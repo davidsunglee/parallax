@@ -9,7 +9,6 @@ from importlib.resources import files
 from typing import Final, Literal, Protocol, cast
 
 from parallax.core.internal.base import (
-    SQL_NULL,
     Boolean,
     Bytes,
     Date,
@@ -393,22 +392,15 @@ class Dialect:
         select = reference if output == column else f"{reference} {output}"
         return RenderedScalarCell(select, reference, (), output, result)
 
-    def render_document_pair(self, expression: str) -> tuple[str, str]:
-        """The adjacent SQL presence/document cells for ``expression``."""
-        return f"not {expression} is null", expression
-
-    def parse_owned_document_read(self, presence: object, document: object) -> DocumentRead:
-        """Parse a document pair whose plain JSON containers transfer to the result."""
-        if type(presence) is not bool:
-            raise ValueError(
-                "a document-read presence projection must be a SQL boolean, "
-                f"got {type(presence).__name__}"
-            )
-        if not presence:
-            return SQL_NULL
+    def parse_owned_document_read(self, document: object) -> DocumentRead:
+        """Parse a document cell whose plain JSON containers transfer to the
+        result; the driver's ``None``, for SQL NULL and a whole JSON null alike,
+        is no document."""
+        if document is None:
+            return None
         if not is_document_value(document):
             raise ValueError(
-                "a present structured-document result must be a portable JSON value, "
+                "a structured-document result must be a portable JSON value, "
                 f"got {type(document).__name__}"
             )
         return StructuredDocument(document)
@@ -475,7 +467,9 @@ class Dialect:
 
     # -- structured documents (m-value-object) ----------------------------- #
     def nested_extract(self, document: str, segments: tuple[str, ...]) -> tuple[str, list[object]]:
-        """The document text-extraction expression and its per-segment path binds.
+        """The text extraction of the scalar at ``segments`` inside ``document``,
+        and the path binds it takes: none here, where the path is part of the
+        text, so a generic plan can match an expression index spelling it.
 
         ``document`` is an ALREADY-RENDERED document-column reference, not an
         ``(alias, column)`` pair: how that reference is spelled is the caller's
@@ -485,8 +479,14 @@ class Dialect:
         unnested element's `t1.value` is always alias-qualified, since the
         subquery declares that alias itself).
         """
-        holes = ", ".join(["?"] * len(segments))
-        return (f"jsonb_extract_path_text({document}, {holes})", list(segments))
+        *steps, last = segments
+        return f"{self._document_extract(document, tuple(steps))} ->> {_text_literal(last)}", []
+
+    def _document_extract(self, document: str, segments: tuple[str, ...]) -> str:
+        """The document value at ``segments`` inside ``document``, or
+        ``document`` itself for an empty path; ``document`` is rendered as
+        :meth:`nested_extract` takes it."""
+        return "".join([document, *(f" -> {_text_literal(segment)}" for segment in segments)])
 
     def nested_cast(self, extraction: str, neutral_type: NeutralType) -> str:
         """Cast a text extraction to its declared type before comparing, where the
@@ -496,7 +496,7 @@ class Dialect:
         family** casts because its document spelling does not compare in value order as
         text (`'10'` is less than `'9'`), and **`boolean`** casts because the two
         dialects' extractions do not yield the same characters for it —
-        `jsonb_extract_path_text` returns `true`/`false` where MariaDB's `json_value`
+        `->>` returns `true`/`false` where MariaDB's `json_value`
         returns `1`/`0` — so no single bound text matches on both. Every other
         declarable type compares as the extracted text, because the canonical spelling
         `m-document-codec` writes already equates and orders correctly as text.
@@ -507,32 +507,32 @@ class Dialect:
         return extraction if cast_type is None else f"cast({extraction} as {cast_type})"
 
     def array_guard(self, document: str, segments: tuple[str, ...]) -> tuple[str, list[object]]:
-        """The array-type guard fragment for a `multiplicity: many` value-object
-        member (m-sql "To-many — exists / notExists and any-element predicates",
-        abbreviated `<arr>`): the strict `jsonb_array_elements` ERRORS on a
-        non-array argument, so the array is reached through a `case` that yields
-        the extracted value only when `jsonb_typeof` confirms it IS a JSON array,
-        an empty `[]` jsonb literal otherwise — collapsing a NULL column, a
-        missing key, a JSON `null`, a JSON scalar, and a JSON object alike to
-        zero elements (m-predicate absence collapse). ``segments`` is bound
-        TWICE — the guard's own `jsonb_typeof` probe, then the `then` branch's
-        re-extraction — in the same order every other path bind rides (rule 4).
-        An empty ``segments`` (the value object's own top-level `many` column IS
-        the array, no further descent) needs no `jsonb_extract_path` call at all;
-        the guard then probes the plain column reference directly.
+        """The array-type guard fragment for a collection's elements (m-sql
+        *Quantifiers over a many value object*, abbreviated `<arr>`), and its
+        binds: the strict `jsonb_array_elements` ERRORS on a non-array argument,
+        so the array is reached through a `case` that yields the extracted value
+        only when `jsonb_typeof` confirms it IS a JSON array, an empty `[]`
+        jsonb literal otherwise — collapsing a NULL column, a missing key, a
+        JSON `null`, a JSON scalar, and a JSON object alike to zero elements
+        (m-predicate absence collapse). An empty ``segments`` (the collection's
+        own column IS the array) probes the column reference directly.
 
-        ``document`` is an ALREADY-RENDERED document-column reference, for the
-        same reason :meth:`nested_extract` takes one.
+        ``document`` is rendered as :meth:`nested_extract` takes it.
         """
-        if segments:
-            holes = ", ".join(["?"] * len(segments))
-            extract = f"jsonb_extract_path({document}, {holes})"
-            path_binds: list[object] = list(segments)
-        else:
-            extract = document
-            path_binds = []
+        extract = self._document_extract(document, segments)
         fragment = f"case when jsonb_typeof({extract}) = ? then {extract} else cast(? as jsonb) end"
-        return fragment, [*path_binds, "array", *path_binds, "[]"]
+        return fragment, ["array", "[]"]
+
+    def containment(self, document: str, segments: tuple[str, ...]) -> tuple[str, list[object]]:
+        """Whether the array at ``segments`` inside ``document`` holds an element
+        containing the candidate bound after the returned path binds, which
+        binds as the one-element array of that candidate: unknown where the
+        array is SQL null or missing, false where it is not an array.
+
+        ``document`` is rendered as :meth:`nested_extract` takes it; an empty
+        ``segments`` tests it directly.
+        """
+        return f"{self._document_extract(document, segments)} @> cast(? as jsonb)", []
 
     def scalar_element(
         self, element: str, kind: EncodedJsonKind, neutral_type: NeutralType
@@ -558,16 +558,11 @@ class Dialect:
         present, two-valued: a JSON object there is present, and SQL null, a
         missing key, JSON null, or any non-object is absent.
 
-        ``document`` is an ALREADY-RENDERED document reference, for the same
-        reason :meth:`nested_extract` takes one; an empty ``segments`` probes it
-        directly.
+        ``document`` is rendered as :meth:`nested_extract` takes it; an empty
+        ``segments`` probes it directly.
         """
-        if segments:
-            holes = ", ".join(["?"] * len(segments))
-            extract = f"jsonb_extract_path({document}, {holes})"
-        else:
-            extract = document
-        return f"coalesce(jsonb_typeof({extract}) = ?, false)", [*segments, "object"]
+        extract = self._document_extract(document, segments)
+        return f"coalesce(jsonb_typeof({extract}) = ?, false)", ["object"]
 
     def boolean_envelope(self, value: str) -> str:
         """A one-element Boolean array carrying ``value``, null included."""

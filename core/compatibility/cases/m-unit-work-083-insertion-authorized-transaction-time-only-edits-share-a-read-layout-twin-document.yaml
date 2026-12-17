@@ -37,7 +37,7 @@ when:
             - [{ amount: 100, memo: { note: n7 } }, { amount: 100, memo: { note: n8 } }]
       statements:
         - sql:
-            postgres: select t0.id, t0.in_z, t0.out_z, not t0.payload is null, t0.payload from px.kept_log t0 where t0.id > ? and t0.out_z = ? order by t0.id asc
+            postgres: select t0.id, t0.in_z, t0.out_z, t0.payload from px.kept_log t0 where t0.id > ? and t0.out_z = ? order by t0.id asc
           binds: [2, infinity]
       expectRows:
         - { id: 3, amount: 100, in_z: "2024-11-01T00:00:00.000000Z", out_z: infinity, memo: { note: n7 } }

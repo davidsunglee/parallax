@@ -467,17 +467,15 @@ def test_a_document_layout_read_fans_the_structured_column_into_its_members(
     assert_case_read(case, reads)
 
 
-def test_the_document_presence_cell_is_aliased_for_execution_and_never_compared(
+def test_a_document_layout_read_executes_its_golden_statement_verbatim(
     corpus_case: CaseLoader,
 ) -> None:
     case = corpus_case(_DOCUMENT_LAYOUT)
-    presence = "__parallax_document_presence_1"
-    reads = ScriptedReads(results=[[row | {presence: True} for row in _TRAVELER_ROWS]])
+    reads = ScriptedReads(results=[_TRAVELER_ROWS])
 
     assert_case_read(case, reads)
 
-    assert presence in reads.statements[0]
-    assert presence not in case.golden_statements("postgres")[0]
+    assert reads.statements == [case.golden_statements("postgres")[0]]
 
 
 def test_a_document_member_the_case_did_not_author_fails(corpus_case: CaseLoader) -> None:

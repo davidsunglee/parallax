@@ -89,10 +89,10 @@ including unknown keys. Decode a `Many`'s elements individually in
 order against its shape. Paths contain names only, never array indices.
 
 A requested document-valued Entity member reads as SQL null, absent, or a present
-document. SQL null has an absent key's presence; JSON null stays explicit and every
-other document kind is preserved for classification. The distinction between SQL
-null and JSON null is established at the database boundary, never inferred from a
-payload.
+document. SQL null has an absent key's presence. A Structured Column of its own
+holding a whole JSON null reads as SQL null at the database boundary (`m-core`).
+Inside a document JSON null stays explicit, and every other document kind is
+preserved for classification.
 
 Classified decoding judges a single requested direct member of an
 Entity root or Logical Judging Cursor. Give conforming inputs their
@@ -124,8 +124,8 @@ Numeric and boolean comparisons bind managed values (`m-dialect`).
 constrained paths. Each must reach a `ScalarDefinition`. Place the
 `m-wire.encodeWire` leaf at its declared position, nesting through
 `One` occurrences. Unconstrained members contribute no key, even
-for `Many`. Callers must supply one value per path, collapsing equal
-constraints and rejecting conflicts before encoding. Never store,
+for `Many`. Over a scalar collection's element the probe is that element's
+leaf encoding. Callers must supply exactly one value per path. Never store,
 patch, decode or structurally compare the probe.
 
 `preparePatches` resolves and encodes assignments as specified under

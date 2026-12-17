@@ -184,7 +184,6 @@ def test_a_mutate_publishes_its_whole_occurrence_replacement(
         "id": 1,
         "title": "alpha",
         "body": "first",
-        "__parallax_document_presence_3": True,
         "tag": {"label": "a", "weight": 3},
         "marks": [{"kind": "pin", "weight": 2}, {"kind": "flag", "weight": None}],
     }
@@ -258,10 +257,6 @@ def _as_a_one_step_scenario(case: Case, expect_rows: list[dict[str, Any]]) -> Ca
     return case
 
 
-# The `union all` presence cell is aliased by ordinal for execution, and the
-# annotation pair is the eighth projection of the instance-form golden.
-_ANNOTATION_PRESENCE = "__parallax_document_presence_7"
-
 _DOCUMENT_FAMILY: list[dict[str, Any]] = [
     {
         "id": 1,
@@ -271,7 +266,6 @@ _DOCUMENT_FAMILY: list[dict[str, Any]] = [
         "amount_due": Decimal("120.00"),
         "body": None,
         "paid_amount": None,
-        _ANNOTATION_PRESENCE: False,
         "annotation": None,
         "family_variant": "Invoice",
     },
@@ -283,7 +277,6 @@ _DOCUMENT_FAMILY: list[dict[str, Any]] = [
         "amount_due": Decimal("80.00"),
         "body": None,
         "paid_amount": None,
-        _ANNOTATION_PRESENCE: False,
         "annotation": None,
         "family_variant": "Invoice",
     },
@@ -295,7 +288,6 @@ _DOCUMENT_FAMILY: list[dict[str, Any]] = [
         "amount_due": None,
         "body": "Reminder",
         "paid_amount": None,
-        _ANNOTATION_PRESENCE: True,
         # `future` is an unknown key: valid carrier state written by another version
         # of the application, which Memo's declaration does not name.
         "annotation": {"author": "Ada", "priority": "high", "future": "x"},
@@ -309,21 +301,20 @@ _DOCUMENT_FAMILY: list[dict[str, Any]] = [
         "amount_due": None,
         "body": None,
         "paid_amount": Decimal("120.00"),
-        _ANNOTATION_PRESENCE: False,
         "annotation": None,
         "family_variant": "Receipt",
     },
 ]
 
 
-_UNPUBLISHED_COLUMNS = frozenset({_ANNOTATION_PRESENCE, "family_variant"})
+_UNPUBLISHED_COLUMNS = frozenset({"family_variant"})
 
 _DECLARED_ANNOTATION = {"author": "Ada", "priority": "high"}
 
 
 def _as_published(row: dict[str, Any]) -> dict[str, Any]:
     """One physical `union all` row as the step's ``expectRows`` state it: the
-    execution-only presence cell gone, the branch literal materialized, and the
+    branch literal materialized, and the
     instance-form `Document` slot carried through as the composite `Memo` declares
     — the stored document's unknown key is carrier state, never a result member."""
     kept = {
@@ -378,15 +369,15 @@ def test_an_abstract_step_decodes_its_document_at_the_row_s_own_concrete(
 
 
 def _without_annotation(case: Case) -> Case:
-    """*case* with `Memo`'s `Document` read pair gone from every branch of its golden."""
+    """*case* with `Memo`'s `Document` cell gone from every branch of its golden."""
     sql = case.then["statements"][0]["sql"]
     for dialect, statement in sql.items():
-        for pair in (
-            "false, cast(null as jsonb) annotation, ",
-            "false, cast(null as char) annotation, ",
-            "not t0.annotation is null, t0.annotation, ",
+        for cell in (
+            "cast(null as jsonb) annotation, ",
+            "cast(null as char) annotation, ",
+            "t0.annotation, ",
         ):
-            statement = statement.replace(pair, "")
+            statement = statement.replace(cell, "")
         sql[dialect] = statement
     return case
 
@@ -396,7 +387,7 @@ def test_an_observation_find_step_is_graded_in_the_instance_form_it_reads(
 ) -> None:
     """An observation find is instance-form, so its `union all` superset carries the slot.
 
-    A golden without the top-level Value Object `Document` pair rule 3 adds is refused
+    A golden without the top-level Value Object `Document` cell rule 3 adds is refused
     for the column it omits, and the refusal is reached from the golden text alone, so
     it does not depend on a row arriving.
     """

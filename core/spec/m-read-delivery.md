@@ -88,8 +88,8 @@ database constraint owns the same invariant, which a host trusts or
 checks as it does any native scalar Column.
 
 Detection is demand-driven over `m-document-codec` Logical Judging Roots, which
-are the same under both layouts. A direct `SqlNull` remains distinct from
-`StructuredDocument(document: JSON null)`. Each requested occurrence yields one
+are the same under both layouts. A direct Structured Column holding a whole JSON
+null reads as SQL null (`m-core`). Each requested occurrence yields one
 logical verdict, a requested descendant is judged only after its carrier conforms,
 and deeper wrong-kind or undecodable stored state returns a finding rather than a
 strict-decoding failure. Nothing judges an unrequested sibling or descendant, so

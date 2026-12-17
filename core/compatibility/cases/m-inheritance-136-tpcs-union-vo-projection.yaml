@@ -16,10 +16,10 @@ when:
 then:
   statements:
     - sql:
-        postgres: select u.id, not u.payload is null, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by jsonb_extract_path_text(u.payload, ?) desc
-        mariadb: select u.id, not u.payload is null, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by json_value(u.payload, ?) desc
+        postgres: select u.id, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by u.payload ->> 'title' desc
+        mariadb: select u.id, u.payload, u.family_variant from (select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 union all select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0) u order by json_value(u.payload, ?) desc
       binds:
-        postgres: [title]
+        postgres: []
         mariadb: ['$.title']
   referenceSql: select id, payload, 'Film' as family_variant from px.publication_film union all select id, payload, 'Book' as family_variant from px.publication_book
   graph:

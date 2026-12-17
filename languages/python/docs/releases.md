@@ -198,6 +198,14 @@ raises at its call still leaves the transaction usable.
 used to send SQL that PostgreSQL refused. A serialized query may now state an empty
 `values` list, which used to be refused with `predicate-document-invalid`.
 
+A value object or scalar collection stored in a column of its own now reads the same
+whether that column holds SQL `NULL` or a JSON `null`: both are no value. A required
+value object holding a JSON `null` is now reported as `required-member-absent`, where it
+used to be `required-member-null`. Filters and sorts on value-object fields now spell
+their PostgreSQL path in the SQL text (`address ->> 'city'`) instead of binding it, so an
+expression index on that path can serve them, and an `any` or `none` whose `where` holds
+only equalities tests the array with `@>`, which a GIN index on it can serve.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

@@ -1823,7 +1823,7 @@ class _ScriptedPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:

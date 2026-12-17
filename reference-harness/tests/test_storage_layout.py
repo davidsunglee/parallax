@@ -1725,7 +1725,6 @@ def test_the_harness_consumes_storage_layout_for_validation_reads_and_observatio
         "AttributeContributor",
         "ColumnContributor",
         "ColumnSlot",
-        "ColumnTier",
         "DocumentMember",
         "DocumentPath",
         "MODEL_REJECTED_RULES",

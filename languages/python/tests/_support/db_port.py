@@ -26,7 +26,7 @@ flat chronology of :data:`PortCall` values, where the
 to nest to express.
 
 A row handed to :class:`Read` is ALREADY MANAGED — a document cell arrives as a
-``StructuredDocument`` or ``SQL_NULL``, never as the raw mapping a driver would
+``StructuredDocument`` or ``None``, never as the raw mapping a driver would
 return — because folding a projection is the concrete adapter's own boundary
 contract and belongs to the tests that grade it. And no exception instance may
 appear twice in one script: ``m-db-port`` requires a failure a port reports to

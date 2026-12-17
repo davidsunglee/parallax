@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 
 from parallax.core.internal import predicate as oa
-from parallax.core.internal.base import STRING, UsageError
+from parallax.core.internal.base import STRING, StructuredDocument, UsageError
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.object_query import History
@@ -38,7 +38,7 @@ def test_dotted_null_check_and_membership() -> None:
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    assert "jsonb_extract_path_text(t0.address, ?) is null" in is_null.statement.sql
+    assert "t0.address ->> 'city' is null" in is_null.statement.sql
     membership = compile_read(
         oa.Membership(
             op="in", subject=oa.FieldSubject("Customer.address.city"), values=("Oslo", "Boston")
@@ -47,15 +47,13 @@ def test_dotted_null_check_and_membership() -> None:
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    assert membership.statement.sql.endswith(
-        "jsonb_extract_path_text(t0.address, ?) = any(cast(? as text[]))"
-    )
-    assert membership.statement.binds == ("city", ArrayBind(STRING, ["Oslo", "Boston"]))
+    assert membership.statement.sql.endswith("t0.address ->> 'city' = any(cast(? as text[]))")
+    assert membership.statement.binds == (ArrayBind(STRING, ["Oslo", "Boston"]),)
 
 
 def test_a_dotted_range_lowers_to_one_between_with_the_typed_cast() -> None:
-    # ONE `between` with the leaf's cast applied once, binding the path then `lower`
-    # then `upper` — never two comparisons, which through a `many` member would be a
+    # ONE `between` with the leaf's cast applied once, binding `lower` then
+    # `upper` — never two comparisons, which through a `many` member would be a
     # different predicate (m-predicate).
     compiled = compile_read(
         oa.Range(subject=oa.FieldSubject("Customer.address.geo.elevation"), lower=5, upper=12),
@@ -65,9 +63,9 @@ def test_a_dotted_range_lowers_to_one_between_with_the_typed_cast() -> None:
     )
     assert compiled.statement.sql == (
         "select t0.id, t0.name from px.customer t0 where "
-        "cast(jsonb_extract_path_text(t0.address, ?, ?) as double precision) between ? and ?"
+        "cast(t0.address -> 'geo' ->> 'elevation' as double precision) between ? and ?"
     )
-    assert compiled.statement.binds == ("geo", "elevation", 5, 12)
+    assert compiled.statement.binds == (5, 12)
 
 
 def test_dotted_negated_membership_lowers_to_a_leading_not_with_no_extra_bind() -> None:
@@ -87,17 +85,10 @@ def test_dotted_negated_membership_lowers_to_a_leading_not_with_no_extra_bind() 
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    where = "where jsonb_extract_path_text(t0.address, ?) = any(cast(? as text[]))"
+    where = "where t0.address ->> 'city' = any(cast(? as text[]))"
     assert positive.statement.sql.endswith(where)
     assert negated.statement.sql.endswith(f"where not {where.removeprefix('where ')}")
-    assert (
-        negated.statement.binds
-        == positive.statement.binds
-        == (
-            "city",
-            ArrayBind(STRING, ["Oslo"]),
-        )
-    )
+    assert negated.statement.binds == positive.statement.binds == (ArrayBind(STRING, ["Oslo"]),)
 
 
 def test_a_range_inside_a_quantifier_binds_one_element() -> None:
@@ -114,18 +105,8 @@ def test_a_range_inside_a_quantifier_binds_one_element() -> None:
         target(CUSTOMER, "Customer"),
     )
     assert compiled.statement.sql.count("jsonb_array_elements(") == 1
-    assert compiled.statement.sql.endswith(
-        "where jsonb_extract_path_text(t1.value, ?) between ? and ?)"
-    )
-    assert compiled.statement.binds == (
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "number",
-        "555-0000",
-        "555-1234",
-    )
+    assert compiled.statement.sql.endswith("where t1.value ->> 'number' between ? and ?)")
+    assert compiled.statement.binds == ("array", "[]", "555-0000", "555-1234")
 
 
 def test_range_and_negated_membership_lower_inside_a_quantifier() -> None:
@@ -145,18 +126,14 @@ def test_range_and_negated_membership_lower_inside_a_quantifier() -> None:
     compiled = compile_read(op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
     assert compiled.statement.sql.count("jsonb_array_elements(") == 1
     assert compiled.statement.sql.endswith(
-        "where jsonb_extract_path_text(t1.value, ?) between ? and ? "
-        "and not jsonb_extract_path_text(t1.value, ?) = any(cast(? as text[])))"
+        "where t1.value ->> 'number' between ? and ? "
+        "and not t1.value ->> 'type' = any(cast(? as text[])))"
     )
     assert compiled.statement.binds == (
-        "phones",
         "array",
-        "phones",
         "[]",
-        "number",
         "555-9000",
         "555-9999",
-        "type",
         ArrayBind(STRING, ["work"]),
     )
 
@@ -184,10 +161,8 @@ def test_dotted_string_predicates_reuse_the_scalar_pattern_rules(
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    assert compiled.statement.sql.endswith(
-        f"where jsonb_extract_path_text(t0.address, ?) {expected_fragment}"
-    )
-    assert compiled.statement.binds == ("city", expected_pattern)
+    assert compiled.statement.sql.endswith(f"where t0.address ->> 'city' {expected_fragment}")
+    assert compiled.statement.binds == (expected_pattern,)
 
 
 def test_a_dotted_affix_pattern_escapes_only_when_the_literal_carries_a_wildcard() -> None:
@@ -202,7 +177,7 @@ def test_a_dotted_affix_pattern_escapes_only_when_the_literal_carries_a_wildcard
         target(CUSTOMER, "Customer"),
     )
     assert escaped.statement.sql.endswith("like ? escape ?")
-    assert escaped.statement.binds == ("street", "%50\\%%", "\\")
+    assert escaped.statement.binds == ("%50\\%%", "\\")
     plain = compile_read(
         oa.StringMatch(
             op="contains", subject=oa.FieldSubject("Customer.address.street"), value="50"
@@ -212,7 +187,7 @@ def test_a_dotted_affix_pattern_escapes_only_when_the_literal_carries_a_wildcard
         target(CUSTOMER, "Customer"),
     )
     assert plain.statement.sql.endswith("like ?")
-    assert plain.statement.binds == ("street", "%50%")
+    assert plain.statement.binds == ("%50%",)
 
 
 def test_a_case_insensitive_dotted_string_predicate_folds_both_sides() -> None:
@@ -227,10 +202,8 @@ def test_a_case_insensitive_dotted_string_predicate_folds_both_sides() -> None:
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    assert compiled.statement.sql.endswith(
-        "where lower(jsonb_extract_path_text(t0.address, ?)) like lower(?)"
-    )
-    assert compiled.statement.binds == ("city", "OSLO")
+    assert compiled.statement.sql.endswith("where lower(t0.address ->> 'city') like lower(?)")
+    assert compiled.statement.binds == ("OSLO",)
 
 
 def test_string_predicates_lower_inside_a_quantifier() -> None:
@@ -246,8 +219,8 @@ def test_string_predicates_lower_inside_a_quantifier() -> None:
         POSTGRES,
         target(CUSTOMER, "Customer"),
     )
-    assert any_element.statement.sql.endswith("where jsonb_extract_path_text(t1.value, ?) like ?)")
-    assert any_element.statement.binds == ("phones", "array", "phones", "[]", "number", "555-1%")
+    assert any_element.statement.sql.endswith("where t1.value ->> 'number' like ?)")
+    assert any_element.statement.binds == ("array", "[]", "555-1%")
     scoped = compile_read(
         oa.Quantifier(
             "any",
@@ -265,19 +238,9 @@ def test_string_predicates_lower_inside_a_quantifier() -> None:
     )
     assert scoped.statement.sql.count("jsonb_array_elements(") == 1
     assert scoped.statement.sql.endswith(
-        "where jsonb_extract_path_text(t1.value, ?) = ? "
-        "and jsonb_extract_path_text(t1.value, ?) like ?)"
+        "where t1.value ->> 'type' = ? and t1.value ->> 'number' like ?)"
     )
-    assert scoped.statement.binds == (
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "type",
-        "home",
-        "number",
-        "%9999",
-    )
+    assert scoped.statement.binds == ("array", "[]", "home", "%9999")
 
 
 def test_document_slots_stay_atomic_and_follow_every_scalar_tier() -> None:
@@ -327,8 +290,7 @@ def test_document_slots_stay_atomic_and_follow_every_scalar_tier() -> None:
         result_form="instance",
     )
     assert instance.statement.sql == (
-        "select t0.id, t0.label, t0.in_z, t0.out_z, not t0.address is null, t0.address from "
-        "px.site t0"
+        "select t0.id, t0.label, t0.in_z, t0.out_z, t0.address from px.site t0"
     )
     row_form = compile_read(
         oa.TrueNode(),
@@ -345,7 +307,7 @@ def test_a_top_level_many_value_object_quantifier_needs_no_path_descent() -> Non
     # document, not a nested member reached by descending through a `one` VO) is
     # not corpus-covered — customer.yaml's `phones` nests one level under `address`
     # — so this proves the degenerate zero-pre-segment guard: `array_guard` probes
-    # the plain column reference directly, no `jsonb_extract_path` call at all.
+    # the plain column reference directly, with no path extraction at all.
     from parallax.descriptor._records import (
         Attribute,
         Entity,
@@ -370,7 +332,9 @@ def test_a_top_level_many_value_object_quantifier_needs_no_path_descent() -> Non
     meta = formed(Metamodel(entities=(doc,)))
     compiled = compile_read(
         oa.Quantifier(
-            "any", "Doc.tags", oa.Comparison(op="eq", subject=oa.FieldSubject("label"), value="x")
+            "any",
+            "Doc.tags",
+            oa.StringMatch(op="startsWith", subject=oa.FieldSubject("label"), value="x"),
         ),
         bound_model(meta),
         POSTGRES,
@@ -379,9 +343,9 @@ def test_a_top_level_many_value_object_quantifier_needs_no_path_descent() -> Non
     assert compiled.statement.sql == (
         "select t0.id from px.doc t0 where exists (select 1 from jsonb_array_elements("
         "case when jsonb_typeof(t0.tags) = ? then t0.tags else cast(? as jsonb) end) "
-        "t1 where jsonb_extract_path_text(t1.value, ?) = ?)"
+        "t1 where t1.value ->> 'label' like ?)"
     )
-    assert compiled.statement.binds == ("array", "[]", "label", "x")
+    assert compiled.statement.binds == ("array", "[]", "x%")
 
 
 # --------------------------------------------------------------------------- #
@@ -396,10 +360,10 @@ def test_a_bare_any_is_a_non_empty_test_no_where() -> None:
     )
     assert compiled.statement.sql == (
         "select t0.id, t0.name from px.customer t0 where exists (select 1 from "
-        "jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? "
-        "then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1)"
+        "jsonb_array_elements(case when jsonb_typeof(t0.address -> 'phones') = ? "
+        "then t0.address -> 'phones' else cast(? as jsonb) end) t1)"
     )
-    assert compiled.statement.binds == ("phones", "array", "phones", "[]")
+    assert compiled.statement.binds == ("array", "[]")
 
 
 def test_a_bare_none_negates_with_no_coalesce() -> None:
@@ -416,13 +380,13 @@ def test_a_bare_none_negates_with_no_coalesce() -> None:
         "select t0.id, t0.name from px.customer t0 where not exists ("
     )
     assert "coalesce" not in compiled.statement.sql
-    assert compiled.statement.binds == ("phones", "array", "phones", "[]")
+    assert compiled.statement.binds == ("array", "[]")
 
 
-def test_one_quantifier_where_reuses_one_alias_for_every_conjunct() -> None:
-    # Same-element semantics (m-value-object): every element predicate in the
-    # quantifier's `where` binds the SAME unnested alias — one guard, one FROM
-    # clause — never one subquery per conjunct (two quantifiers' shape, below).
+def test_one_quantifier_where_matches_every_conjunct_against_one_candidate() -> None:
+    # Same-element semantics (m-value-object): every equality in the quantifier's
+    # `where` lands in the SAME candidate element of one containment test — never
+    # one test per conjunct (two quantifiers' shape, below).
     op = oa.Quantifier(
         "any",
         path="Customer.address.phones",
@@ -434,22 +398,11 @@ def test_one_quantifier_where_reuses_one_alias_for_every_conjunct() -> None:
         ),
     )
     compiled = compile_read(op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
-    assert compiled.statement.sql.count("jsonb_array_elements(") == 1  # ONE guarded unnest, not two
     assert compiled.statement.sql == (
-        "select t0.id, t0.name from px.customer t0 where exists (select 1 from "
-        "jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? "
-        "then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where "
-        "jsonb_extract_path_text(t1.value, ?) = ? and jsonb_extract_path_text(t1.value, ?) = ?)"
+        "select t0.id, t0.name from px.customer t0 where t0.address -> 'phones' @> cast(? as jsonb)"
     )
     assert compiled.statement.binds == (
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "type",
-        "home",
-        "number",
-        "555-9999",
+        StructuredDocument([{"type": "home", "number": "555-9999"}]),
     )
 
 
@@ -460,12 +413,11 @@ def test_none_where_negates_the_same_element_check() -> None:
         where=oa.Comparison(op="eq", subject=oa.FieldSubject("number"), value="555-0000"),
     )
     compiled = compile_read(op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
-    assert compiled.statement.sql.startswith(
-        "select t0.id, t0.name from px.customer t0 where not exists ("
+    assert compiled.statement.sql == (
+        "select t0.id, t0.name from px.customer t0 where "
+        "not coalesce(t0.address -> 'phones' @> cast(? as jsonb), false)"
     )
-    assert "coalesce" not in compiled.statement.sql
-    assert compiled.statement.sql.endswith("where jsonb_extract_path_text(t1.value, ?) = ?)")
-    assert compiled.statement.binds == ("phones", "array", "phones", "[]", "number", "555-0000")
+    assert compiled.statement.binds == (StructuredDocument([{"number": "555-0000"}]),)
 
 
 def test_a_quantifier_where_composes_or_not_and_group() -> None:
@@ -490,19 +442,9 @@ def test_a_quantifier_where_composes_or_not_and_group() -> None:
     )
     compiled = compile_read(op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
     assert compiled.statement.sql.endswith(
-        "where (jsonb_extract_path_text(t1.value, ?) = ? or "
-        "not jsonb_extract_path_text(t1.value, ?) = ?))"
+        "where (t1.value ->> 'type' = ? or not t1.value ->> 'type' = ?))"
     )
-    assert compiled.statement.binds == (
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "type",
-        "home",
-        "type",
-        "work",
-    )
+    assert compiled.statement.binds == ("array", "[]", "home", "work")
 
 
 @pytest.mark.parametrize(
@@ -548,9 +490,8 @@ def test_constants_lower_inside_an_element_where() -> None:
 
 def test_two_quantifiers_bind_independent_elements() -> None:
     # m-value-object-018's discriminating witness: two ANDed quantifiers over the
-    # same `many` member open TWO independent subqueries (t1, t2), each
-    # self-guarding — the contrast with one quantifier's `where`, which shares ONE
-    # alias across every conjunct.
+    # same `many` member test TWO independent candidates — the contrast with one
+    # quantifier's `where`, which puts every conjunct in ONE candidate.
     op = oa.And(
         operands=(
             oa.Quantifier(
@@ -566,30 +507,14 @@ def test_two_quantifiers_bind_independent_elements() -> None:
         )
     )
     compiled = compile_read(op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
-    assert compiled.statement.sql.count("jsonb_array_elements(") == 2  # TWO independent unnests
     assert compiled.statement.sql == (
-        "select t0.id, t0.name from px.customer t0 where exists (select 1 from "
-        "jsonb_array_elements("
-        "case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then "
-        "jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t1 where "
-        "jsonb_extract_path_text(t1.value, ?) = ?) and exists (select 1 from jsonb_array_elements("
-        "case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then "
-        "jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end) t2 where "
-        "jsonb_extract_path_text(t2.value, ?) = ?)"
+        "select t0.id, t0.name from px.customer t0 where "
+        "t0.address -> 'phones' @> cast(? as jsonb) and "
+        "t0.address -> 'phones' @> cast(? as jsonb)"
     )
     assert compiled.statement.binds == (
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "type",
-        "home",
-        "phones",
-        "array",
-        "phones",
-        "[]",
-        "number",
-        "555-9999",
+        StructuredDocument([{"type": "home"}]),
+        StructuredDocument([{"number": "555-9999"}]),
     )
 
 
@@ -598,14 +523,14 @@ def test_every_quantifier_uses_the_same_guard_fragment() -> None:
     # one canonical `<arr>` spelling keyed only to the path, never re-derived per
     # call site.
     guard = (
-        "case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? "
-        "then jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end"
+        "case when jsonb_typeof(t0.address -> 'phones') = ? "
+        "then t0.address -> 'phones' else cast(? as jsonb) end"
     )
     scoped_element = compile_read(
         oa.Quantifier(
             "any",
             "Customer.address.phones",
-            oa.Comparison(op="eq", subject=oa.FieldSubject("number"), value="555-0000"),
+            oa.StringMatch(op="startsWith", subject=oa.FieldSubject("number"), value="555-0"),
         ),
         bound_model(CUSTOMER),
         POSTGRES,
@@ -631,9 +556,9 @@ def test_presence_of_a_single_value_object_tests_for_an_object() -> None:
         target(CUSTOMER, "Customer"),
     )
     assert present.statement.sql.endswith(
-        "where coalesce(jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ?, false)"
+        "where coalesce(jsonb_typeof(t0.address -> 'geo') = ?, false)"
     )
-    assert present.statement.binds == ("geo", "object")
+    assert present.statement.binds == ("object",)
     absent = compile_read(
         oa.Presence("notExists", "Customer.address.geo"),
         bound_model(CUSTOMER),
@@ -641,17 +566,18 @@ def test_presence_of_a_single_value_object_tests_for_an_object() -> None:
         target(CUSTOMER, "Customer"),
     )
     assert absent.statement.sql.endswith(
-        "where not coalesce(jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ?, false)"
+        "where not coalesce(jsonb_typeof(t0.address -> 'geo') = ?, false)"
     )
 
 
-def test_many_member_nested_two_levels_deep_binds_every_path_segment_twice() -> None:
+def test_many_member_nested_two_levels_deep_spells_every_path_segment_in_the_guard() -> None:
     # customer.yaml's `phones` nests directly under the top-level `address` (one
     # segment before the `many` hop); this synthetic model proves the general
     # case — a `many` member reached through an INTERMEDIATE nested `one` value
     # object — composes correctly with the existing extraction machinery: every
-    # segment on the path from the document column to the array binds TWICE in
-    # the guard, and the field-within-the-element binds once more, after.
+    # segment on the path from the document column to the array appears in both
+    # halves of the guard, and the field within the element reads from the
+    # element alias after.
     from parallax.descriptor._records import (
         Attribute,
         Entity,
@@ -690,7 +616,7 @@ def test_many_member_nested_two_levels_deep_binds_every_path_segment_twice() -> 
         oa.Quantifier(
             "any",
             "Store.profile.shipping.rates",
-            oa.Comparison(op="eq", subject=oa.FieldSubject("zone"), value="west"),
+            oa.StringMatch(op="startsWith", subject=oa.FieldSubject("zone"), value="west"),
         ),
         bound_model(meta),
         POSTGRES,
@@ -698,20 +624,11 @@ def test_many_member_nested_two_levels_deep_binds_every_path_segment_twice() -> 
     )
     assert scoped_element.statement.sql == (
         "select t0.id from px.store t0 where exists (select 1 from jsonb_array_elements("
-        "case when jsonb_typeof(jsonb_extract_path(t0.profile, ?, ?)) = ? then "
-        "jsonb_extract_path(t0.profile, ?, ?) else cast(? as jsonb) end) t1 where "
-        "jsonb_extract_path_text(t1.value, ?) = ?)"
+        "case when jsonb_typeof(t0.profile -> 'shipping' -> 'rates') = ? then "
+        "t0.profile -> 'shipping' -> 'rates' else cast(? as jsonb) end) t1 where "
+        "t1.value ->> 'zone' like ?)"
     )
-    assert scoped_element.statement.binds == (
-        "shipping",
-        "rates",
-        "array",
-        "shipping",
-        "rates",
-        "[]",
-        "zone",
-        "west",
-    )
+    assert scoped_element.statement.binds == ("array", "[]", "west%")
 
     bare_exists = compile_read(
         oa.Quantifier("any", path="Store.profile.shipping.rates"),
@@ -719,7 +636,7 @@ def test_many_member_nested_two_levels_deep_binds_every_path_segment_twice() -> 
         POSTGRES,
         target(meta, "Store"),
     )
-    assert bare_exists.statement.binds == ("shipping", "rates", "array", "shipping", "rates", "[]")
+    assert bare_exists.statement.binds == ("array", "[]")
 
 
 def test_presence_of_a_top_level_value_object_probes_its_column() -> None:

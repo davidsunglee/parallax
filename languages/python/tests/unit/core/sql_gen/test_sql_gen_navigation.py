@@ -22,7 +22,7 @@ import pytest
 
 from parallax.core.internal import inheritance, read_planning, storage_layout
 from parallax.core.internal import predicate as oa
-from parallax.core.internal.base import INFINITY, STRING, InternalError
+from parallax.core.internal.base import INFINITY, STRING, InternalError, StructuredDocument
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.metamodel import Metamodel
@@ -339,7 +339,7 @@ def test_presence_of_a_single_value_object_inside_an_element_reads_the_element()
         target(TWIN, "CollectionTwinItem"),
     )
     assert compiled.statement.sql.endswith(
-        "t1 where coalesce(jsonb_typeof(jsonb_extract_path(t1.value, ?)) = ?, false))"
+        "t1 where coalesce(jsonb_typeof(t1.value -> 'note') = ?, false))"
     )
 
 
@@ -626,7 +626,7 @@ def test_a_converted_document_member_keeps_its_scalar_form_beside_a_shared_join(
         ),
     ) == (
         "left join px.customer t1 on t1.id = t0.customer_id where t1.name = ? and "
-        "(select cast(jsonb_extract_path_text(t2.address, ?, ?) as double precision) "
+        "(select cast(t2.address -> 'geo' ->> 'elevation' as double precision) "
         "from px.customer t2 where t2.id = t0.customer_id) > ?"
     )
 
@@ -639,7 +639,7 @@ def test_a_text_compared_document_member_reads_the_shared_join() -> None:
         ),
     ) == (
         "left join px.customer t1 on t1.id = t0.customer_id "
-        "where t1.name = ? and jsonb_extract_path_text(t1.address, ?) = ?"
+        "where t1.name = ? and t1.address ->> 'city' = ?"
     )
 
 
@@ -658,7 +658,7 @@ def test_the_same_conversion_inside_a_match_keeps_its_correlated_exists() -> Non
     ) == (
         "left join px.customer t1 on t1.id = t0.customer_id where t1.name = ? and "
         "exists (select 1 from px.customer t2 where t2.id = t0.customer_id and "
-        "cast(jsonb_extract_path_text(t2.address, ?, ?) as double precision) > ?)"
+        "cast(t2.address -> 'geo' ->> 'elevation' as double precision) > ?)"
     )
 
 
@@ -1111,7 +1111,7 @@ def test_a_conversion_past_proven_hops_shares_all_but_its_last_hop() -> None:
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Shelf"))
     assert compiled.statement.sql.endswith(
         "from px.shelf t0 left join px.box t1 on t1.id = t0.box_id where (select "
-        "cast(jsonb_extract_path_text(t2.payload, ?) as decimal(18, 2)) from px.crate t2 "
+        "cast(t2.payload ->> 'weight' as decimal(18, 2)) from px.crate t2 "
         "where t2.id = t1.crate_id and t1.id = t0.box_id) > ?"
     )
 
@@ -1514,17 +1514,13 @@ def test_document_collections_of_a_shared_target_read_one_owner_result_relation(
     )
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Shelf"))
     assert compiled.statement.sql.endswith(
-        f"{_CRATE_JOINS} left join (select t5.id, exists (select 1 from jsonb_array_elements("
-        "case when jsonb_typeof(t5.tags) = ? then t5.tags else cast(? as jsonb) end) t3 where "
-        "case when jsonb_typeof(t3.value) = ? then t3.value #>> ? end = ?) q0, not exists "
-        "(select 1 from jsonb_array_elements(case when jsonb_typeof(t5.parcels) = ? then "
-        "t5.parcels else cast(? as jsonb) end) t4 where jsonb_extract_path_text(t4.value, ?) = ?) "
-        "q1 from px.crate t5) r0 on r0.id = t2.id where coalesce(r0.q0, false) and "
-        "coalesce(r0.q1, true)"
+        f"{_CRATE_JOINS} left join (select t3.id, t3.tags @> cast(? as jsonb) q0, "
+        "not coalesce(t3.parcels @> cast(? as jsonb), false) q1 from px.crate t3) r0 "
+        "on r0.id = t2.id where coalesce(r0.q0, false) and coalesce(r0.q1, true)"
     )
     assert compiled.statement.binds == (
-        *("array", "[]", "string", "{}", "a"),
-        *("array", "[]", "sku", "s"),
+        StructuredDocument(["a"]),
+        StructuredDocument([{"sku": "s"}]),
     )
 
 
@@ -1585,9 +1581,7 @@ def test_a_rendered_path_names_one_planned_occurrence_and_refuses_any_other() ->
         facet=inheritance.inheritance_facet_of(family),
         storage=storage_layout.storage_layout_facet_of(family),
     )
-    assert _rendered_at(plan, family, "Basket", (1, 0, 0)).startswith(
-        "exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t0.tags) = ?"
-    )
+    assert _rendered_at(plan, family, "Basket", (1, 0, 0)) == "t0.tags @> cast(? as jsonb)"
     with raises_code(InternalError, SQL_GENERATION_FAILED, match="addresses no occurrence"):
         _rendered_at(plan, family, "Basket", (2,))
     root = plan.lexical_scopes[plan.root_scopes[None]]
@@ -1607,10 +1601,8 @@ def test_owner_results_are_keyed_by_every_physical_primary_key_column() -> None:
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Desk"))
     assert compiled.statement.sql.endswith(
         "left join px.span t1 on t1.id = t0.span_id and t1.thru_z = ? and t1.out_z = ? "
-        "left join (select t3.id, t3.out_z, t3.thru_z, exists (select 1 from "
-        "jsonb_array_elements(case when jsonb_typeof(t3.tags) = ? then t3.tags else "
-        "cast(? as jsonb) end) t2 where case when jsonb_typeof(t2.value) = ? then "
-        "t2.value #>> ? end = ?) q0 from px.span t3) r0 on r0.id = t1.id and r0.out_z = t1.out_z "
+        "left join (select t2.id, t2.out_z, t2.thru_z, t2.tags @> cast(? as jsonb) q0 "
+        "from px.span t2) r0 on r0.id = t1.id and r0.out_z = t1.out_z "
         "and r0.thru_z = t1.thru_z where coalesce(r0.q0, false)"
     )
 
@@ -1628,11 +1620,11 @@ def test_owner_results_read_a_document_resident_collection_at_its_placed_path() 
     )
     assert compiled.statement.sql.endswith(
         "left join px.span t1 on t1.id = t0.span_id left join (select t3.id, not exists (select 1 "
-        "from jsonb_array_elements(case when jsonb_typeof(jsonb_extract_path(t3.payload, ?)) = ? "
-        "then jsonb_extract_path(t3.payload, ?) else cast(? as jsonb) end) t2) q0 from px.span t3) "
+        "from jsonb_array_elements(case when jsonb_typeof(t3.payload -> 'tags') = ? "
+        "then t3.payload -> 'tags' else cast(? as jsonb) end) t2) q0 from px.span t3) "
         "r0 on r0.id = t1.id where coalesce(r0.q0, true)"
     )
-    assert compiled.statement.binds == ("tags", "array", "tags", "[]")
+    assert compiled.statement.binds == ("array", "[]")
 
 
 def test_a_result_column_takes_no_name_a_key_column_spells() -> None:
@@ -1675,7 +1667,7 @@ def test_a_result_column_takes_no_name_a_key_column_spells() -> None:
             ),
             "coalesce((select not exists (select 1 from jsonb_array_elements(case when "
             "jsonb_typeof(t3.parcels) = ? then t3.parcels else cast(? as jsonb) end) t2 where "
-            "not (cast(jsonb_extract_path_text(t2.value, ?) as bigint) > ?) is true)",
+            "not (cast(t2.value ->> 'qty' as bigint) > ?) is true)",
             id="value-object-member-cast",
         ),
     ],
@@ -1795,13 +1787,12 @@ def test_each_union_branch_reads_its_own_owner_results() -> None:
     op = oa.Quantifier("any", "Vehicle.dealer.tags", _element("eq", "a"))
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Vehicle"))
     branch = (
-        "left join px.dealer t1 on t1.id = t0.dealer_id left join (select t3.id, exists (select 1 "
-        "from jsonb_array_elements(case when jsonb_typeof(t3.tags) = ? then t3.tags else "
-        "cast(? as jsonb) end) t2 where case when jsonb_typeof(t2.value) = ? then t2.value #>> ? "
-        "end = ?) q0 from px.dealer t3) r0 on r0.id = t1.id where coalesce(r0.q0, false)"
+        "left join px.dealer t1 on t1.id = t0.dealer_id left join (select t2.id, "
+        "t2.tags @> cast(? as jsonb) q0 from px.dealer t2) r0 on r0.id = t1.id "
+        "where coalesce(r0.q0, false)"
     )
     assert compiled.statement.sql.count(branch) == 2
-    assert compiled.statement.binds == ("array", "[]", "string", "{}", "a") * 2
+    assert compiled.statement.binds == (StructuredDocument(["a"]),) * 2
 
 
 def test_a_match_body_reads_its_own_owner_results() -> None:
@@ -1810,11 +1801,9 @@ def test_a_match_body_reads_its_own_owner_results() -> None:
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Shelf"))
     assert compiled.statement.sql.endswith(
         "from px.shelf t0 where exists (select 1 from px.box t1 left join px.crate t2 "
-        "on t2.id = t1.crate_id left join (select t4.id, exists (select 1 from "
-        "jsonb_array_elements(case when "
-        "jsonb_typeof(t4.tags) = ? then t4.tags else cast(? as jsonb) end) t3 where case when "
-        "jsonb_typeof(t3.value) = ? then t3.value #>> ? end = ?) q0 from px.crate t4) r0 on "
-        "r0.id = t2.id where t1.id = t0.box_id and coalesce(r0.q0, false))"
+        "on t2.id = t1.crate_id left join (select t3.id, t3.tags @> cast(? as jsonb) q0 "
+        "from px.crate t3) r0 on r0.id = t2.id where t1.id = t0.box_id and "
+        "coalesce(r0.q0, false))"
     )
 
 
@@ -1840,17 +1829,15 @@ def test_a_collection_past_an_unproven_hop_is_confined_and_reads_no_owner_result
     op = oa.Quantifier("none", "Desk.span.vehicle.dealer.tags", _element("eq", "a"))
     compiled = compile_read(op, bound_model(family), POSTGRES, target(family, "Desk"))
     dealer = (
-        "select coalesce((select not exists (select 1 from jsonb_array_elements(case when "
-        "jsonb_typeof(t{tags}.tags) = ? then t{tags}.tags else cast(? as jsonb) end) t{element} "
-        "where case when jsonb_typeof(t{element}.value) = ? then t{element}.value #>> ? end = ?) "
+        "select coalesce((select not coalesce(t{tags}.tags @> cast(? as jsonb), false) "
         "from px.dealer t{tags} where t{tags}.id = t{vehicle}.dealer_id), true) "
     )
     assert compiled.statement.sql.endswith(
         f"from px.desk t0 left join px.span t1 on {_SPAN_REACHED} where coalesce(("
-        + dealer.format(element=2, tags=3, vehicle=4)
-        + f"from px.bike t4 where t4.id = t1.vehicle_id and {_SPAN_REACHED} union all "
-        + dealer.format(element=5, tags=6, vehicle=7)
-        + f"from px.car t7 where t7.id = t1.vehicle_id and {_SPAN_REACHED}), true)"
+        + dealer.format(tags=2, vehicle=3)
+        + f"from px.bike t3 where t3.id = t1.vehicle_id and {_SPAN_REACHED} union all "
+        + dealer.format(tags=4, vehicle=5)
+        + f"from px.car t5 where t5.id = t1.vehicle_id and {_SPAN_REACHED}), true)"
     )
 
 
@@ -1866,10 +1853,9 @@ def test_a_locking_read_locks_only_its_root_beside_owner_results() -> None:
         preference="locking",
     )
     assert compiled.statement.sql.endswith(
-        f"{_CRATE_JOINS} left join (select t4.id, exists (select 1 from jsonb_array_elements("
-        "case when jsonb_typeof(t4.tags) = ? then t4.tags else cast(? as jsonb) end) t3 where "
-        "case when jsonb_typeof(t3.value) = ? then t3.value #>> ? end = ?) q0 from px.crate t4) r0 "
-        "on r0.id = t2.id where coalesce(r0.q0, false) limit ? for share of t0"
+        f"{_CRATE_JOINS} left join (select t3.id, t3.tags @> cast(? as jsonb) q0 "
+        "from px.crate t3) r0 on r0.id = t2.id where coalesce(r0.q0, false) "
+        "limit ? for share of t0"
     )
 
 
@@ -1879,11 +1865,8 @@ def test_readless_predicate_dml_selects_its_keys_through_owner_results() -> None
     compiled = compile_write_predicate(op, bound_model(family), POSTGRES, target(family, "Shelf"))
     assert compiled.selection
     assert compiled.sql == (
-        f"select t0.id {_CRATE_JOINS} left join (select t4.id, exists (select 1 from "
-        "jsonb_array_elements(case when jsonb_typeof(t4.tags) = ? then t4.tags else "
-        "cast(? as jsonb) end) t3 where case when jsonb_typeof(t3.value) = ? then "
-        "t3.value #>> ? end = ?) q0 from px.crate t4) r0 on r0.id = t2.id where coalesce(r0.q0, "
-        "false)"
+        f"select t0.id {_CRATE_JOINS} left join (select t3.id, t3.tags @> cast(? as jsonb) q0 "
+        "from px.crate t3) r0 on r0.id = t2.id where coalesce(r0.q0, false)"
     )
 
 

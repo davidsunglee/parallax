@@ -52,7 +52,7 @@ _CASE_SCHEMA_PATH = _REPO_ROOT / "core" / "schemas" / "compatibility-case.schema
 _REGISTRY = build_registry(load_schemas(_REPO_ROOT / "core"))
 
 
-_PG_NESTED = "select t0.id from px.customer t0 where jsonb_extract_path_text(t0.address, ?) = ?"
+_PG_NESTED = "select t0.id from px.customer t0 where t0.address ->> 'city' = ?"
 _MDB_NESTED = "select t0.id from px.customer t0 where json_value(t0.address, ?) = ?"
 
 
@@ -93,7 +93,7 @@ def _read_case_doc() -> dict[str, Any]:
             "statements": [
                 {
                     "sql": {"postgres": _PG_NESTED, "mariadb": _MDB_NESTED},
-                    "binds": {"postgres": ["city", "Oslo"], "mariadb": ["$.city", "Oslo"]},
+                    "binds": {"postgres": ["Oslo"], "mariadb": ["$.city", "Oslo"]},
                 }
             ],
             "referenceSql": {
@@ -149,11 +149,11 @@ def test_statement_binds_map_resolves_per_dialect() -> None:
         [
             {
                 "sql": {"postgres": "select 1", "mariadb": "select 1"},
-                "binds": {"postgres": ["city", "Oslo"], "mariadb": ["$.city", "Oslo"]},
+                "binds": {"postgres": ["Oslo"], "mariadb": ["$.city", "Oslo"]},
             }
         ]
     )
-    assert case.statement_binds(0, "postgres") == ["city", "Oslo"]
+    assert case.statement_binds(0, "postgres") == ["Oslo"]
     assert case.statement_binds(0, "mariadb") == ["$.city", "Oslo"]
 
 
@@ -502,9 +502,9 @@ def test_value_object_cases_carry_both_dialects_and_per_dialect_binds() -> None:
             # so that — not the read/write axis — is what decides flat vs. map binds:
             #
             #  * DIVERGENT golden SQL → a per-dialect binds map. A value-object nested
-            #    EXTRACTION read diverges (Postgres per-segment JSON keys
-            #    `jsonb_extract_path_text(col, ?, …)` vs. a MariaDB single `'$.a.b'`
-            #    path `json_value(col, ?)`), so its holes — and its binds — are keyed.
+            #    EXTRACTION read diverges (Postgres literal segments `col ->> 'a'` vs.
+            #    a MariaDB single bound `'$.a.b'` path `json_value(col, ?)`), so its
+            #    holes — and its binds — are keyed.
             #  * DIALECT-IDENTICAL golden SQL → a flat, shared binds array. A value-object
             #    WRITE binds the whole document as ONE shared hole at its Document-tier slot
             #    (only the provider ADAPTATION differs — Postgres `Jsonb` / MariaDB

@@ -373,7 +373,7 @@ class _CannedPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -412,7 +412,7 @@ class _CannedAccountPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -471,7 +471,7 @@ class _CannedOrderPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -514,7 +514,7 @@ class _CannedBalancePort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:

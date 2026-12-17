@@ -39,7 +39,7 @@ from parallax.core import (
     Int32,
     attr,
 )
-from parallax.core.internal.base import INFINITY, SQL_NULL, StructuredDocument, UsageError
+from parallax.core.internal.base import INFINITY, StructuredDocument, UsageError
 from parallax.core.internal.concurrency import ConcurrencyFacet, concurrency_facet_of
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.entity._model import model_of
@@ -216,7 +216,7 @@ def test_the_ordinal_offset_positions_a_record_in_the_published_result() -> None
 
 
 def test_a_root_whose_key_never_decoded_locates_itself_by_ordinal_alone() -> None:
-    page = encoded_identity_page((None, "0e", SQL_NULL))
+    page = encoded_identity_page((None, "0e", None))
     (classified,) = each_root(
         cast("Any", page),
         ENCODED_IDENTITY,

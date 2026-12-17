@@ -30,7 +30,12 @@ from sqlglot.expressions.core import Expr
 
 from .database_binding import PhysicalTable
 from .ddl_builder import quote_identifier
-from .sql_canonical import NonCanonicalError, page_order, sqlglot_dialect
+from .sql_canonical import (
+    NonCanonicalError,
+    page_order,
+    postgres_document_extraction,
+    sqlglot_dialect,
+)
 from .sql_locked_union import result_names
 from .sql_tables import physical_table_of
 
@@ -74,10 +79,10 @@ class WrapOrderKey:
 class WrapFacts:
     """The model and query facts the wrap's canonical shape depends on.
 
-    A statement's TEXT carries none of them: which result alias holds a ``Document``,
-    which Sort Keys the read authored, and the cap it declared are all facts of the
-    model and the Object Query behind the statement, and the values its ``?`` holes
-    stand for are authored beside the text rather than in it. A caller holding them
+    A statement's TEXT carries none of them: which Sort Keys the read authored and the
+    cap it declared are facts of the Object Query behind the statement, and the values
+    its ``?`` holes stand for are authored beside the text rather than in it. A caller
+    holding them
     supplies them so the wrap is graded against the read it lowers, rather than
     against the widest shape SQL alone admits.
 
@@ -100,7 +105,6 @@ class WrapFacts:
     a statement alone settles.
     """
 
-    document_aliases: frozenset[str]
     order_keys: tuple[WrapOrderKey, ...]
     limit: int | None = None
     offset: int | None = None
@@ -212,66 +216,28 @@ def _wrap_column(node: Expr | None) -> str | None:
     return None
 
 
-def _wrap_presence_cell(node: Expr | None) -> str | None:
-    """The alias a ``Document`` presence cell tests, else ``None``.
-
-    The pair's first half is ``not u.<alias> is null`` — the only outer cell m-sql
-    admits that is not itself a projected result alias.
-    """
-    if isinstance(node, exp.Not) and isinstance(node.this, exp.Is):
-        return _wrap_column(node.this.this) if isinstance(node.this.expression, exp.Null) else None
-    return None
-
-
-def _assert_wrap_projection(
-    select: exp.Select, aliases: list[str], facts: WrapFacts | None
-) -> None:
+def _assert_wrap_projection(select: exp.Select, aliases: list[str]) -> None:
     """Every union result alias projected through the wrap, once, in the union's order.
 
-    m-sql: the outer select projects the union's own result aliases through. The one
-    exception is a ``Document`` slot — a presence cell carries no result alias and so
-    cannot be addressed from outside the derived table, so each branch projects the
-    slot as ONE aliased cell and the outer select expands the read pair
-    ``not u.<alias> is null, u.<alias>`` over it. Walking the aliases and the outer
-    cells together admits exactly those two spellings, which is what makes a
-    duplicated, computed, missing, extra, or foreign-qualified outer cell a refusal
+    m-sql: the outer select projects the union's own result aliases through, a
+    ``Document`` slot included. Comparing the outer cells with the aliases is what makes
+    a duplicated, computed, missing, extra, or foreign-qualified outer cell a refusal
     rather than merely "not a wildcard".
-
-    With *facts*, the pair is REQUIRED over every ``Document`` alias and refused over
-    every other, because a projected ``Document`` value that is not preceded by its
-    presence half is not readable as one. Without them, which alias holds a ``Document``
-    is unsettled, so the pair is merely permitted anywhere — all a statement alone
-    supports.
     """
     cells: list[Expr] = list(select.expressions)
-    position = 0
-    for alias in aliases:
-        document = None if facts is None else alias in facts.document_aliases
+    for position, alias in enumerate(aliases):
         cell = cells[position] if position < len(cells) else None
-        paired = _wrap_presence_cell(cell) == alias
-        if paired and document is not False:
-            position += 1
-            cell = cells[position] if position < len(cells) else None
-        if (document and not paired) or _wrap_column(cell) != alias:
-            presence = f"`not {_WRAP_ALIAS}.{alias} is null`"
-            requirement = (
-                f" — optionally preceded by its {presence} Document presence cell"
-                if document is None
-                else f", preceded by its {presence} Document presence cell"
-                if document
-                else f", and {alias!r} holds no Document, so no presence cell precedes it"
-            )
+        if _wrap_column(cell) != alias:
             raise NonCanonicalError(
                 f"wrapped `union all`: outer cell {position} must project the union result "
-                f"alias {alias!r} as `{_WRAP_ALIAS}.{alias}`{requirement} — got "
+                f"alias {alias!r} as `{_WRAP_ALIAS}.{alias}` — got "
                 f"{cell.sql() if cell is not None else None!r} (m-sql)"
             )
-        position += 1
-    if position != len(cells):
+    if len(cells) != len(aliases):
         raise NonCanonicalError(
             f"wrapped `union all`: the outer select projects {len(cells)} cell(s) over the "
-            f"union's {len(aliases)} result alias(es) {aliases}; only a Document read pair "
-            f"adds a cell, and every alias is projected through exactly once (m-sql)"
+            f"union's {len(aliases)} result alias(es) {aliases}; every alias is projected "
+            f"through exactly once (m-sql)"
         )
 
 
@@ -333,9 +299,7 @@ def physical_expression(expression: Expr, scope: exp.Select, table: PhysicalTabl
     return expression.transform(resolve)
 
 
-def _assert_locked_projection(
-    select: exp.Select, union: exp.SetOperation, facts: WrapFacts | None
-) -> exp.Select:
+def _assert_locked_projection(select: exp.Select, union: exp.SetOperation) -> exp.Select:
     """Payload and coordinates repeat the arm's projection from the locked row."""
     arm = _first_select(union)
     table = physical_table_of(select.args["joins"][0].this)
@@ -350,20 +314,11 @@ def _assert_locked_projection(
             "wrapped `union all`: a locking projection must select its payload and "
             "continuation coordinates from the protected physical row"
         )
-    aliases: list[Expr] = []
-    for cell in select.expressions:
-        if isinstance(cell, exp.Not) and isinstance(cell.this, exp.Is):
-            aliases.append(
-                cell.transform(
-                    lambda node: (
-                        exp.column(node.name, table="u") if isinstance(node, exp.Column) else node
-                    )
-                )
-            )
-        else:
-            aliases.append(exp.column(cell.alias_or_name, table="u"))
     _assert_wrap_projection(
-        exp.Select(expressions=aliases), [alias for alias in union.named_selects if alias], facts
+        exp.Select(
+            expressions=[exp.column(cell.alias_or_name, table="u") for cell in select.expressions]
+        ),
+        [alias for alias in union.named_selects if alias],
     )
     return arm
 
@@ -375,17 +330,16 @@ class _DialectSeam:
     ``null_is_largest`` fixes where the dialect's own ``order by`` puts ``NULL``s with
     no placement syntax at all, and ``placement_suffix`` how it compensates a differing
     request: Postgres with a ``nulls first`` / ``nulls last`` suffix, MariaDB — which
-    has no such syntax — with a leading boolean rank term. ``extraction`` is its
-    document extraction function and ``path_binds_per_segment`` whether that function
-    takes one ``?`` per path segment or one for the whole JSON path. ``casts`` maps a
+    has no such syntax — with a leading boolean rank term. ``literal_path`` is whether
+    its text extraction spells the path as literal segments (Postgres ``->`` / ``->>``)
+    rather than binding it whole (MariaDB ``json_value(col, ?)``). ``casts`` maps a
     declared neutral type to the target the extraction is compared under; a type absent
     from it compares as the extracted text with no cast on either dialect.
     """
 
     null_is_largest: bool
     placement_suffix: bool
-    extraction: str
-    path_binds_per_segment: bool
+    literal_path: bool
     casts: Mapping[str, str]
 
 
@@ -393,8 +347,7 @@ _DIALECT_SEAM = {
     "postgres": _DialectSeam(
         null_is_largest=True,
         placement_suffix=True,
-        extraction="jsonb_extract_path_text",
-        path_binds_per_segment=True,
+        literal_path=True,
         casts={
             "int32": "bigint",
             "int64": "bigint",
@@ -406,8 +359,7 @@ _DIALECT_SEAM = {
     "mariadb": _DialectSeam(
         null_is_largest=False,
         placement_suffix=False,
-        extraction="json_value",
-        path_binds_per_segment=False,
+        literal_path=False,
         casts={
             "int32": "signed",
             "int64": "signed",
@@ -420,30 +372,22 @@ _DIALECT_SEAM = {
 
 
 def _extracted_wrap_column(node: Expr | None, dialect: str) -> str | None:
-    """The union result alias *dialect*'s document extraction reads, else ``None``.
+    """The union result alias *dialect*'s document text extraction reads, else ``None``.
 
-    The extraction takes the Structured Column as its first argument and the path as
-    ``?`` binds (one per segment on Postgres, one whole JSON path on MariaDB), so a
-    call carrying anything else — a second column, a literal path, a folded
-    expression — is not the extraction m-sql orders by. sqlglot parses MariaDB's
-    ``json_value`` into a node of its own and leaves the Postgres spelling an anonymous
-    call, so a key is matched by the shape its OWN dialect emits.
+    Postgres spells the path as literal segments (``u.payload -> 'a' ->> 'b'``) and
+    MariaDB binds it whole (``json_value(u.payload, ?)``), so a call carrying anything
+    else — a second column, a path of the other dialect's form, a folded expression —
+    is not the extraction m-sql orders by.
     """
     seam = _DIALECT_SEAM.get(dialect)
     if seam is None:
         return None
-    extraction = seam.extraction
-    if isinstance(node, exp.JSONValue):
-        if extraction != "json_value":
-            return None
-        column, path = node.this, [node.args.get("path")]
-    elif isinstance(node, exp.Anonymous) and node.name.lower() == extraction:
-        column, *path = node.expressions or [None]
-    else:
-        return None
-    if not path or not all(isinstance(segment, exp.Placeholder) for segment in path):
-        return None
-    return _wrap_column(column)
+    if seam.literal_path:
+        extraction = postgres_document_extraction(node)
+        return _wrap_column(extraction.source) if extraction and extraction.text else None
+    if isinstance(node, exp.JSONValue) and isinstance(node.args.get("path"), exp.Placeholder):
+        return _wrap_column(node.this)
+    return None
 
 
 def _wrap_order_key(node: Expr | None, dialect: str) -> str | None:
@@ -521,13 +465,13 @@ def _extraction_cast(neutral_type: str | None, seam: _DialectSeam) -> str | None
 def _path_binds(path: tuple[str, ...], seam: _DialectSeam) -> tuple[str, ...]:
     """The values a document extraction of *path* binds, in bind order (``m-dialect``).
 
-    Postgres carries the path segments as separate key binds; MariaDB carries the
-    whole ``$.a.b`` JSON-path string as one. Spelled here rather than read off any
+    Postgres spells the path as literal segments and binds nothing; MariaDB carries the
+    whole ``$.a.b`` JSON-path string as one bind. Spelled here rather than read off any
     emitter: the verifier is an independent oracle, so it derives the binds it expects.
     """
-    if not path:
+    if not path or seam.literal_path:
         return ()
-    return path if seam.path_binds_per_segment else ("$." + ".".join(path),)
+    return ("$." + ".".join(path),)
 
 
 def _key_spelling(key: WrapOrderKey, dialect: str, qualifier: str) -> str:
@@ -541,8 +485,11 @@ def _key_spelling(key: WrapOrderKey, dialect: str, qualifier: str) -> str:
     column = f"{quote_identifier(qualifier, dialect)}.{quote_identifier(key.alias, dialect)}"
     if not key.document_path:
         return column
-    holes = ", ".join(["?"] * len(_path_binds(key.document_path, seam)))
-    extraction = f"{seam.extraction}({column}, {holes})"
+    if seam.literal_path:
+        *reached, last = (f"'{segment}'" for segment in key.document_path)
+        extraction = " -> ".join((column, *reached)) + f" ->> {last}"
+    else:
+        extraction = f"json_value({column}, ?)"
     target = _extraction_cast(key.neutral_type, seam)
     return extraction if target is None else f"cast({extraction} as {target})"
 
@@ -1176,13 +1123,13 @@ def _assert_wrap_output(
 ) -> None:
     bounded = _assert_branch_bounds_shape(select, union, mirrored=not locked)
     if locked:
-        arm = _assert_locked_projection(select, union, facts)
+        arm = _assert_locked_projection(select, union)
         _assert_locked_tail(select, arm, dialect, facts)
         return
     if facts is not None:
         _assert_branch_bounds(select, union, dialect, facts, bounded)
     if not identity_only:
-        _assert_wrap_projection(select, result_names(union), facts)
+        _assert_wrap_projection(select, result_names(union))
     elif any(_wrap_column(cell) not in result_names(union) for cell in select.expressions):
         raise NonCanonicalError(
             "wrapped `union all`: a locking page candidate selects its identity through `u`"

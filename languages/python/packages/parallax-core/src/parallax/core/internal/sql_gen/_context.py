@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache
 from itertools import islice
@@ -329,6 +330,20 @@ class MembershipForm:
         return not self.array
 
 
+@dataclass(frozen=True, slots=True)
+class ContainmentCandidateForm:
+    """A containment test's candidate, built from the consecutive authored
+    operands of its equalities and bound as one structured document.
+
+    ``leaves`` gives each equality's element-relative path and declared type,
+    in operand order; an empty path is a scalar element itself.
+    """
+
+    leaves: tuple[tuple[tuple[str, ...], NeutralType], ...]
+    typed_slot: ClassVar[None] = None
+    expands: ClassVar[bool] = False
+
+
 # Forms are stateless, so equivalent ones are shared: a template retains one
 # form per distinct classification rather than one per bound operand.
 managed_operand_form: Final[Callable[[NeutralType], ManagedOperandForm]] = cache(ManagedOperandForm)
@@ -339,6 +354,9 @@ continuation_carrier_form: Final[Callable[[NeutralType, _BindForm], Continuation
 )
 gathered_keys_form: Final[Callable[[NeutralType, bool], GatheredKeysForm]] = cache(GatheredKeysForm)
 membership_form: Final[Callable[[NeutralType, bool, bool], MembershipForm]] = cache(MembershipForm)
+containment_candidate_form: Final[
+    Callable[[tuple[tuple[tuple[str, ...], NeutralType], ...]], ContainmentCandidateForm]
+] = cache(ContainmentCandidateForm)
 
 
 type ExecutionValueForm = (
@@ -349,6 +367,7 @@ type ExecutionValueForm = (
     | PageWindowForm
     | GatheredKeysForm
     | MembershipForm
+    | ContainmentCandidateForm
 )
 
 
@@ -560,6 +579,7 @@ class StatementBuilder[RowScope = object]:
 
     __slots__ = (
         "_binds",
+        "_negations",
         "_next_alias_index",
         "_next_relation_index",
         "_owner_results_bindings",
@@ -596,6 +616,7 @@ class StatementBuilder[RowScope = object]:
         self._row_count = 0
         self._next_alias_index = 1
         self._next_relation_index = 0
+        self._negations = 0
         self._source_bindings: dict[int, list[RenderedSourceBinding[RowScope] | None]] = {}
         self._owner_results_bindings: dict[int, list[RenderedOwnerResultsBinding | None]] = {}
 
@@ -603,6 +624,31 @@ class StatementBuilder[RowScope = object]:
         index = self._next_alias_index
         self._next_alias_index = index + 1
         return f"t{index}"
+
+    @property
+    def unknown_observable(self) -> bool:
+        """Whether an unknown answer rendered now could be observed as other
+        than false: a `not` encloses it with no `exists` or `where` between."""
+        return self._negations > 0
+
+    @contextmanager
+    def negated(self) -> Generator[None]:
+        """Render beneath one more `not`."""
+        self._negations += 1
+        try:
+            yield
+        finally:
+            self._negations -= 1
+
+    @contextmanager
+    def unknown_as_false(self) -> Generator[None]:
+        """Render where an unknown answer reads as false, such as an `exists`
+        body's `where`, whatever `not` encloses the `exists`."""
+        negations, self._negations = self._negations, 0
+        try:
+            yield
+        finally:
+            self._negations = negations
 
     def next_relation_alias(self) -> str:
         """The next derived result relation's alias, `r0`, `r1`, …: a relation

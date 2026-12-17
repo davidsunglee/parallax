@@ -31,18 +31,20 @@ presenting a read-only interface. This carrier space is deliberately wider than 
 `NeutralValue` below: reads must preserve invalid stored JSON kinds so the
 document codec can classify them instead of losing them at the database seam.
 
-A structured-document result cell crosses that seam as this closed tagged value:
+A structured-document result cell crosses that seam as this closed value:
 
 ```text
 DocumentRead =
-    SqlNull
-  | StructuredDocument(document: DocumentValue)
+    NoDocument
+  | StructuredDocument(document: DocumentValue | JSON text)
 ```
 
-Use `SqlNull` only for SQL NULL. Preserve every other parsed kind,
-including JSON null, in `StructuredDocument`, even if the driver uses one
-sentinel for both. Mark document binds explicitly and preserve the same
-distinction (`m-db-port`). These transport values fall outside the
+SQL NULL and a cell whose whole value is JSON null both read as `NoDocument`,
+so a driver may return one null for both. A binding may spell `NoDocument` as
+its language's null. Preserve every other stored kind in `StructuredDocument`,
+either parsed as a `DocumentValue` or as the cell's JSON text, as the binding
+chooses. Only `m-document-codec` reads that text. Mark document binds
+explicitly (`m-db-port`). These transport values fall outside the
 `NeutralValue` no-wrapper rule.
 
 ## The `NeutralType` algebra

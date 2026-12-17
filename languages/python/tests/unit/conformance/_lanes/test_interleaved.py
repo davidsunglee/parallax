@@ -538,7 +538,7 @@ class _TableReadPort(ScriptedPort):
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:

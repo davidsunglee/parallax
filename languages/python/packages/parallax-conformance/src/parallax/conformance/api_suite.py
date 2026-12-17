@@ -2750,7 +2750,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         "the developer spelling is the exercised instance-form abstract-target `db.find` "
         "of m-inheritance-109, asked of the whole root position instead of a narrowed one: "
         "the call is identical and what differs is the emitted projection, which carries "
-        "the document read pair for the one branch declaring the occurrence and the typed "
+        "the document cell for the one branch declaring the occurrence and the typed "
         "`NULL` placeholder for the branches declaring none — graded byte-exact by the "
         "compile lane and end to end by the database-backed run lane"
     ),
@@ -2896,6 +2896,7 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
     "m-value-object-063": _VO_PREDICATE_SIBLING_REASON,
     "m-value-object-064": _VO_PREDICATE_SIBLING_REASON,
     "m-value-object-065": _VO_PREDICATE_SIBLING_REASON,
+    "m-value-object-080": _VO_PREDICATE_SIBLING_REASON,
     "m-value-object-079": _VO_CLASSIFIED_SELECTION_REASON,
     "m-value-object-068": (
         "a scoped `where` constraining ONE element-relative path twice with different "

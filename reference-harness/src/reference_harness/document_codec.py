@@ -93,7 +93,8 @@ def decode_stored(raw: Any) -> Any:
     Postgres returns its ``jsonb`` column already parsed, a stored JSON string as a
     :class:`ParsedJsonString`; MariaDB returns its ``json`` column as the raw JSON
     text. Both collapse to the same portable document here, so every consumer above
-    the driver is dialect-agnostic. A SQL ``NULL`` column stays ``None``.
+    the driver is dialect-agnostic. A SQL ``NULL`` cell and a whole-cell JSON null both
+    read as ``None``, no document (m-dialect *Document-read parsing*).
 
     A fractional number and integer-token negative zero keep the digits they were
     stored with: a float leaf's canonical spelling is a property of those digits, so

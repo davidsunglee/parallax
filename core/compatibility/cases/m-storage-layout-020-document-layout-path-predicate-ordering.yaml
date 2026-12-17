@@ -19,10 +19,10 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, not t0.payload is null, t0.payload from px.traveler t0 where cast(jsonb_extract_path_text(t0.payload, ?) as bigint) > ? order by cast(jsonb_extract_path_text(t0.payload, ?) as bigint) desc nulls last limit ?
-        mariadb: select t0.id, not t0.payload is null, t0.payload from px.traveler t0 where cast(json_value(t0.payload, ?) as signed) > ? order by cast(json_value(t0.payload, ?) as signed) desc limit ?
+        postgres: select t0.id, t0.payload from px.traveler t0 where cast(t0.payload ->> 'score' as bigint) > ? order by cast(t0.payload ->> 'score' as bigint) desc nulls last limit ?
+        mariadb: select t0.id, t0.payload from px.traveler t0 where cast(json_value(t0.payload, ?) as signed) > ? order by cast(json_value(t0.payload, ?) as signed) desc limit ?
       binds:
-        postgres: [score, 5, score, 1]
+        postgres: [5, 1]
         mariadb: ['$.score', 5, '$.score', 1]
   referenceSql:
     postgres: select id, payload ->> 'displayName' as display_name, cast(payload ->> 'score' as bigint) as score, payload ->> 'joinedOn' as joined_on, payload ->> 'note' as note from px.traveler where cast(payload ->> 'score' as bigint) > 5 order by cast(payload ->> 'score' as bigint) desc nulls last limit 1

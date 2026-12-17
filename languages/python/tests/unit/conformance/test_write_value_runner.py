@@ -21,7 +21,7 @@ from parallax.conformance import case_format, engine, models, vo_models, write_v
 from parallax.conformance.foreign_lifecycle_source import ForeignLifecycleSource
 from parallax.conformance.scripted_clock import FixedClock
 from parallax.conformance.story_models import ACCOUNT_MODEL, ORDERS_MODEL, Account, Order
-from parallax.core.internal.base import SQL_NULL, StructuredDocument
+from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.db_port import DatabaseAdapter, MappingRow
 from parallax.core.internal.entity import DomainModel, Entity
 from parallax.core.internal.execution import prepare_model
@@ -309,7 +309,7 @@ def test_the_second_source_leaves_an_unstored_occurrence_out_of_what_it_builds()
     # The complement, and the one the positional row makes worth stating: a
     # column the row holds no document in reads as absence, and absence is an
     # entry the writer never receives rather than a record holding nothing.
-    port = ScriptedAdapter(Read(rows=[{"id": 8, "name": "Bo", "address": SQL_NULL}]))
+    port = ScriptedAdapter(Read(rows=[{"id": 8, "name": "Bo", "address": None}]))
     foreign = ForeignLifecycleSource(_CUSTOMER, port)
 
     (value,) = foreign.find(vo_models.Customer.where(vo_models.Customer.id == 8))

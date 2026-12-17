@@ -45,7 +45,6 @@ from parallax.core.internal.base import (
     INT32,
     INT64,
     JSON,
-    SQL_NULL,
     STRING,
     TIME,
     TIMESTAMP,
@@ -898,7 +897,7 @@ class _ResultConnection(_FakeConnection):
         return _SyncingPipeline(self)
 
 
-def test_an_unpaired_result_is_the_drivers_own_row_list() -> None:
+def test_a_result_without_documents_is_the_drivers_own_row_list() -> None:
     records: list[tuple[object, ...]] = [(1, None), (2, {"kept": True})]
     connection = _ResultConnection(_Result(2, records))
 
@@ -908,18 +907,13 @@ def test_an_unpaired_result_is_the_drivers_own_row_list() -> None:
     assert connection.result_cursors[0].row_factory_kind == "default"
 
 
-def test_a_paired_result_folds_sql_null_and_present_json_null_by_presence() -> None:
-    connection = _ResultConnection(
-        _Result(3, [(1, False, None), (2, True, None), (3, True, {"value": 1})])
-    )
+def test_a_document_cell_reads_sql_null_and_json_null_alike() -> None:
+    # The driver loads a whole JSON null as None, exactly as it reads SQL NULL.
+    connection = _ResultConnection(_Result(2, [(1, None), (2, {"value": 1})]))
 
-    rows = _direct_execution(connection).execute("select id, present, document", [], ((1, 2),))
+    rows = _direct_execution(connection).execute("select id, document", [], (1,))
 
-    assert rows == [
-        (1, SQL_NULL),
-        (2, StructuredDocument(None)),
-        (3, StructuredDocument({"value": 1})),
-    ]
+    assert rows == [(1, None), (2, StructuredDocument({"value": 1}))]
     assert connection.result_cursors[0].row_factory_kind == "folding"
 
 
@@ -927,23 +921,23 @@ def test_a_paired_result_folds_sql_null_and_present_json_null_by_presence() -> N
     ("document_reads", "record", "expected"),
     [
         ((), (7, None), (7, None)),
-        (((0, 1),), (True, {"a": 1}, "tail"), (StructuredDocument({"a": 1}), "tail")),
-        (((2, 3),), ("head", 7, False, None), ("head", 7, SQL_NULL)),
+        ((0,), ({"a": 1}, "tail"), (StructuredDocument({"a": 1}), "tail")),
+        ((2,), ("head", 7, None), ("head", 7, None)),
         (
-            ((1, 2), (4, 5)),
-            (7, True, {"value": 1}, "kept", False, None),
-            (7, StructuredDocument({"value": 1}), "kept", SQL_NULL),
+            (1, 3),
+            (7, {"value": 1}, "kept", None),
+            (7, StructuredDocument({"value": 1}), "kept", None),
         ),
         (
-            ((4, 5), (1, 2)),
-            (7, True, {"value": 1}, "kept", True, None),
-            (7, StructuredDocument({"value": 1}), "kept", StructuredDocument(None)),
+            (3, 1),
+            (7, {"value": 1}, "kept", [2]),
+            (7, StructuredDocument({"value": 1}), "kept", StructuredDocument([2])),
         ),
     ],
-    ids=["no-pairs", "leading-pair", "trailing-pair", "two-pairs", "unordered-pairs"],
+    ids=["no-documents", "leading", "trailing", "two", "unordered"],
 )
-def test_paired_rows_are_built_directly_in_their_final_shape(
-    document_reads: tuple[tuple[int, int], ...],
+def test_document_rows_are_built_directly_in_their_final_shape(
+    document_reads: tuple[int, ...],
     record: tuple[object, ...],
     expected: tuple[object, ...],
 ) -> None:
@@ -954,17 +948,16 @@ def test_paired_rows_are_built_directly_in_their_final_shape(
 @pytest.mark.parametrize(
     ("width", "document_reads", "message"),
     [
-        (3, ((0, 2),), "adjacent, zero-based"),
-        (3, ((-1, 0),), "adjacent, zero-based"),
-        (3, ((1, 3),), "adjacent, zero-based"),
-        (3, ((0, 1), (1, 2)), "must not overlap"),
+        (3, (-1,), "zero-based and within the projection"),
+        (3, (3,), "zero-based and within the projection"),
+        (3, (1, 1), "must not repeat"),
     ],
-    ids=["non-adjacent", "negative", "outside-the-projection", "overlapping"],
+    ids=["negative", "outside-the-projection", "repeated"],
 )
-def test_malformed_pair_metadata_is_judged_at_attachment_and_refused_at_fetch(
-    width: int, document_reads: tuple[tuple[int, int], ...], message: str
+def test_malformed_document_ordinals_are_judged_at_attachment_and_refused_at_fetch(
+    width: int, document_reads: tuple[int, ...], message: str
 ) -> None:
-    connection = _ResultConnection(_Result(width, [(True,) * width]))
+    connection = _ResultConnection(_Result(width, [(None,) * width]))
 
     with pytest.raises(ValueError, match=message):
         _direct_execution(connection).execute("select", [], document_reads)
@@ -977,13 +970,13 @@ def test_malformed_pair_metadata_is_judged_at_attachment_and_refused_at_fetch(
     ]
 
 
-def test_malformed_pair_metadata_in_a_pipeline_is_refused_after_every_result_syncs() -> None:
+def test_malformed_document_ordinals_in_a_pipeline_are_refused_after_every_result_syncs() -> None:
     connection = _ResultConnection(_Result(3, []), _Result(1, [(1,)]))
 
-    with pytest.raises(ValueError, match="adjacent, zero-based"):
+    with pytest.raises(ValueError, match="zero-based and within the projection"):
         _direct_execution(connection).execute_pipeline(
             (
-                PipelineStatement("select malformed", document_reads=((0, 2),)),
+                PipelineStatement("select malformed", document_reads=(3,)),
                 PipelineStatement("select 1"),
             )
         )
@@ -1002,15 +995,18 @@ def test_malformed_pair_metadata_in_a_pipeline_is_refused_after_every_result_syn
     ]
 
 
-def test_a_paired_row_whose_width_disagrees_with_its_description_is_refused() -> None:
-    connection = _ResultConnection(_Result(3, [(1, True)]))
+@pytest.mark.parametrize("document_reads", [(1,), (0, 2)], ids=["one", "several"])
+def test_a_document_row_whose_width_disagrees_with_its_description_is_refused(
+    document_reads: tuple[int, ...],
+) -> None:
+    connection = _ResultConnection(_Result(3, [(1, None)]))
     with pytest.raises(ValueError, match="does not match its result description"):
-        _direct_execution(connection).execute("select", [], ((1, 2),))
+        _direct_execution(connection).execute("select", [], document_reads)
 
 
-@pytest.mark.parametrize("document_reads", [(), ((0, 1),)], ids=["unpaired", "paired"])
+@pytest.mark.parametrize("document_reads", [(), (0,)], ids=["no-documents", "documents"])
 def test_a_result_without_a_description_yields_no_rows_and_is_not_fetched(
-    document_reads: tuple[tuple[int, int], ...],
+    document_reads: tuple[int, ...],
 ) -> None:
     connection = _ResultConnection(None)
 
@@ -1020,22 +1016,22 @@ def test_a_result_without_a_description_yields_no_rows_and_is_not_fetched(
 
 def test_execute_pipeline_owns_one_cursor_per_statement_and_fetches_after_sync() -> None:
     records: list[tuple[object, ...]] = [(1,), (2,)]
-    connection = _ResultConnection(_Result(1, records), _Result(2, [(False, None), (True, None)]))
+    connection = _ResultConnection(_Result(1, records), _Result(1, [(None,), ({"a": 1},)]))
     rows = _direct_execution(connection).execute_pipeline(
         (
             PipelineStatement("select unnest(?::bigint[])", ([1, 2],)),
-            PipelineStatement("select present, document", document_reads=((0, 1),)),
+            PipelineStatement("select document", document_reads=(0,)),
         )
     )
 
-    assert rows == [[(1,), (2,)], [(SQL_NULL,), (StructuredDocument(None),)]]
+    assert rows == [[(1,), (2,)], [(None,), (StructuredDocument({"a": 1}),)]]
     assert rows[0] is records
     assert connection.pipeline_events == [
         "pipeline-enter",
         "cursor-0-enter",
         "cursor-0-execute:b'select unnest(%s::bigint[])':[[1, 2]]",
         "cursor-1-enter",
-        "cursor-1-execute:b'select present, document':[]",
+        "cursor-1-execute:b'select document':[]",
         "cursor-0-attach",
         "cursor-1-attach",
         "pipeline-exit",
@@ -1693,8 +1689,8 @@ def test_a_read_whose_rows_fail_after_it_was_answered_reports_its_answer() -> No
     # failure is never one a replacement could repair.
     lease = _RecordingLease(_ResultConnection(_Result(3, [(True, True, True)])), replace=True)
 
-    with pytest.raises(ValueError, match="adjacent, zero-based"):
-        PostgresConnection(lease).execute("select", [], ((0, 2),), read_only=True)
+    with pytest.raises(ValueError, match="zero-based and within the projection"):
+        PostgresConnection(lease).execute("select", [], (3,), read_only=True)
 
     assert _marks(lease) == [(True, True)]
 
@@ -1719,11 +1715,11 @@ def test_a_statement_marks_its_submission_and_hands_its_intent_to_the_lease(
 
 
 def _document_batch() -> tuple[_Result, _Result]:
-    return _Result(2, [(True, {"a": 1}), (False, None)]), _Result(1, [(7,)])
+    return _Result(1, [({"a": 1},), (None,)]), _Result(1, [(7,)])
 
 
 _DOCUMENT_BATCH = (
-    PipelineStatement("select present, document where id = any(?)", ([1, 2],), ((0, 1),)),
+    PipelineStatement("select document where id = any(?)", ([1, 2],), (0,)),
     PipelineStatement("select 7"),
 )
 
@@ -1744,7 +1740,7 @@ def test_a_read_pipeline_broken_in_transport_is_submitted_once_more_whole_on_a_r
 
     rows = PostgresConnection(lease).execute_pipeline(_DOCUMENT_BATCH, read_only=True)
 
-    assert rows == [[(StructuredDocument({"a": 1}),), (SQL_NULL,)], [(7,)]]
+    assert rows == [[(StructuredDocument({"a": 1}),), (None,)], [(7,)]]
     assert _marks(lease) == [(True, False), (True, True)]
     assert not any(event.endswith(("-attach", "-fetch")) for event in broken.pipeline_events)
     assert [event for event in fresh.pipeline_events if "-execute:" not in event] == [
@@ -1787,10 +1783,10 @@ def test_a_read_pipeline_whose_rows_fail_after_it_synchronized_reports_its_answe
     # rows that will not decode, or a session lost while they are read — is
     # never one a replacement could repair.
     present, plain = _document_batch()
-    connection = _ResultConnection(_Result(2, present.records), plain)
+    connection = _ResultConnection(_Result(1, present.records), plain)
     batch = _DOCUMENT_BATCH
     if failing == "decoding":
-        batch = (PipelineStatement("select", document_reads=((0, 2),)), _DOCUMENT_BATCH[1])
+        batch = (PipelineStatement("select", document_reads=(1,)), _DOCUMENT_BATCH[1])
     else:
         connection.fetch_error = errors.OperationalError("server closed the connection")
         connection.closed = True

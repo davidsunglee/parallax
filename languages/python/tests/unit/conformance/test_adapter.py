@@ -379,7 +379,7 @@ class _NeverCalledPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -527,7 +527,7 @@ class _WritePort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -690,7 +690,7 @@ class _TriggerPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:  # pragma: no cover
@@ -833,7 +833,7 @@ class _AccountPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:

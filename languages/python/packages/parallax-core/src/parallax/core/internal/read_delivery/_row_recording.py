@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Final, cast
 
-from parallax.core.internal.base import SQL_NULL, DocumentValue, UnknownFamilyTag
+from parallax.core.internal.base import DocumentValue, UnknownFamilyTag
 from parallax.core.internal.db_port import Row
 from parallax.core.internal.document_codec import locate_raw_entity_member
 from parallax.core.internal.read_delivery._convert import EntityReadMapping, judge_positions
@@ -52,9 +52,10 @@ def located_stored_values(
     """One row's stored values where some member is not a cell of its own,
     answering them beside the members the row carried, one bit each.
 
-    A member located in the row's shared ``document`` is read from it, a cell
-    from its ordinal, and an uncarried member stays :data:`ABSENT`. A requested
-    occurrence the Entity carries no source for reads as stored SQL NULL."""
+    A member located in the row's shared ``document`` is read from it, or is
+    ``None`` where the row holds no document, a cell from its ordinal, and an
+    uncarried member stays :data:`ABSENT`. A requested occurrence the Entity
+    carries no source for reads as no document."""
     carried_positions = 0
     layout = mapping.layout
     ordinals = mapping.result_ordinals
@@ -64,7 +65,7 @@ def located_stored_values(
         document_member = document_members[position]
         if document_member is not None:
             values[position] = (
-                SQL_NULL
+                None
                 if document is None
                 else locate_raw_entity_member(cast("DocumentValue", document), document_member)
             )
@@ -81,7 +82,7 @@ def located_stored_values(
         document_member = document_members[position]
         if document_member is not None:
             values[position] = (
-                SQL_NULL
+                None
                 if document is None
                 else locate_raw_entity_member(cast("DocumentValue", document), document_member)
             )

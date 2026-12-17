@@ -4,7 +4,7 @@
 # column. The nested-field cases extract declared attributes at shallow
 # (`address.city`), two-level (`address.geo.country`, `address.geo.elevation`) and
 # three-level (`address.geo.point.lat`) depth. Postgres golden SQL uses
-# jsonb_extract_path_text (text, cast per m-dialect for the numeric attributes);
+# `->>` text extraction (cast per m-dialect for the numeric attributes);
 # MariaDB uses json_value (which maps a JSON `null` leaf and a missing path alike
 # to SQL NULL, so the absence collapse holds on both dialects — m-dialect).
 #
@@ -150,7 +150,7 @@ parallax.compatibility.Customer:
   # `geo.point.lat` are null. This is the JSON-`null`-LEAF not-present state,
   # distinct from the missing key (5) and the wrong-kind occurrence (6): the nested
   # keys are present here with null values. The MariaDB golden json_value maps JSON `null` to
-  # SQL NULL (as Postgres jsonb_extract_path_text does), so this row collapses to
+  # SQL NULL (as Postgres `->>` does), so this row collapses to
   # "not present" identically on both dialects — matched by isNull, excluded by
   # every comparison.
   - id: 7

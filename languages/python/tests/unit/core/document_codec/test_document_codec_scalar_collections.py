@@ -25,7 +25,6 @@ from parallax.core.internal.base import (
     FLOAT64,
     INT32,
     INT64,
-    SQL_NULL,
     STRING,
     TIME,
     TIMESTAMP,
@@ -356,7 +355,7 @@ def test_every_empty_alias_reads_as_the_empty_collection(document: object) -> No
 
 
 def test_a_direct_column_reads_sql_null_and_json_null_as_empty() -> None:
-    assert MemberDecodePlan(_TAGS).value(SQL_NULL) == ((), ())
+    assert MemberDecodePlan(_TAGS).value(None) == ((), ())
     assert MemberDecodePlan(_TAGS).value(StructuredDocument(None)) == ((), ())
 
 

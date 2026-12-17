@@ -58,9 +58,7 @@ class _Cell(NamedTuple):
     """One logical select-list cell as emitted.
 
     ``alias`` is the name an enclosing select addresses it by, and
-    ``publication_key`` the key its value publishes under. A ``document`` cell
-    occupies a presence/value pair wherever its list expands pairs, and its
-    presence cell is anonymous.
+    ``publication_key`` the key its value publishes under.
     """
 
     alias: str
@@ -72,8 +70,8 @@ class _Cell(NamedTuple):
 
 
 class SelectListBuilder:
-    """One select list under construction: its SQL, its binds, its physical
-    document-read pairs, and what each folded cell carries, emitted together.
+    """One select list under construction: its SQL, its binds, its document
+    cells, and what each cell carries, emitted together.
 
     Compilation state: a compiled read retains only the result contract and
     statement it produces, never the builder.
@@ -83,14 +81,12 @@ class SelectListBuilder:
         "_binds",
         "_cells",
         "_dialect",
-        "_document_pairs",
         "_document_reads",
         "_parts",
     )
 
-    def __init__(self, dialect: Dialect, *, document_pairs: bool = True) -> None:
+    def __init__(self, dialect: Dialect) -> None:
         self._dialect = dialect
-        self._document_pairs = document_pairs
         self._parts: list[str] = []
         self._binds: list[object] = []
         self._cells: list[_Cell] = []
@@ -107,16 +103,14 @@ class SelectListBuilder:
 
     @property
     def document_reads(self) -> tuple[DocumentReadOrdinals, ...]:
-        """The physical presence/value ordinals of every emitted document pair."""
+        """The ordinal of every emitted document cell."""
         return tuple(self._document_reads)
 
     def emit(self, column: ProjectedColumn, *, table_alias: str) -> None:
         """One planned single-Table column against ``table_alias``."""
         if column.document:
             self._emit_document(
-                *self._dialect.render_document_pair(
-                    self._dialect.qualified(table_alias, column.column)
-                ),
+                self._dialect.qualified(table_alias, column.column),
                 _Cell(column.column, column.contributor, True, column.column, None, None),
             )
         elif column.type is None:
@@ -141,14 +135,10 @@ class SelectListBuilder:
             cell = _Cell(alias, column.contributor, True, column.column, None, None)
             if not column.owned:
                 placeholder = f"cast(null as {self._dialect.null_cast(JSON, None)}) {alias}"
-                self._emit_document("false", placeholder, cell)
+                self._emit_document(placeholder, cell)
                 return
-            presence, document = self._dialect.render_document_pair(
-                self._dialect.qualified(table_alias, column.column)
-            )
-            self._emit_document(
-                presence, document if alias == column.column else f"{document} {alias}", cell
-            )
+            document = self._dialect.qualified(table_alias, column.column)
+            self._emit_document(document if alias == column.column else f"{document} {alias}", cell)
             return
         if column.type is None:  # pragma: no cover - formation types every scalar contributor
             raise InternalError(
@@ -193,17 +183,15 @@ class SelectListBuilder:
         self,
         alias: str,
         *,
-        document_pairs: bool = True,
         only: Sequence[ColumnContributor] | None = None,
     ) -> SelectListBuilder:
         """An enclosing select over this list as the derived table ``alias``,
         or over just the cells carrying ``only``'s contributors, in that order.
 
         Each cell is referenced by the name this list gave it, so nothing is
-        rendered or encoded again; a document cell becomes a presence/value
-        pair exactly where the enclosing list expands pairs.
+        rendered or encoded again.
         """
-        outer = SelectListBuilder(self._dialect, document_pairs=document_pairs)
+        outer = SelectListBuilder(self._dialect)
         cells = (
             self._cells
             if only is None
@@ -212,7 +200,7 @@ class SelectListBuilder:
         for cell in cells:
             reference = self._dialect.qualified(alias, cell.alias)
             if cell.document:
-                outer._emit_document(*self._dialect.render_document_pair(reference), cell)
+                outer._emit_document(reference, cell)
             else:
                 outer._append(reference, cell)
         return outer
@@ -358,14 +346,9 @@ class SelectListBuilder:
             ),
         )
 
-    def _emit_document(self, presence: str, document: str, cell: _Cell) -> None:
-        if not self._document_pairs:
-            self._append(document, cell)
-            return
-        physical = len(self._parts)
-        self._document_reads.append((physical, physical + 1))
-        self._parts.extend((presence, document))
-        self._cells.append(cell)
+    def _emit_document(self, document: str, cell: _Cell) -> None:
+        self._document_reads.append(len(self._parts))
+        self._append(document, cell)
 
     def _append(self, sql: str, cell: _Cell) -> None:
         self._parts.append(sql)

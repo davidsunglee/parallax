@@ -49,8 +49,8 @@ equal a relationship's local name when the occurrence's name differs.
 Relationship attachment MUST preserve both values. `m-inheritance` owns
 `inheritance-materialization-key-collision`.
 
-The port returns one `DocumentRead` per projected Structured Column from its
-adjacent presence/value pair. Under either layout `m-document-codec` classifies
+The port returns one `DocumentRead` per projected Structured Column, reading a
+whole JSON null as SQL null (`m-core`). Under either layout `m-document-codec` classifies
 the occurrence at its placement before descending. Only a conforming `One`
 object or `Many` array of objects opens the occurrence root.
 

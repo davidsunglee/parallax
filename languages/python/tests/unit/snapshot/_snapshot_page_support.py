@@ -30,10 +30,8 @@ import pytest
 from parallax.core import DomainModel
 from parallax.core._execution._publication import SelectedReadModel
 from parallax.core.internal.base import (
-    SQL_NULL,
     DocumentValue,
     NeutralType,
-    SqlNull,
     StoredScalarVerdict,
     StructuredDocument,
     check_stored_scalar,
@@ -129,7 +127,7 @@ def layout_of(model: Metamodel, identity: EntityIdentity) -> EntityLayout:
 
 def driver_row(compiled: CompiledRead, columns: Mapping[str, object]) -> dict[str, object]:
     """``columns`` with their document carriers folded as a database port folds
-    them: every one ``compiled`` projects arrives as a SQL-null or a present
+    them: every one ``compiled`` projects arrives as no document or a present
     document."""
     carriers = {member.storage.name for member in compiled.projection.value_objects}
     shared = compiled.result_contract.shared_document
@@ -139,9 +137,7 @@ def driver_row(compiled: CompiledRead, columns: Mapping[str, object]) -> dict[st
 
 
 def _carried(value: object) -> object:
-    if value is None:
-        return SQL_NULL
-    if isinstance(value, (SqlNull, StructuredDocument)):
+    if value is None or isinstance(value, StructuredDocument):
         return value
     return StructuredDocument(cast("DocumentValue", value))
 

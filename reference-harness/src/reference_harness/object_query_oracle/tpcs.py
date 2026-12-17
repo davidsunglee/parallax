@@ -44,7 +44,6 @@ from ..sql_wrapped_union import (
 )
 from ..storage_layout import (
     ColumnSlot,
-    ColumnTier,
     DocumentPath,
     PositionBranch,
     PositionColumn,
@@ -54,7 +53,6 @@ from ..temporality import temporal_axes
 from .execute import (
     assert_lists_every_key,
     assert_union_all_only,
-    document_presence_ordinals,
     key_membership,
     projection_expr,
     scans_an_axis,
@@ -127,10 +125,9 @@ def _union_all_body(case: Case, tree: Any, dialect: str, facts: WrapFacts) -> An
     the tail, each result alias projected through, the ordering terms — is graded
     there. A golden wrapping its union in any other shape is refused here instead
     of being unwrapped and graded on its branches alone. *facts* carry what the
-    statement alone cannot settle and this caller does know: the layout tier behind
-    each result alias, the order, cap, and any offset its tail applies, and this dialect's
-    bind list, without which the outer tail is graded only for shape, a presence pair
-    over a scalar reads as the Document read pair, and any same-arity tail bind passes.
+    statement alone cannot settle and this caller does know: the order, cap, and any
+    offset its tail applies, and this dialect's bind list, without which the outer
+    tail is graded only for shape and any same-arity tail bind passes.
     """
     if isinstance(tree, exp.Select):
         try:
@@ -325,11 +322,6 @@ def _wrap_facts(
     aliases = result_aliases(list(view.column_spellings))
     order_keys, branch_order_keys = _order_keys(case, view, branch_variants, aliases, sort_keys)
     return WrapFacts(
-        document_aliases=frozenset(
-            alias
-            for alias, column in zip(aliases, view.columns, strict=True)
-            if column.tier is ColumnTier.DOCUMENT
-        ),
         order_keys=order_keys,
         limit=limit,
         branch_order_keys=branch_order_keys,
@@ -537,13 +529,7 @@ def _assert_union_branches(
                 f"{table!r} (the alphabetical-order concrete subtype {name!r}), got "
                 f"{branch_tables[0] if branch_tables else None!r}."
             )
-        presence_ordinals = set(document_presence_ordinals(branches, case.model, dialect))
-        logical_projections = [
-            projection
-            for ordinal, projection in enumerate(branch.expressions)
-            if ordinal not in presence_ordinals
-        ]
-        out_columns = [projection.output_name for projection in logical_projections]
+        out_columns = [projection.output_name for projection in branch.expressions]
         if out_columns != expected_columns:
             raise CaseFailure(
                 f"{case.path.name}: `union all` branch {position} ({name!r}) projects "
@@ -551,11 +537,9 @@ def _assert_union_branches(
                 f"{expected_columns} (the position's one contributor sequence, then "
                 f"family_variant; m-sql)."
             )
-        logical_branch = branch.copy()
-        logical_branch.set("expressions", logical_projections)
         _assert_branch_projection_shape(
             case,
-            logical_branch,
+            branch,
             position,
             name,
             superset,
@@ -563,7 +547,7 @@ def _assert_union_branches(
             placeholder_types,
             dialect,
         )
-        literal = string_literal_value(logical_projections[-1])
+        literal = string_literal_value(branch.expressions[-1])
         if literal != name:
             raise CaseFailure(
                 f"{case.path.name}: `union all` branch {position} projects family_variant "

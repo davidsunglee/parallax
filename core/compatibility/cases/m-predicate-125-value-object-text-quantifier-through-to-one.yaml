@@ -11,8 +11,8 @@ when:
           eq: {path: sku, value: a}
 then:
   statements:
-  - sql: {postgres: 'select t0.id, t0.basket_id from px.basket_shipment t0 left join px.basket t1 on t1.id = t0.basket_id left join (select t3.id, exists (select 1 from jsonb_array_elements(case when jsonb_typeof(t3.parcels) = ? then t3.parcels else cast(? as jsonb) end) t2 where jsonb_extract_path_text(t2.value, ?) = ?) q0 from px.basket t3) r0 on r0.id = t1.id where coalesce(r0.q0, false)'}
-    binds: [array, '[]', sku, a]
+  - sql: {postgres: "select t0.id, t0.basket_id from px.basket_shipment t0 left join px.basket t1 on t1.id = t0.basket_id left join (select t2.id, t2.parcels @> cast(? as jsonb) q0 from px.basket t2) r0 on r0.id = t1.id where coalesce(r0.q0, false)"}
+    binds: [[{ sku: a }]]
   referenceSql: >-
     select id, basket_id from px.basket_shipment
     where basket_id in (select id from px.basket where parcels @> '[{"sku":"a"}]'::jsonb)

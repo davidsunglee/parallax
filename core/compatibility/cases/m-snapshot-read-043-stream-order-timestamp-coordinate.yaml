@@ -21,10 +21,10 @@ when:
   stream: { batchSize: 1 }
 then:
   statements:
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [instant, instant, "2026-01-15T09:30:00.000000Z", instant, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? and (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [instant, instant, "2026-01-15T09:30:00.000000Z", instant, "2026-01-15T09:30:00.000000Z", instant, instant, "2026-01-15T09:30:00.000000Z", 101, instant, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'instant' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'instant' = ? order by t0.coordinates ->> 'instant' asc, t0.id asc limit ?" }
+      binds: { postgres: ["2026-01-15T09:30:00.000000Z", 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'instant' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'instant' = ? and (t0.coordinates ->> 'instant' > ? or t0.coordinates ->> 'instant' is null or (t0.coordinates ->> 'instant' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'instant' asc, t0.id asc limit ?" }
+      binds: { postgres: ["2026-01-15T09:30:00.000000Z", "2026-01-15T09:30:00.000000Z", "2026-01-15T09:30:00.000000Z", 101, 2] }
   referenceSql: { postgres: "select id, coordinates ->> 'instant' as instant from px.stream_coordinate where coordinates ->> 'instant' = '2026-01-15T09:30:00.000000Z'" }
   graph:
     StreamCoordinate:

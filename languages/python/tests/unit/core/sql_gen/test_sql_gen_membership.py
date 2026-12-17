@@ -250,7 +250,7 @@ def _basket_prices(values: list[object]) -> Mapping[str, object]:
             _traveler_names,
             ["Ada"],
             [["Bo", "Cy", "Di"]],
-            "jsonb_extract_path_text(t0.payload, ?) = any(cast(? as text[]))",
+            "t0.payload ->> 'displayName' = any(cast(? as text[]))",
             id="text-compared-document-attribute",
         ),
         pytest.param(
@@ -259,7 +259,7 @@ def _basket_prices(values: list[object]) -> Mapping[str, object]:
             _trip_nights,
             [1],
             [[2, 3], list(range(50))],
-            "not cast(jsonb_extract_path_text(t0.payload, ?) as bigint) = any(cast(? as bigint[]))",
+            "not cast(t0.payload ->> 'nights' as bigint) = any(cast(? as bigint[]))",
             id="int32-document-attribute-compares-as-bigint",
         ),
         pytest.param(
@@ -268,7 +268,7 @@ def _basket_prices(values: list[object]) -> Mapping[str, object]:
             _customer_cities,
             ["Oslo"],
             [["Boston", "Lima"]],
-            "jsonb_extract_path_text(t0.address, ?) = any(cast(? as text[]))",
+            "t0.address ->> 'city' = any(cast(? as text[]))",
             id="value-object-leaf",
         ),
         pytest.param(
@@ -277,7 +277,7 @@ def _basket_prices(values: list[object]) -> Mapping[str, object]:
             _phone_types,
             ["work"],
             [["home", "cell"]],
-            "not jsonb_extract_path_text(t1.value, ?) = any(cast(? as text[]))",
+            "not t1.value ->> 'type' = any(cast(? as text[]))",
             id="value-object-quantifier",
         ),
         pytest.param(

@@ -12,8 +12,8 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0
-        mariadb: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0
+        postgres: select t0.id, t0.name, t0.address from px.customer t0
+        mariadb: select t0.id, t0.name, t0.address from px.customer t0
   referenceSql: select id, name from px.customer
   graph:
     Customer:

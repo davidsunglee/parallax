@@ -371,26 +371,25 @@ def test_a_wrapped_union_projecting_anything_but_the_result_aliases_is_not_canon
     assert not is_canonical(_WRAPPED_UNION.replace("select u.id, u.title from", outer, 1))
 
 
-def test_a_wrapped_union_expands_a_document_read_pair_over_its_alias() -> None:
-    # The one exception: a presence cell carries no result alias, so the branch
-    # projects the slot as a single aliased cell and the outer select expands the
-    # pair over it. Both halves must name the same alias, in that order.
-    paired = (
-        "select u.id, not u.payload is null, u.payload from "
+def test_a_wrapped_union_projects_a_document_alias_through_as_one_cell() -> None:
+    # A Document slot is one cell like any other: each branch projects it under its
+    # result alias and the outer select projects that alias through, never beside a
+    # presence cell (m-sql *Document cells*).
+    single = (
+        "select u.id, u.payload from "
         "(select t0.id, t0.payload from publication_book t0 "
         "union all "
         "select t0.id, t0.payload from publication_film t0) u order by u.id asc limit ?"
     )
-    assert is_canonical(paired, "postgres")
-    assert not is_canonical(paired.replace("not u.payload is null", "not u.id is null", 1))
+    assert is_canonical(single, "postgres")
     assert not is_canonical(
-        paired.replace("not u.payload is null, u.payload", "u.payload, not u.payload is null", 1)
+        single.replace("u.id, u.payload from", "u.id, not u.payload is null, u.payload from", 1),
+        "postgres",
     )
 
 
 def _facts(
     *,
-    document_aliases: frozenset[str] = frozenset(),
     order_keys: tuple[WrapOrderKey, ...] = (),
     limit: int | None = None,
     offset: int | None = None,
@@ -401,7 +400,6 @@ def _facts(
     branch_order_keys: tuple[tuple[WrapOrderKey, ...], ...] | None = None,
 ) -> WrapFacts:
     return WrapFacts(
-        document_aliases=document_aliases,
         order_keys=order_keys,
         limit=limit,
         offset=offset,
@@ -538,56 +536,8 @@ def test_a_locking_wrap_admits_an_encoded_physical_identity_projection() -> None
         )
 
 
-def test_a_presence_pair_is_admitted_only_over_a_named_document_alias() -> None:
-    # Which alias holds the Document is a model fact no statement carries. A caller
-    # that knows names it, and a pair over a scalar — a shape indistinguishable from
-    # the read pair in SQL alone — is refused; a caller that does not know gets the
-    # widest reading the statement supports.
-    scalar_pair = _DOCUMENT_WRAP.format(outer="not u.id is null, u.id, u.payload")
-    tree = sqlglot.parse_one(scalar_pair, read="postgres")
-    assert wrapped_union_source(tree, "postgres") is not None
-    with pytest.raises(NonCanonicalError):
-        wrapped_union_source(
-            tree,
-            "postgres",
-            _facts(
-                document_aliases=frozenset({"payload"}), order_keys=_ID_KEY, limit=2, binds=(2,)
-            ),
-        )
-
-
-def test_a_named_document_alias_must_carry_its_presence_half() -> None:
-    # A projected Document value the outer select does not precede with
-    # `not u.<alias> is null` is not readable as a Document at all: m-dialect's paired
-    # parser needs both raw cells, so permitting the pair is not enough where the
-    # caller knows which alias holds one.
-    tree = sqlglot.parse_one(_DOCUMENT_WRAP.format(outer="u.id, u.payload"), read="postgres")
-    assert wrapped_union_source(tree, "postgres") is not None
-    with pytest.raises(NonCanonicalError):
-        wrapped_union_source(
-            tree,
-            "postgres",
-            _facts(
-                document_aliases=frozenset({"payload"}), order_keys=_ID_KEY, limit=2, binds=(2,)
-            ),
-        )
-    paired = sqlglot.parse_one(
-        _DOCUMENT_WRAP.format(outer="u.id, not u.payload is null, u.payload"), read="postgres"
-    )
-    assert (
-        wrapped_union_source(
-            paired,
-            "postgres",
-            _facts(
-                document_aliases=frozenset({"payload"}), order_keys=_ID_KEY, limit=2, binds=(2,)
-            ),
-        )
-        is not None
-    )
-
-
 _EXTRACTION_WRAP = (
-    "select u.id, not u.payload is null, u.payload from "
+    "select u.id, u.payload from "
     "(select t0.id, t0.payload from publication_book t0 "
     "union all "
     "select t0.id, t0.payload from publication_film t0) u order by {key} asc limit ?"
@@ -595,17 +545,21 @@ _EXTRACTION_WRAP = (
 
 
 def test_a_document_extraction_must_be_the_dialects_own_spelling() -> None:
-    # m-dialect fixes ONE extraction function per dialect. The other dialect's
-    # spelling is a call this statement's own dialect never emits, so a key written
-    # with it names no result alias and the wrap is refused.
-    assert is_canonical(
-        _EXTRACTION_WRAP.format(key="jsonb_extract_path_text(u.payload, ?)"), "postgres"
-    )
-    assert not is_canonical(_EXTRACTION_WRAP.format(key="json_value(u.payload, ?)"), "postgres")
+    # m-dialect fixes ONE text extraction per dialect: literal `->` / `->>` segments on
+    # Postgres, one bound path through `json_value` on MariaDB. Any other spelling is
+    # one this statement's own dialect never emits, so a key written with it names no
+    # result alias and the wrap is refused.
+    assert is_canonical(_EXTRACTION_WRAP.format(key="u.payload ->> 'title'"), "postgres")
+    assert is_canonical(_EXTRACTION_WRAP.format(key="u.payload -> 'a' ->> 'title'"), "postgres")
+    for refused in (
+        "json_value(u.payload, ?)",
+        "jsonb_extract_path_text(u.payload, ?)",
+        "u.payload -> 'title'",
+        "u.payload ->> 'a' ->> 'title'",
+    ):
+        assert not is_canonical(_EXTRACTION_WRAP.format(key=refused), "postgres"), refused
     assert is_canonical(_EXTRACTION_WRAP.format(key="json_value(u.payload, ?)"), "mariadb")
-    assert not is_canonical(
-        _EXTRACTION_WRAP.format(key="jsonb_extract_path_text(u.payload, ?)"), "mariadb"
-    )
+    assert not is_canonical(_EXTRACTION_WRAP.format(key="u.payload ->> 'title'"), "mariadb")
 
 
 _RANK_WRAP = (
@@ -652,7 +606,7 @@ def test_a_rank_term_ranks_a_document_resident_key_exactly_as_it_is_ordered() ->
     # that WHOLE key (m-sql / m-dialect) — so a rank recognizer that saw only a direct
     # column would reject the canonical MariaDB rendering of a Document-resident key.
     extracted = (
-        "select u.id, not u.payload is null, u.payload from "
+        "select u.id, u.payload from "
         "(select t0.id, t0.payload from publication_book t0 "
         "union all "
         "select t0.id, t0.payload from publication_film t0) u order by {tail}"
@@ -762,7 +716,7 @@ def test_a_non_nullable_sort_key_takes_the_plain_term_under_either_placement() -
         pytest.param("u.title desc", id="wrong-direction"),
         pytest.param("u.id asc", id="wrong-alias"),
         pytest.param("u.title asc, u.id asc", id="extra-key"),
-        pytest.param("jsonb_extract_path_text(u.title, ?)", id="extraction"),
+        pytest.param("u.title ->> 'title' asc", id="extraction"),
     ],
 )
 def test_an_ordering_the_read_did_not_author_is_refused(tail: str) -> None:
@@ -940,7 +894,10 @@ def test_an_unlocked_join_back_is_not_canonical() -> None:
 
 @pytest.mark.parametrize(
     ("dialect", "extraction", "barrier"),
-    [("postgres", "jsonb_extract_path_text", "offset 0"), ("mariadb", "json_value", "limit ?")],
+    [
+        ("postgres", "{}.payload ->> 'title'", "offset 0"),
+        ("mariadb", "json_value({}.payload, ?)", "limit ?"),
+    ],
 )
 def test_a_partitioned_page_candidate_projects_only_identity(
     dialect: str, extraction: str, barrier: str
@@ -949,23 +906,23 @@ def test_a_partitioned_page_candidate_projects_only_identity(
         return (
             f"select {alias}.id, {alias}.payload from "
             f"(select * from px.account t0 where t0.kind = ? {barrier}) {alias} "
-            f"where {extraction}({alias}.payload, ?) = ?"
+            f"where {extraction.format(alias)} = ?"
         )
 
     candidates = f"{branch('p1')} union all {branch('p2')}"
     sql = (
-        "select t0.id, not t0.payload is null, t0.payload from "
+        "select t0.id, t0.payload from "
         f"(select u.id from ({candidates}) u "
-        f"order by {extraction}(u.payload, ?) asc, u.id asc limit ? offset ?) p "
+        f"order by {extraction.format('u')} asc, u.id asc limit ? offset ?) p "
         "join px.account t0 on p.id = t0.id "
-        f"order by {extraction}(t0.payload, ?) asc, t0.id asc {_LOCK[dialect]}"
+        f"order by {extraction.format('t0')} asc, t0.id asc {_LOCK[dialect]}"
     )
     assert is_canonical(sql, dialect)
     assert not is_canonical(sql.replace("select p2.id", "select p2.owner id"), dialect)
 
 
 _DOCUMENT_KEY_WRAP = (
-    "select u.id, not u.payload is null, u.payload from "
+    "select u.id, u.payload from "
     "(select t0.id, t0.payload from publication_book t0 "
     "union all "
     "select t0.id, t0.payload from publication_film t0) u order by {tail}"
@@ -990,9 +947,9 @@ def _payload_key(path: tuple[str, ...]) -> tuple[WrapOrderKey, ...]:
     [
         pytest.param(
             "postgres",
-            "jsonb_extract_path_text(u.payload, ?, ?) asc limit ?",
-            ("geo", "country", 2),
-            id="postgres-segment-binds",
+            "u.payload -> 'geo' ->> 'country' asc limit ?",
+            (2,),
+            id="postgres-literal-segments",
         ),
         pytest.param(
             "mariadb",
@@ -1005,19 +962,17 @@ def _payload_key(path: tuple[str, ...]) -> tuple[WrapOrderKey, ...]:
 def test_a_document_ordering_keys_path_binds_are_the_authored_path(
     dialect: str, tail: str, binds: tuple[object, ...]
 ) -> None:
-    # The extraction's `?` holes make every path of the same arity the same statement,
-    # so only the bind VALUES distinguish ordering by one Document member from ordering
-    # by another — and each dialect spells the path its own way (m-dialect).
+    # Each dialect spells the path its own way (m-dialect): Postgres as literal
+    # segments, so the text names the member, and MariaDB as one `?` hole, so only the
+    # bind VALUE distinguishes ordering by one Document member from ordering by another.
     tree = sqlglot.parse_one(_DOCUMENT_KEY_WRAP.format(tail=tail), read=sqlglot_dialect(dialect))
     facts = _facts(
-        document_aliases=frozenset({"payload"}),
         order_keys=_payload_key(("geo", "country")),
         limit=2,
         binds=binds,
     )
     assert wrapped_union_source(tree, dialect, facts) is not None
     elsewhere = _facts(
-        document_aliases=frozenset({"payload"}),
         order_keys=_payload_key(("geo", "region")),
         limit=2,
         binds=binds,
@@ -1171,16 +1126,20 @@ def test_a_bare_union_bounds_no_branch() -> None:
 
 
 @pytest.mark.parametrize(
-    ("dialect", "extraction", "binds"),
+    ("dialect", "extraction", "binds", "misbound"),
     [
+        pytest.param("postgres", "{}.payload ->> 'title'", (3, 3, 3), (3, 4, 3), id="postgres"),
         pytest.param(
-            "postgres", "jsonb_extract_path_text({}.payload, ?)", ("title", 3), id="postgres"
+            "mariadb",
+            "json_value({}.payload, ?)",
+            ("$.title", 3, "$.title", 3, "$.title", 3),
+            ("$.title", 3, "$.detail", 3, "$.title", 3),
+            id="mariadb",
         ),
-        pytest.param("mariadb", "json_value({}.payload, ?)", ("$.title", 3), id="mariadb"),
     ],
 )
 def test_a_bounded_branch_extracts_its_document_key_from_its_own_structured_column(
-    dialect: str, extraction: str, binds: tuple[object, ...]
+    dialect: str, extraction: str, binds: tuple[object, ...], misbound: tuple[object, ...]
 ) -> None:
     def branch(table: str) -> str:
         return (
@@ -1189,7 +1148,7 @@ def test_a_bounded_branch_extracts_its_document_key_from_its_own_structured_colu
         )
 
     sql = (
-        "select u.id, not u.payload is null, u.payload from "
+        "select u.id, u.payload from "
         f"({branch('publication_book')} union all {branch('publication_film')}) u "
         f"order by {extraction.format('u')} desc limit ?"
     )
@@ -1202,10 +1161,9 @@ def test_a_bounded_branch_extracts_its_document_key_from_its_own_structured_colu
         neutral_type="string",
     )
     facts = _facts(
-        document_aliases=frozenset({"payload"}),
         order_keys=(key,),
         limit=3,
-        binds=(*binds, *binds, binds[0], 3),
+        binds=binds,
         branch_order_keys=((key,), (key,)),
     )
     tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))
@@ -1216,9 +1174,7 @@ def test_a_bounded_branch_extracts_its_document_key_from_its_own_structured_colu
         sql.replace(extraction.format("t0"), extraction.format("u"), 1), dialect
     )
     with pytest.raises(NonCanonicalError, match="branch 1 ends its binds"):
-        wrapped_union_source(
-            tree, dialect, replace(facts, binds=(*binds, "detail", 3, binds[0], 3))
-        )
+        wrapped_union_source(tree, dialect, replace(facts, binds=misbound))
 
 
 @pytest.mark.parametrize(
@@ -1252,10 +1208,9 @@ def test_a_wrapped_union_ordered_by_an_extraction_over_the_alias_is_canonical() 
         "select t0.id, t0.payload from publication_film t0) u "
         "order by {key} desc"
     )
-    assert is_canonical(extracted.format(key="jsonb_extract_path_text(u.payload, ?)"), "postgres")
+    assert is_canonical(extracted.format(key="u.payload ->> 'title'"), "postgres")
     assert is_canonical(
-        extracted.format(key="cast(jsonb_extract_path_text(u.payload, ?) as decimal(18, 2))"),
-        "postgres",
+        extracted.format(key="cast(u.payload ->> 'price' as decimal(18, 2))"), "postgres"
     )
     assert is_canonical(extracted.format(key="json_value(u.payload, ?)"), "mariadb")
 
@@ -1531,20 +1486,18 @@ def test_locking_projection_encoding_binds_precede_the_arms() -> None:
 
 
 def test_locking_document_projection_keeps_coordinate_paths_and_bind_order() -> None:
-    coordinate = "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)"
+    coordinate = "cast(t0.payload ->> 'score' as bigint)"
     sql = _LOCKED_WRAP.replace(
         "t0.out_z, t0.id parallax_seek_0",
-        "t0.out_z, not t0.payload is null, t0.payload, "
-        f"t0.id parallax_seek_0, {coordinate} parallax_seek_1",
+        f"t0.out_z, t0.payload, t0.id parallax_seek_0, {coordinate} parallax_seek_1",
     ).replace("order by t0.id asc", f"order by t0.id asc, {coordinate} asc")
     facts = _facts(
-        document_aliases=frozenset({"payload"}),
         order_keys=(
             WrapOrderKey("parallax_seek_0", False, False, False),
             WrapOrderKey("parallax_seek_1", False, False, False, ("score",), "int64"),
         ),
         limit=2,
-        binds=("score", "score", 1, "score", 2, "score", "score", 2, "score", 2),
+        binds=(1, 2, 2, 2),
         lock_table="history",
         physical_identity=(("id", "id"), ("out_z", "out_z")),
     )
@@ -1553,7 +1506,7 @@ def test_locking_document_projection_keeps_coordinate_paths_and_bind_order() -> 
     assert wrapped_union_source(tree, "postgres", facts) is not None
     assert is_canonical(sql)
     for stale in (
-        sql.replace("not t0.payload is null, t0.payload", "not u.payload is null, u.payload", 1),
+        sql.replace("t0.out_z, t0.payload,", "t0.out_z, u.payload,", 1),
         sql.replace(coordinate, coordinate.replace("t0.payload", "u.payload"), 1),
     ):
         assert not is_canonical(stale)

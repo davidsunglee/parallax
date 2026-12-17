@@ -5,9 +5,20 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, cast
 
-from parallax.core.internal.base import STRING, InternalError, ManagedValue, NeutralType
+from parallax.core.internal.base import (
+    STRING,
+    InternalError,
+    Json,
+    ManagedValue,
+    NeutralType,
+    StructuredDocument,
+)
 from parallax.core.internal.dialect import ArrayBind, Dialect, ScalarResult
-from parallax.core.internal.document_codec import comparison_text, is_text_compared
+from parallax.core.internal.document_codec import (
+    comparison_text,
+    encode_candidate,
+    is_text_compared,
+)
 from parallax.core.internal.inheritance import InheritanceFacet, root_metadata
 from parallax.core.internal.metamodel import (
     AttributeMetadata,
@@ -23,6 +34,7 @@ from parallax.core.internal.predicate._execution_values import (
     ExecutionValueSources,
 )
 from parallax.core.internal.predicate._resolved import (
+    CURRENT,
     CurrentObject,
     DeferredKeySet,
     ResolvedAnd,
@@ -50,11 +62,13 @@ from parallax.core.internal.sql_gen._context import (
     SQL_GENERATION_FAILED,
     AffixForm,
     ComparisonTextForm,
+    ContainmentCandidateForm,
     ExecutionValueForm,
     MembershipForm,
     StatementBuilder,
     affix_form,
     comparison_text_form,
+    containment_candidate_form,
     gathered_keys_form,
     managed_operand_form,
     membership_form,
@@ -477,7 +491,8 @@ def _render(
                 for index, operand in enumerate(operands)
             )
         case ResolvedNot(operand=operand):
-            return f"not {_whole(operand, plan, lexical, (*path, 0), scope)}"
+            with scope.ctx.negated():
+                return f"not {_whole(operand, plan, lexical, (*path, 0), scope)}"
         case ResolvedGroup(operand=operand):
             return f"({_term(operand, plan, lexical, (*path, 0), scope)})"
         case (
@@ -922,7 +937,8 @@ def affix_needs_escape(value: str) -> bool:
 
 
 def prepared_operand(form: ExecutionValueForm, value: object) -> object:
-    """The bind an authored operand ``value`` takes under ``form``."""
+    """The bind an authored operand ``value`` takes under ``form``; a
+    containment candidate's ``value`` is the tuple of its consecutive operands."""
     match form:
         case ComparisonTextForm(neutral_type=neutral_type):
             return comparison_text(neutral_type, value)
@@ -938,6 +954,16 @@ def prepared_operand(form: ExecutionValueForm, value: object) -> object:
             return ArrayBind(neutral_type, list(cast("tuple[object, ...]", value)))
         case MembershipForm():
             return list(cast("tuple[object, ...]", value))
+        case ContainmentCandidateForm(leaves=leaves):
+            values = cast("tuple[object, ...]", value)
+            return StructuredDocument(
+                [
+                    encode_candidate(
+                        (path, neutral_type, element)
+                        for (path, neutral_type), element in zip(leaves, values, strict=True)
+                    )
+                ]
+            )
         case _:
             return value
 
@@ -1257,11 +1283,12 @@ def _candidate_exists(
         joins = render_shared_sources(plan, operand_scope, branch_scope)
         source = f"{source} {joins}" if joins else source
         operand = plan.lexical_scopes[operand_scope]
-        interior = (
-            _counterexample(operand.predicate, plan, operand, (), branch_scope)
-            if counterexample
-            else _conjunct(operand.predicate, plan, operand, (), branch_scope)
-        )
+        with scope.ctx.unknown_as_false():
+            interior = (
+                _counterexample(operand.predicate, plan, operand, (), branch_scope)
+                if counterexample
+                else _conjunct(operand.predicate, plan, operand, (), branch_scope)
+            )
     where_sql = _candidate_where(relationship, branch_scope, rendered, interior, sources=sources)
     return f"exists (select 1 from {source} where {where_sql})"
 
@@ -1345,32 +1372,138 @@ def _quantify(
             counterexample=quantifier.kind == "all",
             sources=lexical.execution_value_sources,
         )
+    if quantifier.kind != "all" and quantifier.where is not None:
+        contained = _containment(quantifier.where, collection, lexical, (*path, 0), scope)
+        if contained is not None:
+            if quantifier.kind == "none":
+                return f"not coalesce({contained}, false)"
+            return f"coalesce({contained}, false)" if scope.ctx.unknown_observable else contained
     if isinstance(collection, ScalarCollection):
-        guard = _scalar_array_guard(collection.member, scope)
+        document, segments = _scalar_carrier(collection.member, scope)
         element: PredicateScope = ScalarElementScope(
             ctx=scope.ctx, member=collection.member, alias=scope.ctx.next_alias()
         )
     else:
-        guard = _occurrence_array_guard(collection, scope)
+        document, segments = _occurrence_carrier(collection, scope)
         element = ValueObjectElementScope(
             ctx=scope.ctx, container=collection, alias=scope.ctx.next_alias()
         )
+    guard, binds = scope.dialect.array_guard(document, segments)
+    scope.ctx.bind_framework_all(binds)
     inner = f"select 1 from jsonb_array_elements({guard}) {element.alias}"
     where = quantifier.where
     body = (*path, 0)
-    if quantifier.kind == "all":
-        assert where is not None
-        return f"not exists ({inner} where {_counterexample(where, plan, lexical, body, element)})"
-    if where is not None:
-        interior = _render(where, plan, lexical, body, element)
-        if interior:
-            inner = f"{inner} where {interior}"
+    with scope.ctx.unknown_as_false():
+        if quantifier.kind == "all":
+            assert where is not None
+            counterexample = _counterexample(where, plan, lexical, body, element)
+            return f"not exists ({inner} where {counterexample})"
+        if where is not None:
+            interior = _render(where, plan, lexical, body, element)
+            if interior:
+                inner = f"{inner} where {interior}"
     keyword = "not exists" if quantifier.kind == "none" else "exists"
     return f"{keyword} ({inner})"
 
 
-def _scalar_array_guard(member: ResolvedPredicateMember, scope: PredicateScope) -> str:
-    """The guarded array a scalar collection's elements are unnested from."""
+def _containment(
+    where: ResolvedPredicate,
+    collection: OccurrenceMetadata | ScalarCollection,
+    lexical: _LexicalScopePlan,
+    body: _PredicatePath,
+    scope: PredicateScope,
+) -> str | None:
+    """Whether some element of ``collection`` contains the candidate ``where``
+    describes, or ``None`` where ``where`` is not equalities alone, one per
+    element-relative path (`m-dialect` *Scope of containment*).
+
+    The answer is unknown where the array is missing, so a caller negating it,
+    or rendering it where unknown is observable, coalesces it to false.
+    """
+    equalities = _candidate_equalities(where, collection, body)
+    if equalities is None:
+        return None
+    if isinstance(collection, ScalarCollection):
+        document, segments = _scalar_carrier(collection.member, scope)
+    else:
+        document, segments = _occurrence_carrier(collection, scope)
+    contained, binds = scope.dialect.containment(document, segments)
+    scope.ctx.bind_structural_all(binds)
+    sources = lexical.execution_value_sources
+    if sources is None:
+        candidate = encode_candidate(
+            (leaf, comparison.member.type, comparison.value) for leaf, comparison, _ in equalities
+        )
+        scope.ctx.bind_document(StructuredDocument([candidate]))
+        return contained
+    first = sources.operand(equalities[0][2])
+    match first:
+        case ("predicate", ordinal) if all(
+            sources.operand(at) == ("predicate", ordinal + index)
+            for index, (_, _, at) in enumerate(equalities)
+        ):
+            pass
+        case _:  # pragma: no cover - a conjunction's operands are consecutive in canonical order
+            raise InternalError(
+                SQL_GENERATION_FAILED, "a containment candidate's operands are not consecutive"
+            )
+    form = containment_candidate_form(
+        tuple((leaf, comparison.member.type) for leaf, comparison, _ in equalities)
+    )
+    scope.ctx.bind_deferred(first, form)
+    return contained
+
+
+def _candidate_equalities(
+    where: ResolvedPredicate,
+    collection: OccurrenceMetadata | ScalarCollection,
+    body: _PredicatePath,
+) -> tuple[tuple[tuple[str, ...], ResolvedComparison, _PredicatePath], ...] | None:
+    """Each equality of ``where`` with the element-relative path it constrains
+    and its own occurrence path, or ``None`` where ``where`` is anything else
+    or constrains a path twice."""
+    match where:
+        case ResolvedComparison():
+            operands: tuple[tuple[ResolvedPredicate, _PredicatePath], ...] = ((where, body),)
+        case ResolvedAnd(operands=conjuncts):
+            operands = tuple((operand, (*body, index)) for index, operand in enumerate(conjuncts))
+        case _:
+            return None
+    equalities: list[tuple[tuple[str, ...], ResolvedComparison, _PredicatePath]] = []
+    for operand, at in operands:
+        if (
+            not isinstance(operand, ResolvedComparison)
+            or operand.op != "eq"
+            or operand.framework
+            or isinstance(operand.member.type, Json)
+        ):
+            return None
+        leaf = _candidate_leaf(operand, collection)
+        if leaf is None:
+            return None
+        equalities.append((leaf, operand, at))
+    if len({leaf for leaf, _, _ in equalities}) != len(equalities):
+        return None
+    return tuple(equalities)
+
+
+def _candidate_leaf(
+    comparison: ResolvedComparison, collection: OccurrenceMetadata | ScalarCollection
+) -> tuple[str, ...] | None:
+    """The element-relative path ``comparison`` constrains, ``()`` for a scalar
+    element itself, or ``None`` where it reads anything but the element."""
+    member = comparison.member
+    if isinstance(collection, ScalarCollection):
+        return () if isinstance(comparison.position, ScalarElement) else None
+    if comparison.position is not CURRENT or isinstance(member, AttributeMetadata):
+        return None
+    return (*_relative_path(member.identity.value_object.path, collection), member.identity.name)
+
+
+def _scalar_carrier(
+    member: ResolvedPredicateMember, scope: PredicateScope
+) -> tuple[str, tuple[str, ...]]:
+    """The rendered document carrying a scalar collection and the path reaching it."""
     if isinstance(scope, ScalarElementScope):  # pragma: no cover - validated scopes
         raise InternalError(SQL_GENERATION_FAILED, "a scalar element holds no collection")
     if isinstance(member, AttributeMetadata):
@@ -1380,30 +1513,16 @@ def _scalar_array_guard(member: ResolvedPredicateMember, scope: PredicateScope) 
             )
         placement = scope.layout.placement(member.identity)
         if isinstance(placement, DocumentPath):
-            document, segments = scope.own_column(placement.slot.column.name), placement.path
-        else:
-            document, segments = scope.own_column(scope.slot_column(member.identity)), ()
-    elif isinstance(scope, EntityRowScope):
+            return scope.own_column(placement.slot.column.name), placement.path
+        return scope.own_column(scope.slot_column(member.identity)), ()
+    if isinstance(scope, EntityRowScope):
         vo, path = _resolved_vo_path(member, scope)
         document, prefix = scope.document_root(vo)
-        segments = (*prefix, *path)
-    else:
-        document = scope.element_reference()
-        segments = (
-            *_relative_path(member.identity.value_object.path, scope.container),
-            member.identity.name,
-        )
-    guard, binds = scope.dialect.array_guard(document, segments)
-    scope.ctx.bind_framework_all(binds)
-    return guard
-
-
-def _occurrence_array_guard(occurrence: OccurrenceMetadata, scope: PredicateScope) -> str:
-    """The guarded array a ``many`` Value Object's elements are unnested from."""
-    document, segments = _occurrence_carrier(occurrence, scope)
-    guard, binds = scope.dialect.array_guard(document, segments)
-    scope.ctx.bind_framework_all(binds)
-    return guard
+        return document, (*prefix, *path)
+    return scope.element_reference(), (
+        *_relative_path(member.identity.value_object.path, scope.container),
+        member.identity.name,
+    )
 
 
 def _occurrence_carrier(
@@ -1759,7 +1878,9 @@ def _owner_results(
     cells = [row.own_column(key) for key in keys]
     for cell, name in zip(results.cells, names, strict=True):
         cell_plan = plan.lexical_scopes[cell.scope_id]
-        cells.append(f"{_render(cell_plan.predicate, plan, cell_plan, (), row)} {name}")
+        # A missing cell reads as the quantifier's empty answer where it is read.
+        with ctx.unknown_as_false():
+            cells.append(f"{_render(cell_plan.predicate, plan, cell_plan, (), row)} {name}")
     alias = owner.next_alias()
     relation = ctx.next_relation_alias()
     ctx.record_owner_results_binding(ref, alias=relation, columns=tuple(names))

@@ -41,13 +41,7 @@ from parallax.core import (
 )
 from parallax.core._execution import _read_pipeline as read_pipeline_module
 from parallax.core._execution._retention import ReadEvidenceContext
-from parallax.core.internal.base import (
-    SQL_NULL,
-    DocumentValue,
-    FrozenMap,
-    StructuredDocument,
-    UsageError,
-)
+from parallax.core.internal.base import DocumentValue, FrozenMap, StructuredDocument, UsageError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.planned_step import TemporalObservation
@@ -486,7 +480,7 @@ def _branch_row(*, address: dict[str, object] | None) -> MappingRow:
         "thru_z": INFINITY_INSTANT,
         "in_z": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
         "out_z": INFINITY_INSTANT,
-        "address": SQL_NULL if address is None else StructuredDocument(cast("Any", address)),
+        "address": None if address is None else StructuredDocument(cast("Any", address)),
     }
 
 
@@ -926,7 +920,7 @@ def _branch_milestone_row(*, from_z: dt.datetime, in_z: dt.datetime) -> MappingR
         "thru_z": INFINITY_INSTANT,
         "in_z": in_z,
         "out_z": INFINITY_INSTANT,
-        "address": SQL_NULL,
+        "address": None,
     }
 
 

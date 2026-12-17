@@ -8,7 +8,6 @@ from typing import Any, Final, cast
 import pytest
 
 from parallax.conformance.story_models import ORDERS_MODEL
-from parallax.core.internal.base import SQL_NULL
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.metamodel import RelationshipIdentity
@@ -71,7 +70,7 @@ def _encoded_order(key: str | None, name: str = "Ada", badge: str = "0f") -> dic
         "id": int(key) if key is not None else None,
         "name": name,
         "badge_hex": badge,
-        "address": SQL_NULL,
+        "address": None,
     }
 
 
@@ -115,7 +114,7 @@ def test_separate_roots_may_store_unequal_witnesses_for_one_logical_key() -> Non
 
 def test_keyless_occurrences_are_judged_only_when_their_root_is_requested() -> None:
     with recorded_conversion_dependencies() as calls:
-        page = encoded_identity_page((None, "0e", SQL_NULL), (None, "0f", SQL_NULL))
+        page = encoded_identity_page((None, "0e", None), (None, "0f", None))
         assert calls.decoded == []
         assert page_rows(cast("Any", page)).roots == (0, 1)
 

@@ -25,8 +25,8 @@ when:
       note: observe subscriber 1 (version 1) inside the SAME unit of work as the write below
       statements:
         - sql:
-            postgres: select t0.id, t0.version, not t0.address is null, t0.address from px.subscriber t0 where t0.id = ?
-            mariadb: select t0.id, t0.version, not t0.address is null, t0.address from px.subscriber t0 where t0.id = ?
+            postgres: select t0.id, t0.version, t0.address from px.subscriber t0 where t0.id = ?
+            mariadb: select t0.id, t0.version, t0.address from px.subscriber t0 where t0.id = ?
           binds: [1]
       expectRows:
         - id: 1
