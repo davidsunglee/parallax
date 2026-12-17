@@ -8,8 +8,8 @@ mod common;
 use common::{AppError, adapter, failure, log_writes, logged_writes};
 use parallax::prelude::*;
 use parallax::{
-    Database, ErrorKind, Numeric, PathStep, RejectedValue, ScopedDatabase, TypedQuery, Value, Wire,
-    WireField,
+    Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue, ScopedDatabase, TypedQuery,
+    Value, Wire, WireField,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -409,7 +409,7 @@ async fn a_checked_read_reports_each_invalid_field_of_a_shared_document_at_its_p
             (
                 "stored-data-leaf-undecodable",
                 "displayName",
-                vec![field("displayName")],
+                vec![],
                 Some(RejectedValue::Json("5"))
             ),
             (
@@ -429,6 +429,65 @@ async fn a_checked_read_reports_each_invalid_field_of_a_shared_document_at_its_p
     assert_eq!(
         failure(db.find(Traveler::all()).await),
         (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_read_reports_a_missing_or_null_scalar_of_a_shared_document_as_its_null() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        tx.insert(dagny()).await?;
+        tx.insert(Traveler { id: 7, ..dagny() }).await.map(drop)
+    })
+    .await
+    .unwrap();
+    database
+        .query(
+            "update px.travelers set payload = payload - 'displayName' where id = 6; \
+             update px.travelers set payload = payload || '{\"displayName\": null}' where id = 7",
+        )
+        .await;
+    let checked = db
+        .find(Traveler::all().order_by(|t| t.id.asc()))
+        .checked()
+        .await
+        .unwrap();
+    let invalid: Vec<_> = (0..2)
+        .map(|root| checked.get(root).unwrap().unwrap_err())
+        .collect();
+    let found: Vec<_> = invalid
+        .iter()
+        .flat_map(InvalidRoot::issues)
+        .map(|issue| {
+            (
+                issue.code(),
+                issue.field().unwrap(),
+                issue.path().to_vec(),
+                issue.rejected_value(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "stored-data-attribute-null",
+                "displayName",
+                vec![],
+                Some(RejectedValue::MissingField)
+            ),
+            (
+                "stored-data-attribute-null",
+                "displayName",
+                vec![],
+                Some(RejectedValue::Scalar(&Value::Null))
+            ),
+        ]
+    );
+    assert_eq!(
+        failure(db.find(Traveler::all()).await),
+        (ErrorKind::InvalidData, "stored-data-attribute-null")
     );
 }
 

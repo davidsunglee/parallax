@@ -283,24 +283,20 @@ pub(super) fn differing<'m>(
     let entity = model.entity_by_id(concrete(left));
     let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);
     let compared = unlike.map_or(entity.field_count(), |_| 0);
-    let value = |location: RowLocation, field| {
+    let values = |location: RowLocation| {
         rows(location)
-            .stored_value(model, location.row as usize, field)
+            .stored_values(model, location.row as usize)
             .map_err(cell_refusal)
     };
-    unlike
-        .into_iter()
-        .map(Ok)
-        .chain(
-            (0..compared)
-                .map(FieldPosition::new)
-                .map(|field| {
-                    let same = same_stored(&value(left, field)?, &value(right, field)?);
-                    Ok((!same).then(|| entity.field_at(field).name()))
-                })
-                .filter_map(Result::transpose),
-        )
-        .collect()
+    let (left, right) = (values(left)?, values(right)?);
+    let fields = left
+        .iter()
+        .zip(&right)
+        .take(compared)
+        .enumerate()
+        .filter(|(_, (left, right))| !same_stored(left, right))
+        .map(|(field, _)| entity.field_at(FieldPosition::new(field)).name());
+    Ok(unlike.into_iter().chain(fields).collect())
 }
 
 /// Whether two stored values of one field are the same stored value: a
