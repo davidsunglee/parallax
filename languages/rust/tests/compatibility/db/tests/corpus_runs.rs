@@ -312,6 +312,8 @@ fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>) -> bool {
 
 /// Only child levels gather unordered key sets. Each stream page starts
 /// another root under the same pointer, distinguished by its page bound.
+/// A document bind compares by its members, whatever order it spells them
+/// in (`m-case-format`).
 fn normalize_child_binds(statements: Vec<Read>) -> Vec<Read> {
     let mut previous: Option<String> = None;
     statements
@@ -339,7 +341,7 @@ fn normalize_child_binds(statements: Vec<Read>) -> Vec<Read> {
                 ),
                 binds => binds,
             };
-            (pointer, purpose, sql, binds)
+            (pointer, purpose, sql, canonical(&binds))
         })
         .collect()
 }
@@ -939,7 +941,7 @@ fn the_layout_candidate_runs_its_withheld_cases_as_they_state() {
 
 /// The cases [`the_layout_candidate_runs_its_withheld_cases_as_they_state`]
 /// grades.
-const LAYOUT_CASES: [&str; 14] = [
+const LAYOUT_CASES: [&str; 26] = [
     "m-inheritance-123-document-layout-tph-broad-read",
     "m-inheritance-125-document-layout-tph-partial-applicability",
     "m-inheritance-126-document-layout-tpcs-union-read",
@@ -954,6 +956,18 @@ const LAYOUT_CASES: [&str; 14] = [
     "m-storage-layout-036-scalar-collection-read-layout-twin-document",
     "m-storage-layout-039-scalar-collection-classified-read-layout-twin-columns",
     "m-storage-layout-040-scalar-collection-classified-read-layout-twin-document",
+    "m-unit-work-074-transaction-time-only-target-amendments-share-a-read-layout-twin-columns",
+    "m-unit-work-075-transaction-time-only-target-amendments-share-a-read-layout-twin-document",
+    "m-unit-work-076-locking-transaction-time-only-target-amendments-group-at-the-flush-layout-twin-columns",
+    "m-unit-work-077-locking-transaction-time-only-target-amendments-group-at-the-flush-layout-twin-document",
+    "m-unit-work-080-each-temporal-shapes-target-writes-share-a-span-of-their-own-layout-twin-columns",
+    "m-unit-work-081-each-temporal-shapes-target-writes-share-a-span-of-their-own-layout-twin-document",
+    "m-unit-work-084-transaction-time-only-target-terminations-close-unread-in-one-statement-layout-twin-columns",
+    "m-unit-work-085-transaction-time-only-target-terminations-close-unread-in-one-statement-layout-twin-document",
+    "m-unit-work-086-a-stale-or-missing-start-fails-its-terminations-group-layout-twin-columns",
+    "m-unit-work-087-a-stale-or-missing-start-fails-its-terminations-group-layout-twin-document",
+    "m-unit-work-088-locking-transaction-time-only-target-terminations-group-at-the-flush-layout-twin-columns",
+    "m-unit-work-089-locking-transaction-time-only-target-terminations-group-at-the-flush-layout-twin-document",
 ];
 
 /// A replay of the case whose file name starts with `prefix`, reporting
