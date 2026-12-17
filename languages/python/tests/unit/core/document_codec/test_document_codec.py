@@ -58,6 +58,7 @@ from parallax.core.internal.document_codec import (
     apply_prepared_patches,
     assigned_members,
     comparison_text,
+    encode_candidate,
     encode_leaf,
     encode_occurrence,
     entity_member_plan,
@@ -550,6 +551,44 @@ def test_a_retained_value_carries_nothing_where_every_key_is_declared() -> None:
         None,
     )
     assert plan.retained_value(None) == (None, (), None)
+
+
+@pytest.mark.parametrize(
+    ("multiplicity", "stored"),
+    [
+        (Multiplicity.ONE, {"flag": True, "unknown": 1}),
+        (Multiplicity.ONE, {"origin": {"city": "Oslo", "unknown": 2}}),
+        (Multiplicity.ONE, {"entries": [{"kind": "a"}, {"kind": "b", "unknown": 3}]}),
+        (Multiplicity.ONE, {"flag": None, "origin": {"city": "Oslo"}, "entries": [{"kind": "a"}]}),
+        (Multiplicity.ONE, {"origin": "not an object", "entries": "not an array"}),
+        (Multiplicity.ONE, [{"unknown": 1}]),
+        (Multiplicity.MANY, [{"flag": True}, {"entries": [{"kind": "a", "unknown": 4}]}]),
+        (Multiplicity.MANY, [{"flag": True}, "not an object"]),
+        (Multiplicity.MANY, {"unknown": 1}),
+    ],
+    ids=[
+        "top",
+        "nested-one",
+        "nested-many",
+        "declared",
+        "wrong-kind-members",
+        "wrong-kind-one",
+        "many-element",
+        "declared-many",
+        "wrong-kind-many",
+    ],
+)
+def test_the_unclassified_walk_finds_the_undeclared_keys_retained_decoding_finds(
+    multiplicity: Multiplicity, stored: DocumentValue
+) -> None:
+    plan = MemberDecodePlan(OccurrenceDefinition("profile", multiplicity, True, _SHAPE))
+    _value, _findings, retained = plan.retained_value(StructuredDocument(stored))
+    assert plan.undeclared_document(StructuredDocument(stored)) == retained
+
+
+def test_a_scalar_member_holds_no_undeclared_document() -> None:
+    plan = MemberDecodePlan(ScalarDefinition("profile", JSON, True))
+    assert plan.undeclared_document(StructuredDocument({"unknown": 1})) is None
 
 
 def test_top_level_occurrence_classification_uses_the_sql_null_aware_carrier() -> None:
@@ -1346,8 +1385,16 @@ def test_documents_differing_in_any_persisted_content_are_unequal(
         ({"entries": None}, {"entries": []}),
         ({"entries": [{"kind": "a", "price": None}]}, {"entries": [{"kind": "a"}]}),
         ({"unknown": {"x": None}}, {"unknown": {"x": None}}),
+        ({"origin": "x", "entries": "y"}, {"origin": "x", "entries": "y"}),
     ],
-    ids=["null-missing", "nested-null-missing", "null-many", "element-null-missing", "undeclared"],
+    ids=[
+        "null-missing",
+        "nested-null-missing",
+        "null-many",
+        "element-null-missing",
+        "undeclared",
+        "wrong-kind",
+    ],
 )
 def test_declared_members_compare_by_value_under_a_shape(left: object, right: object) -> None:
     assert persisted_document_equal(left, right, _SHAPE)
@@ -1362,12 +1409,29 @@ def test_declared_members_compare_by_value_under_a_shape(left: object, right: ob
         ({"entries": [{"kind": "a", "x": 1}]}, {"entries": [{"kind": "a", "x": 2}]}),
         ({"origin": None}, {"origin": {}}),
         ({"flag": False}, {}),
+        ({"origin": "x"}, {"origin": {}}),
+        ({"entries": "x"}, {"entries": []}),
     ],
-    ids=["undeclared-presence", "nested-undeclared", "element-undeclared", "one-empty", "value"],
+    ids=[
+        "undeclared-presence",
+        "nested-undeclared",
+        "element-undeclared",
+        "one-empty",
+        "value",
+        "one-wrong-kind",
+        "many-wrong-kind",
+    ],
 )
 def test_undeclared_keys_and_values_still_differ_under_a_shape(left: object, right: object) -> None:
     assert not persisted_document_equal(left, right, _SHAPE)
     assert not persisted_document_equal(right, left, _SHAPE)
+
+
+def test_a_containment_candidate_nests_each_leaf_at_its_path() -> None:
+    assert encode_candidate(
+        [(("geo", "country"), STRING, "SE"), (("geo", "zone"), INT32, 2), (("kind",), STRING, "a")]
+    ) == {"geo": {"country": "SE", "zone": 2}, "kind": "a"}
+    assert encode_candidate([((), STRING, "a")]) == "a"
 
 
 def test_an_occurrence_column_compares_under_its_occurrence() -> None:
