@@ -1823,6 +1823,7 @@
             "storage-layout-column-collision",
             "storage-layout-document-member-column-override",
             "storage-layout-index-over-document-member",
+            "value-object-nesting-too-deep",
             "binding-syntax-invalid",
             "binding-value-invalid",
             "binding-field-unknown",

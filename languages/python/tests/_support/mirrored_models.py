@@ -989,6 +989,11 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "no mirror authored; it composes the nested Value Object tree the mirrored `customer` "
             "and `supplier` prove with the optimistic-lock version `account` proves"
         ),
+        "value-object-depth-limit": (
+            "no mirror authored; its one occurrence repeats the nested declaration the mirrored "
+            "`customer` proves, and its depth is the formation limit the Value Object rule "
+            "tests and the depth-limit cases grade"
+        ),
         "vehicle": (
             "no mirror authored; it composes the mirrored `payment`'s table-per-hierarchy with "
             "the root-owned optimistic-lock version `account` proves"

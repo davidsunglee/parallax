@@ -1,6 +1,8 @@
 use parallax::prelude::*;
 use parallax::{BuildError, DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
-use parallax_descriptor::{DriftError, LoadError, check_drift, from_yaml, to_yaml};
+use parallax_descriptor::{
+    DriftError, LoadError, check_drift, from_json, from_yaml, to_json, to_yaml,
+};
 #[expect(
     dead_code,
     reason = "the tests form models from these declarations and build no object"
@@ -541,5 +543,129 @@ entity:
             "storage-layout-document-member-column-override",
             vec!["Trip".to_owned()]
         )]
+    );
+}
+
+/// Declares a chain of value objects in which each holds the next as `next`
+/// and the last holds `$field: $type`.
+macro_rules! chain {
+    ($field:ident: $type:ty; $last:ident) => {
+        #[derive(ValueObject)]
+        pub struct $last {
+            pub $field: $type,
+        }
+    };
+    ($field:ident: $type:ty; $outer:ident $inner:ident $($rest:ident)*) => {
+        #[derive(ValueObject)]
+        pub struct $outer {
+            pub next: $inner,
+        }
+        chain!($field: $type; $inner $($rest)*);
+    };
+}
+
+chain!(floor: String;
+    Level01 Level02 Level03 Level04 Level05 Level06 Level07 Level08
+    Level09 Level10 Level11 Level12 Level13 Level14 Level15 Level16
+    Level17 Level18 Level19 Level20 Level21 Level22 Level23 Level24
+    Level25 Level26 Level27 Level28 Level29 Level30 Level31 Level32);
+
+#[derive(Entity)]
+#[parallax(namespace = "parallax.compatibility", table = "burrow")]
+pub struct Burrow {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub tunnel: Level01,
+}
+
+#[test]
+fn a_derived_value_object_32_levels_deep_round_trips_its_descriptor_through_json_and_yaml() {
+    let compiled = TypedModel::builder()
+        .entity::<Burrow>()
+        .build()
+        .unwrap()
+        .domain_model()
+        .clone();
+    let shared = from_yaml(&corpus_model("value-object-depth-limit.yaml")).unwrap();
+    check_drift(&compiled, &shared).unwrap();
+    let from_yaml = from_yaml(&to_yaml(&compiled).unwrap()).unwrap();
+    let from_json = from_json(&to_json(&compiled).unwrap()).unwrap();
+    check_drift(&compiled, &from_yaml).unwrap();
+    check_drift(&compiled, &from_json).unwrap();
+}
+
+/// An occurrence `levels` deep, each level holding the next as `next`, as a
+/// JSON descriptor's value object.
+fn json_chain(name: &str, levels: usize) -> String {
+    let last = r#"{"name": "next", "attributes": [{"name": "floor", "type": "string"}]}"#;
+    let below = (2..levels).fold(last.to_owned(), |inner, _| {
+        format!(r#"{{"name": "next", "valueObjects": [{inner}]}}"#)
+    });
+    format!(r#"{{"name": "{name}", "valueObjects": [{below}]}}"#)
+}
+
+/// `Burrow.<occurrence>` followed by `count` `next` segments.
+fn nexts(occurrence: &str, count: usize) -> String {
+    format!("Burrow.{occurrence}{}", ".next".repeat(count))
+}
+
+#[test]
+fn formation_refuses_only_the_first_occurrence_past_32_levels_on_each_path() {
+    let descriptor = format!(
+        r#"{{"entity": {{"name": "Burrow", "table": "burrow",
+            "attributes": [{{"name": "id", "type": "int64", "primaryKey": true}}],
+            "valueObjects": [{}, {}]}}}}"#,
+        json_chain("tunnel", 40),
+        json_chain("shaft", 33),
+    );
+    let Err(LoadError::Model(issues)) = from_json(&descriptor) else {
+        panic!("formation refuses the descriptor");
+    };
+    assert_eq!(
+        spelled(&issues),
+        [
+            (
+                nexts("shaft", 32),
+                "value-object-nesting-too-deep",
+                Vec::new()
+            ),
+            (
+                nexts("tunnel", 32),
+                "value-object-nesting-too-deep",
+                Vec::new()
+            ),
+        ]
+    );
+}
+
+chain!(next: Vec<Ring01>;
+    Ring01 Ring02 Ring03 Ring04 Ring05 Ring06 Ring07 Ring08 Ring09 Ring10
+    Ring11 Ring12 Ring13 Ring14 Ring15 Ring16 Ring17 Ring18 Ring19 Ring20
+    Ring21 Ring22 Ring23 Ring24 Ring25 Ring26 Ring27 Ring28 Ring29 Ring30
+    Ring31 Ring32 Ring33 Ring34 Ring35 Ring36 Ring37 Ring38 Ring39 Ring40);
+
+#[derive(Entity)]
+#[parallax(table = "burrows")]
+pub struct Warren {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub ring: Ring01,
+}
+
+/// Forty types close their loop eight levels past the limit, so the walk
+/// reports the depth at level 33 and still reaches the cycle.
+#[test]
+fn formation_reports_a_cycle_longer_than_the_depth_limit() {
+    let at = |count: usize| format!("Warren.ring{}", ".next".repeat(count));
+    assert_eq!(
+        refused(TypedModel::builder().entity::<Warren>().build()),
+        [
+            (at(32), "value-object-nesting-too-deep", Vec::new()),
+            (
+                at(40),
+                "value-object-containment-cycle",
+                (0..40).map(at).collect()
+            ),
+        ]
     );
 }

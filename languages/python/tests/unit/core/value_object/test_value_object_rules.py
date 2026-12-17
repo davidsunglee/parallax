@@ -24,7 +24,12 @@ from parallax.core.internal.metamodel import (
 )
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.core.internal.value_object import RULE_SET
-from parallax.core.internal.value_object._rules import CONTAINMENT_CYCLE, EMPTY, MANY_NULLABLE
+from parallax.core.internal.value_object._rules import (
+    CONTAINMENT_CYCLE,
+    EMPTY,
+    MANY_NULLABLE,
+    NESTING_TOO_DEEP,
+)
 from tests.unit._metamodel_support import Declaration, accepted, identity, key, source
 
 _OWNER = identity("Customer")
@@ -251,6 +256,73 @@ def test_a_cycle_is_rejected_before_the_metadata_compiler_expands_it() -> None:
     with pytest.raises(MetamodelValidationError) as raised:
         form_metamodel(source(_owner(_occurrence("node", _self_containing()))))
     assert [issue.code for issue in raised.value.issues] == [CONTAINMENT_CYCLE]
+
+
+# --------------------------------------------------------------------------
+# value-object-nesting-too-deep.
+# --------------------------------------------------------------------------
+
+
+def _chain(levels: int) -> ValueObjectShapeDeclaration:
+    """A shape ``levels`` deep, each level holding the next as ``next``."""
+    shape = _leaf("floor")
+    for _ in range(levels - 1):
+        shape = ValueObjectShapeDeclaration(
+            key=ValueObjectShapeKey(),
+            value_objects=(NestedValueObjectOccurrenceDeclaration("next", shape),),
+        )
+    return shape
+
+
+def _nexts(count: int) -> tuple[str, ...]:
+    return ("next",) * count
+
+
+def test_an_occurrence_32_levels_deep_is_accepted() -> None:
+    assert _codes(_occurrence("tunnel", _chain(32))) == []
+
+
+def test_only_the_first_occurrence_past_the_limit_is_rejected() -> None:
+    (issue,) = _issues(_occurrence("tunnel", _chain(40)))
+    assert issue.code == NESTING_TOO_DEEP
+    assert issue.location == _at("tunnel", *_nexts(32))
+    assert issue.related == ()
+
+
+def test_each_path_past_the_limit_is_rejected_at_its_own_occurrence() -> None:
+    assert [
+        (issue.code, issue.location)
+        for issue in _issues(_occurrence("tunnel", _chain(33)), _occurrence("shaft", _chain(34)))
+    ] == [
+        (NESTING_TOO_DEEP, _at("tunnel", *_nexts(32))),
+        (NESTING_TOO_DEEP, _at("shaft", *_nexts(32))),
+    ]
+
+
+def test_a_cycle_longer_than_the_limit_is_still_rejected_as_a_cycle() -> None:
+    # Forty shapes, each holding the next and the last holding the first again,
+    # so the loop closes eight levels past the depth limit.
+    keys = [ValueObjectShapeKey() for _ in range(40)]
+    label = (ValueObjectAttributeDeclaration("label", type=STRING),)
+    shape = ValueObjectShapeDeclaration(
+        key=keys[-1],
+        attributes=label,
+        value_objects=(
+            NestedValueObjectOccurrenceDeclaration(
+                "next", ValueObjectShapeDeclaration(key=keys[0], attributes=label)
+            ),
+        ),
+    )
+    for shape_key in reversed(keys[:-1]):
+        shape = ValueObjectShapeDeclaration(
+            key=shape_key,
+            attributes=label,
+            value_objects=(NestedValueObjectOccurrenceDeclaration("next", shape),),
+        )
+    depth, cycle = _issues(_occurrence("ring", shape))
+    assert (depth.code, depth.location) == (NESTING_TOO_DEEP, _at("ring", *_nexts(32)))
+    assert (cycle.code, cycle.location) == (CONTAINMENT_CYCLE, _at("ring", *_nexts(40)))
+    assert cycle.related == tuple(_at("ring", *_nexts(count)) for count in range(40))
 
 
 # --------------------------------------------------------------------------

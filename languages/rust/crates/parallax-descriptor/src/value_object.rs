@@ -2,7 +2,7 @@
 //! writes each occurrence's whole shape where it occurs, and export writes
 //! it in full at every occurrence, however many share one declaration. Both
 //! walks follow the nesting, which the parser bounds for a document and an
-//! accepted model holds acyclic.
+//! accepted model holds acyclic and at most 32 levels deep.
 
 use std::borrow::Cow;
 

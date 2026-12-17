@@ -76,6 +76,7 @@ from .temporal_selection_validate import (
 )
 from .temporality import derive_temporal_structure
 from .unit_work_scenario import assert_unit_work_scenario
+from .value_object_formation import MODEL_REJECTED_RULES as VALUE_OBJECT_MODEL_REJECTED_RULES
 from .value_object_resolve import REJECTED_RULES, RejectionError
 from .write_plan import (
     assert_write_values,
@@ -106,6 +107,7 @@ ALL_REJECTED_RULES = (
     | PK_GEN_MODEL_REJECTED_RULES
     | MODEL_REJECTED_RULES
     | STORAGE_LAYOUT_MODEL_REJECTED_RULES
+    | VALUE_OBJECT_MODEL_REJECTED_RULES
     | RELATIONSHIP_MODEL_REJECTED_RULES
     | PREDICATE_REJECTED_RULES
     | WRITE_REJECTED_RULES

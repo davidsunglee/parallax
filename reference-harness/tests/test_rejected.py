@@ -28,6 +28,7 @@ from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_format_vocab_check import schema_rejected_rules
 from reference_harness.case_runner import ALL_REJECTED_RULES, run_case
 from reference_harness.database_binding import BINDING_REJECTED_RULES
+from reference_harness.formation import validate_formation
 from reference_harness.inheritance import (
     ABSTRACT_WRITE_TARGET,
     INHERITANCE_CONCRETE_SUBTYPE_WITH_CHILDREN,
@@ -73,6 +74,10 @@ from reference_harness.storage_layout import (
 )
 from reference_harness.storage_layout import STORAGE_LAYOUT_COLUMN_COLLISION
 from reference_harness.temporality import derive_temporal_structure
+from reference_harness.value_object_formation import (
+    MODEL_REJECTED_RULES as VALUE_OBJECT_MODEL_REJECTED_RULES,
+)
+from reference_harness.value_object_formation import VALUE_OBJECT_NESTING_TOO_DEEP
 from reference_harness.value_object_resolve import (
     BETWEEN_BOUNDS_INVERTED,
     FIND_ROOT_VALUE_OBJECT,
@@ -166,6 +171,7 @@ def test_model_negatives_use_closed_owner_vocabularies() -> None:
         | PK_GEN_MODEL_REJECTED_RULES
         | MODEL_REJECTED_RULES
         | STORAGE_LAYOUT_MODEL_REJECTED_RULES
+        | VALUE_OBJECT_MODEL_REJECTED_RULES
         | RELATIONSHIP_MODEL_REJECTED_RULES
         | BINDING_REJECTED_RULES
     )
@@ -178,6 +184,7 @@ def test_model_negatives_use_closed_owner_vocabularies() -> None:
     assert METAMODEL_MODEL_REJECTED_RULES <= used
     assert PK_GEN_MODEL_REJECTED_RULES <= used
     assert RELATIONSHIP_MODEL_REJECTED_RULES <= used
+    assert VALUE_OBJECT_MODEL_REJECTED_RULES <= used
 
 
 # --- the foundational temporal endpoint-name reservation (m-metamodel) ---------
@@ -2943,3 +2950,44 @@ def test_rejected_keyed_window_cannot_pass_as_an_assignment_refusal() -> None:
     )
     with pytest.raises(CaseFailure, match="takes no Valid-Time window"):
         run_case(case, None)
+
+
+# --- the Value Object nesting limit (m-value-object) ----------------------------
+
+
+def _chain(name: str, levels: int) -> dict[str, Any]:
+    """An occurrence ``levels`` deep, each level holding the next as ``next``."""
+    occurrence: dict[str, Any] = {
+        "name": "next",
+        "attributes": [{"name": "floor", "type": "string"}],
+    }
+    for _ in range(levels - 1):
+        occurrence = {"name": "next", "valueObjects": [occurrence]}
+    return {**occurrence, "name": name}
+
+
+def _burrow(*occurrences: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "name": "Burrow",
+            "table": "burrow",
+            "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+            "valueObjects": list(occurrences),
+        }
+    ]
+
+
+def test_an_occurrence_32_levels_deep_forms() -> None:
+    validate_formation(_burrow(_chain("tunnel", 32)))
+
+
+def test_only_the_first_occurrence_past_the_limit_is_refused() -> None:
+    with pytest.raises(RejectionError) as caught:
+        validate_formation(_burrow(_chain("tunnel", 40)))
+    assert caught.value.rule == VALUE_OBJECT_NESTING_TOO_DEEP
+    assert caught.value.detail.startswith(f"Burrow.tunnel{'.next' * 32} is nested 33 levels")
+
+
+def test_each_path_past_the_limit_is_its_own_refusal() -> None:
+    with pytest.raises(CaseFailure, match="formation cannot express all issues"):
+        validate_formation(_burrow(_chain("tunnel", 33), _chain("shaft", 33)))

@@ -1,0 +1,88 @@
+# One level past the limit: `tunnel` nests 33 levels deep, so its level-33
+# occurrence `tunnel.next…` (32 `next` segments) is refused as
+# `value-object-nesting-too-deep` before any SQL. m-value-object-081 is the same
+# chain one level shorter, which forms.
+model: models/value-object-depth-limit.yaml
+tags: [m-value-object, m-model-formation, m-descriptor, rejected, negative, slice-snapshot-1]
+shape: rejected
+when:
+  model:
+    entity:
+      name: Burrow
+      namespace: parallax.compatibility
+      table: burrow
+      attributes:
+        - name: id
+          type: int64
+          primaryKey: true
+      valueObjects:
+        - name: tunnel
+          valueObjects:
+            - name: next
+              valueObjects:
+                - name: next
+                  valueObjects:
+                    - name: next
+                      valueObjects:
+                        - name: next
+                          valueObjects:
+                            - name: next
+                              valueObjects:
+                                - name: next
+                                  valueObjects:
+                                    - name: next
+                                      valueObjects:
+                                        - name: next
+                                          valueObjects:
+                                            - name: next
+                                              valueObjects:
+                                                - name: next
+                                                  valueObjects:
+                                                    - name: next
+                                                      valueObjects:
+                                                        - name: next
+                                                          valueObjects:
+                                                            - name: next
+                                                              valueObjects:
+                                                                - name: next
+                                                                  valueObjects:
+                                                                    - name: next
+                                                                      valueObjects:
+                                                                        - name: next
+                                                                          valueObjects:
+                                                                            - name: next
+                                                                              valueObjects:
+                                                                                - name: next
+                                                                                  valueObjects:
+                                                                                    - name: next
+                                                                                      valueObjects:
+                                                                                        - name: next
+                                                                                          valueObjects:
+                                                                                            - name: next
+                                                                                              valueObjects:
+                                                                                                - name: next
+                                                                                                  valueObjects:
+                                                                                                    - name: next
+                                                                                                      valueObjects:
+                                                                                                        - name: next
+                                                                                                          valueObjects:
+                                                                                                            - name: next
+                                                                                                              valueObjects:
+                                                                                                                - name: next
+                                                                                                                  valueObjects:
+                                                                                                                    - name: next
+                                                                                                                      valueObjects:
+                                                                                                                        - name: next
+                                                                                                                          valueObjects:
+                                                                                                                            - name: next
+                                                                                                                              valueObjects:
+                                                                                                                                - name: next
+                                                                                                                                  valueObjects:
+                                                                                                                                    - name: next
+                                                                                                                                      valueObjects:
+                                                                                                                                        - name: next
+                                                                                                                                          attributes:
+                                                                                                                                            - name: floor
+                                                                                                                                              type: string
+then:
+  rejectedRule: value-object-nesting-too-deep

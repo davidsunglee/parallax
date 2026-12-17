@@ -1,0 +1,39 @@
+# Fixture rows for the depth-limit model (models/value-object-depth-limit.yaml).
+#
+# The one row fills every level of `tunnel`, so its stored document is 32 objects
+# deep with `floor` at the bottom.
+parallax.compatibility.Burrow:
+  - id: 1
+    tunnel:
+      next:
+        next:
+          next:
+            next:
+              next:
+                next:
+                  next:
+                    next:
+                      next:
+                        next:
+                          next:
+                            next:
+                              next:
+                                next:
+                                  next:
+                                    next:
+                                      next:
+                                        next:
+                                          next:
+                                            next:
+                                              next:
+                                                next:
+                                                  next:
+                                                    next:
+                                                      next:
+                                                        next:
+                                                          next:
+                                                            next:
+                                                              next:
+                                                                next:
+                                                                  next:
+                                                                    floor: bottom
