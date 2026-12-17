@@ -44,10 +44,10 @@ valid root's node is a stored value and may carry its ordinary Read Evidence.
 ## What a materialized value carries
 
 Build values from judged Entity State (`m-read-delivery`). Within a
-Value Object carry every conforming declared member under either Storage
-Layout: one with no value, whether its key is missing or holds JSON null,
-is carried as null (`m-document-codec` *Presence*). Values discard
-undeclared keys; only a write's retained state keeps them
+Value Object a conforming declared member has a value or none under
+either Storage Layout: a missing key and JSON null alike have none
+(`m-document-codec` *Presence*), and how a Typed or Wire value reports
+one follows below. Values discard undeclared keys; only a write's retained state keeps them
 (`m-planned-step` *Predecessor Row*).
 
 - Always carry `Many`. Omission, JSON null and `[]` share one empty

@@ -47,12 +47,10 @@ while mutating the shared payload is visible through both references.
 Installing carried state MUST NOT invoke an application assignment hook, so
 none can refuse or alter carried state.
 
-An edit preserves occurrence presence as well as member values. In particular,
-an unassigned Value Object member absent from the source remains absent from the
-result, while an authored null is present as null. `m-value-object` owns the
-absent-versus-null distinction and the rule that a `many` occurrence has no
-absent state; this module requires an edit to preserve those answers rather than
-restate their representation.
+An unassigned Value Object member with no value in the source has none in the
+result, whether the source left it out or authored null: `m-document-codec`
+*Presence* owns that single no-value state and the empty collection a `many`
+holds instead.
 
 ## Explicitly declared derived caches
 

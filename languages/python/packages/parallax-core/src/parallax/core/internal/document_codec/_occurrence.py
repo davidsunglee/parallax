@@ -30,9 +30,9 @@ def encode_occurrence[Encoded](
     build_object: Callable[[Iterable[tuple[str, Encoded]]], Encoded],
     build_array: Callable[[Iterable[Encoded]], Encoded],
 ) -> Encoded:
-    """Encode one occurrence directly into caller-owned final containers,
-    every declared member included: null where it holds no value, the empty
-    array for a ``many``."""
+    """Encode one occurrence directly into caller-owned final containers, as a
+    Wire Value Object: a member with no value has no key, and a ``many`` is
+    always present, as the empty array when it holds nothing."""
     if multiplicity is Multiplicity.MANY:
         return build_array(
             _encode_object(
@@ -72,8 +72,6 @@ def _encode_object[Encoded](
             if value is carrier.absent or value is None:
                 if member.multiplicity is Multiplicity.MANY:
                     yield member.name, build_array(())
-                else:
-                    yield member.name, cast("Encoded", None)
                 continue
             if isinstance(member, ScalarDefinition):
                 if member.multiplicity is Multiplicity.MANY:
