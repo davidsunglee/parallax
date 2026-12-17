@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{AppError, adapter, failure, log_writes, logged_writes};
+use common::{
+    AppError, adapter, drained_checked, failure, log_writes, logged_writes, store_literal,
+};
 use parallax::prelude::*;
 use parallax::{
     Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue, ScopedDatabase, TypedQuery,
@@ -599,6 +601,83 @@ async fn a_filter_and_a_sort_read_a_field_a_document_holds_where_it_is_stored() 
         .await
         .unwrap();
     assert_eq!(paid.id, 2);
+}
+
+/// The keys of the roots a checked stream of `query` delivers page by
+/// page, an invalid root as `None`, once the stream ends without error.
+async fn streamed<T: Entity>(
+    db: &ScopedDatabase,
+    query: TypedQuery<T>,
+    key: impl Fn(&T) -> i64,
+) -> Vec<Option<i64>> {
+    let (roots, ended) = drained_checked(&mut db.stream(query).page_size(1).checked()).await;
+    assert!(ended.is_none(), "{ended:?}");
+    roots
+        .iter()
+        .map(|root| root.as_ref().ok().map(|node| key(node)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_sorted_by_a_document_field_continues_past_a_root_it_cannot_decode() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        for (id, name) in [(1, "Bo"), (2, "Cy"), (3, "Di")] {
+            tx.insert(Traveler {
+                id,
+                display_name: name.to_owned(),
+                ..dagny()
+            })
+            .await?;
+        }
+        for (id, detail) in [(4, "10.25"), (5, "7.50"), (6, "8.00")] {
+            tx.insert(CashPayment {
+                payment: Payment { id, amount: 1 },
+                detail: detail.parse().unwrap(),
+            })
+            .await?;
+        }
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    store_literal(
+        &database,
+        "travelers",
+        "payload",
+        3,
+        "jsonb_set(payload, '{displayName}', '1')",
+    )
+    .await;
+    store_literal(
+        &database,
+        "payments",
+        "payload",
+        4,
+        r#"jsonb_set(payload, '{detail}', '"1.500"')"#,
+    )
+    .await;
+    assert_eq!(
+        streamed(
+            &db,
+            Traveler::all().order_by(|t| t.display_name.asc()),
+            |traveler| traveler.id
+        )
+        .await,
+        [None, Some(1), Some(2)],
+        "the number 1, read as text, sorts first"
+    );
+    assert_eq!(
+        streamed(
+            &db,
+            CashPayment::all().order_by(|c| c.detail.asc()),
+            |cash| cash.payment.id
+        )
+        .await,
+        [None, Some(5), Some(6)],
+        "1.500 casts to 1.50, the smallest amount, and no decoding admits it"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
