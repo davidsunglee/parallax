@@ -3,7 +3,10 @@
 use parallax_yaml_json::{JsonValue, Mapping};
 
 /// `value` as a comparison reads it: every mapping's entries in key order,
-/// since a mapping's equality ignores the order its keys are written in.
+/// since a mapping's equality ignores the order its keys are written in,
+/// and every integral float but negative zero as its integer, since a
+/// float position's canonical comparison reads `8` and `8.0` alike and
+/// tells `-0.0` from `0`.
 pub fn canonical(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Mapping(mapping) => {
@@ -15,8 +18,19 @@ pub fn canonical(value: &JsonValue) -> JsonValue {
             JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
         }
         JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(canonical).collect()),
+        JsonValue::Float(float) => integral(float.to_f64()).map_or_else(
+            || value.clone(),
+            |integer| JsonValue::Integer(integer.into()),
+        ),
         other => other.clone(),
     }
+}
+
+/// The integer `value` is, where it is one other than negative zero: the
+/// shortest text spelling it spells an integer.
+fn integral(value: f64) -> Option<i64> {
+    let integer: i64 = value.to_string().parse().ok()?;
+    (integer != 0 || value.is_sign_positive()).then_some(integer)
 }
 
 pub fn rejection(value: &JsonValue) -> Option<(&'static str, JsonValue)> {
