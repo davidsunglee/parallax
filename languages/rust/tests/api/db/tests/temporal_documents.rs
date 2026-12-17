@@ -70,6 +70,16 @@ pub struct Vendor {
     pub address: Address,
 }
 
+/// A bitemporal entity under the document layout whose every field is
+/// stored in a column of its own, so its shared document holds no field.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "kiosks", temporality = bitemporal)]
+#[parallax(storage(document(column = "payload")))]
+pub struct Kiosk {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
 fn binding() -> PostgresBinding {
     PostgresBinding::default().default_schema("px")
 }
@@ -80,6 +90,7 @@ fn model() -> TypedModel {
         .entity::<Store>()
         .entity::<Supplier>()
         .entity::<Vendor>()
+        .entity::<Kiosk>()
         .build()
         .unwrap()
 }
@@ -169,7 +180,7 @@ async fn current(
     (id, column): (i64, &str),
     extra: &str,
 ) -> Vec<String> {
-    let valid = if table == "suppliers" || table == "vendors" {
+    let valid = if ["suppliers", "vendors", "kiosks"].contains(&table) {
         "from_z"
     } else {
         "in_z"
@@ -545,4 +556,53 @@ async fn a_reinsertion_after_a_termination_starts_from_its_own_payload() {
             .await
         )]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_document_holding_no_field_carries_its_undeclared_keys_into_each_residual() {
+    let database = database().await;
+    database
+        .query(
+            "insert into px.kiosks (id, payload, from_z, thru_z, in_z, out_z) values \
+             (1, '{\"legacy\": 7}', '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity'), \
+             (2, '{\"legacy\": 7}', '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity'), \
+             (3, '{\"legacy\": 7}', '2024-01-01Z', 'infinity', '2024-01-01Z', 'infinity')",
+        )
+        .await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let kiosk = tx
+            .find(Kiosk::filter(|k| k.id.eq(1)).valid_time(AsOf(month(3))))
+            .one()
+            .await?;
+        tx.terminate(&kiosk).until(month(5)).await?;
+        let kiosk = tx
+            .find(
+                Wire::query("Kiosk")
+                    .eq("id", 2_i64)
+                    .valid_time(AsOf(month(3))),
+            )
+            .one()
+            .await?;
+        tx.terminate(&kiosk).until(month(5)).await?;
+        tx.terminate(Kiosk::if_tx_start(3, month(1)))
+            .valid_from(month(3))
+            .until(month(5))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let legacy = jsonb(&database, r#"{"legacy": 7}"#).await;
+    let window = "(from_z at time zone 'UTC')::date, (thru_z at time zone 'UTC')::date";
+    for id in [1, 2, 3] {
+        assert_eq!(
+            current(&database, "kiosks", (id, "payload"), window).await,
+            [
+                format!("{legacy} 2024-01-01 2024-03-01"),
+                format!("{legacy} 2024-05-01 infinity"),
+            ],
+            "kiosk {id}"
+        );
+    }
 }

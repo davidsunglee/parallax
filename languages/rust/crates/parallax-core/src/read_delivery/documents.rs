@@ -26,7 +26,7 @@ pub(super) enum InvalidDocument {
 /// and the keys no field declares at its root.
 pub(super) struct SharedValues {
     values: Box<[Option<FieldValue>]>,
-    pub(super) undeclared: Option<Box<UndeclaredKeys>>,
+    undeclared: Option<Box<UndeclaredKeys>>,
 }
 
 /// The shape of `entity`'s `field` where it is stored as a document of its
@@ -124,6 +124,21 @@ impl<'f> FetchedRow<'f> {
         Ok(value.unwrap_or_else(|| unreachable!("each field is read once")))
     }
 
+    /// The keys no field declares at the root of the row's shared document,
+    /// once each of its fields is taken: the document is decoded here where
+    /// no field it holds was read from it, so a document holding none keeps
+    /// its keys too.
+    pub(super) fn undeclared(&mut self) -> Result<Option<Box<UndeclaredKeys>>, Error> {
+        let Some(shared) = shared(self.entity) else {
+            return Ok(None);
+        };
+        let values = match self.shared.take() {
+            Some(values) => values,
+            None => self.shared_values(shared)?,
+        };
+        Ok(values.undeclared)
+    }
+
     /// The value of each of `shared`'s fields the row's shared document
     /// holds, and the keys no field declares at its root.
     fn shared_values(&self, shared: Shared<'f>) -> Result<SharedValues, Error> {
@@ -152,9 +167,9 @@ impl<'f> FetchedRow<'f> {
     /// holds no JSON object, which the table's root check rules out.
     fn shared_document(
         &self,
-        (shape, fields): Shared<'f>,
+        (shape, _): Shared<'f>,
     ) -> Result<Result<Document, Vec<Finding>>, Error> {
-        let cell = self.cells[fields[0].index()];
+        let cell = self.shared_cell.unwrap_or_else(|| unreachable!());
         let text = self.row.json(cell).map_err(cell_refusal)?;
         text.and_then(|text| shape.decode(text)).ok_or_else(|| {
             cell_refusal(CellError::new(
