@@ -19,7 +19,17 @@ from typing import Any, Literal
 import pytest
 
 from parallax.conformance.scripted_clock import ScriptedClock
-from parallax.core import Attr, Bitemporal, Document, DomainModel, ValueObject, attr
+from parallax.core import (
+    AbstractRoot,
+    Attr,
+    Bitemporal,
+    ConcreteSubtype,
+    Document,
+    DomainModel,
+    TablePerHierarchy,
+    ValueObject,
+    attr,
+)
 from parallax.core.internal.entity._model import model_of
 from parallax.snapshot import ScopedDatabase, TxnContext, connect
 from tests._support.bindings import TEST_BINDING
@@ -54,7 +64,32 @@ class DocumentSite(Bitemporal, table="und_document_site", namespace=_NAMESPACE, 
     address: Attr[Address | None]
 
 
-_MODEL = DomainModel(ColumnsSite, DocumentSite)
+class ColumnsDepot(Bitemporal, table="und_columns_depot", namespace=_NAMESPACE):
+    id: Attr[int] = attr(primary_key=True)
+    amount: Attr[int]
+    address: Attr[Address | None]
+    billing: Attr[Address | None]
+
+
+class Mooring(
+    Bitemporal,
+    table="und_mooring",
+    namespace=_NAMESPACE,
+    inheritance=AbstractRoot(TablePerHierarchy("kind")),
+):
+    id: Attr[int] = attr(primary_key=True)
+    amount: Attr[int]
+
+
+class Pier(Mooring, namespace=_NAMESPACE, inheritance=ConcreteSubtype(tag_value="pier")):
+    address: Attr[Address | None]
+
+
+class Buoy(Mooring, namespace=_NAMESPACE, inheritance=ConcreteSubtype(tag_value="buoy")):
+    depth: Attr[int]
+
+
+_MODEL = DomainModel(ColumnsSite, DocumentSite, ColumnsDepot, Mooring, Pier, Buoy)
 _TABLES: dict[type[Any], str] = {
     ColumnsSite: "und_columns_site",
     DocumentSite: "und_document_site",
@@ -203,4 +238,86 @@ def test_assigning_the_occurrence_whole_drops_its_undeclared_keys(
             100,
             {"street": "2 Pier", "geo": {"country": "SE"}, "phones": [{"number": "777"}]},
         )
+    ]
+
+
+def test_a_range_after_an_assignment_stores_the_assigned_occurrence_and_keeps_the_others_keys(
+    profile_run: Any,
+) -> None:
+    profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
+    db = own_root(
+        connect(
+            profile_run.port, _MODEL, clock=ScriptedClock([_T0, _TA, _TB]), binding=TEST_BINDING
+        )
+    ).using_database_login()
+    plain = Address(street="1 Quay", phones=())
+    db.transact(
+        lambda tx: tx.insert(
+            ColumnsDepot(id=1, amount=100, address=plain, billing=plain), valid_from=_JAN
+        )
+    )
+    stored = json.dumps(_STORED)
+    profile_run.port.execute_write(
+        "update px.und_columns_depot set address = cast(? as jsonb), billing = cast(? as jsonb)",
+        [stored, stored],
+    )
+    replaced = Address(street="2 Pier", phones=())
+
+    db.transact(lambda tx: tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=125)))
+
+    def assign_then_amend_a_range(tx: TxnContext) -> None:
+        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=150))
+        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(address=replaced))
+        tx.amend(_find(tx, ColumnsDepot, 1, _FEB).edit(amount=175), until=_APR)
+
+    db.transact(assign_then_amend_a_range)
+    rows = profile_run.port.execute(
+        "select from_z, amount, address, billing from px.und_columns_depot "
+        "where out_z = 'infinity' order by from_z",
+        [],
+    )
+    stored_assigned: dict[str, object] = {"street": "2 Pier", "phones": []}
+    assert [(row[0], int(row[1]), row[2], row[3]) for row in rows] == [
+        (_JAN, 100, _STORED, _STORED),
+        (_FEB, 175, _STORED, _STORED),
+        (_MAR, 175, stored_assigned, _STORED),
+        (_APR, 150, stored_assigned, _STORED),
+    ]
+
+
+def test_a_family_read_carries_the_undeclared_keys_of_the_concrete_it_amends(
+    profile_run: Any,
+) -> None:
+    profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
+    db = own_root(
+        connect(
+            profile_run.port, _MODEL, clock=ScriptedClock([_T0, _TA, _TB]), binding=TEST_BINDING
+        )
+    ).using_database_login()
+
+    def seed(tx: TxnContext) -> None:
+        tx.insert(
+            Pier(id=1, amount=100, address=Address(street="1 Quay", phones=())), valid_from=_JAN
+        )
+        tx.insert(Buoy(id=2, amount=100, depth=9), valid_from=_JAN)
+
+    db.transact(seed)
+    profile_run.port.execute_write(
+        "update px.und_mooring set address = cast(? as jsonb) where id = 1", [json.dumps(_STORED)]
+    )
+
+    def amend_the_pier(tx: TxnContext) -> None:
+        moorings = tx.find(Mooring.where(Mooring.all).as_of(valid_time=_FEB)).results()
+        (pier,) = (mooring for mooring in moorings if isinstance(mooring, Pier))
+        tx.amend(pier.edit(amount=150))
+
+    db.transact(amend_the_pier)
+    rows = profile_run.port.execute(
+        "select from_z, amount, address from px.und_mooring "
+        "where id = 1 and out_z = 'infinity' order by from_z",
+        [],
+    )
+    assert [(row[0], int(row[1]), row[2]) for row in rows] == [
+        (_JAN, 100, _STORED),
+        (_FEB, 150, _STORED),
     ]
