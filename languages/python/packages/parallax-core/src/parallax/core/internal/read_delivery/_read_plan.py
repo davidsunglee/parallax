@@ -152,12 +152,12 @@ class ReadPlan:
         assert prepared.root_rows is not None
         return prepared.root, prepared.root_rows
 
-    def page_builder(self) -> PageBuilder:
+    def page_builder(self, *, keeps_undeclared: bool = False) -> PageBuilder:
         prepared = self._prepared
         schema = prepared.schema
         if schema is None:
             schema = ViewSchema.of(repeating_levels=prepared.repeating)
-        return PageBuilder(schema)
+        return PageBuilder(schema, keeps_undeclared=keeps_undeclared)
 
     def ready_fetches(self, completed: set[int]) -> tuple[int, ...]:
         return tuple(

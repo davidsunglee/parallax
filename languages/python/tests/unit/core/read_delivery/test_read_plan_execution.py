@@ -596,15 +596,10 @@ def test_an_offset_page_converts_and_collects_only_its_kept_roots(
     record = ReadRowConverter.record_row
 
     def record_row(
-        converter: ReadRowConverter,
-        row: Row,
-        builder: PageBuilder,
-        *,
-        source: SourceLevel,
-        observing: bool = False,
+        converter: ReadRowConverter, row: Row, builder: PageBuilder, *, source: SourceLevel
     ) -> tuple[int, EntityIdentity, object | None]:
         converted.append(row[0])
-        return record(converter, row, builder, source=source, observing=observing)
+        return record(converter, row, builder, source=source)
 
     monkeypatch.setattr(ReadRowConverter, "record_row", record_row)
     with ScriptedAdapter(Read(rows)) as port:

@@ -104,16 +104,30 @@ def member_classifiers(
     )
 
 
-def _own_document_classifier(member: AttributeMetadata | ValueObjectMetadata) -> MemberClassifier:
+def _own_document_classifier(
+    member: AttributeMetadata | ValueObjectMetadata,
+) -> _OwnDocumentClassifier:
     name = (
         member.identity.name if isinstance(member, AttributeMetadata) else member.identity.path[-1]
     )
-    plan = MemberDecodePlan(member.definition, POSITIONAL_OUTPUT, path=(name,))
+    return _OwnDocumentClassifier(
+        MemberDecodePlan(member.definition, POSITIONAL_OUTPUT, path=(name,))
+    )
 
-    def classify(document_read: object) -> tuple[object, tuple[DocumentFinding, ...]]:
-        return plan.value(_document_read(document_read))
 
-    return classify
+class _OwnDocumentClassifier:
+    __slots__ = ("_plan",)
+
+    def __init__(self, plan: MemberDecodePlan) -> None:
+        self._plan = plan
+
+    def __call__(self, document_read: object, /) -> tuple[object, tuple[DocumentFinding, ...]]:
+        return self._plan.value(_document_read(document_read))
+
+    def retained(
+        self, document_read: object, /
+    ) -> tuple[object, tuple[DocumentFinding, ...], object | None]:
+        return self._plan.retained_value(_document_read(document_read))
 
 
 def _shared_document_classifier(shape: MemberShape | None, member_name: str) -> MemberClassifier:

@@ -48,9 +48,7 @@ class _ReadEvidenceFetchedRow:
     the evidence built from it reaches the value that fetched row becomes.
     ``entity`` is the row's own resolved concrete Entity. ``document`` is the
     raw Structured Column under Relational Document Layout, held as the dialect
-    transferred it and read only, or under `Columns` layout the stored
-    documents of its occurrences holding undeclared keys
-    (:class:`PredecessorRow` owns that contract).
+    transferred it and read only (:class:`PredecessorRow` owns that contract).
 
     It holds neither a raw driver row nor a materialized node, so an observation
     outlives the read that produced it without pinning either.
@@ -168,7 +166,7 @@ class _DeferredReadEvidenceMap(Mapping[int, ReadEvidence]):
         self,
         meta: Metamodel,
         observations: RecordedFetchedRows,
-        admitted: Callable[[int], tuple[EntityLayout, tuple[object, ...]] | None],
+        admitted: Callable[[int], tuple[EntityLayout, tuple[object, ...], object | None] | None],
         entity: Callable[[int], EntityIdentity],
         primary_key: Callable[[int], object | None],
         *,
@@ -239,8 +237,8 @@ class _DeferredReadEvidenceMap(Mapping[int, ReadEvidence]):
         # Invalid roots suppress their complete origin map before this callback.
         if admitted is None:  # pragma: no cover
             return
-        layout, member_row = admitted
-        document = None if isinstance(pending, int) else pending.document
+        layout, member_row, retained = admitted
+        document = retained if isinstance(pending, int) else pending.document
         self._publish_evidence(
             key,
             _retain_observed(
@@ -288,7 +286,8 @@ class _DeferredReadEvidenceMap(Mapping[int, ReadEvidence]):
         self._observations.clear()
         self._pass_states.clear()
         self._admitted = cast(
-            "Callable[[int], tuple[EntityLayout, tuple[object, ...]] | None]", _released_callback
+            "Callable[[int], tuple[EntityLayout, tuple[object, ...], object | None] | None]",
+            _released_callback,
         )
         self._entity = cast("Callable[[int], EntityIdentity]", _released_callback)
         self._primary_key = cast("Callable[[int], object | None]", _released_callback)
@@ -301,7 +300,7 @@ class _DeferredReadEvidenceMap(Mapping[int, ReadEvidence]):
 def defer_read_evidence(
     meta: Metamodel,
     observations: RecordedFetchedRows,
-    admitted: Callable[[int], tuple[EntityLayout, tuple[object, ...]] | None],
+    admitted: Callable[[int], tuple[EntityLayout, tuple[object, ...], object | None] | None],
     entity: Callable[[int], EntityIdentity],
     primary_key: Callable[[int], object | None],
     *,

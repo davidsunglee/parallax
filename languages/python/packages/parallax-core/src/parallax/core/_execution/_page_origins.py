@@ -45,12 +45,12 @@ class ReadEvidenceCollector(RecordedFetchedRows):
         """
         rows = page_rows(page)
 
-        def admitted(node: int) -> tuple[EntityLayout, tuple[object, ...]] | None:
+        def admitted(node: int) -> tuple[EntityLayout, tuple[object, ...], object | None] | None:
             state = None if rows.keys[node] is None else judged_entity_state(rows, node)
             # Invalid roots suppress their complete origin map before this callback.
             if state is None or state.findings:  # pragma: no cover
                 return None
-            return rows.layouts[node], state.member_row
+            return rows.layouts[node], state.member_row, state.retained
 
         def primary_key(node: int) -> object | None:
             key = rows.keys[node]

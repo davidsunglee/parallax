@@ -554,41 +554,22 @@ def test_a_retained_value_carries_nothing_where_every_key_is_declared() -> None:
 
 
 @pytest.mark.parametrize(
-    ("multiplicity", "stored"),
+    ("multiplicity", "stored", "holds_undeclared"),
     [
-        (Multiplicity.ONE, {"flag": True, "unknown": 1}),
-        (Multiplicity.ONE, {"origin": {"city": "Oslo", "unknown": 2}}),
-        (Multiplicity.ONE, {"entries": [{"kind": "a"}, {"kind": "b", "unknown": 3}]}),
-        (Multiplicity.ONE, {"flag": None, "origin": {"city": "Oslo"}, "entries": [{"kind": "a"}]}),
-        (Multiplicity.ONE, {"origin": "not an object", "entries": "not an array"}),
-        (Multiplicity.ONE, [{"unknown": 1}]),
-        (Multiplicity.MANY, [{"flag": True}, {"entries": [{"kind": "a", "unknown": 4}]}]),
-        (Multiplicity.MANY, [{"flag": True}, "not an object"]),
-        (Multiplicity.MANY, {"unknown": 1}),
+        (Multiplicity.ONE, {"entries": [{"kind": "a"}, {"kind": "b", "unknown": 3}]}, True),
+        (Multiplicity.ONE, {"origin": "not an object", "entries": "not an array"}, False),
+        (Multiplicity.ONE, [{"unknown": 1}], False),
+        (Multiplicity.MANY, [{"flag": True}, "not an object"], False),
+        (Multiplicity.MANY, {"unknown": 1}, False),
     ],
-    ids=[
-        "top",
-        "nested-one",
-        "nested-many",
-        "declared",
-        "wrong-kind-members",
-        "wrong-kind-one",
-        "many-element",
-        "declared-many",
-        "wrong-kind-many",
-    ],
+    ids=["nested-many", "wrong-kind-members", "wrong-kind-one", "declared-many", "wrong-kind-many"],
 )
-def test_the_unclassified_walk_finds_the_undeclared_keys_retained_decoding_finds(
-    multiplicity: Multiplicity, stored: DocumentValue
+def test_a_retained_value_finds_undeclared_keys_only_in_objects_its_shape_reads(
+    multiplicity: Multiplicity, stored: DocumentValue, holds_undeclared: bool
 ) -> None:
     plan = MemberDecodePlan(OccurrenceDefinition("profile", multiplicity, True, _SHAPE))
     _value, _findings, retained = plan.retained_value(StructuredDocument(stored))
-    assert plan.undeclared_document(StructuredDocument(stored)) == retained
-
-
-def test_a_scalar_member_holds_no_undeclared_document() -> None:
-    plan = MemberDecodePlan(ScalarDefinition("profile", JSON, True))
-    assert plan.undeclared_document(StructuredDocument({"unknown": 1})) is None
+    assert retained == (stored if holds_undeclared else None)
 
 
 def test_top_level_occurrence_classification_uses_the_sql_null_aware_carrier() -> None:

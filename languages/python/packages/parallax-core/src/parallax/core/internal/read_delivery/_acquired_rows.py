@@ -3,10 +3,11 @@ from __future__ import annotations
 from collections.abc import Generator, Iterable
 
 from parallax.core.internal.entity._layout import EntityLayout
-from parallax.core.internal.read_delivery._convert import RetainedOccurrences, occurrence_completer
+from parallax.core.internal.read_delivery._convert import occurrence_completer
 from parallax.core.internal.read_delivery._page import (
     Page,
     PageSchedule,
+    RetainedOccurrences,
     attribute_state,
     entity_state,
     page_rows,
@@ -15,7 +16,6 @@ from parallax.core.internal.read_delivery._page import (
 )
 
 __all__ = [
-    "RetainedOccurrences",
     "admitted_member_rows",
     "completed_member_rows",
     "publishable_member_rows",
