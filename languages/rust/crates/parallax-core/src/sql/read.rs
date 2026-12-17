@@ -7,11 +7,9 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+use super::predicate::{ScopeRows, Scoped};
 use super::temporal::temporal_terms;
-use super::text::{
-    FamilyTags, Row, ScopeRows, Scoped, Text, key_columns, key_join, nulls_last, ordering,
-    tag_guard,
-};
+use super::text::{FamilyTags, Row, Text, key_columns, key_join, nulls_last, ordering, tag_guard};
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
