@@ -491,6 +491,32 @@ async fn like_amends_open_their_successors_in_one_insert_each_with_its_own_keys(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_struct_carries_an_undeclared_key_only_a_collection_element_holds() {
+    let database = database().await;
+    let address =
+        r#"{"street": "3 Quay Road", "phones": [{"number": "555-0300", "extension": "12"}]}"#;
+    database
+        .query(&format!(
+            "insert into px.depots (id, name, address, in_z, out_z) values \
+             (3, 'East', '{address}', '2024-01-01Z', 'infinity')"
+        ))
+        .await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        let depot = tx.find(Depot::filter(|d| d.id.eq(3))).one().await?;
+        tx.amend(depot.edit(|d| d.name.set("East Pier".to_owned())))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        current(&database, "depots", (3, "address"), "name").await,
+        [format!("{} East Pier", jsonb(&database, address).await)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reinsertion_after_a_termination_starts_from_its_own_payload() {
     let database = database().await;
     let db = scope(&database).await;
