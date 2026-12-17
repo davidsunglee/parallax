@@ -45,3 +45,6 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
