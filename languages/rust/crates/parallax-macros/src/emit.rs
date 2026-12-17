@@ -1,6 +1,9 @@
 //! The items `#[derive(Entity)]` generates beside the struct.
 
 mod family;
+mod value_object;
+
+pub(crate) use value_object::value_object;
 
 use std::collections::BTreeSet;
 
@@ -12,7 +15,7 @@ use syn::spanned::Spanned;
 use crate::canonical_name::variant_name;
 use crate::grammar::{
     EntityInput, FieldInput, FormInput, IndexInput, KeySequenceInput, NumericInput, OrderInput,
-    ParentInput, RelationshipInput, ValueObjectInput, VersionInput,
+    ParentInput, RelationshipInput, VersionInput,
 };
 
 pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
@@ -994,46 +997,6 @@ fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {
         || quote!(::core::option::Option::None),
         |text| quote!(::core::option::Option::Some(#text)),
     )
-}
-
-/// The value object's declaration from what its fields declare.
-pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
-    let ident = &value_object.ident;
-    let (facts, fields): (Vec<_>, Vec<_>) = value_object
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(position, field)| {
-            let fact = declared(
-                &named_type(ident, position, &field.ty),
-                field.numeric.as_ref(),
-            );
-            let name = &field.name;
-            let declared =
-                quote!(::parallax::__private::value_object_field(#name, const { #fact }));
-            (fact, declared)
-        })
-        .unzip();
-    let named_types = named_types(
-        ident,
-        value_object
-            .fields
-            .iter()
-            .map(|field| field.ty.to_token_stream()),
-    );
-    let facts = evaluated(&facts);
-    quote! {
-        #named_types
-
-        #facts
-
-        #[automatically_derived]
-        impl ::parallax::ValueObject for #ident {
-            fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
-                ::parallax::__private::value_object([#(#fields),*])
-            }
-        }
-    }
 }
 
 /// Evaluates each field's facts where the struct is declared, so a field
