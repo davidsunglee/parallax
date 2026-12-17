@@ -182,7 +182,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-temporal-read` | `parallax_core::temporal_read` |
 | `m-temporal-write` | `parallax_core::temporal_write` |
 | `m-unit-work` | `parallax_core::unit_work` |
-| `m-value-object` | `parallax_core` |
+| `m-value-object` | `parallax_core::value_object` |
 | `m-wire` | `parallax_core` |
 | `m-write-payload` | `parallax_core::write_payload` |
 
@@ -212,7 +212,7 @@ declares.
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read` |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout` |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value_object` |
 | `parallax_core::inheritance` | `parallax_core` |
 | `parallax_core::model` | (none) |
 | `parallax_core::navigate` | `parallax_core::model`, `parallax_core::object_query` |
@@ -228,6 +228,7 @@ declares.
 | `parallax_core::temporal_read` | `parallax_core` |
 | `parallax_core::temporal_write` | `parallax_core` |
 | `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model` |
+| `parallax_core::value_object` | `parallax_core` |
 | `parallax_core::write_payload` | `parallax_core::temporal_read` |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
@@ -297,6 +298,7 @@ crate of its own.
 | `parallax_core::temporal_read` | `parallax_core` | ordinary |
 | `parallax_core::temporal_write` | `parallax_core` | ordinary |
 | `parallax_core::unit_work` | `parallax_core` | ordinary |
+| `parallax_core::value_object` | `parallax_core` | ordinary |
 | `parallax_core::write_payload` | `parallax_core` | ordinary |
 
 - **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its

@@ -1,0 +1,54 @@
+# A value object nested 32 levels deep, the most m-value-object permits, forms and
+# reads back whole: the owner's one statement projects the `tunnel` document, and
+# every level down to the level-32 `floor` arrives with it, on PostgreSQL and
+# MariaDB.
+model: models/value-object-depth-limit.yaml
+tags: [m-value-object, m-model-formation, m-sql, nested, json, materialization, graph, to-one, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.Burrow
+    predicate:
+      "true": {}
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.tunnel from px.burrow t0
+        mariadb: select t0.id, t0.tunnel from px.burrow t0
+  referenceSql: select id from px.burrow
+  graph:
+    Burrow:
+      - id: 1
+        tunnel:
+          next:
+            next:
+              next:
+                next:
+                  next:
+                    next:
+                      next:
+                        next:
+                          next:
+                            next:
+                              next:
+                                next:
+                                  next:
+                                    next:
+                                      next:
+                                        next:
+                                          next:
+                                            next:
+                                              next:
+                                                next:
+                                                  next:
+                                                    next:
+                                                      next:
+                                                        next:
+                                                          next:
+                                                            next:
+                                                              next:
+                                                                next:
+                                                                  next:
+                                                                    next:
+                                                                      next:
+                                                                        floor: bottom

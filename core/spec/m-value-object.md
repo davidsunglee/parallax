@@ -11,9 +11,20 @@ The Rule Set owns exactly these stable codes:
 - `value-object-empty` — an occurrence shape has neither scalar nor nested
   members;
 - `value-object-containment-cycle` — the reusable shape graph contains a direct
-  or indirect cycle; and
+  or indirect cycle;
 - `value-object-many-nullable` — a Many occurrence is nullable, making null and
-  empty ambiguous.
+  empty ambiguous; and
+- `value-object-nesting-too-deep` — an occurrence is nested more than 32 levels
+  deep.
+
+A top-level occurrence is level 1, and each nested occurrence is one level
+deeper than the occurrence that contains it. The depth issue names the
+level-33 occurrence of each containment path, and none below it. An
+occurrence that closes a cycle is reported as
+`value-object-containment-cycle` alone, and a cycle whose loop runs past level
+33 is still reported. The limit keeps every accepted model's descriptor, and
+every document it declares, within the nesting a binding's document readers
+accept.
 
 After validation, the mandatory Metadata Compiler expands reusable shapes into
 distinct path-identified occurrence Metadata. `m-value-object` contributes no
@@ -22,9 +33,9 @@ facet and never patches accepted Metadata.
 ## Declared structure
 
 An Entity MAY embed any number of Value Objects. Each occurrence is a typed,
-identity-free composite of scalar members and nested occurrences, to arbitrary
-depth. A `one` occurrence holds one document and may be nullable. A `many` holds
-an ordered array of documents and MUST NOT be nullable. Scalar members may
+identity-free composite of scalar members and nested occurrences, at most 32
+levels deep. A `one` occurrence holds one document and may be nullable. A
+`many` holds an ordered array of documents and MUST NOT be nullable. Scalar members may
 themselves be collections. [`m-descriptor`](m-descriptor.md#valueobject--an-embedded-composite)
 owns the authoring shape and defaults.
 

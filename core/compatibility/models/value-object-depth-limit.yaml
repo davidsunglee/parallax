@@ -1,0 +1,84 @@
+# Burrow: a value object nested as deep as m-value-object permits.
+#
+# This descriptor is an instance of core/schemas/metamodel.schema.json. `tunnel` is
+# the top-level occurrence, level 1, and each `next` nests one level further, down to
+# the level-32 occurrence that holds the one scalar `floor`. One more level would be
+# refused as `value-object-nesting-too-deep`, so a binding that forms, stores and
+# reads this model handles the deepest document any accepted model can declare.
+#
+# Row data lives in the sibling fixtures/value-object-depth-limit.yaml.
+entity:
+  name: Burrow
+  namespace: parallax.compatibility
+  table: burrow
+  attributes:
+    - name: id
+      type: int64
+      primaryKey: true
+  valueObjects:
+    - name: tunnel
+      valueObjects:
+        - name: next
+          valueObjects:
+            - name: next
+              valueObjects:
+                - name: next
+                  valueObjects:
+                    - name: next
+                      valueObjects:
+                        - name: next
+                          valueObjects:
+                            - name: next
+                              valueObjects:
+                                - name: next
+                                  valueObjects:
+                                    - name: next
+                                      valueObjects:
+                                        - name: next
+                                          valueObjects:
+                                            - name: next
+                                              valueObjects:
+                                                - name: next
+                                                  valueObjects:
+                                                    - name: next
+                                                      valueObjects:
+                                                        - name: next
+                                                          valueObjects:
+                                                            - name: next
+                                                              valueObjects:
+                                                                - name: next
+                                                                  valueObjects:
+                                                                    - name: next
+                                                                      valueObjects:
+                                                                        - name: next
+                                                                          valueObjects:
+                                                                            - name: next
+                                                                              valueObjects:
+                                                                                - name: next
+                                                                                  valueObjects:
+                                                                                    - name: next
+                                                                                      valueObjects:
+                                                                                        - name: next
+                                                                                          valueObjects:
+                                                                                            - name: next
+                                                                                              valueObjects:
+                                                                                                - name: next
+                                                                                                  valueObjects:
+                                                                                                    - name: next
+                                                                                                      valueObjects:
+                                                                                                        - name: next
+                                                                                                          valueObjects:
+                                                                                                            - name: next
+                                                                                                              valueObjects:
+                                                                                                                - name: next
+                                                                                                                  valueObjects:
+                                                                                                                    - name: next
+                                                                                                                      valueObjects:
+                                                                                                                        - name: next
+                                                                                                                          valueObjects:
+                                                                                                                            - name: next
+                                                                                                                              valueObjects:
+                                                                                                                                - name: next
+                                                                                                                                  attributes:
+                                                                                                                                    - name: floor
+                                                                                                                                      type: string

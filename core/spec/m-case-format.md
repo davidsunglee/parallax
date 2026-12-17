@@ -1875,7 +1875,7 @@ against any row's contents):
 - `temporal-read-dimension-selection-cardinality` — the selection does not
   name exactly the target's effective axes (`m-object-query`).
 
-**Model** rules (accepted-model formation — foundational, Inheritance, Storage Layout, and Relationship invariants that per-entity schema validation cannot express,
+**Model** rules (accepted-model formation — foundational, Inheritance, Storage Layout, Value Object, and Relationship invariants that per-entity schema validation cannot express,
 carried inline under `when.model`):
 `relationship-join-type-mismatch`: a defining join's resolved endpoints have
 unequal declared neutral types, `relationship-join-source-invalid`,
@@ -1929,7 +1929,9 @@ or top-level Value Object carries a Column Override its root-owned Relational
 Document Layout contradicts,
 `storage-layout-index-over-document-member`: an Index component names a
 document-resident Attribute, which has no Column to index (see
-`m-storage-layout` for each invariant).
+`m-storage-layout` for each invariant),
+`value-object-nesting-too-deep`: a Value Object occurrence is nested more than
+32 levels deep (see `m-value-object` for the invariant).
 
 **Binding** rules (a Database Binding refused when it is read or resolved
 against a model; `m-database-binding` defines each issue code — a `when.binding`

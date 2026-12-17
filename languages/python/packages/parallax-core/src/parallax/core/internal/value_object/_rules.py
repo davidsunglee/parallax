@@ -39,7 +39,17 @@ MANY_NULLABLE: Final[IssueCode] = "value-object-many-nullable"
 """A Many occurrence is nullable. Many is a possibly-empty non-null collection,
 so null and empty would be two spellings of one state."""
 
-ISSUE_CODES: Final[frozenset[IssueCode]] = frozenset({EMPTY, CONTAINMENT_CYCLE, MANY_NULLABLE})
+NESTING_TOO_DEEP: Final[IssueCode] = "value-object-nesting-too-deep"
+"""An occurrence sits deeper than ``MAX_DEPTH``. Every binding's document readers
+accept the descriptor and the documents of a model within the limit."""
+
+MAX_DEPTH: Final = 32
+"""The deepest level an occurrence may sit at, counting a top-level occurrence as
+level 1."""
+
+ISSUE_CODES: Final[frozenset[IssueCode]] = frozenset(
+    {EMPTY, CONTAINMENT_CYCLE, MANY_NULLABLE, NESTING_TOO_DEEP}
+)
 """This module's complete owned Issue Code set, as the Formation Manifest
 declares it."""
 
@@ -69,7 +79,12 @@ def _occurrence_issues(
     nullable: bool,
     enclosing: _Enclosing,
 ) -> list[MetamodelIssue]:
-    """The defects of the occurrence at ``path`` and of everything below it."""
+    """The defects of the occurrence at ``path`` and of everything below it.
+
+    The depth issue names the first occurrence past ``MAX_DEPTH`` on each path,
+    and the walk goes on below it, so a cycle longer than the limit is still
+    reported.
+    """
     identity = ValueObjectIdentity(entity, path)
     location = ValueObjectLocation(identity)
     issues: list[MetamodelIssue] = []
@@ -92,6 +107,17 @@ def _occurrence_issues(
             )
         )
         return issues
+    if len(enclosing) == MAX_DEPTH:
+        issues.append(
+            MetamodelIssue(
+                NESTING_TOO_DEEP,
+                location,
+                message=(
+                    f"this occurrence is nested {MAX_DEPTH + 1} levels deep, and a value "
+                    f"object nests at most {MAX_DEPTH}"
+                ),
+            )
+        )
     if not shape.attributes and not shape.value_objects:
         issues.append(
             MetamodelIssue(

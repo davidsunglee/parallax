@@ -229,6 +229,12 @@ Each issue still names the entity, key, field and stored value a repair needs.
 Projecting a record to Wire returns the same record, and `pin_of` refuses it as before;
 read a temporal record's milestone from its `edge`.
 
+**Breaking:** a value object may nest at most 32 levels deep, counting a top-level field as
+level 1. A model that nests one deeper no longer forms: `DomainModel` and a descriptor load
+raise `MetamodelValidationError` with code `value-object-nesting-too-deep` at the first
+occurrence past the limit on each path. The limit keeps every model that forms readable
+from its exported descriptor by each binding.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

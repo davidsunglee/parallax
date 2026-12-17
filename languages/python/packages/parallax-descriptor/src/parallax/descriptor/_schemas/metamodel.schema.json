@@ -432,7 +432,7 @@
           "items": { "$ref": "#/$defs/valueObjectAttribute" }
         },
         "valueObjects": {
-          "description": "Value objects nested inside this one, to arbitrary depth. Stored in the SAME structured-document column — never extra columns, rows, or joins.",
+          "description": "Value objects nested inside this one, a value object nesting at most 32 levels deep (m-value-object). Stored in the SAME structured-document column — never extra columns, rows, or joins.",
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/nestedValueObject" }
@@ -474,7 +474,7 @@
           "items": { "$ref": "#/$defs/valueObjectAttribute" }
         },
         "valueObjects": {
-          "description": "Further-nested value objects, to arbitrary depth, in the same column.",
+          "description": "Further-nested value objects, a value object nesting at most 32 levels deep (m-value-object), in the same column.",
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/nestedValueObject" }
