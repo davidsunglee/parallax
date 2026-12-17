@@ -3,7 +3,7 @@ use crate::error::Error;
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
 use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate};
-use crate::value::{StoredValue, Value};
+use crate::value::{FetchedCell, Value};
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
@@ -58,7 +58,7 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
         )
         .unwrap()
     };
-    let typed = plan(Path::member("id"), Operand::Managed(Value::Int64(1)));
+    let typed = plan(Path::field("id"), Operand::Managed(Value::Int64(1)));
     let built = plan(Path::named("id"), Operand::Managed(Value::Int64(2)));
     let documented = plan(
         Path::parse("Wallet.id").unwrap(),
@@ -163,7 +163,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
             0 => first,
             delivered => first.continued(Continuation {
                 delivered,
-                coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
+                coordinate: Box::new([FetchedCell::Value(Value::Int64(9))]),
             }),
         };
         (plan.root_rows(), plan.reads_roots(), plan.kept(usize::MAX))
@@ -178,11 +178,11 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
             .unwrap()
             .continued(Continuation {
                 delivered: 2,
-                coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
+                coordinate: Box::new([FetchedCell::Value(Value::Int64(9))]),
             })
             .continuation()
             .map(|after| after.coordinate.clone()),
-        Some(Box::from([StoredValue::Value(Value::Int64(9))])),
+        Some(Box::from([FetchedCell::Value(Value::Int64(9))])),
         "a carrier binds back as it was read"
     );
     assert_eq!(
@@ -202,7 +202,7 @@ fn a_stream_page_reads_one_root_past_its_size_unless_the_cap_leaves_less() {
     assert_eq!(
         paged.clone().continued(Continuation {
             delivered: 2,
-            coordinate: Box::new([StoredValue::Value(Value::Int64(9))]),
+            coordinate: Box::new([FetchedCell::Value(Value::Int64(9))]),
         }),
         paged,
         "a continuation leaves a page the page it was"
@@ -235,7 +235,7 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
             NullPlacement::NullsLast,
         ),
         (
-            Path::member("note"),
+            Path::field("note"),
             SortDirection::Ascending,
             NullPlacement::NullsLast,
         ),
@@ -249,12 +249,12 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
     assert!(
         ordered(vec![
             (
-                Path::member("id"),
+                Path::field("id"),
                 SortDirection::Ascending,
                 NullPlacement::NullsLast
             ),
             (
-                Path::member("note"),
+                Path::field("note"),
                 SortDirection::Ascending,
                 NullPlacement::NullsLast
             ),
@@ -317,7 +317,7 @@ fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
         planned(
             &model,
             ObjectQuery::filtered(Predicate::Between {
-                subject: Path::member("id"),
+                subject: Path::field("id"),
                 lower: Operand::Managed(Value::Int64(lower)),
                 upper: Operand::Managed(Value::Int64(upper)),
             }),
@@ -401,7 +401,7 @@ fn including(paths: &[&[&'static str]]) -> Result<ReadPlan, Error> {
                 applies_to: None,
                 segments: segments
                     .iter()
-                    .map(|name| Path::member(name).into())
+                    .map(|name| Path::field(name).into())
                     .collect(),
             })
             .collect(),
@@ -448,7 +448,7 @@ fn every_include_path_is_diagnosed_before_one_past_a_back_reference_is_refused()
     assert_eq!(code(&[&["id"]]), "path-target-kind-mismatch");
     let address = IncludePath {
         applies_to: None,
-        segments: vec![Path::member("address").into()],
+        segments: vec![Path::field("address").into()],
     };
     let model = orders();
     let shipments = ReadPlan::new(

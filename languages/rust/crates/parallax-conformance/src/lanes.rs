@@ -753,13 +753,13 @@ fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, JsonValue)>) ->
     )
 }
 
-/// The concrete entity of a root's Wire value `members` under `target`: the
+/// The concrete entity of a root's Wire value `fields` under `target`: the
 /// one its `_type` names, or the target itself outside a family.
 fn concrete_of<'m>(
     target: EntityMetadata<'m>,
-    members: &Mapping,
+    fields: &Mapping,
 ) -> Result<EntityMetadata<'m>, String> {
-    let Some(JsonValue::String(named)) = members.get(WIRE_TYPE_KEY) else {
+    let Some(JsonValue::String(named)) = fields.get(WIRE_TYPE_KEY) else {
         return Ok(target);
     };
     let named = Value::String(named.clone());

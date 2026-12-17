@@ -14,7 +14,7 @@ use parallax::{
     Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, TxnContext, Value, Version,
     Wire, WireDraft, WireQuery, WireRow,
 };
-use parallax_core::{AuthoredMembers, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
+use parallax_core::{AuthoredFields, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
 use super::recording::Purpose;
@@ -41,9 +41,9 @@ pub(super) enum Condition {
     TxStart(Timestamp),
 }
 
-/// The member a write row may name beside its entity's members: the version
+/// The field a write row may name beside its entity's fields: the version
 /// the write's resolving read is declared to observe, which is flush-time
-/// context and no member (`m-case-format`).
+/// context and no field (`m-case-format`).
 const OBSERVED_VERSION: &str = "observedVersion";
 
 /// One authored write of one object, owned so a group's task can carry it.
@@ -53,7 +53,7 @@ pub(super) struct Write {
     pub(super) entity: String,
     /// The entity's single key attribute, which addresses the object.
     pub(super) key: String,
-    /// Each named member's value, the key's included.
+    /// Each named field's value, the key's included.
     pub(super) row: Vec<(String, Value)>,
     /// The caller's revision a target write states.
     pub(super) condition: Option<Condition>,
@@ -247,7 +247,7 @@ impl Write {
             })
     }
 
-    /// Assigns the row's every member but its key.
+    /// Assigns the row's every field but its key.
     fn assign(&self, draft: &mut WireDraft) {
         self.row
             .iter()
@@ -284,16 +284,16 @@ pub(super) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> 
     Ok((verb, bounded))
 }
 
-/// A submitted row's members, and the version it declares observed.
+/// A submitted row's fields, and the version it declares observed.
 type Submitted = (Vec<(String, Value)>, Option<Value>);
 
-/// A submitted row's members and the version it declares observed. Each
-/// value is read as its member declares; a literal that spells no such
-/// value, and a member the entity does not declare, reach the verb as they
+/// A submitted row's fields and the version it declares observed. Each
+/// value is read as its field declares; a literal that spells no such
+/// value, and a field the entity does not declare, reach the verb as they
 /// are written, so the shipped API refuses them as it refuses any Wire row.
 fn submitted(entity: EntityMetadata<'_>, row: &Mapping) -> Result<Submitted, Unassembled> {
     let mut observed = None;
-    let mut members = Vec::new();
+    let mut fields = Vec::new();
     for (name, literal) in row.iter() {
         let declared = entity
             .attributes()
@@ -306,13 +306,13 @@ fn submitted(entity: EntityMetadata<'_>, row: &Mapping) -> Result<Submitted, Una
         if name == OBSERVED_VERSION && declared.is_none() {
             observed = Some(value);
         } else {
-            members.push((name.to_owned(), value));
+            fields.push((name.to_owned(), value));
         }
     }
-    Ok((members, observed))
+    Ok((fields, observed))
 }
 
-/// The value a literal spells by its own carrier, read as no member
+/// The value a literal spells by its own carrier, read as no field
 /// declares it.
 fn raw(literal: &JsonValue) -> Option<Value> {
     match literal {
@@ -415,7 +415,7 @@ impl Write {
             .filter(|(name, _)| *name != self.key)
             .cloned()
             .collect();
-        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredMembers::ByName(assigned)));
+        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredFields::ByName(assigned)));
         let intent = match self.mutation {
             Mutation::Amend => WriteIntent::Amend(payload),
             Mutation::Replace => WriteIntent::Replace(payload),
@@ -667,7 +667,7 @@ impl Evidence {
 fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reached>) {
     reached.push((entity.identity().to_string(), node.clone()));
     let concrete = match to_value(&node.to_wire()) {
-        Ok(JsonValue::Mapping(members)) => super::concrete_of(entity, &members).ok(),
+        Ok(JsonValue::Mapping(fields)) => super::concrete_of(entity, &fields).ok(),
         _ => None,
     };
     if let Some(concrete) = concrete.filter(|concrete| concrete.id() != entity.id()) {

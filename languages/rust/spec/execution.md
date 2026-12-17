@@ -224,8 +224,8 @@ on version and milestone access.
 
 ### Edit
 
-An edit is a closure over a generated draft, `OrderDraft` for `Order`. Members
-are assigned with `.set`, which records which members were assigned, and the
+An edit is a closure over a generated draft, `OrderDraft` for `Order`. Fields
+are assigned with `.set`, which records which fields were assigned, and the
 source is never changed. `order.edit(..)` is the input of `amend` and
 `replace`.
 
@@ -234,7 +234,7 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 - `.set` takes the field's type or a value it is built from, as `&str` for a
   `String`. An optional scalar field takes the value it holds as well, so
   `note.set("gift")` assigns `Some("gift")` and `note.set(None)` assigns
-  null. Only an amendment preserves unassigned members.
+  null. Only an amendment preserves unassigned fields.
 - `amend` and `delete` answer `()`. Values are judged when the write is
   awaited: a draft accepts `f64::NAN`, and `amend` refuses it as
   `field-value-unstorable`.
@@ -244,7 +244,7 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 ### Wire
 
 A Wire write uses the same verbs. A Wire insert takes a row built from the
-entity's name, and a Wire node's edit assigns members by name on a
+entity's name, and a Wire node's edit assigns fields by name on a
 `WireDraft`:
 
 ```rust
@@ -254,20 +254,20 @@ tx.amend(product.edit(|p| p.set("sku", "B"))).await?;
 tx.delete(&product).await?;
 ```
 
-- A nullable member an inserted row omits is inserted null, and a member
+- A nullable field an inserted row omits is inserted null, and a field
   stated twice keeps its last value.
-- A value is judged against its member's Neutral Type when the write is
+- A value is judged against its field's Neutral Type when the write is
   awaited, and its carrier is never converted. It is refused as core refuses a
   [serialized value](../../../core/spec/m-unit-work.md#serialized-write-elaboration):
-  `set("customerId", 5)` states an `i32`, which an `Int64` member refuses as
+  `set("customerId", 5)` states an `i32`, which an `Int64` field refuses as
   `neutral-literal-type-mismatch`, and `f64::NAN`, or a numeric its
   declaration cannot hold, is `neutral-literal-out-of-space`. A `Value` holds
   a value rather than a spelling, so no Wire value is
   `neutral-literal-noncanonical`, and a numeric stated at a smaller scale is
   the same value at its declared one.
-- A member the entity lacks is refused as `write-name-undeclared`, an
-  amendment of a key or read-only member as `write-attribute-not-assignable`,
-  and a required member omitted or set to `Value::Null` as
+- A field the entity lacks is refused as `write-name-undeclared`, an
+  amendment of a key or read-only field as `write-attribute-not-assignable`,
+  and a required field omitted or set to `Value::Null` as
   `write-required-attribute-missing`, except an omitted key its
   [key sequence](../../../core/spec/m-pk-gen.md) allocates; a key set to
   `Value::Null` is always refused.
@@ -293,7 +293,7 @@ tx.terminate(CreditLimit::if_tx_start(customer_id, seen_at)).await?;
 // OrderLine::if_version(key, seen)  does not compile: `OrderLine` has no explicit version
 ```
 
-`.edit(..)` on a stated target assigns members and `.with(row)` states a whole
+`.edit(..)` on a stated target assigns fields and `.with(row)` states a whole
 replacement. `if_version` comes from the prelude's `StatedTargets` trait,
 which every concrete entity has and no abstract one does, and is callable only
 where the entity's header, or its family root's, declares an explicit version,
@@ -325,7 +325,7 @@ tx.terminate(Wire::if_tx_start("credit.CreditLimit", 7_i64, seen_at)).await?;
   statement refused the write.
 - `replace` accepts an edit or a stated target's `with(row)`.
   [Core](../../../core/spec/m-unit-work.md#source-authorized-replacement)
-  defines how omitted members are completed or refused
+  defines how omitted fields are completed or refused
   (`write-required-attribute-missing`). A supplied key must match the target.
   A struct's read-only fields are ignored. A Wire row must omit them.
 

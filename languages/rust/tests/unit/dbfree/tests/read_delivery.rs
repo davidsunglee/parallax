@@ -253,7 +253,7 @@ fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static s
                 .iter()
                 .map(|path| IncludePath {
                     applies_to: None,
-                    segments: path.iter().map(|name| Path::member(name).into()).collect(),
+                    segments: path.iter().map(|name| Path::field(name).into()).collect(),
                 })
                 .collect(),
             ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -496,7 +496,7 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
             limit: Some(2),
             includes: vec![IncludePath {
                 applies_to: None,
-                segments: vec![Path::member("items").into()],
+                segments: vec![Path::field("items").into()],
             }],
             ..ObjectQuery::filtered(Predicate::Constant(true))
         },
@@ -738,7 +738,7 @@ fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_
 }
 
 #[test]
-fn a_row_whose_key_holds_a_null_or_whose_member_is_unreadable_is_an_object_of_its_own() {
+fn a_row_whose_key_holds_a_null_or_whose_field_is_unreadable_is_an_object_of_its_own() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
     for notes in [
@@ -795,7 +795,7 @@ fn resolved(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&
 }
 
 /// A decoding failure the binding reports for an object whose row holds
-/// nothing its members do not admit.
+/// nothing its fields do not admit.
 fn out_of_range() -> Error {
     Error::new(
         ErrorKind::Usage,

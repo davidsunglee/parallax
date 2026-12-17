@@ -124,7 +124,7 @@ struct Segments {
 }
 
 /// One segment of an Include Path: the relationship it follows, as an
-/// Entity, bare or canonical, and one of its members, and the Subtype
+/// Entity, bare or canonical, and one of its fields, and the Subtype
 /// Selection it narrows the relationship's target to.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -620,14 +620,14 @@ fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::E
     }
 }
 
-/// A segment's relationship: an Entity, bare or canonical, and one member.
+/// A segment's relationship: an Entity, bare or canonical, and one field.
 fn relationship<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
     let text = String::deserialize(deserializer)?;
     Path::parse_attribute(&text)
         .ok_or_else(|| de::Error::custom(format_args!("`{text}` is no relationship reference")))
 }
 
-/// A Sort Key's attribute: an Entity, bare or canonical, and one member.
+/// A Sort Key's attribute: an Entity, bare or canonical, and one field.
 fn attribute<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Path, D::Error> {
     let text = String::deserialize(deserializer)?;
     Path::parse_attribute(&text)

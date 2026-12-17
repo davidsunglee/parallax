@@ -12,7 +12,7 @@ use crate::export::{ExportError, entity_values};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drift(Vec<Difference>);
 
-/// One fact that differs, at the entity and member it belongs to.
+/// One fact that differs, at the entity and field it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     location: String,
@@ -144,7 +144,7 @@ fn mappings(compiled: &Mapping, shared: &Mapping, at: &At) -> Vec<Difference> {
 }
 
 /// The name a sequence element is matched by: an entity's identity, or a
-/// member's or an index's name.
+/// field's or an index's name.
 fn element_name(element: &JsonValue) -> Option<String> {
     let JsonValue::Mapping(mapping) = element else {
         return None;

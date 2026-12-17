@@ -92,7 +92,7 @@ pub(crate) struct TableGroup<'m> {
     pub(crate) table: &'m str,
     /// The tag column of a table-per-hierarchy family.
     pub(crate) tag_column: Option<&'m str>,
-    /// The declarations whose members the table holds, in the family
+    /// The declarations whose fields the table holds, in the family
     /// declaration sequence.
     pub(crate) declarations: Vec<Entity<'m>>,
 }
@@ -487,9 +487,9 @@ fn primary_key_issue(entity: Entity<'_>) -> Option<InheritanceIssue> {
     }
 }
 
-/// The descendant's own members, attributes, relationships then value
+/// The descendant's own fields, attributes, relationships then value
 /// objects, that an ancestor already declares, each related to the nearest
-/// declaration it hides. Members share one namespace, so a member of one
+/// declaration it hides. Fields share one namespace, so a field of one
 /// kind can hide one of another.
 fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<InheritanceIssue> {
     let ancestors = &chain[..chain.len() - 1];
@@ -508,12 +508,12 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
         );
     own.filter_map(|(name, location)| {
         ancestors.iter().rev().find_map(|ancestor| {
-            declared_member(*ancestor, name).map(|shadowed| {
+            declared_field(*ancestor, name).map(|shadowed| {
                 issue(
                     InheritanceCode::MemberShadowing,
                     location.clone(),
                     vec![shadowed],
-                    "an ancestor already declares this member",
+                    "an ancestor already declares this field",
                 )
             })
         })
@@ -521,9 +521,9 @@ fn shadowing_issues(entity: Entity<'_>, chain: &[Entity<'_>]) -> Vec<Inheritance
     .collect()
 }
 
-/// The location of the member the entity's own declaration holds under the
+/// The location of the field the entity's own declaration holds under the
 /// name: an attribute, then a relationship, then a value object.
-fn declared_member(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
+fn declared_field(entity: Entity<'_>, name: &str) -> Option<ModelLocation> {
     let attribute = entity
         .attribute(name)
         .filter(|attribute| attribute.entity() == entity.identity())
@@ -573,7 +573,7 @@ fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
                 InheritanceCode::MaterializationKeyCollision,
                 location,
                 vec![occupied.get().clone()],
-                "this column or name is already spelled by another member of this entity",
+                "this column or name is already spelled by another field of this entity",
             )),
         })
         .collect();
@@ -598,7 +598,7 @@ fn materialization_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     collisions.into_iter().chain(narrowed).collect()
 }
 
-/// The members and tag the entity stores in a column spelled like the key
+/// The fields and tag the entity stores in a column spelled like the key
 /// of a node's concrete entity.
 fn type_column_issues(entity: Entity<'_>) -> Vec<InheritanceIssue> {
     let tag =

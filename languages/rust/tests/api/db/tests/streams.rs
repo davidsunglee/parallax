@@ -251,7 +251,7 @@ async fn each_page_includes_for_its_own_roots_and_a_retained_node_keeps_its_page
         .collect();
     let items: Vec<i64> = first.items().unwrap().iter().map(|item| item.id).collect();
     assert_eq!(items, [10, 11]);
-    assert!(first.to_wire().member("items").is_some());
+    assert!(first.to_wire().field("items").is_some());
     assert_eq!(
         rest,
         [(2, vec![20]), (3, vec![30]), (4, vec![]), (5, vec![50])]

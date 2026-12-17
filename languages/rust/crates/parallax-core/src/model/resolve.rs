@@ -298,7 +298,7 @@ fn with_value_objects(
     }
 }
 
-/// Every local issue: the identity, the parent reference, member names, the
+/// Every local issue: the identity, the parent reference, field names, the
 /// keys of an entity outside a family, then the indices.
 fn local_issues(
     local: &Local<'_>,
@@ -308,8 +308,8 @@ fn local_issues(
     invalid_identity(local.identity)
         .into_iter()
         .chain(parent)
-        .chain(member_collisions(local))
-        .chain(reserved_members(local))
+        .chain(field_collisions(local))
+        .chain(reserved_fields(local))
         .chain(
             local
                 .standalone_keys
@@ -319,18 +319,18 @@ fn local_issues(
         .collect()
 }
 
-/// The id of each member in declaration order, and the ids by name, the last
-/// member of a name winning: a repeated name is a collision resolution
+/// The id of each field in declaration order, and the ids by name, the last
+/// field of a name winning: a repeated name is a collision resolution
 /// reports.
 fn positions<T, I: Copy>(
-    members: &[T],
+    fields: &[T],
     name: impl Fn(&T) -> &Name,
     id: impl Fn(usize) -> I,
 ) -> (Vec<I>, HashMap<Name, I>) {
-    let ids: Vec<I> = (0..members.len()).map(id).collect();
-    let by_name = members
+    let ids: Vec<I> = (0..fields.len()).map(id).collect();
+    let by_name = fields
         .iter()
-        .map(|member| name(member).clone())
+        .map(|field| name(field).clone())
         .zip(ids.iter().copied())
         .collect();
     (ids, by_name)
@@ -518,19 +518,19 @@ impl Local<'_> {
         ModelLocation::ValueObject(self.identity.clone(), vec![name.clone()])
     }
 
-    /// Every member the declaration holds, with its location: attributes,
+    /// Every field the declaration holds, with its location: attributes,
     /// the endpoints its temporality derives among them, then relationships,
     /// then value object occurrences, which share one namespace.
-    fn members(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
-        self.members_from(self.attributes)
+    fn fields(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+        self.fields_from(self.attributes)
     }
 
-    /// The members the declaration authored: its members less the endpoints.
-    fn authored_members(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
-        self.members_from(&self.attributes[..self.authored])
+    /// The fields the declaration authored: its fields less the endpoints.
+    fn authored_fields(&self) -> impl Iterator<Item = (&Name, ModelLocation)> {
+        self.fields_from(&self.attributes[..self.authored])
     }
 
-    fn members_from<'s>(
+    fn fields_from<'s>(
         &'s self,
         attributes: &'s [AttributeDeclaration],
     ) -> impl Iterator<Item = (&'s Name, ModelLocation)> {
@@ -560,19 +560,19 @@ impl Local<'_> {
     }
 }
 
-/// An issue for each member whose name an earlier member bears, related to
-/// the first member of that name.
-fn member_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
-    collisions(local.members())
+/// An issue for each field whose name an earlier field bears, related to
+/// the first field of that name.
+fn field_collisions<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
+    collisions(local.fields())
 }
 
-/// An issue for each of the members, which share one namespace, whose name
-/// an earlier one bears, related to the first member of that name.
+/// An issue for each of the fields, which share one namespace, whose name
+/// an earlier one bears, related to the first field of that name.
 fn collisions<'n>(
-    members: impl Iterator<Item = (&'n Name, ModelLocation)>,
+    fields: impl Iterator<Item = (&'n Name, ModelLocation)>,
 ) -> impl Iterator<Item = ResolutionIssue> {
     let mut first: HashMap<&Name, ModelLocation> = HashMap::new();
-    members.filter_map(move |(name, location)| match first.get(name) {
+    fields.filter_map(move |(name, location)| match first.get(name) {
         None => {
             first.insert(name, location);
             None
@@ -581,16 +581,16 @@ fn collisions<'n>(
             ResolutionCode::LocalMemberCollision,
             location,
             vec![declared.clone()],
-            format!("the member name {name} is already declared"),
+            format!("the field name {name} is already declared"),
         )),
     })
 }
 
-/// An issue for each authored member that bears an endpoint name, related to
+/// An issue for each authored field that bears an endpoint name, related to
 /// the axis of the name's dimension when the entity declares it.
-fn reserved_members<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
+fn reserved_fields<'d>(local: &'d Local<'d>) -> impl Iterator<Item = ResolutionIssue> + 'd {
     local
-        .authored_members()
+        .authored_fields()
         .filter_map(|(name, location)| {
             TemporalDimension::reserving(name).map(|dimension| (name, location, dimension))
         })
@@ -602,7 +602,7 @@ fn reserved_members<'d>(local: &'d Local<'d>) -> impl Iterator<Item = Resolution
                 ResolutionCode::TemporalMemberReserved,
                 location,
                 related.into_iter().collect(),
-                format!("the member name {name} is reserved for a temporal endpoint"),
+                format!("the field name {name} is reserved for a temporal endpoint"),
             )
         })
 }
@@ -780,7 +780,7 @@ impl MissingComponent {
 /// declaration bearing an ancestor's identity is asked, so the answer does not
 /// depend on which of two declarations of one identity resolution kept. An
 /// entity whose parent links meet a cycle inherits nothing, as population
-/// left it only its own members and its own root.
+/// left it only its own fields and its own root.
 fn inherited(model: &Model, entity: EntityId, name: &str) -> Option<AttributeId> {
     let data = model.entity(entity);
     if data.parent().is_some() && data.root == entity {
@@ -1025,7 +1025,7 @@ impl Misses {
 }
 
 /// The model of the entities, each subtype populated after its parent with
-/// what it has through its ancestry: its parent's members before its own,
+/// what it has through its ancestry: its parent's fields before its own,
 /// and its root's key, version, persistence, temporality and axes. An entity
 /// outside a family, a root, and an entity whose parent links meet a cycle
 /// keep their own.
@@ -1106,7 +1106,7 @@ struct Membership {
 }
 
 impl Membership {
-    /// The parent's members and then the subtype's own,
+    /// The parent's fields and then the subtype's own,
     /// a subtype's name winning the lookup, and the parent's root-owned settings, which are
     /// its root's. A root-owned setting the subtype redeclares therefore
     /// reads as its root's.

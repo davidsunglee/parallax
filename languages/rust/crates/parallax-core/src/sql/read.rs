@@ -16,8 +16,8 @@ use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::inheritance::ConcreteSelection;
-use crate::model::{DomainModel, EntityMetadata, MemberPosition};
-use crate::object_query::{MemberSortKey, TemporalSelections};
+use crate::model::{DomainModel, EntityMetadata, FieldPosition};
+use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::predicate::{JoinedPredicate, PredicateShape};
 use crate::storage_layout::{Column, ConcreteSelectionMapping, MappedConcrete};
 
@@ -25,8 +25,8 @@ use crate::storage_layout::{Column, ConcreteSelectionMapping, MappedConcrete};
 #[derive(Clone, Copy)]
 pub(super) struct Clauses<'s> {
     pub(super) predicate: &'s JoinedPredicate,
-    pub(super) parent_keys: Option<MemberPosition>,
-    pub(super) sort_keys: &'s [MemberSortKey],
+    pub(super) parent_keys: Option<FieldPosition>,
+    pub(super) sort_keys: &'s [FieldSortKey],
     pub(super) temporal: &'s TemporalSelections<()>,
     pub(super) window: &'s Window,
     pub(super) lock: ReadLock,
@@ -111,11 +111,11 @@ impl<'m> UnionCells<'m> {
         let nulls = (0..mapping.cells())
             .map(|cell| {
                 let stored = mapping.concretes().iter().find_map(|concrete| {
-                    let member = concrete.member_cells.iter().position(|&at| at == cell)?;
+                    let field = concrete.field_cells.iter().position(|&at| at == cell)?;
                     Some(
                         model
                             .entity_by_id(concrete.entity)
-                            .member(MemberPosition::new(member)),
+                            .field(FieldPosition::new(field)),
                     )
                 });
                 let attribute = stored.unwrap_or_else(|| unreachable!());
@@ -155,7 +155,7 @@ impl<'m> SelectList<'_, 'm> {
         text: &Text<'m>,
         row: Row<'m>,
         table: usize,
-        order: &[MemberSortKey],
+        order: &[FieldSortKey],
     ) -> String {
         let cells: Vec<String> = match &self.union {
             None => self
@@ -190,7 +190,7 @@ impl<'m> SelectList<'_, 'm> {
         cells
             .into_iter()
             .chain(order.iter().zip(self.capture_aliases).map(|(term, alias)| {
-                let column = text.owned_column(row, term.entity, term.member);
+                let column = text.owned_column(row, term.entity, term.field);
                 format!("{column} {alias}")
             }))
             .collect::<Vec<_>>()
@@ -219,15 +219,15 @@ impl<'m> SelectList<'_, 'm> {
             .join(", ")
     }
 
-    /// The result alias, quoted, of the cell holding `member` of a union's
+    /// The result alias, quoted, of the cell holding `field` of a union's
     /// rows, which every concrete the read selects stores in one cell.
     fn union_alias(
         &self,
-        member: MemberPosition,
+        field: FieldPosition,
         union: &UnionCells<'_>,
         dialect: &Dialect,
     ) -> String {
-        let cell = self.mapping.concretes()[0].member_cells[member.index()];
+        let cell = self.mapping.concretes()[0].field_cells[field.index()];
         dialect.quote(&union.aliases[cell]).into_owned()
     }
 
@@ -242,9 +242,9 @@ impl<'m> SelectList<'_, 'm> {
     ) -> String {
         let concrete = &self.mapping.concretes()[0];
         key_columns(model.entity_by_id(concrete.entity))
-            .map(|(member, _)| {
+            .map(|(field, _)| {
                 dialect
-                    .quote(&union.aliases[concrete.member_cells[member.index()]])
+                    .quote(&union.aliases[concrete.field_cells[field.index()]])
                     .into_owned()
             })
             .chain(std::iter::once(FAMILY_VARIANT.to_owned()))
@@ -271,8 +271,8 @@ impl<'m> SelectList<'_, 'm> {
             text.verbatim(Cow::Owned(name))
         };
         let variant = union.variants[mapped.table].replace('\'', "''");
-        let keys = key_join(row.entity, text.dialect(), |_, member, column| {
-            let cell = &union.aliases[mapped.member_cells[member.index()]];
+        let keys = key_join(row.entity, text.dialect(), |_, field, column| {
+            let cell = &union.aliases[mapped.field_cells[field.index()]];
             format!(
                 "{CANDIDATES}.{} = {}.{}",
                 quoted(cell),
@@ -305,7 +305,7 @@ impl<'m> SelectList<'_, 'm> {
         })
     }
 
-    /// Each concrete with its members' cells, each capture's cell, in term
+    /// Each concrete with its fields' cells, each capture's cell, in term
     /// order, and the cell naming each row's concrete, where the read
     /// projects one: a shared table's tag, or a union's variant spelling.
     fn template_cells(&self) -> (Box<[MappedConcrete]>, Box<[usize]>, Option<usize>) {
@@ -649,11 +649,8 @@ fn outer_order(
             .sort_keys
             .iter()
             .map(|term| {
-                let alias = select.union_alias(term.member, union, dialect);
-                let nullable = model
-                    .entity_by_id(term.entity)
-                    .member(term.member)
-                    .nullable();
+                let alias = select.union_alias(term.field, union, dialect);
+                let nullable = model.entity_by_id(term.entity).field(term.field).nullable();
                 ordering(&format!("u.{alias}"), term, nullable, dialect)
             })
             .collect(),
@@ -664,7 +661,7 @@ fn outer_order(
 /// each sort key over its capture alias.
 fn capture_order(
     model: &DomainModel,
-    order: &[MemberSortKey],
+    order: &[FieldSortKey],
     select: &SelectList<'_, '_>,
     dialect: &Dialect,
 ) -> Vec<String> {
@@ -672,10 +669,7 @@ fn capture_order(
         .iter()
         .zip(select.capture_aliases)
         .map(|(term, alias)| {
-            let nullable = model
-                .entity_by_id(term.entity)
-                .member(term.member)
-                .nullable();
+            let nullable = model.entity_by_id(term.entity).field(term.field).nullable();
             ordering(&format!("u.{alias}"), term, nullable, dialect)
         })
         .collect()
@@ -722,7 +716,7 @@ fn enclosed(branches: Vec<String>) -> String {
 fn render_union_join_back<'m>(
     model: &'m DomainModel,
     binding: &'m ResolvedBinding,
-    order: &[MemberSortKey],
+    order: &[FieldSortKey],
     (select, union): (&SelectList<'_, 'm>, &UnionCells<'m>),
     concrete: usize,
 ) -> String {
@@ -794,7 +788,7 @@ struct CandidateRelation {
 fn render_join_back<'m>(
     model: &'m DomainModel,
     entity: EntityMetadata<'m>,
-    order: &[MemberSortKey],
+    order: &[FieldSortKey],
     binding: &'m ResolvedBinding,
     (candidates, select): (CandidateRelation, &SelectList<'_, 'm>),
 ) -> String {
@@ -910,10 +904,10 @@ fn conditions<'t>(
         };
         text.top(predicate, &scoped)
     });
-    let parent_keys = clauses.parent_keys.map(|member| {
-        let element = root.entity.member(member).neutral_type();
+    let parent_keys = clauses.parent_keys.map(|field| {
+        let element = root.entity.field(field).neutral_type();
         let placeholder = Placeholder::Array(element, ReadInput::ParentKey);
-        text.membership(&text.column(root, member), element, placeholder)
+        text.membership(&text.column(root, field), element, placeholder)
     });
     let temporal = temporal_terms(text, root, *clauses.temporal);
     let conjoined = guard.is_some()
@@ -934,7 +928,7 @@ fn conditions<'t>(
             let first = &clauses.sort_keys[0];
             Some(format!(
                 "{} is null",
-                text.owned_column(root, first.entity, first.member)
+                text.owned_column(root, first.entity, first.field)
             ))
         }
     };

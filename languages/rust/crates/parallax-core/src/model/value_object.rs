@@ -17,7 +17,7 @@ pub struct ValueObjectDeclaration {
     pub(crate) nested: Vec<NestedValueObjectOccurrence>,
 }
 
-/// A scalar member of a value object, which lives in its occurrence's
+/// A scalar field of a value object, which lives in its occurrence's
 /// document and has no column of its own.
 #[doc(hidden)]
 #[derive(Debug, Clone)]

@@ -1,4 +1,4 @@
-//! Value object shapes: each declaration made a shape once, and the member
+//! Value object shapes: each declaration made a shape once, and the field
 //! collisions inside every occurrence.
 
 use std::any::TypeId;
@@ -136,7 +136,7 @@ pub(super) fn collisions_in(entity: &EntityData, shapes: &[ShapeData]) -> Vec<Re
         }
         let data = &shapes[shape.0];
         let nested_path = |name: &Name| path.iter().cloned().chain([name.clone()]).collect();
-        let members = data
+        let fields = data
             .attributes
             .iter()
             .map(|attribute| {
@@ -155,7 +155,7 @@ pub(super) fn collisions_in(entity: &EntityData, shapes: &[ShapeData]) -> Vec<Re
                     ModelLocation::ValueObject(identity.clone(), nested_path(&nested.name)),
                 )
             }));
-        issues.extend(collisions(members));
+        issues.extend(collisions(fields));
         let below: Vec<ShapeId> = enclosing.iter().copied().chain([shape]).collect();
         pending.extend(data.nested.iter().map(|nested| Pending {
             path: nested_path(&nested.name),

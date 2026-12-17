@@ -13,13 +13,13 @@ use std::sync::Arc;
 use crate::cache::LruCache;
 use crate::database_binding::ResolvedBinding;
 use crate::inheritance::ConcreteSelection;
-use crate::model::{DomainModel, EntityId, MemberPosition};
-use crate::object_query::{MemberSortKey, TemporalSelections};
+use crate::model::{DomainModel, EntityId, FieldPosition};
+use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::planned_step::{PlannedStep, StepKind};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
 pub(crate) use crate::storage_layout::MappedConcrete;
-use crate::value::{MemberMask, StoredValue, Value};
+use crate::value::{FetchedCell, FieldMask, Value};
 pub(crate) use placeholder::{
     InputSupplier, Placeholder, ReadInput, ReadInputs, WindowBound, WriteInput, binds,
 };
@@ -33,23 +33,23 @@ pub(crate) enum StatementShape {
     Read {
         selection: ConcreteSelection,
         predicate: JoinedPredicate,
-        /// The member an included position's rows are matched on against
+        /// The field an included position's rows are matched on against
         /// its parent's keys.
-        parent_keys: Option<MemberPosition>,
-        sort_keys: Arc<[MemberSortKey]>,
+        parent_keys: Option<FieldPosition>,
+        sort_keys: Arc<[FieldSortKey]>,
         /// The Temporal Selections its rows are read at, instants left out,
         /// so one template serves every instant.
         temporal: TemporalSelections<()>,
         window: Window,
         lock: ReadLock,
     },
-    /// Opens rows holding their keys and these members.
+    /// Opens rows holding their keys and these fields.
     Insert {
         entity: EntityId,
-        stated: MemberMask,
+        stated: FieldMask,
         rows: Rows,
     },
-    /// Assigns members of the rows it addresses.
+    /// Assigns fields of the rows it addresses.
     Update {
         entity: EntityId,
         assigned: Assigned,
@@ -59,23 +59,23 @@ pub(crate) enum StatementShape {
     Delete { entity: EntityId, address: Address },
     /// Applies like keyed effects with one source row each, joined to the
     /// rows they address on the whole key, on a milestone's axis ends where
-    /// they address `milestone`s, and where they gate, on the gate member:
+    /// they address `milestone`s, and where they gate, on the gate field:
     /// an update making these assignments, or a deletion where it makes
     /// none. It answers the source row of each row it changed or removed.
     GroupedEffect {
         entity: EntityId,
         assigned: Option<Assigned>,
-        gate: Option<MemberPosition>,
+        gate: Option<FieldPosition>,
         milestone: bool,
     },
 }
 
-/// What an update assigns: each of these members a value, or each its own
+/// What an update assigns: each of these fields a value, or each its own
 /// stored value, as a guard proves its row without changing it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Assigned {
-    Values(MemberMask),
-    Itself(MemberMask),
+    Values(FieldMask),
+    Itself(FieldMask),
 }
 
 /// The lock a read takes on the rows it selects.
@@ -114,15 +114,15 @@ pub(crate) enum Rows {
 /// The rows an update or a delete addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Address {
-    /// The row a key addresses, where the version member a gate names holds
+    /// The row a key addresses, where the version field a gate names holds
     /// the version the write starts from.
-    Key { gate: Option<MemberPosition> },
+    Key { gate: Option<FieldPosition> },
     /// The milestone a key and its end on each As-Of Axis address, where
-    /// the Transaction-Time start member a gate names holds the start the
+    /// the Transaction-Time start field a gate names holds the start the
     /// write observed.
-    Milestone { gate: Option<MemberPosition> },
+    Milestone { gate: Option<FieldPosition> },
     /// The rows a set of keys addresses, bound as an array of the key
-    /// column's values: formation accepts an entity of one key member.
+    /// column's values: formation accepts an entity of one key field.
     Keys,
 }
 
@@ -133,7 +133,7 @@ impl StatementShape {
             Window::Stream {
                 seek: plan
                     .continuation()
-                    .map(|after| after.coordinate.iter().map(StoredValue::is_null).collect()),
+                    .map(|after| after.coordinate.iter().map(FetchedCell::is_null).collect()),
             }
         } else if plan.paged_delivery() {
             Window::LimitOffset
@@ -205,14 +205,14 @@ impl StatementShape {
 }
 
 /// A shape's text, the concretes a read's rows may be with the cell of each
-/// of their members, the cell telling a row's concrete where they are
+/// of their fields, the cell telling a row's concrete where they are
 /// several, the cell of each sort-key value a stream page captures, and
 /// what each of its placeholders binds, in text order.
 #[derive(Debug)]
 pub(crate) struct StatementTemplate {
     sql: Arc<str>,
     /// Each concrete a read's rows may be, in canonical order, with each of
-    /// its members' cells; none for a write.
+    /// its fields' cells; none for a write.
     concretes: Box<[MappedConcrete]>,
     /// The cell naming each row's concrete, its tag or a union branch's
     /// variant spelling; none where every row is the one concrete a read

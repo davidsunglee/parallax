@@ -176,7 +176,7 @@ async fn a_bound_value_reaches_the_server_as_its_canonical_text() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stored_value_no_member_of_its_type_holds_is_a_cell_error() {
+async fn a_stored_value_no_field_of_its_type_holds_is_a_cell_error() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime.acquire().await.unwrap();

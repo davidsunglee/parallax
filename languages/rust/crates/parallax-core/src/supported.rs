@@ -41,7 +41,7 @@ pub(crate) fn unsupported(entity: EntityMetadata<'_>) -> Error {
         ErrorKind::Usage,
         "entity-shape-unsupported",
         format!(
-            "{} is not a plain entity of scalar members, which is all this build reads and writes",
+            "{} is not a plain entity of scalar fields, which is all this build reads and writes",
             entity.identity()
         ),
     )

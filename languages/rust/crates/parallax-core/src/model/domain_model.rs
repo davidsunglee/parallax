@@ -24,7 +24,7 @@ pub(crate) struct Model {
 
 /// An entity in the resolved model. `declared_` fields hold what the entity's
 /// own declaration says. The fields after them hold what is true of the
-/// entity: its ancestors' members and its family root's settings included.
+/// entity: its ancestors' fields and its family root's settings included.
 #[derive(Debug)]
 pub(crate) struct EntityData {
     pub(crate) identity: EntityIdentity,

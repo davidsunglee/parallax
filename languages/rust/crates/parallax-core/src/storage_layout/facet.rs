@@ -1,5 +1,5 @@
 //! The Storage Layout facet in three layers: each mapping owner's table and
-//! its columns, each row-owning entity's mapping from member to column, and
+//! its columns, each row-owning entity's mapping from field to column, and
 //! the mapping one read statement builds from both.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
     Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId,
-    EntityMetadata, InheritanceMetadata, MemberPosition, Multiplicity, Name, TemporalDimension,
+    EntityMetadata, FieldPosition, InheritanceMetadata, Multiplicity, Name, TemporalDimension,
     ValueObjectId,
 };
 use crate::neutral_type::NeutralType;
@@ -207,14 +207,14 @@ pub(crate) struct StorageLayoutFacet {
 #[derive(Debug)]
 struct EntityMappingData {
     mapping_owner: EntityId,
-    /// Each member's column, by member position; a document-resident member
+    /// Each field's column, by field position; a document-resident field
     /// has none.
-    member_columns: Box<[Option<ColumnPosition>]>,
-    /// Each member that has a column, with it, in table order.
-    stored_members: Box<[(MemberPosition, ColumnPosition)]>,
+    field_columns: Box<[Option<ColumnPosition>]>,
+    /// Each field that has a column, with it, in table order.
+    stored_fields: Box<[(FieldPosition, ColumnPosition)]>,
 }
 
-/// How one row-owning entity's members are stored in its mapping owner's
+/// How one row-owning entity's fields are stored in its mapping owner's
 /// table, as a `Copy` cursor over the accepted model.
 #[derive(Debug, Clone, Copy)]
 pub struct EntityMapping<'m> {
@@ -239,23 +239,23 @@ impl<'m> EntityMapping<'m> {
             .expect("a mapping names a mapping owner's table")
     }
 
-    /// The column that stores `member`, if it has one of its own.
+    /// The column that stores `field`, if it has one of its own.
     #[must_use]
-    pub fn column_of(&self, member: MemberPosition) -> Option<ColumnPosition> {
+    pub fn column_of(&self, field: FieldPosition) -> Option<ColumnPosition> {
         self.data
-            .member_columns
-            .get(member.index())
+            .field_columns
+            .get(field.index())
             .copied()
             .flatten()
     }
 
-    /// Each member that has a column of its own, with that column, in table
+    /// Each field that has a column of its own, with that column, in table
     /// order: the one order the reads and writes of the entity's rows name
     /// its columns in.
-    pub(crate) fn stored_members(
+    pub(crate) fn stored_fields(
         &self,
-    ) -> impl Iterator<Item = (MemberPosition, ColumnPosition)> + use<'m> {
-        self.data.stored_members.iter().copied()
+    ) -> impl Iterator<Item = (FieldPosition, ColumnPosition)> + use<'m> {
+        self.data.stored_fields.iter().copied()
     }
 }
 
@@ -333,7 +333,7 @@ impl<'m> EntityMetadata<'m, Accepted> {
 
 /// How the rows of the concretes one read statement selects line up in its
 /// result: each table it reads, with the column each result cell takes from
-/// it, where each concrete's members land among those cells, and the cell
+/// it, where each concrete's fields land among those cells, and the cell
 /// telling a row's concrete where several may share the table.
 #[derive(Debug)]
 pub(crate) struct ConcreteSelectionMapping<'m> {
@@ -358,19 +358,19 @@ impl<'m> MappedTable<'m> {
 }
 
 /// One concrete a read statement's rows may be, the table it reads them
-/// from, by its place among the mapping's tables, and each of its members'
-/// result cell, by member position.
+/// from, by its place among the mapping's tables, and each of its fields'
+/// result cell, by field position.
 #[derive(Debug, Clone)]
 pub(crate) struct MappedConcrete {
     pub(crate) entity: EntityId,
     pub(crate) table: usize,
-    pub(crate) member_cells: Box<[usize]>,
+    pub(crate) field_cells: Box<[usize]>,
 }
 
 impl<'m> ConcreteSelectionMapping<'m> {
     /// The mapping of a read of the `selected` concretes of `entity`, at
     /// least one. Concretes sharing one table
-    /// read the columns of that table storing a member of at least one of
+    /// read the columns of that table storing a field of at least one of
     /// them, one cell each in table order, and for an abstract position the
     /// tag column besides, so a concrete's read projects neither its tag
     /// column nor a sibling's columns. Concretes of a family storing each
@@ -407,7 +407,7 @@ impl<'m> ConcreteSelectionMapping<'m> {
         let tag = table.tag_column().filter(|_| entity.is_abstract());
         let stored: HashSet<ColumnPosition> = mappings
             .iter()
-            .flat_map(|(_, mapping)| mapping.stored_members().map(|(_, column)| column))
+            .flat_map(|(_, mapping)| mapping.stored_fields().map(|(_, column)| column))
             .chain(tag)
             .collect();
         let cell_columns: Vec<ColumnPosition> = (0..table.columns().len())
@@ -446,8 +446,8 @@ impl<'m> ConcreteSelectionMapping<'m> {
             reason = "only a family stores rows in several tables"
         )]
         let placement = entity.placement().expect("a family member");
-        let declared = |concrete: EntityMetadata<'m>, member: MemberPosition| {
-            let attribute = concrete.member(member).id();
+        let declared = |concrete: EntityMetadata<'m>, field: FieldPosition| {
+            let attribute = concrete.field(field).id();
             (
                 placement.declaration_rank(attribute.entity),
                 attribute.position,
@@ -456,10 +456,10 @@ impl<'m> ConcreteSelectionMapping<'m> {
         let mut cells: Vec<(ColumnTier, (usize, usize))> = mappings
             .iter()
             .flat_map(|&(concrete, mapping)| {
-                mapping.stored_members().map(move |(member, column)| {
+                mapping.stored_fields().map(move |(field, column)| {
                     (
                         mapping.table().column(column).tier,
-                        declared(concrete, member),
+                        declared(concrete, field),
                     )
                 })
             })
@@ -475,8 +475,8 @@ impl<'m> ConcreteSelectionMapping<'m> {
             .iter()
             .map(|&(concrete, mapping)| {
                 let mut cell_columns = vec![None; cells.len()];
-                for (member, column) in mapping.stored_members() {
-                    cell_columns[cell_of[&declared(concrete, member)]] = Some(column);
+                for (field, column) in mapping.stored_fields() {
+                    cell_columns[cell_of[&declared(concrete, field)]] = Some(column);
                 }
                 MappedTable {
                     table: mapping.table(),
@@ -488,8 +488,8 @@ impl<'m> ConcreteSelectionMapping<'m> {
             .iter()
             .enumerate()
             .map(|(table, &(concrete, mapping))| {
-                MappedConcrete::of(concrete, table, mapping, |member, _| {
-                    cell_of[&declared(concrete, member)]
+                MappedConcrete::of(concrete, table, mapping, |field, _| {
+                    cell_of[&declared(concrete, field)]
                 })
             })
             .collect();
@@ -522,21 +522,21 @@ impl<'m> ConcreteSelectionMapping<'m> {
 
 impl MappedConcrete {
     /// `concrete`, read from the mapping's table at `table` through its
-    /// `mapping`, each member at the cell `cell` gives it and its column.
+    /// `mapping`, each field at the cell `cell` gives it and its column.
     fn of(
         concrete: EntityMetadata<'_>,
         table: usize,
         mapping: EntityMapping<'_>,
-        cell: impl Fn(MemberPosition, ColumnPosition) -> usize,
+        cell: impl Fn(FieldPosition, ColumnPosition) -> usize,
     ) -> Self {
-        let mut member_cells = vec![None; concrete.attributes().count()];
-        for (member, column) in mapping.stored_members() {
-            member_cells[member.index()] = Some(cell(member, column));
+        let mut field_cells = vec![None; concrete.attributes().count()];
+        for (field, column) in mapping.stored_fields() {
+            field_cells[field.index()] = Some(cell(field, column));
         }
         Self {
             entity: concrete.id(),
             table,
-            member_cells: member_cells
+            field_cells: field_cells
                 .into_iter()
                 .map(|cell| cell.unwrap_or_else(|| unreachable!()))
                 .collect(),
@@ -554,7 +554,7 @@ struct Claim {
 }
 
 /// What a claim's column stores, before it is expressed in one entity's
-/// members: formation's classification, which the accepted model drops.
+/// fields: formation's classification, which the accepted model drops.
 #[derive(Clone)]
 enum Contributor {
     Attribute(AttributeId),
@@ -767,26 +767,26 @@ impl Owner<'_> {
     }
 }
 
-/// An entity whose rows the table stores, and its members by attribute.
+/// An entity whose rows the table stores, and its fields by attribute.
 struct RowOwner<'m> {
     entity: Entity<'m>,
-    members: HashMap<AttributeId, MemberPosition>,
+    fields: HashMap<AttributeId, FieldPosition>,
 }
 
 impl<'m> RowOwner<'m> {
     fn of(entity: Entity<'m>) -> Self {
-        let members = entity
+        let fields = entity
             .attributes()
             .enumerate()
-            .map(|(position, attribute)| (attribute.id(), MemberPosition::new(position)))
+            .map(|(position, attribute)| (attribute.id(), FieldPosition::new(position)))
             .collect();
-        Self { entity, members }
+        Self { entity, fields }
     }
 
     /// Whether the entity's rows fill the claim's column.
     fn holds(&self, contributor: &Contributor) -> bool {
         match contributor {
-            Contributor::Attribute(id) => self.members.contains_key(id),
+            Contributor::Attribute(id) => self.fields.contains_key(id),
             Contributor::ValueObject(id, name) => self
                 .entity
                 .value_object(name)
@@ -795,27 +795,27 @@ impl<'m> RowOwner<'m> {
         }
     }
 
-    /// Each of the entity's members' column among `claims`, in table order.
+    /// Each of the entity's fields' column among `claims`, in table order.
     fn mapping(&self, mapping_owner: EntityId, claims: &[Claim]) -> EntityMappingData {
-        let stored_members: Box<[(MemberPosition, ColumnPosition)]> = claims
+        let stored_fields: Box<[(FieldPosition, ColumnPosition)]> = claims
             .iter()
             .enumerate()
             .filter_map(|(position, claim)| match &claim.contributor {
                 Contributor::Attribute(id) => self
-                    .members
+                    .fields
                     .get(id)
-                    .map(|&member| (member, ColumnPosition(position))),
+                    .map(|&field| (field, ColumnPosition(position))),
                 _ => None,
             })
             .collect();
-        let mut member_columns = vec![None; self.members.len()];
-        for &(member, column) in &stored_members {
-            member_columns[member.index()] = Some(column);
+        let mut field_columns = vec![None; self.fields.len()];
+        for &(field, column) in &stored_fields {
+            field_columns[field.index()] = Some(column);
         }
         EntityMappingData {
             mapping_owner,
-            member_columns: member_columns.into(),
-            stored_members,
+            field_columns: field_columns.into(),
+            stored_fields,
         }
     }
 }

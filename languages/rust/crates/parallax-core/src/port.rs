@@ -181,7 +181,7 @@ pub trait ResultSetRow: Send + Sync {
 }
 
 /// A cell as the adapter that fetched it holds it, undecoded: a coordinate
-/// the provider cannot read as its member's type, bound back unchanged as
+/// the provider cannot read as its field's type, bound back unchanged as
 /// [`Bind::Native`]. Only that adapter interprets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeCell {
@@ -254,7 +254,7 @@ pub enum Bind {
     /// each open end as that dialect stores it.
     TemporalBounds(Vec<TemporalBound>),
     /// A continuation's coordinate the provider could not read as its
-    /// member's type, which the adapter that fetched it binds back as it
+    /// field's type, which the adapter that fetched it binds back as it
     /// fetched it.
     Native(NativeCell),
 }

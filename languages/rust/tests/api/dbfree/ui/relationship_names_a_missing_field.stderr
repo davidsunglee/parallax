@@ -1,16 +1,16 @@
-error[E0277]: `Customer` has no member that `reverse_of` names
-  --> ui/relationship_names_a_missing_member.rs:43:10
+error[E0277]: `Customer` has no field that `reverse_of` names
+  --> ui/relationship_names_a_missing_field.rs:43:10
    |
 43 | #[derive(Entity)]
-   |          ^^^^^^ the reverse names a member `Customer` does not declare
+   |          ^^^^^^ the reverse names a field `Customer` does not declare
    |
 help: the trait `parallax::__private::Peer<7563049205269331139>` is not implemented for `Customer`
-  --> ui/relationship_names_a_missing_member.rs:6:1
+  --> ui/relationship_names_a_missing_field.rs:6:1
    |
  6 | pub struct Customer {
    | ^^^^^^^^^^^^^^^^^^^
 help: `Customer` implements trait `parallax::__private::Peer<KEY>`
-  --> ui/relationship_names_a_missing_member.rs:3:10
+  --> ui/relationship_names_a_missing_field.rs:3:10
    |
  3 | #[derive(Entity)]
    |          ^^^^^^
@@ -19,19 +19,19 @@ help: `Customer` implements trait `parallax::__private::Peer<KEY>`
    |          `parallax::__private::Peer<628021283683842752>`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0277]: `Customer` has no member that `reverse_of` names
-  --> ui/relationship_names_a_missing_member.rs:45:42
+error[E0277]: `Customer` has no field that `reverse_of` names
+  --> ui/relationship_names_a_missing_field.rs:45:42
    |
 45 | #[parallax(reverse_of(customer: Customer.purchases))]
-   |                                          ^^^^^^^^^ the reverse names a member `Customer` does not declare
+   |                                          ^^^^^^^^^ the reverse names a field `Customer` does not declare
    |
 help: the trait `parallax::__private::Peer<7563049205269331139>` is not implemented for `Customer`
-  --> ui/relationship_names_a_missing_member.rs:6:1
+  --> ui/relationship_names_a_missing_field.rs:6:1
    |
  6 | pub struct Customer {
    | ^^^^^^^^^^^^^^^^^^^
 help: `Customer` implements trait `parallax::__private::Peer<KEY>`
-  --> ui/relationship_names_a_missing_member.rs:3:10
+  --> ui/relationship_names_a_missing_field.rs:3:10
    |
  3 | #[derive(Entity)]
    |          ^^^^^^
@@ -41,7 +41,7 @@ help: `Customer` implements trait `parallax::__private::Peer<KEY>`
    = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0609]: no field `customer_ref` on type `MissingJoinSourceFields`
-  --> ui/relationship_names_a_missing_member.rs:21:49
+  --> ui/relationship_names_a_missing_field.rs:21:49
    |
 21 | #[parallax(many_to_one(customer: Customer, join(customer_ref = id)))]
    |                                                 ^^^^^^^^^^^^ unknown field
@@ -53,7 +53,7 @@ help: a field with a similar name exists
    |
 
 error[E0609]: no field `buyer_id` on type `OrderFields`
-  --> ui/relationship_names_a_missing_member.rs:29:49
+  --> ui/relationship_names_a_missing_field.rs:29:49
    |
 29 | #[parallax(one_to_many(orders: Order, join(id = buyer_id)))]
    |                                                 ^^^^^^^^ unknown field
@@ -61,7 +61,7 @@ error[E0609]: no field `buyer_id` on type `OrderFields`
    = note: available fields are: `id`, `customer_id`
 
 error[E0609]: no field `placed_at` on type `OrderFields`
-  --> ui/relationship_names_a_missing_member.rs:37:72
+  --> ui/relationship_names_a_missing_field.rs:37:72
    |
 37 | #[parallax(one_to_many(orders: Order, join(id = customer_id), order_by(placed_at)))]
    |                                                                        ^^^^^^^^^ unknown field
@@ -69,7 +69,7 @@ error[E0609]: no field `placed_at` on type `OrderFields`
    = note: available fields are: `id`, `customer_id`
 
 error[E0609]: no field `purchases` on type `CustomerFields`
-  --> ui/relationship_names_a_missing_member.rs:45:42
+  --> ui/relationship_names_a_missing_field.rs:45:42
    |
 45 | #[parallax(reverse_of(customer: Customer.purchases))]
    |                                          ^^^^^^^^^ unknown field

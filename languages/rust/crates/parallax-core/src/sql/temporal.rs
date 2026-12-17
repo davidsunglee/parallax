@@ -21,8 +21,8 @@ pub(super) fn temporal_terms<'t>(
         .filter_map(|axis| {
             let dimension = axis.dimension();
             let column = |name: &str| {
-                let member = row.entity.member_named(name);
-                member.map(|member| text.column(row, member))
+                let field = row.entity.field_named(name);
+                field.map(|field| text.column(row, field))
             };
             let start = column(axis.start().name())?;
             let end = column(axis.end().name())?;

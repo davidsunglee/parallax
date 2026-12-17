@@ -43,7 +43,7 @@ asynchronous only, runs on tokio and shares the descriptor with Python
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
 | Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `field-value-unstorable`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
-| Operands | Comparison and assignment accept what the member's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the member's type. |
+| Operands | Comparison and assignment accept what the field's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the field's type. |
 | Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
 | Secrets | `Password` never prints its content. |
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream` and `futures_core::FusedStream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
@@ -63,8 +63,8 @@ from ancestors.
 | A transaction closure returning an error that implements only `From<parallax::Error>` | [Transactions](execution.md#transactions) require `parallax::TransactionError`. |
 | A write in a read-only transaction | `ReadOnlyTxnContext` has no write verb. |
 | A stream that outlives its transaction | `tx.stream(..)` borrows the context it was called on. |
-| An operator the member's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
-| `is_null` or `is_not_null` on a member that is not optional | The field token of a member whose field is no `Option`. |
+| An operator the field's type lacks, or an operand that type does not accept | The field tokens a query closure receives, and `.set` on a draft. |
+| `is_null` or `is_not_null` on a field that is not optional | The field token of a field whose type is no `Option`. |
 | A predicate that crosses a to-many relationship without a quantifier | The relationship method of a to-many relationship, which offers the target's attributes only inside a quantifier's closure. |
 | A predicate inside a relationship's closure that reads a token of another scope | The closure, whose parameter builds predicates of a scope it alone binds ([Queries and results](queries-and-results.md#scope-errors)). |
 | A read of a bitemporal entity that selects no Valid Time | `find`, `page` and `stream`, which take such an entity's query only after `valid_time(..)` or `at_pin(..)`. |
@@ -76,7 +76,7 @@ from ancestors.
 | An insert of a read or inserted object, whichever database read it | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
 | An amendment of a struct or Wire row that no read or insertion answered | `edit(..)`, which only `Node<T>`, `Inserted<T>` and a stated target offer, and `amend`, which takes only the `Edit` it returns. |
 | An assignment of a key or read-only field | The generated draft, which has no field for either. |
-| A version read from a node of an entity without an explicit version | `Node<T>::version()`, which only an entity whose header declares `optimistic_locking(..)` satisfies. A Wire node reads its version as a member, by the name its entity declares. |
+| A version read from a node of an entity without an explicit version | `Node<T>::version()`, which only an entity whose header declares `optimistic_locking(..)` satisfies. A Wire node reads its version as a field, by the name its entity declares. |
 | A version or a milestone read from an inserted object | `Inserted<T>`, which `insert` returns, has no `version()` and no milestone accessor. A call of such a name reaches only a method the application wrote on its struct. |
 | `if_version` on an abstract entity, or on one whose family declares no explicit version, or `if_tx_start` on one that is not temporal | `StatedTargets::if_version` and `StatedTargets::if_tx_start`, which only a concrete entity has, the first satisfied only by an explicit version and the second only by a temporal profile. An unversioned non-temporal entity takes no stated target. |
 | An insertion or a replacement of an abstract root or abstract subtype | `insert` and a stated target's `with`, which take a struct only of a concrete entity, and `replace`, which takes the `Edit` of one. Wire input names an abstract position and meets `abstract-write-target`. |
@@ -90,10 +90,10 @@ from ancestors.
 | A field type Parallax does not support, `Option<Vec<T>>` of a value object among them | The derive, whose generated declaration needs the field's type to implement `FieldType`. |
 | A numeric field without `numeric(precision, scale)`, a `numeric(..)` outside core's bounds or wider than the field's type holds, or `numeric(..)` on a field that is not numeric | The derive, which computes the field's Neutral Type in a constant by core's one constructor. |
 | A primary key, key sequence or version of a type core does not admit for it | The derive, whose generated declaration bounds the field's or the version's type by the role. |
-| Two members with one canonical name | The derive. |
-| A family key the struct's role does not take, a table its role must or must not declare, or a standalone struct without members | The derive, against the descriptor schema's rules for one entity ([Declarations](declarations.md#inheritance)). |
+| Two fields with one canonical name | The derive. |
+| A family key the struct's role does not take, a table its role must or must not declare, or a standalone struct without fields | The derive, against the descriptor schema's rules for one entity ([Declarations](declarations.md#inheritance)). |
 | A parent field whose type is not an entity | The derive, whose generated declaration bounds the parent's type by `Entity`. |
-| A member that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the member. |
+| A field that `join`, `order_by`, `attributes` or `reverse_of` names and the struct it belongs to lacks | The field tokens of that struct, through which the derive names the field. |
 | A struct with generic parameters, lifetimes and const parameters among them, deriving `Entity` or `ValueObject` | The derive. An entity is one Entity Identity and a value object one shape, and a generic struct is a type per instantiation. |
 | A value object struct without fields | `#[derive(ValueObject)]`. |
 | A key on a value object, or on a value object's field, that only an entity or a scalar attribute takes: a header, `column`, `primary_key`, `key_sequence`, `read_only`, `max_length` or `parent` | `#[derive(ValueObject)]` ([Declarations](declarations.md#value-objects)). |

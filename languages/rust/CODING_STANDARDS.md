@@ -70,17 +70,17 @@ A trait is named for what it says about its implementor.
 
 Each holds only within the bounds listed under it.
 
-**Inherited members through `Deref`
+**Inherited fields through `Deref`
 ([C-DEREF](https://rust-lang.github.io/api-guidelines/predictability.html#c-deref)).**
 The guideline keeps `Deref` for smart pointers. A subtype struct dereferences
-to its embedded parent, so inherited members read flat on structs, field
+to its embedded parent, so inherited fields read flat on structs, field
 tokens and drafts at any depth. `web-sys` and `objc2` make the same exception
 for single-inheritance worlds. What keeps it sound:
 
 - The chain is generated from a declared `#[parallax(parent)]` field and
   written nowhere else.
 - Generic code bounds on `IsA<Parent>` or `AsRef<Ancestor>`. `Deref` is for
-  reading members, never for a bound or a conversion.
+  reading fields, never for a bound or a conversion.
 - Entities are data. A method on a parent is callable on a subtype and
   nothing overrides it.
 - The parent is a public field, so the explicit path always works, and is the

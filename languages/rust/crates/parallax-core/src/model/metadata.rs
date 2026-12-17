@@ -47,12 +47,12 @@ mod stage {
     }
 }
 
-/// A member's position in its entity: its attribute's place in
+/// A field's position in its entity: its attribute's place in
 /// [`EntityMetadata::attributes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MemberPosition(usize);
+pub struct FieldPosition(usize);
 
-impl MemberPosition {
+impl FieldPosition {
     #[must_use]
     pub fn new(position: usize) -> Self {
         Self(position)
@@ -165,7 +165,7 @@ pub struct NestedValueObjectMetadata<'m> {
     nested: &'m NestedData,
 }
 
-/// A scalar member of a value object occurrence.
+/// A scalar field of a value object occurrence.
 #[derive(Debug, Clone)]
 pub struct ValueObjectAttributeMetadata<'m> {
     entity: &'m EntityIdentity,
@@ -386,10 +386,10 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
     /// The position among [`attributes`](Self::attributes) of the attribute
     /// of this name: its declaring entity's attributes start with its
     /// ancestors', and the entity's own start with the declaring entity's.
-    pub(crate) fn member_named(&self, name: &str) -> Option<MemberPosition> {
+    pub(crate) fn field_named(&self, name: &str) -> Option<FieldPosition> {
         let id = *self.data().attribute_by_name.get(name)?;
         let declaring = self.model.entity(id.entity);
-        Some(MemberPosition::new(
+        Some(FieldPosition::new(
             declaring.attributes.len() - declaring.declared_attributes.len() + id.position,
         ))
     }
@@ -555,10 +555,10 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
         ModelLocation::Entity(self.identity().clone())
     }
 
-    /// The attribute at `member` among [`attributes`](Self::attributes).
+    /// The attribute at `field` among [`attributes`](Self::attributes).
     #[must_use]
-    pub fn member(&self, member: MemberPosition) -> AttributeMetadata<'m> {
-        self.attribute_metadata(self.data().attributes[member.index()])
+    pub fn field(&self, field: FieldPosition) -> AttributeMetadata<'m> {
+        self.attribute_metadata(self.data().attributes[field.index()])
     }
 
     /// The entity of `id` in this entity's model.
@@ -791,24 +791,24 @@ impl<'m> EntityMetadata<'m, Accepted> {
         self.attribute_metadata(id)
     }
 
-    /// The positions of the members that form the entity's primary key, in
+    /// The positions of the fields that form the entity's primary key, in
     /// key order.
-    pub fn key_members(&self) -> impl Iterator<Item = MemberPosition> + use<'m> {
+    pub fn key_fields(&self) -> impl Iterator<Item = FieldPosition> + use<'m> {
         self.attributes()
             .enumerate()
             .filter(|(_, attribute)| attribute.is_primary_key())
-            .map(|(position, _)| MemberPosition::new(position))
+            .map(|(position, _)| FieldPosition::new(position))
     }
 
     /// The entity's key, when it declares the key sequence that allocates it.
     #[must_use]
     pub fn sequenced_key(&self) -> Option<SequencedKey<'m>> {
-        self.key_members().find_map(|member| {
-            self.member(member)
+        self.key_fields().find_map(|field| {
+            self.field(field)
                 .key_sequence()
                 .map(|declared| SequencedKey {
                     entity: *self,
-                    member,
+                    field,
                     declared,
                 })
         })
@@ -820,17 +820,17 @@ impl<'m> EntityMetadata<'m, Accepted> {
 #[derive(Debug, Clone, Copy)]
 pub struct SequencedKey<'m> {
     entity: EntityMetadata<'m>,
-    member: MemberPosition,
+    field: FieldPosition,
     declared: &'m KeySequence,
 }
 
 impl<'m> SequencedKey<'m> {
     pub(crate) fn attribute(&self) -> AttributeMetadata<'m> {
-        self.entity.member(self.member)
+        self.entity.field(self.field)
     }
 
-    pub(crate) fn member(&self) -> MemberPosition {
-        self.member
+    pub(crate) fn field(&self) -> FieldPosition {
+        self.field
     }
 
     pub(crate) fn declared(&self) -> &'m KeySequence {

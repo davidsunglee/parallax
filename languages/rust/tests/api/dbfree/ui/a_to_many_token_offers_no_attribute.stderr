@@ -1,4 +1,4 @@
-error[E0609]: no field `total` on type `ToMany<Customer, Order>`
+error[E0609]: no field `total` on type `parallax::ToMany<Customer, Order>`
   --> ui/a_to_many_token_offers_no_attribute.rs:21:45
    |
 21 |     let _ = Customer::filter(|c| c.orders().total.ge(5));

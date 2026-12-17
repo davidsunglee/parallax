@@ -468,21 +468,21 @@ async fn a_value_parallax_cannot_store_is_refused_in_admission_order() {
     db.transact(async |tx| tx.insert(whole.clone()).await.map(drop))
         .await
         .unwrap();
-    let refused_member = |error: parallax::Error| {
+    let refused_field = |error: parallax::Error| {
         assert_eq!(
             (error.kind(), error.code()),
             (ErrorKind::Usage, "field-value-unstorable")
         );
         ["price", "stamp", "at"]
             .into_iter()
-            .find(|member| error.to_string().contains(&format!("the member {member} ")))
+            .find(|field| error.to_string().contains(&format!("the field {field} ")))
             .unwrap()
     };
     let standalone = db.find(Community::all()).one().await.unwrap();
     db.transact(async |tx| {
         // The value is judged before the evidence a standalone read lacks.
         let unbacked = tx.amend(standalone.edit(|c| c.stamp.set(finer))).await;
-        assert_eq!(refused_member(unbacked.unwrap_err()), "stamp");
+        assert_eq!(refused_field(unbacked.unwrap_err()), "stamp");
         let earlier_invalid = Community {
             id: uuid::Uuid::max(),
             price: too_wide,
@@ -490,11 +490,11 @@ async fn a_value_parallax_cannot_store_is_refused_in_admission_order() {
             ..whole.clone()
         };
         assert_eq!(
-            refused_member(tx.insert(earlier_invalid).await.unwrap_err()),
+            refused_field(tx.insert(earlier_invalid).await.unwrap_err()),
             "price"
         );
         let read = tx.find(Community::all()).one().await?;
-        let refused = |edit| async { refused_member(tx.amend(edit).await.unwrap_err()) };
+        let refused = |edit| async { refused_field(tx.amend(edit).await.unwrap_err()) };
         assert_eq!(
             refused(read.edit(|c| {
                 c.price.set(too_wide);
@@ -556,7 +556,7 @@ async fn the_upper_bound_instant_reads_natively_and_refuses_a_narrower_field() {
         (error.kind(), error.code()),
         (ErrorKind::Usage, "field-value-out-of-range")
     );
-    assert!(error.to_string().contains("the member at"));
+    assert!(error.to_string().contains("the field at"));
     let checked = db
         .transact(async |tx| {
             tx.find(JiffEvent::all()).checked().await?;

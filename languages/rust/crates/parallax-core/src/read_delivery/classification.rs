@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityIdentity, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::port::CellError;
 use crate::sql::StatementTemplate;
 use crate::value::Value;
@@ -89,15 +89,15 @@ impl StoredDataIssue {
         }
     }
 
-    /// The issue of `member` in a row of `entity` whose key values are
-    /// `key`, whose stored value `invalid` says the member does not admit.
+    /// The issue of `field` in a row of `entity` whose key values are
+    /// `key`, whose stored value `invalid` says the field does not admit.
     pub(super) fn invalid_cell(
         entity: EntityMetadata<'_>,
-        member: MemberPosition,
+        field: FieldPosition,
         key: Option<Arc<[Value]>>,
         invalid: &InvalidCell,
     ) -> Self {
-        let attribute = entity.member(member);
+        let attribute = entity.field(field);
         let code = match (invalid, attribute.is_primary_key()) {
             (InvalidCell::Null, false) => StoredDataIssueCode::AttributeNull,
             (InvalidCell::Null, true) => StoredDataIssueCode::PrimaryKeyNull,
@@ -350,13 +350,9 @@ impl FetchedGraph {
             let fetched = concrete_rows.at(location.object);
             let rows = &self.fetch_rows[fetched.fetch as usize];
             let stored = (0..entity.attributes().count())
-                .map(|member| {
-                    rows.stored(
-                        &self.model,
-                        fetched.row as usize,
-                        MemberPosition::new(member),
-                    )
-                    .map_err(cell_refusal)
+                .map(|field| {
+                    rows.stored(&self.model, fetched.row as usize, FieldPosition::new(field))
+                        .map_err(cell_refusal)
                 })
                 .collect::<Result<Vec<_>, _>>();
             ordered.push((
@@ -370,7 +366,7 @@ impl FetchedGraph {
             fetch: *fetch,
             row: *row,
         });
-        let members = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
+        let fields = differing(&self.model, &self.fetch_rows, left, right)?.join(", ");
         let family = self
             .model
             .entity_by_id(self.concrete_rows[objects[0].arena as usize].entity)
@@ -383,7 +379,7 @@ impl FetchedGraph {
             "snapshot-fetched-row-conflict",
             format!(
                 "{} {}: the rows fetched at ({}, {}) and ({}, {}), each a fetch and its row's \
-                 ordinal there, hold unequal stored values for {members}",
+                 ordinal there, hold unequal stored values for {fields}",
                 family.identity(),
                 conflict.key,
                 left_fetch,

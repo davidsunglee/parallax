@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityMetadata, FieldPosition};
 use crate::planned_step::{ObjectStateKey, SettledWrite};
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals, uncovered,
@@ -35,7 +35,7 @@ const WRITES_PER_SPAN: usize = 32;
 const PARTS_PER_READ: usize = 64;
 
 /// One object's composed temporal write as planning settled it, before any
-/// step exists: what it does to the object's coverage, the member its
+/// step exists: what it does to the object's coverage, the field its
 /// closes gate on, the milestones its sources observed, each in the role
 /// its expansion takes it in, the conditions its stated targets' callers
 /// state, in the order they stated them, the starting rows their Locking
@@ -48,7 +48,7 @@ const PARTS_PER_READ: usize = 64;
 pub(crate) struct DeferredWrite {
     key: ObjectKey,
     transform: CoverageTransform,
-    gate: Option<MemberPosition>,
+    gate: Option<FieldPosition>,
     held: Vec<(EntityRow, ExpansionRole)>,
     conditions: Vec<Condition>,
     retained: Vec<Retained>,

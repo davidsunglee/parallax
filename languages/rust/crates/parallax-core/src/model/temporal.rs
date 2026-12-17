@@ -22,7 +22,7 @@ pub enum TemporalDimension {
     TransactionTime,
 }
 
-/// An endpoint's canonical member name over its column. The columns are fixed
+/// An endpoint's canonical field name over its column. The columns are fixed
 /// rather than defaulted: `default_column("txStart")` is `tx_start`, not `in_z`.
 struct Endpoint {
     name: &'static str,

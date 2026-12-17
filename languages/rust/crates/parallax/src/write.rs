@@ -9,8 +9,8 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredMembers, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey,
-    StatedRevision, Timestamp, Value, Version, WriteEvidence, WriteIntent,
+    AuthoredFields, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, StatedRevision,
+    Timestamp, Value, Version, WriteEvidence, WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
@@ -19,7 +19,7 @@ use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
-use crate::read::MemberWriter;
+use crate::read::FieldWriter;
 use crate::read::sealed::ReadSource;
 use crate::snapshot::{Node, Representation, Wire, WireObject};
 
@@ -103,55 +103,55 @@ impl Assignable<Option<String>> for &str {
     }
 }
 
-/// The members an edit of a Wire row assigns, by canonical name.
+/// The fields an edit of a Wire row assigns, by canonical name.
 #[derive(Debug, Default)]
 pub struct WireDraft(Vec<(String, Value)>);
 
 impl WireDraft {
-    /// Assigns `value` to the member named `member`. A later `set` of the
-    /// same member replaces its value.
-    pub fn set(&mut self, member: impl Into<String>, value: impl Into<Value>) {
-        set(&mut self.0, member.into(), value.into());
+    /// Assigns `value` to the field named `field`. A later `set` of the
+    /// same field replaces its value.
+    pub fn set(&mut self, field: impl Into<String>, value: impl Into<Value>) {
+        set(&mut self.0, field.into(), value.into());
     }
 
-    pub(crate) fn into_members(self) -> Vec<(String, Value)> {
+    pub(crate) fn into_fields(self) -> Vec<(String, Value)> {
         self.0
     }
 }
 
-/// States `value` for `member`, in the place the member was first stated.
-fn set(members: &mut Vec<(String, Value)>, member: String, value: Value) {
-    match members.iter_mut().find(|(name, _)| *name == member) {
+/// States `value` for `field`, in the place the field was first stated.
+fn set(fields: &mut Vec<(String, Value)>, field: String, value: Value) {
+    match fields.iter_mut().find(|(name, _)| *name == field) {
         Some((_, stated)) => *stated = value,
-        None => members.push((member, value)),
+        None => fields.push((field, value)),
     }
 }
 
 /// A Wire row an insertion takes: the entity's canonical name and each
-/// member's name and value. A nullable member it omits is inserted null.
+/// field's name and value. A nullable field it omits is inserted null.
 #[derive(Debug, Clone)]
 pub struct WireRow {
     entity: String,
-    members: Vec<(String, Value)>,
+    fields: Vec<(String, Value)>,
 }
 
 impl WireRow {
-    /// This row with `value` stated for the member named `member`.
+    /// This row with `value` stated for the field named `field`.
     #[must_use]
-    pub fn set(mut self, member: impl Into<String>, value: impl Into<Value>) -> Self {
-        set(&mut self.members, member.into(), value.into());
+    pub fn set(mut self, field: impl Into<String>, value: impl Into<Value>) -> Self {
+        set(&mut self.fields, field.into(), value.into());
         self
     }
 }
 
 impl Wire {
-    /// A row of the entity of the canonical name `entity`, stating no member
+    /// A row of the entity of the canonical name `entity`, stating no field
     /// yet.
     #[must_use]
     pub fn row(entity: impl Into<String>) -> WireRow {
         WireRow {
             entity: entity.into(),
-            members: Vec::new(),
+            fields: Vec::new(),
         }
     }
 }
@@ -170,7 +170,7 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
     #[doc(hidden)]
-    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredMembers;
+    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredFields;
 
     /// What the inserted object holds, given the row the insertion opened.
     #[doc(hidden)]
@@ -191,8 +191,8 @@ impl<T: ConcreteEntity> InsertPayload for T {
         EntityReference::of::<T>().resolve(root)
     }
 
-    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredMembers {
-        let mut writer = MemberWriter::all(entity);
+    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredFields {
+        let mut writer = FieldWriter::all(entity);
         self.encode(&mut writer);
         writer.stated()
     }
@@ -204,7 +204,7 @@ impl<T: ConcreteEntity> InsertPayload for T {
     ) -> Result<(T, T::FrameworkOwned), Error> {
         T::FrameworkOwned::of(
             entity,
-            |member| Ok(opened.get(member).cloned().unwrap_or(Value::Null)),
+            |field| Ok(opened.get(field).cloned().unwrap_or(Value::Null)),
             opened.intervals().copied(),
         )
         .map(|framework_owned| (self, framework_owned))
@@ -221,8 +221,8 @@ impl InsertPayload for WireRow {
         EntityReference::Named(self.entity.clone()).resolve(root)
     }
 
-    fn payload(&self, _: EntityMetadata<'_>) -> AuthoredMembers {
-        AuthoredMembers::ByName(self.members.clone())
+    fn payload(&self, _: EntityMetadata<'_>) -> AuthoredFields {
+        AuthoredFields::ByName(self.fields.clone())
     }
 
     fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> Result<EntityRow, Error> {
@@ -375,7 +375,7 @@ impl<R: Representation, S> StatedTarget<R, S> {
     }
 
     /// An edit of the object: what `assign` assigns to a draft, which
-    /// `amend` writes, and `replace` writes with every member the draft
+    /// `amend` writes, and `replace` writes with every field the draft
     /// leaves unassigned reset.
     pub fn edit(self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R, S> {
         Edit::new(self.license(), assign)
@@ -491,7 +491,7 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
 }
 
 /// An edit of an object this attempt read or inserted, or of a stated
-/// target: the members a draft assigns, which `amend` writes. `S` is the
+/// target: the fields a draft assigns, which `amend` writes. `S` is the
 /// state its write starts in, as its stated target's.
 pub struct Edit<R: Representation, S = Ready> {
     license: WriteLicense<R>,
@@ -532,10 +532,10 @@ pub struct Replacement<R: Representation, S = Ready> {
 }
 
 type ReplacementRow =
-    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredMembers, Error> + Send + 'static;
+    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredFields, Error> + Send + 'static;
 
 /// An edit replaces with what its draft assigns, and resets every writable
-/// member the draft leaves unassigned.
+/// field the draft leaves unassigned.
 impl<T: ConcreteEntity, S> From<Edit<T, S>> for Replacement<T, S> {
     fn from(edit: Edit<T, S>) -> Self {
         Self::of(edit)
@@ -817,7 +817,7 @@ impl TxnContext {
         }
     }
 
-    /// Writes the members `edit` assigns to the object it edits. A stated
+    /// Writes the fields `edit` assigns to the object it edits. A stated
     /// target of a bitemporal entity's struct is written once its
     /// Valid-Time start is given.
     pub fn amend<R: Representation, S>(&self, edit: Edit<R, S>) -> Amend<'_, R, S> {

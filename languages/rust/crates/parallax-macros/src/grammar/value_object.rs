@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use syn::meta::ParseNestedMeta;
 use syn::{Data, DeriveInput, Error, Fields, Ident, LitStr, Result, Type};
 
-use super::{NumericInput, member_name, numeric, once, parallax_attributes, refuse_generics};
+use super::{NumericInput, field_name, numeric, once, parallax_attributes, refuse_generics};
 
 pub(crate) struct ValueObjectInput {
     pub(crate) ident: Ident,
@@ -25,23 +25,23 @@ pub(crate) struct ValueObjectFieldInput {
 const ENTITY_KEYS: [(&str, &str); 6] = [
     (
         "column",
-        "a value object's member lives in its occurrence's document; the entity field that holds the value object names its column",
+        "a value object's field lives in its occurrence's document; the entity field that holds the value object names its column",
     ),
     (
         "primary_key",
-        "a value object has no identity, so no member of it is a primary key",
+        "a value object has no identity, so no field of it is a primary key",
     ),
     (
         "key_sequence",
-        "a value object has no identity, so no member of it is a primary key",
+        "a value object has no identity, so no field of it is a primary key",
     ),
     (
         "read_only",
-        "a value object is written whole with its entity, so no member of it is read-only",
+        "a value object is written whole with its entity, so no field of it is read-only",
     ),
     (
         "max_length",
-        "a value object's member declares no length bound",
+        "a value object's field declares no length bound",
     ),
     (
         "parent",
@@ -74,7 +74,7 @@ impl ValueObjectInput {
         if named.is_empty() {
             return Err(Error::new_spanned(
                 &input.ident,
-                "`#[derive(ValueObject)]` applies to a struct with at least one field: a value object holds a member",
+                "`#[derive(ValueObject)]` applies to a struct with at least one field: a value object holds a field",
             ));
         }
         let fields = named
@@ -96,10 +96,10 @@ impl ValueObjectFieldInput {
         let mut numeric_input: Option<NumericInput> = None;
         parallax_attributes(&field.attrs).try_for_each(|attribute| {
             attribute
-                .parse_nested_meta(|meta| member_key(&meta, &mut name_override, &mut numeric_input))
+                .parse_nested_meta(|meta| field_key(&meta, &mut name_override, &mut numeric_input))
         })?;
         Ok(Self {
-            name: member_name(&ident, name_override.as_ref())?,
+            name: field_name(&ident, name_override.as_ref())?,
             ident,
             ty: field.ty,
             numeric: numeric_input,
@@ -107,7 +107,7 @@ impl ValueObjectFieldInput {
     }
 }
 
-fn member_key(
+fn field_key(
     meta: &ParseNestedMeta<'_>,
     name_override: &mut Option<LitStr>,
     numeric_input: &mut Option<NumericInput>,
@@ -127,7 +127,7 @@ fn member_key(
 }
 
 /// Refuses a field whose canonical name an earlier one already has: scalar
-/// and nested members share the value object's one namespace.
+/// and nested fields share the value object's one namespace.
 fn refuse_colliding_names(fields: &[ValueObjectFieldInput]) -> Result<()> {
     let mut seen = HashSet::new();
     fields
@@ -137,7 +137,7 @@ fn refuse_colliding_names(fields: &[ValueObjectFieldInput]) -> Result<()> {
             Err(Error::new_spanned(
                 &field.ident,
                 format!(
-                    "another member already has the canonical name `{}`",
+                    "another field already has the canonical name `{}`",
                     field.name
                 ),
             ))

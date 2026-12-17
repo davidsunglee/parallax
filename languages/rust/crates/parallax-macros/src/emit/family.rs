@@ -27,7 +27,7 @@ fn in_family(entity: &EntityInput) -> bool {
     entity.parent.is_some() || entity.header.strategy.is_some()
 }
 
-/// The member tokens' field holding their own path, which a family
+/// The field tokens' field holding their own path, which a family
 /// member's narrowing tests read: named apart from every attribute,
 /// relationship and parent field the struct declares.
 pub(super) fn path_field(entity: &EntityInput) -> Option<syn::Ident> {
@@ -51,7 +51,7 @@ pub(super) fn path_field(entity: &EntityInput) -> Option<syn::Ident> {
     unspelled("__path", &declared)
 }
 
-/// The type parameter of a family member's member tokens naming the
+/// The type parameter of a family member's field tokens naming the
 /// position they stand at, which their narrowing tests bound their subtype
 /// by: named apart from the entity, the scope parameters and every name
 /// `spelled` holds.
@@ -83,7 +83,7 @@ pub(super) fn unspelled(stem: &str, taken: &[String]) -> Option<syn::Ident> {
         .map(|name| format_ident!("{name}"))
 }
 
-/// The member tokens' path field `field`, standing at the position the
+/// The field tokens' path field `field`, standing at the position the
 /// type parameter `position` names.
 pub(super) fn path_token(field: &syn::Ident, position: &syn::Ident) -> Token {
     Token {
@@ -93,7 +93,7 @@ pub(super) fn path_token(field: &syn::Ident, position: &syn::Ident) -> Token {
     }
 }
 
-/// A family member's narrowing tests on its member tokens, which read
+/// A family member's narrowing tests on its field tokens, which read
 /// their path field `field`: that the entity at the position the type
 /// parameter `position` names is one of its subtypes, or that entity
 /// itself, and that a predicate holds of it as one. The subtype parameter

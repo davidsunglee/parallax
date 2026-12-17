@@ -128,16 +128,16 @@ impl Graph {
     }
 
     fn node(self, entity: EntityMetadata<'_>, value: &JsonValue) -> Option<JsonValue> {
-        let JsonValue::Mapping(members) = value else {
+        let JsonValue::Mapping(fields) = value else {
             return Some(canonical(value));
         };
-        let entity = match members.get("_type") {
+        let entity = match fields.get("_type") {
             Some(JsonValue::String(name)) => entity
                 .concretes()
                 .find(|concrete| concrete.identity().to_string() == *name)?,
             _ => entity,
         };
-        let entries = members
+        let entries = fields
             .iter()
             .map(|(name, value)| {
                 let key = name.split_once('[').map_or(name, |(base, _)| base);
@@ -411,8 +411,8 @@ fn identities(
     let columns: Vec<String> = match column {
         Some(column) => vec![column.to_owned()],
         None => entity
-            .key_members()
-            .map(|member| entity.member(member).column().to_owned())
+            .key_fields()
+            .map(|field| entity.field(field).column().to_owned())
             .collect(),
     };
     let at = JsonValue::String(format!("/scenario/{index}"));

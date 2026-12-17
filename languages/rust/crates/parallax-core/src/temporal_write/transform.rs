@@ -2,13 +2,13 @@
 //! coverage, decided before any coverage is known, and the successors a
 //! transform leaves of a milestone it reaches.
 
-use crate::model::MemberPosition;
+use crate::model::FieldPosition;
 use crate::temporal_read::{TemporalBound, TemporalInterval, uncovered};
 use crate::value::EntityRow;
 use crate::value_types::Timestamp;
 
 /// One object's composed temporal writes: ordered, disjoint Coverage
-/// Segments, each assigning members over its extent or destroying the
+/// Segments, each assigning fields over its extent or destroying the
 /// coverage there. Outside every segment coverage is carried unchanged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoverageTransform {
@@ -26,7 +26,7 @@ struct CoverageSegment {
 /// What a segment does over its extent.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SegmentEffect {
-    /// Assigns the members the row states, carrying every other.
+    /// Assigns the fields the row states, carrying every other.
     Assign(EntityRow),
     /// States the complete writable state the row holds.
     Replace(EntityRow),
@@ -35,7 +35,7 @@ pub(crate) enum SegmentEffect {
 }
 
 impl SegmentEffect {
-    /// The members the effect states, each with its value: none for a
+    /// The fields the effect states, each with its value: none for a
     /// destruction.
     pub(crate) fn into_row(self) -> EntityRow {
         match self {
@@ -52,7 +52,7 @@ impl SegmentEffect {
     }
 
     /// This effect followed by `later` over the same extent: a later
-    /// assignment wins member by member and keeps a replacement one, and a
+    /// assignment wins field by field and keeps a replacement one, and a
     /// later replacement or destruction stands alone. Admission refuses an
     /// assignment after a destruction it overlaps.
     fn followed_by(&self, later: &Self) -> Self {
@@ -71,7 +71,7 @@ impl SegmentEffect {
 
 /// One piece a transform leaves of a milestone it reaches: its Valid-Time
 /// coverage, none on a Transaction-Time-only object, carried where it
-/// assigns nothing and changed by the members `assigned` states otherwise.
+/// assigns nothing and changed by the fields `assigned` states otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Successor<'t> {
     pub(crate) coverage: Option<TemporalInterval>,
@@ -170,13 +170,13 @@ impl CoverageTransform {
         self.segments.iter().map(|segment| &segment.effect)
     }
 
-    /// Whether some segment assigns `member`.
-    pub(crate) fn assigns(&self, member: MemberPosition) -> bool {
+    /// Whether some segment assigns `field`.
+    pub(crate) fn assigns(&self, field: FieldPosition) -> bool {
         self.segments.iter().any(|segment| {
             segment
                 .effect
                 .assigned()
-                .is_some_and(|assigned| assigned.members().contains(member))
+                .is_some_and(|assigned| assigned.fields().contains(field))
         })
     }
 
@@ -318,7 +318,7 @@ impl CoverageTransform {
 }
 
 /// `segments` with each run of adjacent ones that state the same thing
-/// joined into one, since successor merging cannot join rows whose members
+/// joined into one, since successor merging cannot join rows whose fields
 /// are not known until the database writes them.
 fn joined(segments: Vec<CoverageSegment>) -> Vec<CoverageSegment> {
     segments

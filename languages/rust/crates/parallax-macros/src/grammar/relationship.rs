@@ -9,7 +9,7 @@ use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::{Error, Ident, LitStr, Result, Token, Type, parenthesized, token};
 
-use super::{member_name, nonempty};
+use super::{field_name, nonempty};
 
 /// The method names a node handle reserves, which a relationship's accessor
 /// would hide.
@@ -58,8 +58,8 @@ pub(crate) enum FormInput {
     /// the target's.
     Defining {
         cardinality: Ident,
-        source: MemberPath,
-        target_member: MemberPath,
+        source: FieldPath,
+        target_field: FieldPath,
         dependent: bool,
     },
     /// The relationship of the target the group names after its dot.
@@ -69,16 +69,16 @@ pub(crate) enum FormInput {
 /// One ordering term: a token of the reached struct and the
 /// `SortDirection` and `NullPlacement` variants its modifiers state.
 pub(crate) struct OrderInput {
-    pub(crate) member: MemberPath,
+    pub(crate) field: FieldPath,
     pub(crate) direction: Option<Ident>,
     pub(crate) nulls: Option<Ident>,
 }
 
 /// A token of a struct's `FIELDS`, `a`, or one an embedded parent's tokens
 /// hold, `parent.a`, the path a flat name cannot reach.
-pub(crate) struct MemberPath(Vec<Ident>);
+pub(crate) struct FieldPath(Vec<Ident>);
 
-impl MemberPath {
+impl FieldPath {
     /// The segments up to an ordering modifier, which a parenthesis follows.
     fn parse(input: ParseStream<'_>) -> Result<Self> {
         let mut segments = vec![input.parse::<Ident>()?];
@@ -90,7 +90,7 @@ impl MemberPath {
     }
 }
 
-impl ToTokens for MemberPath {
+impl ToTokens for FieldPath {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let segments = &self.0;
         tokens.extend(quote::quote!(#(#segments).*));
@@ -131,13 +131,13 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
     let form = if let Some(relationship) = relationship {
         FormInput::Reverse { relationship }
     } else {
-        let (source, target_member) = keys.join.ok_or_else(|| {
+        let (source, target_field) = keys.join.ok_or_else(|| {
             Error::new_spanned(&ident, "a defining relationship names its `join(a = b)`")
         })?;
         FormInput::Defining {
             cardinality: head,
             source,
-            target_member,
+            target_field,
             dependent: keys.dependent,
         }
     };
@@ -155,7 +155,7 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
         return Err(Error::new_spanned(ident, message));
     }
     Ok(RelationshipInput {
-        name: member_name(&ident, keys.name.as_ref())?,
+        name: field_name(&ident, keys.name.as_ref())?,
         ident,
         target,
         form,
@@ -166,7 +166,7 @@ pub(crate) fn relationship(meta: &ParseNestedMeta<'_>) -> Result<RelationshipInp
 /// The keys after a group's target, each at most once.
 #[derive(Default)]
 struct Keys {
-    join: Option<(MemberPath, MemberPath)>,
+    join: Option<(FieldPath, FieldPath)>,
     order_by: Vec<OrderInput>,
     dependent: bool,
     name: Option<LitStr>,
@@ -210,12 +210,12 @@ impl Keys {
 }
 
 /// `join(a = b)`.
-fn join(content: ParseStream<'_>) -> Result<(MemberPath, MemberPath)> {
+fn join(content: ParseStream<'_>) -> Result<(FieldPath, FieldPath)> {
     let pair;
     parenthesized!(pair in content);
-    let source = MemberPath::parse(&pair)?;
+    let source = FieldPath::parse(&pair)?;
     pair.parse::<Token![=]>()?;
-    let target = MemberPath::parse(&pair)?;
+    let target = FieldPath::parse(&pair)?;
     if !pair.is_empty() {
         return Err(pair.error("a join pairs one field with one field"));
     }
@@ -243,7 +243,7 @@ fn order_by(content: ParseStream<'_>, key: &Ident) -> Result<Vec<OrderInput>> {
 /// null placement, `.nulls_first()` or `.nulls_last()`. An omitted one is
 /// left to core's default.
 fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
-    let member = MemberPath::parse(input)?;
+    let field = FieldPath::parse(input)?;
     let mut direction: Option<Ident> = None;
     let mut nulls: Option<Ident> = None;
     while input.peek(Token![.]) {
@@ -275,7 +275,7 @@ fn order_term(input: ParseStream<'_>) -> Result<OrderInput> {
         *slot = Some(format_ident!("{variant}", span = modifier.span()));
     }
     Ok(OrderInput {
-        member,
+        field,
         direction,
         nulls,
     })

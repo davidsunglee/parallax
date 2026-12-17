@@ -99,7 +99,7 @@ help: the trait `IsA<A>` is implemented for `Dog`
    |
 20 | #[derive(Entity)]
    |          ^^^^^^
-note: required by a bound in `ToMany::<S, T>::narrow`
+note: required by a bound in `parallax::ToMany::<S, T>::narrow`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
    | impl<S, T: Entity> ToMany<S, T> {

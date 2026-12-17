@@ -1,15 +1,15 @@
-//! Fetched rows: one row a read fetched, read member by member as each
-//! member's declared type, the rows one arena's objects are decoded from,
+//! Fetched rows: one row a read fetched, read field by field as each
+//! field's declared type, the rows one arena's objects are decoded from,
 //! and the cell reads a fetch fails with where no object's decoding covers
 //! them.
 
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityMetadata, MemberPosition};
+use crate::model::{EntityId, EntityMetadata, FieldPosition};
 use crate::port::{CellError, PortError, ResultSetRow};
 use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
-use crate::value::{EntityRow, StoredValue, Value};
+use crate::value::{EntityRow, FetchedCell, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
@@ -30,7 +30,7 @@ impl<'f> FetchedConcreteRows<'f> {
         self.concrete_rows.entity
     }
 
-    /// Each row's members, in object order.
+    /// Each row's fields, in object order.
     pub fn rows(&self) -> impl Iterator<Item = FetchedRow<'f>> + use<'f> {
         let graph = self.graph;
         let concrete_rows = self.concrete_rows;
@@ -41,31 +41,31 @@ impl<'f> FetchedConcreteRows<'f> {
     }
 }
 
-/// One row a read fetched, read member by member at each member's position.
+/// One row a read fetched, read field by field at each field's position.
 pub struct FetchedRow<'f> {
     pub(super) row: &'f dyn ResultSetRow,
     pub(super) entity: EntityMetadata<'f>,
-    /// Each member's cell, in member order.
+    /// Each field's cell, in field order.
     pub(super) cells: &'f [usize],
 }
 
 impl<'f> FetchedRow<'f> {
-    /// The entity whose members the row holds.
+    /// The entity whose fields the row holds.
     #[must_use]
     pub fn entity(&self) -> EntityMetadata<'f> {
         self.entity
     }
 
-    /// The value of `member`, read as its declared type.
+    /// The value of `field`, read as its declared type.
     ///
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
-    /// the stored value raises: a null in a member that is not nullable, a
+    /// the stored value raises: a null in a field that is not nullable, a
     /// float that is not finite, or a cell the provider cannot read as the
-    /// member's declared type.
-    pub fn value(&self, member: MemberPosition) -> Result<Value, Error> {
-        self.admitting(member, Self::validated)
+    /// field's declared type.
+    pub fn value(&self, field: FieldPosition) -> Result<Value, Error> {
+        self.admitting(field, Self::validated)
     }
 
     /// The stored milestone's intervals: none for an entity with no As-Of
@@ -85,36 +85,36 @@ impl<'f> FetchedRow<'f> {
         })
     }
 
-    /// The row with every member present but its As-Of Axes' endpoints,
+    /// The row with every field present but its As-Of Axes' endpoints,
     /// which its intervals hold.
     ///
     /// # Errors
     ///
     /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
-    /// the first stored value its member does not admit raises.
+    /// the first stored value its field does not admit raises.
     pub fn entity_row(self) -> Result<EntityRow, Error> {
         let row: EntityRow = (0..self.cells.len())
-            .map(MemberPosition::new)
-            .map(|member| {
-                if is_endpoint(self.entity, member) {
+            .map(FieldPosition::new)
+            .map(|field| {
+                if is_endpoint(self.entity, field) {
                     Ok(None)
                 } else {
-                    self.value(member).map(Some)
+                    self.value(field).map(Some)
                 }
             })
             .collect::<Result<_, Error>>()?;
         Ok(row.with_intervals(self.intervals()?))
     }
 
-    /// What `read` reads of `member`, or the refusal of the stored value
-    /// it says the member does not admit.
+    /// What `read` reads of `field`, or the refusal of the stored value
+    /// it says the field does not admit.
     fn admitting<T>(
         &self,
-        member: MemberPosition,
-        read: impl FnOnce(&Self, MemberPosition) -> Result<T, InvalidCell>,
+        field: FieldPosition,
+        read: impl FnOnce(&Self, FieldPosition) -> Result<T, InvalidCell>,
     ) -> Result<T, Error> {
-        read(self, member).map_err(|invalid| {
-            let refusal = self.issue(member, &invalid).refusal();
+        read(self, field).map_err(|invalid| {
+            let refusal = self.issue(field, &invalid).refusal();
             match invalid {
                 InvalidCell::Unreadable(cell) => refusal.caused_by(cell),
                 InvalidCell::Null | InvalidCell::NotFinite(_) => refusal,
@@ -122,61 +122,61 @@ impl<'f> FetchedRow<'f> {
         })
     }
 
-    /// The value of `member`, decoded by `decode`, which answers the
+    /// The value of `field`, decoded by `decode`, which answers the
     /// conversion's failure for a value its type cannot hold. The provider
-    /// reads each cell as its member's declared type, which the field's
+    /// reads each cell as its field's declared type, which the field's
     /// type declares, so `decode` meets no value of another type.
     ///
     /// # Errors
     ///
-    /// The error [`value`](Self::value) gives for a stored value the member
+    /// The error [`value`](Self::value) gives for a stored value the field
     /// does not admit, and an [`ErrorKind::Usage`] error when `decode`'s
-    /// type cannot hold the member's value.
+    /// type cannot hold the field's value.
     pub fn decoded<T>(
         &self,
-        member: MemberPosition,
+        field: FieldPosition,
         decode: impl FnOnce(Value) -> Result<T, ConversionError>,
     ) -> Result<T, Error> {
-        decode(self.value(member)?).map_err(|failure| {
-            let name = self.entity.member(member).name();
+        decode(self.value(field)?).map_err(|failure| {
+            let name = self.entity.field(field).name();
             Error::new(
                 ErrorKind::Usage,
                 "field-value-out-of-range",
-                format!("the member {name} holds a value its field's type cannot hold: {failure}"),
+                format!("the field {name} holds a value its field's type cannot hold: {failure}"),
             )
         })
     }
 
-    /// The value of `member` as the provider read it as its declared type,
+    /// The value of `field` as the provider read it as its declared type,
     /// validated no further: what a fetch joins, keys and compares rows by,
-    /// which leaves validating the member to the decoding of its object.
-    pub(super) fn stored(&self, member: MemberPosition) -> Result<Value, CellError> {
-        let neutral_type = self.entity.member(member).neutral_type();
-        self.row.value(self.cells[member.index()], neutral_type)
+    /// which leaves validating the field to the decoding of its object.
+    pub(super) fn stored(&self, field: FieldPosition) -> Result<Value, CellError> {
+        let neutral_type = self.entity.field(field).neutral_type();
+        self.row.value(self.cells[field.index()], neutral_type)
     }
 
-    /// What the row's cell holds for `member`, an axis end as a bound,
+    /// What the row's cell holds for `field`, an axis end as a bound,
     /// validated no further: what two observations of one logical row are
     /// compared by.
-    pub(super) fn stored_value(&self, member: MemberPosition) -> Result<StoredValue, CellError> {
-        stored_cell(self.row, self.cells[member.index()], (self.entity, member))
+    pub(super) fn stored_value(&self, field: FieldPosition) -> Result<FetchedCell, CellError> {
+        stored_cell(self.row, self.cells[field.index()], (self.entity, field))
     }
 
-    /// The end `member` holds, where it is one an axis admits.
-    fn bound(&self, member: MemberPosition) -> Result<TemporalBound, InvalidCell> {
+    /// The end `field` holds, where it is one an axis admits.
+    fn bound(&self, field: FieldPosition) -> Result<TemporalBound, InvalidCell> {
         self.row
-            .temporal_bound(self.cells[member.index()])
+            .temporal_bound(self.cells[field.index()])
             .map_err(InvalidCell::Unreadable)?
             .ok_or(InvalidCell::Null)
     }
 
-    /// The value of `member`, where it is one of the member's declared
+    /// The value of `field`, where it is one of the field's declared
     /// type: the stored value's type is the column's to keep, and a null or
     /// a float that is not finite is all a column of that type can hold
-    /// that the member does not admit.
-    fn validated(&self, member: MemberPosition) -> Result<Value, InvalidCell> {
-        match self.stored(member).map_err(InvalidCell::Unreadable)? {
-            Value::Null if self.entity.member(member).nullable() => Ok(Value::Null),
+    /// that the field does not admit.
+    fn validated(&self, field: FieldPosition) -> Result<Value, InvalidCell> {
+        match self.stored(field).map_err(InvalidCell::Unreadable)? {
+            Value::Null if self.entity.field(field).nullable() => Ok(Value::Null),
             Value::Null => Err(InvalidCell::Null),
             float @ (Value::Float32(_) | Value::Float64(_)) => float
                 .clone()
@@ -186,69 +186,69 @@ impl<'f> FetchedRow<'f> {
         }
     }
 
-    /// Whether `member`'s stored value is one it admits, an axis end's as
+    /// Whether `field`'s stored value is one it admits, an axis end's as
     /// a bound.
-    fn admitted(&self, member: MemberPosition) -> Result<(), InvalidCell> {
-        if self.entity.ends_as_of_axis(self.entity.member(member)) {
-            self.bound(member).map(drop)
+    fn admitted(&self, field: FieldPosition) -> Result<(), InvalidCell> {
+        if self.entity.ends_as_of_axis(self.entity.field(field)) {
+            self.bound(field).map(drop)
         } else {
-            self.validated(member).map(drop)
+            self.validated(field).map(drop)
         }
     }
 
-    /// The issue each member's stored value raises where the member does
-    /// not admit it, in member order.
+    /// The issue each field's stored value raises where the field does
+    /// not admit it, in field order.
     pub(super) fn stored_data_issues(&self) -> Vec<StoredDataIssue> {
         (0..self.cells.len())
-            .map(MemberPosition::new)
-            .filter_map(|member| {
-                let invalid = self.admitted(member).err()?;
-                Some(self.issue(member, &invalid))
+            .map(FieldPosition::new)
+            .filter_map(|field| {
+                let invalid = self.admitted(field).err()?;
+                Some(self.issue(field, &invalid))
             })
             .collect()
     }
 
-    /// The issue of `member`, whose stored value `invalid` says the member
+    /// The issue of `field`, whose stored value `invalid` says the field
     /// does not admit.
-    fn issue(&self, member: MemberPosition, invalid: &InvalidCell) -> StoredDataIssue {
-        StoredDataIssue::invalid_cell(self.entity, member, self.key(), invalid)
+    fn issue(&self, field: FieldPosition, invalid: &InvalidCell) -> StoredDataIssue {
+        StoredDataIssue::invalid_cell(self.entity, field, self.key(), invalid)
     }
 
     /// The row's key values in key order, where each is one a key holds:
     /// none where the provider cannot read one or a null stands in one.
     fn key(&self) -> Option<Arc<[Value]>> {
         self.entity
-            .key_members()
-            .map(|member| {
-                self.stored(member)
+            .key_fields()
+            .map(|field| {
+                self.stored(field)
                     .ok()
                     .filter(|value| *value != Value::Null)
             })
             .collect()
     }
 
-    /// Whether the provider reads every member's stored value, so that the
+    /// Whether the provider reads every field's stored value, so that the
     /// row compares with another observation of its logical row.
     pub(super) fn readable(&self) -> bool {
-        (0..self.cells.len()).all(|member| self.stored_value(MemberPosition::new(member)).is_ok())
+        (0..self.cells.len()).all(|field| self.stored_value(FieldPosition::new(field)).is_ok())
     }
 }
 
-/// What `row`'s cell at `cell` holds for `member` of `entity`, read as the
-/// member's declared type and never admitted: an As-Of Axis end as a bound,
+/// What `row`'s cell at `cell` holds for `field` of `entity`, read as the
+/// field's declared type and never admitted: an As-Of Axis end as a bound,
 /// or a null where it holds none.
 pub(super) fn stored_cell(
     row: &dyn ResultSetRow,
     cell: usize,
-    (entity, member): (EntityMetadata<'_>, MemberPosition),
-) -> Result<StoredValue, CellError> {
-    if entity.ends_as_of_axis(entity.member(member)) {
+    (entity, field): (EntityMetadata<'_>, FieldPosition),
+) -> Result<FetchedCell, CellError> {
+    if entity.ends_as_of_axis(entity.field(field)) {
         Ok(row
             .temporal_bound(cell)?
-            .map_or(StoredValue::Value(Value::Null), StoredValue::TemporalBound))
+            .map_or(FetchedCell::Value(Value::Null), FetchedCell::TemporalBound))
     } else {
-        row.value(cell, entity.member(member).neutral_type())
-            .map(StoredValue::Value)
+        row.value(cell, entity.field(field).neutral_type())
+            .map(FetchedCell::Value)
     }
 }
 

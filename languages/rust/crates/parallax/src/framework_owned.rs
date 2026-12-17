@@ -1,16 +1,16 @@
-//! The members the framework owns, which a Typed snapshot stores beside each
+//! The fields the framework owns, which a Typed snapshot stores beside each
 //! struct.
 
-use parallax_core::{EntityMetadata, Error, MemberPosition, TemporalIntervals, Value, Version};
+use parallax_core::{EntityMetadata, Error, FieldPosition, TemporalIntervals, Value, Version};
 
-use crate::read::{MemberWriter, ValidTimeSelected, ValidTimeUnselected};
+use crate::read::{FieldWriter, ValidTimeSelected, ValidTimeUnselected};
 use crate::write::{NeedsValidFrom, Ready};
 
 mod sealed {
     pub trait Sealed {}
 }
 
-/// The values of an entity's framework-owned members: its explicit version,
+/// The values of an entity's framework-owned fields: its explicit version,
 /// or its milestone's intervals.
 #[doc(hidden)]
 pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
@@ -23,8 +23,8 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     /// the entity is bitemporal.
     type ValidFromState;
 
-    /// The values `entity`'s framework-owned members hold in a row:
-    /// `value` reads a member's, and `intervals` are the milestone's where
+    /// The values `entity`'s framework-owned fields hold in a row:
+    /// `value` reads a field's, and `intervals` are the milestone's where
     /// the entity has an As-Of Axis and the row is a stored milestone's.
     ///
     /// # Errors
@@ -32,12 +32,12 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
     /// The first error `value` answers.
     fn of(
         entity: EntityMetadata<'_>,
-        value: impl FnMut(MemberPosition) -> Result<Value, Error>,
+        value: impl FnMut(FieldPosition) -> Result<Value, Error>,
         intervals: Option<TemporalIntervals>,
     ) -> Result<Self, Error>;
 
     /// `writer` holding the values beside its struct's fields.
-    fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m>;
+    fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m>;
 }
 
 /// The intervals an object's milestone holds where its entity has a
@@ -89,7 +89,7 @@ pub trait Versioned: FrameworkOwned {
     fn version(&self) -> Version;
 }
 
-/// A nontemporal entity with no framework-owned member.
+/// A nontemporal entity with no framework-owned field.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct UnversionedNontemporal;
@@ -102,18 +102,18 @@ impl FrameworkOwned for UnversionedNontemporal {
 
     fn of(
         _: EntityMetadata<'_>,
-        _: impl FnMut(MemberPosition) -> Result<Value, Error>,
+        _: impl FnMut(FieldPosition) -> Result<Value, Error>,
         _: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
         Ok(Self)
     }
 
-    fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
+    fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m> {
         writer
     }
 }
 
-/// An explicitly versioned entity's version member, as its declared width
+/// An explicitly versioned entity's version field, as its declared width
 /// stores it.
 #[doc(hidden)]
 #[derive(Debug, Clone)]
@@ -127,7 +127,7 @@ impl FrameworkOwned for ExplicitVersion {
 
     fn of(
         entity: EntityMetadata<'_>,
-        mut value: impl FnMut(MemberPosition) -> Result<Value, Error>,
+        mut value: impl FnMut(FieldPosition) -> Result<Value, Error>,
         _: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
         #[expect(
@@ -135,12 +135,12 @@ impl FrameworkOwned for ExplicitVersion {
             reason = "the derive names this type for a version"
         )]
         let version = entity
-            .version_member()
+            .version_field()
             .expect("the entity declares a version");
         value(version).map(Self)
     }
 
-    fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
+    fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m> {
         writer.owning(Some(&self.0), None)
     }
 }
@@ -171,13 +171,13 @@ impl FrameworkOwned for TransactionTimeIntervals {
 
     fn of(
         _: EntityMetadata<'_>,
-        _: impl FnMut(MemberPosition) -> Result<Value, Error>,
+        _: impl FnMut(FieldPosition) -> Result<Value, Error>,
         intervals: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
         Ok(Self(intervals))
     }
 
-    fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
+    fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m> {
         writer.owning(None, self.0)
     }
 }
@@ -196,13 +196,13 @@ impl FrameworkOwned for BitemporalIntervals {
 
     fn of(
         _: EntityMetadata<'_>,
-        _: impl FnMut(MemberPosition) -> Result<Value, Error>,
+        _: impl FnMut(FieldPosition) -> Result<Value, Error>,
         intervals: Option<TemporalIntervals>,
     ) -> Result<Self, Error> {
         Ok(Self(intervals))
     }
 
-    fn write<'m>(&self, writer: MemberWriter<'m>) -> MemberWriter<'m> {
+    fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m> {
         writer.owning(None, self.0)
     }
 }

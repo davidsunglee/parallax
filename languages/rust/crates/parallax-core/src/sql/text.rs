@@ -10,10 +10,10 @@ use super::{Placeholder, ReadInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::{Dialect, NullOrder};
 use crate::model::{
-    DomainModel, EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection,
+    DomainModel, EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection,
 };
 use crate::neutral_type::NeutralType;
-use crate::object_query::{MemberSortKey, TemporalSelections};
+use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
 use crate::relationship::RelationshipNavigation;
 
@@ -106,9 +106,9 @@ fn numbered(sql: &str, verbatim: &[Cow<'_, str>]) -> String {
     numbered
 }
 
-/// The mapping a statement reads `entity`'s members through: its own, or
+/// The mapping a statement reads `entity`'s fields through: its own, or
 /// for an abstract position whose concretes one table stores its first
-/// concrete's, which stores each member the position declares in the column
+/// concrete's, which stores each field the position declares in the column
 /// every concrete of the table stores it in.
 fn stored_through(entity: EntityMetadata<'_>) -> Option<EntityMapping<'_>> {
     entity.mapping().or_else(|| {
@@ -120,11 +120,11 @@ fn stored_through(entity: EntityMetadata<'_>) -> Option<EntityMapping<'_>> {
     })
 }
 
-/// The column that stores `member` of `entity`, if it has one of its own.
-pub(super) fn member_column(entity: EntityMetadata<'_>, member: MemberPosition) -> Option<&Column> {
+/// The column that stores `field` of `entity`, if it has one of its own.
+pub(super) fn field_column(entity: EntityMetadata<'_>, field: FieldPosition) -> Option<&Column> {
     let mapping = stored_through(entity)?;
     mapping
-        .column_of(member)
+        .column_of(field)
         .map(|position| mapping.table().column(position))
 }
 
@@ -271,35 +271,35 @@ fn operand_count(shape: &PredicateShape) -> usize {
     }
 }
 
-/// Each member of `entity`'s physical primary key with the column storing
-/// it, in key order: the key members, then each axis end, the
+/// Each field of `entity`'s physical primary key with the column storing
+/// it, in key order: the key fields, then each axis end, the
 /// Transaction-Time end first. It is the identity of each of its rows, one
 /// milestone of an object, which a locking read matches.
 pub(super) fn key_columns(
     entity: EntityMetadata<'_>,
-) -> impl Iterator<Item = (MemberPosition, &Column)> + '_ {
+) -> impl Iterator<Item = (FieldPosition, &Column)> + '_ {
     let index = entity.primary_key_index();
     index
         .into_iter()
         .flat_map(|index| index.attributes())
         .filter_map(move |attribute| {
-            let member = entity.member_named(attribute.name())?;
-            Some((member, member_column(entity, member)?))
+            let field = entity.field_named(attribute.name())?;
+            Some((field, field_column(entity, field)?))
         })
 }
 
 /// The equality of each key column of `entity`, quoted, joining its rows to
 /// another relation, in key order: the join a locking read takes on the
-/// whole key. `equate` renders each from its place in the key, its member and
+/// whole key. `equate` renders each from its place in the key, its field and
 /// its column.
 pub(super) fn key_join<'c>(
     entity: EntityMetadata<'c>,
     dialect: &Dialect,
-    mut equate: impl FnMut(usize, MemberPosition, Cow<'c, str>) -> String,
+    mut equate: impl FnMut(usize, FieldPosition, Cow<'c, str>) -> String,
 ) -> String {
     key_columns(entity)
         .enumerate()
-        .map(|(place, (member, column))| equate(place, member, dialect.quote(column.name())))
+        .map(|(place, (field, column))| equate(place, field, dialect.quote(column.name())))
         .collect::<Vec<_>>()
         .join(" and ")
 }
@@ -422,12 +422,12 @@ impl<'t> Text<'t> {
         format!("{}.{}", row.alias, self.verbatim(column))
     }
 
-    pub(super) fn column(&self, row: Row<'t>, member: MemberPosition) -> String {
-        member_column(row.entity, member)
+    pub(super) fn column(&self, row: Row<'t>, field: FieldPosition) -> String {
+        field_column(row.entity, field)
             .map_or_else(String::new, |column| self.qualified(row, column))
     }
 
-    /// The column of `row`'s table storing `member` of `owner`'s
+    /// The column of `row`'s table storing `field` of `owner`'s
     /// attributes: read as the row's own concrete declares it, or for a row
     /// of an abstract position as `owner` does, which a table shared by
     /// every concrete at or below it stores in one column.
@@ -435,14 +435,14 @@ impl<'t> Text<'t> {
         &self,
         row: Row<'t>,
         owner: EntityId,
-        member: MemberPosition,
+        field: FieldPosition,
     ) -> String {
         let entity = if row.entity.is_abstract() {
             self.model.entity_by_id(owner)
         } else {
             row.entity
         };
-        member_column(entity, member).map_or_else(String::new, |column| self.qualified(row, column))
+        field_column(entity, field).map_or_else(String::new, |column| self.qualified(row, column))
     }
 
     /// The test of `row`'s tag against `guard`'s tags.
@@ -497,7 +497,7 @@ impl<'t> Text<'t> {
 
     /// The `order by` clause sorting `row` by `order`, with its leading
     /// space, or nothing for no term.
-    pub(super) fn order_by(&self, row: Row<'t>, order: &[MemberSortKey]) -> String {
+    pub(super) fn order_by(&self, row: Row<'t>, order: &[FieldSortKey]) -> String {
         if order.is_empty() {
             return String::new();
         }
@@ -505,11 +505,11 @@ impl<'t> Text<'t> {
             .iter()
             .map(|term| {
                 ordering(
-                    &self.owned_column(row, term.entity, term.member),
+                    &self.owned_column(row, term.entity, term.field),
                     term,
                     self.model
                         .entity_by_id(term.entity)
-                        .member(term.member)
+                        .field(term.field)
                         .nullable(),
                     self.binding.dialect(),
                 )
@@ -530,10 +530,10 @@ impl<'t> Text<'t> {
     /// where the emitted ordering placed nulls. A branch admitting nothing
     /// is left out, and a seek left with none admits no row. Each carrier
     /// it compares binds where it is written.
-    pub(super) fn seek(&self, row: Row<'t>, order: &[MemberSortKey], nulls: &[bool]) -> String {
+    pub(super) fn seek(&self, row: Row<'t>, order: &[FieldSortKey], nulls: &[bool]) -> String {
         let dialect = self.binding.dialect();
-        let column = |term: &MemberSortKey| self.owned_column(row, term.entity, term.member);
-        let strict = |term: &MemberSortKey, ranged: bool| match (term.direction, ranged) {
+        let column = |term: &FieldSortKey| self.owned_column(row, term.entity, term.field);
+        let strict = |term: &FieldSortKey, ranged: bool| match (term.direction, ranged) {
             (SortDirection::Ascending, false) => ">",
             (SortDirection::Ascending, true) => ">=",
             (SortDirection::Descending, false) => "<",
@@ -610,8 +610,8 @@ impl<'t> Text<'t> {
     ) -> String {
         format!(
             "{} = {}",
-            self.column(target, navigation.target_member()),
-            self.owned_column(from, navigation.source_entity(), navigation.source_member())
+            self.column(target, navigation.target_field()),
+            self.owned_column(from, navigation.source_entity(), navigation.source_field())
         )
     }
 
@@ -727,7 +727,7 @@ impl<'t> Text<'t> {
                 let neutral_type = self
                     .model
                     .entity_by_id(field.owner)
-                    .member(field.member)
+                    .field(field.position)
                     .neutral_type();
                 let subject = self.subject(field, rows);
                 let operand = Placeholder::Array(neutral_type, self.next_operand());
@@ -956,7 +956,7 @@ impl<'t> Text<'t> {
         };
         if let Reach::Joined(join) = reach {
             let row = rows.rows.joins[*join];
-            let key = row.entity.key_members().next();
+            let key = row.entity.key_fields().next();
             let key = key.unwrap_or_else(|| unreachable!());
             let present = format!("not {} is null", self.column(row, key));
             // A joined target is one table holding every concrete the
@@ -1042,10 +1042,10 @@ impl<'t> Text<'t> {
         }
     }
 
-    /// The value an operation compares: its member of the row it reaches,
+    /// The value an operation compares: its field of the row it reaches,
     /// and past a navigation without candidates a null of its type.
     fn subject(&self, field: &Field, rows: &Scoped<'_, 't>) -> String {
-        let attribute = self.model.entity_by_id(field.owner).member(field.member);
+        let attribute = self.model.entity_by_id(field.owner).field(field.position);
         let unknown = self
             .binding
             .dialect()
@@ -1053,7 +1053,7 @@ impl<'t> Text<'t> {
         self.reaching(
             &field.reach,
             rows,
-            &|row| self.owned_column(row, field.owner, field.member),
+            &|row| self.owned_column(row, field.owner, field.position),
             Absence::Unknown(&unknown),
             0,
         )
@@ -1205,7 +1205,7 @@ impl<'t> Text<'t> {
         condition: Option<&JoinedPredicate>,
         negated: bool,
     ) -> String {
-        let key = target.entity.key_members().next();
+        let key = target.entity.key_fields().next();
         let key = key.unwrap_or_else(|| unreachable!());
         let absent = format!("{} is null", self.column(target, key));
         let Some(condition) = condition else {
@@ -1253,15 +1253,11 @@ fn comparator(operator: Comparison) -> &'static str {
 }
 
 /// Whether the ordering a read emits places the nulls of `term` last: its
-/// authored placement for a nullable member, whose term states it where it
-/// differs from the dialect's, and the dialect's own for any other member,
+/// authored placement for a nullable field, whose term states it where it
+/// differs from the dialect's, and the dialect's own for any other field,
 /// whose term states none whatever the storage holds.
-pub(super) fn nulls_last(model: &DomainModel, term: &MemberSortKey, dialect: &Dialect) -> bool {
-    if model
-        .entity_by_id(term.entity)
-        .member(term.member)
-        .nullable()
-    {
+pub(super) fn nulls_last(model: &DomainModel, term: &FieldSortKey, dialect: &Dialect) -> bool {
+    if model.entity_by_id(term.entity).field(term.field).nullable() {
         return term.nulls == NullPlacement::NullsLast;
     }
     match dialect.null_order() {
@@ -1270,11 +1266,11 @@ pub(super) fn nulls_last(model: &DomainModel, term: &MemberSortKey, dialect: &Di
 }
 
 /// The `order by` term sorting `column` as `term` says. It states a Null
-/// Placement only for a `nullable` member, and only where the dialect's own
+/// Placement only for a `nullable` field, and only where the dialect's own
 /// placement differs.
 pub(super) fn ordering(
     column: &str,
-    term: &MemberSortKey,
+    term: &FieldSortKey,
     nullable: bool,
     dialect: &Dialect,
 ) -> String {

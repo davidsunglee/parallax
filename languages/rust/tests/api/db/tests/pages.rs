@@ -137,7 +137,7 @@ async fn a_page_includes_for_its_roots_and_its_nodes_outlive_it() {
     assert_eq!(items, [10, 11]);
     let wire = first.to_wire();
     assert_eq!(wire.get("id"), Some(&Value::Int64(1)));
-    assert!(wire.member("items").is_some());
+    assert!(wire.field("items").is_some());
 
     let wire = db.page(Wire::query("Order"), 2).offset(3).await.unwrap();
     let wire_keys: Vec<_> = wire

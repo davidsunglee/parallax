@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use parallax_core::{
-    DomainModel, EntityId, EntityMetadata, EntityRow, MemberPosition, RowValue, TemporalBound,
+    DomainModel, EntityId, EntityMetadata, EntityRow, FieldPosition, RowValue, TemporalBound,
     Value, WIRE_TYPE_KEY,
 };
 
@@ -57,7 +57,7 @@ impl SnapshotGraph {
 }
 
 /// An entity's canonical Wire value: each attribute's name and value, in
-/// member order, then each relationship its read included at the node's
+/// field order, then each relationship its read included at the node's
 /// path, under the relationship's name.
 #[derive(Clone)]
 pub struct WireObject {
@@ -74,42 +74,42 @@ enum Related {
     Many(Vec<WireObject>),
 }
 
-/// One member of a [`WireObject`]: an attribute's value, an endpoint of a
+/// One field of a [`WireObject`]: an attribute's value, an endpoint of a
 /// milestone's interval, or what an included relationship reaches.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum WireMember<'w> {
+pub enum WireField<'w> {
     Value(&'w Value),
     /// An As-Of Axis's endpoint: a start as an instant, an end as an
     /// instant or the open end.
     TemporalBound(TemporalBound),
     /// A to-one relationship's target, or `None` where it has none.
-    Object(Option<&'w WireObject>),
+    ToOne(Option<&'w WireObject>),
     /// A to-many relationship's targets, in its declared order.
-    List(&'w [WireObject]),
+    ToMany(&'w [WireObject]),
 }
 
-/// Each attribute of `entity` with what `row` holds for it, in member
-/// order: an absent member's value as null.
-pub(super) fn members<'r>(
+/// Each attribute of `entity` with what `row` holds for it, in field
+/// order: an absent field's value as null.
+pub(super) fn fields<'r>(
     entity: EntityMetadata<'r>,
     row: &'r EntityRow,
-) -> impl Iterator<Item = (&'r str, WireMember<'r>)> {
+) -> impl Iterator<Item = (&'r str, WireField<'r>)> {
     entity
         .attributes()
         .enumerate()
         .map(move |(position, attribute)| {
-            let member = row
-                .row_value(entity, MemberPosition::new(position))
-                .map_or(WireMember::Value(&Value::Null), member);
-            (attribute.name(), member)
+            let field = row
+                .row_value(entity, FieldPosition::new(position))
+                .map_or(WireField::Value(&Value::Null), wire_field);
+            (attribute.name(), field)
         })
 }
 
-/// The Wire member of what a row holds for one member.
-fn member(held: RowValue<'_>) -> WireMember<'_> {
+/// The Wire field of what a row holds for one field.
+fn wire_field(held: RowValue<'_>) -> WireField<'_> {
     match held {
-        RowValue::Value(value) => WireMember::Value(value),
-        RowValue::TemporalBound(bound) => WireMember::TemporalBound(bound),
+        RowValue::Value(value) => WireField::Value(value),
+        RowValue::TemporalBound(bound) => WireField::TemporalBound(bound),
     }
 }
 
@@ -119,8 +119,8 @@ impl WireObject {
     /// reads.
     #[must_use]
     pub fn get(&self, attribute: &str) -> Option<&Value> {
-        match self.member(attribute)? {
-            WireMember::Value(value) => Some(value),
+        match self.field(attribute)? {
+            WireField::Value(value) => Some(value),
             _ => None,
         }
     }
@@ -129,36 +129,36 @@ impl WireObject {
     /// start or end; none for another attribute.
     #[must_use]
     pub fn temporal_bound(&self, attribute: &str) -> Option<TemporalBound> {
-        match self.member(attribute)? {
-            WireMember::TemporalBound(bound) => Some(bound),
+        match self.field(attribute)? {
+            WireField::TemporalBound(bound) => Some(bound),
             _ => None,
         }
     }
 
-    /// The member named `name`: an attribute, or a relationship the read
+    /// The field named `name`: an attribute, or a relationship the read
     /// included.
     #[must_use]
-    pub fn member(&self, name: &str) -> Option<WireMember<'_>> {
+    pub fn field(&self, name: &str) -> Option<WireField<'_>> {
         self.iter()
-            .find_map(|(member, value)| (member == name).then_some(value))
+            .find_map(|(field, value)| (field == name).then_some(value))
     }
 
-    /// Each member's name and value: the attributes in member order, then
+    /// Each field's name and value: the attributes in field order, then
     /// the concrete entity's canonical name under `_type` on a node of an
     /// inheritance family, then the included relationships.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, WireMember<'_>)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, WireField<'_>)> {
         let entity = self.model.entity_by_id(self.entity);
         let wire_type = entity
             .wire_type()
-            .map(|wire_type| (WIRE_TYPE_KEY, WireMember::Value(wire_type)));
+            .map(|wire_type| (WIRE_TYPE_KEY, WireField::Value(wire_type)));
         let related = self.related.iter().map(|(name, related)| {
-            let member = match related {
-                Related::One(target) => WireMember::Object(target.as_deref()),
-                Related::Many(targets) => WireMember::List(targets),
+            let field = match related {
+                Related::One(target) => WireField::ToOne(target.as_deref()),
+                Related::Many(targets) => WireField::ToMany(targets),
             };
-            (&**name, member)
+            (&**name, field)
         });
-        members(entity, &self.row).chain(wire_type).chain(related)
+        fields(entity, &self.row).chain(wire_type).chain(related)
     }
 }
 
@@ -182,13 +182,13 @@ impl serde::Serialize for WireObject {
 }
 
 #[cfg(feature = "serde")]
-impl serde::Serialize for WireMember<'_> {
+impl serde::Serialize for WireField<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Value(value) => value.serialize(serializer),
             Self::TemporalBound(bound) => bound.serialize(serializer),
-            Self::Object(target) => target.serialize(serializer),
-            Self::List(targets) => serializer.collect_seq(targets.iter()),
+            Self::ToOne(target) => target.serialize(serializer),
+            Self::ToMany(targets) => serializer.collect_seq(targets.iter()),
         }
     }
 }

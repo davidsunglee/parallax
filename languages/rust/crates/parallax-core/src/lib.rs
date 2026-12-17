@@ -72,7 +72,7 @@ pub use temporal_read::{
     TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin,
 };
 pub use unit_work::{
-    AuthoredMembers, DeferredPayload, KeyedChange, Opening, Source, StatedKey, StatedRevision,
+    AuthoredFields, DeferredPayload, KeyedChange, Opening, Source, StatedKey, StatedRevision,
     WriteEvidence, WriteIntent, judge_keyed,
 };
 
@@ -83,9 +83,9 @@ pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
     AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DomainModel,
-    EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference, IndexDeclaration,
-    IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata,
-    KeySequence, MemberPosition, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
+    EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference, FieldPosition,
+    IndexDeclaration, IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy,
+    JoinMetadata, KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
     NestedValueObjectMetadata, NestedValueObjectOccurrence, NullPlacement, OrderDeclaration,
     PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind,
     RelationshipMetadata, RelationshipOrderMetadata, SequencedKey, SortDirection, StorageLayout,

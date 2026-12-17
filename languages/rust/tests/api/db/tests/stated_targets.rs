@@ -7,7 +7,7 @@ use parallax::prelude::*;
 use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Value, Version, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
-/// A versioned entity with a nullable member and a member stated once.
+/// A versioned entity with a nullable field and a field stated once.
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "purchase", optimistic_locking(version: i32))]
 pub struct Purchase {
@@ -40,7 +40,7 @@ pub struct Scans {
     pub scans: i64,
 }
 
-/// An unversioned entity with no member a write could assign.
+/// An unversioned entity with no field a write could assign.
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "tag")]
 pub struct Tag {
@@ -751,7 +751,7 @@ async fn a_failed_acquisition_read_dooms_the_attempt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_replacement_with_no_assignable_member_issues_no_statement() {
+async fn a_replacement_with_no_assignable_field_issues_no_statement() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {

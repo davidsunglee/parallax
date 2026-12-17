@@ -5,8 +5,8 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    AuthoredMembers, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, FetchedRow, IncludePath, MemberPosition, ObjectQuery, Operand, Origin, Path,
+    AuthoredFields, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
+    FetchedGraph, FetchedRow, FieldPosition, IncludePath, ObjectQuery, Operand, Origin, Path,
     ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
     Value,
 };
@@ -22,15 +22,15 @@ use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::SnapshotStream;
 use crate::write::Assignment;
 
-/// One fetched row's members, which a derived struct reads in declaration
-/// order, passing over each framework-owned member.
+/// One fetched row's fields, which a derived struct reads in declaration
+/// order, passing over each framework-owned field.
 #[doc(hidden)]
-pub struct MemberReader<'f> {
+pub struct FieldReader<'f> {
     row: FetchedRow<'f>,
     next: usize,
 }
 
-impl<'f> MemberReader<'f> {
+impl<'f> FieldReader<'f> {
     pub(crate) fn new(row: FetchedRow<'f>) -> Self {
         Self { row, next: 0 }
     }
@@ -39,20 +39,20 @@ impl<'f> MemberReader<'f> {
     ///
     /// # Errors
     ///
-    /// When the stored value is not one the member admits.
+    /// When the stored value is not one the field admits.
     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
         let entity = self.row.entity();
         while entity
-            .member(MemberPosition::new(self.next))
+            .field(FieldPosition::new(self.next))
             .framework_owned()
         {
             self.next += 1;
         }
-        let member = MemberPosition::new(self.next);
+        let field = FieldPosition::new(self.next);
         self.next += 1;
         // A read refuses an entity with a field no codec carries, and the
         // provider reads each cell as its field's declared type.
-        self.row.decoded(member, |value| {
+        self.row.decoded(field, |value| {
             let codec = T::CODEC.unwrap_or_else(|| unreachable!());
             codec
                 .decode(value)
@@ -60,38 +60,38 @@ impl<'f> MemberReader<'f> {
         })
     }
 
-    /// The values of the row's framework-owned members.
+    /// The values of the row's framework-owned fields.
     pub(crate) fn framework_owned<F: FrameworkOwned>(&self) -> Result<F, Error> {
         F::of(
             self.row.entity(),
-            |member| self.row.value(member),
+            |field| self.row.value(field),
             self.row.intervals()?,
         )
     }
 }
 
 /// The managed values of a struct's fields and the framework-owned values
-/// beside it, or the members a draft assigns, written in member order into a
-/// row of every member of the entity, each framework-owned member's at its
+/// beside it, or the fields a draft assigns, written in field order into a
+/// row of every field of the entity, each framework-owned field's at its
 /// own position. A writer of what a write source carries passes over every
-/// member but the key and the framework-owned ones.
+/// field but the key and the framework-owned ones.
 #[doc(hidden)]
-pub struct MemberWriter<'m> {
+pub struct FieldWriter<'m> {
     entity: EntityMetadata<'m>,
     kept: Kept,
-    /// The explicit version beside a struct, written at its member.
+    /// The explicit version beside a struct, written at its field.
     version: Option<Value>,
     /// The milestone intervals beside a struct, which the row holds apart
-    /// from its members.
+    /// from its fields.
     intervals: Option<TemporalIntervals>,
-    /// Each member's value, or why Parallax cannot store the value it was
+    /// Each field's value, or why Parallax cannot store the value it was
     /// given, beside the place its author stated it: a draft's assignment
     /// where it was first made, and a struct's every field at once, so its
     /// fields keep declaration order.
     values: Vec<Option<(u64, Result<Value, ConversionError>)>>,
 }
 
-/// The members a writer keeps.
+/// The fields a writer keeps.
 #[derive(Clone, Copy)]
 enum Kept {
     Every,
@@ -99,8 +99,8 @@ enum Kept {
     Source,
 }
 
-impl<'m> MemberWriter<'m> {
-    /// A writer of every member of `entity`.
+impl<'m> FieldWriter<'m> {
+    /// A writer of every field of `entity`.
     pub(crate) fn all(entity: EntityMetadata<'m>) -> Self {
         Self {
             entity,
@@ -112,7 +112,7 @@ impl<'m> MemberWriter<'m> {
     }
 
     /// The writer writing the framework-owned values beside a struct: its
-    /// explicit `version` at the version member, and its milestone's
+    /// explicit `version` at the version field, and its milestone's
     /// `intervals` on the row.
     pub(crate) fn owning(
         self,
@@ -126,7 +126,7 @@ impl<'m> MemberWriter<'m> {
         }
     }
 
-    /// A writer of what a write source of `entity` carries: its key members
+    /// A writer of what a write source of `entity` carries: its key fields
     /// and its framework-owned ones, a versioned object's version among them.
     pub(crate) fn source(entity: EntityMetadata<'m>) -> Self {
         Self {
@@ -143,38 +143,38 @@ impl<'m> MemberWriter<'m> {
         self.push(|| assignment.value());
     }
 
-    /// Passes over a member a draft does not hold.
+    /// Passes over a field a draft does not hold.
     pub fn skip(&mut self) {
         self.pass_owned();
         self.values.push(None);
     }
 
-    /// Writes each framework-owned member next with the value the writer
+    /// Writes each framework-owned field next with the value the writer
     /// holds for it, or passes over it where it holds none: an As-Of Axis's
     /// endpoint the row's intervals hold.
     fn pass_owned(&mut self) {
-        let version = self.entity.version_member();
+        let version = self.entity.version_field();
         while self
             .entity
             .attributes()
             .nth(self.values.len())
             .is_some_and(|attribute| attribute.framework_owned())
         {
-            let member = MemberPosition::new(self.values.len());
+            let field = FieldPosition::new(self.values.len());
             let kept = self.kept();
-            let value = (version == Some(member) && kept)
+            let value = (version == Some(field) && kept)
                 .then(|| self.version.clone())
                 .flatten();
             self.values.push(value.map(|value| (0, Ok(value))));
         }
     }
 
-    /// Whether the writer keeps the member it writes next.
+    /// Whether the writer keeps the field it writes next.
     fn kept(&self) -> bool {
         match self.kept {
             Kept::Every => true,
             Kept::Source => {
-                let attribute = self.entity.member(MemberPosition::new(self.values.len()));
+                let attribute = self.entity.field(FieldPosition::new(self.values.len()));
                 attribute.is_primary_key() || attribute.framework_owned()
             }
         }
@@ -189,7 +189,7 @@ impl<'m> MemberWriter<'m> {
         self.values.push(encoded);
     }
 
-    /// The row of every member, each value as its declared type spells it;
+    /// The row of every field, each value as its declared type spells it;
     /// a write payload stays as stated, since core's admission normalizes
     /// it. A struct a snapshot holds was read or admitted, so each of its
     /// values converts.
@@ -215,22 +215,22 @@ impl<'m> MemberWriter<'m> {
             })
     }
 
-    /// Each member written, in the order its author stated it.
-    pub(crate) fn stated(mut self) -> AuthoredMembers {
+    /// Each field written, in the order its author stated it.
+    pub(crate) fn stated(mut self) -> AuthoredFields {
         self.pass_owned();
         let mut stated: Vec<_> = self
             .values
             .into_iter()
             .enumerate()
             .filter_map(|(position, value)| {
-                value.map(|(stated, value)| (stated, MemberPosition::new(position), value))
+                value.map(|(stated, value)| (stated, FieldPosition::new(position), value))
             })
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        AuthoredMembers::ByPosition(
+        AuthoredFields::ByPosition(
             stated
                 .into_iter()
-                .map(|(_, member, value)| (member, value))
+                .map(|(_, field, value)| (field, value))
                 .collect(),
         )
     }
@@ -270,7 +270,7 @@ impl<E> Predicate<E> {
         Self::new(Ok(parallax_core::Predicate::Constant(false)))
     }
 
-    /// The operation on the member at `subject` that `tree` states, or the
+    /// The operation on the field at `subject` that `tree` states, or the
     /// refusal of the operand a field's type could not give a managed value.
     pub(crate) fn operation(
         subject: Path,
@@ -306,7 +306,7 @@ impl<E> Predicate<E> {
     }
 
     /// The rows this predicate does not select; a row it finds unknown, as
-    /// a comparison with a null member is, stays unselected.
+    /// a comparison with a null field is, stays unselected.
     #[must_use]
     #[expect(
         clippy::should_implement_trait,
@@ -670,27 +670,27 @@ impl Wire {
 }
 
 impl WireQuery {
-    /// The rows whose member `member` equals `value`, in place of any
+    /// The rows whose field `field` equals `value`, in place of any
     /// condition the query held.
     #[must_use]
-    pub fn eq(self, member: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn eq(self, field: impl Into<String>, value: impl Into<Value>) -> Self {
         self.filtered(parallax_core::Predicate::Compare {
             operator: Comparison::Eq,
-            subject: Path::named(member),
+            subject: Path::named(field),
             operand: Operand::Managed(value.into()),
         })
     }
 
-    /// The rows whose member `member` equals one of `values`, none where it is
+    /// The rows whose field `field` equals one of `values`, none where it is
     /// empty, in place of any condition the query held.
     #[must_use]
     pub fn is_in<V: Into<Value>>(
         self,
-        member: impl Into<String>,
+        field: impl Into<String>,
         values: impl IntoIterator<Item = V>,
     ) -> Self {
         self.filtered(parallax_core::Predicate::Membership {
-            subject: Path::named(member),
+            subject: Path::named(field),
             operands: values
                 .into_iter()
                 .map(|value| Operand::Managed(value.into()))

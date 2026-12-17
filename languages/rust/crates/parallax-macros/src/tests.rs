@@ -8,10 +8,10 @@ fn refusal(input: proc_macro2::TokenStream) -> String {
     output
 }
 
-/// The member tokens `Product` derives, and the reverse of each member.
+/// The field tokens `Product` derives, and the reverse of each field.
 fn product_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The member tokens of [`Product`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
+        #[doc = "The field tokens of [`Product`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
         pub struct ProductFields<S = Product> {
             #[doc = "The token of the `id` field, of type `i64`."]
             pub id: ::parallax::Field<S, <Product as __ProductTypes<0>>::Type>,
@@ -78,11 +78,11 @@ fn product_fields() -> proc_macro2::TokenStream {
     }
 }
 
-/// The member and relationship tokens `Order` derives, and the reverse of
-/// each member.
+/// The field and relationship tokens `Order` derives, and the reverse of
+/// each field.
 fn order_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The member tokens of [`Order`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
+        #[doc = "The field tokens of [`Order`], building predicates of the scope `S`: its attributes as fields and its relationships as methods."]
         pub struct OrderFields<S = Order> {
             #[doc = "The token of the `id` field, of type `i64`."]
             pub id: ::parallax::Field<S, <Order as __OrderTypes<0>>::Type>,
@@ -176,15 +176,15 @@ fn order_fields() -> proc_macro2::TokenStream {
     }
 }
 
-/// The member and relationship tokens of a subtype, which dereference to
-/// its parent's, and the reverse of each of its own members.
+/// The field and relationship tokens of a subtype, which dereference to
+/// its parent's, and the reverse of each of its own fields.
 fn card_payment_fields() -> proc_macro2::TokenStream {
     quote! {
-        #[doc = "The member tokens of [`CardPayment`], building predicates of the scope `S`: its attributes as fields and its relationships as methods. They stand at the position of `P`: `CardPayment` itself, or the subtype whose tokens embed these, which bounds the subtype a narrowing test names."]
+        #[doc = "The field tokens of [`CardPayment`], building predicates of the scope `S`: its attributes as fields and its relationships as methods. They stand at the position of `P`: `CardPayment` itself, or the subtype whose tokens embed these, which bounds the subtype a narrowing test names."]
         pub struct CardPaymentFields<S = CardPayment, P = CardPayment> {
             #[doc = "The token of the `last_four` field, of type `String`."]
             pub last_four: ::parallax::Field<S, <CardPayment as __CardPaymentTypes<0>>::Type>,
-            #[doc = "The member tokens of the parent field `payment`, of type `Payment`."]
+            #[doc = "The field tokens of the parent field `payment`, of type `Payment`."]
             pub payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::FieldsAt<S, P>,
             __path: ::parallax::__private::PositionPath<P>,
         }
@@ -291,7 +291,7 @@ fn product_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
             }
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::FieldWriter<'_>,) {
                 writer.skip();
                 writer.skip();
                 writer.assign::< <Product as __ProductTypes<2>>::Type>(&draft.r#type);
@@ -310,7 +310,7 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
             pub struct OrderDraft {}
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::FieldWriter<'_>,) {
                 let _ = draft;
                 writer.skip();
             }
@@ -408,7 +408,7 @@ fn card_payment_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) 
 
         },
         quote! {
-            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::MemberWriter<'_>,) {
+            fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::FieldWriter<'_>,) {
                 < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::encode_draft(&draft.payment, writer);
                 writer.assign::< <CardPayment as __CardPaymentTypes<0>>::Type>(&draft.last_four);
             }
@@ -480,12 +480,12 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             type Key = i64;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::with_members(
+                ::parallax::__private::with_fields(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                         .table(::core::option::Option::Some("products"))
                         .persistence(::core::option::Option::Some(::parallax::PersistenceMode::ReadOnly)),
                     [
-                        ::parallax::__private::DeclaredMember::Attribute(
+                        ::parallax::__private::DeclaredField::Attribute(
                             ::parallax::__private::attribute(
                                 "id",
                                 ::core::option::Option::None,
@@ -495,7 +495,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                                 ::parallax::PrimaryKeyGeneration::ApplicationAssigned
                             ))
                         ),
-                        ::parallax::__private::DeclaredMember::Attribute(
+                        ::parallax::__private::DeclaredField::Attribute(
                             ::parallax::__private::attribute(
                                 "stockCode",
                                 ::core::option::Option::Some("stock_cd"),
@@ -504,7 +504,7 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                             .read_only(::parallax::__private::read_only::< <Product as __ProductTypes<1>>::Type>())
                             .max_length(::parallax::__private::max_length::< <Product as __ProductTypes<1>>::Type>(20u32))
                         ),
-                        ::parallax::__private::member(
+                        ::parallax::__private::field(
                             "type",
                             ::core::option::Option::None,
                             const { ::parallax::__private::declared::< <Product as __ProductTypes<2>>::Type>() }
@@ -521,8 +521,8 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
                     )])
             }
 
-            fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Product as __ProductTypes<0>>::Type>()?, sku: reader.read::< <Product as __ProductTypes<1>>::Type>()?, r#type: reader.read::< <Product as __ProductTypes<2>>::Type>()?, }) }
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
+            fn decode(reader: &mut ::parallax::__private::FieldReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Product as __ProductTypes<0>>::Type>()?, sku: reader.read::< <Product as __ProductTypes<1>>::Type>()?, r#type: reader.read::< <Product as __ProductTypes<2>>::Type>()?, }) }
+            fn encode(&self, writer: &mut ::parallax::__private::FieldWriter<'_>) { writer.write::< <Product as __ProductTypes<0>>::Type>(&self.id); writer.write::< <Product as __ProductTypes<1>>::Type>(&self.sku); writer.write::< <Product as __ProductTypes<2>>::Type>(&self.r#type); }
             #encode_draft
         }
     };
@@ -824,7 +824,7 @@ fn unknown_or_repeated_keys_are_compile_errors() {
                     id: i64,
                 }
             ),
-            "names its members in `attributes(..)`",
+            "names its fields in `attributes(..)`",
         ),
         (
             quote!(
@@ -833,7 +833,7 @@ fn unknown_or_repeated_keys_are_compile_errors() {
                     id: i64,
                 }
             ),
-            "names at least one member",
+            "names at least one field",
         ),
         (
             quote!(
@@ -941,19 +941,19 @@ fn a_name_the_descriptor_cannot_carry_is_a_compile_error() {
         (
             quote!(#[parallax(table = "t")]),
             quote!(#[parallax(name = "")]),
-            "`` is not a member name",
+            "`` is not a field name",
         ),
         (
             quote!(#[parallax(table = "t")]),
             quote!(#[parallax(name = "Id")]),
-            "`Id` is not a member name",
+            "`Id` is not a field name",
         ),
     ];
-    for (header, member, message) in cases {
+    for (header, field, message) in cases {
         let output = refusal(quote! {
             #header
             struct Order {
-                #member
+                #field
                 id: i64,
             }
         });
@@ -965,7 +965,7 @@ fn a_name_the_descriptor_cannot_carry_is_a_compile_error() {
             _id: i64,
         }
     });
-    assert!(output.contains("`Id` is not a member name"), "{output}");
+    assert!(output.contains("`Id` is not a field name"), "{output}");
 }
 
 #[test]
@@ -978,7 +978,7 @@ fn colliding_canonical_names_are_a_compile_error() {
             shown_as: String,
         }
     });
-    assert!(output.contains("another member already has the canonical name `displayName`"));
+    assert!(output.contains("another field already has the canonical name `displayName`"));
 }
 
 #[test]
@@ -1054,9 +1054,9 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Key = < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::Key;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::with_members(
+                ::parallax::__private::with_fields(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY),
-                    [::parallax::__private::member(
+                    [::parallax::__private::field(
                         "lastFour",
                         ::core::option::Option::None,
                         const { ::parallax::__private::declared::< <CardPayment as __CardPaymentTypes<0>>::Type>() }
@@ -1070,7 +1070,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             }
 
             fn decode(
-                reader: &mut ::parallax::__private::MemberReader<'_>,
+                reader: &mut ::parallax::__private::FieldReader<'_>,
             ) -> ::core::result::Result<Self, ::parallax::Error> {
                 ::core::result::Result::Ok(Self {
                     payment: < <CardPayment as ::parallax::__private::Subtype>::Parent as ::parallax::Entity>::decode(reader)?,
@@ -1078,7 +1078,7 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
                 })
             }
 
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) {
+            fn encode(&self, writer: &mut ::parallax::__private::FieldWriter<'_>) {
                 ::parallax::Entity::encode(&self.payment, writer);
                 writer.write::< <CardPayment as __CardPaymentTypes<0>>::Type>(&self.last_four);
             }
@@ -1198,7 +1198,7 @@ fn a_family_key_the_struct_s_role_does_not_take_is_a_compile_error() {
                 #[parallax(table = "things")]
                 struct Thing {}
             },
-            "a standalone entity declares at least one member",
+            "a standalone entity declares at least one field",
         ),
     ] {
         assert!(refusal(input).contains(message), "{message}");
@@ -1373,11 +1373,11 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
             type Key = i64;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::with_members(
+                ::parallax::__private::with_fields(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                         .table(::core::option::Option::Some("orders"))
                         .storage(::core::option::Option::Some(::parallax::__private::document_storage("body"))),
-                    [::parallax::__private::DeclaredMember::Attribute(
+                    [::parallax::__private::DeclaredField::Attribute(
                         ::parallax::__private::attribute(
                             "id",
                             ::core::option::Option::None,
@@ -1420,8 +1420,8 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
                     ])
             }
 
-            fn decode(reader: &mut ::parallax::__private::MemberReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Order as __OrderTypes<0>>::Type>()?, }) }
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
+            fn decode(reader: &mut ::parallax::__private::FieldReader<'_>,) -> ::core::result::Result<Self, ::parallax::Error> { ::core::result::Result::Ok(Self { id: reader.read::< <Order as __OrderTypes<0>>::Type>()?, }) }
+            fn encode(&self, writer: &mut ::parallax::__private::FieldWriter<'_>) { writer.write::< <Order as __OrderTypes<0>>::Type>(&self.id); }
             #encode_draft
         }
     };
@@ -1509,7 +1509,7 @@ fn a_token_s_documentation_spells_its_authored_type() {
         ),
         (
             &card_payment,
-            "The member tokens of the parent field `payment`, of type `super::Payment`.",
+            "The field tokens of the parent field `payment`, of type `super::Payment`.",
         ),
     ] {
         let doc = quote!(#[doc = #expected]).to_string();
@@ -1518,7 +1518,7 @@ fn a_token_s_documentation_spells_its_authored_type() {
 }
 
 #[test]
-fn a_member_path_expands_through_the_tokens_it_names() {
+fn a_field_path_expands_through_the_tokens_it_names() {
     let output = entity(quote! {
         #[parallax(table = "employees")]
         #[parallax(one_to_many(reports: Employee, join(id = staff.manager_id), order_by(staff.rank.desc(), id)))]
@@ -1641,28 +1641,28 @@ fn a_reserved_or_colliding_relationship_name_is_a_compile_error() {
                 #[parallax(table = "t", one_to_many(orders: Order, name = "Orders", join(id = a)))]
                 struct Customer { id: i64 }
             },
-            "`Orders` is not a member name",
+            "`Orders` is not a field name",
         ),
         (
             quote! {
                 #[parallax(table = "t", one_to_many(orders: Order, join(id = a)))]
                 struct Customer { id: i64, orders: i64 }
             },
-            "another member already has the canonical name `orders`",
+            "another field already has the canonical name `orders`",
         ),
         (
             quote! {
                 #[parallax(table = "t", one_to_many(orders: Order, name = "purchases", join(id = a)))]
                 struct Customer { id: i64, #[parallax(name = "orderCount")] orders: i64 }
             },
-            "another member is already declared as `orders`",
+            "another field is already declared as `orders`",
         ),
         (
             quote! {
                 #[parallax(one_to_many(account: Order, name = "orders", join(id = a)))]
                 struct Customer { #[parallax(parent)] account: Account }
             },
-            "another member is already declared as `account`",
+            "another field is already declared as `account`",
         ),
     ] {
         let output = refusal(input);
@@ -1714,7 +1714,7 @@ fn value_object_refusal(input: proc_macro2::TokenStream) -> String {
 }
 
 #[test]
-fn a_value_object_expands_to_its_members_declaration() {
+fn a_value_object_expands_to_its_fields_declaration() {
     let output = value_object(quote! {
         pub struct Address {
             pub street: String,
@@ -1764,21 +1764,21 @@ fn a_value_object_expands_to_its_members_declaration() {
         impl ::parallax::ValueObject for Address {
             fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
                 ::parallax::__private::value_object([
-                    ::parallax::__private::value_object_member(
+                    ::parallax::__private::value_object_field(
                         "street",
                         const { ::parallax::__private::declared::< <Address as __AddressTypes<0>>::Type>() }
                     ),
-                    ::parallax::__private::value_object_member(
+                    ::parallax::__private::value_object_field(
                         "postCode",
                         const { ::parallax::__private::declared::< <Address as __AddressTypes<1>>::Type>() }
                     ),
-                    ::parallax::__private::value_object_member(
+                    ::parallax::__private::value_object_field(
                         "latitude",
                         const { ::parallax::__private::Declared::Attribute(
                             ::parallax::__private::numeric::< <Address as __AddressTypes<2>>::Type>(9u32, 6u32)
                         ) }
                     ),
-                    ::parallax::__private::value_object_member(
+                    ::parallax::__private::value_object_field(
                         "geo",
                         const { ::parallax::__private::declared::< <Address as __AddressTypes<3>>::Type>() }
                     )
@@ -1790,7 +1790,7 @@ fn a_value_object_expands_to_its_members_declaration() {
 }
 
 #[test]
-fn an_entity_field_without_scalar_keys_declares_whatever_member_its_type_does() {
+fn an_entity_field_without_scalar_keys_declares_whatever_field_its_type_does() {
     let output = entity(quote! {
         #[parallax(table = "customers")]
         pub struct Customer {
@@ -1805,7 +1805,7 @@ fn an_entity_field_without_scalar_keys_declares_whatever_member_its_type_does() 
             let _ = ::parallax::__private::declared::< <Customer as __CustomerTypes<1>>::Type>();
         },
         quote! {
-            ::parallax::__private::member(
+            ::parallax::__private::field(
                 "phones",
                 ::core::option::Option::Some("phones_doc"),
                 const { ::parallax::__private::declared::< <Customer as __CustomerTypes<1>>::Type>() }
@@ -1835,7 +1835,7 @@ fn a_numeric_field_with_a_scalar_key_declares_its_attribute_directly() {
             let _ = ::parallax::__private::numeric::< <Invoice as __InvoiceTypes<1>>::Type>(18u32, 2u32);
         },
         quote! {
-            ::parallax::__private::DeclaredMember::Attribute(
+            ::parallax::__private::DeclaredField::Attribute(
                 ::parallax::__private::attribute(
                     "total",
                     ::core::option::Option::None,
@@ -1873,15 +1873,15 @@ fn the_value_object_grammar_refuses_what_it_cannot_read() {
         ),
         (
             quote! { pub struct Address { #[parallax(primary_key)] pub street: String } },
-            "no member of it is a primary key",
+            "no field of it is a primary key",
         ),
         (
             quote! { pub struct Address { #[parallax(key_sequence("s"))] pub id: i64 } },
-            "no member of it is a primary key",
+            "no field of it is a primary key",
         ),
         (
             quote! { pub struct Address { #[parallax(read_only)] pub street: String } },
-            "no member of it is read-only",
+            "no field of it is read-only",
         ),
         (
             quote! { pub struct Address { #[parallax(max_length = 9)] pub street: String } },
@@ -1901,7 +1901,7 @@ fn the_value_object_grammar_refuses_what_it_cannot_read() {
         ),
         (
             quote! { pub struct Address { #[parallax(name = "Street")] pub street: String } },
-            "is not a member name",
+            "is not a field name",
         ),
         (
             quote! {
@@ -1911,7 +1911,7 @@ fn the_value_object_grammar_refuses_what_it_cannot_read() {
                     pub street: String,
                 }
             },
-            "another member already has the canonical name `streetName`",
+            "another field already has the canonical name `streetName`",
         ),
     ];
     for (input, message) in refusals {

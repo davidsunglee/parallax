@@ -12,9 +12,9 @@ use crate::model::EntityMetadata;
 const METADATA_NAMES: [&str; 3] = ["tag", "tagValue", WIRE_TYPE_KEY];
 
 /// Judges a write to `entity` as a family member: the names `stated` gives,
-/// where the write states members, keyless, then metadata, then sibling
-/// members, and then whether `entity` is concrete. A name the family
-/// declares nowhere is left for member resolution to refuse. An entity
+/// where the write states fields, keyless, then metadata, then sibling
+/// fields, and then whether `entity` is concrete. A name the family
+/// declares nowhere is left for field resolution to refuse. An entity
 /// outside a family passes.
 pub(crate) fn judge_write(
     entity: EntityMetadata<'_>,
@@ -69,8 +69,8 @@ pub(crate) fn judge_write(
             return Err(refused(
                 "subtype-write-sibling-attribute",
                 format!(
-                    "no concrete subtype at or below it accepts every member of {candidates:?}: \
-                     a write carries the members of one concrete subtype's ancestry alone"
+                    "no concrete subtype at or below it accepts every field of {candidates:?}: \
+                     a write carries the fields of one concrete subtype's ancestry alone"
                 ),
             ));
         }

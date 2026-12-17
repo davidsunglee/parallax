@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
-use super::{MemberMask, Value};
-use crate::model::MemberPosition;
+use super::{FieldMask, Value};
+use crate::model::FieldPosition;
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
 #[test]
@@ -49,21 +49,19 @@ fn a_value_orders_against_another_of_its_type_and_no_other() {
 }
 
 #[test]
-fn a_member_mask_ranks_and_unites_members_across_words() {
-    let members = |positions: &[usize]| -> MemberMask {
-        positions.iter().copied().map(MemberPosition::new).collect()
+fn a_field_mask_ranks_and_unites_fields_across_words() {
+    let fields = |positions: &[usize]| -> FieldMask {
+        positions.iter().copied().map(FieldPosition::new).collect()
     };
-    let wide = members(&[70, 1, 64]);
+    let wide = fields(&[70, 1, 64]);
     assert_eq!(
-        wide.members()
-            .map(MemberPosition::index)
-            .collect::<Vec<_>>(),
+        wide.fields().map(FieldPosition::index).collect::<Vec<_>>(),
         [1, 64, 70]
     );
-    assert_eq!(wide.rank(MemberPosition::new(70)), Some(2));
-    assert_eq!(wide.rank(MemberPosition::new(2)), None);
-    assert!(!wide.contains(MemberPosition::new(200)));
-    let united = members(&[3]).union(&wide);
-    assert_eq!(united, members(&[1, 3, 64, 70]));
-    assert_eq!(united, wide.union(&members(&[3])));
+    assert_eq!(wide.rank(FieldPosition::new(70)), Some(2));
+    assert_eq!(wide.rank(FieldPosition::new(2)), None);
+    assert!(!wide.contains(FieldPosition::new(200)));
+    let united = fields(&[3]).union(&wide);
+    assert_eq!(united, fields(&[1, 3, 64, 70]));
+    assert_eq!(united, wide.union(&fields(&[3])));
 }

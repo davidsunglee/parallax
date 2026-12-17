@@ -1,7 +1,7 @@
 //! Merging: the rows one write produces for one object joined where they
 //! continue one another, before any of them is given an address.
 
-use crate::model::{EntityMetadata, MemberPosition};
+use crate::model::{EntityMetadata, FieldPosition};
 use crate::temporal_read::{TemporalInterval, TemporalIntervals, is_endpoint};
 use crate::value::{EntityRow, Value};
 
@@ -28,7 +28,7 @@ impl Produced {
 
 /// `produced` as the runs they merge into, in Valid-Time order: two rows
 /// are one run where one starts where the other ends, both stand at one
-/// Transaction-Time interval, and every member each stores beside its key
+/// Transaction-Time interval, and every field each stores beside its key
 /// and endpoints is known and equal. A Transaction-Time-only object's rows
 /// merge with nothing.
 pub(super) fn runs(entity: EntityMetadata<'_>, mut produced: Vec<Produced>) -> Vec<Vec<Produced>> {
@@ -62,13 +62,13 @@ fn continues(entity: EntityMetadata<'_>, previous: &Produced, next: &Produced) -
         && known(entity, &previous.row).is_some_and(|state| Some(state) == known(entity, &next.row))
 }
 
-/// The value `row` stores for each member of `entity` beside its key and
-/// endpoints, in member order; none where one is not known until the
-/// database writes it, as a member an insertion left to its default.
+/// The value `row` stores for each field of `entity` beside its key and
+/// endpoints, in field order; none where one is not known until the
+/// database writes it, as a field an insertion left to its default.
 fn known<'r>(entity: EntityMetadata<'_>, row: &'r EntityRow) -> Option<Vec<&'r Value>> {
     (0..entity.attributes().count())
-        .map(MemberPosition::new)
-        .filter(|&member| !entity.member(member).is_primary_key() && !is_endpoint(entity, member))
-        .map(|member| row.get(member))
+        .map(FieldPosition::new)
+        .filter(|&field| !entity.field(field).is_primary_key() && !is_endpoint(entity, field))
+        .map(|field| row.get(field))
         .collect()
 }

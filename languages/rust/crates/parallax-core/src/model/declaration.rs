@@ -19,7 +19,7 @@ pub enum PersistenceMode {
     ReadOnly,
 }
 
-/// Whether a member holds one value or an ordered collection of them.
+/// Whether a field holds one value or an ordered collection of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Multiplicity {
     #[default]
@@ -27,8 +27,8 @@ pub enum Multiplicity {
     Many,
 }
 
-/// How a mapping owner lays its rows out in its table: a column per member,
-/// or one structured column that carries every member without a direct role.
+/// How a mapping owner lays its rows out in its table: a column per field,
+/// or one structured column that carries every field without a direct role.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum StorageLayout {
     #[default]

@@ -31,9 +31,9 @@ pub use parallax_core::{
     AdaptiveBackoff, AsOfAxisMetadata, AttributeMetadata, Binding, BindingIssue, BindingPhase,
     BindingRefusal, Cardinality, Clock, Column, ColumnPosition, ColumnTier, ColumnType,
     Concurrency, ConversionError, DatabaseError, Date, DomainModel, Edition, EntityIdentity,
-    EntityMapping, EntityMetadata, EntityRow, Error, ErrorKind, IndexMetadata, InheritanceMetadata,
-    InheritanceStrategy, IsolationLevel, JoinMetadata, KeySequence, MemberPosition, ModelIssue,
-    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
+    EntityMapping, EntityMetadata, EntityRow, Error, ErrorKind, FieldPosition, IndexMetadata,
+    InheritanceMetadata, InheritanceStrategy, IsolationLevel, JoinMetadata, KeySequence,
+    ModelIssue, ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, PersistenceMode, PrimaryKeyGeneration,
     RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection,
     StorageLayout, StoredDataIssue, Table, TemporalBound, TemporalConflict, TemporalCoordinate,
@@ -49,7 +49,7 @@ pub use read::{
 };
 pub use snapshot::{
     InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,
-    WireMember, WireObject,
+    WireField, WireObject,
 };
 pub use stream::{CheckedSnapshotStream, SnapshotStream};
 pub use typed_model::{
@@ -77,11 +77,11 @@ pub mod __private {
     };
     pub use crate::family::{HasVariant, VariantEntry, VariantListed, VariantOf};
     pub use crate::field_type::{
-        CarriedScalar, Codec, Comparable, Declared, DeclaredMember, KeyFieldType, LengthBounded,
-        Member, Nullable, NumericFieldType, Occurrence, Scalar, ScalarAttribute, ScalarFieldType,
-        SequenceKeyFieldType, Textual, ValueObjectMember, VersionWidth, attribute, declared, key,
-        key_sequence, max_length, member, numeric, read_only, scalar, value_object,
-        value_object_member, version, with_members,
+        CarriedScalar, Codec, Comparable, Declared, DeclaredField, FieldKind, KeyFieldType,
+        LengthBounded, Nullable, NumericFieldType, Occurrence, Scalar, ScalarAttribute,
+        ScalarFieldType, SequenceKeyFieldType, Textual, ValueObjectField, VersionWidth, attribute,
+        declared, field, key, key_sequence, max_length, numeric, read_only, scalar, value_object,
+        value_object_field, version, with_fields,
     };
     pub use crate::framework_owned::{
         Bitemporal, BitemporalIntervals, ExplicitVersion, FrameworkOwned, Nontemporal, Temporal,
@@ -90,7 +90,7 @@ pub mod __private {
     pub use crate::key_generation::{
         ApplicationAssigned, KeyGeneration, SequenceAllocated, Sequenced,
     };
-    pub use crate::read::{MemberReader, MemberWriter};
+    pub use crate::read::{FieldReader, FieldWriter};
     pub use crate::typed_model::StructType;
     pub use crate::write::{NontemporalRepresentation, TemporalRepresentation};
     pub use parallax_core::{

@@ -52,7 +52,7 @@ impl Cell {
 
 /// The cell the authored literal `literal` spells for `attribute` of
 /// `entity`: an axis end for an end of one of its As-Of Axes, a null for
-/// every member, or `None` where it spells none.
+/// every field, or `None` where it spells none.
 pub(crate) fn cell(
     entity: EntityMetadata<'_>,
     attribute: AttributeMetadata<'_>,
@@ -77,8 +77,8 @@ pub(crate) fn end(literal: &JsonValue) -> Option<TemporalBound> {
     }
 }
 
-/// The managed value the authored literal `literal` spells for a member
-/// declared `declared`, a null for every member, or `None` where it spells
+/// The managed value the authored literal `literal` spells for a field
+/// declared `declared`, a null for every field, or `None` where it spells
 /// none.
 pub(crate) fn value(declared: NeutralType, literal: &JsonValue) -> Option<Value> {
     match literal {

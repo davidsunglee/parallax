@@ -7,8 +7,8 @@ error[E0080]: evaluation panicked: a numeric field declares its `numeric(precisi
 note: inside `parallax::__private::declared::<Decimal>`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |
-  |         Member::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
-  |                                                       ^^^^^^^^^^^^^
+  |         FieldKind::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
+  |                                                          ^^^^^^^^^^^^^
 note: inside `parallax::field_type::fixed`
  --> $RUST/core/src/panic.rs
   |

@@ -114,7 +114,7 @@ async fn every_scalar_type_a_read_carries_round_trips_to_wire() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn to_wire_projects_a_node_to_its_canonical_json_in_member_order() {
+async fn to_wire_projects_a_node_to_its_canonical_json_in_field_order() {
     let database = database().await;
     let db = scope(&database).await;
     let wallet = db.find(Wallet::filter(|w| w.id.eq(1))).one().await.unwrap();
@@ -238,7 +238,7 @@ async fn a_float_operand_that_is_not_finite_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_optional_member_compares_with_a_value_of_the_type_it_holds() {
+async fn an_optional_field_compares_with_a_value_of_the_type_it_holds() {
     let database = database().await;
     let db = scope(&database).await;
     let reading = db
@@ -267,7 +267,7 @@ async fn a_cell_of_another_type_fails_the_read_as_invalid_data() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wire_query_names_an_entity_and_a_member_the_model_holds() {
+async fn a_wire_query_names_an_entity_and_a_field_the_model_holds() {
     let database = database().await;
     let db = scope(&database).await;
     assert_eq!(
@@ -417,7 +417,7 @@ async fn a_key_set_find_reads_each_listed_row_once_in_every_context() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_set_find_refuses_a_non_finite_float_and_an_unknown_member() {
+async fn a_key_set_find_refuses_a_non_finite_float_and_an_unknown_field() {
     let database = database().await;
     let db = scope(&database).await;
     let refused = [

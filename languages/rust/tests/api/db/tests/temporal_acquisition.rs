@@ -812,7 +812,7 @@ async fn reinsertions_share_one_statement_around_an_update_neither_depends_on() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_coverage_read_refuses_a_stored_value_its_member_does_not_admit() {
+async fn a_coverage_read_refuses_a_stored_value_its_field_does_not_admit() {
     let database = database().await;
     database
         .query(
