@@ -177,7 +177,7 @@ pub(crate) fn resolve(
 }
 
 /// The most specific entity at or above every concrete in `concretes`,
-/// whose members each of them has: `position` where it selects none.
+/// whose fields each of them has: `position` where it selects none.
 pub(crate) fn covering<'m>(
     position: EntityMetadata<'m>,
     concretes: &[EntityId],

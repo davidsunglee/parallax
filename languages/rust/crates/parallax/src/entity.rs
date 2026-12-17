@@ -15,7 +15,7 @@ use crate::family::IsA;
 use crate::field_type::{CarriedScalar, Comparable, Nullable, Textual};
 use crate::framework_owned::FrameworkOwned;
 use crate::key_generation::KeyGeneration;
-use crate::read::{MemberReader, MemberWriter, Predicate, TypedQuery};
+use crate::read::{FieldReader, FieldWriter, Predicate, TypedQuery};
 use crate::snapshot::{Node, NodeList, Representation, Unloaded};
 use crate::typed_model::StructType;
 
@@ -24,11 +24,11 @@ use crate::typed_model::StructType;
 /// Only the derive implements it. A snapshot of an entity's structs is
 /// shared between tasks, so an entity is `Send + Sync`.
 pub trait Entity: Sized + Send + Sync + 'static {
-    /// The struct's member tokens, building predicates of the scope `S`:
+    /// The struct's field tokens, building predicates of the scope `S`:
     /// its attributes as fields and its relationships as methods.
     type Fields<S>: Tokens;
 
-    /// The member tokens a subtype's tokens embed for their parent field:
+    /// The field tokens a subtype's tokens embed for their parent field:
     /// the struct's, standing at the position of that subtype `P`, which
     /// bounds the subtype their narrowing tests name.
     #[doc(hidden)]
@@ -46,7 +46,7 @@ pub trait Entity: Sized + Send + Sync + 'static {
     /// The struct's editable fields, which an edit assigns.
     type Draft: Default + Send + Sync + 'static;
 
-    /// The members the framework owns, whose values a snapshot stores
+    /// The fields the framework owns, whose values a snapshot stores
     /// beside the struct.
     #[doc(hidden)]
     type FrameworkOwned: FrameworkOwned;
@@ -66,15 +66,15 @@ pub trait Entity: Sized + Send + Sync + 'static {
 
     /// The struct whose fields the reader holds, in declaration order.
     #[doc(hidden)]
-    fn decode(reader: &mut MemberReader<'_>) -> Result<Self, Error>;
+    fn decode(reader: &mut FieldReader<'_>) -> Result<Self, Error>;
 
     /// Writes each field, in declaration order.
     #[doc(hidden)]
-    fn encode(&self, writer: &mut MemberWriter<'_>);
+    fn encode(&self, writer: &mut FieldWriter<'_>);
 
     /// Writes each field the draft assigns, in declaration order.
     #[doc(hidden)]
-    fn encode_draft(draft: &Self::Draft, writer: &mut MemberWriter<'_>);
+    fn encode_draft(draft: &Self::Draft, writer: &mut FieldWriter<'_>);
 
     /// The struct its parent field holds, where the entity is a subtype.
     #[doc(hidden)]
@@ -151,7 +151,7 @@ impl TokenPath {
         self.0.as_deref().unwrap_or_default()
     }
 
-    /// The path to the member `name` past these relationships, as a Sort
+    /// The path to the field `name` past these relationships, as a Sort
     /// Key names it.
     fn to(&self, name: &'static str) -> Path {
         Path::through(relationships(self.steps()).chain([name]))
@@ -166,7 +166,7 @@ impl TokenPath {
                 .steps()
                 .iter()
                 .map(|navigation| IncludeSegment {
-                    relationship: Path::member(navigation.relationship),
+                    relationship: Path::field(navigation.relationship),
                     narrow_to: navigation.narrow_to.as_ref().map(selection),
                 })
                 .collect(),
@@ -278,7 +278,7 @@ fn selection(to: &EntityIdentity) -> SubtypeSelection {
 }
 
 /// The path of a family member's tokens standing at the position of the
-/// entity `P`, the member itself or the subtype whose tokens embed them.
+/// entity `P`, the field itself or the subtype whose tokens embed them.
 #[doc(hidden)]
 pub struct PositionPath<P> {
     path: TokenPath,
@@ -355,51 +355,51 @@ pub trait Tokens {
     fn under(path: &TokenPath) -> Self;
 }
 
-/// The token of one member that the scope `S` reaches, whose field has the
-/// type `T`. Each operation builds a predicate of `S` alone: its scope `O`
-/// is `S` wherever it compiles.
+/// The token of one field of type `T` that the scope `S` reaches. Each
+/// operation builds a predicate of `S` alone: its scope `O` is `S` wherever
+/// it compiles.
 pub struct Field<S, T> {
     path: TokenPath,
     name: &'static str,
-    member: PhantomData<fn() -> (S, T)>,
+    marker: PhantomData<fn() -> (S, T)>,
 }
 
 impl<S, T> Field<S, T> {
-    /// The token of the scope's own member `name`.
+    /// The token of the scope's own field `name`.
     #[doc(hidden)]
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
         Self {
             path: TokenPath::SCOPE,
             name,
-            member: PhantomData,
+            marker: PhantomData,
         }
     }
 
-    /// The token of the member `name` past the relationships of `path`.
+    /// The token of the field `name` past the relationships of `path`.
     #[doc(hidden)]
     #[must_use]
     pub fn under(path: &TokenPath, name: &'static str) -> Self {
         Self {
             path: path.clone(),
             name,
-            member: PhantomData,
+            marker: PhantomData,
         }
     }
 
-    /// The member's canonical name.
+    /// The field's canonical name.
     #[doc(hidden)]
     #[must_use]
     pub const fn name(&self) -> &'static str {
         self.name
     }
 
-    /// The path to the member, as a Sort Key and a refusal name it.
+    /// The path to the field, as a Sort Key and a refusal name it.
     fn subject(&self) -> Path {
         self.path.to(self.name)
     }
 
-    /// The operation `build` states over the member, read past each
+    /// The operation `build` states over the field, read past each
     /// narrowing the path to it takes.
     fn lowered(
         &self,
@@ -408,7 +408,7 @@ impl<S, T> Field<S, T> {
         self.path.lowered(&[self.name], build)
     }
 
-    /// The rows whose member equals `value`, which is never null.
+    /// The rows whose field equals `value`, which is never null.
     #[must_use]
     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -418,8 +418,8 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::Eq, value)
     }
 
-    /// The rows whose member holds a value other than `value`; a null
-    /// member is neither.
+    /// The rows whose field holds a value other than `value`; a null
+    /// field is neither.
     #[must_use]
     pub fn ne<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -429,7 +429,7 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::NotEq, value)
     }
 
-    /// The rows whose member is less than `value`.
+    /// The rows whose field is less than `value`.
     #[must_use]
     pub fn lt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -439,7 +439,7 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::LessThan, value)
     }
 
-    /// The rows whose member is at most `value`.
+    /// The rows whose field is at most `value`.
     #[must_use]
     pub fn le<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -449,7 +449,7 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::LessThanEquals, value)
     }
 
-    /// The rows whose member is greater than `value`.
+    /// The rows whose field is greater than `value`.
     #[must_use]
     pub fn gt<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -459,7 +459,7 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::GreaterThan, value)
     }
 
-    /// The rows whose member is at least `value`.
+    /// The rows whose field is at least `value`.
     #[must_use]
     pub fn ge<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
     where
@@ -469,7 +469,7 @@ impl<S, T> Field<S, T> {
         self.compared(Comparison::GreaterThanEquals, value)
     }
 
-    /// The rows whose member lies from `low` to `high`, both included. A
+    /// The rows whose field lies from `low` to `high`, both included. A
     /// `low` above `high` is refused when the read is awaited.
     #[must_use]
     pub fn between<O>(
@@ -497,7 +497,7 @@ impl<S, T> Field<S, T> {
         )
     }
 
-    /// The rows whose member equals one of `values`: none where it is empty.
+    /// The rows whose field equals one of `values`: none where it is empty.
     #[must_use]
     pub fn is_in<V: Into<T::Operand>, O>(&self, values: impl IntoIterator<Item = V>) -> Predicate<O>
     where
@@ -507,8 +507,8 @@ impl<S, T> Field<S, T> {
         self.membership(values, false)
     }
 
-    /// The rows whose member holds none of `values`: every one that is not null
-    /// where it is empty. A null member is neither in nor out of any list.
+    /// The rows whose field holds none of `values`: every one that is not null
+    /// where it is empty. A null field is neither in nor out of any list.
     #[must_use]
     pub fn not_in<V: Into<T::Operand>, O>(
         &self,
@@ -521,7 +521,7 @@ impl<S, T> Field<S, T> {
         self.membership(values, true)
     }
 
-    /// The rows whose optional member is null.
+    /// The rows whose optional field is null.
     #[must_use]
     pub fn is_null<O>(&self) -> Predicate<O>
     where
@@ -531,7 +531,7 @@ impl<S, T> Field<S, T> {
         self.null_check(true)
     }
 
-    /// The rows whose optional member holds a value.
+    /// The rows whose optional field holds a value.
     #[must_use]
     pub fn is_not_null<O>(&self) -> Predicate<O>
     where
@@ -541,7 +541,7 @@ impl<S, T> Field<S, T> {
         self.null_check(false)
     }
 
-    /// The rows whose string member matches the SQL pattern `pattern`, in
+    /// The rows whose string field matches the SQL pattern `pattern`, in
     /// which `%` and `_` are wildcards.
     #[must_use]
     pub fn like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
@@ -552,8 +552,8 @@ impl<S, T> Field<S, T> {
         matching(&self.path, self.name, StringMatch::Like, pattern, false)
     }
 
-    /// The rows whose string member does not match the SQL pattern
-    /// `pattern`; a null member is neither.
+    /// The rows whose string field does not match the SQL pattern
+    /// `pattern`; a null field is neither.
     #[must_use]
     pub fn not_like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
     where
@@ -563,7 +563,7 @@ impl<S, T> Field<S, T> {
         matching(&self.path, self.name, StringMatch::NotLike, pattern, false)
     }
 
-    /// The rows whose string member starts with the text `prefix`.
+    /// The rows whose string field starts with the text `prefix`.
     #[must_use]
     pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
     where
@@ -579,7 +579,7 @@ impl<S, T> Field<S, T> {
         )
     }
 
-    /// The rows whose string member ends with the text `suffix`.
+    /// The rows whose string field ends with the text `suffix`.
     #[must_use]
     pub fn ends_with<O>(&self, suffix: impl Into<String>) -> Predicate<O>
     where
@@ -589,7 +589,7 @@ impl<S, T> Field<S, T> {
         matching(&self.path, self.name, StringMatch::EndsWith, suffix, false)
     }
 
-    /// The rows whose string member contains the text `infix`.
+    /// The rows whose string field contains the text `infix`.
     #[must_use]
     pub fn contains<O>(&self, infix: impl Into<String>) -> Predicate<O>
     where
@@ -599,7 +599,7 @@ impl<S, T> Field<S, T> {
         matching(&self.path, self.name, StringMatch::Contains, infix, false)
     }
 
-    /// The string operators of this member, matching without regard to
+    /// The string operators of this field, matching without regard to
     /// case.
     #[must_use]
     pub fn ignoring_case(&self) -> IgnoringCase<S>
@@ -613,7 +613,7 @@ impl<S, T> Field<S, T> {
         }
     }
 
-    /// The Sort Key ordering by this member, smallest first.
+    /// The Sort Key ordering by this field, smallest first.
     #[must_use]
     pub fn asc(&self) -> SortKey<S>
     where
@@ -622,7 +622,7 @@ impl<S, T> Field<S, T> {
         SortKey::new(self.subject(), SortDirection::Ascending)
     }
 
-    /// The Sort Key ordering by this member, largest first.
+    /// The Sort Key ordering by this field, largest first.
     #[must_use]
     pub fn desc(&self) -> SortKey<S>
     where
@@ -679,7 +679,7 @@ impl<S, T> Field<S, T> {
     }
 }
 
-/// The string operators of one string member that the scope `S` reaches,
+/// The string operators of one string field that the scope `S` reaches,
 /// matching without regard to case.
 pub struct IgnoringCase<S> {
     path: TokenPath,
@@ -688,7 +688,7 @@ pub struct IgnoringCase<S> {
 }
 
 impl<S> IgnoringCase<S> {
-    /// The rows whose member matches the SQL pattern `pattern`.
+    /// The rows whose field matches the SQL pattern `pattern`.
     #[must_use]
     pub fn like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
     where
@@ -697,7 +697,7 @@ impl<S> IgnoringCase<S> {
         matching(&self.path, self.name, StringMatch::Like, pattern, true)
     }
 
-    /// The rows whose member does not match the SQL pattern `pattern`.
+    /// The rows whose field does not match the SQL pattern `pattern`.
     #[must_use]
     pub fn not_like<O>(&self, pattern: impl Into<String>) -> Predicate<O>
     where
@@ -706,7 +706,7 @@ impl<S> IgnoringCase<S> {
         matching(&self.path, self.name, StringMatch::NotLike, pattern, true)
     }
 
-    /// The rows whose member starts with the text `prefix`.
+    /// The rows whose field starts with the text `prefix`.
     #[must_use]
     pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
     where
@@ -715,7 +715,7 @@ impl<S> IgnoringCase<S> {
         matching(&self.path, self.name, StringMatch::StartsWith, prefix, true)
     }
 
-    /// The rows whose member ends with the text `suffix`.
+    /// The rows whose field ends with the text `suffix`.
     #[must_use]
     pub fn ends_with<O>(&self, suffix: impl Into<String>) -> Predicate<O>
     where
@@ -724,7 +724,7 @@ impl<S> IgnoringCase<S> {
         matching(&self.path, self.name, StringMatch::EndsWith, suffix, true)
     }
 
-    /// The rows whose member contains the text `infix`.
+    /// The rows whose field contains the text `infix`.
     #[must_use]
     pub fn contains<O>(&self, infix: impl Into<String>) -> Predicate<O>
     where
@@ -754,7 +754,7 @@ fn matching<S>(
     )
 }
 
-/// One ordering term of a query over the entity `E`: a member, its
+/// One ordering term of a query over the entity `E`: a field, its
 /// direction, and where it sorts a null, last unless stated.
 pub struct SortKey<E> {
     key: parallax_core::SortKey,
@@ -1215,21 +1215,21 @@ impl<S, T: Entity> Accessed for ToMany<S, T> {
     }
 }
 
-/// The token of the reverse of the member whose name has the key `KEY`,
-/// which an entity's derive implements for each of its members: a defining
+/// The token of the reverse of the field whose name has the key `KEY`,
+/// which an entity's derive implements for each of its fields: a defining
 /// relationship's reverse reaches the entity once from each target where it
 /// reaches many, and many where it reaches one. Formation refuses a reverse
-/// of any other member, whose token is never used.
+/// of any other field, whose token is never used.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` has no member that `reverse_of` names",
-    label = "the reverse names a member `{Self}` does not declare"
+    message = "`{Self}` has no field that `reverse_of` names",
+    label = "the reverse names a field `{Self}` does not declare"
 )]
 pub trait Peer<const KEY: u64>: Entity {
     type Reverse<S>: Traversal;
 }
 
-/// The key of a member's Rust name, by which a reverse relationship names
+/// The key of a field's Rust name, by which a reverse relationship names
 /// its peer in [`Peer`]. A const parameter cannot be a string.
 #[doc(hidden)]
 #[must_use]
@@ -1245,7 +1245,7 @@ pub const fn peer_key(name: &str) -> u64 {
     key
 }
 
-/// A relationship among the members of its entity's tokens: the path to
+/// A relationship among the fields of its entity's tokens: the path to
 /// the entity that has it, and its canonical name, which a declaration
 /// reads there.
 #[doc(hidden)]

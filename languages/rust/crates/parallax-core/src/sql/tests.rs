@@ -16,7 +16,7 @@ use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier, StringMatch};
 use crate::read_planning::{Continuation, ReadPlan};
-use crate::value::{StoredValue, Value};
+use crate::value::{FetchedCell, Value};
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
 
@@ -40,7 +40,7 @@ fn planned(model: &DomainModel, query: ObjectQuery) -> ReadPlan {
 fn id_is(value: i64) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::member("id"),
+        subject: Path::field("id"),
         operand: Operand::Managed(Value::Int64(value)),
     }
 }
@@ -128,10 +128,10 @@ fn a_junction_joins_its_operands_as_authored_and_only_a_group_or_a_negation_pare
 }
 
 #[test]
-fn a_null_placement_orders_a_nullable_member_alone_and_the_cap_binds_last() {
+fn a_null_placement_orders_a_nullable_field_alone_and_the_cap_binds_last() {
     let model = model();
-    let key = |member, direction, nulls| SortKey {
-        attribute: Path::member(member),
+    let key = |field, direction, nulls| SortKey {
+        attribute: Path::field(field),
         direction,
         nulls,
     };
@@ -197,7 +197,7 @@ fn a_null_placement_orders_a_nullable_member_alone_and_the_cap_binds_last() {
         )],
         None,
     );
-    assert_eq!(first, last, "a member that is never null orders alike");
+    assert_eq!(first, last, "a field that is never null orders alike");
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
         .unwrap()
     };
     let note = SortKey {
-        attribute: Path::member("note"),
+        attribute: Path::field("note"),
         direction: SortDirection::Descending,
         nulls: NullPlacement::NullsFirst,
     };
@@ -233,7 +233,7 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
     );
     let by_key = paged(
         vec![SortKey {
-            attribute: Path::member("id"),
+            attribute: Path::field("id"),
             direction: SortDirection::Descending,
             nulls: NullPlacement::NullsLast,
         }],
@@ -271,14 +271,14 @@ fn streamed(model: &DomainModel, query: ObjectQuery, coordinate: Option<Vec<Valu
         None => first,
         Some(coordinate) => first.continued(Continuation {
             delivered: 2,
-            coordinate: coordinate.into_iter().map(StoredValue::Value).collect(),
+            coordinate: coordinate.into_iter().map(FetchedCell::Value).collect(),
         }),
     }
 }
 
-fn sort(member: &'static str, direction: SortDirection, nulls: NullPlacement) -> SortKey {
+fn sort(field: &'static str, direction: SortDirection, nulls: NullPlacement) -> SortKey {
     SortKey {
-        attribute: Path::member(member),
+        attribute: Path::field(field),
         direction,
         nulls,
     }
@@ -724,7 +724,7 @@ fn a_dotted_path_through_proven_to_one_hops_shares_one_left_join_per_hop() {
     assert_eq!(
         navigated(&ORDER, text_is("Order.courier.name", "Swift")).0,
         "px.orders t0 left join px.courier t1 on t1.order_id = t0.id where t1.name = ?",
-        "a unique index of the correlated member alone proves one candidate"
+        "a unique index of the correlated field alone proves one candidate"
     );
 }
 
@@ -1061,11 +1061,11 @@ const IN_STORE: EntityIdentity = EntityIdentity::new(Some("billing"), "InStorePa
 /// Payments in one shared table: card and wallet payments under the abstract
 /// online payment, and cash under the abstract in-store payment.
 fn billing() -> DomainModel {
-    let member = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
+    let field = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
     let parent = |identity| EntityReference::Exact(identity);
     let concrete = |name, parent_identity, tag, attribute| {
         EntityDeclaration::new(EntityIdentity::new(Some("billing"), name))
-            .attributes([member(attribute)])
+            .attributes([field(attribute)])
             .inheritance(Some(Inheritance::ConcreteSubtype {
                 parent: parent(parent_identity),
                 tag_value: Some(Cow::Borrowed(tag)),
@@ -1073,7 +1073,7 @@ fn billing() -> DomainModel {
     };
     let abstract_subtype = |identity, attribute| {
         EntityDeclaration::new(identity)
-            .attributes([member(attribute)])
+            .attributes([field(attribute)])
             .inheritance(Some(Inheritance::AbstractSubtype {
                 parent: parent(PAYMENT),
             }))
@@ -1084,7 +1084,7 @@ fn billing() -> DomainModel {
             .attributes([
                 AttributeDeclaration::new("id", NeutralType::Int64, None)
                     .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
-                member("amount"),
+                field("amount"),
             ])
             .inheritance(Some(Inheritance::Root(
                 InheritanceStrategy::TablePerHierarchy {
@@ -1155,10 +1155,10 @@ fn narrowed(to: &[&str], operand: Predicate) -> Predicate {
     }
 }
 
-fn text_eq(member: &'static str, value: &str) -> Predicate {
+fn text_eq(field: &'static str, value: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::member(member),
+        subject: Path::field(field),
         operand: Operand::Managed(Value::String(value.to_owned())),
     }
 }
@@ -1274,13 +1274,13 @@ fn kennel_declarations() -> Vec<EntityDeclaration> {
                 tag_value: Some(Cow::Borrowed(tag)),
             }))
     };
-    let to_one = |name, source, target, member| {
+    let to_one = |name, source, target, field| {
         RelationshipDeclaration::defining(
             name,
             Cardinality::ManyToOne,
             source,
             EntityReference::Exact(target),
-            member,
+            field,
             false,
         )
     };
@@ -1405,7 +1405,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
     };
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
-        subject: Path::member("bark"),
+        subject: Path::field("bark"),
         operand: Operand::Managed(Value::Int32(3)),
     };
     assert_eq!(
@@ -1449,7 +1449,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
             Some(narrowed(
                 &["kennel.Dog"],
                 Predicate::Presence {
-                    relationship: Path::member("trainer"),
+                    relationship: Path::field("trainer"),
                     condition: None,
                     negated: false,
                 }
@@ -1484,7 +1484,7 @@ fn included(applies_to: Option<&[&str]>, segment: Option<&[&str]>) -> ObjectQuer
         includes: vec![IncludePath {
             applies_to: applies_to.map(selecting),
             segments: vec![IncludeSegment {
-                relationship: Path::member("animals"),
+                relationship: Path::field("animals"),
                 narrow_to: segment.map(selecting),
             }],
         }],
@@ -1578,7 +1578,7 @@ fn an_attribute_a_narrowing_does_not_cover_is_outside_its_scope_however_it_is_sp
         "subtype-attribute-outside-narrow-scope"
     );
     assert_eq!(
-        refusal(&model, &ANIMAL, cats_where(barks(Path::member("bark")))),
+        refusal(&model, &ANIMAL, cats_where(barks(Path::field("bark")))),
         "subtype-attribute-outside-narrow-scope"
     );
     assert_eq!(
@@ -1696,7 +1696,7 @@ fn a_narrowed_to_one_target_is_tested_at_its_join_or_inside_its_scalar_subquery(
     };
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
-        subject: Path::member("bark"),
+        subject: Path::field("bark"),
         operand: Operand::Managed(Value::Int32(3)),
     };
     assert_eq!(
@@ -1932,7 +1932,7 @@ fn a_read_of_concretes_in_tables_of_their_own_unions_one_padded_branch_per_table
         &FINANCIAL,
         ObjectQuery::filtered(Predicate::Compare {
             operator: Comparison::Eq,
-            subject: Path::member("currency"),
+            subject: Path::field("currency"),
             operand: Operand::Managed(Value::String("EUR".into())),
         }),
     );
@@ -2014,13 +2014,13 @@ fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
             &["docs.Invoice"],
             Predicate::And(vec![
                 Predicate::Between {
-                    subject: Path::member("title"),
+                    subject: Path::field("title"),
                     lower: title("a"),
                     upper: title("m"),
                 },
                 Predicate::Match {
                     operator: StringMatch::StartsWith,
-                    subject: Path::member("title"),
+                    subject: Path::field("title"),
                     pattern: "50%".to_owned(),
                     case_insensitive: false,
                 },
@@ -2116,7 +2116,7 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
     assert_eq!(
         condition(Predicate::Compare {
             operator: Comparison::GreaterThan,
-            subject: Path::member("currency"),
+            subject: Path::field("currency"),
             operand: Operand::Managed(Value::String("EUR".to_owned())),
         }),
         (
@@ -2134,7 +2134,7 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
 #[test]
 fn a_capped_union_bounds_each_branch_by_the_rows_its_window_reaches() {
     let title = SortKey {
-        attribute: Path::member("title"),
+        attribute: Path::field("title"),
         direction: SortDirection::Descending,
         nulls: NullPlacement::NullsFirst,
     };
@@ -2256,7 +2256,7 @@ fn a_union_stream_page_seeks_in_each_branch_and_reads_the_null_tail_in_a_branch_
     let after = first.continued(Continuation {
         delivered: 2,
         coordinate: [Value::Int64(100), Value::Int64(4)]
-            .map(StoredValue::Value)
+            .map(FetchedCell::Value)
             .into(),
     });
     let seek = "t0.folder_id >= ? and (t0.folder_id > ? or t0.folder_id is null or \
@@ -2451,7 +2451,7 @@ fn vessels_read(query: ObjectQuery) -> (DomainModel, ReadPlan) {
 
 fn by_name() -> SortKey {
     SortKey {
-        attribute: Path::member("name"),
+        attribute: Path::field("name"),
         direction: SortDirection::Ascending,
         nulls: NullPlacement::NullsLast,
     }
@@ -2499,7 +2499,7 @@ fn int(value: i64) -> Bind {
 fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() {
     let (model, below) = vessels_read(ObjectQuery::filtered(Predicate::Compare {
         operator: Comparison::LessThan,
-        subject: Path::member("id"),
+        subject: Path::field("id"),
         operand: Operand::Managed(Value::Int64(3)),
     }));
     let enclosed = format!(
@@ -2647,7 +2647,7 @@ fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_
     let after = first.continued(Continuation {
         delivered: 3,
         coordinate: [Value::String("Cleo".into()), Value::Int64(2)]
-            .map(StoredValue::Value)
+            .map(FetchedCell::Value)
             .into(),
     });
     let seek = " where t0.name >= ? and (t0.name > ? or t0.name is null or \
@@ -2678,7 +2678,7 @@ fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_
     let after = descending.streamed(3).unwrap().continued(Continuation {
         delivered: 3,
         coordinate: [Value::String("Dot".into()), Value::Int64(5)]
-            .map(StoredValue::Value)
+            .map(FetchedCell::Value)
             .into(),
     });
     let (sql, binds) = locked(&model, &after);
@@ -2703,7 +2703,7 @@ fn a_locking_include_over_tables_of_their_own_locks_each_branch_of_its_union() {
             includes: vec![IncludePath {
                 applies_to: None,
                 segments: vec![IncludeSegment {
-                    relationship: Path::member("vessels"),
+                    relationship: Path::field("vessels"),
                     narrow_to: None,
                 }],
             }],

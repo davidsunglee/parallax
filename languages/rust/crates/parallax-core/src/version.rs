@@ -15,7 +15,7 @@ impl Version {
     /// The version an insertion opens every versioned row at.
     pub(crate) const INITIAL: Self = Self(1);
 
-    /// The version a version member's value states.
+    /// The version a version field's value states.
     #[doc(hidden)]
     #[must_use]
     pub fn of(value: &Value) -> Option<Self> {
@@ -26,7 +26,7 @@ impl Version {
         }
     }
 
-    /// The value a version member of `neutral_type`, `Int32` or `Int64`,
+    /// The value a version field of `neutral_type`, `Int32` or `Int64`,
     /// stores for this version, if its width holds it.
     pub(crate) fn value(self, neutral_type: NeutralType) -> Option<Value> {
         if neutral_type == NeutralType::Int32 {

@@ -17,8 +17,8 @@ mod sealed {
     pub trait Sealed {}
 }
 
-/// A type a field of an entity or a value object may have, and the member
-/// it declares: a scalar attribute, or a value object occurrence when the
+/// A type a field of an entity or a value object may have, and what it
+/// declares: a scalar attribute, or a value object occurrence when the
 /// type is a [`ValueObject`], `Option` of one, or `Vec` of one.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a field type Parallax supports",
@@ -27,7 +27,7 @@ mod sealed {
 )]
 pub trait FieldType: sealed::Sealed + Sized {
     #[doc(hidden)]
-    const MEMBER: Member;
+    const KIND: FieldKind;
 
     /// How a value of the type crosses the port, for a type a read carries.
     #[doc(hidden)]
@@ -91,7 +91,7 @@ pub trait Textual: Comparable {}
 impl Textual for String {}
 impl Textual for Option<String> {}
 
-/// A field type whose member may be null: `Option` of a scalar type.
+/// A field type whose value may be null: `Option` of a scalar type.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is never null",
@@ -244,10 +244,11 @@ pub trait ScalarFieldType: FieldType {
     const SCALAR: Scalar;
 }
 
-/// The member a field type declares.
+/// What a field type declares: a scalar attribute or a value object
+/// occurrence.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
-pub enum Member {
+pub enum FieldKind {
     Scalar(Scalar),
     ValueObject(Occurrence),
 }
@@ -327,17 +328,17 @@ macro_rules! field_types {
             }
 
             impl FieldType for $field_type {
-                const MEMBER: Member = Member::Scalar(<Self as ScalarFieldType>::SCALAR);
+                const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
                 $(const CODEC: Option<Codec<Self>> = Some($one::<$field_type>());)?
             }
 
             impl FieldType for Option<$field_type> {
-                const MEMBER: Member = Member::Scalar(<Self as ScalarFieldType>::SCALAR);
+                const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
                 $(const CODEC: Option<Codec<Self>> = Some($optional::<$field_type>());)?
             }
 
             impl FieldType for Vec<$field_type> {
-                const MEMBER: Member = Member::Scalar(<Self as ScalarFieldType>::SCALAR);
+                const KIND: FieldKind = FieldKind::Scalar(<Self as ScalarFieldType>::SCALAR);
             }
         )*
     };
@@ -383,8 +384,8 @@ fn source<T: ValueObject>() -> ValueObjectSource {
     }
 }
 
-const fn occurrence<T: ValueObject>(nullable: bool, multiplicity: Multiplicity) -> Member {
-    Member::ValueObject(Occurrence {
+const fn occurrence<T: ValueObject>(nullable: bool, multiplicity: Multiplicity) -> FieldKind {
+    FieldKind::ValueObject(Occurrence {
         nullable,
         multiplicity,
         source: source::<T>,
@@ -392,15 +393,15 @@ const fn occurrence<T: ValueObject>(nullable: bool, multiplicity: Multiplicity) 
 }
 
 impl<T: ValueObject> FieldType for T {
-    const MEMBER: Member = occurrence::<T>(false, Multiplicity::One);
+    const KIND: FieldKind = occurrence::<T>(false, Multiplicity::One);
 }
 
 impl<T: ValueObject> FieldType for Option<T> {
-    const MEMBER: Member = occurrence::<T>(true, Multiplicity::One);
+    const KIND: FieldKind = occurrence::<T>(true, Multiplicity::One);
 }
 
 impl<T: ValueObject> FieldType for Vec<T> {
-    const MEMBER: Member = occurrence::<T>(false, Multiplicity::Many);
+    const KIND: FieldKind = occurrence::<T>(false, Multiplicity::Many);
 }
 
 /// A numeric field type, and the most digits its values hold.
@@ -528,7 +529,7 @@ pub enum Declared {
     ValueObject(Occurrence),
 }
 
-/// The member a field of type `T` declares on its own.
+/// What a field of type `T` declares on its own.
 ///
 /// # Panics
 ///
@@ -536,9 +537,9 @@ pub enum Declared {
 /// The derive evaluates the call in a constant, so the panic is a compile error.
 #[must_use]
 pub const fn declared<T: FieldType>() -> Declared {
-    match T::MEMBER {
-        Member::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
-        Member::ValueObject(occurrence) => Declared::ValueObject(occurrence),
+    match T::KIND {
+        FieldKind::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
+        FieldKind::ValueObject(occurrence) => Declared::ValueObject(occurrence),
     }
 }
 
@@ -589,26 +590,26 @@ pub const fn numeric<T: NumericFieldType>(precision: u32, scale: u32) -> ScalarA
     }
 }
 
-/// A member of an entity, as its field declares it.
+/// What a field of an entity declares.
 #[doc(hidden)]
 #[derive(Debug)]
-pub enum DeclaredMember {
+pub enum DeclaredField {
     Attribute(AttributeDeclaration),
     ValueObject(ValueObjectOccurrence),
 }
 
-/// The member a field declares, whose declared column is `column` or else
-/// its default.
+/// What a field declares, whose declared column is `column` or else its
+/// default.
 #[must_use]
-pub fn member(
+pub fn field(
     name: &'static str,
     column: Option<&'static str>,
     declared: Declared,
-) -> DeclaredMember {
+) -> DeclaredField {
     match declared {
-        Declared::Attribute(scalar) => DeclaredMember::Attribute(attribute(name, column, scalar)),
+        Declared::Attribute(scalar) => DeclaredField::Attribute(attribute(name, column, scalar)),
         Declared::ValueObject(occurrence) => {
-            DeclaredMember::ValueObject(ValueObjectOccurrence::new(
+            DeclaredField::ValueObject(ValueObjectOccurrence::new(
                 name,
                 column.map(Cow::Borrowed),
                 occurrence.multiplicity,
@@ -619,20 +620,20 @@ pub fn member(
     }
 }
 
-/// A member of a value object, as its field declares it.
+/// What a field of a value object declares.
 #[doc(hidden)]
 #[derive(Debug)]
-pub enum ValueObjectMember {
+pub enum ValueObjectField {
     Attribute(ValueObjectAttributeDeclaration),
     Nested(NestedValueObjectOccurrence),
 }
 
-/// The member a value object's field declares.
+/// What a field of a value object declares, by its name.
 #[must_use]
-pub fn value_object_member(name: &'static str, declared: Declared) -> ValueObjectMember {
+pub fn value_object_field(name: &'static str, declared: Declared) -> ValueObjectField {
     match declared {
         Declared::Attribute(scalar) => {
-            ValueObjectMember::Attribute(ValueObjectAttributeDeclaration::new(
+            ValueObjectField::Attribute(ValueObjectAttributeDeclaration::new(
                 name,
                 scalar.neutral_type,
                 scalar.nullable,
@@ -640,7 +641,7 @@ pub fn value_object_member(name: &'static str, declared: Declared) -> ValueObjec
             ))
         }
         Declared::ValueObject(occurrence) => {
-            ValueObjectMember::Nested(NestedValueObjectOccurrence::new(
+            ValueObjectField::Nested(NestedValueObjectOccurrence::new(
                 name,
                 occurrence.multiplicity,
                 occurrence.nullable,
@@ -650,18 +651,16 @@ pub fn value_object_member(name: &'static str, declared: Declared) -> ValueObjec
     }
 }
 
-/// A value object's declaration from its fields' members, each kind in field
-/// order.
+/// A value object's declaration from what its fields declare, each kind in
+/// field order.
 #[must_use]
-pub fn value_object(
-    members: impl IntoIterator<Item = ValueObjectMember>,
-) -> ValueObjectDeclaration {
-    let (attributes, nested) = members.into_iter().fold(
+pub fn value_object(fields: impl IntoIterator<Item = ValueObjectField>) -> ValueObjectDeclaration {
+    let (attributes, nested) = fields.into_iter().fold(
         (Vec::new(), Vec::new()),
-        |(mut attributes, mut nested), member| {
-            match member {
-                ValueObjectMember::Attribute(attribute) => attributes.push(attribute),
-                ValueObjectMember::Nested(occurrence) => nested.push(occurrence),
+        |(mut attributes, mut nested), field| {
+            match field {
+                ValueObjectField::Attribute(attribute) => attributes.push(attribute),
+                ValueObjectField::Nested(occurrence) => nested.push(occurrence),
             }
             (attributes, nested)
         },
@@ -669,19 +668,19 @@ pub fn value_object(
     ValueObjectDeclaration::new(attributes, nested)
 }
 
-/// The entity declaration with its fields' members, each kind in field
+/// The entity declaration with what its fields declare, each kind in field
 /// order.
 #[must_use]
-pub fn with_members(
+pub fn with_fields(
     declaration: EntityDeclaration,
-    members: impl IntoIterator<Item = DeclaredMember>,
+    fields: impl IntoIterator<Item = DeclaredField>,
 ) -> EntityDeclaration {
-    let (attributes, value_objects) = members.into_iter().fold(
+    let (attributes, value_objects) = fields.into_iter().fold(
         (Vec::new(), Vec::new()),
-        |(mut attributes, mut value_objects), member| {
-            match member {
-                DeclaredMember::Attribute(attribute) => attributes.push(attribute),
-                DeclaredMember::ValueObject(occurrence) => value_objects.push(occurrence),
+        |(mut attributes, mut value_objects), field| {
+            match field {
+                DeclaredField::Attribute(attribute) => attributes.push(attribute),
+                DeclaredField::ValueObject(occurrence) => value_objects.push(occurrence),
             }
             (attributes, value_objects)
         },

@@ -16,25 +16,24 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredMembers, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity,
-    EntityMetadata, EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow,
-    IncludeTree, ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue, TemporalBound,
-    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries,
-    Version,
+    AuthoredFields, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata,
+    EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree,
+    ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue, TemporalBound, TemporalInterval,
+    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
 };
 
 use crate::database::Root;
 use crate::entity::{Accessed, Entity, Tokens};
 use crate::family::AbstractEntity;
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
-use crate::read::{MemberReader, MemberWriter};
+use crate::read::{FieldReader, FieldWriter};
 use crate::write::{Edit, WireDraft, WriteLicense};
 use arena::ObjectArena;
 
 pub(crate) use arena::{AnyObjectArena, PartialArena};
-pub use wire::{WireMember, WireObject};
+pub use wire::{WireField, WireObject};
 
-/// The Wire representation, whose nodes are rows in member order.
+/// The Wire representation, whose nodes are rows in field order.
 #[derive(Debug, Clone, Copy)]
 pub enum Wire {}
 
@@ -74,13 +73,13 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     #[doc(hidden)]
     fn object_as(object: &Self::SnapshotObject, row: TypeId) -> Option<(&dyn Any, &dyn Any)>;
 
-    /// The object's canonical Wire row: each member's value, and its
+    /// The object's canonical Wire row: each field's value, and its
     /// milestone's intervals where its entity has an As-Of Axis.
     #[doc(hidden)]
     fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow;
 
     /// A row holding at least what a write through `object` carries: its
-    /// key members and its framework-owned ones, and every member of a
+    /// key fields and its framework-owned ones, and every field of a
     /// temporal object.
     #[doc(hidden)]
     fn source<'r>(
@@ -89,7 +88,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     ) -> Cow<'r, EntityRow>;
 
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredMembers;
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredFields;
 }
 
 impl<T: Entity> Representation for T {
@@ -98,7 +97,7 @@ impl<T: Entity> Representation for T {
     type SnapshotObject = (T, T::FrameworkOwned);
 
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error> {
-        let mut reader = MemberReader::new(row);
+        let mut reader = FieldReader::new(row);
         let fields = T::decode(&mut reader)?;
         Ok((fields, reader.framework_owned()?))
     }
@@ -119,7 +118,7 @@ impl<T: Entity> Representation for T {
     }
 
     fn wire(object: &Self::SnapshotObject, entity: EntityMetadata<'_>) -> EntityRow {
-        written(object, MemberWriter::all(entity)).row()
+        written(object, FieldWriter::all(entity)).row()
     }
 
     /// A temporal object's source is its complete row, which a write
@@ -129,15 +128,15 @@ impl<T: Entity> Representation for T {
         entity: EntityMetadata<'_>,
     ) -> Cow<'r, EntityRow> {
         let writer = if entity.temporality() == Temporality::Nontemporal {
-            MemberWriter::source(entity)
+            FieldWriter::source(entity)
         } else {
-            MemberWriter::all(entity)
+            FieldWriter::all(entity)
         };
         Cow::Owned(written(object, writer).row())
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredMembers {
-        let mut writer = MemberWriter::all(entity);
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredFields {
+        let mut writer = FieldWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
         writer.stated()
     }
@@ -147,8 +146,8 @@ impl<T: Entity> Representation for T {
 /// it.
 fn written<'m, T: Entity>(
     (fields, framework_owned): &(T, T::FrameworkOwned),
-    writer: MemberWriter<'m>,
-) -> MemberWriter<'m> {
+    writer: FieldWriter<'m>,
+) -> FieldWriter<'m> {
     let mut writer = framework_owned.write(writer);
     fields.encode(&mut writer);
     writer
@@ -179,8 +178,8 @@ impl Representation for Wire {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredMembers {
-        AuthoredMembers::ByName(draft.into_members())
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredFields {
+        AuthoredFields::ByName(draft.into_fields())
     }
 }
 
@@ -1121,10 +1120,10 @@ impl<R: Representation> fmt::Debug for Node<R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entity = self.entity();
         let row = self.wire_row();
-        wire::members(entity, &row)
+        wire::fields(entity, &row)
             .fold(
                 &mut formatter.debug_struct(&entity.identity().to_string()),
-                |node, (name, member)| node.field(name, &member),
+                |node, (name, field)| node.field(name, &field),
             )
             .finish_non_exhaustive()
     }

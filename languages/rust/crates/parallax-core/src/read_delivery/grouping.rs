@@ -7,10 +7,10 @@ use std::collections::HashMap;
 
 use crate::WIRE_TYPE_KEY;
 use crate::error::Error;
-use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition};
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalEdge;
-use crate::value::{ObjectKey, StoredValue, Value};
+use crate::value::{FetchedCell, ObjectKey, Value};
 
 use super::rows::cell_refusal;
 use super::{FetchRows, IndexList, ObjectLocation, ObjectLocations, ordinal, read_index};
@@ -93,7 +93,7 @@ struct PendingArena {
 /// concrete entity. A family one fetch reads, every row of one concrete,
 /// groups as that fetch's rows; the rows of any other family are filed
 /// under each row's own concrete. Where several fetches read a family, its
-/// rows are its logical rows, keyed as its root's key members are: equal
+/// rows are its logical rows, keyed as its root's key fields are: equal
 /// stored values of one concrete are one object, every unequal observation
 /// of one row is an object of its own concrete, and each such row is a
 /// possible conflict. A milestone is a logical row of its own, keyed by its
@@ -188,7 +188,7 @@ pub(super) fn group_by_concrete(
 /// The logical row the row at `row` among `rows` is, keyed as its family's
 /// root, `root`, keys it, where the row is compared with the other
 /// observations of its logical row: none for a row whose key holds a null,
-/// one of whose members the provider cannot read, or a milestone whose
+/// one of whose fields the provider cannot read, or a milestone whose
 /// intervals its axes do not admit. Such a row is an object of its own, and
 /// decoding it finds what its stored data holds.
 fn compared_key(
@@ -198,7 +198,7 @@ fn compared_key(
     row: usize,
 ) -> Option<LogicalRow> {
     let fetched = rows.fetched_row(model, row);
-    let key = ObjectKey::read(root, |member| fetched.stored(member)).ok()?;
+    let key = ObjectKey::read(root, |field| fetched.stored(field)).ok()?;
     let edge = fetched.intervals().ok()?.map(|intervals| intervals.edge());
     (!key.values().contains(&Value::Null) && fetched.readable()).then_some((key, edge))
 }
@@ -269,8 +269,8 @@ fn equal(
 }
 
 /// What two fetched rows of one logical row disagree on: their concrete,
-/// as the key that names it, or else each member whose stored values
-/// differ, in member order.
+/// as the key that names it, or else each field whose stored values
+/// differ, in field order.
 pub(super) fn differing<'m>(
     model: &'m DomainModel,
     fetch_rows: &[FetchRows],
@@ -282,9 +282,9 @@ pub(super) fn differing<'m>(
     let entity = model.entity_by_id(concrete(left));
     let unlike = (concrete(left) != concrete(right)).then_some(WIRE_TYPE_KEY);
     let compared = unlike.map_or(entity.attributes().count(), |_| 0);
-    let value = |location: RowLocation, member| {
+    let value = |location: RowLocation, field| {
         rows(location)
-            .stored_value(model, location.row as usize, member)
+            .stored_value(model, location.row as usize, field)
             .map_err(cell_refusal)
     };
     unlike
@@ -292,22 +292,22 @@ pub(super) fn differing<'m>(
         .map(Ok)
         .chain(
             (0..compared)
-                .map(MemberPosition::new)
-                .map(|member| {
-                    let same = same_stored(&value(left, member)?, &value(right, member)?);
-                    Ok((!same).then(|| entity.member(member).name()))
+                .map(FieldPosition::new)
+                .map(|field| {
+                    let same = same_stored(&value(left, field)?, &value(right, field)?);
+                    Ok((!same).then(|| entity.field(field).name()))
                 })
                 .filter_map(Result::transpose),
         )
         .collect()
 }
 
-/// Whether two stored values of one member are the same stored value: a
+/// Whether two stored values of one field are the same stored value: a
 /// float that is not a number is the same as another such float.
-fn same_stored(left: &StoredValue, right: &StoredValue) -> bool {
-    let not_a_number = |value: &StoredValue| {
-        matches!(value, StoredValue::Value(Value::Float32(float)) if float.is_nan())
-            || matches!(value, StoredValue::Value(Value::Float64(float)) if float.is_nan())
+fn same_stored(left: &FetchedCell, right: &FetchedCell) -> bool {
+    let not_a_number = |value: &FetchedCell| {
+        matches!(value, FetchedCell::Value(Value::Float32(float)) if float.is_nan())
+            || matches!(value, FetchedCell::Value(Value::Float64(float)) if float.is_nan())
     };
     left == right || (not_a_number(left) && not_a_number(right))
 }

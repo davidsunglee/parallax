@@ -43,8 +43,8 @@ pub(crate) fn validate<'m>(
 ) -> Vec<StorageLayoutIssue> {
     let groups = owners(candidate, families, endpoints);
     let collisions = groups.iter().flat_map(Owner::collisions);
-    // A table-per-concrete-subtype family reaches an ancestor's member once
-    // per concrete table, under one root: the member is one resident.
+    // A table-per-concrete-subtype family reaches an ancestor's field once
+    // per concrete table, under one root: the field is one resident.
     let mut seen = HashSet::new();
     let resident: Vec<(Attribute<'_>, Entity<'_>)> = groups
         .iter()
@@ -96,7 +96,7 @@ fn override_issue(
         location,
         vec![root.location()],
         format!(
-            "the document-resident member {name} declares the column {column}, which it does not occupy"
+            "the document-resident field {name} declares the column {column}, which it does not occupy"
         ),
     )
 }

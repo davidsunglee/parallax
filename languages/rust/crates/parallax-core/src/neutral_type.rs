@@ -1,5 +1,5 @@
-/// A member's declared type: core's closed Neutral Type algebra, less the
-/// storage-only `Json` that no member declares.
+/// A field's declared type: core's closed Neutral Type algebra, less the
+/// storage-only `Json` that no field declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NeutralType {
     Boolean,

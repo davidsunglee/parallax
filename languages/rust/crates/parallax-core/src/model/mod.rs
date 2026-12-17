@@ -28,8 +28,8 @@ pub(crate) use issue::{Issue, IssueCode, issue_codes};
 pub use issue::{ModelIssue, ModelLocation};
 pub(crate) use metadata::{Accepted, Candidate, Spelled};
 pub use metadata::{
-    AsOfAxisMetadata, AttributeMetadata, EntityMetadata, IndexMetadata, InheritanceMetadata,
-    JoinMetadata, MemberPosition, NestedValueObjectMetadata, RelationshipKind,
+    AsOfAxisMetadata, AttributeMetadata, EntityMetadata, FieldPosition, IndexMetadata,
+    InheritanceMetadata, JoinMetadata, NestedValueObjectMetadata, RelationshipKind,
     RelationshipMetadata, RelationshipOrderMetadata, SequencedKey, ValueObjectAttributeMetadata,
     ValueObjectMetadata,
 };

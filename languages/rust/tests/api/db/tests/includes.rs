@@ -7,7 +7,7 @@ mod common;
 use common::{AppError, failure};
 use parallax::prelude::*;
 use parallax::{
-    Database, ErrorKind, Node, NodeList, ScopedDatabase, Snapshot, Value, Wire, WireMember,
+    Database, ErrorKind, Node, NodeList, ScopedDatabase, Snapshot, Value, Wire, WireField,
     WireObject, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
@@ -182,7 +182,7 @@ async fn a_typed_node_renders_the_wire_graph_a_document_read_publishes() {
     assert_eq!(from_typed, from_wire);
 
     let first = &from_wire[0];
-    let Some(WireMember::List(items)) = first.member("items") else {
+    let Some(WireField::ToMany(items)) = first.field("items") else {
         panic!("an included to-many renders as a list");
     };
     assert_eq!(
@@ -190,8 +190,8 @@ async fn a_typed_node_renders_the_wire_graph_a_document_read_publishes() {
         [101, 102, 100]
     );
     assert!(matches!(
-        from_wire[2].member("customer"),
-        Some(WireMember::Object(None))
+        from_wire[2].field("customer"),
+        Some(WireField::ToOne(None))
     ));
     assert_eq!(
         serde_json::to_value(&from_wire[1]).unwrap(),
@@ -266,7 +266,7 @@ async fn a_snapshot_a_list_and_their_iterators_index_print_and_clone() {
         printed.contains("\"status\": Value(String(\"open\"))"),
         "{printed}"
     );
-    assert!(printed.contains("\"customer\": Object(Some("), "{printed}");
+    assert!(printed.contains("\"customer\": ToOne(Some("), "{printed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

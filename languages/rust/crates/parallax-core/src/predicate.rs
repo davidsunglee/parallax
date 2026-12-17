@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{Narrowing, SubtypeSelection, covering, resolve};
 use crate::model::{
-    EntityId, EntityMetadata, MemberPosition, Multiplicity, RelationshipMetadata, Spelled,
+    EntityId, EntityMetadata, FieldPosition, Multiplicity, RelationshipMetadata, Spelled,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::RelationshipNavigation;
@@ -192,14 +192,14 @@ impl NodeKind {
     }
 }
 
-/// A subject's path: the members it follows from its anchor.
+/// A subject's path: the fields it follows from its anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path {
     anchor: Anchor,
-    members: Vec<Cow<'static, str>>,
+    fields: Vec<Cow<'static, str>>,
 }
 
-/// What a path's first member is a member of.
+/// What a path's first field belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Anchor {
     /// A document's Entity-qualified path, legal at the queried position
@@ -209,39 +209,39 @@ enum Anchor {
     /// or a presence test binds.
     BoundObject,
     /// A document's omitted path, which reads the scalar element a
-    /// scalar-collection quantifier binds and follows no member.
+    /// scalar-collection quantifier binds and follows no field.
     BoundElement,
-    /// A Typed token or a Wire builder's member name, which reads from
+    /// A Typed token or a Wire builder's field name, which reads from
     /// whichever scope encloses it.
     EnclosingScope,
 }
 
 impl Path {
-    /// The path a Typed token names: one member of the enclosing scope.
+    /// The path a Typed token names: one field of the enclosing scope.
     #[must_use]
-    pub fn member(name: &'static str) -> Self {
+    pub fn field(name: &'static str) -> Self {
         Self {
             anchor: Anchor::EnclosingScope,
-            members: vec![Cow::Borrowed(name)],
+            fields: vec![Cow::Borrowed(name)],
         }
     }
 
     /// The path a Typed token under relationship tokens names: the
-    /// relationships it follows from the enclosing scope, then its member.
+    /// relationships it follows from the enclosing scope, then its field.
     #[must_use]
-    pub fn through(members: impl IntoIterator<Item = &'static str>) -> Self {
+    pub fn through(fields: impl IntoIterator<Item = &'static str>) -> Self {
         Self {
             anchor: Anchor::EnclosingScope,
-            members: members.into_iter().map(Cow::Borrowed).collect(),
+            fields: fields.into_iter().map(Cow::Borrowed).collect(),
         }
     }
 
-    /// The path a Wire builder names: one member of the enclosing scope.
+    /// The path a Wire builder names: one field of the enclosing scope.
     #[must_use]
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             anchor: Anchor::EnclosingScope,
-            members: vec![Cow::Owned(name.into())],
+            fields: vec![Cow::Owned(name.into())],
         }
     }
 
@@ -251,7 +251,7 @@ impl Path {
     pub fn element() -> Self {
         Self {
             anchor: Anchor::BoundElement,
-            members: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -264,41 +264,41 @@ impl Path {
         let entity = segments
             .iter()
             .rposition(|segment| starts(segment, char::is_ascii_uppercase));
-        let (anchor, members) = match entity {
+        let (anchor, fields) = match entity {
             Some(local) => {
-                let (spelled, members) = segments.split_at(local + 1);
-                (spells_entity(spelled) && !members.is_empty()).then_some(())?;
-                (Anchor::QueriedEntity(spelled.join(".")), members)
+                let (spelled, fields) = segments.split_at(local + 1);
+                (spells_entity(spelled) && !fields.is_empty()).then_some(())?;
+                (Anchor::QueriedEntity(spelled.join(".")), fields)
             }
             None => (Anchor::BoundObject, &segments[..]),
         };
-        members
+        fields
             .iter()
-            .all(|member| is_identifier(member))
+            .all(|field| is_identifier(field))
             .then(|| Self {
                 anchor,
-                members: members
+                fields: fields
                     .iter()
-                    .map(|member| Cow::Owned((*member).to_owned()))
+                    .map(|field| Cow::Owned((*field).to_owned()))
                     .collect(),
             })
     }
 
     /// An attribute reference as a document spells one: an Entity, bare or
-    /// canonical, and one member of it. `None` for any other text.
+    /// canonical, and one field of it. `None` for any other text.
     #[must_use]
     pub fn parse_attribute(text: &str) -> Option<Self> {
         Self::parse(text).filter(|path| {
-            matches!(path.anchor, Anchor::QueriedEntity(_)) && path.members.len() == 1
+            matches!(path.anchor, Anchor::QueriedEntity(_)) && path.fields.len() == 1
         })
     }
 
     /// The to-one relationships the path follows from `position`, the
-    /// entity they reach, and the name of the member it ends on there.
+    /// entity they reach, and the name of the field it ends on there.
     fn walk<'m>(&self, position: &PredicateScope<'m>) -> Result<Walked<'m, '_>, Error> {
         let start = self.anchored(position)?;
         let (last, crossed) = self
-            .members
+            .fields
             .split_last()
             .map_or(("", &[][..]), |(last, crossed)| (last.as_ref(), crossed));
         let mut entity = start;
@@ -332,7 +332,7 @@ impl Path {
         })
     }
 
-    /// The entity the path's first member is a member of at `position`:
+    /// The entity the path's first field belongs to at `position`:
     /// the entity an Entity-qualified path spells, which must cover every
     /// concrete the position selects, and otherwise the position's own.
     /// Refuses a path spelled for another scope than `position`.
@@ -401,8 +401,8 @@ impl Path {
         }
     }
 
-    /// The refusal of `name`, which `entity` has as no member the path can
-    /// follow: where the path's first member is read at the active
+    /// The refusal of `name`, which `entity` has as no field the path can
+    /// follow: where the path's first field is read at the active
     /// position, one a subtype outside its selection declares is out of
     /// its narrowing's scope.
     fn unknown(&self, entity: EntityMetadata<'_>, name: &str, first: bool) -> Error {
@@ -427,7 +427,7 @@ impl Path {
             ErrorKind::Usage,
             "path-unknown-member",
             format!(
-                "{self} follows {name}, which {} has as no member the path can follow",
+                "{self} follows {name}, which {} has as no field the path can follow",
                 entity.identity()
             ),
         )
@@ -443,7 +443,7 @@ impl Path {
 
     /// The field the path names from `position`, which an operation reading
     /// `reading` of it addresses.
-    pub(crate) fn field<'m>(
+    pub(crate) fn subject_at<'m>(
         &self,
         position: &PredicateScope<'m>,
         reading: Reading,
@@ -453,7 +453,7 @@ impl Path {
             entity,
             last,
         } = self.walk(position)?;
-        let Some(member) = entity.member_named(last) else {
+        let Some(position) = entity.field_named(last) else {
             return Err(if entity.value_object(last).is_some() {
                 unsupported(entity)
             } else if entity.relationship(last).is_some() {
@@ -462,13 +462,13 @@ impl Path {
                 self.unknown(entity, last, navigations.is_empty())
             });
         };
-        let attribute = entity.member(member);
+        let attribute = entity.field(position);
         let refused =
             |code, why: &str| Err(Error::new(ErrorKind::Usage, code, format!("{self} {why}")));
         let subject = Subject {
             navigations,
             entity,
-            member,
+            position,
         };
         match reading {
             Reading::Nullness if attribute.nullable() => Ok(subject),
@@ -542,7 +542,7 @@ impl Path {
         source: &PredicateScope<'m>,
     ) -> Result<RelationshipMetadata<'m>, Error> {
         let source = self.anchored(source)?;
-        let name = match self.members.as_slice() {
+        let name = match self.fields.as_slice() {
             [name] => name.as_ref(),
             _ => return Err(self.mismatched("is no single relationship an Include Path follows")),
         };
@@ -569,12 +569,12 @@ struct Walked<'m, 'p> {
     last: &'p str,
 }
 
-/// The field an operation reads: the member of the entity its to-one
-/// navigations reach from the operation's scope.
+/// The field an operation reads: the field of the entity its to-one
+/// navigations reach from the operation's scope, at `position`.
 pub(crate) struct Subject<'m> {
     pub(crate) navigations: Vec<RelationshipNavigation>,
     pub(crate) entity: EntityMetadata<'m>,
-    pub(crate) member: MemberPosition,
+    pub(crate) position: FieldPosition,
 }
 
 /// Where a predicate's operations read: the active position, whether that
@@ -582,7 +582,7 @@ pub(crate) struct Subject<'m> {
 /// the concretes it selects.
 #[derive(Clone)]
 pub(crate) struct PredicateScope<'m> {
-    /// The entity whose members the scope's paths name: the most specific
+    /// The entity whose fields the scope's paths name: the most specific
     /// one at or above every concrete it selects.
     entity: EntityMetadata<'m>,
     concretes: Arc<[EntityId]>,
@@ -654,7 +654,7 @@ impl fmt::Display for Path {
             Anchor::QueriedEntity(entity) => write!(formatter, "{entity}.")?,
             Anchor::BoundObject | Anchor::EnclosingScope => {}
         }
-        formatter.write_str(&self.members.join("."))
+        formatter.write_str(&self.fields.join("."))
     }
 }
 
@@ -700,22 +700,22 @@ fn is_identifier(segment: &str) -> bool {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Operand {
     /// A Typed token's or a Wire builder's value, judged against the
-    /// member's type.
+    /// field's type.
     Managed(Value),
-    /// A document's literal, decoded by the member's type.
+    /// A document's literal, decoded by the field's type.
     Serialized(Literal),
 }
 
 impl Operand {
-    /// The value the operand gives the member at `member`, which `subject`
+    /// The value the operand gives the field at `field`, which `subject`
     /// names.
     fn value(
         self,
         entity: EntityMetadata<'_>,
-        member: MemberPosition,
+        field: FieldPosition,
         subject: &Path,
     ) -> Result<Value, Error> {
-        let declared = entity.member(member).neutral_type();
+        let declared = entity.field(field).neutral_type();
         match self {
             Self::Managed(value) => {
                 let float = matches!(value, Value::Float32(_) | Value::Float64(_));
@@ -802,17 +802,17 @@ pub(crate) enum Reach {
     },
 }
 
-/// The member of the row an operation reaches that it reads.
+/// The field of the row an operation reaches that it reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Field {
     pub(crate) reach: Reach,
-    /// The entity whose attributes `member` indexes: the reached row's
+    /// The entity whose attributes `position` indexes: the reached row's
     /// position, or an entity covering every concrete it selects.
     pub(crate) owner: EntityId,
-    pub(crate) member: MemberPosition,
+    pub(crate) position: FieldPosition,
 }
 
-/// What a resolved predicate's SQL depends on: its nodes, the members they
+/// What a resolved predicate's SQL depends on: its nodes, the fields they
 /// read and the relationships they reach them through, and no operand value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PredicateShape {
@@ -937,7 +937,7 @@ impl Resolution {
         Field {
             reach: self.reach(subject.navigations),
             owner: subject.entity.id(),
-            member: subject.member,
+            position: subject.position,
         }
     }
 }
@@ -957,8 +957,8 @@ impl Predicate {
                 subject,
                 operand,
             } => {
-                let field = subject.field(position, Reading::Value)?;
-                let value = operand.value(field.entity, field.member, &subject)?;
+                let field = subject.subject_at(position, Reading::Value)?;
+                let value = operand.value(field.entity, field.position, &subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
                 PredicateShape::Compare(operator, resolution.field(field))
             }
@@ -967,9 +967,9 @@ impl Predicate {
                 lower,
                 upper,
             } => {
-                let field = subject.field(position, Reading::Value)?;
-                let lower = lower.value(field.entity, field.member, &subject)?;
-                let upper = upper.value(field.entity, field.member, &subject)?;
+                let field = subject.subject_at(position, Reading::Value)?;
+                let lower = lower.value(field.entity, field.position, &subject)?;
+                let upper = upper.value(field.entity, field.position, &subject)?;
                 if lower.ordering(&upper) == Some(Ordering::Greater) {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -983,7 +983,7 @@ impl Predicate {
                 PredicateShape::Between(resolution.field(field))
             }
             Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
-                field: resolution.field(subject.field(position, Reading::Nullness)?),
+                field: resolution.field(subject.subject_at(position, Reading::Nullness)?),
                 is_null,
             },
             Self::Match {
@@ -992,7 +992,7 @@ impl Predicate {
                 pattern,
                 case_insensitive,
             } => {
-                let field = subject.field(position, Reading::Text)?;
+                let field = subject.subject_at(position, Reading::Text)?;
                 let (pattern, escaped) = bound_pattern(operator, &pattern);
                 resolution
                     .binds
@@ -1146,7 +1146,7 @@ fn membership(
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let field = subject.field(position, Reading::Value)?;
+    let field = subject.subject_at(position, Reading::Value)?;
     if operands.is_empty() {
         return Ok(PredicateShape::EmptyMembership {
             field: resolution.field(field),
@@ -1155,7 +1155,7 @@ fn membership(
     }
     let values = operands
         .into_iter()
-        .map(|operand| operand.value(field.entity, field.member, subject))
+        .map(|operand| operand.value(field.entity, field.position, subject))
         .collect::<Result<_, _>>()?;
     resolution.binds.push(OperandValue::Array(values));
     Ok(PredicateShape::Membership {

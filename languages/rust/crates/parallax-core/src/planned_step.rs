@@ -5,9 +5,9 @@
 
 use std::ops::Range;
 
-use crate::model::{EntityId, MemberPosition};
+use crate::model::{EntityId, FieldPosition};
 use crate::temporal_read::{TemporalBound, TemporalEdge, TemporalInterval, TemporalIntervals};
-use crate::value::{EntityRow, MemberMask, ObjectKey};
+use crate::value::{EntityRow, FieldMask, ObjectKey};
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
@@ -55,7 +55,7 @@ impl ObjectStateKey {
 }
 
 /// One milestone's address: its object's key and the end of each interval
-/// it holds, without its starts or its members.
+/// it holds, without its starts or its fields.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MilestoneTarget {
     key: ObjectKey,
@@ -193,7 +193,7 @@ impl SettledWrite {
 pub(crate) enum StepKind {
     /// Opens a row: a non-temporal object's, or a milestone.
     Insert,
-    /// Assigns members of a non-temporal object's row.
+    /// Assigns fields of a non-temporal object's row.
     Update,
     /// Removes a non-temporal object's row.
     Delete,
@@ -237,15 +237,15 @@ pub(crate) enum StartingState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct EffectShape<'s> {
     pub(crate) kind: StepKind,
-    /// The members the step writes beside its key: an insert's opened
-    /// members, an update's or a revision's assignments with a versioned
+    /// The fields the step writes beside its key: an insert's opened
+    /// fields, an update's or a revision's assignments with a versioned
     /// row's advanced version among them, a close's Transaction-Time end,
     /// a guard's Transaction-Time start, and none for a deletion or a
     /// removal.
-    pub(crate) stated: &'s MemberMask,
-    /// The member a gated step compares: the version member, or a
+    pub(crate) stated: &'s FieldMask,
+    /// The field a gated step compares: the version field, or a
     /// milestone's Transaction-Time start.
-    pub(crate) gate: Option<MemberPosition>,
+    pub(crate) gate: Option<FieldPosition>,
 }
 
 /// How a step classifies an effect that affected fewer rows than it
@@ -270,12 +270,12 @@ pub(crate) enum Shortfall {
 pub(crate) struct PlannedStep {
     key: ObjectKey,
     kind: StepKind,
-    gate: Option<MemberPosition>,
-    /// The members the step's statement writes beside its key: an
-    /// insert's opened members, an update's or a revision's assignments, a
+    gate: Option<FieldPosition>,
+    /// The fields the step's statement writes beside its key: an
+    /// insert's opened fields, an update's or a revision's assignments, a
     /// close's Transaction-Time end and a guard's Transaction-Time start.
-    stated: MemberMask,
-    /// Each stated member's value: an opened milestone's endpoints and a
+    stated: FieldMask,
+    /// Each stated field's value: an opened milestone's endpoints and a
     /// close's Transaction-Time end in its intervals.
     row: EntityRow,
     starting: Option<StartingState>,
@@ -290,7 +290,7 @@ impl PlannedStep {
             key,
             kind: StepKind::Insert,
             gate: None,
-            stated: row.members().clone(),
+            stated: row.fields().clone(),
             row,
             starting: None,
             on_shortfall: Shortfall::MissingTarget,
@@ -299,10 +299,10 @@ impl PlannedStep {
 
     /// An update of a non-temporal row assigning what `row` states, from
     /// the version `starting` where the row is versioned, gated on the
-    /// version member `gate`.
+    /// version field `gate`.
     pub(crate) fn update(
         key: ObjectKey,
-        gate: Option<MemberPosition>,
+        gate: Option<FieldPosition>,
         row: EntityRow,
         starting: Option<Version>,
         on_shortfall: Shortfall,
@@ -311,7 +311,7 @@ impl PlannedStep {
             key,
             kind: StepKind::Update,
             gate,
-            stated: row.members().clone(),
+            stated: row.fields().clone(),
             row,
             starting: starting.map(StartingState::Version),
             on_shortfall,
@@ -321,7 +321,7 @@ impl PlannedStep {
     /// A deletion of a non-temporal row.
     pub(crate) fn delete(
         key: ObjectKey,
-        gate: Option<MemberPosition>,
+        gate: Option<FieldPosition>,
         starting: Option<Version>,
         on_shortfall: Shortfall,
     ) -> Self {
@@ -329,7 +329,7 @@ impl PlannedStep {
             key,
             kind: StepKind::Delete,
             gate,
-            stated: MemberMask::default(),
+            stated: FieldMask::default(),
             row: EntityRow::default(),
             starting: starting.map(StartingState::Version),
             on_shortfall,
@@ -337,8 +337,8 @@ impl PlannedStep {
     }
 
     /// The close of the milestone `target` names at `instant`, which its
-    /// Transaction-Time end member `end` takes.
-    pub(crate) fn close(target: MilestoneStep, end: MemberPosition, instant: Timestamp) -> Self {
+    /// Transaction-Time end field `end` takes.
+    pub(crate) fn close(target: MilestoneStep, end: FieldPosition, instant: Timestamp) -> Self {
         let closed = TemporalIntervals::new(
             TemporalInterval::new(
                 target.starting.tx_interval().start(),
@@ -366,15 +366,15 @@ impl PlannedStep {
 
     /// A revision in place of the milestone `target` names, assigning what
     /// `assigned` states and, where `moved` names it, its Valid-Time start
-    /// member the start of the intervals it moves the milestone to.
+    /// field the start of the intervals it moves the milestone to.
     pub(crate) fn revision(
         target: MilestoneStep,
         assigned: EntityRow,
-        moved: Option<(MemberPosition, TemporalIntervals)>,
+        moved: Option<(FieldPosition, TemporalIntervals)>,
     ) -> Self {
         let stated = moved.map_or_else(
-            || assigned.members().clone(),
-            |(start, _)| assigned.members().union(&std::iter::once(start).collect()),
+            || assigned.fields().clone(),
+            |(start, _)| assigned.fields().union(&std::iter::once(start).collect()),
         );
         let row = assigned.with_intervals(moved.map(|(_, intervals)| intervals));
         target.step(StepKind::TemporalRevision, stated, row)
@@ -384,7 +384,7 @@ impl PlannedStep {
     pub(crate) fn removal(target: MilestoneStep) -> Self {
         target.step(
             StepKind::TemporalRemoval,
-            MemberMask::default(),
+            FieldMask::default(),
             EntityRow::default(),
         )
     }
@@ -410,7 +410,7 @@ impl PlannedStep {
         &self.key
     }
 
-    /// The members the step states beside its key, each with its value.
+    /// The fields the step states beside its key, each with its value.
     pub(crate) fn row(&self) -> &EntityRow {
         &self.row
     }
@@ -431,8 +431,8 @@ impl PlannedStep {
         }
     }
 
-    /// The member the step's gate compares, where it gates.
-    pub(crate) fn gate(&self) -> Option<MemberPosition> {
+    /// The field the step's gate compares, where it gates.
+    pub(crate) fn gate(&self) -> Option<FieldPosition> {
         self.gate.filter(|_| self.starting.is_some())
     }
 
@@ -448,14 +448,14 @@ impl PlannedStep {
 }
 
 /// What every step addressing one milestone shares: the object, the
-/// milestone's intervals before the step, the Transaction-Time start member
+/// milestone's intervals before the step, the Transaction-Time start field
 /// its gate compares where its strategy gates, and how its shortfall is
 /// classified.
 #[derive(Debug, Clone)]
 pub(crate) struct MilestoneStep {
     pub(crate) key: ObjectKey,
     pub(crate) starting: TemporalIntervals,
-    pub(crate) gate: Option<MemberPosition>,
+    pub(crate) gate: Option<FieldPosition>,
     pub(crate) on_shortfall: Shortfall,
 }
 
@@ -463,7 +463,7 @@ impl MilestoneStep {
     /// A step whose row carries the intervals it leaves the milestone at:
     /// `row`'s, or the starting ones where it moves no endpoint. Their
     /// Valid-Time end, which no step moves, is the one the address compares.
-    fn step(self, kind: StepKind, stated: MemberMask, row: EntityRow) -> PlannedStep {
+    fn step(self, kind: StepKind, stated: FieldMask, row: EntityRow) -> PlannedStep {
         let intervals = row.intervals().copied().unwrap_or(self.starting);
         PlannedStep {
             key: self.key,

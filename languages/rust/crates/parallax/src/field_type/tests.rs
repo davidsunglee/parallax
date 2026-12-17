@@ -6,7 +6,7 @@ use parallax_core::{Multiplicity, NeutralType, Value};
 use parallax_core::ValueObjectDeclaration;
 
 use super::{
-    Declared, Kind, Member, Scalar, ScalarAttribute, declared, occurrence, one, optional, scalar,
+    Declared, FieldKind, Kind, Scalar, ScalarAttribute, declared, occurrence, one, optional, scalar,
 };
 use crate::ValueObject;
 
@@ -110,16 +110,16 @@ fn a_value_object_field_type_declares_its_occurrence() {
 }
 
 #[test]
-fn an_occurrence_member_carries_its_type_shape() {
-    let Member::ValueObject(member) = occurrence::<Probe>(false, Multiplicity::Many) else {
+fn an_occurrence_field_carries_its_type_shape() {
+    let FieldKind::ValueObject(field) = occurrence::<Probe>(false, Multiplicity::Many) else {
         panic!("a value object type declares an occurrence");
     };
     assert_eq!(
-        (member.nullable, member.multiplicity),
+        (field.nullable, field.multiplicity),
         (false, Multiplicity::Many)
     );
     assert!(matches!(
-        (member.source)(),
+        (field.source)(),
         parallax_core::ValueObjectSource::Type { key, .. } if key == std::any::TypeId::of::<Probe>()
     ));
 }

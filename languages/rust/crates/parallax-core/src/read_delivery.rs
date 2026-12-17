@@ -1,7 +1,7 @@
 //! Read delivery: a planned read run on a connection, one depth of its
 //! fetches at a time, each fetch locking where its entity's strategy under
 //! the read's concurrency preference says, its cells read back as each
-//! member's declared type, its rows grouped by concrete entity before they
+//! field's declared type, its rows grouped by concrete entity before they
 //! are decoded, and each fetch's entries merged into its tree position's
 //! by object and by the fetches that delivered it along one path, attached
 //! to the entries of the position they relate to.
@@ -18,7 +18,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition};
+use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::neutral_type::NeutralType;
 use crate::port::{Bind, CellError, PortConnection, ResultSet, Statement};
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
@@ -26,7 +26,7 @@ use crate::sql::{
     MappedConcrete, ReadInputs, ReadLock, StatementCache, StatementShape, StatementTemplate,
     Window, binds,
 };
-use crate::value::{KeyValue, StoredValue, Value};
+use crate::value::{FetchedCell, KeyValue, Value};
 use classification::StoredDataIssueCode;
 use grouping::{ConcreteRows, GroupedRows, RowLocation, group_by_concrete};
 use rows::{cell_refusal, stored_cell};
@@ -89,21 +89,21 @@ impl Answer {
     }
 
     /// The coordinate the database evaluated for the row at `row`, one
-    /// carrier for each member `ordered` names, read from the cells
-    /// capturing them as each member's type reads, an axis end as a bound,
+    /// carrier for each field `ordered` names, read from the cells
+    /// capturing them as each field's type reads, an axis end as a bound,
     /// and never admitted: a cell the provider cannot read so, undecoded.
     fn coordinate(
         &self,
-        ordered: &[(EntityMetadata<'_>, MemberPosition)],
+        ordered: &[(EntityMetadata<'_>, FieldPosition)],
         row: usize,
-    ) -> Result<Box<[StoredValue]>, Error> {
+    ) -> Result<Box<[FetchedCell]>, Error> {
         let row = self.rows.row(row);
         ordered
             .iter()
             .zip(self.template.capture_cells())
-            .map(|(&member, &cell)| {
-                stored_cell(row, cell, member)
-                    .or_else(|refusal| row.native(cell).map(StoredValue::Native).ok_or(refusal))
+            .map(|(&field, &cell)| {
+                stored_cell(row, cell, field)
+                    .or_else(|refusal| row.native(cell).map(FetchedCell::Native).ok_or(refusal))
                     .map_err(cell_refusal)
             })
             .collect()
@@ -174,23 +174,23 @@ impl FetchRows {
         (Self(Some(statement)), classified)
     }
 
-    /// The value of `member`, which the fetch's tree position's entity
+    /// The value of `field`, which the fetch's tree position's entity
     /// declares, in the fetched row at `fetched`, whichever concrete it is,
     /// as the provider read it.
     fn fetched_value(
         &self,
         model: &DomainModel,
         fetched: usize,
-        member: MemberPosition,
+        field: FieldPosition,
     ) -> Result<Value, CellError> {
         let statement = self.statement();
         let concrete = &statement.template.concretes()[0];
         FetchedRow {
             row: statement.rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
-            cells: &concrete.member_cells,
+            cells: &concrete.field_cells,
         }
-        .stored(member)
+        .stored(field)
     }
 
     fn statement(&self) -> &FetchedStatement {
@@ -219,7 +219,7 @@ impl FetchRows {
     }
 
     /// The index in the result set of the row at `row`, and its concrete
-    /// with each of its members' cells.
+    /// with each of its fields' cells.
     fn located(&self, row: usize) -> (usize, &MappedConcrete) {
         let statement = self.statement();
         let (fetched, concrete) = match &statement.kept {
@@ -229,7 +229,7 @@ impl FetchRows {
         (fetched, &statement.template.concretes()[concrete])
     }
 
-    /// The concrete the row at `row` is, and each of its members' cells.
+    /// The concrete the row at `row` is, and each of its fields' cells.
     fn concrete(&self, row: usize) -> &MappedConcrete {
         self.located(row).1
     }
@@ -239,32 +239,32 @@ impl FetchRows {
         FetchedRow {
             row: self.statement().rows.row(fetched),
             entity: model.entity_by_id(concrete.entity),
-            cells: &concrete.member_cells,
+            cells: &concrete.field_cells,
         }
     }
 
-    /// The value of `member` in the row at `row`, read as its concrete
-    /// declares it and validated no further. A member the fetch's tree
+    /// The value of `field` in the row at `row`, read as its concrete
+    /// declares it and validated no further. A field the fetch's tree
     /// position's entity declares has the same position in every concrete
     /// at or below it.
     fn stored(
         &self,
         model: &DomainModel,
         row: usize,
-        member: MemberPosition,
+        field: FieldPosition,
     ) -> Result<Value, CellError> {
-        self.fetched_row(model, row).stored(member)
+        self.fetched_row(model, row).stored(field)
     }
 
-    /// What the row at `row` holds for `member`, an axis end as a bound,
+    /// What the row at `row` holds for `field`, an axis end as a bound,
     /// read as its concrete declares it and validated no further.
     fn stored_value(
         &self,
         model: &DomainModel,
         row: usize,
-        member: MemberPosition,
-    ) -> Result<StoredValue, CellError> {
-        self.fetched_row(model, row).stored_value(member)
+        field: FieldPosition,
+    ) -> Result<FetchedCell, CellError> {
+        self.fetched_row(model, row).stored_value(field)
     }
 }
 
@@ -355,7 +355,7 @@ impl FetchedGraph {
     /// row failed to decode and why, taken root by root in result order up
     /// to the first root that reaches unequal observations of one logical
     /// row, which fails with their refusal. An object whose row holds a
-    /// stored value its member does not admit classifies every root that
+    /// stored value its field does not admit classifies every root that
     /// reaches it, as an included row's family tag classifies each root
     /// reaching it. Any other undecoded object fails the first root that
     /// reaches it and no stored-data issue, with the first such object that
@@ -810,11 +810,11 @@ fn streamed(
     root: &Answer,
     preceding: u64,
 ) -> (usize, StreamAfterPage<Continuation>) {
-    let ordered: Vec<(EntityMetadata<'_>, MemberPosition)> = plan
+    let ordered: Vec<(EntityMetadata<'_>, FieldPosition)> = plan
         .root_fetch()
         .sort_keys
         .iter()
-        .map(|key| (model.entity_by_id(key.entity), key.member))
+        .map(|key| (model.entity_by_id(key.entity), key.field))
         .collect();
     let mut coordinates = Vec::with_capacity(root.len());
     let mut unreadable = None;
@@ -833,9 +833,7 @@ fn streamed(
         let kept = tied - 1;
         let order = ordered
             .iter()
-            .map(|(entity, member)| {
-                format!("{}.{}", entity.identity(), entity.member(*member).name())
-            })
+            .map(|(entity, field)| format!("{}.{}", entity.identity(), entity.field(*field).name()))
             .collect::<Vec<_>>()
             .join(", ");
         let refusal = Error::new(
@@ -935,13 +933,13 @@ impl FetchedGraphBuilder<'_> {
                     parent,
                     &joined,
                     &rows,
-                    navigation.target_member(),
+                    navigation.target_field(),
                     classified,
                 )?;
                 let (picked, arrival) = attached(
                     &joined,
                     &rows,
-                    (self.model, navigation.target_member()),
+                    (self.model, navigation.target_field()),
                     navigation.to_many(),
                 )?;
                 (rows, EntrySources::FetchedRows(picked), arrival)
@@ -966,18 +964,18 @@ impl FetchedGraphBuilder<'_> {
     }
 
     /// Gives the issues of each row `rows` classified to every root whose
-    /// entry of the parent fetch joins on that row's `target_member`.
+    /// entry of the parent fetch joins on that row's `target_field`.
     fn invalidate(
         &mut self,
         parent: u32,
         joined: &[Option<KeyValue>],
         rows: &FetchRows,
-        target_member: MemberPosition,
+        target_field: FieldPosition,
         classified: Vec<ClassifiedRoot>,
     ) -> Result<(), Error> {
         for row in classified {
             let key = rows
-                .fetched_value(self.model, row.ordinal as usize, target_member)
+                .fetched_value(self.model, row.ordinal as usize, target_field)
                 .map_err(cell_refusal)?;
             let key = Some(KeyValue(key));
             for (entry, _) in joined.iter().enumerate().filter(|(_, held)| **held == key) {
@@ -1017,7 +1015,7 @@ impl FetchedGraphBuilder<'_> {
                     return None;
                 }
                 parent_rows
-                    .stored(self.model, row as usize, navigation.source_member())
+                    .stored(self.model, row as usize, navigation.source_field())
                     .ok()
                     .filter(|value| *value != Value::Null)
                     .map(KeyValue)
@@ -1316,13 +1314,13 @@ impl MergedPosition {
 
 /// The rows of a fetch that its entries are, and the runs of them each
 /// parent entry reaches, which joins on the value `joined` holds for it:
-/// each fetched row whose member `target` holds that value, in fetched
+/// each fetched row whose field `target` holds that value, in fetched
 /// order, or the first of them where the relationship reaches one. The
 /// fetch holds each parent entry's targets together.
 fn attached(
     joined: &[Option<KeyValue>],
     rows: &FetchRows,
-    (model, target): (&DomainModel, MemberPosition),
+    (model, target): (&DomainModel, FieldPosition),
     to_many: bool,
 ) -> Result<(IndexList, EntryRuns), Error> {
     let mut children: HashMap<KeyValue, Vec<u32>> = HashMap::new();

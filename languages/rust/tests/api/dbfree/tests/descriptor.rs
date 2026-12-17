@@ -128,7 +128,7 @@ entity:
 }
 
 #[test]
-fn drift_reports_every_difference_by_entity_and_member() {
+fn drift_reports_every_difference_by_entity_and_field() {
     let shared = from_yaml(
         "\
 entities:

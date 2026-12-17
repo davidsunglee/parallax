@@ -38,7 +38,7 @@ pub(super) fn put_array<V>(
     out: &mut BytesMut,
     put: impl Fn(&V, &Type, &mut BytesMut) -> Result<IsNull, Failure>,
 ) -> Result<IsNull, Failure> {
-    if !matches!(ty.kind(), Kind::Array(member) if member == element) {
+    if !matches!(ty.kind(), Kind::Array(field) if field == element) {
         return Err(format!("an array of {element} cannot bind a parameter of type {ty}").into());
     }
     let length = i32::try_from(values.len())?;
@@ -192,7 +192,7 @@ pub(super) fn put_native(
 }
 
 /// A cell of a type the driver reads into a Parallax value, refusing what
-/// no member of the type holds: an infinity, or a value past its range.
+/// no field of the type holds: an infinity, or a value past its range.
 pub(super) struct Cell<T>(pub(super) T);
 
 impl FromSql<'_> for Cell<Timestamp> {

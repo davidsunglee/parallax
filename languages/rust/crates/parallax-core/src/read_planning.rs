@@ -9,12 +9,12 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{ConcreteSelection, Narrowing, resolve};
 use crate::model::{
-    DomainModel, EntityId, EntityIdentity, EntityMetadata, MemberPosition, RelationshipMetadata,
+    DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition, RelationshipMetadata,
     Spelled, TemporalDimension, Temporality,
 };
 use crate::navigate::navigated;
 use crate::object_query::{
-    IncludePath, MemberSortKey, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
+    FieldSortKey, IncludePath, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
 };
 use crate::predicate::{
     Comparison, JoinedPredicate, Operand, OperandValue, Path, Predicate, PredicateScope,
@@ -24,9 +24,9 @@ use crate::relationship::RelationshipNavigation;
 use crate::supported::readable;
 use crate::temporal_read::{
     self, CoverageTerm, TemporalInterval, TemporalIntervals, TemporalPin, TemporalStance,
-    axis_members,
+    axis_fields,
 };
-use crate::value::{ObjectKey, StoredValue, Value};
+use crate::value::{FetchedCell, ObjectKey, Value};
 use crate::value_types::Timestamp;
 
 /// An object query over one entity, resolved: its include tree, the
@@ -47,7 +47,7 @@ pub struct ReadPlan {
     /// The terms the Continuation Order appends to the query's Sort Keys:
     /// the queried entity's primary key, then for a milestone set each
     /// As-Of Axis start, all ascending.
-    appended_order: Arc<[MemberSortKey]>,
+    appended_order: Arc<[FieldSortKey]>,
     /// Whether the queried position is dormant: the model composes no
     /// concrete subtype at or below it, so no row can be one of its roots.
     dormant: bool,
@@ -75,12 +75,12 @@ enum DeliveredRoots {
 /// Where a stream resumes: how many roots it delivered, and the coordinate
 /// the database evaluated for the last of them, one carrier for each
 /// Continuation Order term, an axis end's as a bound and one the provider
-/// cannot read as its member's type undecoded. A carrier is never admitted;
+/// cannot read as its field's type undecoded. A carrier is never admitted;
 /// it is compared only by its own equality and bound back as it was read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Continuation {
     pub(crate) delivered: u64,
-    pub(crate) coordinate: Box<[StoredValue]>,
+    pub(crate) coordinate: Box<[FetchedCell]>,
 }
 
 /// The window a page's root statement reads: `rows` roots after the first
@@ -95,16 +95,16 @@ struct PageRequest {
 
 /// What a read asks the database for one tree position, which each fetch
 /// of the position asks over its own parent keys: the concretes it selects,
-/// the predicate its rows satisfy, for an included position the member
+/// the predicate its rows satisfy, for an included position the field
 /// whose value must be among the values its parent's objects hold, and the
 /// order its rows come in.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TreePositionFetch {
     pub(crate) selection: ConcreteSelection,
     pub(crate) predicate: JoinedPredicate,
-    /// The navigation's target member, for an included position.
-    pub(crate) parent_keys: Option<MemberPosition>,
-    pub(crate) sort_keys: Arc<[MemberSortKey]>,
+    /// The navigation's target field, for an included position.
+    pub(crate) parent_keys: Option<FieldPosition>,
+    pub(crate) sort_keys: Arc<[FieldSortKey]>,
     /// The Temporal Selections its rows are read at, instants left out,
     /// from which each row its predicate reaches derives its own. Only the
     /// root's fetch holds a predicate, so those are always derived from the
@@ -153,7 +153,7 @@ impl ReadPlan {
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error when the query's paths, operands or
-    /// clauses are not ones the entity's members admit, or an entity it
+    /// clauses are not ones the entity's fields admit, or an entity it
     /// reaches or a feature it asks for is not one this read path can
     /// deliver yet.
     pub fn new(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
@@ -178,7 +178,7 @@ impl ReadPlan {
         let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
         let mut resolution = Resolution::default();
         let predicate = query.predicate.resolve(&position, &mut resolution)?;
-        let sort_keys: Arc<[MemberSortKey]> = ordering(query.order_by, &position)?.into();
+        let sort_keys: Arc<[FieldSortKey]> = ordering(query.order_by, &position)?.into();
         let limit = cap(query.limit)?;
         let paths = canonical(&query.includes, entity, &selection)?;
         let temporal = temporal_read::complete(entity, query.temporal)?;
@@ -274,7 +274,7 @@ impl ReadPlan {
         })
     }
 
-    /// The plan reading the one row of `entity` whose key members hold
+    /// The plan reading the one row of `entity` whose key fields hold
     /// `key`, in declaration order: a temporal entity's current milestone,
     /// at the Valid-Time instant `valid_from` where the entity has Valid
     /// Time.
@@ -284,11 +284,11 @@ impl ReadPlan {
         valid_from: Option<Timestamp>,
     ) -> Result<Self, Error> {
         let addressed = entity
-            .key_members()
+            .key_fields()
             .zip(key)
-            .map(|(member, value)| Predicate::Compare {
+            .map(|(field, value)| Predicate::Compare {
                 operator: Comparison::Eq,
-                subject: Path::named(entity.member(member).name()),
+                subject: Path::named(entity.field(field).name()),
                 operand: Operand::Managed(value.clone()),
             })
             .collect();
@@ -325,10 +325,10 @@ impl ReadPlan {
         entity: EntityMetadata<'_>,
         terms: &[CoverageTerm],
     ) -> Result<Self, Error> {
-        let path = |member: MemberPosition| Path::named(entity.member(member).name());
-        let compared = |operator, member, value: Value| Predicate::Compare {
+        let path = |field: FieldPosition| Path::named(entity.field(field).name());
+        let compared = |operator, field, value: Value| Predicate::Compare {
             operator,
-            subject: path(member),
+            subject: path(field),
             operand: Operand::Managed(value),
         };
         let key_path = || Path::named(entity.primary_key().name());
@@ -337,8 +337,7 @@ impl ReadPlan {
             subject: key_path(),
             operand: Operand::Managed(key.values()[0].clone()),
         };
-        let valid =
-            axis_members(entity).find(|axis| axis.dimension == TemporalDimension::ValidTime);
+        let valid = axis_fields(entity).find(|axis| axis.dimension == TemporalDimension::ValidTime);
         // Each alternative a junction parenthesized, as only a group renders.
         let either = |mut alternatives: Vec<Predicate>| {
             if alternatives.len() == 1 {
@@ -432,7 +431,7 @@ impl ReadPlan {
     /// is delivered.
     fn continuation_ordered(self) -> Self {
         let root = self.root_fetch();
-        let ordered = |member| root.sort_keys.iter().any(|key| key.member == member);
+        let ordered = |field| root.sort_keys.iter().any(|key| key.field == field);
         let sort_keys = root
             .sort_keys
             .iter()
@@ -441,7 +440,7 @@ impl ReadPlan {
                 self.appended_order
                     .iter()
                     .copied()
-                    .filter(|term| !ordered(term.member)),
+                    .filter(|term| !ordered(term.field)),
             )
             .collect();
         let fetches = std::iter::once(Fetch {
@@ -1009,8 +1008,8 @@ fn view_key(navigation: &SegmentNavigation<'_>) -> String {
 }
 
 /// What a fetch asks for what `navigation` reaches from its parent fetch's
-/// entries, of the concretes `selection` names: the rows whose target member
-/// holds one of the values the parent objects' source member holds, at the
+/// entries, of the concretes `selection` names: the rows whose target field
+/// holds one of the values the parent objects' source field holds, at the
 /// selections the root's `temporal` reach them at, ordered as the
 /// relationship declares.
 fn included_fetch(
@@ -1026,10 +1025,10 @@ fn included_fetch(
     let sort_keys = relationship
         .order_by()
         .map(|term| {
-            let member = target.member_named(term.attribute().name());
-            MemberSortKey::new(
+            let field = target.field_named(term.attribute().name());
+            FieldSortKey::new(
                 target,
-                member.unwrap_or_else(|| unreachable!()),
+                field.unwrap_or_else(|| unreachable!()),
                 term.direction(),
                 term.nulls(),
             )
@@ -1038,7 +1037,7 @@ fn included_fetch(
     TreePositionFetch {
         selection,
         predicate: JoinedPredicate::unjoined(PredicateShape::Constant(true)),
-        parent_keys: Some(navigation.target_member()),
+        parent_keys: Some(navigation.target_field()),
         sort_keys,
         temporal: temporal.reached(target).shape(),
     }
@@ -1050,15 +1049,15 @@ fn included_fetch(
 fn appended_order(
     entity: EntityMetadata<'_>,
     temporal: &TemporalSelections<Timestamp>,
-) -> Arc<[MemberSortKey]> {
-    let starts = axis_members(entity)
+) -> Arc<[FieldSortKey]> {
+    let starts = axis_fields(entity)
         .filter(|_| temporal.scans())
         .map(|axis| axis.start);
     entity
-        .key_members()
+        .key_fields()
         .take(1)
         .chain(starts)
-        .map(|member| MemberSortKey::ascending(entity.id(), member))
+        .map(|field| FieldSortKey::ascending(entity.id(), field))
         .collect()
 }
 

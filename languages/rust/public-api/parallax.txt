@@ -25,13 +25,13 @@ pub use parallax::EntityMetadata
 pub use parallax::EntityRow
 pub use parallax::Error
 pub use parallax::ErrorKind
+pub use parallax::FieldPosition
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
 pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
-pub use parallax::MemberPosition
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
@@ -213,30 +213,30 @@ impl core::marker::Unpin for parallax::Wire
 impl core::marker::UnsafeUnpin for parallax::Wire
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Wire
 impl core::panic::unwind_safe::UnwindSafe for parallax::Wire
-pub enum parallax::WireMember<'w>
-pub parallax::WireMember::List(&'w [parallax::WireObject])
-pub parallax::WireMember::Object(core::option::Option<&'w parallax::WireObject>)
-pub parallax::WireMember::TemporalBound(parallax_core::temporal_read::TemporalBound)
-pub parallax::WireMember::Value(&'w parallax_core::value::Value)
-impl serde_core::ser::Serialize for parallax::WireMember<'_>
-pub fn parallax::WireMember<'_>::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
-impl<'w> core::clone::Clone for parallax::WireMember<'w>
-pub fn parallax::WireMember<'w>::clone(&self) -> Self
-impl<'w> core::cmp::PartialEq for parallax::WireMember<'w>
-pub fn parallax::WireMember<'w>::eq(&self, &Self) -> bool
-impl<'w> core::fmt::Debug for parallax::WireMember<'w>
-pub fn parallax::WireMember<'w>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'w> core::marker::Copy for parallax::WireMember<'w>
-impl<'w> core::marker::StructuralPartialEq for parallax::WireMember<'w>
-impl<'w> core::marker::Forget for parallax::WireMember<'w>
-impl<'w> core::marker::Freeze for parallax::WireMember<'w>
-impl<'w> core::marker::Move for parallax::WireMember<'w>
-impl<'w> core::marker::Send for parallax::WireMember<'w>
-impl<'w> core::marker::Sync for parallax::WireMember<'w>
-impl<'w> core::marker::Unpin for parallax::WireMember<'w>
-impl<'w> core::marker::UnsafeUnpin for parallax::WireMember<'w>
-impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireMember<'w>
-impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireMember<'w>
+pub enum parallax::WireField<'w>
+pub parallax::WireField::TemporalBound(parallax_core::temporal_read::TemporalBound)
+pub parallax::WireField::ToMany(&'w [parallax::WireObject])
+pub parallax::WireField::ToOne(core::option::Option<&'w parallax::WireObject>)
+pub parallax::WireField::Value(&'w parallax_core::value::Value)
+impl serde_core::ser::Serialize for parallax::WireField<'_>
+pub fn parallax::WireField<'_>::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'w> core::clone::Clone for parallax::WireField<'w>
+pub fn parallax::WireField<'w>::clone(&self) -> Self
+impl<'w> core::cmp::PartialEq for parallax::WireField<'w>
+pub fn parallax::WireField<'w>::eq(&self, &Self) -> bool
+impl<'w> core::fmt::Debug for parallax::WireField<'w>
+pub fn parallax::WireField<'w>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'w> core::marker::Copy for parallax::WireField<'w>
+impl<'w> core::marker::StructuralPartialEq for parallax::WireField<'w>
+impl<'w> core::marker::Forget for parallax::WireField<'w>
+impl<'w> core::marker::Freeze for parallax::WireField<'w>
+impl<'w> core::marker::Move for parallax::WireField<'w>
+impl<'w> core::marker::Send for parallax::WireField<'w>
+impl<'w> core::marker::Sync for parallax::WireField<'w>
+impl<'w> core::marker::Unpin for parallax::WireField<'w>
+impl<'w> core::marker::UnsafeUnpin for parallax::WireField<'w>
+impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireField<'w>
+impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireField<'w>
 pub struct parallax::Amend<'t, R: parallax::Representation, S>
 impl parallax::Amend<'_, parallax::Wire>
 pub fn parallax::Amend<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
@@ -1272,9 +1272,9 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireKey
 impl core::panic::unwind_safe::UnwindSafe for parallax::WireKey
 pub struct parallax::WireObject
 impl parallax::WireObject
+pub fn parallax::WireObject::field(&self, &str) -> core::option::Option<parallax::WireField<'_>>
 pub fn parallax::WireObject::get(&self, &str) -> core::option::Option<&parallax_core::value::Value>
-pub fn parallax::WireObject::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, parallax::WireMember<'_>)>
-pub fn parallax::WireObject::member(&self, &str) -> core::option::Option<parallax::WireMember<'_>>
+pub fn parallax::WireObject::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, parallax::WireField<'_>)>
 pub fn parallax::WireObject::temporal_bound(&self, &str) -> core::option::Option<parallax_core::temporal_read::TemporalBound>
 impl core::clone::Clone for parallax::WireObject
 pub fn parallax::WireObject::clone(&self) -> Self

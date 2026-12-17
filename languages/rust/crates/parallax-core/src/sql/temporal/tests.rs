@@ -19,7 +19,7 @@ use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
 use crate::temporal_read::{CoverageTerm, TemporalBound, TemporalCoordinate, TemporalInterval};
-use crate::value::{ObjectKey, StoredValue, Value};
+use crate::value::{FetchedCell, ObjectKey, Value};
 use crate::value_types::Timestamp;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
@@ -68,7 +68,7 @@ fn query(
 fn label_is(label: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
-        subject: Path::member("label"),
+        subject: Path::field("label"),
         operand: Operand::Managed(Value::String(label.into())),
     }
 }
@@ -230,7 +230,7 @@ fn an_authored_sort_key_over_a_start_is_not_appended_again() {
         &BALANCE,
         ObjectQuery {
             order_by: vec![SortKey {
-                attribute: Path::member("txStart"),
+                attribute: Path::field("txStart"),
                 direction: SortDirection::Descending,
                 nulls: NullPlacement::default(),
             }],
@@ -269,13 +269,13 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
     let model = model();
     let by_end = ObjectQuery {
         order_by: vec![SortKey {
-            attribute: Path::member("txEnd"),
+            attribute: Path::field("txEnd"),
             direction: SortDirection::Ascending,
             nulls: NullPlacement::default(),
         }],
         ..query(Predicate::Constant(true), None, TemporalSelection::History)
     };
-    let after = |end: StoredValue| {
+    let after = |end: FetchedCell| {
         planned(&model, &BALANCE, by_end.clone())
             .streamed(1)
             .unwrap()
@@ -283,14 +283,14 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
                 delivered: 1,
                 coordinate: Box::new([
                     end,
-                    StoredValue::Value(Value::Int64(1)),
-                    StoredValue::Value(Value::Timestamp(instant("2024-01-01T00:00:00Z"))),
+                    FetchedCell::Value(Value::Int64(1)),
+                    FetchedCell::Value(Value::Timestamp(instant("2024-01-01T00:00:00Z"))),
                 ]),
             })
     };
     let (text, binds) = rendered(
         &model,
-        &after(StoredValue::TemporalBound(TemporalBound::Infinity)),
+        &after(FetchedCell::TemporalBound(TemporalBound::Infinity)),
         ReadLock::None,
     );
     assert!(
@@ -301,7 +301,7 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
     let june = instant("2024-06-01T00:00:00Z");
     let (_, binds) = rendered(
         &model,
-        &after(StoredValue::TemporalBound(TemporalBound::At(june))),
+        &after(FetchedCell::TemporalBound(TemporalBound::At(june))),
         ReadLock::None,
     );
     assert_eq!(
@@ -309,7 +309,7 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
         Bind::TemporalBound(TemporalBound::At(june)),
         "a finite end binds as a bound too"
     );
-    let null_end = after(StoredValue::Value(Value::Null));
+    let null_end = after(FetchedCell::Value(Value::Null));
     let (text, binds) = rendered(&model, &null_end, ReadLock::None);
     assert!(text.contains("t0.out_z is null"), "{text}");
     assert!(
@@ -321,7 +321,7 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
     let undecoded = NativeCell::new(1184, [0x80, 0, 0, 0, 0, 0, 0, 0]);
     let (_, binds) = rendered(
         &model,
-        &after(StoredValue::Native(undecoded.clone())),
+        &after(FetchedCell::Native(undecoded.clone())),
         ReadLock::None,
     );
     assert_eq!(
@@ -760,7 +760,7 @@ fn included(query: ObjectQuery, path: &[&'static str]) -> ObjectQuery {
             applies_to: None,
             segments: path
                 .iter()
-                .map(|&segment| IncludeSegment::from(Path::member(segment)))
+                .map(|&segment| IncludeSegment::from(Path::field(segment)))
                 .collect(),
         }],
         ..query
@@ -783,7 +783,7 @@ fn a_relationship_test_reads_its_target_at_the_root_s_coordinates_after_its_cond
                 relationship: Path::parse("Policy.coverages").unwrap(),
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::GreaterThanEquals,
-                    subject: Path::member("amount"),
+                    subject: Path::field("amount"),
                     operand: Operand::Managed(Value::Int64(600)),
                 })),
             },

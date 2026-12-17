@@ -10,7 +10,7 @@ use crate::model::EntityMetadata;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::{Field, Join, JoinedPredicate, PredicateShape, Reach};
 use crate::relationship::RelationshipNavigation;
-use crate::temporal_read::axis_members;
+use crate::temporal_read::axis_fields;
 
 /// `condition`, resolved at the row of `entity` that a read at `temporal`
 /// selects, with each to-one navigation it reads there shared as a join
@@ -293,20 +293,20 @@ impl<'m> Scope<'m> {
             return false;
         }
         let root = target.family_root();
-        let correlated = target.member(navigation.target_member()).name();
+        let correlated = target.field(navigation.target_field()).name();
         let reached = self.temporal.reached(target);
-        let ends: Vec<(&str, bool)> = axis_members(target)
+        let ends: Vec<(&str, bool)> = axis_fields(target)
             .map(|axis| {
                 let latest = reached.get(axis.dimension) == Some(&TemporalSelection::Latest);
-                (target.member(axis.end).name(), latest)
+                (target.field(axis.end).name(), latest)
             })
             .collect();
         let fixed = |name: &str| {
             name == correlated || ends.iter().any(|&(end, latest)| latest && end == name)
         };
         let keyed = root
-            .key_members()
-            .map(|member| root.member(member).name())
+            .key_fields()
+            .map(|field| root.field(field).name())
             .eq([correlated]);
         // An index names only its declaring entity's own attributes, so the
         // target and its ancestors declare every one over attributes it has.

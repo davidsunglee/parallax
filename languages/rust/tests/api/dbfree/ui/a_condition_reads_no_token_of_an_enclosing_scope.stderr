@@ -32,7 +32,7 @@ help: the trait `parallax::__private::Within<parallax::Bound<'_, Employee>>` is 
  7 | pub struct Employee {
    | ^^^^^^^^^^^^^^^^^^^
    = note: use the closure's own scope parameter
-note: required by a bound in `ToOne::<S, T>::exists`
+note: required by a bound in `parallax::ToOne::<S, T>::exists`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
    | impl<S, T: Entity> ToOne<S, T> {

@@ -1,5 +1,5 @@
 error[E0277]: `HashSet<std::string::String>` is not a field type Parallax supports
-  --> ui/value_object_member_type_the_derive_refuses.rs:5:17
+  --> ui/value_object_field_type_the_derive_refuses.rs:5:17
    |
  5 |     pub labels: std::collections::HashSet<String>,
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported field type
@@ -7,7 +7,7 @@ error[E0277]: `HashSet<std::string::String>` is not a field type Parallax suppor
    = help: the trait `parallax::ValueObject` is not implemented for `HashSet<std::string::String>`
    = note: the supported field types are the implementors of `parallax::FieldType`
 help: the following other types implement trait `parallax::ValueObject`
-  --> ui/value_object_member_type_the_derive_refuses.rs:3:10
+  --> ui/value_object_field_type_the_derive_refuses.rs:3:10
    |
  3 | #[derive(ValueObject)]
    |          ^^^^^^^^^^^ `Tags`
@@ -26,7 +26,7 @@ note: required by a bound in `parallax::__private::declared`
    = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0080]: evaluation panicked: a numeric field declares its `numeric(precision, scale)`
- --> ui/value_object_member_type_the_derive_refuses.rs:8:10
+ --> ui/value_object_field_type_the_derive_refuses.rs:8:10
   |
 8 | #[derive(ValueObject)]
   |          ^^^^^^^^^^^ evaluation of `_` failed inside this call
@@ -34,8 +34,8 @@ error[E0080]: evaluation panicked: a numeric field declares its `numeric(precisi
 note: inside `parallax::__private::declared::<Decimal>`
  --> $WORKSPACE/crates/parallax/src/field_type.rs
   |
-  |         Member::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
-  |                                                       ^^^^^^^^^^^^^
+  |         FieldKind::Scalar(scalar) => Declared::Attribute(fixed(scalar)),
+  |                                                          ^^^^^^^^^^^^^
 note: inside `parallax::field_type::fixed`
  --> $RUST/core/src/panic.rs
   |
@@ -48,7 +48,7 @@ note: inside `parallax::field_type::fixed`
   |                          ------------------------------------------------------------------ in this macro invocation
 
 error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
-  --> ui/value_object_member_type_the_derive_refuses.rs:15:15
+  --> ui/value_object_field_type_the_derive_refuses.rs:15:15
    |
 15 |     pub rows: Vec<Vec<i64>>,
    |               ^^^^^^^^^^^^^ unsupported field type

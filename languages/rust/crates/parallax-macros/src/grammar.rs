@@ -121,15 +121,15 @@ impl EntityInput {
         let (parents, fields) = named
             .into_iter()
             .filter_map(|mut field| field.ident.take().map(|ident| (ident, field)))
-            .map(|(ident, field)| Member::parse(ident, field))
+            .map(|(ident, field)| StructField::parse(ident, field))
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .fold(
                 (Vec::new(), Vec::new()),
-                |(mut parents, mut fields), member| {
-                    match member {
-                        Member::Parent(ident, ty) => parents.push((ident, ty)),
-                        Member::Field(field) => fields.push(field),
+                |(mut parents, mut fields), struct_field| {
+                    match struct_field {
+                        StructField::Parent(ident, ty) => parents.push((ident, ty)),
+                        StructField::Field(field) => fields.push(field),
                     }
                     (parents, fields)
                 },
@@ -162,15 +162,15 @@ impl EntityInput {
     }
 }
 
-/// A struct field: a member, or the parent a subtype embeds.
-enum Member {
+/// A struct field: a declared field, or the parent a subtype embeds.
+enum StructField {
     Parent(Ident, Type),
     Field(FieldInput),
 }
 
-impl Member {
+impl StructField {
     /// The field `#[parallax(parent)]` marks, which carries no other key, or
-    /// the member any other field declares.
+    /// the declaration any other field makes.
     fn parse(ident: Ident, field: syn::Field) -> Result<Self> {
         let marks: Vec<&Attribute> = parallax_attributes(&field.attrs)
             .filter(|attribute| {
@@ -192,7 +192,7 @@ impl Member {
     }
 }
 
-/// Refuses a generic struct: a derive declares one model member for one
+/// Refuses a generic struct: a derive declares one model field for one
 /// type, and a generic struct names a type per instantiation.
 fn refuse_generics(generics: &Generics, derive: &str) -> Result<()> {
     if generics.params.is_empty() {
@@ -282,16 +282,16 @@ fn tag(meta: &ParseNestedMeta<'_>) -> Result<LitStr> {
     Ok(column)
 }
 
-/// A member name: its canonical name, or the `name = ".."` override that
-/// replaces it, refused unless it is a member identifier.
-fn member_name(ident: &Ident, name_override: Option<&LitStr>) -> Result<String> {
+/// A field name: its canonical name, or the `name = ".."` override that
+/// replaces it, refused unless it is a field identifier.
+fn field_name(ident: &Ident, name_override: Option<&LitStr>) -> Result<String> {
     let name =
         name_override.map_or_else(|| canonical_name(&ident.unraw().to_string()), LitStr::value);
-    if is_member_identifier(&name) {
+    if is_field_identifier(&name) {
         return Ok(name);
     }
     let message = format!(
-        "`{name}` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores"
+        "`{name}` is not a field name: it begins with a lowercase letter and continues with letters, digits and underscores"
     );
     Err(match name_override {
         Some(name_override) => Error::new_spanned(name_override, message),
@@ -312,9 +312,9 @@ where
         .ok_or_else(|| Error::new_spanned(literal, message))
 }
 
-/// Whether `name` is a member identifier: a lowercase ASCII letter, then
+/// Whether `name` is a field identifier: a lowercase ASCII letter, then
 /// ASCII letters, digits and underscores.
-fn is_member_identifier(name: &str) -> bool {
+fn is_field_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters
         .next()
@@ -394,7 +394,7 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
     let content;
     parenthesized!(content in meta.input);
     let name: LitStr = content.parse()?;
-    if !is_member_identifier(&name.value()) {
+    if !is_field_identifier(&name.value()) {
         let message = format!(
             "`{}` is not an index name: it begins with a lowercase letter and continues with letters, digits and underscores",
             name.value()
@@ -415,18 +415,15 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
             return Err(Error::new_spanned(key, "this key is declared twice"));
         }
         if key == "attributes" {
-            let members;
-            parenthesized!(members in content);
-            let members: Vec<Ident> = Punctuated::<Ident, Token![,]>::parse_terminated(&members)?
+            let fields;
+            parenthesized!(fields in content);
+            let fields: Vec<Ident> = Punctuated::<Ident, Token![,]>::parse_terminated(&fields)?
                 .into_iter()
                 .collect();
-            if members.is_empty() {
-                return Err(Error::new_spanned(
-                    key,
-                    "an index names at least one member",
-                ));
+            if fields.is_empty() {
+                return Err(Error::new_spanned(key, "an index names at least one field"));
             }
-            attributes = Some(members);
+            attributes = Some(fields);
         } else if key == "unique" {
             unique = true;
         } else {
@@ -434,7 +431,7 @@ fn index(meta: &ParseNestedMeta<'_>) -> Result<IndexInput> {
         }
     }
     let attributes = attributes.ok_or_else(|| {
-        Error::new_spanned(&name, "an index names its members in `attributes(..)`")
+        Error::new_spanned(&name, "an index names its fields in `attributes(..)`")
     })?;
     Ok(IndexInput {
         name,
@@ -467,7 +464,7 @@ fn version(meta: &ParseNestedMeta<'_>) -> Result<VersionInput> {
         *slot = Some(nonempty(content.parse()?)?);
     }
     Ok(VersionInput {
-        name: member_name(&ident, name_override.as_ref())?,
+        name: field_name(&ident, name_override.as_ref())?,
         ident,
         ty,
         column,
@@ -546,11 +543,11 @@ impl FieldInput {
             empty,
             |field, attribute| -> Result<Self> {
                 let mut field = field;
-                attribute.parse_nested_meta(|meta| field.member_key(&meta, &mut name_override))?;
+                attribute.parse_nested_meta(|meta| field.field_key(&meta, &mut name_override))?;
                 Ok(field)
             },
         )?;
-        let name = member_name(&field.ident, name_override.as_ref())?;
+        let name = field_name(&field.ident, name_override.as_ref())?;
         if let (Some(sequence), false) = (&field.key_sequence, field.primary_key) {
             return Err(Error::new_spanned(
                 &sequence.name,
@@ -560,7 +557,7 @@ impl FieldInput {
         Ok(Self { name, ..field })
     }
 
-    fn member_key(
+    fn field_key(
         &mut self,
         meta: &ParseNestedMeta<'_>,
         name_override: &mut Option<LitStr>,
@@ -602,7 +599,7 @@ impl FieldInput {
 
 /// Refuses what the descriptor schema refuses of one entity's family keys:
 /// a key the struct's role does not take, a table that role must or must not
-/// declare, and a standalone entity without members. The role is the
+/// declare, and a standalone entity without fields. The role is the
 /// syntax's: a parent field makes a subtype, `role = abstract_subtype` an
 /// abstract one, and a `strategy` a root. What depends on the family, such as
 /// a concrete subtype's table, is formation's.
@@ -610,7 +607,7 @@ fn refuse_foreign_family_keys(
     ident: &Ident,
     header: &Header,
     subtype: bool,
-    members: bool,
+    fields: bool,
 ) -> Result<()> {
     let root = header.strategy.is_some() && !subtype;
     let hierarchy = root
@@ -664,8 +661,8 @@ fn refuse_foreign_family_keys(
             "a `table_per_hierarchy` root declares the `table` its family shares",
         ),
         (
-            spanned(standalone && !members, Some(ident)),
-            "a standalone entity declares at least one member",
+            spanned(standalone && !fields, Some(ident)),
+            "a standalone entity declares at least one field",
         ),
         (
             spanned(
@@ -687,9 +684,9 @@ fn spanned<T: ToTokens>(condition: bool, key: Option<&T>) -> Option<&dyn ToToken
     key.filter(|_| condition).map(|key| key as &dyn ToTokens)
 }
 
-/// Refuses a member whose canonical name an earlier one already has: the
+/// Refuses a field whose canonical name an earlier one already has: the
 /// fields in order, then the version the header declares, then the
-/// relationships, which share the members' one namespace.
+/// relationships, which share the fields' one namespace.
 fn refuse_colliding_names(
     fields: &[FieldInput],
     version: Option<&VersionInput>,
@@ -709,7 +706,7 @@ fn refuse_colliding_names(
         .map_or(Ok(()), |(ident, name)| {
             Err(Error::new_spanned(
                 ident,
-                format!("another member already has the canonical name `{name}`"),
+                format!("another field already has the canonical name `{name}`"),
             ))
         })
 }
@@ -735,7 +732,7 @@ fn refuse_colliding_tokens(
         .map_or(Ok(()), |ident| {
             Err(Error::new_spanned(
                 ident,
-                format!("another member is already declared as `{}`", ident.unraw()),
+                format!("another field is already declared as `{}`", ident.unraw()),
             ))
         })
 }

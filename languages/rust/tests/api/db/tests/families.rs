@@ -7,7 +7,7 @@ use common::{
 use parallax::prelude::*;
 use parallax::{
     Concurrency, Database, ErrorKind, InvalidRoot, ScopedDatabase, Snapshot, Value, Version, Wire,
-    WireMember, WireQuery,
+    WireField, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -203,7 +203,7 @@ async fn a_concrete_subtype_reads_and_writes_only_its_own_rows_of_the_shared_tab
     );
 }
 
-/// Each node's variant, with the member only that variant holds.
+/// Each node's variant, with the field only that variant holds.
 fn variants(nodes: &Snapshot<Vehicle>) -> Vec<(i64, String)> {
     nodes
         .iter()
@@ -265,8 +265,8 @@ async fn an_abstract_root_reads_each_row_as_a_node_of_its_concrete_variant() {
         .iter()
         .map(|node| {
             let wire = node.to_wire();
-            let shown = |name| match wire.member(name) {
-                Some(WireMember::Value(value)) => format!("{value:?}"),
+            let shown = |name| match wire.field(name) {
+                Some(WireField::Value(value)) => format!("{value:?}"),
                 _ => "absent".to_owned(),
             };
             [
@@ -785,17 +785,17 @@ async fn a_wire_node_of_a_concrete_subtype_names_it_under_type() {
     let car_type = Value::String("Car".to_owned());
     let found = db.find(Wire::query("Car")).one().await.unwrap();
     assert_eq!(
-        found.to_wire().member("_type"),
-        Some(WireMember::Value(&car_type))
+        found.to_wire().field("_type"),
+        Some(WireField::Value(&car_type))
     );
-    assert_eq!(found.to_wire().member("kind"), None);
+    assert_eq!(found.to_wire().field("kind"), None);
     db.transact(async |tx| {
         let inserted = tx
             .insert(Wire::row("Car").set("id", 5_i64).set("name", "mini"))
             .await?;
         assert_eq!(
-            inserted.to_wire().member("_type"),
-            Some(WireMember::Value(&car_type))
+            inserted.to_wire().field("_type"),
+            Some(WireField::Value(&car_type))
         );
         let coupe = tx.find(Wire::query("Car").eq("id", 1_i64)).one().await?;
         tx.replace(coupe.edit(|row| row.set("name", "sport")))
@@ -815,7 +815,7 @@ async fn a_wire_node_of_a_concrete_subtype_names_it_under_type() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_family_s_write_protocol_judges_named_members_before_resolving_them() {
+async fn a_family_s_write_protocol_judges_named_fields_before_resolving_them() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -914,7 +914,7 @@ pub struct Corporate {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_write_carrying_a_sibling_s_value_object_is_refused_as_a_sibling_member() {
+async fn a_write_carrying_a_sibling_s_value_object_is_refused_as_a_sibling_field() {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     let model = TypedModel::builder()
         .entity::<Account>()
@@ -941,7 +941,7 @@ async fn a_write_carrying_a_sibling_s_value_object_is_refused_as_a_sibling_membe
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_typed_write_carrying_a_member_spelled_as_family_metadata_is_refused_as_a_wire_one_is() {
+async fn a_typed_write_carrying_a_field_spelled_as_family_metadata_is_refused_as_a_wire_one_is() {
     let database = database().await;
     database
         .query("insert into px.pet (id, kind, name, tag) values (1, 'cat', 'tom', null)")
@@ -981,7 +981,7 @@ async fn a_typed_write_carrying_a_member_spelled_as_family_metadata_is_refused_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_only_family_refuses_a_write_before_judging_its_members() {
+async fn a_read_only_family_refuses_a_write_before_judging_its_fields() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {

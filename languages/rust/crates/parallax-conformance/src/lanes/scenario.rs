@@ -335,10 +335,10 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
     let rows = rows
         .iter()
         .map(|row| {
-            let JsonValue::Mapping(members) = row else {
+            let JsonValue::Mapping(fields) = row else {
                 return Err(format!("{row:?} is no row"));
             };
-            let concrete = concrete_of(entity, members)?;
+            let concrete = concrete_of(entity, fields)?;
             let mut refused = None;
             let cells = entity.read_cells(&selected, concrete, |column| {
                 let null = wire::Cell::Value(Value::Null);
@@ -556,12 +556,12 @@ fn flush_failure(
     let effect = error.as_write_effect()?;
     let entity = corpus::entity(model, &effect.entity().to_string()).ok()?;
     let key = effect.keys().next()?;
-    let key = object(entity.key_members().zip(key).map(|(member, value)| {
-        (
-            entity.member(member).name().to_owned(),
-            wire::literal(value),
-        )
-    }));
+    let key = object(
+        entity
+            .key_fields()
+            .zip(key)
+            .map(|(field, value)| (entity.field(field).name().to_owned(), wire::literal(value))),
+    );
     let at = at.map_or_else(|| JsonValue::String("commit".to_owned()), count);
     Some(object([
         ("at", at),
@@ -811,13 +811,13 @@ fn access(
         fanned |= many;
         let mut next = Vec::new();
         for node in reached {
-            let Some(JsonValue::Mapping(members)) = node else {
+            let Some(JsonValue::Mapping(fields)) = node else {
                 if !many {
                     next.push(None);
                 }
                 continue;
             };
-            match members.get(navigation) {
+            match fields.get(navigation) {
                 None => {
                     return Err(format!(
                         "the read retained no {path}: it did not include {navigation}"

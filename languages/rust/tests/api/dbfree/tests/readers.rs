@@ -114,7 +114,7 @@ fn every_reader_shares_one_read_path_and_its_futures_are_send() {
 }
 
 #[test]
-fn a_wire_row_collected_from_options_spans_every_member_it_was_given() {
+fn a_wire_row_collected_from_options_spans_every_field_it_was_given() {
     let row: EntityRow = [Some(Value::Int32(1)), None].into_iter().collect();
     assert_eq!(
         row.values().collect::<Vec<_>>(),

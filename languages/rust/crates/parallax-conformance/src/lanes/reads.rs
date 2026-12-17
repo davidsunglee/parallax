@@ -178,13 +178,13 @@ impl Context<'_> {
             .collect();
         let rows = roots
             .map(|node| {
-                let JsonValue::Mapping(members) =
+                let JsonValue::Mapping(fields) =
                     to_value(&node.to_wire()).map_err(|error| error.to_string())?
                 else {
                     return Err("a Wire value is not a mapping".to_owned());
                 };
-                let concrete = concrete_of(entity, &members)?;
-                let mut row = members
+                let concrete = concrete_of(entity, &fields)?;
+                let mut row = fields
                     .iter()
                     .filter(|(name, _)| concrete.relationship(name).is_none())
                     .map(|(name, literal)| {

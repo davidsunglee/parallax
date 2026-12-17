@@ -131,7 +131,7 @@ pub struct RepeatedName {
 #[derive(Entity)]
 #[parallax(table = "p")]
 #[parallax(one_to_many(orders: Order, join(id = type)))]
-pub struct KeywordMember {
+pub struct KeywordField {
     #[parallax(primary_key)]
     pub id: i64,
 }

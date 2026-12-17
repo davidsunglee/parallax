@@ -457,7 +457,7 @@ async fn edits_that_change_nothing_open_one_row_and_a_full_termination_none() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn edits_leaving_equal_neighbours_open_one_row_where_the_insertion_left_a_member_unknown() {
+async fn edits_leaving_equal_neighbours_open_one_row_where_the_insertion_left_a_field_unknown() {
     let database = database().await;
     let clock = Stepping::default();
     let db = connect(&database, &clock).await;
@@ -918,7 +918,7 @@ async fn a_source_write_states_a_window_its_entity_declares_after_its_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_family_member_s_milestones_are_addressed_in_its_own_table() {
+async fn a_family_field_s_milestones_are_addressed_in_its_own_table() {
     let database = database().await;
     log_writes(&database, "px.instrument").await;
     log_writes(&database, "px.fare").await;

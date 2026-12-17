@@ -182,7 +182,7 @@ impl ModelLocation {
         }
     }
 
-    fn member(&self) -> Option<&str> {
+    fn field(&self) -> Option<&str> {
         match self {
             Self::Entity(_) | Self::ValueObject(..) | Self::AsOfAxis(..) => None,
             Self::Attribute(_, name)
@@ -212,14 +212,14 @@ impl Ord for ModelLocation {
             self.entity(),
             self.rank(),
             self.path(),
-            self.member(),
+            self.field(),
             self.dimension(),
         )
             .cmp(&(
                 other.entity(),
                 other.rank(),
                 other.path(),
-                other.member(),
+                other.field(),
                 other.dimension(),
             ))
     }
@@ -229,8 +229,8 @@ impl fmt::Display for ModelLocation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let path = self.path().iter().map(|segment| format!(".{segment}"));
         let qualified = format!("{}{}", self.entity(), path.collect::<String>());
-        match (self.member(), self.dimension()) {
-            (Some(member), _) => write!(formatter, "{qualified}.{member}"),
+        match (self.field(), self.dimension()) {
+            (Some(field), _) => write!(formatter, "{qualified}.{field}"),
             (None, Some(TemporalDimension::ValidTime)) => {
                 write!(formatter, "{} valid-time axis", self.entity())
             }

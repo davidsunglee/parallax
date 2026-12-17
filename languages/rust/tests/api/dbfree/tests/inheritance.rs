@@ -233,7 +233,7 @@ fn a_typed_family_matches_its_descriptor_under_both_strategies() {
 }
 
 #[test]
-fn a_descendant_sees_its_ancestors_members_and_declares_only_its_own() {
+fn a_descendant_sees_its_ancestors_fields_and_declares_only_its_own() {
     for model in [compiled(), from_yaml(SHARED_YAML).unwrap()] {
         let card = entity(&model, "billing", "CardPayment");
         assert_eq!(
@@ -327,7 +327,7 @@ fn each_position_states_its_role_strategy_and_parent() {
 }
 
 #[test]
-fn a_subtype_s_field_tokens_reach_every_inherited_member() {
+fn a_subtype_s_field_tokens_reach_every_inherited_field() {
     assert_eq!(CardPayment::FIELDS.last_four.name(), "lastFour");
     assert_eq!(CardPayment::FIELDS.gateway.name(), "gateway");
     assert_eq!(CardPayment::FIELDS.amount.name(), "amount");
@@ -343,7 +343,7 @@ fn a_subtype_s_field_tokens_reach_each_ancestor_s_through_its_parent_field() {
 }
 
 #[test]
-fn a_family_member_s_tokens_hold_their_own_path_apart_from_every_declared_member() {
+fn a_family_field_s_tokens_hold_their_own_path_apart_from_every_declared_field() {
     use spelled_like_the_path::{Hike, HikeFields, Route, RouteFields};
     assert_eq!(Route::FIELDS.__path.name(), "path");
     assert_eq!(Hike::FIELDS.__path.__path.name(), "path");
@@ -352,7 +352,7 @@ fn a_family_member_s_tokens_hold_their_own_path_apart_from_every_declared_member
 }
 
 #[test]
-fn a_family_member_s_tokens_name_their_position_apart_from_the_entity_and_its_targets() {
+fn a_family_field_s_tokens_name_their_position_apart_from_the_entity_and_its_targets() {
     use spelled_like_the_position::{P, PFields, Q};
     let _: &PFields<Q, Q> = &Q::FIELDS.p;
     let _ = P::filter(PFields::is_a::<Q>);
@@ -381,7 +381,7 @@ fn concrete<T: ConcreteEntity>() {}
 fn abstract_position<T: AbstractEntity>() {}
 
 #[test]
-fn a_subtype_struct_reads_each_ancestor_s_members_flat_and_is_each_ancestor() {
+fn a_subtype_struct_reads_each_ancestor_s_fields_flat_and_is_each_ancestor() {
     let mut card = card();
     assert_eq!((card.id, card.gateway.as_str()), (7, "stripe"));
     card.amount = 45;
@@ -458,7 +458,7 @@ fn an_inherited_attribute_names_the_entity_that_declares_it() {
 }
 
 #[test]
-fn an_index_on_an_inherited_member_is_judged_by_every_declaration_of_the_ancestor() {
+fn an_index_on_an_inherited_field_is_judged_by_every_declaration_of_the_ancestor() {
     const CHILD: &str = "
   - name: Child
     indices:
@@ -550,10 +550,10 @@ fn a_subtype_that_declares_a_key_sequence_is_refused() {
     );
 }
 
-/// The member renders under the inherited key in the subtype's node and
+/// The field renders under the inherited key in the subtype's node and
 /// claims the inherited column in the family's one table.
 #[test]
-fn a_subtype_member_rendered_under_an_inherited_column_is_refused_twice() {
+fn a_subtype_field_rendered_under_an_inherited_column_is_refused_twice() {
     let issues = formation_issues(
         TypedModel::builder()
             .entity::<Payment>()

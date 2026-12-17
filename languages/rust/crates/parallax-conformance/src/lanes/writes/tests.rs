@@ -35,7 +35,7 @@ fn a_row_stating_a_revision_is_a_target_write_owing_no_read() {
 }
 
 #[test]
-fn an_observed_version_is_context_beside_the_row_and_no_member() {
+fn an_observed_version_is_context_beside_the_row_and_no_field() {
     let writes = parse(
         "{ mutation: delete, entity: parallax.compatibility.Account, rows: [{ id: 1, observedVersion: 1 }, { id: 2, observedVersion: 4 }] }",
     )
@@ -51,7 +51,7 @@ fn an_observed_version_is_context_beside_the_row_and_no_member() {
 }
 
 #[test]
-fn a_literal_no_member_holds_reaches_the_verb_as_written() {
+fn a_literal_no_field_holds_reaches_the_verb_as_written() {
     let [write] = <[Write; 1]>::try_from(
         parse("{ mutation: amend, entity: parallax.compatibility.Account, row: { id: bad-key, owner: Ada }, ifVersion: 1 }")
             .unwrap(),

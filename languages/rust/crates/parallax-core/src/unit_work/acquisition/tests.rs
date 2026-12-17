@@ -4,7 +4,7 @@ use super::{Acquiring, AcquisitionSpan, DeferredWrite, PARTS_PER_READ, WRITES_PE
 use crate::error::ErrorKind;
 use crate::form_model;
 use crate::model::{
-    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, MemberPosition,
+    AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
     PrimaryKeyGeneration, Temporality,
 };
 use crate::neutral_type::NeutralType;
@@ -63,7 +63,7 @@ fn key(model: &DomainModel, entity: &EntityIdentity, id: i64) -> ObjectKey {
 fn deferred(key: ObjectKey, windows: Vec<TemporalInterval>, locked: bool) -> DeferredWrite {
     DeferredWrite {
         transform: CoverageTransform::over(Some(days(1, None)), SegmentEffect::Destroy),
-        gate: (!locked).then_some(MemberPosition::new(0)),
+        gate: (!locked).then_some(FieldPosition::new(0)),
         held: Vec::new(),
         conditions: Vec::new(),
         retained: Vec::new(),
@@ -88,8 +88,8 @@ fn milestone(
 ) -> EntityRow {
     let entity = model.entity(entity).unwrap();
     entity
-        .key_members()
-        .map(|member| (member, Value::Int64(id)))
+        .key_fields()
+        .map(|field| (field, Value::Int64(id)))
         .collect::<EntityRow>()
         .with_intervals(Some(TemporalIntervals::new(days(1, None), Some(valid))))
 }

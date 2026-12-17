@@ -11,7 +11,7 @@ fn a_field_token_carries_its_canonical_name() {
 }
 
 #[test]
-fn a_peer_key_tells_member_names_apart() {
+fn a_peer_key_tells_field_names_apart() {
     assert_ne!(peer_key("orders"), peer_key("order"));
     assert_eq!(peer_key("orders"), peer_key("orders"));
 }

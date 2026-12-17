@@ -2,7 +2,7 @@ mod common;
 
 use common::{AppError, TestDatabase, adapter, binding, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{Concurrency, Database, ScopedDatabase, Snapshot, Wire, WireMember, WireQuery};
+use parallax::{Concurrency, Database, ScopedDatabase, Snapshot, Wire, WireField, WireQuery};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -143,7 +143,7 @@ async fn rows(database: &TestDatabase, table: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each node's variant, with the member only that variant holds.
+/// Each node's variant, with the field only that variant holds.
 fn variants(nodes: &Snapshot<Document>) -> Vec<(i64, String)> {
     nodes
         .iter()
@@ -265,8 +265,8 @@ async fn an_abstract_position_reads_each_concrete_table_as_nodes_of_its_variants
                 "body",
                 "family_variant",
             ]
-            .map(|name| match wire.member(name) {
-                Some(WireMember::Value(value)) => format!("{value:?}"),
+            .map(|name| match wire.field(name) {
+                Some(WireField::Value(value)) => format!("{value:?}"),
                 _ => "absent".to_owned(),
             })
         })
@@ -666,8 +666,8 @@ async fn a_locking_result_narrowed_to_one_concrete_reads_its_table_alone_and_two
     let titles = |snapshot: Snapshot<Wire>| -> Vec<String> {
         snapshot
             .iter()
-            .map(|node| match node.to_wire().member("title") {
-                Some(WireMember::Value(value)) => format!("{value:?}"),
+            .map(|node| match node.to_wire().field("title") {
+                Some(WireField::Value(value)) => format!("{value:?}"),
                 other => format!("{other:?}"),
             })
             .collect()

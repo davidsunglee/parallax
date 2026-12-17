@@ -4,7 +4,7 @@
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::SubtypeSelection;
 use crate::model::{
-    EntityId, EntityMetadata, MemberPosition, NullPlacement, SortDirection, TemporalDimension,
+    EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection, TemporalDimension,
 };
 use crate::predicate::{Operand, Path, Predicate, PredicateScope, Reading};
 
@@ -179,7 +179,7 @@ pub struct IncludePath {
     pub segments: Vec<IncludeSegment>,
 }
 
-/// One relationship an Include Path follows: a member of the entity the
+/// One relationship an Include Path follows: a field of the entity the
 /// path has reached, and the Subtype Selection narrowing its target into a
 /// view of its own.
 #[derive(Debug, Clone, PartialEq)]
@@ -208,21 +208,21 @@ pub struct SortKey {
 
 /// An ordering term resolved against the entity whose rows it orders: an
 /// authored Sort Key, or a term of a relationship's declared order. The
-/// placement of a member that is never null orders nothing, so it takes the
+/// placement of a field that is never null orders nothing, so it takes the
 /// default and both spellings share one statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MemberSortKey {
-    /// The entity whose attributes `member` indexes: the ordered position,
+pub(crate) struct FieldSortKey {
+    /// The entity whose attributes `field` indexes: the ordered position,
     /// or a subtype its narrowing selects.
     pub(crate) entity: EntityId,
-    pub(crate) member: MemberPosition,
+    pub(crate) field: FieldPosition,
     pub(crate) direction: SortDirection,
     pub(crate) nulls: NullPlacement,
 }
 
 impl SortKey {
-    pub(crate) fn resolve(self, position: &PredicateScope<'_>) -> Result<MemberSortKey, Error> {
-        let subject = self.attribute.field(position, Reading::Value)?;
+    pub(crate) fn resolve(self, position: &PredicateScope<'_>) -> Result<FieldSortKey, Error> {
+        let subject = self.attribute.subject_at(position, Reading::Value)?;
         if !subject.navigations.is_empty() {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -234,28 +234,28 @@ impl SortKey {
                 ),
             ));
         }
-        Ok(MemberSortKey::new(
+        Ok(FieldSortKey::new(
             subject.entity,
-            subject.member,
+            subject.position,
             self.direction,
             self.nulls,
         ))
     }
 }
 
-impl MemberSortKey {
-    /// The term ordering `entity`'s rows by `member`.
+impl FieldSortKey {
+    /// The term ordering `entity`'s rows by `field`.
     pub(crate) fn new(
         entity: EntityMetadata<'_>,
-        member: MemberPosition,
+        field: FieldPosition,
         direction: SortDirection,
         nulls: NullPlacement,
     ) -> Self {
         Self {
             entity: entity.id(),
-            member,
+            field,
             direction,
-            nulls: if entity.member(member).nullable() {
+            nulls: if entity.field(field).nullable() {
                 nulls
             } else {
                 NullPlacement::default()
@@ -263,11 +263,11 @@ impl MemberSortKey {
         }
     }
 
-    /// The ascending term over `member` of `entity`, which is never null.
-    pub(crate) fn ascending(entity: EntityId, member: MemberPosition) -> Self {
+    /// The ascending term over `field` of `entity`, which is never null.
+    pub(crate) fn ascending(entity: EntityId, field: FieldPosition) -> Self {
         Self {
             entity,
-            member,
+            field,
             direction: SortDirection::Ascending,
             nulls: NullPlacement::default(),
         }
@@ -280,12 +280,12 @@ impl MemberSortKey {
 pub(crate) fn ordering(
     keys: Vec<SortKey>,
     position: &PredicateScope<'_>,
-) -> Result<Vec<MemberSortKey>, Error> {
-    let mut terms: Vec<MemberSortKey> = Vec::with_capacity(keys.len());
+) -> Result<Vec<FieldSortKey>, Error> {
+    let mut terms: Vec<FieldSortKey> = Vec::with_capacity(keys.len());
     for key in keys {
         let attribute = key.attribute.to_string();
         let term = key.resolve(position)?;
-        if terms.iter().any(|earlier| earlier.member == term.member) {
+        if terms.iter().any(|earlier| earlier.field == term.field) {
             return Err(Error::new(
                 ErrorKind::Usage,
                 "sort-key-duplicate-attribute",

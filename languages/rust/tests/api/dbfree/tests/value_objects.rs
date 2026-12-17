@@ -448,7 +448,7 @@ fn descriptor_issues(text: &str) -> Vec<(String, &'static str, Vec<String>)> {
 }
 
 #[test]
-fn members_of_one_name_collide_inside_an_occurrence_at_the_later_member() {
+fn fields_of_one_name_collide_inside_an_occurrence_at_the_later_field() {
     assert_eq!(
         descriptor_issues(
             "\

@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
-use crate::model::{EntityId, EntityMetadata, MemberPosition};
+use crate::model::{EntityId, EntityMetadata, FieldPosition};
 use crate::neutral_type::NeutralType;
 use crate::port::NativeCell;
-use crate::temporal_read::{TemporalBound, TemporalIntervals, axis_members};
+use crate::temporal_read::{TemporalBound, TemporalIntervals, axis_fields};
 use crate::value_types::{Date, Numeric, Time, Timestamp, Uuid};
 
 /// A managed value: core's carrier for one cell or one bind at the database
@@ -33,7 +33,7 @@ pub enum Value {
 
 impl Value {
     /// The value as `neutral_type`'s value space spells it, where it is a
-    /// member: a float's zero positive, and a numeric at its declared scale.
+    /// field: a float's zero positive, and a numeric at its declared scale.
     #[must_use]
     pub fn canonical(self, neutral_type: NeutralType) -> Self {
         match (self, neutral_type) {
@@ -171,7 +171,7 @@ values_from! {
 }
 
 /// A value as a key or a join compares it: equal values are one key. A key
-/// or join member holds integers, text or UUIDs, which hash by value, and
+/// or join field holds integers, text or UUIDs, which hash by value, and
 /// never a float, so equality is reflexive; any other value hashes by its
 /// kind alone, which equality still tells apart.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,19 +195,19 @@ pub(crate) struct ObjectKey {
 
 impl ObjectKey {
     /// The key of the object `row` states, read from the entity's key
-    /// members, or none where the row omits one.
+    /// fields, or none where the row omits one.
     pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Option<Self> {
-        Self::read(entity, |member| row.get(member).cloned().ok_or(())).ok()
+        Self::read(entity, |field| row.get(field).cloned().ok_or(())).ok()
     }
 
-    /// The key of the object whose key members hold what `value` reads.
+    /// The key of the object whose key fields hold what `value` reads.
     pub(crate) fn read<E>(
         entity: EntityMetadata<'_>,
-        value: impl FnMut(MemberPosition) -> Result<Value, E>,
+        value: impl FnMut(FieldPosition) -> Result<Value, E>,
     ) -> Result<Self, E> {
         Ok(Self {
             entity: entity.id(),
-            values: entity.key_members().map(value).collect::<Result<_, _>>()?,
+            values: entity.key_fields().map(value).collect::<Result<_, _>>()?,
         })
     }
 
@@ -272,23 +272,23 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
     (std::mem::discriminant(value), integer, text, uuid).hash(state);
 }
 
-/// One entity's data, each member present or absent: a value for each
-/// present member, in member order. A read row has every member present but
+/// One entity's data, each field present or absent: a value for each
+/// present field, in field order. A read row has every field present but
 /// its As-Of Axes' endpoints, which a stored milestone's intervals hold; a
-/// write's row holds only the members it states.
+/// write's row holds only the fields it states.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntityRow {
-    present: MemberMask,
+    present: FieldMask,
     values: Box<[Value]>,
-    /// How many members the row spans: as many as it was collected from
-    /// positionally, else up to its last present member.
+    /// How many fields the row spans: as many as it was collected from
+    /// positionally, else up to its last present field.
     span: usize,
     /// A stored milestone's intervals; none for a row of an entity with no
     /// As-Of Axis and for a row no read or flush answered.
     intervals: Option<TemporalIntervals>,
 }
 
-/// What a row holds for one member: a value, or one of its milestone's
+/// What a row holds for one field: a value, or one of its milestone's
 /// endpoints, a start as an instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RowValue<'r> {
@@ -296,20 +296,20 @@ pub enum RowValue<'r> {
     TemporalBound(TemporalBound),
 }
 
-/// What a fetched cell holds for one member, as the provider read it and
+/// What a fetched cell holds for one field, as the provider read it and
 /// validated no further: a value, or an As-Of Axis end, which no value space
-/// holds. A row's members are compared and a stream's continuation is bound
-/// back through it; [`RowValue`] lends a decoded row's members instead. A
-/// continuation holds a cell the provider cannot read as its member's type
+/// holds. A row's fields are compared and a stream's continuation is bound
+/// back through it; [`RowValue`] lends a decoded row's fields instead. A
+/// continuation holds a cell the provider cannot read as its field's type
 /// undecoded.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum StoredValue {
+pub(crate) enum FetchedCell {
     Value(Value),
     TemporalBound(TemporalBound),
     Native(NativeCell),
 }
 
-impl StoredValue {
+impl FetchedCell {
     /// The value the cell holds; none for an axis end or an undecoded cell.
     pub(crate) fn value(&self) -> Option<&Value> {
         match self {
@@ -333,19 +333,19 @@ impl StoredValue {
 }
 
 impl EntityRow {
-    /// Each member's value, absent ones as `None`, in member order: as many
+    /// Each field's value, absent ones as `None`, in field order: as many
     /// as a row collected from `Option`s was given, or up to the last
-    /// present member of a row collected from members. A row a read or an
-    /// insertion answered holds every member's.
+    /// present field of a row collected from fields. A row a read or an
+    /// insertion answered holds every field's.
     pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&Value>> {
-        (0..self.span).map(|member| self.get(MemberPosition::new(member)))
+        (0..self.span).map(|field| self.get(FieldPosition::new(field)))
     }
 
-    /// The value of `member`, if it is present. An endpoint of an As-Of
+    /// The value of `field`, if it is present. An endpoint of an As-Of
     /// Axis is never present: [`EntityRow::row_value`] reads it.
     #[must_use]
-    pub fn get(&self, member: MemberPosition) -> Option<&Value> {
-        self.present.rank(member).map(|index| &self.values[index])
+    pub fn get(&self, field: FieldPosition) -> Option<&Value> {
+        self.present.rank(field).map(|index| &self.values[index])
     }
 
     /// The stored milestone's intervals, where the row holds one.
@@ -354,19 +354,19 @@ impl EntityRow {
         self.intervals.as_ref()
     }
 
-    /// What the row holds for `member` of `entity`: a present member's
+    /// What the row holds for `field` of `entity`: a present field's
     /// value, or the endpoint of the milestone's interval it names.
     #[must_use]
     pub fn row_value(
         &self,
         entity: EntityMetadata<'_>,
-        member: MemberPosition,
+        field: FieldPosition,
     ) -> Option<RowValue<'_>> {
-        let endpoint = axis_members(entity).find_map(|axis| {
+        let endpoint = axis_fields(entity).find_map(|axis| {
             let interval = || self.intervals?.interval(axis.dimension);
-            if axis.start == member {
+            if axis.start == field {
                 Some(interval().map(|interval| TemporalBound::At(interval.start())))
-            } else if axis.end == member {
+            } else if axis.end == field {
                 Some(interval().map(|interval| interval.end()))
             } else {
                 None
@@ -374,20 +374,20 @@ impl EntityRow {
         });
         match endpoint {
             Some(bound) => bound.map(RowValue::TemporalBound),
-            None => self.get(member).map(RowValue::Value),
+            None => self.get(field).map(RowValue::Value),
         }
     }
 }
 
 impl EntityRow {
-    /// The members present.
-    pub(crate) fn members(&self) -> &MemberMask {
+    /// The fields present.
+    pub(crate) fn fields(&self) -> &FieldMask {
         &self.present
     }
 
-    /// Each present member and its value, in member order.
-    pub(crate) fn present(&self) -> impl Iterator<Item = (MemberPosition, &Value)> {
-        self.present.members().zip(&self.values)
+    /// Each present field and its value, in field order.
+    pub(crate) fn present(&self) -> impl Iterator<Item = (FieldPosition, &Value)> {
+        self.present.fields().zip(&self.values)
     }
 
     /// This row holding the stored milestone's `intervals`: what a struct's
@@ -398,19 +398,19 @@ impl EntityRow {
         Self { intervals, ..self }
     }
 
-    /// This row with `member` present, holding `value`.
-    pub(crate) fn with(mut self, member: MemberPosition, value: Value) -> Self {
-        self.overlay(&std::iter::once((member, value)).collect());
+    /// This row with `field` present, holding `value`.
+    pub(crate) fn with(mut self, field: FieldPosition, value: Value) -> Self {
+        self.overlay(&std::iter::once((field, value)).collect());
         self
     }
 
-    /// Folds `over` into this row: every member either holds present,
+    /// Folds `over` into this row: every field either holds present,
     /// holding `over`'s value where both do.
     pub(crate) fn overlay(&mut self, over: &Self) {
         let present = self.present.union(&over.present);
         let values = present
-            .members()
-            .map(|member| over.get(member).or_else(|| self.get(member)).cloned())
+            .fields()
+            .map(|field| over.get(field).or_else(|| self.get(field)).cloned())
             .map(|value| value.unwrap_or_else(|| unreachable!()))
             .collect();
         let span = self.span.max(over.span);
@@ -422,19 +422,19 @@ impl EntityRow {
         };
     }
 
-    /// This row without each member `drop` names.
-    pub(crate) fn without(self, drop: impl Fn(MemberPosition) -> bool) -> Self {
+    /// This row without each field `drop` names.
+    pub(crate) fn without(self, drop: impl Fn(FieldPosition) -> bool) -> Self {
         let intervals = self.intervals;
         self.present
-            .members()
+            .fields()
             .zip(self.values)
-            .filter(|(member, _)| !drop(*member))
+            .filter(|(field, _)| !drop(*field))
             .collect::<Self>()
             .with_intervals(intervals)
     }
 }
 
-/// The row of each member's value, absent ones as `None`, in member order.
+/// The row of each field's value, absent ones as `None`, in field order.
 impl FromIterator<Option<Value>> for EntityRow {
     fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
         let values: Vec<Option<Value>> = values.into_iter().collect();
@@ -444,56 +444,56 @@ impl FromIterator<Option<Value>> for EntityRow {
                 .into_iter()
                 .enumerate()
                 .filter_map(|(position, value)| {
-                    value.map(|value| (MemberPosition::new(position), value))
+                    value.map(|value| (FieldPosition::new(position), value))
                 })
                 .collect()
         }
     }
 }
 
-/// The row of the members given, in any order, a member given twice
+/// The row of the fields given, in any order, a field given twice
 /// holding its last value.
-impl FromIterator<(MemberPosition, Value)> for EntityRow {
-    fn from_iter<I: IntoIterator<Item = (MemberPosition, Value)>>(members: I) -> Self {
-        let members: BTreeMap<usize, (MemberPosition, Value)> = members
+impl FromIterator<(FieldPosition, Value)> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = (FieldPosition, Value)>>(fields: I) -> Self {
+        let fields: BTreeMap<usize, (FieldPosition, Value)> = fields
             .into_iter()
-            .map(|(member, value)| (member.index(), (member, value)))
+            .map(|(field, value)| (field.index(), (field, value)))
             .collect();
         Self {
-            present: members.values().map(|(member, _)| *member).collect(),
-            span: members.keys().next_back().map_or(0, |last| last + 1),
-            values: members.into_values().map(|(_, value)| value).collect(),
+            present: fields.values().map(|(field, _)| *field).collect(),
+            span: fields.keys().next_back().map_or(0, |last| last + 1),
+            values: fields.into_values().map(|(_, value)| value).collect(),
             intervals: None,
         }
     }
 }
 
-/// A set of an entity's members, as one bit for each member position.
+/// A set of an entity's fields, as one bit for each field position.
 /// Equal sets are equal masks, however they were built.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub(crate) struct MemberMask(Box<[u64]>);
+pub(crate) struct FieldMask(Box<[u64]>);
 
-impl MemberMask {
-    pub(crate) fn contains(&self, member: MemberPosition) -> bool {
-        let (word, bit) = (member.index() / 64, member.index() % 64);
+impl FieldMask {
+    pub(crate) fn contains(&self, field: FieldPosition) -> bool {
+        let (word, bit) = (field.index() / 64, field.index() % 64);
         self.0.get(word).is_some_and(|bits| bits & (1 << bit) != 0)
     }
 
-    /// The members the mask holds, in member order.
-    pub(crate) fn members(&self) -> impl Iterator<Item = MemberPosition> + '_ {
+    /// The fields the mask holds, in field order.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = FieldPosition> + '_ {
         self.0.iter().enumerate().flat_map(|(word, &bits)| {
             (0..64)
                 .filter(move |bit| bits & (1 << bit) != 0)
-                .map(move |bit| MemberPosition::new(word * 64 + bit))
+                .map(move |bit| FieldPosition::new(word * 64 + bit))
         })
     }
 
-    /// How many of the mask's members precede `member`, which is the index
-    /// of its value among values held in member order; none where the mask
+    /// How many of the mask's fields precede `field`, which is the index
+    /// of its value among values held in field order; none where the mask
     /// does not hold it.
-    pub(crate) fn rank(&self, member: MemberPosition) -> Option<usize> {
-        self.contains(member).then(|| {
-            let (word, bit) = (member.index() / 64, member.index() % 64);
+    pub(crate) fn rank(&self, field: FieldPosition) -> Option<usize> {
+        self.contains(field).then(|| {
+            let (word, bit) = (field.index() / 64, field.index() % 64);
             let below: u32 = self.0[..word].iter().map(|bits| bits.count_ones()).sum();
             let within = (self.0[word] & ((1 << bit) - 1)).count_ones();
             (below + within) as usize
@@ -510,12 +510,12 @@ impl MemberMask {
     }
 }
 
-impl FromIterator<MemberPosition> for MemberMask {
-    fn from_iter<I: IntoIterator<Item = MemberPosition>>(members: I) -> Self {
-        let words = members
+impl FromIterator<FieldPosition> for FieldMask {
+    fn from_iter<I: IntoIterator<Item = FieldPosition>>(fields: I) -> Self {
+        let words = fields
             .into_iter()
-            .fold(Vec::<u64>::new(), |mut words, member| {
-                let (word, bit) = (member.index() / 64, member.index() % 64);
+            .fold(Vec::<u64>::new(), |mut words, field| {
+                let (word, bit) = (field.index() / 64, field.index() % 64);
                 if words.len() <= word {
                     words.resize(word + 1, 0);
                 }

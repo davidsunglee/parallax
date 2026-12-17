@@ -86,6 +86,6 @@ pub struct AbstractSubtypeWithTable {
 
 #[derive(Entity)]
 #[parallax(table = "things")]
-pub struct StandaloneWithoutMembers {}
+pub struct StandaloneWithoutFields {}
 
 fn main() {}

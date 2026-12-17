@@ -611,8 +611,8 @@ fn settle(
             .version()
             .zip(
                 entity
-                    .version_member()
-                    .and_then(|member| step.row().get(member))
+                    .version_field()
+                    .and_then(|field| step.row().get(field))
                     .and_then(Version::of),
             )
             .map_or_else(WriteEffects::default, |(start, next)| {
@@ -623,7 +623,7 @@ fn settle(
     SettledWrite::new(vec![step], effects)
 }
 
-/// Whether `write` to an object of `entity` is an update assigning a member
+/// Whether `write` to an object of `entity` is an update assigning a field
 /// of a unique key other than the primary key, its own or one an ancestor
 /// declares.
 fn assigns_unique_key(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool {
@@ -632,33 +632,31 @@ fn assigns_unique_key(entity: EntityMetadata<'_>, write: &PendingWrite) -> bool 
             .secondary_unique_keys()
             .flat_map(|(_, _, index)| index.attributes())
             .filter(|attribute| !attribute.is_primary_key())
-            .filter_map(|attribute| entity.member_named(attribute.name()))
-            .any(|member| write.assigns(member))
+            .filter_map(|attribute| entity.field_named(attribute.name()))
+            .any(|field| write.assigns(field))
 }
 
 /// `write` assigning one past the version it starts from, which its
-/// versioned `entity`'s member must hold.
+/// versioned `entity`'s field must hold.
 fn advance(entity: EntityMetadata<'_>, write: &mut PendingWrite) -> Result<(), Error> {
-    let Some(member) = entity.version_member() else {
+    let Some(field) = entity.version_field() else {
         return Ok(());
     };
     let start = write.authority.version();
     let next = start
         .and_then(Version::next)
-        .and_then(|next| next.value(entity.member(member).neutral_type()))
+        .and_then(|next| next.value(entity.field(field).neutral_type()))
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::Usage,
                 "version-exhausted",
                 format!(
-                    "the {} observed at version {} has no greater version its member holds",
+                    "the {} observed at version {} has no greater version its field holds",
                     entity.identity(),
                     start.map_or(0, Version::get)
                 ),
             )
         })?;
-    write
-        .row
-        .overlay(&std::iter::once((member, next)).collect());
+    write.row.overlay(&std::iter::once((field, next)).collect());
     Ok(())
 }

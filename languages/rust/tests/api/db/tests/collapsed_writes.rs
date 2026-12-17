@@ -79,7 +79,7 @@ async fn like_wire_inserts_open_their_rows_in_one_statement_in_admission_order()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_wire_insert_lists_only_the_members_it_states() {
+async fn a_wire_insert_lists_only_the_fields_it_states() {
     let database = logged_database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -293,7 +293,7 @@ async fn a_grouped_effect_holds_each_write_to_its_own_row() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn amendments_of_different_members_each_keep_their_own_statement() {
+async fn amendments_of_different_fields_each_keep_their_own_statement() {
     let database = logged_database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {

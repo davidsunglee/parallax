@@ -28,12 +28,12 @@ use crate::read_planning::ReadPlan;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AcquisitionSpan, AuthoredMembers, Buffered, Opening, PlanEntry, UnitOfWork, WriteEvidence,
+    AcquisitionSpan, AuthoredFields, Buffered, Opening, PlanEntry, UnitOfWork, WriteEvidence,
     WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
-use crate::write_payload::{member_bound, member_value, starting};
+use crate::write_payload::{field_bound, field_value, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -509,7 +509,7 @@ impl TxnAttempt {
 
     /// Judges an insertion of `payload` into `entity` over the Valid-Time
     /// window `[valid_from, until)`, open where `until` is absent: its
-    /// target, then the window, then every member it states. A key its key
+    /// target, then the window, then every field it states. A key its key
     /// sequence allocates may be absent. `payload` is built only once
     /// `entity` is admitted as a target, since a shape Parallax does not
     /// support may have no encoding.
@@ -524,7 +524,7 @@ impl TxnAttempt {
         &self,
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
-        payload: impl FnOnce() -> AuthoredMembers,
+        payload: impl FnOnce() -> AuthoredFields,
     ) -> Result<Opening, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
@@ -551,7 +551,7 @@ impl TxnAttempt {
             None => opening,
             Some(key) => {
                 let allocated = self.allocate(runtime, key).await?;
-                opening.keyed(key.member(), allocated)
+                opening.keyed(key.field(), allocated)
             }
         };
         self.healthy_unit_of_work()?
@@ -1038,7 +1038,7 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
     fn value(&self, input: &WriteInput, row: usize) -> Value {
         let step = &self.steps[row];
         match *input {
-            WriteInput::Member(member) => member_value(self.entity, step, member),
+            WriteInput::Field(field) => field_value(self.entity, step, field),
             WriteInput::Starting => starting(self.entity, step),
         }
     }
@@ -1047,10 +1047,10 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
     /// the milestones the steps open, close or address.
     fn temporal_bounds(&self, input: &WriteInput) -> Option<Vec<TemporalBound>> {
         match *input {
-            WriteInput::Member(member) => self
+            WriteInput::Field(field) => self
                 .steps
                 .iter()
-                .map(|step| member_bound(self.entity, step, member))
+                .map(|step| field_bound(self.entity, step, field))
                 .collect(),
             WriteInput::Starting => None,
         }

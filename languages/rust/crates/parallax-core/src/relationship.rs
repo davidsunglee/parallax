@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model::{
     AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, Cardinality, EntityId,
-    EntityIdentity, EntityMetadata, Issue, JoinMetadata, MemberPosition, ModelLocation,
+    EntityIdentity, EntityMetadata, FieldPosition, Issue, JoinMetadata, ModelLocation,
     Multiplicity, RelationshipId, RelationshipKind, RelationshipMetadata, issue_codes,
 };
 
@@ -351,11 +351,11 @@ pub(crate) struct RelationshipFacet {
     references: Box<[Box<[Reference]>]>,
 }
 
-/// One reference an entity's rows hold: the member holding the primary key
+/// One reference an entity's rows hold: the field holding the primary key
 /// of a row of the entity the relationship names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reference {
-    pub(crate) member: MemberPosition,
+    pub(crate) field: FieldPosition,
     pub(crate) target: EntityId,
 }
 
@@ -386,9 +386,9 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
             })
             .flat_map(|holder| &held[holder.id().index()])
             .map(|&(attribute, target)| {
-                let member = entity.member_named(attribute.name());
-                let member = member.unwrap_or_else(|| unreachable!("an ancestor's attribute"));
-                Reference { member, target }
+                let field = entity.field_named(attribute.name());
+                let field = field.unwrap_or_else(|| unreachable!("an ancestor's attribute"));
+                Reference { field, target }
             })
             .collect()
         })
@@ -403,7 +403,7 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> RelationshipFacet {
 /// A reverse declaration takes its defining peer's join with the sides
 /// swapped and the cardinality inverted.
 fn navigation(relationship: Relationship<'_>) -> RelationshipNavigation {
-    let (defined_by, to_many, source, target_member) = match defining(relationship) {
+    let (defined_by, to_many, source, target_field) = match defining(relationship) {
         Ok((cardinality, join)) => (
             relationship.id(),
             cardinality.target() == Multiplicity::Many,
@@ -421,16 +421,16 @@ fn navigation(relationship: Relationship<'_>) -> RelationshipNavigation {
         }
     };
     let position = |entity: EntityMetadata<'_, Candidate>, attribute: AttributeMetadata<'_>| {
-        let member = entity.member_named(attribute.name());
-        member.unwrap_or_else(|| unreachable!())
+        let field = entity.field_named(attribute.name());
+        field.unwrap_or_else(|| unreachable!())
     };
     let (entity, target) = (relationship.entity(), relationship.target());
     RelationshipNavigation {
         relationship: relationship.id(),
         defined_by,
-        source_member: position(entity, source),
+        source_field: position(entity, source),
         target_entity: target.id(),
-        target_member: position(target, target_member),
+        target_field: position(target, target_field),
         to_many,
     }
 }
@@ -512,28 +512,28 @@ impl<'m> EntityMetadata<'m> {
 
 /// One relationship of an accepted model taken from one of its ends, as the
 /// facet answers it: the declaration navigated, the defining declaration it
-/// is or reverses, the members its join correlates, and whether it reaches
+/// is or reverses, the fields its join correlates, and whether it reaches
 /// many entities. A reverse declaration has its defining join's sides
 /// swapped and its cardinality inverted, so either end is navigated alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct RelationshipNavigation {
     relationship: RelationshipId,
     defined_by: RelationshipId,
-    source_member: MemberPosition,
+    source_field: FieldPosition,
     target_entity: EntityId,
-    target_member: MemberPosition,
+    target_field: FieldPosition,
     to_many: bool,
 }
 
 impl RelationshipNavigation {
-    /// The member of the entity the navigation starts from that the join
+    /// The field of the entity the navigation starts from that the join
     /// correlates.
-    pub(crate) fn source_member(self) -> MemberPosition {
-        self.source_member
+    pub(crate) fn source_field(self) -> FieldPosition {
+        self.source_field
     }
 
     /// The entity the navigation is taken from, which numbers its source
-    /// member.
+    /// field.
     pub(crate) fn source_entity(self) -> EntityId {
         self.relationship.entity
     }
@@ -543,9 +543,9 @@ impl RelationshipNavigation {
         self.target_entity
     }
 
-    /// The member of the target the join correlates.
-    pub(crate) fn target_member(self) -> MemberPosition {
-        self.target_member
+    /// The field of the target the join correlates.
+    pub(crate) fn target_field(self) -> FieldPosition {
+        self.target_field
     }
 
     pub(crate) fn to_many(self) -> bool {
@@ -555,7 +555,7 @@ impl RelationshipNavigation {
     /// Whether the navigation, taken from the entity `arrival` reached,
     /// leads back to the object `arrival` started from: it reaches one
     /// entity, and it and `arrival` navigate one defining declaration from
-    /// its two ends, so the arrived-at row's join member holds the
+    /// its two ends, so the arrived-at row's join field holds the
     /// arrival's own source value.
     pub(crate) fn returns_along(self, arrival: Self) -> bool {
         !self.to_many

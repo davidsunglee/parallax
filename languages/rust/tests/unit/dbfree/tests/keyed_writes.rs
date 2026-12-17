@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, AuthoredMembers, DomainModel, EntityDeclaration, EntityIdentity,
+    AttributeDeclaration, AuthoredFields, DomainModel, EntityDeclaration, EntityIdentity,
     EntityReference, Inheritance, InheritanceStrategy, NeutralType, PersistenceMode,
     PrimaryKeyGeneration, StatedKey, Value, WriteIntent, form_model, judge_keyed,
 };
@@ -20,10 +20,10 @@ fn billing() -> DomainModel {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
             .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
     };
-    let member = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
+    let field = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
     let concrete = |identity, tag, attribute| {
         EntityDeclaration::new(identity)
-            .attributes([member(attribute)])
+            .attributes([field(attribute)])
             .inheritance(Some(Inheritance::ConcreteSubtype {
                 parent: EntityReference::Exact(PAYMENT),
                 tag_value: Some(Cow::Borrowed(tag)),
@@ -32,7 +32,7 @@ fn billing() -> DomainModel {
     form_model(vec![
         EntityDeclaration::new(PAYMENT)
             .table(Some("payment"))
-            .attributes([key(), member("amount")])
+            .attributes([key(), field("amount")])
             .inheritance(Some(Inheritance::Root(
                 InheritanceStrategy::TablePerHierarchy {
                     tag_column: Cow::Borrowed("kind"),
@@ -43,17 +43,17 @@ fn billing() -> DomainModel {
         EntityDeclaration::new(RATE)
             .table(Some("rate"))
             .persistence(Some(PersistenceMode::ReadOnly))
-            .attributes([key(), member("label")]),
+            .attributes([key(), field("label")]),
     ])
     .unwrap()
 }
 
-fn amending(members: &[(&str, Value)]) -> WriteIntent<'static> {
-    let members: Vec<(String, Value)> = members
+fn amending(fields: &[(&str, Value)]) -> WriteIntent<'static> {
+    let fields: Vec<(String, Value)> = fields
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect();
-    WriteIntent::Amend(Box::new(move |_| Ok(AuthoredMembers::ByName(members))))
+    WriteIntent::Amend(Box::new(move |_| Ok(AuthoredFields::ByName(fields))))
 }
 
 fn refusal(entity: &EntityIdentity, key: Value, intent: WriteIntent<'_>) -> &'static str {
@@ -64,7 +64,7 @@ fn refusal(entity: &EntityIdentity, key: Value, intent: WriteIntent<'_>) -> &'st
 }
 
 #[test]
-fn a_member_of_a_sibling_subtype_is_refused() {
+fn a_field_of_a_sibling_subtype_is_refused() {
     assert_eq!(
         refusal(
             &CARD,

@@ -2,13 +2,13 @@
 //! writes it, and the one loop that resolves them against what the
 //! statement's submitter supplies.
 
-use crate::model::{MemberPosition, TemporalDimension};
+use crate::model::{FieldPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
 use crate::object_query::TemporalSelection;
 use crate::port::{Bind, NativeCell};
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalBound;
-use crate::value::{StoredValue, Value};
+use crate::value::{FetchedCell, Value};
 
 /// What one `?` binds.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,7 +46,7 @@ pub(crate) enum ReadInput {
     /// index.
     Carrier(usize),
     /// The distinct values the parent's objects of an included tree
-    /// position hold for the member its rows are matched on.
+    /// position hold for the field its rows are matched on.
     ParentKey,
     /// The instant the read's as-of selection on this dimension stands at.
     Coordinate(TemporalDimension),
@@ -65,11 +65,11 @@ pub(crate) enum WindowBound {
 /// What a write's submitter supplies, from the steps the statement submits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteInput {
-    /// The value a step holds for the member: its key's, for a key member.
-    Member(MemberPosition),
+    /// The value a step holds for the field: its key's, for a key field.
+    Field(FieldPosition),
     /// What a gated step starts from, which its gate compares: a versioned
     /// row's version or a milestone's Transaction-Time start, in the gated
-    /// member's type.
+    /// field's type.
     Starting,
 }
 
@@ -183,13 +183,13 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
         }
     }
 
-    /// A continuation carrier the provider could not read as its member's
+    /// A continuation carrier the provider could not read as its field's
     /// type, as the adapter fetched it.
     fn native(&self, input: &ReadInput) -> Option<NativeCell> {
         match *input {
             ReadInput::Carrier(term) => match self.carrier(term) {
-                StoredValue::Native(cell) => Some(cell.clone()),
-                StoredValue::Value(_) | StoredValue::TemporalBound(_) => None,
+                FetchedCell::Native(cell) => Some(cell.clone()),
+                FetchedCell::Value(_) | FetchedCell::TemporalBound(_) => None,
             },
             _ => None,
         }
@@ -198,7 +198,7 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
 
 impl ReadInputs<'_> {
     /// The carrier of the continuation's coordinate for the term at `term`.
-    fn carrier(&self, term: usize) -> &StoredValue {
+    fn carrier(&self, term: usize) -> &FetchedCell {
         #[expect(clippy::expect_used, reason = "only a continuing page renders a seek")]
         let after = self
             .plan

@@ -11,7 +11,7 @@ use crate::model::{
 use crate::value::Value;
 
 /// The key under which every Wire node of a family participant carries its
-/// concrete entity, which no stored member or tag may spell.
+/// concrete entity, which no stored field or tag may spell.
 pub const WIRE_TYPE_KEY: &str = "_type";
 
 /// Each participant's place in its family, by entity.

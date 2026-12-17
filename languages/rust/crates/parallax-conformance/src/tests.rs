@@ -456,7 +456,7 @@ fn a_violation_outside_the_admitted_shapes_stays_a_schema_error() {
     for model in [
         // A violation of no entity.
         "entities: []\n",
-        // A violation inside an entity's members.
+        // A violation inside an entity's fields.
         "entities:\n  - { name: Tag, table: tags, attributes: [{ name: code, type: text }] }\n",
         // An entity-level rule no family shape produces.
         "entities:\n  - { name: Tag, table: tags, attributes: [{ name: code, type: string, primaryKey: true }], persistence: sometimes }\n",

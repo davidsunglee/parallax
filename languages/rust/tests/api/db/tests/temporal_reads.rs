@@ -5,7 +5,7 @@ use futures_util::TryStreamExt as _;
 use parallax::prelude::*;
 use parallax::{
     AsOf, Concurrency, Database, ErrorKind, History, Latest, Node, TemporalBound,
-    TemporalCoordinate, Timestamp, Wire, WireMember, WireQuery,
+    TemporalCoordinate, Timestamp, Wire, WireField, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::PostgresAdapter;
@@ -341,8 +341,8 @@ async fn a_wire_row_holds_each_endpoint_as_a_bound_beside_its_values() {
     assert_eq!(wire.temporal_bound("txEnd"), Some(TemporalBound::Infinity));
     assert_eq!(wire.temporal_bound("amount"), None);
     assert_eq!(
-        wire.member("txEnd"),
-        Some(WireMember::TemporalBound(TemporalBound::Infinity))
+        wire.field("txEnd"),
+        Some(WireField::TemporalBound(TemporalBound::Infinity))
     );
     assert_eq!(
         wire.iter().map(|(name, _)| name).collect::<Vec<_>>(),

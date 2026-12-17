@@ -119,22 +119,22 @@ in four ways:
 - A group's name comes first and unnamed. It is an identifier where Rust code
   will spell it, as `orders` becomes `customer.orders()`, and a string where
   it will not, as a sequence or an index.
-- A member's declared Rust name becomes its canonical name by removing each
+- A field's declared Rust name becomes its canonical name by removing each
   underscore and capitalizing the character that follows: `display_name` is
-  `displayName`. The rule is one for a field and for a member a header group
-  declares, so a relationship declared `line_items` is `lineItems`. A raw
-  identifier's `r#` is not part of the name. `name = ".."` overrides the
+  `displayName`. The rule is one for a struct field and for a field a header
+  group declares, so a relationship declared `line_items` is `lineItems`. A
+  raw identifier's `r#` is not part of the name. `name = ".."` overrides the
   conversion: `#[parallax(name = "..")]` on a field, and inside the group for
-  a member a group declares, as
+  a field a group declares, as
   `one_to_many(lines: OrderLine, name = "orderLines", ..)`. The derive refuses
   canonical names that collide.
-- A group names a member as Rust declares it, never by its canonical name.
+- A group names a field as Rust declares it, never by its canonical name.
   `join`, `order_by` and `attributes` name fields: in `join(a = b)`, `a` is a
   field of the declaring struct and `b` one of the related struct. `join` and
   `order_by` name an inherited field whose flat name another token hides
   through the parent's token, as `join(account.owner_id = id)`.
   `reverse_of` names a relationship by the name its own group declares, as
-  `Customer.orders`. A relationship is a member of its struct's field tokens
+  `Customer.orders`. A relationship is a field of its struct's field tokens
   beside the fields, as well as a method of them, so a group that names a
   relationship where it needs a field, or a field where it needs a
   relationship, compiles, and formation refuses it.
@@ -155,7 +155,7 @@ in four ways:
 - The version is declared in the header, because the struct does not hold it:
   `optimistic_locking(version: i64)` names the descriptor attribute and states
   its width, `i32` or `i64`, and takes `column = ".."` as a field does. The
-  width is always written. The name is a member name as a field's is, and
+  width is always written. The name is a field name as a struct field's is, and
   reaches the descriptor and the column alone: the handle's accessor is
   `version()` whatever the header names the attribute
   ([Keys and versions](#keys-and-versions)). The version attribute always
@@ -214,11 +214,11 @@ code checks.
 | `metamodel-as-of-attribute-type` | As for `metamodel-as-of-dimension-duplicate`. |
 | `metamodel-as-of-attribute-noncanonical` | As for `metamodel-as-of-dimension-duplicate`. |
 | `metamodel-as-of-attribute-duplicate` | As for `metamodel-as-of-dimension-duplicate`. |
-| `metamodel-invalid-index-identity` | The derive refuses an index name that is no member identifier, and the descriptor schema refuses it by the same pattern. |
-| `metamodel-index-empty` | The derive refuses `attributes()` without a member, and the descriptor schema an index without one. |
-| `relationship-join-target-invalid` | Resolution looks a join's target member up on the target entity the relationship names, so a member it finds belongs to that entity, and one it does not find is `metamodel-unresolved-attribute-reference`. |
+| `metamodel-invalid-index-identity` | The derive refuses an index name that is no field identifier, and the descriptor schema refuses it by the same pattern. |
+| `metamodel-index-empty` | The derive refuses `attributes()` without a field, and the descriptor schema an index without one. |
+| `relationship-join-target-invalid` | Resolution looks a join's target field up on the target entity the relationship names, so a field it finds belongs to that entity, and one it does not find is `metamodel-unresolved-attribute-reference`. |
 | `concurrency-multiple-version-attributes` | The derive declares an explicit version only in its one `optimistic_locking(..)` header, and the descriptor schema refuses a second `optimisticLocking` attribute on an entity. |
-| `value-object-empty` | The derive refuses a value object struct without fields, and the descriptor schema an occurrence without members. |
+| `value-object-empty` | The derive refuses a value object struct without fields, and the descriptor schema an occurrence without fields. |
 | `value-object-many-nullable` | No field type declares a nullable collection of value objects, and the descriptor schema refuses a nullable `many` occurrence. |
 
 ## Relationships
@@ -254,7 +254,7 @@ they came from and the snapshot value itself.
 Each position of an
 [Inheritance Family](../../../core/spec/m-inheritance.md) is one struct, and a
 subtype embeds its parent in a `#[parallax(parent)]` field. The excerpt
-assumes an abstract `Payment` root with an `amount` member, declared with
+assumes an abstract `Payment` root with an `amount` field, declared with
 `#[parallax(variants(CardPayment, BankTransfer))]`, and a second concrete
 subtype, `BankTransfer`.
 
@@ -278,7 +278,7 @@ for payment in &tx.find(Payment::all()).await? {
 fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 ```
 
-- A generated `Deref` chain makes inherited members read flat at any depth, on
+- A generated `Deref` chain makes inherited fields read flat at any depth, on
   structs, on the field tokens of a query and on the draft of an edit.
 - `IsA<Parent>` types narrowing, widening and generic bounds, and every
   subtype implements `AsRef<Ancestor>` for each ancestor, its parent's
@@ -291,22 +291,22 @@ fn total<P: IsA<Payment>>(payments: &[Node<P>]) -> Decimal { .. }
 - Each abstract position's `variants(..)` generates a `{Name}Variant` enum
   with one variant per listed concrete struct, named after it and holding
   its `Node`. A model may register a subset. An abstract node reads its
-  ancestor's members, version and Wire form from the concrete object.
+  ancestor's fields, version and Wire form from the concrete object.
   Both that node and its variant can amend or delete the concrete row
   ([examples](../tests/api/db/tests/families.rs)).
 - The derive [checks](rust.md#compile-time-refusals) variant membership
   and schema rules local to one entity. Cross-entity rules such as whether
   a concrete subtype declares a table are checked at model build.
-- The model build refuses a subtype member named like an inherited one, so no
-  member is hidden. A field whose Rust name repeats an inherited one under
+- The model build refuses a subtype field named like an inherited one, so no
+  field is hidden. A field whose Rust name repeats an inherited one under
   another `name` hides it from flat access only.
 - Entities are data: a method an application writes on a parent struct is
   callable on a subtype and cannot be overridden.
 - The parent is a public field, so the explicit path `card.payment.amount`
   stays available, and the field tokens name it alike:
   `CardPayment::FIELDS.payment.amount`. Struct literals and patterns spell the nesting, and two
-  simultaneous mutable borrows, one of an inherited member and one of an own
-  member, need the explicit path.
+  simultaneous mutable borrows, one of an inherited field and one of an own
+  field, need the explicit path.
 
 ## Keys and versions
 
@@ -398,7 +398,7 @@ JSON is explicit. `order.to_wire()` gives a node's canonical
 [Wire](../../../core/spec/m-wire.md) value, which serializes to JSON. An axum
 handler returns
 `axum::Json(order.to_wire())`. The value holds the node's attributes under
-their member names, then each relationship its read included at the node's
+their field names, then each relationship its read included at the node's
 path under the relationship's name: a list for a to-many relationship, an
 object or `null` for a to-one. A Typed node and a Wire node at the same
 position render the same value. `Node<T>` has no JSON form of its own. The
@@ -420,8 +420,8 @@ text, as `from_str` and axum's `Json` do, and the literal decodes once from
 them. Through a `serde_json::Value` it hands over a binary64 wherever that
 binary64 spells the written number. A format that hands over a binary64
 alone, such as `serde_json` without that feature, gives the binary64 nearest the number: at
-an integer member an integral binary64 of 2^53 or more is refused, since it
-stands for several integers, and a `float32` member may round twice, once to
+an integer field an integral binary64 of 2^53 or more is refused, since it
+stands for several integers, and a `float32` field may round twice, once to
 the binary64 and again from it. For authored Wire text, use a deserializer
 that preserves the digits needed for [single rounding](../../../core/spec/m-wire.md),
 such as `serde_json::from_str` with `arbitrary_precision`.

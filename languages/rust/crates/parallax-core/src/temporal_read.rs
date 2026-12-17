@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityMetadata, MemberPosition, TemporalDimension, Temporality};
+use crate::model::{EntityId, EntityMetadata, FieldPosition, TemporalDimension, Temporality};
 use crate::neutral_type::NeutralType;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::Operand;
@@ -211,28 +211,28 @@ impl TemporalEdge {
     }
 }
 
-/// One As-Of Axis of an entity, with the members holding its endpoints.
+/// One As-Of Axis of an entity, with the fields holding its endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AxisMembers {
+pub(crate) struct AxisFields {
     pub(crate) dimension: TemporalDimension,
-    pub(crate) start: MemberPosition,
-    pub(crate) end: MemberPosition,
+    pub(crate) start: FieldPosition,
+    pub(crate) end: FieldPosition,
 }
 
 /// Each As-Of Axis `entity` has, its family root's, in canonical order.
-pub(crate) fn axis_members(entity: EntityMetadata<'_>) -> impl Iterator<Item = AxisMembers> + '_ {
+pub(crate) fn axis_fields(entity: EntityMetadata<'_>) -> impl Iterator<Item = AxisFields> + '_ {
     entity.as_of_axes().filter_map(move |axis| {
-        Some(AxisMembers {
+        Some(AxisFields {
             dimension: axis.dimension(),
-            start: entity.member_named(axis.start().name())?,
-            end: entity.member_named(axis.end().name())?,
+            start: entity.field_named(axis.start().name())?,
+            end: entity.field_named(axis.end().name())?,
         })
     })
 }
 
-/// Whether `member` of `entity` is an endpoint of one of its As-Of Axes.
-pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, member: MemberPosition) -> bool {
-    axis_members(entity).any(|axis| axis.start == member || axis.end == member)
+/// Whether `field` of `entity` is an endpoint of one of its As-Of Axes.
+pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, field: FieldPosition) -> bool {
+    axis_fields(entity).any(|axis| axis.start == field || axis.end == field)
 }
 
 /// The intervals of a milestone of `entity`, each As-Of Axis's as
@@ -243,9 +243,9 @@ pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, member: MemberPosition) ->
 /// The first error `interval` answers.
 pub(crate) fn intervals<E>(
     entity: EntityMetadata<'_>,
-    mut interval: impl FnMut(AxisMembers) -> Result<TemporalInterval, E>,
+    mut interval: impl FnMut(AxisFields) -> Result<TemporalInterval, E>,
 ) -> Result<Option<TemporalIntervals>, E> {
-    let read = axis_members(entity)
+    let read = axis_fields(entity)
         .map(|axis| Ok((axis.dimension, interval(axis)?)))
         .collect::<Result<Vec<_>, E>>()?;
     let on = |dimension| {

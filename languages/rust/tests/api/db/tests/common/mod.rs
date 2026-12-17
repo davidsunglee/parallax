@@ -16,7 +16,7 @@ pub use parallax_fixture_db::TestDatabase;
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 
-/// An entity whose key is declared after another field, so its member order
+/// An entity whose key is declared after another field, so its field order
 /// and its table order differ.
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "wallet")]
@@ -206,7 +206,7 @@ pub struct Order {
     pub region: Option<String>,
 }
 
-/// No version member: a writable transaction's read of it takes a shared
+/// No version field: a writable transaction's read of it takes a shared
 /// row lock.
 #[derive(Entity, Debug)]
 #[parallax(table = "items")]

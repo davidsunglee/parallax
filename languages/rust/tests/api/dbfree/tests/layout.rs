@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{ColumnType, EntityMetadata, MemberPosition, ValueObject};
+use parallax::{ColumnType, EntityMetadata, FieldPosition, ValueObject};
 
 #[derive(ValueObject)]
 pub struct Address {
@@ -87,7 +87,7 @@ fn columns(entity: EntityMetadata<'_>) -> Vec<String> {
         .collect()
 }
 
-/// Each member of the entity and the name of the column its mapping stores
+/// Each field of the entity and the name of the column its mapping stores
 /// it in, if it has one of its own.
 fn mapping(entity: EntityMetadata<'_>) -> Vec<(String, Option<String>)> {
     let mapping = entity.mapping().unwrap();
@@ -96,7 +96,7 @@ fn mapping(entity: EntityMetadata<'_>) -> Vec<(String, Option<String>)> {
         .enumerate()
         .map(|(position, attribute)| {
             let column = mapping
-                .column_of(MemberPosition::new(position))
+                .column_of(FieldPosition::new(position))
                 .map(|column| mapping.table().column(column).name().to_owned());
             (attribute.name().to_owned(), column)
         })
@@ -148,12 +148,12 @@ fn a_table_lists_its_columns_in_table_order_by_tier() {
 }
 
 #[test]
-fn a_mapping_places_each_member_in_its_owners_table() {
+fn a_mapping_places_each_field_in_its_owners_table() {
     let typed = model();
     let placed = |pairs: &[(&str, Option<&str>)]| {
         pairs
             .iter()
-            .map(|(member, column)| ((*member).to_owned(), column.map(str::to_owned)))
+            .map(|(field, column)| ((*field).to_owned(), column.map(str::to_owned)))
             .collect::<Vec<_>>()
     };
     assert_eq!(
@@ -171,7 +171,7 @@ fn a_mapping_places_each_member_in_its_owners_table() {
     assert_eq!(
         mapping(entity(&typed, "Note")),
         placed(&[("id", Some("id")), ("text", None)]),
-        "a member its document carries has no column of its own"
+        "a field its document carries has no column of its own"
     );
     assert!(
         entity(&typed, "Payment").mapping().is_none(),

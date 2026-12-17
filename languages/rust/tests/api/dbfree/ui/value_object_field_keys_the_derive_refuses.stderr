@@ -1,28 +1,28 @@
-error: a value object's member lives in its occurrence's document; the entity field that holds the value object names its column
+error: a value object's field lives in its occurrence's document; the entity field that holds the value object names its column
  --> ui/value_object_field_keys_the_derive_refuses.rs:5:16
   |
 5 |     #[parallax(column = "street_col")]
   |                ^^^^^^
 
-error: a value object has no identity, so no member of it is a primary key
+error: a value object has no identity, so no field of it is a primary key
   --> ui/value_object_field_keys_the_derive_refuses.rs:11:16
    |
 11 |     #[parallax(primary_key)]
    |                ^^^^^^^^^^^
 
-error: a value object has no identity, so no member of it is a primary key
+error: a value object has no identity, so no field of it is a primary key
   --> ui/value_object_field_keys_the_derive_refuses.rs:17:16
    |
 17 |     #[parallax(key_sequence("ids"))]
    |                ^^^^^^^^^^^^
 
-error: a value object is written whole with its entity, so no member of it is read-only
+error: a value object is written whole with its entity, so no field of it is read-only
   --> ui/value_object_field_keys_the_derive_refuses.rs:23:16
    |
 23 |     #[parallax(read_only)]
    |                ^^^^^^^^^
 
-error: a value object's member declares no length bound
+error: a value object's field declares no length bound
   --> ui/value_object_field_keys_the_derive_refuses.rs:29:16
    |
 29 |     #[parallax(max_length = 20)]
@@ -46,7 +46,7 @@ error: this key is declared twice
 47 |     #[parallax(name = "road", name = "lane")]
    |                               ^^^^^^^^^^^^^
 
-error: `Street` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores
+error: `Street` is not a field name: it begins with a lowercase letter and continues with letters, digits and underscores
   --> ui/value_object_field_keys_the_derive_refuses.rs:53:23
    |
 53 |     #[parallax(name = "Street")]

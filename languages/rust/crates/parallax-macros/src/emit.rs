@@ -25,15 +25,15 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
     let fields_at = parameters.fields_at(&fields_ident);
     let namespace = optional_text(entity.header.namespace.as_ref());
     let policies = policies(entity);
-    let (facts, members): (Vec<_>, Vec<_>) = entity
+    let (facts, fields): (Vec<_>, Vec<_>) = entity
         .fields
         .iter()
         .enumerate()
         .map(|(position, field)| {
             let ty = named_type(ident, position, &field.ty);
             let fact = fact(field, &ty);
-            let member = member(field, &ty, &quote!(const { #fact }));
-            (fact, member)
+            let declared = declared_field(field, &ty, &quote!(const { #fact }));
+            (fact, declared)
         })
         .unzip();
     let facts = evaluated(&facts);
@@ -91,10 +91,10 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             type Key = #key;
 
             fn declaration() -> ::parallax::__private::EntityDeclaration {
-                ::parallax::__private::with_members(
+                ::parallax::__private::with_fields(
                     ::parallax::__private::EntityDeclaration::new(<Self as ::parallax::Entity>::IDENTITY)
                         #policies,
-                    [#(#members),*],
+                    [#(#fields),*],
                 )
                     #version
                     #relationships
@@ -103,18 +103,18 @@ pub(crate) fn entity(entity: &EntityInput) -> TokenStream {
             }
 
             fn decode(
-                reader: &mut ::parallax::__private::MemberReader<'_>,
+                reader: &mut ::parallax::__private::FieldReader<'_>,
             ) -> ::core::result::Result<Self, ::parallax::Error> {
                 #decode
             }
 
-            fn encode(&self, writer: &mut ::parallax::__private::MemberWriter<'_>) {
+            fn encode(&self, writer: &mut ::parallax::__private::FieldWriter<'_>) {
                 #encode
             }
 
             fn encode_draft(
                 draft: &Self::Draft,
-                writer: &mut ::parallax::__private::MemberWriter<'_>,
+                writer: &mut ::parallax::__private::FieldWriter<'_>,
             ) {
                 #encode_draft
             }
@@ -152,8 +152,8 @@ struct Draft {
 
 /// The draft of an entity: an assignment for each field that is neither a
 /// key nor read-only, in declaration order, after the parent's draft, which
-/// the draft dereferences to. Its encoder writes each member in member
-/// order, passing over every member the draft does not hold.
+/// the draft dereferences to. Its encoder writes each field in field
+/// order, passing over every field the draft does not hold.
 fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
     let ident = &entity.ident;
     let (fields, writes): (Vec<_>, Vec<_>) = entity
@@ -237,7 +237,7 @@ fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
     }
 }
 
-/// The framework-owned members a snapshot stores beside the struct: its
+/// The framework-owned fields a snapshot stores beside the struct: its
 /// milestone's intervals where its header declares a temporality, else its
 /// own header's version, or what a subtype's parent stores.
 fn framework_owned(entity: &EntityInput) -> TokenStream {
@@ -277,8 +277,8 @@ fn key_generation(entity: &EntityInput) -> TokenStream {
         )
 }
 
-/// The bodies of `decode` and `encode`, which read and write the members in
-/// member order: the parent's, then each field's in declaration order.
+/// The bodies of `decode` and `encode`, which read and write the fields in
+/// field order: the parent's, then each field's in declaration order.
 fn codec(entity: &EntityInput) -> (TokenStream, TokenStream) {
     let ident = &entity.ident;
     let (parent_read, parent_write) = entity
@@ -317,9 +317,9 @@ fn codec(entity: &EntityInput) -> (TokenStream, TokenStream) {
     )
 }
 
-/// The two token structs and their `Tokens` impls: the member tokens, whose
+/// The two token structs and their `Tokens` impls: the field tokens, whose
 /// fields are the attributes' tokens, each relationship's, which a
-/// declaration reads among the members, and the parent's member tokens; and
+/// declaration reads among the fields, and the parent's field tokens; and
 /// the relationship tokens. Both offer each relationship as a method, and a
 /// subtype's dereference to its parent's.
 fn tokens(
@@ -333,7 +333,7 @@ fn tokens(
     let entity_name = ident.unraw().to_string();
     let position = parameters.position.as_ref();
     let path_field = family::path_field(entity);
-    let members: Vec<Token> = member_tokens(entity, position)
+    let fields: Vec<Token> = field_tokens(entity, position)
         .into_iter()
         .chain(
             path_field
@@ -343,9 +343,9 @@ fn tokens(
         )
         .collect();
     let (declared, scope, under) = (
-        members.iter().map(|token| &token.declared),
-        members.iter().map(|token| &token.scope),
-        members.iter().map(|token| &token.under),
+        fields.iter().map(|token| &token.declared),
+        fields.iter().map(|token| &token.scope),
+        fields.iter().map(|token| &token.under),
     );
     let parent_paths = entity.parent.as_ref().map(|ParentInput { ty, .. }| {
         let parent = parent_type(entity, ty);
@@ -429,27 +429,27 @@ fn tokens(
     }
 }
 
-/// The member tokens struct's documentation, which names the position
+/// The field tokens struct's documentation, which names the position
 /// `position` of a family member's tokens.
 fn fields_doc(entity_name: &str, position: Option<&Ident>) -> String {
-    let members = format!(
-        "The member tokens of [`{entity_name}`], building predicates of the scope `S`: its \
+    let fields = format!(
+        "The field tokens of [`{entity_name}`], building predicates of the scope `S`: its \
          attributes as fields and its relationships as methods."
     );
     match position {
-        None => members,
+        None => fields,
         Some(position) => format!(
-            "{members} They stand at the position of `{position}`: `{entity_name}` itself, or \
+            "{fields} They stand at the position of `{position}`: `{entity_name}` itself, or \
              the subtype whose tokens embed these, which bounds the subtype a narrowing test \
              names."
         ),
     }
 }
 
-/// The member tokens struct's fields: the attributes' tokens, each
-/// relationship's, which its method traverses, and the parent's member
+/// The field tokens struct's fields: the attributes' tokens, each
+/// relationship's, which its method traverses, and the parent's field
 /// tokens.
-fn member_tokens(entity: &EntityInput, position: Option<&Ident>) -> Vec<Token> {
+fn field_tokens(entity: &EntityInput, position: Option<&Ident>) -> Vec<Token> {
     let ident = &entity.ident;
     let attributes = entity.fields.iter().enumerate().map(
         |(
@@ -487,7 +487,7 @@ fn member_tokens(entity: &EntityInput, position: Option<&Ident>) -> Vec<Token> {
     );
     let parent = entity.parent.as_ref().map(|ParentInput { ident: field, ty }| {
         let doc = format!(
-            "The member tokens of the parent field `{}`, of type {}.",
+            "The field tokens of the parent field `{}`, of type {}.",
             field.unraw(),
             code_span(ty)
         );
@@ -544,7 +544,7 @@ fn inherited_tokens(
 
 /// The type parameters of the token structs' impls, named apart from
 /// every relationship target as authored, which their signatures spell:
-/// the scope, and for a family member the position its member tokens
+/// the scope, and for a family member the position its field tokens
 /// stand at.
 struct TokenParameters {
     scope: Ident,
@@ -552,20 +552,20 @@ struct TokenParameters {
 }
 
 impl TokenParameters {
-    /// The member tokens struct's parameters as declared, each defaulting
+    /// The field tokens struct's parameters as declared, each defaulting
     /// to the entity `ident`.
     fn fields_generics(&self, ident: &Ident) -> TokenStream {
         let position = self.position.as_slice();
         quote!(<S = #ident #(, #position = #ident)*>)
     }
 
-    /// The member tokens struct's parameters, as an impl names them.
+    /// The field tokens struct's parameters, as an impl names them.
     fn fields_arguments(&self) -> TokenStream {
         let position = self.position.as_slice();
         quote!(<S #(, #position)*>)
     }
 
-    /// The entity's member tokens at the position of a subtype `P`: a
+    /// The entity's field tokens at the position of a subtype `P`: a
     /// family member's stand there, and every other entity's ignore it.
     fn fields_at(&self, fields_ident: &Ident) -> TokenStream {
         if let Some(position) = &self.position {
@@ -653,7 +653,7 @@ fn token_type(
     }
 }
 
-/// One member token: its field in the member tokens struct, and its value
+/// One field token: its field in the field tokens struct, and its value
 /// in the scope's tokens and under a path.
 struct Token {
     pub(super) declared: TokenStream,
@@ -661,8 +661,8 @@ struct Token {
     pub(super) under: TokenStream,
 }
 
-/// A relationship's method on the relationship tokens, and on the member
-/// tokens, which traverses the relationship's member token.
+/// A relationship's method on the relationship tokens, and on the field
+/// tokens, which traverses the relationship's field token.
 fn relationship_method(
     relationship: &RelationshipInput,
     target: &TokenStream,
@@ -797,10 +797,10 @@ fn accessor(relationship: &RelationshipInput, token: &TokenStream) -> (TokenStre
     )
 }
 
-/// The token of the reverse of each member, by the key of its Rust name: a
+/// The token of the reverse of each field, by the key of its Rust name: a
 /// defining relationship that reaches one entity from many is reversed by a
-/// to-many token, and every other member by a to-one token, which formation
-/// refuses for a member that is not a defining relationship.
+/// to-many token, and every other field by a to-one token, which formation
+/// refuses for a field that is not a defining relationship.
 fn peers(entity: &EntityInput) -> TokenStream {
     let ident = &entity.ident;
     let fields = entity.fields.iter().map(|field| (&field.ident, false));
@@ -811,8 +811,8 @@ fn peers(entity: &EntityInput) -> TokenStream {
         );
         (&relationship.ident, many)
     });
-    let impls = fields.chain(relationships).map(|(member, many)| {
-        let key = member.unraw().to_string();
+    let impls = fields.chain(relationships).map(|(field, many)| {
+        let key = field.unraw().to_string();
         let token = if many {
             quote!(::parallax::ToMany<S, Self>)
         } else {
@@ -996,10 +996,10 @@ fn optional_text(text: Option<&syn::LitStr>) -> TokenStream {
     )
 }
 
-/// The value object's declaration from its fields' members.
+/// The value object's declaration from what its fields declare.
 pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
     let ident = &value_object.ident;
-    let (facts, members): (Vec<_>, Vec<_>) = value_object
+    let (facts, fields): (Vec<_>, Vec<_>) = value_object
         .fields
         .iter()
         .enumerate()
@@ -1009,8 +1009,9 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
                 field.numeric.as_ref(),
             );
             let name = &field.name;
-            let member = quote!(::parallax::__private::value_object_member(#name, const { #fact }));
-            (fact, member)
+            let declared =
+                quote!(::parallax::__private::value_object_field(#name, const { #fact }));
+            (fact, declared)
         })
         .unzip();
     let named_types = named_types(
@@ -1029,7 +1030,7 @@ pub(crate) fn value_object(value_object: &ValueObjectInput) -> TokenStream {
         #[automatically_derived]
         impl ::parallax::ValueObject for #ident {
             fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
-                ::parallax::__private::value_object([#(#members),*])
+                ::parallax::__private::value_object([#(#fields),*])
             }
         }
     }
@@ -1050,7 +1051,7 @@ fn evaluated(facts: &[TokenStream]) -> Option<TokenStream> {
 }
 
 /// What a field of type `ty` declares: the attribute its `numeric(..)`
-/// states, or else whatever member its type declares on its own.
+/// states, or else whatever field its type declares on its own.
 fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
     numeric.map_or_else(
         || quote!(::parallax::__private::declared::<#ty>()),
@@ -1066,7 +1067,7 @@ fn declared(ty: &TokenStream, numeric: Option<&NumericInput>) -> TokenStream {
 }
 
 /// What the field of type `ty` declares on its own: a scalar attribute when
-/// it carries a key only an attribute takes, and otherwise the member its
+/// it carries a key only an attribute takes, and otherwise the field its
 /// type declares. A numeric field without `numeric(..)`, or one its type
 /// cannot hold, fails to compile, and so does a value object field with a
 /// key only an attribute takes.
@@ -1087,14 +1088,14 @@ fn takes_attribute_keys(field: &FieldInput) -> bool {
     field.primary_key || field.read_only || field.max_length.is_some()
 }
 
-/// The member of the field of type `ty` from its `fact`: a value object
+/// What the field of type `ty` declares, from its `fact`: a value object
 /// occurrence or a scalar attribute, whichever its type declares, or a scalar
 /// attribute with the keys only an attribute takes.
-fn member(field: &FieldInput, ty: &TokenStream, fact: &TokenStream) -> TokenStream {
+fn declared_field(field: &FieldInput, ty: &TokenStream, fact: &TokenStream) -> TokenStream {
     let name = &field.name;
     let column = optional_text(field.column.as_ref());
     if !takes_attribute_keys(field) {
-        return quote!(::parallax::__private::member(#name, #column, #fact));
+        return quote!(::parallax::__private::field(#name, #column, #fact));
     }
     let primary_key = field.primary_key.then(|| {
         let generation = field.key_sequence.as_ref().map_or_else(
@@ -1110,7 +1111,7 @@ fn member(field: &FieldInput, ty: &TokenStream, fact: &TokenStream) -> TokenStre
         |max_length| quote!(.max_length(::parallax::__private::max_length::<#ty>(#max_length))),
     );
     quote! {
-        ::parallax::__private::DeclaredMember::Attribute(
+        ::parallax::__private::DeclaredField::Attribute(
             ::parallax::__private::attribute(#name, #column, #fact)
                 #primary_key #read_only #max_length
         )
@@ -1144,19 +1145,19 @@ fn version(version: &VersionInput) -> TokenStream {
 
 fn index(index: &IndexInput) -> TokenStream {
     let name = &index.name;
-    let members = &index.attributes;
+    let fields = &index.attributes;
     let unique = index.unique;
     quote! {
         ::parallax::__private::IndexDeclaration::new(
             #name,
-            [#(<Self as ::parallax::Entity>::FIELDS.#members.name()),*],
+            [#(<Self as ::parallax::Entity>::FIELDS.#fields.name()),*],
             #unique,
         )
     }
 }
 
 /// The relationship's declaration. It names the target by the type the
-/// relationship's token reaches, and reads every member it names through a
+/// relationship's token reaches, and reads every field it names through a
 /// struct's tokens, so a missing one fails to compile and one of the wrong
 /// kind reaches formation.
 fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> TokenStream {
@@ -1174,7 +1175,7 @@ fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> Token
         FormInput::Defining {
             cardinality,
             source,
-            target_member,
+            target_field,
             dependent,
         } => {
             let cardinality = format_ident!(
@@ -1187,7 +1188,7 @@ fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> Token
                     #name,
                     ::parallax::Cardinality::#cardinality,
                     <Self as ::parallax::Entity>::FIELDS.#source.name(),
-                    #target_fields.#target_member.name(),
+                    #target_fields.#target_field.name(),
                     #dependent,
                 )
             }
@@ -1208,7 +1209,7 @@ fn relationship(relationship: &RelationshipInput, target: &TokenStream) -> Token
 
 /// An ordering term. An omitted modifier takes core's default.
 fn order(target_fields: &TokenStream, term: &OrderInput) -> TokenStream {
-    let member = &term.member;
+    let field = &term.field;
     let stated = |stated: Option<&syn::Ident>, kind: TokenStream| {
         stated.map_or_else(
             || quote!(::core::default::Default::default()),
@@ -1219,7 +1220,7 @@ fn order(target_fields: &TokenStream, term: &OrderInput) -> TokenStream {
     let nulls = stated(term.nulls.as_ref(), quote!(::parallax::NullPlacement));
     quote! {
         ::parallax::__private::OrderDeclaration::new(
-            #target_fields.#member.name(),
+            #target_fields.#field.name(),
             #direction,
             #nulls,
         )

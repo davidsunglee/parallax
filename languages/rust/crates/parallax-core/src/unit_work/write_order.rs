@@ -1,13 +1,13 @@
 //! Write order: what each pending write does that a later write may have to
 //! follow, read from the model's declared relationships and unique keys and
-//! from the members the write assigns, never from comparing one row's values
+//! from the fields the write assigns, never from comparing one row's values
 //! with another's; where the writes performing and following each action
 //! stand in the buffer; and the batches and stages a flush places its
 //! writes in.
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::model::{DomainModel, EntityId, EntityMetadata, MemberPosition, Temporality};
+use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::temporal_write::SegmentEffect;
 use crate::value::{EntityRow, FamilyKey, Value};
 
@@ -92,17 +92,17 @@ impl WriteOrderRules {
 
 /// What one entity's writes perform and follow: the Non-Temporal family its
 /// insertions add to and its deletions remove from, its primary key's
-/// members, which every write gives a value and no row states, the
+/// fields, which every write gives a value and no row states, the
 /// references its rows hold to Non-Temporal families, its declared unique
-/// keys with their members, and whether each of its writes may take a value
+/// keys with their fields, and whether each of its writes may take a value
 /// of every key, as a Bitemporal write splitting coverage can write a key's
 /// value at a new end.
 #[derive(Debug)]
 struct EntityOrder {
     family: Option<EntityId>,
-    key: Vec<MemberPosition>,
-    references: Vec<(MemberPosition, EntityId)>,
-    unique: Vec<(UniqueKey, Vec<MemberPosition>)>,
+    key: Vec<FieldPosition>,
+    references: Vec<(FieldPosition, EntityId)>,
+    unique: Vec<(UniqueKey, Vec<FieldPosition>)>,
     takes_every_key: bool,
 }
 
@@ -110,28 +110,28 @@ impl EntityOrder {
     fn of(entity: EntityMetadata<'_>) -> Self {
         Self {
             family: non_temporal_family(entity),
-            key: entity.key_members().collect(),
+            key: entity.key_fields().collect(),
             references: entity
                 .references()
                 .iter()
                 .filter_map(|reference| {
                     non_temporal_family(entity.entity_by_id(reference.target))
-                        .map(|family| (reference.member, family))
+                        .map(|family| (reference.field, family))
                 })
                 .collect(),
             unique: entity
                 .secondary_unique_keys()
                 .map(|(declaring, position, index)| {
-                    let members = index
+                    let fields = index
                         .attributes()
-                        .filter_map(|attribute| entity.member_named(attribute.name()))
+                        .filter_map(|attribute| entity.field_named(attribute.name()))
                         .collect();
                     (
                         UniqueKey {
                             declaring,
                             position,
                         },
-                        members,
+                        fields,
                     )
                 })
                 .collect(),
@@ -171,31 +171,31 @@ impl EntityOrder {
 
     /// An insertion of `row`: it inserts a row of its family, follows the
     /// insertion of each row it references, and takes the value of each
-    /// unique key it gives no null member.
+    /// unique key it gives no null field.
     fn inserted(&self, row: &EntityRow, actions: &mut WriteActions) {
         if let Some(family) = self.family {
             actions.perform(WriteAction::RowInserted(family));
         }
         self.references
             .iter()
-            .filter(|(member, _)| self.holds_value(row, *member))
+            .filter(|(field, _)| self.holds_value(row, *field))
             .for_each(|(_, target)| actions.follow(WriteAction::RowInserted(*target)));
         self.unique
             .iter()
-            .filter(|(_, members)| members.iter().all(|member| self.holds_value(row, *member)))
+            .filter(|(_, fields)| fields.iter().all(|field| self.holds_value(row, *field)))
             .for_each(|(key, _)| actions.follow(WriteAction::ValueReleased(*key)));
     }
 
     /// A write of existing state: a destruction where nothing is
-    /// `assigned`, otherwise an assignment of the members its row states,
-    /// or of every member where it replaces.
+    /// `assigned`, otherwise an assignment of the fields its row states,
+    /// or of every field where it replaces.
     ///
     /// A destruction removes every reference its entity declares and
     /// releases every unique value, and deleting a row of a Non-Temporal
     /// family follows every removal of a reference to that family. An
     /// assignment removes each reference it assigns, follows the insertion
     /// of each row it gives one a value, releases each unique key it assigns
-    /// a member of, and takes the key's value where it assigns no member of
+    /// a field of, and takes the key's value where it assigns no field of
     /// it null.
     fn changed(&self, assigned: Option<(&EntityRow, bool)>, actions: &mut WriteActions) {
         let Some((row, replaces)) = assigned else {
@@ -210,34 +210,34 @@ impl EntityOrder {
             }
             return;
         };
-        let assigns = |member: MemberPosition| replaces || row.members().contains(member);
+        let assigns = |field: FieldPosition| replaces || row.fields().contains(field);
         self.references
             .iter()
-            .filter(|(member, _)| assigns(*member))
-            .for_each(|(member, target)| {
+            .filter(|(field, _)| assigns(*field))
+            .for_each(|(field, target)| {
                 actions.perform(WriteAction::ReferenceRemoved(*target));
-                if self.holds_value(row, *member) {
+                if self.holds_value(row, *field) {
                     actions.follow(WriteAction::RowInserted(*target));
                 }
             });
-        self.unique.iter().for_each(|(key, members)| {
-            let mut assigned = members.iter().filter(|member| assigns(**member)).peekable();
+        self.unique.iter().for_each(|(key, fields)| {
+            let mut assigned = fields.iter().filter(|field| assigns(**field)).peekable();
             if assigned.peek().is_some() {
                 actions.perform(WriteAction::ValueReleased(*key));
-                if assigned.all(|member| self.holds_value(row, *member)) {
+                if assigned.all(|field| self.holds_value(row, *field)) {
                     actions.follow(WriteAction::ValueReleased(*key));
                 }
             }
         });
     }
 
-    /// Whether a write of `row` gives `member` a value: a member of the
+    /// Whether a write of `row` gives `field` a value: a field of the
     /// primary key always has one, and any other the row does not state,
     /// as a replacement leaves one, is null.
-    fn holds_value(&self, row: &EntityRow, member: MemberPosition) -> bool {
-        self.key.contains(&member)
+    fn holds_value(&self, row: &EntityRow, field: FieldPosition) -> bool {
+        self.key.contains(&field)
             || row
-                .get(member)
+                .get(field)
                 .is_some_and(|value| !matches!(value, Value::Null))
     }
 }

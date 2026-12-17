@@ -7,7 +7,7 @@ use parallax::prelude::*;
 use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Value, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
-/// An entity keyed by text, with a member the application states once.
+/// An entity keyed by text, with a field the application states once.
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(table = "tag")]
 pub struct Tag {
@@ -203,7 +203,7 @@ async fn an_inserted_wire_row_holds_the_row_it_opened() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_amendment_tells_an_assigned_null_from_an_omitted_member() {
+async fn an_amendment_tells_an_assigned_null_from_an_omitted_field() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| {
@@ -718,7 +718,7 @@ async fn a_typed_amendment_is_judged_in_the_order_its_author_assigned() {
             }))
             .await,
         );
-        assert!(measure_first.contains("member measure"), "{measure_first}");
+        assert!(measure_first.contains("field measure"), "{measure_first}");
         let ratio_first = refused(
             tx.amend(reading.edit(|r| {
                 r.ratio.set(f32::NAN);
@@ -727,7 +727,7 @@ async fn a_typed_amendment_is_judged_in_the_order_its_author_assigned() {
             }))
             .await,
         );
-        assert!(ratio_first.contains("member ratio"), "{ratio_first}");
+        assert!(ratio_first.contains("field ratio"), "{ratio_first}");
         Ok::<_, AppError>(())
     })
     .await
@@ -794,10 +794,10 @@ async fn an_inserted_struct_projects_a_negative_zero_as_positive_zero() {
         })
         .await
         .unwrap();
-    let positive = |member| match projected.get(member) {
+    let positive = |field| match projected.get(field) {
         Some(&Value::Float32(float)) => float.is_sign_positive(),
         Some(&Value::Float64(float)) => float.is_sign_positive(),
-        other => panic!("{member} projected as {other:?}"),
+        other => panic!("{field} projected as {other:?}"),
     };
     assert!(
         ["ratio", "measure", "drift", "gain"]

@@ -15,7 +15,7 @@ use crate::concurrency::{Concurrency, VersionSource};
 use crate::edit::follow;
 use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::inheritance::judge_write;
-use crate::model::{EntityMetadata, MemberPosition, PersistenceMode, SequencedKey, Temporality};
+use crate::model::{EntityMetadata, FieldPosition, PersistenceMode, SequencedKey, Temporality};
 use crate::planned_step::{ObjectStateKey, PlannedStep, Shortfall};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
 use crate::supported::write_target;
@@ -23,7 +23,7 @@ use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
 use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
-use crate::value::{EntityRow, FamilyKey, MemberMask, ObjectKey, Value};
+use crate::value::{EntityRow, FamilyKey, FieldMask, ObjectKey, Value};
 use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
 
@@ -70,14 +70,14 @@ impl<'s> Source<'s> {
     }
 }
 
-/// The members a write states, each with its value, in the order their
+/// The fields a write states, each with its value, in the order their
 /// author stated them: by position from a struct or draft, or by name from
-/// Wire input. A positioned member carries why Parallax cannot store the
+/// Wire input. A positioned field carries why Parallax cannot store the
 /// value it was given in place of the value, which preparation refuses
-/// where it judges that member.
+/// where it judges that field.
 #[derive(Debug, Clone)]
-pub enum AuthoredMembers {
-    ByPosition(Vec<(MemberPosition, Result<Value, ConversionError>)>),
+pub enum AuthoredFields {
+    ByPosition(Vec<(FieldPosition, Result<Value, ConversionError>)>),
     ByName(Vec<(String, Value)>),
 }
 
@@ -123,7 +123,7 @@ impl StatedRevision {
 }
 
 /// The key value a stated target names its object by, as the surface it
-/// arrived through gave it, which decides how a value the key member does
+/// arrived through gave it, which decides how a value the key field does
 /// not admit is refused.
 #[derive(Debug, Clone)]
 pub enum StatedKey {
@@ -137,11 +137,11 @@ pub enum StatedKey {
 /// before any evidence it presents is admitted, since a shape Parallax does
 /// not write may have no encoding.
 pub enum WriteIntent<'p> {
-    /// Assigns the members the payload states, leaving every other as
+    /// Assigns the fields the payload states, leaving every other as
     /// stored.
     Amend(DeferredPayload<'p>),
     /// States the object's complete writable state, which the payload's
-    /// omitted members complete.
+    /// omitted fields complete.
     Replace(DeferredPayload<'p>),
     /// Removes a non-temporal object's row.
     Delete,
@@ -149,14 +149,14 @@ pub enum WriteIntent<'p> {
     Terminate,
 }
 
-/// An insertion's row once preparation admitted it, the members beside its
+/// An insertion's row once preparation admitted it, the fields beside its
 /// key that its statement writes, and the lineage it opens on a temporal
 /// entity. A key its key sequence allocates is absent until the allocation
 /// keys the opening.
 #[derive(Debug)]
 pub struct Opening {
     row: EntityRow,
-    written: MemberMask,
+    written: FieldMask,
     lineage: Option<NewLineage>,
 }
 
@@ -166,13 +166,13 @@ impl Opening {
     pub(crate) fn omitted_key<'m>(&self, entity: EntityMetadata<'m>) -> Option<SequencedKey<'m>> {
         entity
             .sequenced_key()
-            .filter(|key| self.row.get(key.member()).is_none())
+            .filter(|key| self.row.get(key.field()).is_none())
     }
 
-    /// The opening with `key` allocated for its key member `member`.
-    pub(crate) fn keyed(self, member: MemberPosition, key: Value) -> Self {
+    /// The opening with `key` allocated for its key field `field`.
+    pub(crate) fn keyed(self, field: FieldPosition, key: Value) -> Self {
         Self {
-            row: self.row.with(member, key),
+            row: self.row.with(field, key),
             ..self
         }
     }
@@ -191,7 +191,7 @@ impl WriteIntent<'_> {
 }
 
 pub type DeferredPayload<'p> =
-    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredMembers, Error> + Send + 'p>;
+    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredFields, Error> + Send + 'p>;
 
 /// What licenses a buffered write, with the version a versioned object's
 /// write starts from.
@@ -269,7 +269,7 @@ impl WriteAuthority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum WriteKind {
     Insert,
-    /// Assigns members: a temporal object's amendment or replacement.
+    /// Assigns fields: a temporal object's amendment or replacement.
     Update,
     /// Removes the row: a temporal object's termination.
     Delete,
@@ -280,10 +280,10 @@ struct PendingWrite {
     /// The only holder of the object's entity and key.
     key: ObjectKey,
     kind: WriteKind,
-    /// The member the write's gate compares: the version member, or a
+    /// The field the write's gate compares: the version field, or a
     /// temporal object's Transaction-Time start.
-    gate: Option<MemberPosition>,
-    /// The members the write states beside its key, each with its value:
+    gate: Option<FieldPosition>,
+    /// The fields the write states beside its key, each with its value:
     /// an insertion's opening, or a non-temporal object's write; none for
     /// any other write of a temporal object, whose transform holds them.
     row: EntityRow,
@@ -295,7 +295,7 @@ struct PendingWrite {
     /// authorized that does not fold into that insertion's insert, which
     /// keeps a statement of its own whatever its neighbours.
     authorized_by_insertion: bool,
-    /// Whether the write is an update assigning a member of a unique key
+    /// Whether the write is an update assigning a field of a unique key
     /// other than the primary key, whose value one object may hand another,
     /// so that it keeps its authored place among the updates of its batch.
     assigns_unique_key: bool,
@@ -628,12 +628,12 @@ impl PendingWrite {
                 .is_some_and(|(opened, reach)| reach.end() > opened.end())
     }
 
-    /// Whether the write assigns `member`, through its row or its
+    /// Whether the write assigns `field`, through its row or its
     /// transform.
-    fn assigns(&self, member: MemberPosition) -> bool {
+    fn assigns(&self, field: FieldPosition) -> bool {
         self.temporal.as_ref().map_or_else(
-            || self.row.members().contains(member),
-            |temporal| temporal.transform.assigns(member),
+            || self.row.fields().contains(field),
+            |temporal| temporal.transform.assigns(field),
         )
     }
 
@@ -653,7 +653,7 @@ impl PendingWrite {
             && self.key.entity() == next.key.entity()
             && self.kind == next.kind
             && self.gate == next.gate
-            && self.row.members() == next.row.members()
+            && self.row.fields() == next.row.fields()
     }
 }
 
@@ -674,7 +674,7 @@ enum Join {
     /// write buffered since follows, or destroys all of the coverage that
     /// insertion opens, which cancels that insertion.
     CancelOpening(usize),
-    /// Its stated members fold over the pending write's.
+    /// Its stated fields fold over the pending write's.
     Overlay(usize),
     /// It deletes an object whose update is pending, in that update's place.
     Supersede(usize),
@@ -1056,11 +1056,11 @@ impl UnitOfWork {
     /// Judges an insertion of `payload` into `entity` over the Valid-Time
     /// window `[valid_from, until)`: its target, then that window, then the
     /// row it opens, a key its key sequence allocates named among its
-    /// members.
+    /// fields.
     pub(crate) fn open(
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
-        payload: impl FnOnce() -> AuthoredMembers,
+        payload: impl FnOnce() -> AuthoredFields,
     ) -> Result<Opening, Error> {
         writable(entity)?;
         write_target(entity)?;
@@ -1112,7 +1112,7 @@ impl UnitOfWork {
             key,
             kind: WriteKind::Insert,
             gate: None,
-            row: row.clone().without(|member| !written.contains(member)),
+            row: row.clone().without(|field| !written.contains(field)),
             authority: WriteAuthority::InsertionAuthorized(authority, None),
             opens: lineage,
             authorized_by_insertion: false,
@@ -1432,7 +1432,7 @@ impl UnitOfWork {
                 let stated = authority.version();
                 let stored = stored.and_then(|row| {
                     entity
-                        .version_member()
+                        .version_field()
                         .and_then(|version| row.get(version))
                         .and_then(Version::of)
                 });
@@ -1540,7 +1540,7 @@ impl UnitOfWork {
             }
             Origin::Inserted(_) => Err(consumed()),
         }?;
-        let authority = match (entity.version_member(), source.origin) {
+        let authority = match (entity.version_field(), source.origin) {
             (None, Origin::Inserted(authority)) => {
                 WriteAuthority::InsertionAuthorized(authority, None)
             }
@@ -1887,13 +1887,13 @@ impl UnitOfWork {
     }
 }
 
-/// The member a write of an existing row of `entity` gates on under
-/// `preference`, where its strategy gates: the version member, or a
+/// The field a write of an existing row of `entity` gates on under
+/// `preference`, where its strategy gates: the version field, or a
 /// temporal entity's Transaction-Time start.
-fn gate(entity: EntityMetadata<'_>, preference: Concurrency) -> Option<MemberPosition> {
+fn gate(entity: EntityMetadata<'_>, preference: Concurrency) -> Option<FieldPosition> {
     match entity.version_source() {
-        VersionSource::Explicit(member) | VersionSource::TransactionTime(member) => {
-            entity.gates(preference).then_some(member)
+        VersionSource::Explicit(field) | VersionSource::TransactionTime(field) => {
+            entity.gates(preference).then_some(field)
         }
         VersionSource::Unversioned => None,
     }
@@ -1918,7 +1918,7 @@ fn pinned(entity: EntityMetadata<'_>, pin: Option<TemporalPin>) -> Result<(), Er
 }
 
 /// What a judged write of an existing object asks of it: the change it
-/// makes, what it does to the object, which states the members it assigns
+/// makes, what it does to the object, which states the fields it assigns
 /// beside the object's key, and the Valid-Time window it does it over.
 #[derive(Debug)]
 pub struct KeyedChange {
@@ -1930,7 +1930,7 @@ pub struct KeyedChange {
 /// Judges a write of the object of `entity` that `key` names against the
 /// model alone. It holds no read, buffer or port, so it issues no statement.
 /// It judges first whether the target admits a write, a read-only family
-/// admitting none, then the key, then the payload's subtype shape and member
+/// admitting none, then the key, then the payload's subtype shape and field
 /// names before any of its values. Every write of an existing object the
 /// unit of work prepares crosses this judgment. Answers what the write asks,
 /// or `None` for an amendment that assigns nothing.
@@ -2027,7 +2027,7 @@ fn conditioned(
     let key = address(entity, key)?;
     let temporal = entity.temporality() != Temporality::Nontemporal;
     let why = match revision {
-        StatedRevision::Version(_) if entity.version_member().is_some() => return Ok(key),
+        StatedRevision::Version(_) if entity.version_field().is_some() => return Ok(key),
         StatedRevision::TxStart(_) if temporal => return Ok(key),
         StatedRevision::Version(_) if temporal => {
             "has no version a caller could state: a stated target of a temporal object states \
@@ -2060,22 +2060,22 @@ fn writable(entity: EntityMetadata<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Judges a write of `members` to `entity` under its family's write
+/// Judges a write of `fields` to `entity` under its family's write
 /// protocol: their names, whether their author named or positioned them,
 /// with `key` beside them where the write states its key apart from them.
 fn family_judged(
     entity: EntityMetadata<'_>,
-    members: Option<&AuthoredMembers>,
+    fields: Option<&AuthoredFields>,
     key: Option<&str>,
 ) -> Result<(), Error> {
-    let names: Option<Vec<&str>> = members.map(|members| {
-        let authored: Vec<&str> = match members {
-            AuthoredMembers::ByPosition(members) => members
+    let names: Option<Vec<&str>> = fields.map(|fields| {
+        let authored: Vec<&str> = match fields {
+            AuthoredFields::ByPosition(fields) => fields
                 .iter()
-                .map(|&(member, _)| entity.member(member).name())
+                .map(|&(field, _)| entity.field(field).name())
                 .collect(),
-            AuthoredMembers::ByName(members) => {
-                members.iter().map(|(name, _)| name.as_str()).collect()
+            AuthoredFields::ByName(fields) => {
+                fields.iter().map(|(name, _)| name.as_str()).collect()
             }
         };
         authored.into_iter().chain(key).collect()

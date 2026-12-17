@@ -1,5 +1,5 @@
 //! The Neutral Wire Codec: a serialized literal decoded by the Neutral Type a
-//! member declares, and every managed value's one canonical spelling.
+//! field declares, and every managed value's one canonical spelling.
 
 use std::fmt;
 
@@ -12,7 +12,7 @@ mod number;
 pub use number::LiteralNumber;
 
 /// A document's serialized literal: a non-null string, number or boolean,
-/// not yet typed by the member it is compared with.
+/// not yet typed by the field it is compared with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     Boolean(bool),
@@ -50,7 +50,7 @@ impl fmt::Display for LiteralRefusal {
 }
 
 impl Literal {
-    /// The managed value the literal denotes at a member declared
+    /// The managed value the literal denotes at a field declared
     /// `declared`.
     ///
     /// # Errors

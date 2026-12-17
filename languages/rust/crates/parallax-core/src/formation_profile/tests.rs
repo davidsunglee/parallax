@@ -238,7 +238,7 @@ fn each_entity_holds_the_references_its_many_side_or_non_key_side_forms_and_a_sh
             .iter()
             .map(|reference| {
                 (
-                    entity.member(reference.member).name().to_owned(),
+                    entity.field(reference.field).name().to_owned(),
                     model.entity_by_id(reference.target).identity().clone(),
                 )
             })
@@ -247,7 +247,7 @@ fn each_entity_holds_the_references_its_many_side_or_non_key_side_forms_and_a_sh
     let held = |pairs: &[(&str, EntityIdentity)]| {
         pairs
             .iter()
-            .map(|(member, target)| ((*member).to_owned(), target.clone()))
+            .map(|(field, target)| ((*field).to_owned(), target.clone()))
             .collect::<Vec<_>>()
     };
     assert_eq!(

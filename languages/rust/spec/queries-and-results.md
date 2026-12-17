@@ -32,7 +32,7 @@ core's names:
 
 | Type | What it is | Core's term |
 |---|---|---|
-| `OrderFields<S = Order>` | Generated. What every query closure receives: attributes as fields, relationships as methods | The entity's members |
+| `OrderFields<S = Order>` | Generated. What every query closure receives: attributes as fields, relationships as methods | The entity's fields |
 | `OrderPaths<S = Order>` | Generated. The relationships alone, which a to-many token offers | The entity's relationships |
 | `ToOne<S, T>`, `ToMany<S, T>` | What a relationship method returns, by its cardinality | Relationship |
 | `Scope<'s, T>` | What a relationship's closure receives: `T`'s fields, building predicates of the scope `Bound<'s, T>` that closure binds | A bound scope |
@@ -43,9 +43,9 @@ core's names:
 
 - Operators are methods on a field token: `eq`, `ne`, `lt`, `le`, `gt`, `ge`,
   `between(low, high)`, `is_in` and `not_in`, and `is_null` and `is_not_null`
-  on optional members only. An operand is whatever the member's type accepts
+  on optional fields only. An operand is whatever the field's type accepts
   ([Rust binding](rust.md#what-every-public-type-promises)).
-- A string member, optional or not, adds `like` and `not_like`, which take an
+- A string field, optional or not, adds `like` and `not_like`, which take an
   SQL pattern, and `starts_with`, `ends_with` and `contains`, which take plain
   text. `.ignoring_case()` offers the same five, matching without regard to
   case: `c.email.ignoring_case().ends_with(domain)`.
@@ -109,10 +109,10 @@ let dogs: NodeList<Dog> = owner.view(|o| o.pets().narrow::<Dog>())?;
   never changes the result's type. On a to-one target's tokens the test is
   path-targeted, so a missing target fails it. The closure binds a scope of its
   own, as a relationship's does.
-- A family member's member tokens take a second parameter, the position they
+- A family member's field tokens take a second parameter, the position they
   stand at: `AnimalFields<S = Animal, P = Animal>`. A subtype's tokens embed
   their parent's at the subtype's own position, so `d.animal` on `DogFields`
-  is an `AnimalFields<S, Dog>`: it reaches every inherited member, and its
+  is an `AnimalFields<S, Dog>`: it reaches every inherited field, and its
   `is_a` names `Dog` or one of its subtypes, never a sibling such as `Cat`.
 - `.narrow::<T>()` on a relationship's token reaches the targets that are a `T`
   alone. A to-one's tokens past it read the narrowed target, and a to-many's
@@ -296,15 +296,15 @@ Wire uses the same verbs, with the representation in the type: a Wire query
 passed to `find`, `page` or `stream` returns `Snapshot<Wire>`,
 `SnapshotPage<Wire>` or `SnapshotStream<Wire>`, whose elements are
 `Node<Wire>`. A Wire query has no generated type to start from, so it starts
-from the entity's name, `Wire::query("sales.Order")`, and names a member as a
+from the entity's name, `Wire::query("sales.Order")`, and names a field as a
 string, `Wire::query("sales.Order").eq("id", 42_i64)`. `TypedQuery<T>` and
 `WireQuery` are the two forms of the trait `parallax::Query`, which every read
 takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
-reads an attribute, and `member` and `iter` also reach the included
-relationships, as `WireMember::Value`, `Object` or `List`. An As-Of Axis's
-endpoint is a `WireMember::TemporalBound`, a start always `At(instant)`, which
+reads an attribute, and `field` and `iter` also reach the included
+relationships, as `WireField::Value`, `ToOne` or `ToMany`. An As-Of Axis's
+endpoint is a `WireField::TemporalBound`, a start always `At(instant)`, which
 `temporal_bound` reads and `get` does not; it serializes as its instant or
 `infinity`. A `Node<Wire>`'s `temporal_pin()` answers an `Option`, none for a
 nontemporal entity. The Wire value of

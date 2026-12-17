@@ -1,4 +1,4 @@
-/// A member's canonical name from its Rust name: each underscore is removed
+/// A field's canonical name from its Rust name: each underscore is removed
 /// and the character after it capitalized.
 pub(crate) fn canonical_name(rust_name: &str) -> String {
     rust_name

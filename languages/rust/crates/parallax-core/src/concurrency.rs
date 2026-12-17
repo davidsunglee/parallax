@@ -3,7 +3,7 @@
 //! strategy it takes under a transaction's preference.
 
 use crate::model::{
-    Accepted, AttributeMetadata, CandidateDomainModel, EntityMetadata, Issue, MemberPosition,
+    Accepted, AttributeMetadata, CandidateDomainModel, EntityMetadata, FieldPosition, Issue,
     ModelLocation, TemporalDimension, issue_codes,
 };
 
@@ -48,11 +48,11 @@ pub(crate) fn validate(candidate: &CandidateDomainModel) -> Vec<Issue<Concurrenc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionSource {
     Unversioned,
-    /// The explicit version member.
-    Explicit(MemberPosition),
-    /// The Transaction-Time start member its family root's axis derives:
+    /// The explicit version field.
+    Explicit(FieldPosition),
+    /// The Transaction-Time start field its family root's axis derives:
     /// each milestone's own start versions it.
-    TransactionTime(MemberPosition),
+    TransactionTime(FieldPosition),
 }
 
 /// Every entity's version source, by entity.
@@ -70,10 +70,10 @@ pub(crate) fn compile(candidate: &CandidateDomainModel) -> ConcurrencyFacet {
                 let explicit = entity
                     .attributes()
                     .position(|attribute| attribute.optimistic_locking())
-                    .map(|position| VersionSource::Explicit(MemberPosition::new(position)));
+                    .map(|position| VersionSource::Explicit(FieldPosition::new(position)));
                 let transaction_time = || {
                     let axis = entity.as_of_axis(TemporalDimension::TransactionTime)?;
-                    let start = entity.member_named(axis.start().name())?;
+                    let start = entity.field_named(axis.start().name())?;
                     Some(VersionSource::TransactionTime(start))
                 };
                 explicit
@@ -89,9 +89,9 @@ impl EntityMetadata<'_, Accepted> {
         self.facets().concurrency.version_sources[self.id().index()]
     }
 
-    /// The member that versions the entity's rows explicitly, if it has one.
+    /// The field that versions the entity's rows explicitly, if it has one.
     #[must_use]
-    pub fn version_member(&self) -> Option<MemberPosition> {
+    pub fn version_field(&self) -> Option<FieldPosition> {
         match self.version_source() {
             VersionSource::Explicit(version) => Some(version),
             VersionSource::Unversioned | VersionSource::TransactionTime(_) => None,

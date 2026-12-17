@@ -174,7 +174,7 @@ fn found(issues: &ModelIssues) -> Vec<(String, &str, Vec<String>)> {
 }
 
 #[test]
-fn a_typed_model_matches_its_descriptor_with_inherited_and_renamed_join_members() {
+fn a_typed_model_matches_its_descriptor_with_inherited_and_renamed_join_fields() {
     let compiled = compiled();
     let shared = from_yaml(SHARED_YAML).unwrap();
     check_drift(&compiled, &shared).unwrap();
@@ -477,7 +477,7 @@ pub struct RackReturn {
 }
 
 #[test]
-fn a_member_of_the_wrong_kind_reaches_resolution() {
+fn a_field_of_the_wrong_kind_reaches_resolution() {
     let issues = formation_issues(
         TypedModel::builder()
             .entity::<Shelf>()
@@ -780,7 +780,7 @@ entities:
 }
 
 #[test]
-fn a_relationship_shares_the_member_namespace_and_the_rendered_keys() {
+fn a_relationship_shares_the_field_namespace_and_the_rendered_keys() {
     assert_eq!(
         refused(
             "\
@@ -1114,7 +1114,7 @@ pub struct Holder {
 }
 
 #[test]
-fn a_hidden_inherited_member_is_named_through_the_parent_token() {
+fn a_hidden_inherited_field_is_named_through_the_parent_token() {
     let typed = TypedModel::builder()
         .entity::<Ledger>()
         .entity::<CompanyLedger>()
@@ -1179,7 +1179,7 @@ entities:
 }
 
 #[test]
-fn an_entity_on_a_parent_cycle_has_only_its_own_members_at_every_reference() {
+fn an_entity_on_a_parent_cycle_has_only_its_own_fields_at_every_reference() {
     assert_eq!(
         refused(&cyclic_family(
             "    relationships:
@@ -1223,7 +1223,7 @@ fn an_entity_on_a_parent_cycle_has_only_its_own_members_at_every_reference() {
 }
 
 #[test]
-fn a_cycle_through_either_declaration_of_a_repeated_parent_leaves_its_subtype_its_own_members() {
+fn a_cycle_through_either_declaration_of_a_repeated_parent_leaves_its_subtype_its_own_fields() {
     let cyclic_root = "
   - name: Root
     inheritance: {role: abstract-subtype, parent: Branch}

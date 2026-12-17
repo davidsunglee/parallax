@@ -9,16 +9,16 @@ use super::text::{FamilyTags, family_tags, table_reference};
 use super::{Address, Assigned, Placeholder, Rows, StatementTemplate, WriteInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
-use crate::model::{DomainModel, EntityMetadata, MemberPosition, TemporalDimension};
+use crate::model::{DomainModel, EntityMetadata, FieldPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
-use crate::temporal_read::{axis_members, is_endpoint};
-use crate::value::{MemberMask, Value};
+use crate::temporal_read::{axis_fields, is_endpoint};
+use crate::value::{FieldMask, Value};
 
-/// The kind of write a statement makes, the members it writes, and the rows
+/// The kind of write a statement makes, the fields it writes, and the rows
 /// it opens or addresses.
 #[derive(Clone, Copy)]
 pub(super) enum Write<'s> {
-    Insert(&'s MemberMask, Rows),
+    Insert(&'s FieldMask, Rows),
     Update(&'s Assigned, Address),
     Delete(Address),
 }
@@ -31,11 +31,11 @@ enum Form {
     Array,
 }
 
-/// What a written column holds: a member's value, or the tag of the
+/// What a written column holds: a field's value, or the tag of the
 /// concrete subtype whose rows share its family's table.
 #[derive(Clone, Copy)]
 enum Cell<'c> {
-    Member(MemberPosition),
+    Field(FieldPosition),
     Tag(&'c Value),
 }
 
@@ -45,17 +45,17 @@ struct WrittenColumns<'c>(Vec<(Cow<'c, str>, Cell<'c>)>);
 
 impl<'c> WrittenColumns<'c> {
     fn keys(entity: EntityMetadata<'c>, dialect: &Dialect) -> Self {
-        Self::of(entity, dialect, |member| {
-            entity.member(member).is_primary_key()
+        Self::of(entity, dialect, |field| {
+            entity.field(field).is_primary_key()
         })
     }
 
-    /// The columns `entity`'s mapping stores the members `written` names in,
+    /// The columns `entity`'s mapping stores the fields `written` names in,
     /// in table order.
     fn of(
         entity: EntityMetadata<'c>,
         dialect: &Dialect,
-        written: impl Fn(MemberPosition) -> bool,
+        written: impl Fn(FieldPosition) -> bool,
     ) -> Self {
         Self::tagged(entity, dialect, written, None)
     }
@@ -65,7 +65,7 @@ impl<'c> WrittenColumns<'c> {
     fn tagged(
         entity: EntityMetadata<'c>,
         dialect: &Dialect,
-        written: impl Fn(MemberPosition) -> bool,
+        written: impl Fn(FieldPosition) -> bool,
         guard: Option<FamilyTags<'c>>,
     ) -> Self {
         #[expect(clippy::expect_used, reason = "only a row-owning entity is written")]
@@ -74,9 +74,9 @@ impl<'c> WrittenColumns<'c> {
             .expect("a write addresses a row-owning entity");
         let table = mapping.table();
         let mut columns: Vec<_> = mapping
-            .stored_members()
-            .filter(|&(member, _)| written(member))
-            .map(|(member, column)| (column.index(), table.column(column), Cell::Member(member)))
+            .stored_fields()
+            .filter(|&(field, _)| written(field))
+            .map(|(field, column)| (column.index(), table.column(column), Cell::Field(field)))
             .collect();
         if let Some(guard) = guard {
             let place = columns.partition_point(|&(position, _, _)| position < guard.position);
@@ -120,35 +120,35 @@ impl<'c> WrittenColumns<'c> {
         self.0.len()
     }
 
-    /// Each column's parameter in `form`, cast to its member's type where it
-    /// is an array, its placeholder binding what `input` says for its member
+    /// Each column's parameter in `form`, cast to its field's type where it
+    /// is an array, its placeholder binding what `input` says for its field
     /// pushed onto `placeholders`.
     fn parameters(
         &self,
         (entity, dialect): (EntityMetadata<'_>, &Dialect),
         form: Form,
-        input: impl Fn(MemberPosition) -> WriteInput,
+        input: impl Fn(FieldPosition) -> WriteInput,
         placeholders: &mut Vec<Placeholder<WriteInput>>,
     ) -> Vec<String> {
         self.0
             .iter()
             .map(|&(_, cell)| match (form, cell) {
-                (Form::Scalar, Cell::Member(member)) => {
-                    placeholders.push(Placeholder::Scalar(input(member)));
+                (Form::Scalar, Cell::Field(field)) => {
+                    placeholders.push(Placeholder::Scalar(input(field)));
                     "?".to_owned()
                 }
                 (Form::Scalar, Cell::Tag(tag)) => {
                     placeholders.push(Placeholder::Fixed(tag.clone()));
                     "?".to_owned()
                 }
-                (Form::Array, Cell::Member(member)) => {
-                    let element = entity.member(member).neutral_type();
-                    placeholders.push(Placeholder::Array(element, input(member)));
+                (Form::Array, Cell::Field(field)) => {
+                    let element = entity.field(field).neutral_type();
+                    placeholders.push(Placeholder::Array(element, input(field)));
                     dialect.array_parameter(element)
                 }
                 (Form::Array, Cell::Tag(tag)) => {
                     #[expect(clippy::expect_used, reason = "an accepted entity has a key")]
-                    let key = entity.key_members().next().expect("an entity has a key");
+                    let key = entity.key_fields().next().expect("an entity has a key");
                     let element = NeutralType::String;
                     placeholders.push(Placeholder::Repeated(element, tag.clone(), input(key)));
                     dialect.array_parameter(element)
@@ -198,10 +198,10 @@ pub(super) fn render_write(
             let written = WrittenColumns::tagged(
                 entity,
                 dialect,
-                |member| {
-                    entity.member(member).is_primary_key()
-                        || stated.contains(member)
-                        || is_endpoint(entity, member)
+                |field| {
+                    entity.field(field).is_primary_key()
+                        || stated.contains(field)
+                        || is_endpoint(entity, field)
                 },
                 family_tags(entity),
             );
@@ -212,7 +212,7 @@ pub(super) fn render_write(
             let parameters = written.parameters(
                 (entity, dialect),
                 form,
-                WriteInput::Member,
+                WriteInput::Field,
                 &mut placeholders,
             );
             let source = match rows {
@@ -225,17 +225,17 @@ pub(super) fn render_write(
             let assignments = match assigned {
                 Assigned::Values(stated) => {
                     let written =
-                        WrittenColumns::of(entity, dialect, |member| stated.contains(member));
+                        WrittenColumns::of(entity, dialect, |field| stated.contains(field));
                     let parameters = written.parameters(
                         (entity, dialect),
                         Form::Scalar,
-                        WriteInput::Member,
+                        WriteInput::Field,
                         &mut placeholders,
                     );
                     written.pairs(&parameters, ", ")
                 }
                 Assigned::Itself(kept) => {
-                    WrittenColumns::of(entity, dialect, |member| kept.contains(member)).kept("")
+                    WrittenColumns::of(entity, dialect, |field| kept.contains(field)).kept("")
                 }
             };
             let addressed = render_address(target, (entity, dialect), &mut placeholders);
@@ -260,7 +260,7 @@ fn render_address(
     let keys = WrittenColumns::keys(entity, dialect);
     let tag = WrittenColumns::guard(dialect, family_tags(entity));
     let scalar = |columns: &WrittenColumns<'_>,
-                  input: &dyn Fn(MemberPosition) -> WriteInput,
+                  input: &dyn Fn(FieldPosition) -> WriteInput,
                   placeholders: &mut Vec<Placeholder<WriteInput>>| {
         let parameters = columns.parameters((entity, dialect), Form::Scalar, input, placeholders);
         (!parameters.is_empty()).then(|| columns.pairs(&parameters, " and "))
@@ -271,27 +271,27 @@ fn render_address(
             let arrays = keys.parameters(
                 (entity, dialect),
                 Form::Array,
-                WriteInput::Member,
+                WriteInput::Field,
                 placeholders,
             );
             return std::iter::once(format!("{} = any({})", keys.names(), arrays.join(", ")))
-                .chain(scalar(&tag, &WriteInput::Member, placeholders))
+                .chain(scalar(&tag, &WriteInput::Field, placeholders))
                 .collect::<Vec<_>>()
                 .join(" and ");
         }
     };
     let gated = gate.map_or(WrittenColumns(Vec::new()), |gate| {
-        WrittenColumns::of(entity, dialect, |member| member == gate)
+        WrittenColumns::of(entity, dialect, |field| field == gate)
     });
     let milestone = matches!(target, Address::Milestone { .. });
     let mut compared: Vec<String> = [
-        scalar(&keys, &WriteInput::Member, placeholders),
-        scalar(&tag, &WriteInput::Member, placeholders),
+        scalar(&keys, &WriteInput::Field, placeholders),
+        scalar(&tag, &WriteInput::Field, placeholders),
         milestone
             .then(|| {
                 scalar(
                     &valid_end(entity, dialect),
-                    &WriteInput::Member,
+                    &WriteInput::Field,
                     placeholders,
                 )
             })
@@ -314,19 +314,19 @@ fn render_address(
 /// which a milestone's address compares with the end it starts from; no
 /// column on an entity without Valid Time.
 fn valid_end<'e>(entity: EntityMetadata<'e>, dialect: &Dialect) -> WrittenColumns<'e> {
-    let end = axis_members(entity)
+    let end = axis_fields(entity)
         .find(|axis| axis.dimension == TemporalDimension::ValidTime)
         .map(|axis| axis.end);
-    WrittenColumns::of(entity, dialect, |member| Some(member) == end)
+    WrittenColumns::of(entity, dialect, |field| Some(field) == end)
 }
 
 /// The column holding the Transaction-Time end of `entity`'s milestones,
 /// quoted, which every current milestone's address names open.
 fn transaction_end<'e>(entity: EntityMetadata<'e>, dialect: &Dialect) -> Cow<'e, str> {
-    let end = axis_members(entity)
+    let end = axis_fields(entity)
         .find(|axis| axis.dimension == TemporalDimension::TransactionTime)
         .map(|axis| axis.end);
-    let mut ends = WrittenColumns::of(entity, dialect, |member| Some(member) == end).0;
+    let mut ends = WrittenColumns::of(entity, dialect, |field| Some(field) == end).0;
     ends.pop().map_or(Cow::Borrowed(""), |(column, _)| column)
 }
 
@@ -346,7 +346,7 @@ pub(super) fn render_grouped(
     entity: EntityMetadata<'_>,
     binding: &ResolvedBinding,
     assigned: Option<&Assigned>,
-    (gate, milestone): (Option<MemberPosition>, bool),
+    (gate, milestone): (Option<FieldPosition>, bool),
 ) -> StatementTemplate {
     let dialect = binding.dialect();
     let table = table_reference(model, entity, binding);
@@ -357,11 +357,11 @@ pub(super) fn render_grouped(
         WrittenColumns(Vec::new())
     };
     let gated = gate.map_or(WrittenColumns(Vec::new()), |gate| {
-        WrittenColumns::of(entity, dialect, |member| member == gate)
+        WrittenColumns::of(entity, dialect, |field| field == gate)
     });
     let valued = match assigned {
         Some(Assigned::Values(stated)) => {
-            WrittenColumns::of(entity, dialect, |member| stated.contains(member))
+            WrittenColumns::of(entity, dialect, |field| stated.contains(field))
         }
         Some(Assigned::Itself(_)) | None => WrittenColumns(Vec::new()),
     };
@@ -370,13 +370,13 @@ pub(super) fn render_grouped(
         keys.parameters(
             (entity, dialect),
             Form::Array,
-            WriteInput::Member,
+            WriteInput::Field,
             &mut placeholders,
         ),
         ends.parameters(
             (entity, dialect),
             Form::Array,
-            WriteInput::Member,
+            WriteInput::Field,
             &mut placeholders,
         ),
         gated.parameters(
@@ -388,7 +388,7 @@ pub(super) fn render_grouped(
         valued.parameters(
             (entity, dialect),
             Form::Array,
-            WriteInput::Member,
+            WriteInput::Field,
             &mut placeholders,
         ),
     ]
@@ -414,7 +414,7 @@ pub(super) fn render_grouped(
     let guarded = tag.parameters(
         (entity, dialect),
         Form::Scalar,
-        WriteInput::Member,
+        WriteInput::Field,
         &mut placeholders,
     );
     for (column, parameter) in tag.0.iter().map(|(column, _)| column).zip(&guarded) {
@@ -465,11 +465,11 @@ fn grouped_assignments(
                 .0
                 .iter()
                 .enumerate()
-                .map(|(index, (column, member))| {
-                    (format!("{column} = v.c{}", first + index), member)
+                .map(|(index, (column, field))| {
+                    (format!("{column} = v.c{}", first + index), field)
                 })
                 .partition(|(_, cell)| {
-                    matches!(cell, Cell::Member(member) if entity.version_member() == Some(*member))
+                    matches!(cell, Cell::Field(field) if entity.version_field() == Some(*field))
                 });
             Some(
                 rest.into_iter()
@@ -480,7 +480,7 @@ fn grouped_assignments(
             )
         }
         Assigned::Itself(kept) => {
-            Some(WrittenColumns::of(entity, dialect, |member| kept.contains(member)).kept("t."))
+            Some(WrittenColumns::of(entity, dialect, |field| kept.contains(field)).kept("t."))
         }
     }
 }

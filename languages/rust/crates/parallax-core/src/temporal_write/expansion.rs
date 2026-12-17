@@ -3,12 +3,12 @@
 //! opens.
 
 use crate::error::{Error, ErrorKind, TemporalConflict};
-use crate::model::{EntityMetadata, MemberPosition, TemporalDimension};
+use crate::model::{EntityMetadata, FieldPosition, TemporalDimension};
 use crate::planned_step::{
     Derivation, MilestoneStep, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite,
     Shortfall, WriteEffects,
 };
-use crate::temporal_read::{TemporalBound, TemporalInterval, TemporalIntervals, axis_members};
+use crate::temporal_read::{TemporalBound, TemporalInterval, TemporalIntervals, axis_fields};
 use crate::value::{EntityRow, ObjectKey};
 use crate::value_types::Timestamp;
 
@@ -35,13 +35,13 @@ fn stamped(row: EntityRow, valid: Option<TemporalInterval>, instant: Timestamp) 
 
 /// One object's composed temporal write, settled before any predecessor is
 /// in hand: the object, what its writes do to its coverage, the
-/// Transaction-Time start member its closes gate on where its strategy
+/// Transaction-Time start field its closes gate on where its strategy
 /// gates, and the attempt's Transaction Instant, read only where the write
 /// closes or opens a milestone.
 pub(crate) struct TemporalWrite<'w> {
     pub(crate) key: &'w ObjectKey,
     pub(crate) transform: &'w CoverageTransform,
-    pub(crate) gate: Option<MemberPosition>,
+    pub(crate) gate: Option<FieldPosition>,
     pub(crate) instant: &'w dyn Fn() -> Timestamp,
 }
 
@@ -229,9 +229,9 @@ pub(crate) fn expand(
         });
     }
     let keyed: EntityRow = entity
-        .key_members()
+        .key_fields()
         .zip(write.key.values())
-        .map(|(member, value)| (member, value.clone()))
+        .map(|(field, value)| (field, value.clone()))
         .collect();
     produced.extend(gaps.iter().map(|&(gap, state)| Produced {
         row: piece(
@@ -297,7 +297,7 @@ fn disposition<'t>(
 
 /// Whether `successors` leave the milestone stored as `row` over
 /// `coverage` as it was: together they cover all of it, each meeting the
-/// next, and each member one assigns already holds its value there.
+/// next, and each field one assigns already holds its value there.
 fn unchanged(
     row: &EntityRow,
     coverage: Option<TemporalInterval>,
@@ -320,7 +320,7 @@ fn unchanged(
             successor.assigned.is_none_or(|assigned| {
                 assigned
                     .present()
-                    .all(|(member, value)| row.get(member) == Some(value))
+                    .all(|(field, value)| row.get(field) == Some(value))
             })
         })
 }
@@ -356,10 +356,10 @@ fn realized(
         .map(|run| {
             let parts = run
                 .iter()
-                .filter_map(|member| member.reached.map(|index| (index, member.valid())))
+                .filter_map(|field| field.reached.map(|index| (index, field.valid())))
                 .collect();
             let start = run[0].valid().map(|valid| valid.start());
-            let gap = run.iter().all(|member| member.gap);
+            let gap = run.iter().all(|field| field.gap);
             let edge = run.into_iter().last().unwrap_or_else(|| unreachable!());
             let row = merged(edge.row, start);
             let kept = edge.reached.filter(|_| edge.keeps);
@@ -388,13 +388,13 @@ fn merged(row: EntityRow, start: Option<Timestamp>) -> EntityRow {
 }
 
 /// What revising the attempt's own row stored as `own` in place into
-/// `into` assigns: each member whose value differs, and the Valid-Time
+/// `into` assigns: each field whose value differs, and the Valid-Time
 /// start where it moves; none where nothing does.
 fn revision(own: &EntityRow, into: &EntityRow) -> Option<(EntityRow, Option<TemporalIntervals>)> {
     let assigned: EntityRow = into
         .present()
-        .filter(|&(member, value)| own.get(member) != Some(value))
-        .map(|(member, value)| (member, value.clone()))
+        .filter(|&(field, value)| own.get(field) != Some(value))
+        .map(|(field, value)| (field, value.clone()))
         .collect();
     let valid_start = |row: &EntityRow| {
         row.intervals()
@@ -414,7 +414,7 @@ fn settled(
     reached: &[Reached<'_>],
     left: &[Left],
 ) -> Result<SettledWrite, Error> {
-    let axis = |dimension| axis_members(entity).find(|axis| axis.dimension == dimension);
+    let axis = |dimension| axis_fields(entity).find(|axis| axis.dimension == dimension);
     let transaction = TemporalDimension::TransactionTime;
     let tx_end = axis(transaction).unwrap_or_else(|| unreachable!()).end;
     let valid_start = axis(TemporalDimension::ValidTime).map(|axis| axis.start);

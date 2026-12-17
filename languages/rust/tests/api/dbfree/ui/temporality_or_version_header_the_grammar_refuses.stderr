@@ -28,13 +28,13 @@ error: this name is empty
 32 | #[parallax(table = "e", optimistic_locking(version: i64, column = ""))]
    |                                                                   ^^
 
-error: `Version` is not a member name: it begins with a lowercase letter and continues with letters, digits and underscores
+error: `Version` is not a field name: it begins with a lowercase letter and continues with letters, digits and underscores
   --> ui/temporality_or_version_header_the_grammar_refuses.rs:39:65
    |
 39 | #[parallax(table = "f", optimistic_locking(version: i64, name = "Version"))]
    |                                                                 ^^^^^^^^^
 
-error: another member already has the canonical name `id`
+error: another field already has the canonical name `id`
   --> ui/temporality_or_version_header_the_grammar_refuses.rs:46:44
    |
 46 | #[parallax(table = "g", optimistic_locking(id: i64))]
