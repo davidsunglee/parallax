@@ -26,7 +26,7 @@ use parallax::{
 use parallax_core::{Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
-use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value};
+use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, parse_json};
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
@@ -71,10 +71,21 @@ impl Emission {
                     Bind::Native(_) => {
                         unreachable!("only stored data outside conforming DDL binds undecoded")
                     }
+                    Bind::Json(text) => document(text.as_deref()),
+                    Bind::JsonArray(texts) => JsonValue::Sequence(
+                        texts.iter().map(|text| document(text.as_deref())).collect(),
+                    ),
                 })
                 .collect(),
         }
     }
+}
+
+/// A document bind as the JSON it carries, null for SQL NULL.
+fn document(text: Option<&str>) -> JsonValue {
+    text.map_or(JsonValue::Null, |text| {
+        parse_json(text).unwrap_or_else(|_| unreachable!("a document binds JSON text"))
+    })
 }
 
 /// What a run observed: the statements it presented, and the observations

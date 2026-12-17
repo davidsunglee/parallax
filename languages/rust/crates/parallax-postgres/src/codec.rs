@@ -53,6 +53,8 @@ pub(crate) enum Parameter<'v> {
     TemporalBound(TemporalBound),
     TemporalBounds(&'v [TemporalBound]),
     Native(&'v NativeCell),
+    Json(Option<&'v str>),
+    JsonArray(&'v [Option<String>]),
 }
 
 impl<'v> Parameter<'v> {
@@ -63,6 +65,8 @@ impl<'v> Parameter<'v> {
             Bind::TemporalBound(bound) => Self::TemporalBound(*bound),
             Bind::TemporalBounds(bounds) => Self::TemporalBounds(bounds),
             Bind::Native(cell) => Self::Native(cell),
+            Bind::Json(text) => Self::Json(text.as_deref()),
+            Bind::JsonArray(texts) => Self::JsonArray(texts),
         }
     }
 }
@@ -85,6 +89,12 @@ impl ToSql for Parameter<'_> {
                 })
             }
             Self::Native(cell) => binary::put_native(cell, ty, out),
+            Self::Json(text) => binary::put_json(text, ty, out),
+            Self::JsonArray(texts) => {
+                binary::put_array(&Type::JSONB, texts, ty, out, |text, ty, out| {
+                    binary::put_json(text.as_deref(), ty, out)
+                })
+            }
         }
     }
 
@@ -198,6 +208,13 @@ impl ResultSetRow for Row {
             .try_get::<_, Option<Cell<TemporalBound>>>(column)
             .map(|cell| cell.map(|Cell(bound)| bound))
             .map_err(|error| CellError::new(column, NeutralType::Timestamp, error.to_string()))
+    }
+
+    fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
+        self.0
+            .try_get::<_, Option<binary::Json<'_>>>(column)
+            .map(|cell| cell.and_then(|binary::Json(text)| text))
+            .map_err(|error| CellError::new(column, NeutralType::String, error.to_string()))
     }
 
     fn native(&self, column: usize) -> Option<NativeCell> {
