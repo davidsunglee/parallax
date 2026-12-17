@@ -113,9 +113,8 @@ impl<'f> FetchedRow<'f> {
             self.shared = Some(self.shared_values(shared)?);
         }
         let values = self.shared.as_mut().unwrap_or_else(|| unreachable!());
-        Ok(values[index]
-            .take()
-            .unwrap_or_else(|| unreachable!("each field of a row is read once")))
+        let value = values[index].take();
+        Ok(value.unwrap_or_else(|| unreachable!("each field is read once")))
     }
 
     /// The value of each of `shared`'s fields the row's shared document
@@ -183,9 +182,8 @@ impl<'f> FetchedRow<'f> {
         key: Option<Arc<[Value]>>,
         finding: Finding,
     ) -> (FieldPosition, StoredDataIssue) {
-        let (first, below) = finding.path.split_first().unwrap_or_else(|| {
-            unreachable!("a shared document's finding is below one of its fields")
-        });
+        // A shared document's finding is below one of its fields.
+        let (first, below) = finding.path.split_first().unwrap_or_else(|| unreachable!());
         let index = shape
             .fields()
             .iter()

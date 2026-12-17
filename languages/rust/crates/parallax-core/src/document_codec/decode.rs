@@ -69,15 +69,13 @@ pub(super) fn shared(shape: &DocumentShape, text: &str) -> Option<Result<Documen
 pub(crate) fn member<'t>(text: &'t str, key: &str) -> Option<&'t str> {
     let mut scanner = Scanner::new(text);
     let mut found = None;
-    scanner
-        .members(|name, scanner| {
-            let value = scanner.skip_value();
-            if name == key {
-                found = Some(value);
-            }
-        })
-        .ok()?;
-    found
+    let walked = scanner.members(|name, scanner| {
+        let value = scanner.skip_value();
+        if name == key {
+            found = Some(value);
+        }
+    });
+    walked.ok().and(found)
 }
 
 /// One decoding's findings, and the path of the position it reads, each

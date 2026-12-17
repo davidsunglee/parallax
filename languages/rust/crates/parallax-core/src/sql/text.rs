@@ -18,7 +18,7 @@ use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quant
 use crate::relationship::RelationshipNavigation;
 
 use crate::inheritance::Placement;
-use crate::storage_layout::{Column, EntityMapping, FieldPlacement};
+use crate::storage_layout::{Column, EntityMapping};
 use crate::value::Value;
 
 /// The marker opening a table alias where its table source introduces it.
@@ -122,10 +122,7 @@ fn stored_through(entity: EntityMetadata<'_>) -> Option<EntityMapping<'_>> {
 
 /// The column that stores `field` of `entity`, if it has one of its own.
 pub(super) fn field_column(entity: EntityMetadata<'_>, field: FieldPosition) -> Option<&Column> {
-    match stored_through(entity)?.placement(field) {
-        FieldPlacement::Column(column) => Some(column),
-        FieldPlacement::DocumentKey { .. } => None,
-    }
+    stored_through(entity)?.placement(field).column()
 }
 
 /// The physical table that stores `entity`'s rows, as the binding places
