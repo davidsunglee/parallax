@@ -57,9 +57,13 @@ undeclared keys; only a write's retained state keeps them
   (`stored-data-required-member-absent`), and of an undecodable non-null
   leaf. A classified root carries no value (*Classified roots*).
 
-Wire and Typed documents report every declared member, null where it
-has no value, and always report a `Many` as a collection. A member no
-model declares is not reported.
+A Typed value reports every declared member, null where it has no
+value. A Wire Value Object reports only the members with a value: one
+with no value has no key, and a `Many` or scalar collection is always
+reported, as `[]` when empty. A Wire Entity node still reports an
+Attribute or Value Object occurrence of its own with no value as null,
+and an included relationship that reached nothing as null or `[]`. A
+member no model declares is not reported.
 
 ## Root View
 

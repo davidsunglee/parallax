@@ -304,14 +304,16 @@ def _named_member(member: MemberDefinition, cell: object) -> object:
 
 
 def _named_document(shape: MemberShape, cells: object) -> Mapping[str, object]:
-    """One occurrence's cells by member name, every declared member included:
-    one a row leaves out holds no value, as it would read back."""
-    return adopt_frozen_map(
-        {
-            member.name: None if cell is _ABSENT else _named_member(member, cell)
-            for member, cell in zip(shape.members, cast("tuple[object, ...]", cells), strict=True)
-        }
-    )
+    """One occurrence's cells by member name, as it would read back: a
+    collection with no value is empty, and any other member with none has no
+    key."""
+    named: dict[str, object] = {}
+    for member, cell in zip(shape.members, cast("tuple[object, ...]", cells), strict=True):
+        if cell is not _ABSENT and cell is not None:
+            named[member.name] = _named_member(member, cell)
+        elif member.multiplicity is Multiplicity.MANY:
+            named[member.name] = ()
+    return adopt_frozen_map(named)
 
 
 def _joined(base: str, path: str) -> str:

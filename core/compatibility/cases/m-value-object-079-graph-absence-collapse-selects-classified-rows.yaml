@@ -40,16 +40,13 @@ then:
         name: Kavi
         address:
           street: 5 Harbour Rd
-          city: null
-          geo: { country: null, elevation: null, point: null }
+          geo: {}
           phones: []
       - null
       - id: 8
         name: Iris
         address:
           street: 8 Null Way
-          city: null
-          geo: null
           phones: []
       - null
       - null

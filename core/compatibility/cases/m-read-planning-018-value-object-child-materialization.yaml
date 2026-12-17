@@ -97,8 +97,7 @@ then:
         name: Kavi
         address:
           street: 5 Harbour Rd
-          city: null
-          geo: { country: null, elevation: null, point: null }
+          geo: {}
           phones: []
         locations: []
       - null
@@ -106,11 +105,8 @@ then:
         name: Nils
         address:
           street: 7 Fjord Vei
-          city: null
           geo:
-            country: null
-            elevation: null
-            point: { lat: null, lon: null }
+            point: {}
           phones:
             - { type: work, number: '555-0000' }
         locations: []
@@ -118,8 +114,6 @@ then:
         name: Iris
         address:
           street: 8 Null Way
-          city: null
-          geo: null
           phones: []
         locations: []
       - null

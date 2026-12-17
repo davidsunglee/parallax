@@ -324,7 +324,7 @@ def test_default_wire_encoding_preserves_temporal_infinity() -> None:
     assert _stated_wire_scalar(TIMESTAMP, INFINITY) == "infinity"
 
 
-def test_a_document_occurrence_publishes_every_declared_member() -> None:
+def test_a_document_occurrence_publishes_the_members_with_a_value() -> None:
     port = QueuePort(
         [
             [
@@ -352,16 +352,16 @@ def test_a_document_occurrence_publishes_every_declared_member() -> None:
     )
     address = _mapping(root["address"])
     geo = _mapping(address["geo"])
-    # `geo.point` is a declared `one` the stored document never carried, so the
-    # published node reports it as null.
-    assert geo == {"country": "NO", "elevation": 10.5, "point": None}
+    # `geo.point` is a declared `one` the stored document never carried, so it
+    # has no value and the published node leaves it out.
+    assert geo == {"country": "NO", "elevation": 10.5}
     assert _sequence(address["phones"])[0] == {"type": "home", "number": "555-1234"}
 
 
 def test_a_short_and_a_null_stored_occurrence_publish_alike() -> None:
     # A document that omits `geo` and one that stores it as JSON null hold one
-    # value, no `geo`, so they publish one node, as both hydrate a Typed `geo`
-    # of `None`.
+    # value, no `geo`, so they publish one node without it, as both hydrate a
+    # Typed `geo` of `None`.
     def published(document: object) -> Mapping[str, object]:
         port = QueuePort([[{"id": 1, "name": "Ada", "address": document}]])
         query = deserialize_query(
@@ -375,18 +375,9 @@ def test_a_short_and_a_null_stored_occurrence_publish_alike() -> None:
         )
         return _mapping(root["address"])
 
-    assert published({"street": "1 Park Ave", "city": "Oslo"}) == {
-        "street": "1 Park Ave",
-        "city": "Oslo",
-        "geo": None,
-        "phones": [],
-    }
-    assert published({"street": "1 Park Ave", "city": "Oslo", "geo": None}) == {
-        "street": "1 Park Ave",
-        "city": "Oslo",
-        "geo": None,
-        "phones": [],
-    }
+    expected: dict[str, object] = {"street": "1 Park Ave", "city": "Oslo", "phones": []}
+    assert published({"street": "1 Park Ave", "city": "Oslo"}) == expected
+    assert published({"street": "1 Park Ave", "city": "Oslo", "geo": None}) == expected
 
 
 def test_only_an_entity_node_can_carry_provenance() -> None:
@@ -489,20 +480,14 @@ def test_an_absent_many_publishes_empty_through_a_directly_converted_row_too() -
     (published,) = _published_directly(
         builder.finish((ref,), Pin()), CUSTOMER_META, _root_includes(identity)
     )
-    assert _mapping(_entity(published)["address"]) == {
-        "street": "9 Beacon St",
-        "city": None,
-        "geo": None,
-        "phones": [],
-    }
+    assert _mapping(_entity(published)["address"]) == {"street": "9 Beacon St", "phones": []}
 
 
 def test_the_absent_sentinel_reaches_no_published_position_at_any_depth() -> None:
     # A row that carried neither a scalar nor a nested member holds this
     # runtime's own absence marker at each of those positions. Publication skips
-    # an uncarried Attribute and reports a Value Object member with no value as
-    # null, so the marker itself is unreachable, at every depth a document can
-    # nest to.
+    # an uncarried Attribute and a Value Object member with no value, so the
+    # marker itself is unreachable, at every depth a document can nest to.
     identity = identity_of(CUSTOMER_META, "Customer")
     builder = PageBuilder(ViewSchema.of())
     ref = _converted_customer(
@@ -519,12 +504,8 @@ def test_the_absent_sentinel_reaches_no_published_position_at_any_depth() -> Non
     )
     node = _entity(published)
     assert "name" not in node
-    assert _mapping(node["address"])["city"] is None
-    assert _mapping(_mapping(node["address"])["geo"]) == {
-        "country": "NO",
-        "elevation": None,
-        "point": None,
-    }
+    assert "city" not in _mapping(node["address"])
+    assert _mapping(_mapping(node["address"])["geo"]) == {"country": "NO"}
     assert _absent_free(node) == 0
 
 
@@ -895,9 +876,9 @@ def test_either_model_provenance_publishes_one_conforming_wire_root(provenance: 
     assert published["name"] == "Ada"
     address = _mapping(published["address"])
     assert address["street"] == "Storgata 1"
-    # The document held no `geo`, so the published occurrence reports it as
-    # null, as the Typed value reads it.
-    assert address["geo"] is None
+    # The document held no `geo`, so the published occurrence has no such key,
+    # while the Typed value reads it as `None`.
+    assert "geo" not in address
 
 
 @pytest.mark.parametrize(
