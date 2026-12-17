@@ -894,7 +894,7 @@ def test_a_flat_read_publishes_an_omitted_document_collection_as_empty(
     ],
     ids=["columns-text", "columns-parsed-array-text", "columns-parsed-text", "document"],
 )
-def test_a_malformed_collection_leaves_its_published_row_unhydratable(
+def test_a_malformed_collection_classifies_its_published_row(
     corpus_case: CaseLoader, name: str, row: dict[str, Any], judged: Any
 ) -> None:
     case = corpus_case(name)

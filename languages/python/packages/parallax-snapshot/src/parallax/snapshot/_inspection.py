@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import Enum
 from typing import Any, Final, Literal, cast
 
 from parallax.core._execution._unit_work.evidence import InsertionIdentity, ReadEvidence
@@ -46,7 +45,6 @@ __all__ = [
     "NarrowedViews",
     "NodeProvenance",
     "PageProvenance",
-    "RootConformance",
     "SnapshotInspectionCode",
     "SnapshotNodeState",
     "bind_insertion",
@@ -96,28 +94,13 @@ def inspection_refusal(code: SnapshotInspectionCode, operation: str, reason: str
     return UsageError(code, f"{operation}: {reason}")
 
 
-class RootConformance(Enum):
-    """Whether the reachable graph of the result root a node was published under
-    conforms to stored-data requirements.
-
-    A root-wide verdict rather than one about the node itself: every node of a
-    root some stored state contradicted is ``NONCONFORMING``, its diagnostic
-    data included, and only a ``CONFORMING`` node is a stored value of the
-    Snapshot that published it.
-    """
-
-    CONFORMING = "conforming"
-    NONCONFORMING = "nonconforming"
-
-
 @dataclass(frozen=True, slots=True)
 class NodeProvenance:
     """Where one published node came from, Typed and Wire alike.
 
     ``entity`` is the node's own concrete Entity and ``pin`` the as-of
     coordinates it was read at, present exactly for a node whose family declares
-    an As-Of Axis. ``root_conformance`` is its result root's verdict; it is
-    absent only for the node a Wire insert answered, which no read published.
+    an As-Of Axis.
 
     ``read_evidence`` is the private Read Evidence a writable attempt's read
     retained for this node — the object it denotes, the participation its read
@@ -132,15 +115,14 @@ class NodeProvenance:
     """
 
     entity: EntityIdentity
-    root_conformance: RootConformance | None
     pin: Pin | None = None
     read_evidence: ReadEvidence | None = None
 
 
 class PageProvenance:
     """One Page's evidence-free provenance: one :class:`NodeProvenance` per
-    distinct entity, root conformance and pin, shared by every node of the
-    Page's roots stating them.
+    distinct entity and pin, shared by every node of the Page's roots stating
+    them.
 
     Provenance carrying Read Evidence is never interned: equal evidence objects
     have independent lifetimes and observations, so each such node keeps its
@@ -151,15 +133,13 @@ class PageProvenance:
     __slots__ = ("_held",)
 
     def __init__(self) -> None:
-        self._held: dict[tuple[EntityIdentity, RootConformance, Pin | None], NodeProvenance] = {}
+        self._held: dict[tuple[EntityIdentity, Pin | None], NodeProvenance] = {}
 
-    def provenance_for(
-        self, entity: EntityIdentity, root_conformance: RootConformance, pin: Pin | None
-    ) -> NodeProvenance:
-        key = (entity, root_conformance, pin)
+    def provenance_for(self, entity: EntityIdentity, pin: Pin | None) -> NodeProvenance:
+        key = (entity, pin)
         held = self._held.get(key)
         if held is None:
-            held = self._held.setdefault(key, NodeProvenance(entity, root_conformance, pin))
+            held = self._held.setdefault(key, NodeProvenance(entity, pin))
         return held
 
 
@@ -206,16 +186,6 @@ class _InsertionState(DetachedLifecycleState):
     identity: InsertionIdentity
 
 
-@dataclass(frozen=True, slots=True)
-class _InsertedNodeState:
-    """The authority an admitted insertion granted a value that also carries a
-    materialized node's state — diagnostic data a classified read exposed with
-    no Read Evidence — which stays that node's own, untouched."""
-
-    identity: InsertionIdentity
-    node: SnapshotNodeState
-
-
 def snapshot_state_of(node: object) -> SnapshotNodeState | None:
     """``node``'s Snapshot state, or ``None`` for anything this lifecycle did not
     materialize — a fresh instance, an edit of a fresh instance, or another
@@ -224,11 +194,8 @@ def snapshot_state_of(node: object) -> SnapshotNodeState | None:
     An edited copy of a node this lifecycle DID materialize answers that node's
     own state, because an edit preserves every kind of instance state outside the
     declared members. What this answers is therefore a value's provenance, not
-    its editedness. An insertion's authority bound to the value later
-    (:func:`bind_insertion`) changes none of it."""
+    its editedness."""
     state = _lifecycle_state_of(node)
-    if isinstance(state, _InsertedNodeState):
-        return state.node
     return state if isinstance(state, SnapshotNodeState) else None
 
 
@@ -240,7 +207,7 @@ def typed_insertion_of(value: object) -> InsertionIdentity | None:
     derived from an inserted instance after the insertion carries its
     authority; one derived before carries none."""
     state = _lifecycle_state_of(value)
-    if isinstance(state, _InsertionState | _InsertedNodeState):
+    if isinstance(state, _InsertionState):
         return state.identity
     return None
 
@@ -250,13 +217,8 @@ def bind_insertion(value: Entity, identity: InsertionIdentity) -> None:
     that insertion's authority, replacing any authority it carried before.
 
     Only this one value is rebound: a value derived from it earlier keeps the
-    state it was derived with, so an older draft keeps an older authority. A
-    materialized node's own state, which an inserted diagnostic node carries,
-    is kept as it stands beside the authority."""
-    node = snapshot_state_of(value)
-    attach_lifecycle_state(
-        value, _InsertionState(identity) if node is None else _InsertedNodeState(identity, node)
-    )
+    state it was derived with, so an older draft keeps an older authority."""
+    attach_lifecycle_state(value, _InsertionState(identity))
 
 
 def insertion_state(identity: InsertionIdentity) -> DetachedLifecycleState:

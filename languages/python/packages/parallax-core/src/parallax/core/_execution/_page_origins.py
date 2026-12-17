@@ -10,7 +10,6 @@ from parallax.core.internal.entity._layout import EntityLayout
 from parallax.core.internal.metamodel import Metamodel
 from parallax.core.internal.read_delivery._page import (
     Page,
-    hydrates,
     judged_entity_state,
     page_rows,
 )
@@ -49,7 +48,7 @@ class ReadEvidenceCollector(RecordedFetchedRows):
         def admitted(node: int) -> tuple[EntityLayout, tuple[object, ...]] | None:
             state = None if rows.keys[node] is None else judged_entity_state(rows, node)
             # Invalid roots suppress their complete origin map before this callback.
-            if state is None or not hydrates(state.findings):  # pragma: no cover
+            if state is None or state.findings:  # pragma: no cover
                 return None
             return rows.layouts[node], state.member_row
 

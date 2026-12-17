@@ -29,15 +29,6 @@ from parallax.core.internal.db_port import MappingRow
 from parallax.core.internal.execution import (
     TxnOptions,
 )
-from parallax.core.internal.metamodel import (
-    AttributeIdentity,
-    EntityIdentity,
-    MemberIdentity,
-    ValueObjectAttributeIdentity,
-    ValueObjectIdentity,
-)
-from parallax.core.internal.planned_step import ObjectKey
-from parallax.core.internal.read_delivery import InvalidData, StoredDataIssue
 from parallax.core.internal.temporal_read import Pin
 from tests._support.case_corpus import case as corpus_case
 from tests._support.case_corpus import cases as corpus_cases
@@ -152,8 +143,10 @@ def test_compile_read_case_reports_missing_fields(
         reads.compile_read_case(_synthetic(document), "postgres")
 
 
-def _flattening_refused(*_arguments: object, **_keywords: object) -> list[MappingRow]:
-    raise AssertionError("a record reached the flat renderer")
+def _classified_rows(case: case_format.Case, port: object) -> tuple[list[MappingRow], list[object]]:
+    """The rows a `then.rows` read reports, beside the ordinals it classified."""
+    _emissions, rows, _calls, records = reads.run_read_case(case, cast("Any", port))
+    return rows, [record["ordinal"] for record in records or ()]
 
 
 def _rows_case(model: str, target: str) -> case_format.Case:
@@ -192,41 +185,29 @@ def _traveler(payload: dict[str, DocumentValue]) -> MappingRow:
         pytest.param({"street": "1 Main", "geo": "unknown"}, id="wrong-kind-one"),
         pytest.param({"street": "1 Main", "phones": "555-0000"}, id="wrong-kind-many"),
         pytest.param({"city": "Oslo"}, id="required-attribute-absent"),
+        pytest.param({"street": "1 Main", "city": 7}, id="undecodable-leaf"),
     ],
 )
-def test_a_record_with_every_issue_under_a_value_object_reads_as_a_row(
+def test_a_value_object_issue_states_its_position_by_key(
     address: dict[str, DocumentValue],
 ) -> None:
     port = FakeDbPort([{"id": 6, "name": "Rin", "address": StructuredDocument(address)}])
-    _emissions, rows, _database_calls = reads.run_read_case(_case("m-value-object-001"), port)
-    assert rows == [{"id": 6, "name": "Rin"}]
-
-
-@pytest.mark.parametrize(
-    "occurrence",
-    [pytest.param({"address": "unknown"}, id="one"), pytest.param({"tags": "x"}, id="many")],
-)
-def test_a_document_resident_value_object_issue_leaves_the_scalars_beside_it_stated(
-    occurrence: dict[str, DocumentValue],
-) -> None:
-    port = FakeDbPort([_traveler({"displayName": "Ada", "score": 7, **occurrence})])
-    _emissions, rows, _database_calls = reads.run_read_case(_traveler_rows_case(), port)
-    assert rows == [{"id": 1, "display_name": "Ada", "score": 7, "joined_on": None, "note": None}]
+    assert _classified_rows(_case("m-value-object-001"), port) == ([{"id": 6}], [0])
 
 
 @pytest.mark.parametrize(
     "payload",
     [
         pytest.param({"displayName": 7}, id="undecodable-scalar"),
-        pytest.param({"displayName": 7, "address": "unknown"}, id="beside-a-value-object-issue"),
+        pytest.param({"displayName": "Ada", "address": "unknown"}, id="wrong-kind-one"),
+        pytest.param({"displayName": "Ada", "tags": "x"}, id="wrong-kind-many"),
     ],
 )
-def test_a_document_resident_scalar_issue_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch, payload: dict[str, DocumentValue]
+def test_a_document_resident_issue_states_its_position_by_key(
+    payload: dict[str, DocumentValue],
 ) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(_traveler_rows_case(), FakeDbPort([_traveler(payload)]))
+    port = FakeDbPort([_traveler(payload)])
+    assert _classified_rows(_traveler_rows_case(), port) == ([{"id": 1}], [0])
 
 
 @pytest.mark.parametrize(
@@ -244,28 +225,12 @@ def test_a_document_resident_scalar_issue_is_refused_before_flattening(
         ),
     ],
 )
-def test_a_scalar_collection_issue_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch, model: str, row: MappingRow
-) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(_rows_case(model, "CollectionTwinItem"), FakeDbPort([row]))
+def test_a_scalar_collection_issue_states_its_position_by_key(model: str, row: MappingRow) -> None:
+    case = _rows_case(model, "CollectionTwinItem")
+    assert _classified_rows(case, FakeDbPort([row])) == ([{"id": 1}], [0])
 
 
-def test_a_value_object_issue_with_no_hydrated_data_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
-    address = StructuredDocument({"street": "1 Main", "city": 7})
-    port = FakeDbPort([{"id": 1, "name": "Ada", "address": address}])
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(_case("m-value-object-001"), port)
-
-
-def test_a_non_hydrating_scalar_issue_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
+def test_a_scalar_issue_states_its_position_by_key() -> None:
     port = FakeDbPort(
         [
             {
@@ -277,8 +242,7 @@ def test_a_non_hydrating_scalar_issue_is_refused_before_flattening(
             }
         ]
     )
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(_load_case("m-temporal-read-004"), port)
+    assert _classified_rows(_load_case("m-temporal-read-004"), port) == ([{"bal_id": 1}], [0])
 
 
 def _classified_item_port(root_profile: dict[str, DocumentValue]) -> QueueDbPort:
@@ -300,18 +264,16 @@ def _classified_item_port(root_profile: dict[str, DocumentValue]) -> QueueDbPort
         pytest.param({"city": None}, id="mixed-with-the-roots-own-value-object-issue"),
     ],
 )
-def test_an_issue_under_an_included_nodes_value_object_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch, root_profile: dict[str, DocumentValue]
+def test_an_issue_under_an_included_nodes_value_object_states_the_root_by_key(
+    root_profile: dict[str, DocumentValue],
 ) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
     case = _load_case("m-storage-layout-027")
     _emissions, _graph, _calls, records, _has_next = reads.run_graph_case(
         case, _classified_item_port(root_profile)
     )
     assert records is not None
-    assert [record["hydrated"] for record in records] == [True]
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(case, _classified_item_port(root_profile))
+    assert [record["ordinal"] for record in records] == [0]
+    assert _classified_rows(case, _classified_item_port(root_profile)) == ([{"id": 1}], [0])
 
 
 _ALPHA_TARGET: Final = "snapshot.materialization.Alpha"
@@ -365,109 +327,18 @@ def _same_family_reentry_port(
 _WRONG_KIND_TAG: Final[DocumentValue] = {"details": 42}
 
 
-def test_an_issue_on_an_included_node_of_the_roots_own_family_is_refused_before_flattening(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(reads, "flat_rows", _flattening_refused)
-    case = _same_family_reentry_case()
-    _emissions, _graph, _calls, records, _has_next = reads.run_graph_case(
-        case, _same_family_reentry_port(None, _WRONG_KIND_TAG)
-    )
-    assert records is not None
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads.run_read_case(case, _same_family_reentry_port(None, _WRONG_KIND_TAG))
-
-
-def test_the_roots_own_value_object_issue_reads_as_a_row_beside_a_conforming_reentry() -> None:
-    _emissions, rows, _calls = reads.run_read_case(
-        _same_family_reentry_case(), _same_family_reentry_port(_WRONG_KIND_TAG)
-    )
-    assert [row["id"] for row in rows] == [1]
-
-
-_CUSTOMER: Final = EntityIdentity("parallax.compatibility", "Customer")
-_ADDRESS: Final = ValueObjectIdentity(_CUSTOMER, ("address",))
-_ROOT_KEY: Final = ObjectKey(_CUSTOMER, (("id", 1),))
-
-
-def _hydrated_record(
-    *members: MemberIdentity | None, affected: ObjectKey | None = _ROOT_KEY
-) -> InvalidData[object]:
-    issues = frozenset(
-        StoredDataIssue(
-            "stored-data-many-wrong-kind",
-            _CUSTOMER,
-            member,
-            affected,
-            path=(),
-            stored_value="wrong",
-        )
-        for member in members
-    )
-    return InvalidData(issues, {"id": 1}, _ROOT_KEY, None, None, 0)
-
-
 @pytest.mark.parametrize(
-    "member",
+    ("root_tag", "included_tag"),
     [
-        pytest.param(_ADDRESS, id="the-occurrence"),
-        pytest.param(ValueObjectIdentity(_CUSTOMER, ("address", "geo")), id="nested-occurrence"),
-        pytest.param(ValueObjectAttributeIdentity(_ADDRESS, "city"), id="attribute"),
-        pytest.param(
-            ValueObjectAttributeIdentity(
-                ValueObjectIdentity(_CUSTOMER, ("address", "geo")), "country"
-            ),
-            id="nested-attribute",
-        ),
+        pytest.param(None, _WRONG_KIND_TAG, id="on-the-included-node"),
+        pytest.param(_WRONG_KIND_TAG, None, id="on-the-root"),
     ],
 )
-def test_an_issue_under_an_omitted_occurrence_keeps_the_records_data(
-    member: MemberIdentity,
+def test_an_issue_reached_through_the_roots_own_family_states_the_root_by_key(
+    root_tag: DocumentValue, included_tag: DocumentValue
 ) -> None:
-    conforming = reads._conforming_row(  # pyright: ignore[reportPrivateUsage] - unit test drives the reads lane's private helper directly
-        _case("m-value-object-001"), frozenset({_ADDRESS}), _hydrated_record(member)
-    )
-    assert conforming == {"id": 1}
-
-
-@pytest.mark.parametrize(
-    "member",
-    [
-        pytest.param(None, id="no-member"),
-        pytest.param(AttributeIdentity(_CUSTOMER, "name"), id="attribute"),
-        pytest.param(ValueObjectIdentity(_CUSTOMER, ("mailing",)), id="another-occurrence"),
-        pytest.param(
-            ValueObjectIdentity(EntityIdentity("parallax.compatibility", "Location"), ("address",)),
-            id="another-entity",
-        ),
-    ],
-)
-def test_an_issue_outside_every_omitted_occurrence_is_refused(
-    member: MemberIdentity | None,
-) -> None:
-    for record in (_hydrated_record(member), _hydrated_record(_ADDRESS, member)):
-        with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-            reads._conforming_row(  # pyright: ignore[reportPrivateUsage] - unit test drives the reads lane's private helper directly
-                _case("m-value-object-001"), frozenset({_ADDRESS}), record
-            )
-
-
-@pytest.mark.parametrize(
-    "affected",
-    [
-        pytest.param(ObjectKey(_CUSTOMER, (("id", 2),)), id="another-object"),
-        pytest.param(None, id="an-object-whose-identity-did-not-decode"),
-    ],
-)
-def test_an_omitted_occurrence_issue_on_another_object_is_refused(
-    affected: ObjectKey | None,
-) -> None:
-    with pytest.raises(UnclassifiedEngineError, match="published an InvalidData record"):
-        reads._conforming_row(  # pyright: ignore[reportPrivateUsage] - unit test drives the reads lane's private helper directly
-            _case("m-value-object-001"),
-            frozenset({_ADDRESS}),
-            _hydrated_record(_ADDRESS, affected=affected),
-        )
+    port = _same_family_reentry_port(root_tag, included_tag)
+    assert _classified_rows(_same_family_reentry_case(), port) == ([{"id": 1}], [0])
 
 
 # --------------------------------------------------------------------------- #
@@ -676,14 +547,19 @@ def test_a_milestone_root_retaining_the_empty_pin_is_no_observation(
 
 
 @_MILESTONE_LANES
-def test_a_non_hydrating_milestone_root_has_no_pin_to_observe(
+def test_an_invalid_milestone_root_with_an_undecoded_end_stands_at_its_start(
     run: Callable[[QueueDbPort], object],
 ) -> None:
-    with pytest.raises(UnclassifiedEngineError, match="published no value to pin"):
-        run(QueueDbPort([[_invoice_line("50.00", _JANUARY, None)]]))
+    _emissions, graphs, _calls, _has_next = cast(
+        "tuple[object, list[dict[str, object]], object, object]",
+        run(QueueDbPort([[_invoice_line("50.00", _JANUARY, None)]])),
+    )
+    assert [_entry(g, "pin") for g in graphs] == [
+        {"transaction-time": "2024-01-01T00:00:00.000000Z"}
+    ]
 
 
-def test_a_hydrated_diagnostic_milestone_root_observes_its_own_retained_pin() -> None:
+def test_an_invalid_milestone_root_stands_at_its_decoded_edge() -> None:
     row = {
         "br_id": 1,
         "name": "Central",
@@ -948,7 +824,7 @@ def test_an_explicit_optimistic_request_under_a_locking_root_plans_and_runs_lock
     port = FakeDbPort(
         [{"id": 2, "owner": "Linus", "balance": decimal.Decimal("250.00"), "version": 1}]
     )
-    emissions, _rows, _calls = reads.run_read_case(case, port)
+    emissions, _rows, _calls, _records = reads.run_read_case(case, port)
     assert port.levels == ["read_committed"]
     assert "for share" not in emissions[0].sql
     assert "for share" not in reads.compile_read_case(case, "postgres")[0][0].sql
@@ -960,7 +836,7 @@ def test_a_read_only_case_plans_and_runs_in_a_read_only_boundary_taking_no_lock(
 ) -> None:
     case = _load_case(case_id)
     port = FakeDbPort([{"id": 1, "owner": "Ada", "balance": decimal.Decimal("100.00")}])
-    emissions, _rows, _calls = reads.run_read_case(case, port)
+    emissions, _rows, _calls, _records = reads.run_read_case(case, port)
     assert port.modes == ["read_only"]
     assert "for share" not in emissions[0].sql
     compiled, _calls = reads.compile_read_case(case, "postgres")

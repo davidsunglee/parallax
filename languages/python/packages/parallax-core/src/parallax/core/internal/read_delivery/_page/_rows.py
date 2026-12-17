@@ -97,7 +97,7 @@ class StoredDataIssueInput:
 
 @dataclass(frozen=True, slots=True)
 class InvalidRootInput:
-    """One non-hydrating result root with no constructible fetched row behind it."""
+    """One classified result root with no constructible fetched row behind it."""
 
     ordinal: int
     issues: tuple[StoredDataIssueInput, ...]

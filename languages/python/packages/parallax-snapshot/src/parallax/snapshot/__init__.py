@@ -64,9 +64,8 @@ def edge_of(node: object) -> Edge:
     finite from-instant on every axis its family declares.
 
     A Typed node a Snapshot read materialized and every edit of it answer equal
-    Edges, however often they are inspected. A Wire node a read published, a
-    diagnostic node of an invalid root included, answers equal Edges on
-    repeated calls, not necessarily one object. Inspection grants no write
+    Edges, however often they are inspected. A Wire node a read published
+    answers equal Edges on repeated calls, not necessarily one object. Inspection grants no write
     authority; a caller may state the Edge's ``tx_time`` as a target write's
     ``tx_start`` condition.
     """
@@ -85,9 +84,8 @@ def pin_of(node: object) -> Pin:
     published ``node`` — where the read stood, not where ``node`` itself starts,
     which is :func:`edge_of`'s answer.
 
-    A read-published Typed or Wire temporal node answers, a diagnostic node
-    inside :class:`~parallax.core.internal.read_delivery.InvalidData` included. An included
-    node shares its root's Pin, and each milestone-set root holds its own
+    A read-published Typed or Wire temporal node answers. An included node
+    shares its root's Pin, and each milestone-set root holds its own
     milestone's instants, or the empty ``Pin()`` where a start did not decode.
     Inspection performs no I/O and grants no write authority.
 

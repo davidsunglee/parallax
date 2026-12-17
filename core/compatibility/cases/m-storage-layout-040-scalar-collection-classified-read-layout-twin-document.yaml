@@ -33,14 +33,12 @@ then:
       - null
   storedDataIssues:
     - ordinal: 0
-      hydrated: false
       issues:
         - code: stored-data-leaf-undecodable
           entity: parallax.compatibility.CollectionTwinItem
           member: parallax.compatibility.CollectionTwinItem.tags
           objectKey: { entity: parallax.compatibility.CollectionTwinItem, key: { id: 1 } }
     - ordinal: 1
-      hydrated: false
       issues:
         - code: stored-data-leaf-undecodable
           entity: parallax.compatibility.CollectionTwinItem

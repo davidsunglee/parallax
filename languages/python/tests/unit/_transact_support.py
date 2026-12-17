@@ -213,7 +213,6 @@ def published_claims(snapshot: Snapshot[WireEntity]) -> tuple[RetainedObservatio
         value = frontier[cursor]
         cursor += 1
         if isinstance(value, InvalidData):
-            frontier.append(cast("InvalidData[object]", value).data)
             continue
         if isinstance(value, list):
             frontier.extend(cast("list[object]", value))

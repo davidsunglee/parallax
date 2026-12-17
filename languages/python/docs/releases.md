@@ -220,6 +220,15 @@ whole. A Document Table's shared document must be a JSON object, as the check co
 `schema_delta` creates for it requires: a row in an older table that holds any other root
 is no longer read as missing every field, so give such a table that constraint.
 
+**Breaking:** an `InvalidData` record no longer carries a value. It has no `data` field
+and no type parameter, so write `InvalidData` where you wrote `InvalidData[Product]`.
+Before, a record whose only problems were a missing required field or a value object or
+list of the wrong shape carried the rest of the row; now every record carries only its
+`issues` and where its result stands: `object_key`, `version`, `edge` and `ordinal`.
+Each issue still names the entity, key, field and stored value a repair needs.
+Projecting a record to Wire returns the same record, and `pin_of` refuses it as before;
+read a temporal record's milestone from its `edge`.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

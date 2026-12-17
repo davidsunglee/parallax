@@ -43,13 +43,7 @@ then:
           city: null
           geo: { country: null, elevation: null, point: null }
           phones: []
-      - id: 6
-        name: Rin
-        address:
-          street: 6 Kastanien Allee
-          city: Berlin
-          geo: null
-          phones: []
+      - null
       - id: 8
         name: Iris
         address:
@@ -57,37 +51,22 @@ then:
           city: null
           geo: null
           phones: []
-      - id: 9
-        name: Omar
-        address:
-          street: 9 Scalar Rd
-          city: null
-          geo: null
-          phones: []
-      - id: 10
-        name: Priya
-        address:
-          street: 10 Object Ct
-          city: null
-          geo: null
-          phones: []
+      - null
+      - null
   storedDataIssues:
     - ordinal: 2
-      hydrated: true
       issues:
         - code: stored-data-one-wrong-kind
           entity: parallax.compatibility.Customer
           member: parallax.compatibility.Customer.address.geo
           objectKey: { entity: parallax.compatibility.Customer, key: { id: 6 } }
     - ordinal: 4
-      hydrated: true
       issues:
         - code: stored-data-many-wrong-kind
           entity: parallax.compatibility.Customer
           member: parallax.compatibility.Customer.address.phones
           objectKey: { entity: parallax.compatibility.Customer, key: { id: 9 } }
     - ordinal: 5
-      hydrated: true
       issues:
         - code: stored-data-many-wrong-kind
           entity: parallax.compatibility.Customer

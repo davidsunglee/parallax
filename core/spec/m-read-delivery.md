@@ -39,23 +39,9 @@ stored-data-primary-key-null
 stored-data-primary-key-undecodable
 ```
 
-The hydration rule is equally closed:
-
-| Stored state | Root hydration |
-|---|---|
-| non-nullable, non-`Many` document member absent | hydrate with the normative absence collapse |
-| non-nullable, non-`Many` document member JSON null | hydrate with the normative null collapse |
-| non-null wrong-kind `One` occurrence | hydrate with the normative occurrence collapse |
-| non-null wrong-kind `Many` occurrence, including an array with a non-object element | hydrate with the normative whole-occurrence collapse |
-| non-null undecodable document leaf | unavailable |
-| non-nullable top-level Entity Attribute absent or null in a document | unavailable |
-| family tag matching no concrete subtype | unavailable |
-| host-checked null primary key | unavailable |
-| host-checked undecodable primary key | unavailable |
-
-Classification never repairs, defaults, substitutes, or fabricates. A root is
-hydrated only when every requested value can be produced by an already-normative
-collapse; otherwise its data is unavailable.
+A classified root publishes its issues and none of its data, whatever their
+codes. Classification never repairs, defaults, substitutes, or fabricates, and no
+collapse a detecting module applies while it judges ever becomes a published value.
 
 Delivery may trust a native scalar Column exactly as the database provider
 normalized it. Its installed SQL type and constraints are then the admission
@@ -118,8 +104,8 @@ logical value the detecting module judged, captured where that verdict was forme
 | Stored shape | Evidence |
 |---|---|
 | immutable scalar | preserved as it was judged |
-| array | an immutable sequence |
-| object | a detached read-only mapping |
+| array | an immutable sequence, or its JSON text |
+| object | a detached read-only mapping, or its JSON text |
 | stored SQL or JSON null | the ordinary null value |
 | a member genuinely absent from a traversable object | the missing-value marker |
 | wrong-kind, undecodable, or unknown family tag | the actual rejected value |
@@ -148,8 +134,8 @@ is one issue. Neither a physical Column nor a document name enters the path.
 The value and the place are part of an issue's identity: repeated reach to one
 occurrence collapses within a root as before, while the same code at another
 place, or a different rejected value at one place, remains a distinct diagnosis.
-Comparison of structured evidence is structural and insensitive to object member
-order.
+Comparison of structured evidence, given as JSON text or not, is structural and
+insensitive to object member order.
 
 The rejected value is diagnosis and grants nothing. It is reachable by explicitly
 asking an issue for it, and is excluded from default renderings, exception

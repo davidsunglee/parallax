@@ -297,6 +297,9 @@ def _grade_read(
 
     if "rows" in then:
         compare_rows(observations["rows"], then["rows"])
+        compare_stored_data_issues(
+            observations.get("storedDataIssues"), then.get("storedDataIssues")
+        )
     elif "graph" in then:
         compare_graph(observations["graph"], then["graph"], _read_graph_kinds(case, model))
         compare_stored_data_issues(

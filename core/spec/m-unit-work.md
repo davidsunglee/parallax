@@ -227,14 +227,6 @@ collect no observation, participation, predecessor row, or raw document for a
 write *Current-attempt source admission* would refuse anyway, and a value they
 published is refused there for having no Read Evidence of the writing attempt.
 
-Publication of diagnostic data is not source admission. A hydratable node
-exposed inside a classified result root (`m-snapshot-read`) is treated as
-**NotStored** by keyed amendment and replacement verbs: no valid managed read
-source produced it for writing. This applies to every node in the classified
-root's graph, including a node whose Entity State is also reached by
-a separate valid root. The separate root-local node is a stored value and may
-carry its own Read Evidence; the classified root's node may borrow neither.
-
 Before deriving any row, distinguish values produced by this source, another
 managed source or no valid managed read. The closed neutral refusal set is
 

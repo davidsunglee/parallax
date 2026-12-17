@@ -194,9 +194,9 @@ def _deliver_in_result_order[T](
     and done with.
 
     An ``atomic`` publication publishes them all and releases ``page`` before its
-    first root. A stream publishes each as it reaches it, so it holds one
-    diagnostic graph at a time and builds none past a refusal, and it needs the
-    Page until the last of them, so it drops the Page whole.
+    first root. A stream publishes each as it reaches it, so it classifies none
+    past a refusal, and it needs the Page until the last of them, so it drops
+    the Page whole.
     """
     rows = page_rows(page)
     view = shared.view

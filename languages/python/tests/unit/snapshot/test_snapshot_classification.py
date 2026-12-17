@@ -72,7 +72,6 @@ from parallax.snapshot import connect
 from parallax.snapshot._publication._classify import (
     CONFORMING_ROOT,
     ConformingRoot,
-    NonConformingRoot,
     classify_root,
 )
 from parallax.snapshot._publication._graph_view import GraphView
@@ -105,20 +104,20 @@ _ITEM_ORDER = "parallax.compatibility.EncodedOrderItem.order"
 _ITEM = EntityIdentity(_NAMESPACE, "EncodedOrderItem")
 
 
-def _classified(root: ConformingRoot | NonConformingRoot) -> NonConformingRoot:
+def _classified(root: ConformingRoot | InvalidData) -> InvalidData:
     """The classified verdict ``root`` is, narrowed for the assertions on it."""
-    assert isinstance(root, NonConformingRoot), root
+    assert isinstance(root, InvalidData), root
     return root
 
 
 def _classify(
     fixture: PageFixture, *roots: object, offset: int = 0
-) -> list[tuple[ConformingRoot | NonConformingRoot, int]]:
+) -> list[tuple[ConformingRoot | InvalidData, int]]:
     """Each root's verdict at result ordinal ``offset`` onward, beside the
     number of nodes its publication segment holds."""
     model = model_of(ENCODED_ORDERS)
 
-    def classified(root: GraphView, ordinal: int) -> tuple[ConformingRoot | NonConformingRoot, int]:
+    def classified(root: GraphView, ordinal: int) -> tuple[ConformingRoot | InvalidData, int]:
         return classify_root(
             root, model, concurrency_facet_of(model), ordinal=offset + ordinal
         ), len(root)
@@ -128,7 +127,7 @@ def _classify(
 
 def _verdicts(
     fixture: PageFixture, *roots: object, offset: int = 0
-) -> list[ConformingRoot | NonConformingRoot]:
+) -> list[ConformingRoot | InvalidData]:
     return [verdict for verdict, _nodes in _classify(fixture, *roots, offset=offset)]
 
 
@@ -225,20 +224,14 @@ def test_a_root_whose_key_never_decoded_locates_itself_by_ordinal_alone() -> Non
         ),
     )
     root = _classified(classified)
-    assert (root.ordinal, root.object_key, root.version, root.edge, root.node) == (
-        3,
-        None,
-        None,
-        None,
-        None,
-    )
+    assert (root.ordinal, root.object_key, root.version, root.edge) == (3, None, None, None)
     assert [issue.code for issue in root.issues] == ["stored-data-primary-key-null"]
 
 
 # --------------------------------------------------------------------------- #
 # The construction scope narrows with the classification.                      #
 # --------------------------------------------------------------------------- #
-def test_a_non_hydrating_root_leaves_its_own_subtree_out_of_construction() -> None:
+def test_an_invalid_root_leaves_its_own_subtree_out_of_construction() -> None:
     fixture = PageFixture(ENCODED_ORDERS, _ITEM_ORDER, _ITEMS)
     order = fixture.node("EncodedOrder", _ORDER_ROW)
     item = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "code_hex": "not-hex"})
@@ -249,7 +242,7 @@ def test_a_non_hydrating_root_leaves_its_own_subtree_out_of_construction() -> No
 
     ((verdict, nodes),) = _classify(fixture, order)
     assert nodes == 2
-    assert _classified(verdict).node is None
+    assert isinstance(verdict, InvalidData)
 
 
 def test_a_node_a_conforming_root_also_reaches_stays_in_construction() -> None:
@@ -266,18 +259,18 @@ def test_a_node_a_conforming_root_also_reaches_stays_in_construction() -> None:
 
     (conforming, clean_nodes), (classified, affected_nodes) = _classify(fixture, clean, affected)
     assert (conforming, clean_nodes) == (CONFORMING_ROOT, 2)
-    assert (_classified(classified).node, affected_nodes) == (None, 3)
+    assert (type(classified), affected_nodes) == (InvalidData, 3)
     published, invalid = fixture.materialize(clean, affected)
+    assert isinstance(invalid, InvalidData)
     order = cast("EncodedOrder", published)
     assert order.id == 1
     assert len(order.items) == 1
-    assert invalid_record(invalid).data is None
 
 
 # --------------------------------------------------------------------------- #
 # Publication: what a classified root delivers.                                #
 # --------------------------------------------------------------------------- #
-def _customer(row: dict[str, object]) -> InvalidData[object]:
+def _customer(row: dict[str, object]) -> InvalidData:
     document = StructuredDocument(cast("Any", row["address"]))
     port = ScriptedAdapter(Read(rows=[{**row, "address": document}]))
     database = own_root(
@@ -286,16 +279,10 @@ def _customer(row: dict[str, object]) -> InvalidData[object]:
     return invalid_record(database.find(vo.Customer.where(vo.Customer.id == 1)).checked().result())
 
 
-def test_a_hydratable_root_publishes_its_collapsed_value_beside_its_issues() -> None:
-    # `street` is declared required and the stored document omits it, which the
-    # normative absence collapse already answers with a null. Nothing is
-    # invented, so the whole root hydrates and the violation still travels.
+def test_a_root_missing_a_required_member_publishes_its_issue_and_locators() -> None:
+    # `street` is declared required and the stored document omits it. The record
+    # carries the diagnosis and where the root stands, and no value.
     published = _customer({"id": 1, "name": "Ada", "address": {"city": "Berlin"}})
-    hydrated = cast("vo.Customer", published.data)
-    assert hydrated.id == 1
-    assert hydrated.address is not None
-    assert hydrated.address.street is None
-    assert hydrated.address.city == "Berlin"
     assert {(issue.code, issue.member) for issue in published.issues} == {
         (
             "stored-data-required-member-absent",
@@ -310,16 +297,13 @@ def test_a_hydratable_root_publishes_its_collapsed_value_beside_its_issues() -> 
     assert published.edge is None
 
 
-def test_a_non_hydrating_root_publishes_no_data() -> None:
-    # A stored leaf outside its declared type leaves no conforming value, so the
-    # root carries its diagnosis and nothing else.
+def test_a_root_holding_an_undecodable_leaf_publishes_its_issue() -> None:
     published = _customer({"id": 1, "name": "Ada", "address": {"street": "1 Main", "city": 7}})
-    assert published.data is None
     assert {issue.code for issue in published.issues} == {"stored-data-leaf-undecodable"}
     assert published.object_key == ObjectKey(EntityIdentity(_NAMESPACE, "Customer"), (("id", 1),))
 
 
-def _balance(row: dict[str, object], *, uncarrying: tuple[str, ...] = ()) -> InvalidData[object]:
+def _balance(row: dict[str, object], *, uncarrying: tuple[str, ...] = ()) -> InvalidData:
     fixture = PageFixture(read_models.BALANCE_MODEL)
     root = fixture.node("Balance", row, uncarrying=uncarrying)
     return invalid_record(fixture.materialize(root)[0])
@@ -339,7 +323,6 @@ def test_a_temporal_root_locates_itself_by_the_milestone_it_decoded() -> None:
             "out_z": "not-an-instant",
         }
     )
-    assert published.data is None
     assert published.version is None
     assert published.edge is not None
     assert published.edge.tx_time == opened
@@ -451,7 +434,7 @@ def test_an_inherited_record_reads_its_key_at_the_layout_and_its_version_where_t
     def undiscoverable(_attribute: object) -> object:
         raise AssertionError("classification discovered the key among declarations")
 
-    def classified(view: GraphView, ordinal: int) -> ConformingRoot | NonConformingRoot:
+    def classified(view: GraphView, ordinal: int) -> ConformingRoot | InvalidData:
         monkeypatch.setattr(AttributeMetadata, "primary_key", property(undiscoverable))
         return classify_root(view, model, cast("ConcurrencyFacet", versions), ordinal=ordinal)
 
@@ -549,7 +532,6 @@ def test_a_loaded_to_one_view_carries_attribution_to_its_parent() -> None:
     fixture.attach(order, _ITEMS, (item,))
 
     published = invalid_record(fixture.materialize(item)[0])
-    assert published.data is None
     assert published.object_key == ObjectKey(_ITEM, (("id", 11),))
 
 
@@ -558,7 +540,7 @@ def test_a_loaded_to_one_view_carries_attribution_to_its_parent() -> None:
 # --------------------------------------------------------------------------- #
 def _published(
     model: DomainModel, query: object, rows: Sequence[Sequence[MappingRow]]
-) -> InvalidData[Any]:
+) -> InvalidData:
     """One twin member's published record for a scripted two-level read."""
     database = own_root(
         connect(
@@ -567,12 +549,10 @@ def _published(
     ).using_database_login()
     record = database.find(cast("Any", query)).checked().result()
     assert isinstance(record, InvalidData), model
-    return cast("InvalidData[Any]", record)
+    return record
 
 
-def _twin_records(
-    profile: object, child_profile: object
-) -> tuple[InvalidData[Any], InvalidData[Any]]:
+def _twin_records(profile: object, child_profile: object) -> tuple[InvalidData, InvalidData]:
     """The published record of one logical read, under each layout in turn.
 
     The two members author the same members, tables, and Entity names, so the
@@ -611,33 +591,10 @@ def _twin_records(
     )
 
 
-def _profile_values(profile: Any) -> tuple[object, ...] | None:
-    return None if profile is None else (profile.street, profile.city)
-
-
-def _hydrated(data: object) -> tuple[object, ...] | None:
-    """A hydrated twin root as declared member values and graph shape alone.
-
-    The two members declare distinct classes, so their roots are never equal to
-    each other however faithfully both hydrated. This is the projection of a root
-    that carries exactly what Storage Layout may not change — every declared
-    value, and the children the requested include tree reached.
-    """
-    if data is None:
-        return None
-    root = cast("Any", data)
-    return (
-        root.id,
-        _profile_values(root.profile),
-        tuple((child.id, child.item_id, _profile_values(child.profile)) for child in root.children),
-    )
-
-
-def _comparable(record: InvalidData[Any]) -> tuple[object, ...]:
+def _comparable(record: InvalidData) -> tuple[object, ...]:
     """Everything about a record that Storage Layout may not change."""
     return (
         record.issues,
-        _hydrated(record.data),
         record.object_key,
         record.version,
         record.edge,
@@ -709,23 +666,20 @@ _CHILD_KEY = ObjectKey(_TWIN_CHILD, (("id", 11),))
             ),
         ),
     ],
-    ids=["hydratable-root", "hydratable-child", "non-hydrating-root", "non-hydrating-child"],
+    ids=["absent-at-root", "absent-at-child", "undecodable-at-root", "undecodable-at-child"],
 )
 def test_a_layout_twin_classifies_one_stored_state_identically(
     profile: object, child_profile: object, expected: StoredDataIssue
 ) -> None:
-    # The invariant the twin exists for: the diagnosis, the object it names,
-    # whether the root hydrated, and every declared value and child it hydrated
+    # The invariant the twin exists for: the diagnosis and the object it names
     # are the same whether that state lived in its own column or inside a
     # Structured Column. Only the physical SQL differs.
-    hydrates = expected.code != "stored-data-leaf-undecodable"
     columns, document = _twin_records(profile, child_profile)
     assert _comparable(columns) == _comparable(document)
     assert columns.issues == frozenset({expected})
     # The record always locates the RESULT root, while its diagnosis locates the
     # object the violation was found on — the child, where the child carried it.
     assert columns.object_key == _ROOT_KEY
-    assert (columns.data is not None) is hydrates
 
 
 # --------------------------------------------------------------------------- #

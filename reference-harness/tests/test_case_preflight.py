@@ -135,6 +135,45 @@ def test_preflight_requires_canonical_expected_rows() -> None:
         preflight_case_literals(case)
 
 
+def _classified(ordinal: int) -> dict[str, Any]:
+    return {
+        "ordinal": ordinal,
+        "issues": [{"code": "stored-data-one-wrong-kind", "entity": "example.Reading"}],
+    }
+
+
+def test_preflight_accepts_a_classified_row_stated_by_its_key() -> None:
+    case = _case()
+    case.then["rows"][0] = {"id": 1}
+    case.then["storedDataIssues"] = [_classified(0)]
+
+    preflight_case_literals(case)
+
+
+def test_preflight_refuses_a_key_only_row_no_classification_names() -> None:
+    case = _case()
+    case.then["rows"][0] = {"id": 1}
+
+    with pytest.raises(CaseFailure, match=r"then\.rows\[0\] states only the Object Key"):
+        preflight_case_literals(case)
+
+
+def test_preflight_refuses_a_classified_position_stated_whole() -> None:
+    case = _case()
+    case.then["storedDataIssues"] = [_classified(0)]
+
+    with pytest.raises(CaseFailure, match="names ordinal 0"):
+        preflight_case_literals(case)
+
+
+def test_preflight_refuses_a_classified_ordinal_past_the_rows() -> None:
+    case = _case()
+    case.then["storedDataIssues"] = [_classified(1)]
+
+    with pytest.raises(CaseFailure, match="names ordinal 1"):
+        preflight_case_literals(case)
+
+
 def test_preflight_requires_canonical_expected_graph_pins() -> None:
     source = _case()
     case = Case(

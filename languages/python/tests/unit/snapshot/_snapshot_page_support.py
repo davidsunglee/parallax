@@ -93,16 +93,10 @@ __all__ = [
 _NO_PIN = Pin()
 
 
-def invalid_record(published: object) -> InvalidData[object]:
-    """The classified record ``published`` is, narrowed for the assertions on it.
-
-    A published root is typed as widely as the roots it may hold, so narrowing it
-    by ``isinstance`` alone leaves the record's own element type unknown under
-    pyright strict. Naming the narrowing once keeps every assertion site reading
-    as a claim about the record rather than about the type checker.
-    """
+def invalid_record(published: object) -> InvalidData:
+    """The classified record ``published`` is, narrowed for the assertions on it."""
     assert isinstance(published, InvalidData), published
-    return cast("InvalidData[object]", published)
+    return published
 
 
 def identity_of(model: Metamodel, name: str) -> EntityIdentity:
@@ -417,7 +411,7 @@ class PageFixture:
         pin: Pin = _NO_PIN,
         atomic: bool = False,
         origins: Mapping[int, object] = MappingProxyType({}),
-    ) -> tuple[object | InvalidData[object], ...]:
+    ) -> tuple[object | InvalidData, ...]:
         """Judge, classify, and publish the Page roots through the typed read's
         publication.
 
@@ -432,7 +426,7 @@ class PageFixture:
         pin: Pin = _NO_PIN,
         atomic: bool = False,
         origins: Mapping[int, object] = MappingProxyType({}),
-    ) -> Iterator[object | InvalidData[object]]:
+    ) -> Iterator[object | InvalidData]:
         """:meth:`materialize`'s roots as the publication hands them over."""
         page = self.page(*roots, pin=pin)
         publication = TYPED.publication_for(self._selected())

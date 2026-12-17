@@ -54,7 +54,7 @@ from parallax.snapshot import (
     edge_of,
     pin_of,
 )
-from parallax.snapshot._inspection import RootConformance, snapshot_state_of
+from parallax.snapshot._inspection import snapshot_state_of
 from parallax.snapshot._publication._wire import read_evidence_of, stored_provenance_of
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
@@ -934,7 +934,6 @@ def test_a_value_no_writable_attempt_read_keeps_its_published_provenance(placeme
     assert state is not None
     assert state.provenance.read_evidence is None
     assert state.provenance.entity == _CensusCharter.identity
-    assert state.provenance.root_conformance is RootConformance.CONFORMING
     assert pin_of(node) == Pin(tx_time=LATEST, valid_time=_CENSUS_AT)
     assert edge_of(node) == Edge(tx_time=_CENSUS_START, valid_time=_CENSUS_START)
 
@@ -963,7 +962,6 @@ def test_inspecting_an_edge_changes_none_of_the_facts_a_write_or_projection_read
             return (
                 state.provenance.entity,
                 state.views,
-                state.provenance.root_conformance,
                 state.provenance.pin,
                 state.provenance.read_evidence,
             )
@@ -1009,10 +1007,9 @@ def test_inspecting_a_wire_nodes_edge_changes_none_of_the_facts_a_write_reads() 
     db.transact(inspected)
 
 
-def test_a_classified_roots_nodes_are_published_as_no_stored_value() -> None:
-    # The other side of the conformance verdict: a hydratable invalid root's
-    # nodes carry their Entity and pin for inspection, yet are no stored value
-    # of this source in either representation.
+def test_a_classified_root_publishes_a_record_no_inspection_accepts() -> None:
+    # A root classified as invalid publishes its record and no node, in either
+    # representation, and inspection refuses the record itself.
     port = ScriptedAdapter(
         Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument({"city": "Berlin"})}]),
         Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument({"city": "Berlin"})}]),
@@ -1023,41 +1020,10 @@ def test_a_classified_roots_nodes_are_published_as_no_stored_value() -> None:
     wire = db.wire.find(query).checked().result()
 
     assert isinstance(typed, InvalidData)
-    state = snapshot_state_of(typed.data)
-    assert state is not None
-    assert state.provenance.root_conformance is RootConformance.NONCONFORMING
     assert isinstance(wire, InvalidData)
-    assert isinstance(wire.data, WireEntity)
-    assert stored_provenance_of(wire.data) is None
-    for hydrated in (typed.data, wire.data):
-        with raises_code(UsageError, "snapshot-pin-unavailable"):
-            pin_of(hydrated)
-    for wrapper in (typed, wire):
+    for record in (typed, wire):
         with raises_code(UsageError, "snapshot-node-required"):
-            pin_of(wrapper)
-
-
-def test_a_classified_temporal_roots_hydrated_data_answers_its_pin_without_write_authority() -> (
-    None
-):
-    row, _document = _census_row()
-    invalid = {**row, "payload": StructuredDocument({"title": "Northbound", "legs": {"port": "x"}})}
-    port = ScriptedAdapter(Read(rows=[invalid]), Read(rows=[invalid]))
-    db = own_root(connect(port, _CENSUS_MODEL, binding=TEST_BINDING)).using_database_login()
-    query = _CensusCharter.where(_CensusCharter.id == 1).as_of(valid_time=_CENSUS_AT)
-    typed = db.find(query).checked().result()
-    wire = db.wire.find(query).checked().result()
-
-    assert isinstance(typed, InvalidData)
-    assert isinstance(wire, InvalidData)
-    assert isinstance(wire.data, WireEntity)
-    pin = Pin(tx_time=LATEST, valid_time=_CENSUS_AT)
-    assert pin_of(typed.data) == pin_of(wire.data) == pin
-    for wrapper in (typed, wire):
-        with raises_code(UsageError, "snapshot-node-required"):
-            pin_of(wrapper)
-    assert stored_provenance_of(wire.data) is None
-    assert read_evidence_of(wire.data) is None
+            pin_of(record)
 
 
 # --------------------------------------------------------------------------- #
@@ -1206,30 +1172,10 @@ def test_an_unconditional_delete_is_spelled_through_the_predicate_verb() -> None
 # --------------------------------------------------------------------------- #
 # Classified sources.                                                         #
 # --------------------------------------------------------------------------- #
-def test_a_hydratable_invalid_root_carries_no_write_authority() -> None:
-    # Diagnostic data may be hydratable, but a root classified as invalid is not
-    # a valid observation of Entity State. Its node therefore carries no Read
-    # Origin and cannot become a keyed write source merely because publication
-    # can expose the collapsed data beside its issues.
-    port = ScriptedAdapter(
-        Read(rows=[{"id": 1, "name": "Ada", "address": StructuredDocument({"city": "Berlin"})}])
-    )
-    record = (
-        own_root(connect(port, vo.CUSTOMER_MODEL, binding=TEST_BINDING))
-        .using_database_login()
-        .find(vo.Customer.where(vo.Customer.id == 1))
-        .checked()
-        .result()
-    )
-    assert isinstance(record, InvalidData)
-    assert _typed_hint(record.data) is None
-
-
-def test_a_shared_child_carries_an_origin_only_under_the_valid_root() -> None:
-    # Two root-local graphs borrow one page-owned Customer state. The first root
-    # is hydratably invalid, so neither it nor its Customer child carries a Read
-    # Origin; the second root is valid and its distinct Customer node does. The
-    # invalid graph cannot borrow authority through shared Entity State.
+def test_a_shared_child_carries_an_origin_under_the_valid_root() -> None:
+    # Two roots reach one page-owned Customer state. The first root is invalid,
+    # so it publishes only its record; the second root is valid and its Customer
+    # node carries a Read Origin.
     port = ScriptedAdapter(
         Transact(
             Read(
@@ -1254,25 +1200,13 @@ def test_a_shared_child_carries_an_origin_only_under_the_valid_root() -> None:
             .results()
         )
         assert isinstance(invalid, InvalidData)
-        assert isinstance(invalid.data, vo.Location)
-        invalid_location = invalid.data
         assert isinstance(valid, vo.Location)
-        invalid_customer = invalid_location.customer
-        valid_customer = valid.customer
-        assert isinstance(invalid_customer, vo.Customer)
-        assert isinstance(valid_customer, vo.Customer)
-        assert invalid_customer is not valid_customer
-        assert _typed_hint(invalid_location) is None
-        assert _typed_hint(invalid_customer) is None
         assert _typed_hint(valid) is not None
-        assert _typed_hint(valid_customer) is not None
-        tx.amend(invalid_customer.edit(name="Rejected"))
+        assert _typed_hint(valid.customer) is not None
 
-    with raises_code(UsageError, "write-value-not-stored"):
-        own_root(
-            connect(port, vo.CUSTOMER_MODEL, binding=TEST_BINDING)
-        ).using_database_login().transact(fn)
-    assert not any(isinstance(op, WriteCall) for op in port.calls)
+    own_root(
+        connect(port, vo.CUSTOMER_MODEL, binding=TEST_BINDING)
+    ).using_database_login().transact(fn)
 
 
 @pytest.mark.parametrize("representation", ["typed", "wire"])

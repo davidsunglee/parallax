@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import sqlglot
@@ -113,6 +114,7 @@ def _assert_flat_equivalence(
     tolerance = case.tolerance
 
     entity = case.model.entity(case.object_query["target"])
+    golden_rows = _classified_by_key(case, entity, golden_rows)
     if not row.rows_equal(golden_rows, expected, case.model, entity, tolerance):
         raise CaseFailure(
             f"{case.path.name}: then.statements ({dialect}) rows != then.rows.\n"
@@ -122,8 +124,13 @@ def _assert_flat_equivalence(
 
     reference_sql = case.reference_sql_for(dialect)
     if reference_sql is not None:
-        reference = materialize.scalar_columns(
-            case, materialize.materialize_read(case, execute.reference_rows(reader, reference_sql))
+        reference = _classified_by_key(
+            case,
+            entity,
+            materialize.scalar_columns(
+                case,
+                materialize.materialize_read(case, execute.reference_rows(reader, reference_sql)),
+            ),
         )
         if not row.rows_equal(reference, expected, case.model, entity, tolerance):
             raise CaseFailure(
@@ -131,6 +138,32 @@ def _assert_flat_equivalence(
                 f"  reference: {reference!r}\n"
                 f"  expected:  {expected!r}"
             )
+
+
+def _classified_by_key(
+    case: Case, entity: Entity, observed: Sequence[Mapping[str, Any]]
+) -> Sequence[Mapping[str, Any]]:
+    """*observed* with each row a classified position states reduced to its key.
+
+    `then.rows` states a classified position by its Object Key columns alone
+    (m-case-format *Classified stored data*), so the row whose key matches one is
+    compared on those columns and no other. A key names one row, so no row stated
+    whole can match the same observed row.
+    """
+    expected = case.expected_rows
+    keyed = [expected[ordinal] for ordinal in sorted(case.classified_ordinals)]
+    if not keyed:
+        return observed
+    columns = entity.key_columns
+
+    def reduced(observed_row: Mapping[str, Any]) -> Mapping[str, Any]:
+        key = {column: observed_row[column] for column in columns if column in observed_row}
+        named = any(
+            row.rows_equal([key], [stated], case.model, entity, case.tolerance) for stated in keyed
+        )
+        return key if named else observed_row
+
+    return [reduced(observed_row) for observed_row in observed]
 
 
 def _assert_delivered(case: Case, reader: ReadExecutor, delivered: stream.DeliveredRoots) -> None:

@@ -41,7 +41,6 @@ then:
         beasts: []
   storedDataIssues:
     - ordinal: 1
-      hydrated: false
       issues:
         - code: stored-data-family-tag-unknown
           entity: parallax.compatibility.Beast

@@ -17,7 +17,7 @@ from parallax.core.internal.read_planning._include_tree import build_include_tre
 from parallax.core.internal.temporal_read import Pin
 from parallax.snapshot import Snapshot, WireEntity
 from parallax.snapshot._handle._wire_projection import TypedWireSource
-from parallax.snapshot._inspection import NodeProvenance, RootConformance, SnapshotNodeState
+from parallax.snapshot._inspection import NodeProvenance, SnapshotNodeState
 from parallax.snapshot._publication import _wire_render
 from tests._support.model_capabilities import graph_construction_for, wire_facts_for
 from tests.unit._gc_reachability import reachable_objects
@@ -89,7 +89,7 @@ def _snapshot(
     model, entity, members = published
     construction = graph_construction_for(model)
     relationships = (UNLOADED,) * len(construction.cataloged.layouts.entity(entity).relationships)
-    provenance = NodeProvenance(entity, RootConformance.CONFORMING)
+    provenance = NodeProvenance(entity)
     roots = published_nodes(
         construction,
         *((entity, members, relationships),) * count,

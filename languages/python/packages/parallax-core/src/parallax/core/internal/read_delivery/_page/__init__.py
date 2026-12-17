@@ -10,9 +10,7 @@ from parallax.core._stored_data import (
     StoredDataIssueCode,
 )
 from parallax.core.internal.read_delivery._page._judgement import (
-    NON_HYDRATING_CODES,
     diagnosis,
-    hydrates,
     observed_edge,
     observed_object_key,
     observed_version,
@@ -64,7 +62,6 @@ __all__ = [
     "ABSENT",
     "CONTINUATION_ORDER_NOT_TOTAL",
     "MISSING_STORED_VALUE",
-    "NON_HYDRATING_CODES",
     "RESULT_DATA_INVALID",
     "ROOT_LEVEL",
     "STORED_DATA_DECODING_FAILED",
@@ -90,7 +87,6 @@ __all__ = [
     "diagnosis",
     "entity_state",
     "exact_stored_equal",
-    "hydrates",
     "invalid_result_refusal",
     "judged_entity_state",
     "layout_order_key",

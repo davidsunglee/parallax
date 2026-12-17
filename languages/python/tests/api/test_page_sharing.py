@@ -150,8 +150,7 @@ def _db_with_a_corrupt_depot(
     purchases: tuple[int, ...] = _ORDER_IDS,
 ) -> ScopedDatabase:
     """``purchases`` of one Buyer, each at ``depot_of`` its id, with the required
-    ``street`` of Depot ``corrupt`` absent. That stays hydratable, so an invalid root
-    still publishes the nodes a write door must refuse."""
+    ``street`` of Depot ``corrupt`` absent, which classifies every root reaching it."""
     profile_run.reset(
         model_of(_INVALID_MODEL),
         {
@@ -237,8 +236,9 @@ def _valid(roots: list[Any]) -> list[Any]:
     return [root for root in roots if not isinstance(root, InvalidData)]
 
 
-def _hydrated(roots: list[Any]) -> list[Any]:
-    return [root.data for root in roots]
+def _key_id(record: Any) -> object:
+    """The ``id`` an invalid root's decoded Object Key names."""
+    return dict(record.object_key.primary_key)["id"]
 
 
 def _nodes(roots: list[Any]) -> int:
@@ -457,16 +457,13 @@ def test_valid_roots_share_beside_an_invalid_one(profile_run: Any) -> None:
     at_page = db.find(_BESIDE_AN_INVALID_ROOT, sharing_scope="page").checked().results()
 
     first, invalid, last = cast("list[Any]", at_page)
-    assert [first.id, invalid.data.id, last.id] == list(_ORDER_IDS)
+    assert [first.id, _key_id(invalid), last.id] == list(_ORDER_IDS)
     assert invalid.ordinal == 1
     assert invalid.issues == cast("Any", at_root[1]).issues
     assert _purchase_nodes(_valid(at_page)) == _NODES_BESIDE_AN_INVALID_ROOT_AT_PAGE_SCOPE
     assert _purchase_nodes(_valid(at_root)) == _NODES_BESIDE_AN_INVALID_ROOT_AT_ROOT_SCOPE
 
     neighbour = _by_id(first.buyer.purchases, _INVALID)
-    assert invalid.data is not neighbour
-    assert invalid.data.buyer is not first.buyer
-    assert invalid.data.depot.id == _INVALID
     with pytest.raises(UnloadedRelationshipError):
         _ = neighbour.depot
 
@@ -478,30 +475,24 @@ def test_valid_documents_share_beside_an_invalid_one(profile_run: Any, read: Any
     at_page = read(db, sharing_scope="page")
 
     first, invalid, last = at_page
-    assert [first["id"], invalid.data["id"], last["id"]] == list(_ORDER_IDS)
+    assert [first["id"], _key_id(invalid), last["id"]] == list(_ORDER_IDS)
     assert invalid.ordinal == 1
     assert invalid.issues == at_root[1].issues
     assert _purchase_documents(_valid(at_page)) == _DOCUMENTS_BESIDE_AN_INVALID_ROOT_AT_PAGE_SCOPE
     assert _purchase_documents(_valid(at_root)) == _DOCUMENTS_BESIDE_AN_INVALID_ROOT_AT_ROOT_SCOPE
 
-    neighbour = _purchase_document(first, _INVALID)
-    assert invalid.data is not neighbour
-    assert invalid.data["buyer"] is not first["buyer"]
-    assert set(neighbour) == _PURCHASE_KEYS
+    assert set(_purchase_document(first, _INVALID)) == _PURCHASE_KEYS
     assert _valid(at_page) == _valid(at_root)
-    assert invalid.data == at_root[1].data
+    assert invalid == at_root[1]
 
 
-def test_an_invalid_nodes_write_is_refused_and_its_neighbours_admitted(profile_run: Any) -> None:
+def test_the_neighbours_of_an_invalid_root_admit_writes(profile_run: Any) -> None:
     db = _db_with_an_invalid_root(profile_run)
 
     def amend_the_row_through_both(tx: TxnContext) -> None:
-        first, invalid, _last = cast(
+        first, _invalid, _last = cast(
             "list[Any]", tx.find(_BESIDE_AN_INVALID_ROOT, sharing_scope="page").checked().results()
         )
-        for edited in (invalid.data.edit(note="moved"), invalid.data.buyer.edit(name="Grace")):
-            with raises_code(UsageError, "write-value-not-stored"):
-                tx.amend(edited)
         tx.amend(_by_id(first.buyer.purchases, _INVALID).edit(note="moved"))
         tx.amend(first.buyer.edit(name="Grace"))
 
@@ -512,19 +503,13 @@ def test_an_invalid_nodes_write_is_refused_and_its_neighbours_admitted(profile_r
 
 
 @_WIRE_READS
-def test_an_invalid_documents_write_is_refused_and_its_neighbours_admitted(
+def test_the_neighbour_documents_of_an_invalid_root_admit_writes(
     profile_run: Any, read: Any
 ) -> None:
     db = _db_with_an_invalid_root(profile_run)
 
     def amend_the_row_through_both(tx: TxnContext) -> None:
-        first, invalid, _last = read(tx, sharing_scope="page")
-        for document, edit in (
-            (invalid.data, {"note": "moved"}),
-            (invalid.data["buyer"], {"name": "Grace"}),
-        ):
-            with raises_code(UsageError, "write-instruction-invalid"):
-                tx.wire.amend(document, edit)
+        first, _invalid, _last = read(tx, sharing_scope="page")
         tx.wire.amend(_purchase_document(first, _INVALID), {"note": "moved"})
         tx.wire.amend(first["buyer"], {"name": "Grace"})
 
@@ -534,27 +519,15 @@ def test_an_invalid_documents_write_is_refused_and_its_neighbours_admitted(
     assert (purchase.note, purchase.version, buyer.name) == ("moved", 2, "Grace")
 
 
-def test_a_corrupt_row_every_root_reaches_publishes_no_more_nodes_than_root_scope(
-    profile_run: Any,
+@pytest.mark.parametrize("sharing_scope", ["root", "page"])
+def test_a_corrupt_row_every_root_reaches_publishes_only_records(
+    profile_run: Any, sharing_scope: SharingScope
 ) -> None:
     db = _db_with_every_root_invalid(profile_run)
-    at_root = db.find(_BESIDE_AN_INVALID_ROOT).checked().results()
-    at_page = db.find(_BESIDE_AN_INVALID_ROOT, sharing_scope="page").checked().results()
+    published = db.find(_BESIDE_AN_INVALID_ROOT, sharing_scope=sharing_scope).checked().results()
 
-    assert _purchase_nodes(_hydrated(at_page)) == _purchase_nodes(_hydrated(at_root))
-
-
-@_WIRE_READS
-def test_a_corrupt_row_every_root_reaches_publishes_no_more_documents_than_root_scope(
-    profile_run: Any, read: Any
-) -> None:
-    db = _db_with_every_root_invalid(profile_run)
-
-    at_root = _hydrated(read(db))
-    at_page = _hydrated(read(db, sharing_scope="page"))
-
-    assert _purchase_documents(at_page) == _purchase_documents(at_root)
-    assert at_page == at_root
+    assert [_key_id(record) for record in published] == list(_ORDER_IDS)
+    assert [record.ordinal for record in cast("list[Any]", published)] == [0, 1, 2]
 
 
 def _delivered(stream: SnapshotStream[Any]) -> list[Any]:
@@ -694,11 +667,9 @@ def test_a_stream_keeps_its_prefix_at_an_invalid_root_and_a_checked_stream_passe
     assert refused.invalid_data[0].issues == refused_at_root.invalid_data[0].issues
 
     first, invalid, last = _checked(db.stream(_BESIDE_AN_INVALID_ROOT, sharing_scope="page"))
-    assert [first.id, invalid.data.id, last.id] == list(_ORDER_IDS)
+    assert [first.id, _key_id(invalid), last.id] == list(_ORDER_IDS)
     assert invalid.ordinal == 1
     assert _purchase_nodes([first, last]) == _NODES_BESIDE_AN_INVALID_ROOT_AT_PAGE_SCOPE
-    assert invalid.data is not _by_id(first.buyer.purchases, _INVALID)
-    assert invalid.data.buyer is not first.buyer
 
 
 @_CHECKED_WIRE_STREAMS
@@ -710,13 +681,10 @@ def test_a_checked_wire_stream_passes_an_invalid_root_and_its_neighbours_share(
     first, invalid, last = drain(open_stream(db, _BESIDE_AN_INVALID_ROOT, sharing_scope="page"))
     at_root = drain(open_stream(db, _BESIDE_AN_INVALID_ROOT))
 
-    assert [first["id"], invalid.data["id"], last["id"]] == list(_ORDER_IDS)
+    assert [first["id"], _key_id(invalid), last["id"]] == list(_ORDER_IDS)
     assert invalid.ordinal == 1
-    assert invalid.issues == at_root[1].issues
+    assert invalid == at_root[1]
     assert _purchase_documents([first, last]) == _DOCUMENTS_BESIDE_AN_INVALID_ROOT_AT_PAGE_SCOPE
-    assert invalid.data is not _purchase_document(first, _INVALID)
-    assert invalid.data["buyer"] is not first["buyer"]
-    assert invalid.data == at_root[1].data
     assert [first, last] == _valid(at_root)
 
 
@@ -748,7 +716,7 @@ def test_an_invalid_root_on_a_later_page_keeps_its_place_in_the_result(profile_r
     at_root = delivered()
 
     invalid = at_page[_INVALID_ORDINAL_ON_THE_LATER_PAGE]
-    assert invalid.data.id == _INVALID
+    assert _key_id(invalid) == _INVALID
     assert invalid.ordinal == _INVALID_ORDINAL_ON_THE_LATER_PAGE
     assert invalid.issues == at_root[_INVALID_ORDINAL_ON_THE_LATER_PAGE].issues
     valid_on_the_later_page = _valid(at_page[_ROOTS:])

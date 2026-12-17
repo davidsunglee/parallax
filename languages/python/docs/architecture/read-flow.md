@@ -343,14 +343,14 @@ raw documents for acquisition. Validation and read admission stay outside the ca
  TypedRootPublisher / WireRootPublisher, one per Page            _typed / _wire_render
               ├ classify_root: a conforming root, or an InvalidData record
               ├ Read Evidence reaches the nodes of a conforming root only
-              ├ NodeProvenance: one per entity, conformance and pin per Page;
+              ├ NodeProvenance: one per entity and pin per Page;
               │                 a node carrying Read Evidence owns its own
               ├ Typed: EntityGraphConstruction.publish(Root View) → frozen Entity instances
               └ Wire:  WireRenderer along the requested Include Paths, one prepared
                         plan per render token and concrete → frozen WireEntity mappings
               │
               ▼
- conforming value | InvalidData[value]
+ conforming value | InvalidData
               ├ eager: from_find → Snapshot[T] / Snapshot[WireEntity]
               │          result() and results() raise InvalidDataError for an invalid root;
               │          checked() → CheckedSnapshot, with InvalidData in band

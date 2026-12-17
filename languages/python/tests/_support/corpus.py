@@ -533,7 +533,7 @@ def compare_stored_data_issues(observed: object, expected: object) -> None:
     """Assert a read's classified positions equal what the case authored.
 
     Both sides are compared as authored — an ordered list of records, each
-    carrying its ordinal, whether hydration completed, and its own diagnosis set.
+    carrying its ordinal and its own diagnosis set.
     A conforming read publishes none and a case that expects none authors none,
     so the absent-versus-empty distinction never arises: the harness compares the
     two absences directly.

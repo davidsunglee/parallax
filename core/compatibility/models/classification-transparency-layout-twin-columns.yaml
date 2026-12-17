@@ -7,9 +7,8 @@
 # change.
 #
 # `profile` pairs a REQUIRED `street` with a nullable `city`, which is what lets one
-# occurrence carry both halves of a classification: a stored document omitting
-# `street` collapses to a hydratable verdict, while a `city` no string decoding
-# admits leaves the position unhydrated.
+# occurrence carry two kinds of classification: a stored document omitting `street`,
+# and a `city` no string decoding admits.
 entities:
   - name: ClassificationTwinItem
     namespace: parallax.compatibility

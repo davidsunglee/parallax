@@ -60,12 +60,11 @@ def _refuse_unpublished_roots(case: Case, root_rows: Sequence[materialize.Publis
 
 def graph_node(case: Case, entity: Entity, row: materialize.PublishedRow) -> dict[str, Any] | None:
     """One materialized node keyed the way `then.graph` keys one, or ``None``
-    where the row's stored state left the position unhydratable.
+    where the row's stored state classified the position.
 
     A classified position keeps its place in the ordered result and publishes no
-    value where none could be produced without inventing one (`m-snapshot-read`
-    *Invalid stored data*); `then.graph` carries ``null`` there and the diagnosis
-    rides `then.storedDataIssues`.
+    value (`m-snapshot-read` *Classified roots*); `then.graph` carries ``null``
+    there and the diagnosis rides `then.storedDataIssues`.
 
     Every node is per-variant, at every level (`m-case-format` *Read targeting*),
     so a row aligned to its position's superset is narrowed to its own concrete
@@ -91,9 +90,10 @@ def graph_node(case: Case, entity: Entity, row: materialize.PublishedRow) -> dic
         node = materialize.materialize_variant_owner_node(
             case, entity, materialize.narrow_to_variant_columns(case, row)
         )
-    except DocumentEncodingError:
+    except DocumentEncodingError, materialize.ContradictedOccurrence:
         # A stored scalar no value of its declared type spells — a collection
-        # element included — leaves the position unhydratable.
+        # element included — or an occurrence its declaration contradicts
+        # classifies the position.
         return None
     names = {attribute["column"]: attribute["name"] for attribute in concrete.attributes}
     return {names.get(key, key): value for key, value in node.items()}
@@ -144,11 +144,11 @@ def assemble_classified_graph(
     UNSET rather than empty — the observable difference between "no such related row"
     and "this object never participated".
 
-    Classification is root-local (`m-read-delivery`): a root reaching an
-    unhydratable node is itself unavailable and publishes ``null``, and every
+    Classification is root-local (`m-read-delivery`): a root reaching a
+    classified node is itself unavailable and publishes ``null``, and every
     unknown-tag diagnosis it reaches is reported against it once per root. A
     diagnosis is identified by its family and rejected tag, so equal diagnoses
-    collapse however many rows or paths reach them. An unhydratable child is never
+    collapse however many rows or paths reach them. A classified child is never
     silently dropped from a root that otherwise publishes.
 
     The roots are what the read PUBLISHED, so they arrive from the materialization
@@ -222,7 +222,7 @@ class _GraphAssembly:
     ) -> None:
         """Attach one Include Path's levels beneath every root it starts from.
 
-        A position whose stored state left it unhydratable publishes no value, so it
+        A position whose stored state classified it publishes no value, so it
         carries no relationship view either: it holds its place in the ordered
         result and nothing hangs off it (m-snapshot-read *Invalid stored data*).
         Each parent travels with the ordinal of the root it was reached from.
@@ -252,7 +252,7 @@ class _GraphAssembly:
         """Attach *step*'s children to *parent* under its view key, and return them.
 
         A materialized node is keyed by declared member name, so the correlation
-        member is addressed by name rather than by column. An unhydratable child
+        member is addressed by name rather than by column. A classified child
         makes the root at *ordinal* unavailable and reports its diagnosis there.
         """
         bucket = self._children_by_step[step.hop_key]
@@ -274,8 +274,8 @@ class _GraphAssembly:
         return children
 
     def published(self) -> list[dict[str, Any] | None]:
-        """The root nodes as published: ``null`` wherever a root reached an
-        unhydratable node."""
+        """The root nodes as published: ``null`` wherever a root reached a
+        classified node."""
         return [
             None if ordinal in self._unavailable else node
             for ordinal, node in enumerate(self.root_nodes)
@@ -286,22 +286,20 @@ def assert_family_tag_issues(case: Case, observed: Sequence[Sequence[dict[str, A
     """Grade the unknown-family-tag diagnoses a read derived against the authored ones.
 
     The oracle classifies stored tags itself, so it grades exactly that code:
-    every position *observed* reports one at must be authored as unhydrated with
-    the same issues, and no other position may author one. Diagnoses of other
+    every position *observed* reports one at must be authored with the same
+    issues, and no other position may author one. Diagnoses of other
     codes in `then.storedDataIssues` are graded per language, against the same
     stored states.
     """
-    authored: dict[int, tuple[bool, list[str]]] = {}
+    authored: dict[int, list[str]] = {}
     for entry in case.then.get("storedDataIssues", []):
         tagged = [
             issue for issue in entry["issues"] if issue["code"] == materialize.FAMILY_TAG_UNKNOWN
         ]
         if tagged:
-            authored[entry["ordinal"]] = (entry["hydrated"], _issue_multiset(tagged))
+            authored[entry["ordinal"]] = _issue_multiset(tagged)
     derived = {
-        ordinal: (False, _issue_multiset(issues))
-        for ordinal, issues in enumerate(observed)
-        if issues
+        ordinal: _issue_multiset(issues) for ordinal, issues in enumerate(observed) if issues
     }
     if authored != derived:
         raise CaseFailure(

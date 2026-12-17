@@ -171,14 +171,12 @@ class StoredDataIssue:
 
 
 @dataclass(frozen=True, slots=True)
-class InvalidData[T]:
+class InvalidData:
     """One result root that stored data contradicted, with the issues found.
 
-    ``data`` is the complete hydrated root wherever every value could be produced
-    without inventing one, and ``None`` where it could not — a leaf outside its
-    declared type, a non-nullable Attribute holding SQL NULL, an unknown family
-    tag, or an undecodable primary key. Hydration never repairs: a caller may
-    author a corrective write from a hydrated root, and Parallax authors none.
+    A classified root carries no data: its issues already name the entity, key,
+    member, place and rejected value a repair needs, and Parallax authors no
+    corrective write.
 
     ``issues`` is unordered because a diagnosis is a fact rather than a sequence:
     reaching one affected object through several include paths does not duplicate
@@ -194,7 +192,6 @@ class InvalidData[T]:
     """
 
     issues: frozenset[StoredDataIssue]
-    data: T | None
     object_key: ObjectKey | None
     version: int | None
     edge: Edge | None
@@ -254,7 +251,7 @@ class InvalidDataError(ParallaxError):
     past ``frozen=True``, and are outside the contract for the same reason.
     """
 
-    _invalid_data: tuple[InvalidData[object], ...]
+    _invalid_data: tuple[InvalidData, ...]
     _edition: str | None
     _coordinate: tuple[object, ...] | None
 
@@ -263,7 +260,7 @@ class InvalidDataError(ParallaxError):
         code: str,
         message: str,
         *,
-        invalid_data: Iterable[InvalidData[object]] = (),
+        invalid_data: Iterable[InvalidData] = (),
         edition: str | None = None,
         coordinate: tuple[object, ...] | None = None,
     ) -> None:
@@ -297,7 +294,7 @@ class InvalidDataError(ParallaxError):
         super().__delattr__(name)
 
     @property
-    def invalid_data(self) -> tuple[InvalidData[object], ...]:
+    def invalid_data(self) -> tuple[InvalidData, ...]:
         return self._invalid_data
 
     @property

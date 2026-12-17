@@ -158,15 +158,15 @@ if TYPE_CHECKING:
         typed: Snapshot[vo.Customer],
         wire: Snapshot[WireEntity],
         customer: vo.Customer,
-        invalid: InvalidData[vo.Customer],
+        invalid: InvalidData,
         typed_stream: SnapshotStream[vo.Customer],
         wire_stream: SnapshotStream[WireEntity],
     ) -> None:
         projected: Snapshot[WireEntity] = typed.wire()
         node: WireEntity = typed.wire(customer)
-        projected_invalid: InvalidData[WireEntity] = typed.wire(invalid)
+        projected_invalid: InvalidData = typed.wire(invalid)
         streamed_node: WireEntity = typed_stream.wire(customer)
-        streamed_invalid: InvalidData[WireEntity] = typed_stream.wire(invalid)
+        streamed_invalid: InvalidData = typed_stream.wire(invalid)
         del projected, node, projected_invalid, streamed_node, streamed_invalid
         wire.wire()  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType] - Wire envelopes are ineligible receivers
         wire_stream.wire(customer)  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType] - Wire streams are ineligible receivers
@@ -387,49 +387,18 @@ def test_element_projection_refuses_a_mismatched_published_layout_before_positio
     assert checked == [_ForeignCustomer.identity]
 
 
-def test_projection_preserves_hydrated_and_nonhydrating_invalid_records() -> None:
-    hydrating: dict[str, object] = {
-        "id": 1,
-        "name": "Ada",
-        "address": {"city": "Oslo", "phones": []},
-    }
-    root, db = _database(Read(rows=[hydrating]), Read(rows=[_customer_row(valid=False)]))
-    hydrated_snapshot = db.find(vo.Customer.where(vo.Customer.id == 1))
-    nonhydrating_snapshot = db.find(vo.Customer.where(vo.Customer.id == 1))
+def test_projection_passes_an_invalid_record_through() -> None:
+    root, db = _database(Read(rows=[_customer_row(valid=False)]))
+    snapshot = db.find(vo.Customer.where(vo.Customer.id == 1))
     root.close()
 
-    hydrated = cast("InvalidData[vo.Customer]", hydrated_snapshot.checked().result())
-    projected_hydrated = hydrated_snapshot.wire(hydrated)
-    projected_whole = hydrated_snapshot.wire().checked().result()
-    assert isinstance(projected_hydrated, InvalidData)
-    assert projected_whole == projected_hydrated
-    assert projected_hydrated.data == {
-        "id": 1,
-        "name": "Ada",
-        "address": {"street": None, "city": "Oslo", "geo": None, "phones": []},
-    }
-    assert (
-        projected_hydrated.issues,
-        projected_hydrated.object_key,
-        projected_hydrated.version,
-        projected_hydrated.edge,
-        projected_hydrated.ordinal,
-    ) == (
-        hydrated.issues,
-        hydrated.object_key,
-        hydrated.version,
-        hydrated.edge,
-        hydrated.ordinal,
-    )
-
-    nonhydrating = cast("InvalidData[vo.Customer]", nonhydrating_snapshot.checked().result())
-    projected_nonhydrating = nonhydrating_snapshot.wire(nonhydrating)
-    assert isinstance(projected_nonhydrating, InvalidData)
-    assert projected_nonhydrating.data is None
-    assert projected_nonhydrating == nonhydrating
+    invalid = snapshot.checked().result()
+    assert isinstance(invalid, InvalidData)
+    assert snapshot.wire(invalid) is invalid
+    assert snapshot.wire().checked().result() is invalid
 
 
-def test_invalid_narrowed_view_projects_only_its_position_evidence() -> None:
+def test_an_invalid_narrowed_view_projects_the_record_a_wire_read_publishes() -> None:
     invalid_left: dict[str, object] = {
         "id": 1,
         "kind": "left",
@@ -458,9 +427,6 @@ def test_invalid_narrowed_view_projects_only_its_position_evidence() -> None:
     assert projected.results() == direct.results()
     invalid = projected.result()
     assert isinstance(invalid, InvalidData)
-    assert invalid.data is not None
-    assert invalid.data["_type"] == "parallax.compatibility.NarrowedLeft"
-    assert "rightValue" not in invalid.data
     direct_invalid = direct.result()
     assert isinstance(direct_invalid, InvalidData)
     assert (

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Final, cast
 
 from parallax.core._stored_data import StoredDataIssue, StoredDataIssueCode
@@ -18,41 +17,11 @@ from parallax.core.internal.temporal_read import (
 )
 
 __all__ = [
-    "NON_HYDRATING_CODES",
     "diagnosis",
-    "hydrates",
     "observed_edge",
     "observed_object_key",
     "observed_version",
 ]
-
-
-NON_HYDRATING_CODES: Final[frozenset[StoredDataIssueCode]] = frozenset(
-    {
-        "stored-data-leaf-undecodable",
-        "stored-data-attribute-null",
-        "stored-data-family-tag-unknown",
-        "stored-data-primary-key-null",
-        "stored-data-primary-key-undecodable",
-    }
-)
-"""The codes for which no conforming value exists to hydrate (`m-read-delivery`).
-
-Their complement — a required member absent or stored null, and a wrong-kind
-occurrence — is exactly the set the normative absence collapse already answers,
-so a root carrying only those hydrates completely.
-"""
-
-
-def hydrates(issues: Iterable[StoredDataIssueInput]) -> bool:
-    """Whether a node carrying ``issues`` still publishes a value.
-
-    The question every consumer of a classified node asks before treating it as
-    ordinary data: a hydratable node's collapse produced legal member values, so
-    it is an Entity a caller reads and a row a later write settles against, while
-    a non-hydrating one has no conforming value to be either.
-    """
-    return not any(issue.code in NON_HYDRATING_CODES for issue in issues)
 
 
 _UNIDENTIFIED_CODES: Final[frozenset[StoredDataIssueCode]] = frozenset(

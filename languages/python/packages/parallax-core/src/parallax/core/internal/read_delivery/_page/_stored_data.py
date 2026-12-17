@@ -21,7 +21,7 @@ __all__ = [
 
 
 def invalid_result_refusal(
-    invalid_data: Iterable[InvalidData[object]], *, edition: str
+    invalid_data: Iterable[InvalidData], *, edition: str
 ) -> InvalidDataError:
     """A result accessor's refusal of ``invalid_data``, read under ``edition``."""
     records = tuple(invalid_data)

@@ -588,7 +588,7 @@ def test_a_streamed_unknown_child_tag_fails_its_root_after_the_published_prefix(
             delivered.extend(stream)
     assert [keeper.name for keeper in delivered] == ["Mowgli"]
     (record,) = refused.value.invalid_data
-    assert (record.ordinal, record.data) == (1, None)
+    assert record.ordinal == 1
     (issue,) = record.issues
     assert (issue.code, issue.object_key, issue.stored_value) == (
         "stored-data-family-tag-unknown",
@@ -615,7 +615,6 @@ def test_a_streamed_unknown_child_tag_arrives_as_a_record_in_both_namespaces() -
     assert akela["_type"] == "parallax.compatibility.Wolf"
     for record in (typed[1], wired[1]):
         assert isinstance(record, InvalidData)
-        assert record.data is None
         assert {issue.code for issue in record.issues} == {"stored-data-family-tag-unknown"}
 
 
@@ -777,39 +776,17 @@ def test_projection_scalar_reuse_rotates_on_unprojected_delivery_pages(
     assert encoded.count(dt.date(2024, 1, 5)) == 2
 
 
-def test_checked_stream_projection_preserves_both_invalid_record_forms() -> None:
-    hydrating: dict[str, object] = {
-        "id": 1,
-        "name": "Ada",
-        "address": {"city": "Oslo", "phones": []},
-    }
-    nonhydrating: dict[str, object] = {
-        "id": 1,
-        "name": "Ada",
-        "address": {"city": 7},
-    }
+def test_checked_stream_projection_passes_an_invalid_record_through() -> None:
     database = db_for(
         vo.CUSTOMER_MODEL,
-        ScriptedAdapter(Read(rows=[hydrating]), Read(rows=[nonhydrating])),
+        ScriptedAdapter(Read(rows=[{"id": 1, "name": "Ada", "address": {"city": 7}}])),
     )
     query = vo.Customer.where(vo.Customer.id == 1)
 
     with database.stream(query, page_size=2) as stream:
-        hydrated = cast("InvalidData[vo.Customer]", next(stream.checked()))
-        projected = stream.wire(hydrated)
-        assert isinstance(projected, InvalidData)
-        assert projected.data == {
-            "id": 1,
-            "name": "Ada",
-            "address": {"street": None, "city": "Oslo", "geo": None, "phones": []},
-        }
-        assert replace(projected, data=hydrated.data) == hydrated
-
-    with database.stream(query, page_size=2) as stream:
-        nonhydrated = cast("InvalidData[vo.Customer]", next(stream.checked()))
-        projected = stream.wire(nonhydrated)
-        assert projected == nonhydrated
-        assert projected.data is None
+        record = next(stream.checked())
+        assert isinstance(record, InvalidData)
+        assert stream.wire(record) is record
 
 
 def test_one_wire_encoder_reuses_equal_expensive_values_across_pages_and_not_deliveries(

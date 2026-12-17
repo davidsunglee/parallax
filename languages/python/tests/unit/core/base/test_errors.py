@@ -38,12 +38,11 @@ from parallax.descriptor import DescriptorError, DescriptorViolation
 _ORDER = EntityIdentity("shop", "Order")
 
 
-def _invalid_root() -> InvalidData[object]:
+def _invalid_root() -> InvalidData:
     return InvalidData(
         issues=frozenset(
             {StoredDataIssue("stored-data-attribute-null", _ORDER, path=(), stored_value=None)}
         ),
-        data=None,
         object_key=ObjectKey(_ORDER, (("id", 42),)),
         version=None,
         edge=None,

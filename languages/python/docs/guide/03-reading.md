@@ -465,10 +465,10 @@ yields the same records in place:
 ```python
 def products_and_unreadable_rows(
     db: ScopedDatabase,
-) -> tuple[list[Product], list[InvalidData[Product]]]:
+) -> tuple[list[Product], list[InvalidData]]:
     """Every product, with rows whose stored data breaks the model set aside."""
     readable: list[Product] = []
-    unreadable: list[InvalidData[Product]] = []
+    unreadable: list[InvalidData] = []
     for item in db.find(Product.where(Product.all)).checked().results():
         if isinstance(item, InvalidData):
             unreadable.append(item)
@@ -478,11 +478,11 @@ def products_and_unreadable_rows(
 ```
 <!-- /example -->
 
-A record's `issues` say what is wrong, and its `data` holds the value as far as Parallax
-could build it without inventing anything, or `None` when it couldn't. Here, a product
-document missing its `name` comes back with `data` set to `None`, because `name` isn't
-optional. A value built from invalid data can't license a write; you author any
-correction yourself.
+A record carries no value. Its `issues` say what is wrong: each names the entity, the
+key and member where it was found, and the stored value Parallax rejected. The record
+also locates its result: the root's key, its version or milestone where those decoded,
+and its position among the results. Parallax authors no correction; you repair the
+stored data yourself.
 
 ## Eager, paged and streaming delivery
 
@@ -971,8 +971,8 @@ For a day in July, the pin holds that day as its Valid Time and `LATEST` as its
 Transaction Time: what the query selected, not where the price begins, which is what
 [`edge_of`](04-writing.md#wire-writes) answers. Every temporal node of one read shares
 this pin, direct or projected, root or included, eager or streamed, and each root of a
-history or range read holds the start of its own milestone. A hydrated node inside
-`InvalidData` answers too, but the record itself does not. `pin_of` performs no I/O and
+history or range read holds the start of its own milestone. An `InvalidData` record
+publishes no node, so it has no pin to answer. `pin_of` performs no I/O and
 grants no write authority. It raises a `UsageError` with code
 `snapshot-pin-unavailable` for a non-temporal node, and with `snapshot-node-required` for
 anything no read published, such as the node an insert returned, or a `dict(node)` copy.

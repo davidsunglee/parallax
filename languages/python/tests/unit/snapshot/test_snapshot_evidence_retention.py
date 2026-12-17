@@ -59,9 +59,8 @@ def _rejected(width: int) -> dict[str, object]:
     """One stored `many` occurrence written as an object, with ``width`` members.
 
     A `many` stored in a kind it cannot be read as is the shape whose evidence is
-    a whole subtree: the occurrence collapses to its zero value, so the hydrated
-    root does not grow with ``width`` and the evidence is the only thing that
-    does.
+    a whole subtree: the record does not grow with ``width`` and the evidence
+    is the only thing that does.
     """
     return {f"member-{index}": f"value-{index}" for index in range(width)}
 
@@ -87,7 +86,7 @@ def _publication(width: int) -> Seam:
         record = invalid_record(fixture.materialize(fixture.node("Customer", _row(width)))[0])
         del fixture
         sample()
-        assert record.data is not None
+        assert record.issues
 
     return run
 
@@ -114,7 +113,7 @@ def _step(seam: Callable[[int], Seam]) -> int:
     """What widening the rejected value costs ``seam``.
 
     A difference rather than a total, so every byte the variant spends on something
-    other than the rejected value — a record, a hydrated root, a frozenset, an
+    other than the rejected value — a record, a frozenset, an
     interpreter's own container floor — is on both sides of it and cancels.
     """
     tracemalloc.start()

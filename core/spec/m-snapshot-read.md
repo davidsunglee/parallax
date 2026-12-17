@@ -24,26 +24,22 @@ observation record.
 
 ## Classified roots
 
-The stored-data issue vocabulary and its hydration rule are `m-read-delivery`'s
-(*Invalid stored data*); Snapshot attributes the issues a root reaches to that
-root.
+The stored-data issue vocabulary is `m-read-delivery`'s (*Invalid stored data*);
+Snapshot attributes the issues a root reaches to that root.
 
 An issue anywhere in a root's requested include tree classifies that result root.
 Shared affected nodes repeat the issue for every result root that reaches them,
 while duplicate diagnoses within one root collapse. Classification preserves the
-root's result position; it never prunes the node, silently drops the root, or
-publishes a node-level invalid union. The public result and accessor shapes that
+root's result position; it never silently drops the root or publishes a
+node-level invalid union. The public result and accessor shapes that
 carry this classification are language-surface concerns built over this contract.
 
-Any finding suppresses write authority for the complete classified root. A
-hydratable root may still publish its collapsed diagnostic data, but neither that
-root nor any node reached only through it is a stored value of the source or
-carries Read Evidence. Entity State sharing does not share this authority
-decision: when a valid root and an invalid root reach one Entity State, their
-root-local node graphs are distinct; the valid root's node is a
-stored value and may carry its ordinary Read Evidence, and the invalid root's
-corresponding node is neither. A diagnostic value is never a route around the
-classification that produced it.
+A classified root publishes its issues, its result position and the locators that
+decoded for it — its Object Key, observed version or milestone edge — and no node.
+Nothing it reached is published through it, so it carries no Read Evidence and
+grants no write authority. Entity State sharing does not extend the
+classification: when a valid root and an invalid root reach one Entity State, the
+valid root's node is a stored value and may carry its ordinary Read Evidence.
 
 ## What a materialized value carries
 
@@ -56,11 +52,10 @@ undeclared keys; only a write's retained state keeps them
 
 - Always carry `Many`. Omission, JSON null and `[]` share one empty
   ordered collection, re-encoded as `[]`.
-- Classify a wrong-kind `Many` (`ManyWrongKind`) even though it hydrates
-  as empty. Carry a wrong-kind `One` as its hydration collapse.
-- Carry an omitted non-nullable `One` as null and classify its root
-  (`stored-data-required-member-absent`). Omit an undecodable non-null
-  leaf and classify its root.
+- Classify the root of a wrong-kind `Many` (`ManyWrongKind`) or `One`
+  (`OneWrongKind`), of an omitted non-nullable `One`
+  (`stored-data-required-member-absent`), and of an undecodable non-null
+  leaf. A classified root carries no value (*Classified roots*).
 
 Wire and Typed documents report every declared member, null where it
 has no value, and always report a `Many` as a collection. A member no

@@ -25,7 +25,7 @@ from parallax.core.internal.wire._codec import encode_managed_wire
 from parallax.snapshot import (
     is_view_loaded,
 )
-from parallax.snapshot._inspection import RootConformance, snapshot_state_of
+from parallax.snapshot._inspection import snapshot_state_of
 from parallax.snapshot._publication import _graph_view, _typed, _wire_render
 from parallax.snapshot._publication._graph_view import GraphView
 from parallax.snapshot._publication._root_publication import publish_roots, publish_shared_roots
@@ -104,9 +104,7 @@ def _field(form: _Form, value: object, name: str, typed_name: str | None = None)
 
 def _conforming(form: _Form, value: object) -> bool:
     if form == "typed":
-        state = snapshot_state_of(value)
-        assert state is not None
-        return state.provenance.root_conformance is RootConformance.CONFORMING
+        return snapshot_state_of(value) is not None
     return stored_provenance_of(cast("Any", value)) is not None
 
 
@@ -256,7 +254,6 @@ def test_a_current_invalid_relationship_value_still_classifies_its_root(
     (published,) = _published(fixture, form, order, atomic=atomic)
 
     record = invalid_record(published)
-    assert record.data is None
     (issue,) = record.issues
     assert issue.code == "stored-data-leaf-undecodable"
     assert issue.entity == identity_of(fixture.model, "EncodedOrderItem")
@@ -446,16 +443,11 @@ def test_only_a_conforming_root_acquires_origins_for_a_state_it_shares(
     published = _published(fixture, form, *roots, atomic=atomic, origins=origins)
 
     conforming, record = published if valid_first else reversed(published)
-    record = invalid_record(record)
+    invalid_record(record)
     assert sorted(origins.lookups) == [valid, shared]
     assert _evidence(form, conforming) == ("evidence", valid)
     (item,) = _field(form, conforming, "items")
     assert _evidence(form, item) == ("evidence", shared)
-    assert record.data is not None
-    (hydrated,) = _field(form, record.data, "items")
-    assert _evidence(form, record.data) is None
-    assert _evidence(form, hydrated) is None
-    assert hydrated is not item
 
 
 @_DELIVERY
@@ -546,31 +538,6 @@ def test_nodes_stating_the_same_facts_share_one_provenance_within_one_page_only(
     assert _provenance(form, again) is not _provenance(form, first)
 
 
-@_DELIVERY
-@_FORM
-def test_a_valid_and_an_invalid_root_reaching_one_page_state_never_share_provenance(
-    form: _Form, atomic: bool
-) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    valid = _order(fixture)
-    invalid = _order(fixture, 2, address=_WRONG_KIND)
-    shared = _item(fixture, 11)
-    fixture.attach(valid, _ITEMS, (shared,))
-    fixture.attach(invalid, _ITEMS, (shared,))
-
-    conforming, record = _published(fixture, form, valid, invalid, atomic=atomic)
-
-    hydrated = invalid_record(record).data
-    (item,) = _field(form, conforming, "items")
-    (diagnostic,) = _field(form, hydrated, "items")
-    assert _provenance(form, item).root_conformance is RootConformance.CONFORMING
-    assert _provenance(form, diagnostic).root_conformance is RootConformance.NONCONFORMING
-    assert _provenance(form, conforming).root_conformance is RootConformance.CONFORMING
-    assert _provenance(form, hydrated).root_conformance is RootConformance.NONCONFORMING
-    if form == "typed":
-        assert snapshot_state_of(item) is not snapshot_state_of(diagnostic)
-
-
 class _EqualEvidence(Mapping[int, object]):
     """Read Evidence that is equal for every fetched row yet a distinct,
     unhashable object each time, so interning it by equality would merge
@@ -618,7 +585,7 @@ def _alternating() -> tuple[PageFixture, tuple[int, ...]]:
     items and by-code items reach one diamond of items with a narrowed view
     and a cycle; an order whose own badge never decodes; an item root with a
     null order; an order with empty items and unloaded by-code items; and an
-    order whose address is the wrong kind, which still hydrates."""
+    order whose address is the wrong kind."""
     fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _BY_CODE, (_ITEMS, _NARROWED), _ITEM_ORDER)
     diamond = _order(fixture)
     first = _item(fixture, 11)
@@ -634,16 +601,14 @@ def _alternating() -> tuple[PageFixture, tuple[int, ...]]:
     fixture.attach(orphan, _ITEM_ORDER, None)
     empty = _order(fixture, 4)
     fixture.attach(empty, _ITEMS, ())
-    hydrating = _order(fixture, 5, address=_WRONG_KIND)
-    fixture.attach(hydrating, _ITEMS, (_item(fixture, 51, order_id=5),))
-    return fixture, (diamond, broken, orphan, empty, hydrating)
+    wrong_kind = _order(fixture, 5, address=_WRONG_KIND)
+    fixture.attach(wrong_kind, _ITEMS, (_item(fixture, 51, order_id=5),))
+    return fixture, (diamond, broken, orphan, empty, wrong_kind)
 
 
 def _typed_shape(value: object) -> object:
     if isinstance(value, InvalidData):
-        record = cast("InvalidData[Any]", value)
-        data = None if record.data is None else _typed_shape(record.data)
-        return ("invalid", record.ordinal, data)
+        return ("invalid", value.ordinal)
     entity = cast("Any", value)
     if type(value).__name__ == "EncodedOrderItem":
         order = entity.order
@@ -660,8 +625,7 @@ def _typed_shape(value: object) -> object:
 
 def _typed_objects(value: object) -> list[object]:
     if isinstance(value, InvalidData):
-        data = cast("InvalidData[Any]", value).data
-        return [] if data is None else _typed_objects(data)
+        return []
     entity = cast("Any", value)
     if type(value).__name__ == "EncodedOrderItem":
         return [entity] if entity.order is None else [entity, entity.order]
@@ -679,10 +643,10 @@ def test_alternating_typed_roots_reset_every_per_root_fact(atomic: bool, reverse
     def expected(root: int, ordinal: int) -> object:
         return {
             roots[0]: ("order", 1, (11, 12), (12, 11)),
-            roots[1]: ("invalid", ordinal, None),
+            roots[1]: ("invalid", ordinal),
             roots[2]: ("item", 31, None),
             roots[3]: ("order", 4, (), "unloaded"),
-            roots[4]: ("invalid", ordinal, ("order", 5, (51,), "unloaded")),
+            roots[4]: ("invalid", ordinal),
         }[root]
 
     assert [_typed_shape(value) for value in published] == [
@@ -718,15 +682,13 @@ def test_alternating_wire_roots_reset_every_per_root_fact(atomic: bool, reverse:
     assert [item["id"] for item in diamond["itemsByCode"]] == [12, 11]
     assert [item["id"] for item in diamond[_NARROWED]] == [11]
     assert diamond["items"][0]["order"]["id"] == 1
-    assert invalid_record(published[ordered.index(roots[1])]).data is None
+    invalid_record(published[ordered.index(roots[1])])
     orphan = cast("Mapping[str, Any]", published[ordered.index(roots[2])])
     assert orphan["id"] == 31
     empty = cast("Mapping[str, Any]", published[ordered.index(roots[3])])
     assert empty["items"] == []
     assert "itemsByCode" not in empty
-    hydrated = cast("Mapping[str, Any]", invalid_record(published[ordered.index(roots[4])]).data)
-    assert [item["id"] for item in hydrated["items"]] == [51]
-    assert stored_provenance_of(cast("Any", hydrated)) is None
+    invalid_record(published[ordered.index(roots[4])])
     assert all(
         stored_provenance_of(cast("Any", published[ordered.index(root)])) is not None
         for root in (roots[0], roots[2], roots[3])
@@ -734,11 +696,8 @@ def test_alternating_wire_roots_reset_every_per_root_fact(atomic: bool, reverse:
     _assert_disjoint(
         [
             {id(node) for node in _wire_nodes(cast("Mapping[str, Any]", value))}
-            for value in (
-                cast("InvalidData[Any]", root).data if isinstance(root, InvalidData) else root
-                for root in published
-            )
-            if value is not None
+            for value in published
+            if not isinstance(value, InvalidData)
         ]
     )
 
@@ -880,13 +839,13 @@ def test_a_pass_side_or_wire_failure_propagates_unwrapped(
     assert len(received) == (0 if atomic else 1)
 
 
-@pytest.mark.parametrize("hydrates", [True, False], ids=["hydrating", "non-hydrating"])
+@pytest.mark.parametrize("conforms", [True, False], ids=["conforming", "invalid"])
 def test_a_typed_publisher_clears_its_root_bookkeeping_however_a_root_ends(
-    hydrates: bool,
+    conforms: bool,
 ) -> None:
     fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    order = _order(fixture, address=_WRONG_KIND if hydrates else None, badge=None)
-    fixture.attach(order, _ITEMS, (_item(fixture, 11, code="0c" if hydrates else _UNDECODABLE),))
+    order = _order(fixture, address=None, badge=None)
+    fixture.attach(order, _ITEMS, (_item(fixture, 11, code="0c" if conforms else _UNDECODABLE),))
     publisher = TypedRootPublisher(
         fixture.model,
         graph_construction_for(ENCODED_ORDERS),
@@ -901,7 +860,7 @@ def test_a_typed_publisher_clears_its_root_bookkeeping_however_a_root_ends(
 
     (published,) = publish_roots(fixture.page(order), publish_root, fixture.model)
 
-    assert (invalid_record(published).data is not None) is hydrates
+    assert isinstance(published, InvalidData) is not conforms
     assert held == [None]
 
 

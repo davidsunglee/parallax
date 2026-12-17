@@ -827,7 +827,7 @@ def test_a_checked_read_hands_back_rows_that_break_the_model(profile_run: Any) -
 
     assert [product.sku for product in readable] == ["TEA-1"]
     (damaged,) = unreadable
-    assert (damaged.ordinal, damaged.data) == (1, None)
+    assert damaged.ordinal == 1
     assert {issue.code for issue in damaged.issues} == {"stored-data-attribute-null"}
     with pytest.raises(InvalidDataError):
         db.find(Product.where(Product.all)).results()

@@ -145,12 +145,11 @@ back-reference cycles can make hashing non-terminating.
 
 Default accessors check arity first, then raise `InvalidDataError` for invalid
 roots. Its `invalid_data` contains all invalid roots in result order. `checked()`
-shares storage and arity rules and returns `InvalidData[T]` in band. Delayed
+shares storage and arity rules and returns `InvalidData` in band. Delayed
 failures retain the result edition and perform no execution. Stored-data issue evidence
 freezes arrays as tuples, objects as `MappingProxyType` over detached copies,
 byte-like values as bytes, null as `None`, and absent stored members as
 `MISSING_STORED_VALUE`. Evidence is excluded from automatic error/log output.
-Invalid hydrated values are inspectable but carry no write authority.
 
 Inspection first requires a published Snapshot node; a plain Entity value raises
 `UsageError(snapshot-node-required)` before path validation.
@@ -179,7 +178,7 @@ envelope edition.
 
 `pin_of` and `edge_of` are the inspection operations that also accept a Wire
 node. Any node a Wire read published answers, direct or projected, root or
-included, eager or streamed, including a hydrated node of an invalid root.
+included, eager or streamed.
 `pin_of` returns the `Pin` retained at publication, on either representation: a
 milestone-set root's holds its own milestone's instants, or is the empty `Pin()`
 where a milestone start did not decode. `edge_of` returns the node's own
@@ -188,7 +187,7 @@ milestone `Edge`, decoded from its published starts; repeated calls return equal
 `UsageError` with `snapshot-pin-unavailable` from `pin_of` and
 `snapshot-edge-unavailable` from `edge_of`. The node an insert returned, plain
 or unpickled data, a nested Value Object mapping, and an `InvalidData` record
-raise `snapshot-node-required`; inspect a record's hydrated `data` instead.
+raise `snapshot-node-required`; a record states its own `edge` instead.
 Inspection performs no I/O and grants no write authority. A caller may state the
 `Edge`'s `tx_time` as a target write's `tx_start`, which applies only while that
 milestone still stands.

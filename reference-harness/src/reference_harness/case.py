@@ -351,6 +351,13 @@ class Entity:
         return self.attributes[0]["column"]
 
     @property
+    def key_columns(self) -> frozenset[str]:
+        """The physical Columns of this entity's declared primary key."""
+        return frozenset(
+            attribute["column"] for attribute in self.attributes if attribute.get("primaryKey")
+        )
+
+    @property
     def relationships(self) -> list[dict[str, Any]]:
         """Canonical accepted local defining/reverse Relationship Declarations."""
         return self.definition.get("relationships", [])
@@ -1543,6 +1550,11 @@ class Case:
     @property
     def expected_rows(self) -> list[dict[str, Any]]:
         return self.then.get("rows", [])
+
+    @property
+    def classified_ordinals(self) -> frozenset[int]:
+        """The result positions ``then.storedDataIssues`` classifies."""
+        return frozenset(entry["ordinal"] for entry in self.then.get("storedDataIssues", []))
 
     @property
     def expected_graph(self) -> dict[str, list[dict[str, Any]]] | None:

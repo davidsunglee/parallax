@@ -187,7 +187,6 @@ def value_of(
     provenance: str,
     tx: TxnContext,
     foreign: ForeignLifecycleSource,
-    invalid_root: Callable[[], Entity] | None = None,
 ) -> Entity:
     """A value of the stated provenance, arranged through the source that
     produces it (`m-case-format` *Keyed write action steps*).
@@ -199,9 +198,6 @@ def value_of(
     and its own lifecycle state
     (:mod:`~parallax.conformance.foreign_lifecycle_source`), because the Snapshot runtime
     is one source and no read of it produces a foreign value (ADR 0010).
-    ``invalidRoot`` is supplied by the conformance adapter after it performs a
-    checked read that exposes hydratable diagnostic data; the runner consumes the
-    resulting value but does not prescribe how the adapter staged invalid storage.
 
     Nothing here decides what any of it means: the production validator does.
     """
@@ -212,10 +208,6 @@ def value_of(
     if provenance == "anotherSource":
         (value,) = foreign.find(Account.where(Account.id == TARGET_ID))
         return value
-    if provenance == "invalidRoot":
-        if invalid_root is None:
-            raise ValueError("invalidRoot provenance requires a diagnostic-data arranger")
-        return invalid_root()
     raise ValueError(f"unrecognized value provenance {provenance!r}")
 
 
@@ -223,7 +215,6 @@ def grade_step(
     tx: TxnContext,
     step: WriteValueStep,
     foreign: ForeignLifecycleSource,
-    invalid_root: Callable[[], Entity] | None = None,
     outside: tuple[Entity, WireEntity] | None = None,
 ) -> str | None:
     """Drive ``step``'s verb over a value of its stated provenance and grade what
@@ -244,7 +235,7 @@ def grade_step(
         typed, wire = outside
         _graded(step, lambda: _apply(tx, step.action, typed))
         return _graded(step, lambda: tx.wire.amend(wire, {}))
-    value = value_of(step.provenance, tx, foreign, invalid_root)
+    value = value_of(step.provenance, tx, foreign)
     return _graded(step, lambda: _apply(tx, step.action, value))
 
 
@@ -290,14 +281,10 @@ def graded_outcomes(
     tx: TxnContext,
     steps: Sequence[WriteValueStep],
     foreign: ForeignLifecycleSource,
-    invalid_root: Callable[[], Entity] | None = None,
     outside: OutsideReads | None = None,
 ) -> list[str | None]:
     """Every step's graded outcome, in authored order — the observation a case
     run reports. ``outside`` is what :func:`read_outside_the_attempt` arranged
     for the same steps before this transaction opened."""
     arranged = outside or {}
-    return [
-        grade_step(tx, step, foreign, invalid_root, arranged.get(index))
-        for index, step in enumerate(steps)
-    ]
+    return [grade_step(tx, step, foreign, arranged.get(index)) for index, step in enumerate(steps)]

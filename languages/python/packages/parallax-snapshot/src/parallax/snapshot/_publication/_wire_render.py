@@ -25,7 +25,6 @@ from parallax.core.internal.wire._facts import (
     WireModelFacts,
     WireOccurrenceFacts,
 )
-from parallax.snapshot._inspection import RootConformance
 from parallax.snapshot._publication._classify import ConformingRoot, classify_root
 from parallax.snapshot._publication._graph_view import GraphView
 from parallax.snapshot._publication._wire import (
@@ -390,7 +389,7 @@ def _record(
     return mapping
 
 
-type _WireRoot = WireEntity | InvalidData[WireEntity]
+type _WireRoot = WireEntity | InvalidData
 """One published Wire result position: the Entity node, or the record a root
 whose stored state contradicted the model publishes in its place.
 
@@ -400,12 +399,11 @@ public type for the root position where the contract has none."""
 
 
 class WireRootPublisher:
-    """One Page's Wire root publisher: classify each root, then render a root
-    that hydrates through the include tree.
+    """One Page's Wire root publisher: classify each root, then render a
+    conforming root through the include tree.
 
     It publishes the same verdicts the Typed publisher does: a conforming root
-    answers as itself, a hydratable one as its record carrying the unwound
-    value, and a non-hydrating one as its record carrying nothing. One reader
+    answers as itself, and any other as its record. One reader
     and one renderer serve the Page, bound to the pass's Root View at the first
     root; the renderer's memo is cleared as each root's call ends, so two roots
     never share a rendered node, while the reader's provenance is shared across
@@ -452,16 +450,12 @@ class WireRootPublisher:
             renderer = self._renderer = WireRenderer(
                 reader, self._includes, self._wire, self._encode
             )
-        reader.begin_root(RootConformance.CONFORMING)
+        verdict = classify_root(root, self._model, self._versioning, ordinal=ordinal)
+        if not isinstance(verdict, ConformingRoot):
+            return (verdict,)
+        reader.begin_root()
         try:
-            verdict = classify_root(root, self._model, self._versioning, ordinal=ordinal)
-            if isinstance(verdict, ConformingRoot):
-                return (renderer.render_at(0, self._includes.root),)
-            reader.begin_root(RootConformance.NONCONFORMING)
-            if verdict.node is None:
-                return (cast("InvalidData[WireEntity]", verdict.published(None)),)
-            rendered = renderer.render_at(0, self._includes.root)
-            return (cast("InvalidData[WireEntity]", verdict.published(rendered)),)
+            return (renderer.render_at(0, self._includes.root),)
         finally:
             renderer.clear()
 

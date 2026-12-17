@@ -32,7 +32,6 @@ then:
       - { id: 3, name: Raksha, keeperId: 10, howl: yip, _type: parallax.compatibility.Wolf }
   storedDataIssues:
     - ordinal: 1
-      hydrated: false
       issues:
         - code: stored-data-family-tag-unknown
           entity: parallax.compatibility.Beast

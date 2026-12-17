@@ -1053,9 +1053,7 @@ _BEAST = EntityIdentity("parallax.compatibility", "Beast")
 def _unknown_tag(record: object, stored: object) -> None:
     """``record`` is an unavailable position diagnosed only by ``stored``'s tag."""
     assert isinstance(record, InvalidData)
-    typed = cast("InvalidData[object]", record)
-    assert typed.data is None
-    (issue,) = typed.issues
+    (issue,) = record.issues
     assert (issue.code, issue.entity, issue.member, issue.object_key, issue.path) == (
         "stored-data-family-tag-unknown",
         _BEAST,
@@ -1081,7 +1079,7 @@ def test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose(
     assert isinstance(raksha, Wolf)
     assert (akela.howl, raksha.howl) == ("aroo", "yip")
     _unknown_tag(baloo, "bear")
-    assert cast("InvalidData[object]", baloo).object_key is None
+    assert cast("InvalidData", baloo).object_key is None
     assert db.database_calls == [1]
 
     query = Beast.where(Beast.all).order_by(Beast.id.asc())
@@ -1113,7 +1111,7 @@ def test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose(
     # The root reaching the unrepresentable child is unavailable itself; its own
     # key decoded, so the record still names it.
     _unknown_tag(bagheera, "bear")
-    assert cast("InvalidData[object]", bagheera).object_key is not None
+    assert cast("InvalidData", bagheera).object_key is not None
     assert isinstance(kaa, Keeper)
     assert kaa.beasts == ()
     assert db.database_calls == [2]
@@ -1494,10 +1492,11 @@ def test_tpcs_narrow_to_abstract_subtype_materializes_typed_per_variant_instance
 
 
 def _assert_customer_predicate_rows(case_id: str, snapshot: Any) -> None:
-    """Compare the corpus's id/name projection with the materialized instances."""
+    """Compare the corpus's id/name projection with the materialized instances; a
+    classified position states its key alone."""
     expected = cast("list[dict[str, Any]]", case_document(corpus_case(case_id))["then"]["rows"])
     observed = [
-        {field: row[field] for field in ("id", "name")}
+        {field: value for field, value in row.items() if field in ("id", "name")}
         for row in _projected_rows(case_id, snapshot)
     ]
     compare_rows(observed, expected)

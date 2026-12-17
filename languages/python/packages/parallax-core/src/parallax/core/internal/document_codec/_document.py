@@ -99,7 +99,7 @@ class DocumentFinding:
 
 
 class Unavailable:
-    """A classified member for which hydration would require invention.
+    """A classified member no conforming value exists for.
 
     Sameness is identity: :data:`UNAVAILABLE` is the one instance, construction
     answers it rather than making a second, and it stays that one instance

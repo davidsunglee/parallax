@@ -122,7 +122,7 @@ from parallax.snapshot import (
     pin_of,
 )
 from parallax.snapshot._handle import _read
-from parallax.snapshot._publication._classify import NonConformingRoot, classify_root
+from parallax.snapshot._publication._classify import classify_root
 from parallax.snapshot._publication._graph_view import GraphView
 from tests._support import mirrored_models as mm
 from tests._support.bindings import TEST_BINDING
@@ -565,8 +565,7 @@ def test_a_broad_include_over_a_partial_family_diagnoses_its_unknown_child_at_th
     mowgli, bagheera = snapshot.checked().results()
     assert [beast.name for beast in cast("Any", mowgli).beasts] == ["Akela"]
     assert refused.value.invalid_data == (bagheera,)
-    record = cast("InvalidData[object]", bagheera)
-    assert record.data is None
+    record = cast("InvalidData", bagheera)
     assert record.object_key is not None
     (issue,) = record.issues
     assert (issue.code, issue.entity, issue.member, issue.object_key, issue.path) == (
@@ -736,7 +735,7 @@ def test_find_history_trusts_a_native_temporal_start_but_cannot_derive_an_edge()
             root, INVOICE, concurrency_facet_of(INVOICE), ordinal=ordinal
         ),
     )
-    assert not isinstance(verdict, NonConformingRoot)
+    assert not isinstance(verdict, InvalidData)
 
 
 _BALANCE_START: Final = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
@@ -1101,10 +1100,8 @@ def test_an_issue_bearing_graph_classifies_rather_than_failing_materialization()
         snapshot.result()
     assert not isinstance(refusal.value, InternalError)
     (record,) = refusal.value.invalid_data
-    assert record.data is None
     # Both diagnoses ride one record: the required `street` key is absent and the
-    # stored `city` is no string. The undecodable leaf is what makes it
-    # non-hydrating; absence alone would have collapsed.
+    # stored `city` is no string.
     assert {issue.code for issue in record.issues} == {
         "stored-data-required-member-absent",
         "stored-data-leaf-undecodable",
@@ -1186,7 +1183,7 @@ def test_snapshot_has_no_iteration_len_or_indexing() -> None:
     assert not hasattr(snapshot, "__getitem__")
 
 
-def _invalid(ordinal: int, code: str = "stored-data-attribute-null") -> InvalidData[object]:
+def _invalid(ordinal: int, code: str = "stored-data-attribute-null") -> InvalidData:
     """One published record, spelled the way classification publishes it."""
     return InvalidData(
         issues=frozenset(
@@ -1199,7 +1196,6 @@ def _invalid(ordinal: int, code: str = "stored-data-attribute-null") -> InvalidD
                 )
             }
         ),
-        data=None,
         object_key=ObjectKey(
             EntityIdentity("parallax.compatibility", "Account"), (("id", ordinal),)
         ),

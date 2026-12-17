@@ -1,11 +1,8 @@
-# Two root-local graphs may borrow one page-owned Entity State without sharing
-# authority. Location 100 and 101 both reach Customer 1 through `customer`.
-# Corrupting the first Location's required `address.street` leaf leaves that root
-# hydratable, while the second Location remains valid. Both result positions carry
-# a Customer node with the same values, but those nodes are distinct: the invalid
-# root suppresses Read Evidence for its complete graph, and only the valid root's
-# Customer node may carry an origin. The m-unit-work-028 sibling proves the
-# observable write refusal for diagnostic data from the invalid graph.
+# An invalid root takes nothing from a valid root reaching the same page-owned Entity
+# State. Location 100 and 101 both reach Customer 1 through `customer`. Corrupting the
+# first Location's required `address.street` leaf classifies that root, which publishes
+# no node, while the second Location stays valid and publishes Customer 1 as an
+# ordinary stored value.
 model: models/customer.yaml
 tags: [m-snapshot-read, m-unit-work, m-value-object, stored-data, read-origin, relationship, to-one, graph, slice-snapshot-1]
 shape: read
@@ -47,31 +44,7 @@ then:
   referenceSql: select id, customer_id, label, address from px.location where id in (100, 101) order by id
   graph:
     Location:
-      - id: 100
-        customerId: 1
-        label: HQ
-        address:
-          street: null
-          city: Oslo
-          geo:
-            country: "NO"
-            elevation: 12.0
-            point: { lat: 59.91, lon: 10.75 }
-          phones:
-            - { type: work, number: '555-0100' }
-        customer:
-          id: 1
-          name: Ada
-          address:
-            street: 1 Park Ave
-            city: Oslo
-            geo:
-              country: "NO"
-              elevation: 10.5
-              point: { lat: 59.9, lon: 10.7 }
-            phones:
-              - { type: home, number: '555-1234' }
-              - { type: work, number: '555-9999' }
+      - null
       - id: 101
         customerId: 1
         label: Depot
@@ -91,7 +64,6 @@ then:
               - { type: work, number: '555-9999' }
   storedDataIssues:
     - ordinal: 0
-      hydrated: true
       issues:
         - code: stored-data-required-member-null
           entity: parallax.compatibility.Location

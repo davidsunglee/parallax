@@ -538,10 +538,10 @@ def test_the_typed_invalid_roots_query_canonicalizes_to_its_fixture() -> None:
         (REPEATED_FANOUT_ID, "publication.typed.page.uniqueNodes", 1_100),
         (REPEATED_FANOUT_ID, "publication.wire.root.uniqueNodes", 12_000),
         (REPEATED_FANOUT_ID, "publication.wire.page.uniqueNodes", 2_100),
-        (INVALID_ROOTS_ID, "publication.typed.root.uniqueNodes", 12_000),
-        (INVALID_ROOTS_ID, "publication.typed.page.uniqueNodes", 3_200),
-        (INVALID_ROOTS_ID, "publication.wire.root.uniqueNodes", 12_000),
-        (INVALID_ROOTS_ID, "publication.wire.page.uniqueNodes", 3_200),
+        (INVALID_ROOTS_ID, "publication.typed.root.uniqueNodes", 10_800),
+        (INVALID_ROOTS_ID, "publication.typed.page.uniqueNodes", 2_000),
+        (INVALID_ROOTS_ID, "publication.wire.root.uniqueNodes", 10_800),
+        (INVALID_ROOTS_ID, "publication.wire.page.uniqueNodes", 2_000),
     ],
 )
 def test_a_publication_cell_reads_at_the_scope_it_names(

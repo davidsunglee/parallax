@@ -324,11 +324,9 @@ chooses is an **assertion over that read**, never the read itself, keyed on
   - **`then.rows`** — a flat observation of the read's **scalar columns**, one row per
     result position. It leaves every top-level Value Object occurrence out: a value-object
     document column is read, and is not stated. A scalar collection and a
-    document-resident scalar are scalar columns and are stated. A position whose only
-    stored-data issues lie in those left-out occurrences still reads as a row, because
-    nothing the row states contradicted the model. Any other record is not a row:
-    `then.rows` cannot state one, and `then.graph` grades its diagnoses through
-    `then.storedDataIssues`.
+    document-resident scalar are scalar columns and are stated. A classified root
+    publishes no value, so its row states only its Object Key columns and
+    `then.storedDataIssues` names it (*Classified stored data*).
   - **`then.graph`** / **`then.graphs`** — the read's instances (a snapshot graph,
     per-milestone graphs, or a deep-fetch tree), each declared value object decoded
     (`m-value-object`).
@@ -444,15 +442,14 @@ Render diamond-shared nodes in full at every position.
 
 A result position whose stored state contradicted the declared model publishes a
 classification rather than itself (`m-snapshot-read`). Its `then.graph` position
-carries the collapsed node when hydration completed and `null` when no value could
-be produced without inventing one, and the diagnoses ride
-**`then.storedDataIssues`** — one entry per invalid position, in result order:
+carries `null`; its `then.rows` row states the columns of its Object Key and no
+other. The diagnoses ride **`then.storedDataIssues`** — one entry per invalid
+position, in result order:
 
 ```yaml
 then:
   storedDataIssues:
     - ordinal: 5
-      hydrated: true
       issues:
         - code: stored-data-one-wrong-kind
           entity: parallax.compatibility.Customer
@@ -460,11 +457,16 @@ then:
           objectKey: { entity: parallax.compatibility.Customer, key: { id: 6 } }
 ```
 
-`ordinal` is the position's zero-based place in the ordered result, `hydrated`
-distinguishes a collapsed value from an absent one, and `issues` is the closed
-diagnosis set that position carries — deduplicated within the position and repeated
-in every position that reaches the same invalid node. A conforming read authors the
-key not at all.
+`ordinal` is the position's zero-based place in the ordered result, and `issues`
+is the closed diagnosis set that position carries — deduplicated within the
+position and repeated in every position that reaches the same invalid node. A
+conforming read authors the key not at all.
+
+Beside `then.rows`, an `ordinal` also indexes the stated row, so those rows are
+stated in result order. A key-only row that no entry names is refused, and so is
+an entry whose row states a column outside the Object Key. At a named position,
+the comparison reads only the key columns, both against `referenceSql` and
+against the binding's published record; every other row is compared whole.
 
 A **streamed** read states the key exactly as its eager peer does. A delivery
 classifies the same positions at the same ordinals — a page size decides nothing
@@ -475,9 +477,9 @@ An issue names its `code`, `entity`, `member`, and `objectKey` and deliberately
 states **no rejected value and no occurrence path**. Both are part of the public
 diagnosis (`m-read-delivery` *Evidence a public issue carries*), and neither is
 statable here as one comparison: a rejected structured value is a detached
-read-only mapping whose equality is object-key-order-insensitive and whose
-absent-member marker is a language singleton, and a path addresses array
-positions a `member` identity cannot. What a case CAN state portably is which
+read-only mapping or its JSON text, each compared insensitively to object key
+order; the absent-member marker is a language singleton; and a path addresses
+array positions a `member` identity cannot. What a case CAN state portably is which
 occurrence earned which verdict, which the four fields already fix — and
 `given.corrupt` states the rejected value on the other side of the same case, so
 a corpus case that corrupts a location and asserts a diagnosis at it already
@@ -1239,8 +1241,6 @@ provenance* fixes:
   admitted it as valid stored Entity State.
 - **`anotherSource`** — a read through some **other** framework-managed source
   admitted it as valid stored Entity State, the same store or not.
-- **`invalidRoot`** — this source published the value only as diagnostic data
-  inside a hydratable invalid root and did not admit it as a keyed source.
 
 A `thisSource` value handed to `amend` MAY also state **`sourceRead`**, the
 read that published it when that read ran outside the writing attempt:
@@ -1258,8 +1258,6 @@ Arrange each managed provenance through actual reads, never a marker,
 stub, synthesized state or substituted classifier. Supply a second
 framework-managed source for `anotherSource` even in a single-lifecycle
 runtime. Report inability to witness it if none can be arranged.
-`invalidRoot` requires hydratable diagnostic data from a checked read
-and classifies as NotStored.
 
 The schema requires `lane: api-conformance` and only keyed write action
 steps throughout such a scenario. The API suite runs it as one ordered

@@ -44,7 +44,6 @@ then:
       - { id: 2, name: Bruno, leaderId: null, brush: red, _type: parallax.compatibility.Fox, followers: [] }
   storedDataIssues:
     - ordinal: 0
-      hydrated: false
       issues:
         - code: stored-data-family-tag-unknown
           entity: parallax.compatibility.Beast
