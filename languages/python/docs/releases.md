@@ -206,6 +206,20 @@ their PostgreSQL path in the SQL text (`address ->> 'city'`) instead of binding 
 expression index on that path can serve them, and an `any` or `none` whose `where` holds
 only equalities tests the array with `@>`, which a GIN index on it can serve.
 
+**Breaking:** inside a stored document, a nullable field with no value now has no key,
+whether you left it out or set it to `None`; Parallax never writes a JSON `null` for a
+declared field, and a list is always stored, as `[]` when empty. A JSON `null` that other
+software wrote reads as no value, like a missing key. Setting such a field to `None`
+removes its key. A Wire result now reports every declared field of a value object, `None`
+where it has no value, and every list as a list; keys no model declares are still left
+out. Whether a write changes a value object ignores the difference between a missing key
+and a `null`, so an edit that only swaps one for the other writes nothing. Keys a newer
+model wrote survive a temporal update that doesn't assign the value object holding them
+under `Columns` too, not only under `Document`; assigning a value object still replaces it
+whole. A Document Table's shared document must be a JSON object, as the check constraint
+`schema_delta` creates for it requires: a row in an older table that holds any other root
+is no longer read as missing every field, so give such a table that constraint.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

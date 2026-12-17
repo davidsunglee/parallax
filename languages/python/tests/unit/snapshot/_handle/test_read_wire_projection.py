@@ -215,7 +215,7 @@ def test_whole_result_projection_preserves_envelope_and_origin_without_io() -> N
     assert wire == {
         "id": 1,
         "name": "Ada",
-        "address": {"street": "1 Park Ave", "city": "Oslo", "phones": []},
+        "address": {"street": "1 Park Ave", "city": "Oslo", "geo": None, "phones": []},
     }
     assert projected.pin == typed.pin
     assert projected.edition == typed.edition
@@ -406,7 +406,7 @@ def test_projection_preserves_hydrated_and_nonhydrating_invalid_records() -> Non
     assert projected_hydrated.data == {
         "id": 1,
         "name": "Ada",
-        "address": {"city": "Oslo", "phones": []},
+        "address": {"street": None, "city": "Oslo", "geo": None, "phones": []},
     }
     assert (
         projected_hydrated.issues,

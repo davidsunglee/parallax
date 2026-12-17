@@ -252,26 +252,38 @@ membership; its affected-row count keeps the *Unchanged-row count* rule below.
 Under Relational Document Layout, render all assignments to one
 Structured Column in one `SET` expression. Preserve the canonical logical
 placement order `m-sql` supplies, one top-level key per assigned member.
-Each value arrives completely encoded, including arrays, occurrences
-and JSON null.
+Each value arrives completely encoded, including arrays and occurrences. An
+assigned nullable member with no value removes its key, because a document never
+stores JSON null for a declared member (`m-document-codec` *Presence*).
 
 | Aspect | Postgres | MariaDB |
 |---|---|---|
 | one assignment | `col \|\| cast(? as jsonb)` | `json_set(col, ?, json_extract(?, '$'))` |
 | N assignments | **merge** — the same term: `col \|\| cast(? as jsonb)` | **native N-pair** — one call: `json_set(col, ?, json_extract(?, '$'), ?, json_extract(?, '$'))` |
+| a nullable member assigned | **remove, then merge**: `(col - cast(? as text[])) \|\| cast(? as jsonb)` | — |
+| a member assigned no value | its key is in the removed array and not in the merged object | **remove** — one call around the root: `json_remove(col, ?)`, with `json_set` around it for the members that have a value |
 | member key | a key of the bound object (`displayName`) | one `?` carrying the JSON-path string (`$.displayName`) |
-| value bind | one `?` for the entire object of assigned members | one `?` per encoded member value |
+| value bind | one `?` for the entire object of assigned members with a value | one `?` per encoded member value |
 
 Postgres merges shallowly with a bound object that is never SQL NULL.
-The cast selects JSON merge even for a text-typed bind. MariaDB's
+The cast selects JSON merge even for a text-typed bind. Its removal follows
+the statement's shape, not its values: the removed array binds the key of every
+assigned nullable member, in placement order, and the term takes that form
+whenever any assigned member is nullable, so rows clearing different members
+share one statement. Removing a key the document does not hold changes nothing.
+MariaDB follows the values instead, because it has no grouped effect: its
+`json_remove` names, in placement order, the members assigned no value, and its
+`json_set` the members assigned one, so `json_set(json_remove(col, ?), ?,
+json_extract(?, '$'))` clears one member and sets another. MariaDB's
 `json_extract(?, '$')` accepts scalars and composites without quoting
 composites as strings.
 
 A grouped effect (`m-sql` *Grouped effects*) reads each effect's object of
 assigned members from a per-row source column that already carries the document
 type rather than from a bind, so on Postgres that column is the merge's right
-operand — `t.payload || v.c4` — and the term binds nothing of its own. MariaDB
-has no grouped effect.
+operand — `t.payload || v.c4` — and the term binds nothing of its own except the
+removed array, which every row of the statement shares:
+`(t.payload - cast(? as text[])) || v.c4`. MariaDB has no grouped effect.
 
 An encoded value may use `m-core`'s recognized recursively immutable object and
 array carriers, which Postgres binds inside its one structured document without
@@ -284,24 +296,11 @@ document. Concrete adapter serialization remains below this pure seam.
 Never reorder or deduplicate assignments, substitute an empty root,
 type-test the root or subtree, or read stored state into a replacement.
 
-Over an object root, the expression replaces or adds each assigned top-level key
-and leaves every other key as stored, which is exactly what applying the same
-prepared patches in memory predicts (`m-document-codec`). A root that is not an
-object is external state no governed write produces. A Document Table the
-generator creates carries the root-object check (*Schema DDL primitives*), so on
-either dialect any write that would store a JSON-null, scalar, or array root
-fails with the check's own name — Postgres `23514` (`constraintViolation`) —
-and leaves the row unchanged. That includes a Table that adopted the check
-without validating its existing rows: a merge over a legacy non-object root
-there fails by the same name. On a Table without the check the engine's own
-result stands, and the in-memory application, which builds an object, does not
-predict it: on Postgres the merge wraps a JSON-null, scalar, or array root into
-an array ending with the bound object (`null || {…}` stores `[null, {…}]`,
-`["a"] || {…}` stores `["a", {…}]`), and a SQL NULL column stays SQL NULL.
-MariaDB's behavior at a non-object root of a Table without the check is not
-established here. A temporal revision that patches a row not known to hold an
-object root is refused before it executes (`m-temporal-write` *Ownership
-disposal*).
+The root is an object: every Document Table carries the root-object check
+(*Schema DDL primitives*, `m-storage-layout` *Document root constraint*). Over
+it, the expression removes or replaces each assigned top-level key, adds the
+assigned keys it lacks, and leaves every other key as stored, which is exactly
+what applying the same prepared patches in memory predicts (`m-document-codec`).
 
 Use a per-dialect bind map (`m-case-format`).
 
@@ -326,12 +325,10 @@ classified decoding. The adapter boundary does not pre-classify an object, a
 scalar, an array, or an array containing a non-object element.
 
 No generated `CHECK` constrains document contents below the root on either
-dialect, and only a generated Document Table's shared column constrains its root.
-A conventional Value Object or scalar collection Structured Column, and the shared
-column of a Table created without the root-object check, therefore admit JSON
-null, arrays, and scalars as well as objects. If external state contains one of
-those non-object Entity carriers, each requested member of it reads as absent
-(`m-document-codec`); the adapter boundary neither rejects the row nor invents a
+dialect, and only a Document Table's shared column constrains its root. A
+conventional Value Object or scalar collection Structured Column therefore admits
+JSON null, arrays, and scalars as well as objects, which `m-document-codec`
+classifies; the adapter boundary neither rejects the row nor invents a
 provider-specific corruption result.
 
 ### Schema DDL primitives (`m-schema-delta`)

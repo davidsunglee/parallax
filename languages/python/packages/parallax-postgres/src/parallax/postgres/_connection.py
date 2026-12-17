@@ -41,7 +41,6 @@ from parallax.core.internal.base import (
 from parallax.core.internal.database_binding import PhysicalTable
 from parallax.core.internal.db_error import DatabaseError, classify_error
 from parallax.core.internal.db_port import (
-    JSON_NULL,
     WRITE_RESULT_INTEGRITY_VIOLATED,
     AccessMode,
     ArrayBind,
@@ -268,7 +267,7 @@ class _TimestampBinaryDumper(Dumper):
 
 
 def _document_text(document: object) -> bytes:
-    return b"null" if document is JSON_NULL else dump_document(document).encode()
+    return dump_document(document).encode()
 
 
 class _ArrayElementsDumper(Dumper):

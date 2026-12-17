@@ -9,6 +9,7 @@ from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.document_codec import (
     NULL,
     DocumentPatch,
+    MemberShape,
     OccurrenceDefinition,
     Present,
     SetScalar,
@@ -36,7 +37,7 @@ from parallax.core.internal.planned_step.steps import (
     PlannedStep,
     WriteRow,
 )
-from parallax.core.internal.storage_layout import ColumnTier, EntityLayoutView, RelationalDocument
+from parallax.core.internal.storage_layout import ColumnTier, RelationalDocument
 from parallax.core.internal.write_payload._storage import (
     EffectShape,
     EntityStorage,
@@ -132,7 +133,7 @@ class LayoutPayloadPreparer:
         cells = self._comparison(left.entity).cells
         if len(left.values) != len(cells) or len(right.values) != len(cells):
             return False
-        for (slot, kind), contributor, other_contributor, value, other in zip(
+        for (slot, kind, shape), contributor, other_contributor, value, other in zip(
             cells,
             left.contributors,
             right.contributors,
@@ -143,7 +144,7 @@ class LayoutPayloadPreparer:
             if (
                 contributor != other_contributor
                 or contributor != slot
-                or not _cell_equal(kind, value, other)
+                or not _cell_equal(kind, shape, value, other)
             ):
                 return False
         return True
@@ -184,30 +185,39 @@ class LayoutPayloadPreparer:
     def _comparison(self, entity: EntityIdentity) -> _Comparison:
         comparison = self._comparisons.get(entity)
         if comparison is None:
-            comparison = self._comparisons[entity] = _Comparison(self._storage.entity(entity).view)
+            comparison = self._comparisons[entity] = _Comparison(self._storage.entity(entity))
         return comparison
 
 
 _INTERVAL, _DOCUMENT, _EXACT = range(3)
 
 
+type _CellShape = MemberShape | OccurrenceDefinition | None
+
+
 class _Comparison:
     """How one Table's persisted cells compare, resolved once per preparer:
-    each slot's contributor and how its cell compares."""
+    each slot's contributor, how its cell compares, and the shape a document
+    cell's declared members compare under."""
 
     __slots__ = ("cells",)
 
-    def __init__(self, view: EntityLayoutView) -> None:
-        cells: list[tuple[Hashable, int]] = []
-        for slot in view.columns:
-            contributor = slot.contributor
-            if slot.tier is ColumnTier.TEMPORAL:
+    def __init__(self, storage: EntityStorage) -> None:
+        cells: list[tuple[Hashable, int, _CellShape]] = []
+        residents = storage.residents
+        for column, slot in zip(storage.view.columns, storage.slots, strict=True):
+            shape: _CellShape = None
+            if column.tier is ColumnTier.TEMPORAL:
                 kind = _INTERVAL
-            elif slot.tier is ColumnTier.DOCUMENT:
+            elif column.tier is ColumnTier.DOCUMENT:
                 kind = _DOCUMENT
+                if isinstance(slot.fact, OccurrenceDefinition):
+                    shape = slot.fact
+                elif isinstance(column.contributor, RelationalDocument) and residents is not None:
+                    shape = residents.shape
             else:
                 kind = _EXACT
-            cells.append((contributor, kind))
+            cells.append((column.contributor, kind, shape))
         self.cells = tuple(cells)
 
 
@@ -272,8 +282,7 @@ def _resident_patches(
     equivalent path-patched statement both apply left to right
     (`m-storage-layout`).
 
-    An assigned ``None`` writes JSON null rather than removing the key, which is
-    the one not-present state a NULL Column also has.
+    An assigned ``None`` removes the member's key, the stored form of no value.
     """
     residents = storage.residents
     assert residents is not None  # a shared Structured Column owns residency
@@ -314,9 +323,9 @@ def _stated_attributes(row: ManagedRow) -> Iterator[AttributeIdentity]:
         yield cast("AttributeIdentity", identities[position])
 
 
-def _cell_equal(kind: int, value: object, other: object) -> bool:
+def _cell_equal(kind: int, shape: _CellShape, value: object, other: object) -> bool:
     if kind == _INTERVAL:
         return True
     if kind == _DOCUMENT:
-        return persisted_document_equal(value, other)
+        return persisted_document_equal(value, other, shape)
     return value == other

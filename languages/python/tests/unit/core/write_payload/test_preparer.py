@@ -185,7 +185,7 @@ def test_an_assignment_set_patches_only_its_paths_with_prepared_values() -> None
     assert contributor == RelationalDocument(_EXPEDITION)
     assert isinstance(patched, DocumentPatches)
     title, route = patched.patches
-    assert title == PreparedPatch(("title",), None)
+    assert title == PreparedPatch(("title",), None, removes=True, nullable=True)
     assert (route.path, route.removes) == (("route",), False)
     assert route.value == {"name": "Coastal", "stops": [{"port": "Oslo"}]}
 
@@ -206,7 +206,7 @@ def test_a_columns_row_encodes_each_occurrence_into_its_own_column() -> None:
     payload = LayoutPayloadPreparer(bound_model(columns)).row(PERSON, write_row)
 
     cells = dict(zip(payload.contributors, payload.values, strict=True))
-    assert cells[address] == {"city": "Oslo", "geo": None}
+    assert cells[address] == {"city": "Oslo"}
     assert type(cells[address]) is FrozenMap
     assert cells[tags] == ()
 

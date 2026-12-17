@@ -104,19 +104,23 @@ def test_a_key_no_member_declares_takes_no_part_on_either_side() -> None:
     assert subtree.restored == frozenset({"origin"})
 
 
-def test_a_one_occurrence_compares_recursively_with_presence_preserved() -> None:
-    # An assignment states a complete value, so below the top level an omitted
-    # declared leaf or `one` is the member the write REMOVES and stays distinct
-    # from an explicit null — the opposite of the top-level collapse above, and
-    # the distinction holds at every depth.
-    assert _classify({"origin": {"city": None}}, {"origin": {}}).effective == frozenset({"origin"})
-    assert _classify({"origin": {}}, {"origin": {"city": None}}).effective == frozenset({"origin"})
-    assert _classify({"origin": {"geo": None}}, {"origin": {}}).effective == frozenset({"origin"})
+def test_a_one_occurrence_compares_recursively_reading_null_and_omission_alike() -> None:
+    # Below the top level, as at it, an omitted declared leaf or `one` and an
+    # explicit null are one value, no value, at every depth.
+    assert _classify({"origin": {"city": None}}, {"origin": {}}).restored == frozenset({"origin"})
+    assert _classify({"origin": {}}, {"origin": {"city": None}}).restored == frozenset({"origin"})
+    assert _classify({"origin": {"geo": None}}, {"origin": {}}).restored == frozenset({"origin"})
     assert _classify(
         {"origin": {"geo": {"lat": "59.9"}}}, {"origin": {"geo": {"lat": "59.9"}}}
     ).restored == frozenset({"origin"})
     assert _classify(
         {"origin": {"geo": {"lat": None}}}, {"origin": {"geo": {}}}
+    ).restored == frozenset({"origin"})
+    assert _classify({"origin": {"city": "Oslo"}}, {"origin": {}}).effective == frozenset(
+        {"origin"}
+    )
+    assert _classify(
+        {"origin": {"geo": {"lat": "59.9"}}}, {"origin": {"geo": {}}}
     ).effective == frozenset({"origin"})
 
 

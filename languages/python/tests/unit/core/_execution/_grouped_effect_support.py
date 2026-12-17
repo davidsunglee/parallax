@@ -250,7 +250,6 @@ def revision(
     assigned: Mapping[str, object],
     *,
     observed: dt.datetime | None = None,
-    document_is_object: bool = True,
 ) -> PlannedTemporalRevision:
     concurrency, affected = _temporal(meta, entity, observed)
     return PlannedTemporalRevision(
@@ -261,5 +260,4 @@ def revision(
         ),
         concurrency=concurrency,
         affected_rows=affected,
-        predecessor_document_is_object=document_is_object,
     )

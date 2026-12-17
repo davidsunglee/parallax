@@ -14,11 +14,12 @@ from .sql_canonical import sqlglot_dialect
 
 _PLACEHOLDER_PREFIX = "__parallax_bind_"
 
-_ARRAY_CALL = re.compile(r"\b(?:any|unnest)\s*\(", flags=re.IGNORECASE)
+_ARRAY_CALL = re.compile(r"\b(?:any|unnest)\s*\(|\[\]\s*\)", flags=re.IGNORECASE)
 
 
 def array_bind_indices(statement: str) -> frozenset[int]:
-    """The PostgreSQL binds compared through ANY or read apart by UNNEST."""
+    """The PostgreSQL binds compared through ANY, read apart by UNNEST, or cast
+    to an array type, as the keys a document mutation removes are."""
     if not _ARRAY_CALL.search(statement):
         return frozenset()
     tree = parse_indexed_statement(statement, "postgres")
@@ -26,6 +27,9 @@ def array_bind_indices(statement: str) -> frozenset[int]:
         return frozenset()
     arguments = [call.this for call in tree.find_all(exp.Any)]
     arguments.extend(arg for call in tree.find_all(exp.Unnest) for arg in call.expressions)
+    arguments.extend(
+        cast for cast in tree.find_all(exp.Cast) if cast.to.is_type(exp.DataType.Type.ARRAY)
+    )
     return frozenset(
         index for argument in arguments if (index := bound_placeholder_index(argument)) is not None
     )

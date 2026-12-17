@@ -41,7 +41,6 @@ from parallax.core.internal.base import (
     detach_json_container,
 )
 from parallax.core.internal.db_port import (
-    JSON_NULL,
     ArrayBind,
     CanonicalWriteStatement,
     DocumentReadOrdinals,
@@ -1719,7 +1718,7 @@ class _RecordingBatchPort(lowering_support.OrderedAcceptingPort):
 
 def _expected_batch_columns(case: lowering_support.BatchCase) -> dict[str, list[object]]:
     """Each physical column of ``case``'s rows, keyed from one, every fourth
-    row's note null."""
+    row's note null: a null Column, or no key in the shared document."""
     keys = range(1, case.rows + 1)
     members: dict[str, list[object]] = {
         "title": [f"title-{key}" for key in keys],
@@ -1730,7 +1729,11 @@ def _expected_batch_columns(case: lowering_support.BatchCase) -> dict[str, list[
         return {
             "id": list(keys),
             "payload": [
-                {name: column[index] for name, column in members.items()}
+                {
+                    name: column[index]
+                    for name, column in members.items()
+                    if column[index] is not None
+                }
                 for index in range(case.rows)
             ],
         }
@@ -1829,7 +1832,7 @@ def test_production_codecs_dump_the_open_bound_documents_and_arrays_as_a_connect
             INFINITY,
             StructuredDocument({"a": [1, None]}),
             ArrayBind(TIMESTAMP, [instant, INFINITY, None]),
-            ArrayBind(JSON, [None, JSON_NULL, *documents]),
+            ArrayBind(JSON, [None, *documents]),
             ArrayBind(INT64, [1, None]),
         ]
     )
@@ -1837,7 +1840,7 @@ def test_production_codecs_dump_the_open_bound_documents_and_arrays_as_a_connect
         b"infinity",
         json.dumps({"a": [1, None]}).encode(),
         _binary_array(1184, [struct.pack("!q", since_epoch), struct.pack("!q", 2**63 - 1), None]),
-        _binary_array(3802, [None, _jsonb(None), *(_jsonb(document) for document in documents)]),
+        _binary_array(3802, [None, *(_jsonb(document) for document in documents)]),
         _binary_array(20, [struct.pack("!q", 1), None]),
     ]
     # psycopg's process-wide map knows neither the open bound's native spelling

@@ -1,0 +1,206 @@
+"""Keys a stored Value Object document holds beyond its declared members survive
+every temporal successor that carries the occurrence, against real Postgres
+(`m-value-object`).
+
+Each row's address holds an undeclared key at its top, inside its nested
+`geo`, and inside an element of its `phones`, under both storage layouts. An
+amendment of another member splits the row's range, reaches a rectangle the
+caller never read, writes two rows in one statement, and writes one row twice
+in one transaction; every successor keeps the stored address. Assigning the
+address whole replaces it with what the caller stated.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from typing import Any, Literal
+
+import pytest
+
+from parallax.conformance.scripted_clock import ScriptedClock
+from parallax.core import Attr, Bitemporal, Document, DomainModel, ValueObject, attr
+from parallax.core.internal.entity._model import model_of
+from parallax.snapshot import ScopedDatabase, TxnContext, connect
+from tests._support.bindings import TEST_BINDING
+from tests._support.root_ownership import own_root
+
+_NAMESPACE = "temporal.undeclared"
+
+
+class Geo(ValueObject):
+    country: Attr[str | None]
+
+
+class Phone(ValueObject):
+    number: Attr[str]
+
+
+class Address(ValueObject):
+    street: Attr[str | None]
+    geo: Attr[Geo | None]
+    phones: Attr[tuple[Phone, ...]]
+
+
+class ColumnsSite(Bitemporal, table="und_columns_site", namespace=_NAMESPACE):
+    id: Attr[int] = attr(primary_key=True)
+    amount: Attr[int]
+    address: Attr[Address | None]
+
+
+class DocumentSite(Bitemporal, table="und_document_site", namespace=_NAMESPACE, layout=Document()):
+    id: Attr[int] = attr(primary_key=True)
+    amount: Attr[int]
+    address: Attr[Address | None]
+
+
+_MODEL = DomainModel(ColumnsSite, DocumentSite)
+_TABLES: dict[type[Any], str] = {
+    ColumnsSite: "und_columns_site",
+    DocumentSite: "und_document_site",
+}
+_LAYOUTS = pytest.mark.parametrize(
+    "entity", [ColumnsSite, DocumentSite], ids=["columns", "document"]
+)
+
+_T0 = dt.datetime(2023, 12, 1, tzinfo=dt.UTC)
+_TA = dt.datetime(2024, 1, 10, tzinfo=dt.UTC)
+_TB = dt.datetime(2024, 1, 20, tzinfo=dt.UTC)
+_JAN, _FEB, _MAR, _APR = (dt.datetime(2024, month, 1, tzinfo=dt.UTC) for month in range(1, 5))
+
+_STORED = {
+    "street": "1 Quay",
+    "dock": "Q-7",
+    "geo": {"country": "NO", "region": "Vestland"},
+    "phones": [{"number": "555", "extension": "12"}],
+}
+
+
+def _address_column(entity: type[Any]) -> str:
+    return "payload->'address'" if entity is DocumentSite else "address"
+
+
+def _seeded(profile_run: Any, entity: type[Any], *ids: int) -> ScopedDatabase:
+    """Each of ``ids`` open from January at amount 100, its stored address
+    holding undeclared keys."""
+    profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
+    db = own_root(
+        connect(
+            profile_run.port, _MODEL, clock=ScriptedClock([_T0, _TA, _TB]), binding=TEST_BINDING
+        )
+    ).using_database_login()
+
+    def seed(tx: TxnContext) -> None:
+        for key in ids:
+            tx.insert(
+                entity(id=key, amount=100, address=Address(street="1 Quay", phones=())),
+                valid_from=_JAN,
+            )
+
+    db.transact(seed)
+    stored = json.dumps(_STORED)
+    target = (
+        f"payload = jsonb_set(payload, '{{address}}', cast('{stored}' as jsonb))"
+        if entity is DocumentSite
+        else f"address = cast('{stored}' as jsonb)"
+    )
+    profile_run.port.execute_write(f"update px.{_TABLES[entity]} set {target}", [])
+    return db
+
+
+def _current(profile_run: Any, entity: type[Any]) -> list[tuple[object, ...]]:
+    """Each current row's id, valid-time start, amount and stored address."""
+    amount = "payload->'amount'" if entity is DocumentSite else "amount"
+    rows = profile_run.port.execute(
+        f"select id, from_z, {amount}, {_address_column(entity)} from px.{_TABLES[entity]} "
+        "where out_z = 'infinity' order by id, from_z",
+        [],
+    )
+    return [tuple(int(cell) if isinstance(cell, float) else cell for cell in row) for row in rows]
+
+
+def _find(tx: TxnContext, entity: type[Any], key: int, at: dt.datetime) -> Any:
+    return tx.find(entity.where(entity.id == key).as_of(valid_time=at)).result()
+
+
+@_LAYOUTS
+@pytest.mark.parametrize("concurrency", ["optimistic", "locking"])
+def test_a_range_split_carries_undeclared_keys_into_every_successor(
+    profile_run: Any, entity: type[Any], concurrency: Literal["optimistic", "locking"]
+) -> None:
+    db = _seeded(profile_run, entity, 1)
+    db.transact(
+        lambda tx: tx.amend(_find(tx, entity, 1, _FEB).edit(amount=150), until=_MAR),
+        concurrency=concurrency,
+    )
+    assert _current(profile_run, entity) == [
+        (1, _JAN, 100, _STORED),
+        (1, _FEB, 150, _STORED),
+        (1, _MAR, 100, _STORED),
+    ]
+
+
+@_LAYOUTS
+def test_a_grouped_amendment_carries_each_rows_undeclared_keys(
+    profile_run: Any, entity: type[Any]
+) -> None:
+    db = _seeded(profile_run, entity, 1, 2)
+
+    def amend_both(tx: TxnContext) -> None:
+        for key in (1, 2):
+            tx.amend(_find(tx, entity, key, _JAN).edit(amount=150))
+
+    db.transact(amend_both)
+    assert _current(profile_run, entity) == [(1, _JAN, 150, _STORED), (2, _JAN, 150, _STORED)]
+
+
+@_LAYOUTS
+def test_a_later_write_of_the_same_row_carries_what_the_earlier_one_kept(
+    profile_run: Any, entity: type[Any]
+) -> None:
+    db = _seeded(profile_run, entity, 1)
+
+    def amend_twice(tx: TxnContext) -> None:
+        tx.amend(_find(tx, entity, 1, _JAN).edit(amount=150))
+        tx.amend(_find(tx, entity, 1, _APR).edit(amount=175))
+
+    db.transact(amend_twice)
+    assert _current(profile_run, entity) == [
+        (1, _JAN, 150, _STORED),
+        (1, _APR, 175, _STORED),
+    ]
+
+
+@_LAYOUTS
+@pytest.mark.parametrize("concurrency", ["optimistic", "locking"])
+def test_a_rectangle_the_caller_never_read_carries_its_undeclared_keys(
+    profile_run: Any, entity: type[Any], concurrency: Literal["optimistic", "locking"]
+) -> None:
+    db = _seeded(profile_run, entity, 1)
+    db.transact(lambda tx: tx.amend(_find(tx, entity, 1, _MAR).edit(amount=125)))
+    db.transact(
+        lambda tx: tx.amend(_find(tx, entity, 1, _FEB).edit(amount=150), until=_APR),
+        concurrency=concurrency,
+    )
+    assert _current(profile_run, entity) == [
+        (1, _JAN, 100, _STORED),
+        (1, _FEB, 150, _STORED),
+        (1, _APR, 125, _STORED),
+    ]
+
+
+@_LAYOUTS
+def test_assigning_the_occurrence_whole_drops_its_undeclared_keys(
+    profile_run: Any, entity: type[Any]
+) -> None:
+    db = _seeded(profile_run, entity, 1)
+    replaced = Address(street="2 Pier", geo=Geo(country="SE"), phones=(Phone(number="777"),))
+    db.transact(lambda tx: tx.amend(_find(tx, entity, 1, _JAN).edit(address=replaced)))
+    assert _current(profile_run, entity) == [
+        (
+            1,
+            _JAN,
+            100,
+            {"street": "2 Pier", "geo": {"country": "SE"}, "phones": [{"number": "777"}]},
+        )
+    ]

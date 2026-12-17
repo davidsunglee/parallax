@@ -10,8 +10,9 @@ and compares the complete persisted document either way. Outside an object root,
 which only a table without its generated root-object check can hold, the
 provider's actual behavior is recorded per dialect instead, never asserted
 equal: a provider without recorded behavior fails rather than inheriting another
-provider's. A table adopting the check without validating its rows refuses a
-write that would keep such a root.
+provider's. A provider may refuse the write outright, as Postgres refuses to
+remove a nullable member's key from a scalar root. A table adopting the check
+without validating its rows refuses a write that would keep such a root.
 """
 
 from __future__ import annotations
@@ -134,7 +135,6 @@ def _revision(assignments: PlannedAssignments) -> PlannedTemporalRevision:
         assignments=assignments,
         concurrency=UNGATED,
         affected_rows=ExactCount(expected=1, on_shortfall=STALE_WRITE),
-        predecessor_document_is_object=True,
     )
 
 
@@ -226,10 +226,11 @@ _EXTERNAL_ROOTS: Final[Mapping[str, str | None]] = {
     "array": '["legacy", "old"]',
     "sql-null": None,
 }
+_REFUSED: Final = object()
 _EXTERNAL_ROOT_OUTCOMES: Final[Mapping[str, Mapping[str, object]]] = {
     "postgres": {
-        "json-null": [None, {"crew": 5}],
-        "scalar": ["legacy", {"crew": 5}],
+        "json-null": _REFUSED,
+        "scalar": _REFUSED,
         "array": ["legacy", "old", {"crew": 5}],
         "sql-null": None,
     },
@@ -256,6 +257,12 @@ def test_a_patch_outside_an_object_root_does_what_its_provider_does(
     expected = _recorded(_EXTERNAL_ROOT_OUTCOMES, profile_run)[root]
     _seed(profile_run, _EXTERNAL_ROOTS[root], unmanaged=True)
     step, payload = _crew_revision()
+    if expected is _REFUSED:
+        before = _persisted(profile_run)
+        with pytest.raises(DatabaseError):
+            _execute(profile_run, step, payload)
+        assert _persisted(profile_run) == before
+        return
     assert _execute(profile_run, step, payload) == 1
     persisted = _persisted(profile_run)
     if expected is None:
@@ -265,7 +272,7 @@ def test_a_patch_outside_an_object_root_does_what_its_provider_does(
         assert persisted_document_equal(expected, persisted.document), persisted.document
 
 
-@pytest.mark.parametrize("root", ["json-null", "scalar", "array"])
+@pytest.mark.parametrize("root", ["array"])
 def test_a_patch_keeping_a_legacy_non_object_root_is_refused_by_an_unvalidated_check(
     profile_run: Any, root: str
 ) -> None:

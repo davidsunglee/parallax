@@ -135,8 +135,8 @@ protocols own the signatures. `DatabaseConnection.execute` takes SQL, binds, and
 the ordinals of the read's document cells. An adapter returns each such cell as a
 `StructuredDocument`, or as `None` where it holds SQL `NULL` or a whole JSON null. A bind is `object`: a structured-document bind is a
 `StructuredDocument` and an array bind an `ArrayBind`, and a bind that states SQL
-`NULL` is `None`, so `StructuredDocument(document=None)` spells the JSON null
-document. `transaction` returns a `TransactionOutcome` rather than raising which
+`NULL` is `None`. No write binds `StructuredDocument(document=None)`, a whole JSON
+null document. `transaction` returns a `TransactionOutcome` rather than raising which
 boundary failed. A `DatabaseRuntime` binds authority through `login_source()` or
 `principal_source(authorization)`, and each `ConnectionContextSource.new_context`
 is one acquisition.

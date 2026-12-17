@@ -58,6 +58,7 @@ from parallax.core.internal.base import INFINITY, DocumentValue, StructuredDocum
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import ArrayBind, MappingRow
 from parallax.core.internal.document_codec import _document as document_module
+from parallax.core.internal.entity._construction_input import ABSENT
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.execution import RetryPolicy
 from parallax.core.internal.inheritance import EntityMemberSelection
@@ -660,41 +661,6 @@ def test_a_completed_retained_row_is_judged_as_a_coverage_read_judges_it(
     assert completed == ordinary
 
 
-def test_a_non_object_structured_column_is_refused_alike_by_a_retaining_read() -> None:
-    # Every member located in a non-object document is missing: the required
-    # Attribute refuses the row at the read, as it refuses an ordinary read.
-    row = {
-        **_hull_row(DocumentHull, _VALID),
-        "payload": StructuredDocument(["not", "an", "object"]),
-    }
-    port = ScriptedAdapter(Transact(Read(rows=[row]), Read(rows=[row])))
-    metadata, key = _hull_keys(DocumentHull)
-    key_attribute = AttributeIdentity(metadata.identity, "id")
-    seen: list[object] = []
-
-    def fn(tx: TxnAttempt) -> None:
-        coverage = CoverageReadRequest(
-            CoverageReadKey(metadata, key_attribute, shared_lock=True),
-            (CoverageTerm(1, (TimeInterval(_JAN, INFINITY),)),),
-        )
-        seen.append(_judged(lambda: tx.uow.acquire_rows(coverage, _member_rows)))
-        seen.append(
-            _judged(
-                lambda: tx.uow.acquire_rows(
-                    TargetReadRequest(metadata, key, _MAR, retains=True), consume_target
-                )
-            )
-        )
-
-    scope(port, _HULLS).transact(fn, itself, concurrency="locking")
-    ordinary, retaining = seen
-    assert retaining == ordinary
-    assert ordinary == (
-        "parallax.execution.DocumentHull holds invalid stored data at amount "
-        "(stored-data-attribute-null)"
-    )
-
-
 @pytest.mark.parametrize("entity", [ColumnsHull, DocumentHull], ids=["columns", "document"])
 def test_several_target_rows_with_invalid_collections_are_corruption_before_judgment(
     entity: type[Any],
@@ -1246,8 +1212,8 @@ _FAMILY_PREDECESSORS: Final[Mapping[family.Member, Mapping[str, DocumentValue]]]
 }
 _AXES_COMPLETED: Final = (1, _JAN, INFINITY, _T0, INFINITY)
 _COMPLETED_MEMBERS: Final[Mapping[family.Member, tuple[object, ...]]] = {
-    "Holding": (*_AXES_COMPLETED, "n", ("Rome", None), ("Oslo", "a"), ("Bern", None)),
-    "Vault": (*_AXES_COMPLETED, ("Rome", None), ("Lima", "c")),
+    "Holding": (*_AXES_COMPLETED, "n", ("Rome", ABSENT), ("Oslo", "a"), ("Bern", ABSENT)),
+    "Vault": (*_AXES_COMPLETED, ("Rome", ABSENT), ("Lima", "c")),
     "Bare": _AXES_COMPLETED,
 }
 """Each member's complete row: its key and axes, its Attributes, then its
@@ -1345,7 +1311,38 @@ def test_a_coverage_read_of_a_family_member_reads_its_complete_predecessor(
     ((rows, documents),) = seen
     assert rows == [_COMPLETED_MEMBERS[member]]
     raw = _raw_document(layout, member)
-    assert documents == (None if raw is None else [raw])
+    if raw is not None:
+        assert documents == [raw]
+    else:
+        # Value Object Columns of their own retain only undeclared keys, and
+        # these occurrences hold none.
+        assert documents == (None if member == "Bare" else [None])
+
+
+@pytest.mark.parametrize("strategy", ["tph", "tpcs"])
+def test_a_coverage_read_retains_the_value_object_column_holding_an_undeclared_key(
+    strategy: family.Strategy,
+) -> None:
+    home: dict[str, DocumentValue] = {"city": "Oslo", "zone": "a", family.UNKNOWN_KEY: "kept"}
+    values = {**_FAMILY_PREDECESSORS["Holding"], "home": home}
+    port = ScriptedAdapter(
+        Transact(Read(rows=[_family_row(strategy, "columns", "Holding", values)]))
+    )
+    metadata, _key, key_attribute = _family_member(strategy, "columns", "Holding")
+    seen: list[tuple[list[tuple[object, ...]], list[object | None] | None]] = []
+
+    def fn(tx: TxnAttempt) -> None:
+        coverage = CoverageReadRequest(
+            CoverageReadKey(metadata, key_attribute, shared_lock=True),
+            (CoverageTerm(1, (TimeInterval(_JAN, INFINITY),)),),
+        )
+        seen.append(tx.uow.acquire_rows(coverage, _rows_and_documents))
+
+    scope(port, family.MODEL).transact(fn, itself, concurrency="locking")
+    ((rows, documents),) = seen
+    assert rows == [_COMPLETED_MEMBERS["Holding"]]
+    home_position = len(_COMPLETED_MEMBERS["Holding"]) - 2
+    assert documents == [{home_position: home}]
 
 
 @family.FAMILY_AXES

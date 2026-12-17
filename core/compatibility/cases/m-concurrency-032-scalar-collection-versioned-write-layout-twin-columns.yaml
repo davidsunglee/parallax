@@ -20,7 +20,7 @@ when:
     - mutation: replace
       entity: parallax.compatibility.TagLedger
       statements: 1
-      note: a replacement stating only the label writes the omitted collection empty and the omitted occurrence null under the caller's version
+      note: a replacement stating only the label writes the omitted collection empty and leaves the omitted occurrence with no value under the caller's version
       row: { id: 2, label: whole }
       ifVersion: 4
 then:

@@ -170,16 +170,16 @@ mutation-expression form.
 
 Include each executed resident member once in canonical logical placement
 order, including its binds. A top-level Value Object assignment replaces
-one entire subtree with the encoded object, ordered array or JSON null.
-Keys outside the assignments survive. No ordinary update binds the whole
-Structured Column or reads it first for a readless write.
+one entire subtree with the encoded object or ordered array, and an assigned
+nullable member with no value removes its key. Keys outside the assignments
+survive. No ordinary update binds the whole Structured Column or reads it
+first for a readless write.
 
 An `INSERT` binds the Structured Column exactly once, as one complete encoded
 document, in its layout position — the same shape a conventional Value Object
 column already has. A temporal successor is an insert, and the document it binds
-is the one `m-write-payload` prepared by patching the retained raw predecessor
-document at the successor's executed assignments, never re-encoded from decoded
-members.
+is the one `m-write-payload` prepared, carrying the predecessor's retained
+undeclared keys outside the successor's executed assignments.
 
 ## Per-operator SQL emission
 
@@ -903,23 +903,24 @@ lone effect binds per row — a key, a bounded or open Valid-Time end, an observ
 version or start, an already planned version advance, the Transaction-Time end
 a close assigns, an assigned value, the assigned-members object — is a source
 column, never recomputed in SQL; a
-value every row shares by construction binds once as a scalar: the
-table-per-hierarchy tag and the open Transaction-Time end every current
-milestone's address names. The assignments render in the clause grammar a lone
+value every row shares by construction binds once: the table-per-hierarchy
+tag, the open Transaction-Time end every current milestone's address names, and
+the keys a Postgres document mutation removes. The assignments render in the clause grammar a lone
 statement's do, each value read from its source column where the lone form
 binds `?`, with the version advance last: a Column takes `col = v.cN`, a guard
 assigns its Transaction-Time start to itself as `in_z = t.in_z`, and the shared
 Structured Column takes the dialect's sourced document mutation expression over
-`t.<column>` and its source column, which binds nothing of its own (`m-dialect`
-*Document mutation-expression form*). An assigned member's null is JSON null
-inside its effect's object, so no element of that column is SQL NULL.
+`t.<column>` and its source column, which binds nothing of its own beyond those
+removed keys (`m-dialect` *Document mutation-expression form*). An assigned
+member with no value is left out of its effect's object, so no element of that
+column is SQL NULL.
 
 The predicate is the lone statement's, each conjunct qualified by `t` and each
 per-row operand a source column: the key, then the tag guard, then each axis
 end of a milestone address in canonical order, then the gate.
 
-Binds follow the text: the source arrays, then the tag and each shared open
-end. A dialect without array parameters has no grouped effect.
+Binds follow the text: any removed keys, then the source arrays, then the tag
+and each shared open end. A dialect without array parameters has no grouped effect.
 
 ## Versioned UPDATE and DELETE
 

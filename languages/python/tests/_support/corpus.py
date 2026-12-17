@@ -161,11 +161,11 @@ def compare_binds(
 
 
 def _array_elements(bind: object) -> object:
-    from parallax.core.internal.db_port import JSON_NULL, ArrayBind
+    from parallax.core.internal.db_port import ArrayBind
 
     if not isinstance(bind, ArrayBind):
         return bind
-    return [None if element is JSON_NULL else element for element in bind.values]
+    return list(bind.values)
 
 
 def _wire_value(value: object) -> object:

@@ -7,6 +7,7 @@ from parallax.core.internal import inheritance, storage_layout
 from parallax.core.internal.base import (
     INFINITY,
     INFINITY_LITERAL,
+    STRING,
     DocumentValue,
     InternalError,
     NeutralType,
@@ -14,7 +15,7 @@ from parallax.core.internal.base import (
 )
 from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.dialect import ArrayBind, Dialect
-from parallax.core.internal.document_codec import assigned_members
+from parallax.core.internal.document_codec import assigned_members, removable_members
 from parallax.core.internal.metamodel import (
     AttributeIdentity,
     AttributeMetadata,
@@ -433,7 +434,7 @@ class GroupedEffectBuilder:
         entity = _entity(meta, first.entity)
         view = _layout(meta, entity)
         ctx = _ctx(resolved, dialect)
-        terms = _sourced_set_terms(first, payload, slots, view, entity, dialect)
+        terms = _sourced_set_terms(ctx, first, payload, slots, view, entity, dialect)
         element_types = slots.element_types
         for element_type, cells in zip(element_types, self._columns, strict=True):
             ctx.bind_array(ArrayBind(element_type, cells))
@@ -469,6 +470,7 @@ def _shaped_address(step: _Effect, slots: EffectSlots) -> bool:
 
 
 def _sourced_set_terms(
+    ctx: StatementBuilder,
     first: _Effect,
     payload: AssignmentPayload | None,
     slots: EffectSlots,
@@ -478,7 +480,8 @@ def _sourced_set_terms(
 ) -> list[str]:
     """Each `set` term of a grouped effect in the order a lone statement of
     ``first``'s kind renders them, every value drawn from the source; none for
-    a deletion."""
+    a deletion. The keys a document mutation removes are the same for every
+    row, so they are bound here once, ahead of the source arrays."""
     if isinstance(first, PlannedTemporalGuard):
         column = dialect.quote(_column(view, first.concurrency.start_attribute, entity))
         return [f"{column} = t.{column}"]
@@ -495,7 +498,12 @@ def _sourced_set_terms(
     ):
         quoted = dialect.quote(column)
         if isinstance(value, DocumentPatches):
-            expression = dialect.sourced_document_mutation(f"t.{quoted}", _source_column(source))
+            removed = removable_members(value.patches)
+            if removed:
+                ctx.bind_array(ArrayBind(STRING, list(removed)))
+            expression = dialect.sourced_document_mutation(
+                f"t.{quoted}", _source_column(source), removes=bool(removed)
+            )
         else:
             expression = _source_column(source)
         term = f"{quoted} = {expression}"
@@ -702,7 +710,9 @@ def _set_term(
     """
     quoted = dialect.quote(column)
     if isinstance(value, DocumentPatches):
-        expression, binds = dialect.document_mutation(quoted, assigned_members(value.patches))
+        expression, binds = dialect.document_mutation(
+            quoted, assigned_members(value.patches), removable_members(value.patches)
+        )
         for bind in binds:
             _bind(ctx, bind)
         return f"{quoted} = {expression}"

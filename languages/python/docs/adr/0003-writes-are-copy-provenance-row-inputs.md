@@ -252,3 +252,24 @@ documents and the effective change set*, which is where their references to
 `m-unit-work`'s equality rules now resolve. What changed is that the peer-interface
 obligation the COR-85 amendment recorded is now structural: the Typed and Wire
 keyed verbs ask one operation rather than matching each other's answers.
+
+## Amendment (2026-12): a missing member and a null are one value
+
+The occurrence-comparison amendment above compares an occurrence whole with
+"presence preserved on both sides", and the Value Object copy amendment restores
+the receiver's populated set because a Value Object's document is serialized by
+that set, so expanding it "would fabricate nulls for members storage never held".
+
+**Superseding decision:** a nullable member with no value is stored as no key,
+and a JSON null another writer left reads as no value, so a missing member and a
+null are one value (`core/spec/m-document-codec.md` *Presence*). An occurrence
+still compares whole, by that declared content: against a stored
+`{street: "A", city: null}`, `edit(profile=Profile(street="A"))` changes nothing
+and its write is eliminated. A member with no value serializes to no key whether
+or not it is populated, so the populated set no longer decides what a document
+stores.
+
+Every read, filter, and comparison now treats the two spellings alike, so a write
+that only exchanged one for the other changed nothing any reader could observe.
+Everything else recorded above is unchanged, including the replacement of an
+assigned occurrence's subtree whole.

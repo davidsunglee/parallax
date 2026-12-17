@@ -196,11 +196,39 @@ def _published(row: dict[str, Any]) -> PublishedRow:
     return PublishedRow(dict(row), _SEAM)
 
 
-def edited(row: dict[str, Any], assignments: Mapping[str, Any]) -> PublishedRow:
-    """Derive a published Wire row by replacing the authored bindings whole."""
+def edited(
+    row: dict[str, Any], assignments: Mapping[str, Any], entity: Entity | None
+) -> PublishedRow:
+    """Derive a published Wire row by replacing the authored bindings whole.
+
+    An assigned Value Object reports every member it declares, as a read
+    publishes it, so a member the assignment leaves out is ``None`` there, or
+    ``[]`` for a collection.
+    """
     copied = _materialized_row(row)
-    copied.update(assignments)
+    occurrences = {} if entity is None else {o["name"]: o for o in entity.value_objects}
+    copied.update(
+        {
+            name: _stated_value_object(occurrences[name], value) if name in occurrences else value
+            for name, value in assignments.items()
+        }
+    )
     return _published(copied)
+
+
+def _stated_value_object(occurrence: dict[str, Any], value: Any) -> Any:
+    """An authored occurrence value completed with every member it declares."""
+    if occurrence.get("multiplicity", "one") == "many":
+        return [_stated_value_object({**occurrence, "multiplicity": "one"}, e) for e in value or []]
+    if not isinstance(value, Mapping):
+        return value
+    node: dict[str, Any] = {}
+    for attribute in occurrence.get("attributes", []):
+        default: Any = [] if is_scalar_collection(attribute) else None
+        node[attribute["name"]] = value.get(attribute["name"], default)
+    for nested in occurrence.get("valueObjects", []):
+        node[nested["name"]] = _stated_value_object(nested, value.get(nested["name"]))
+    return node
 
 
 def _refuse_an_unpublished_row(case: Case, step: str, row: Mapping[str, Any]) -> None:
@@ -893,18 +921,15 @@ def _project_value_object(occurrence: dict[str, Any], decoded: Any) -> Any:
 def _project_members(occurrence: dict[str, Any], obj: Any) -> dict[str, Any]:
     """Build the declared-member projection of one value-object document object.
 
-    Undeclared keys are omitted and each declared member the document HOLDS is
-    decoded by its declared type (:func:`decode_leaf`) rather than copied out,
-    because the document stores the codec's portable spelling. Which declared
-    members become keys is not decided here: this projection realizes the read
-    contract (m-snapshot-read "What a materialized value carries") and is graded
-    against a language implementation of the same contract, so each position where a
-    key survives a document that did not hold it is read from there rather than
-    restated (:func:`_publishes_when_omitted`). The one position that runs the other
-    way has no case here, because :func:`decode_leaf` raises on an undecodable leaf
-    instead of classifying it. What the projection adds of its own is the decoding
-    alone, which is why a stored state a hydration rule collapses projects that
-    collapse whole rather than element by element.
+    Every declared member becomes a key and no undeclared one does (m-snapshot-read
+    "What a materialized value carries"): a member the document holds is decoded by
+    its declared type (:func:`decode_leaf`) rather than copied out, because the
+    document stores the codec's portable spelling, and one it lacks or holds as JSON
+    ``null`` reads as no value — ``None``, or ``[]`` for a collection. The one
+    position that runs the other way has no case here, because :func:`decode_leaf`
+    raises on an undecodable leaf instead of classifying it, which is also why a
+    stored state a hydration rule collapses projects that collapse whole rather than
+    element by element.
     """
     source = obj if isinstance(obj, dict) else {}
     node: dict[str, Any] = {}
@@ -913,16 +938,11 @@ def _project_members(occurrence: dict[str, Any], obj: Any) -> dict[str, Any]:
             node[attribute["name"]] = decode_collection(
                 attribute["type"], source.get(attribute["name"])
             )
-        elif attribute["name"] in source:
-            node[attribute["name"]] = decode_leaf(attribute["type"], source[attribute["name"]])
+        else:
+            node[attribute["name"]] = decode_leaf(attribute["type"], source.get(attribute["name"]))
     for nested in occurrence.get("valueObjects", []):
-        if _publishes_when_omitted(nested) or nested["name"] in source:
-            node[nested["name"]] = _project_value_object(nested, source.get(nested["name"]))
+        node[nested["name"]] = _project_value_object(nested, source.get(nested["name"]))
     return node
-
-
-def _publishes_when_omitted(nested: dict[str, Any]) -> bool:
-    return nested.get("multiplicity", "one") == "many" or not nested.get("nullable", False)
 
 
 def _materialize_owner_node(entity: Entity, row: dict[str, Any]) -> dict[str, Any]:

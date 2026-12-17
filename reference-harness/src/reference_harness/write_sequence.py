@@ -271,11 +271,14 @@ class _DocumentAssignment(NamedTuple):
     occurrence — differ only in how that value is spelled, a leaf encoding against
     a whole occurrence document, so nothing downstream branches on which one it
     was: an assigned occurrence binds its subtree whole, exactly as a leaf binds
-    its own value.
+    its own value. ``value`` is ``None`` where the member is assigned no value,
+    which removes its key, and ``nullable`` records whether the member may have
+    none — the Postgres removal follows that, MariaDB's the value (m-dialect).
     """
 
     path: tuple[str, ...]
     value: Any
+    nullable: bool
 
 
 # --- write sequences (m-temporal-write) ---------------------------------------------------
@@ -373,14 +376,22 @@ def _document_assignments(
         value = row[name]
         if member.type_spelling is None:
             occurrence = entity.value_object_by_name(name)
-            assignments.append(_DocumentAssignment(member.path, encode_document(occurrence, value)))
+            nullable = occurrence.get("multiplicity", "one") != "many" and bool(
+                occurrence.get("nullable", False)
+            )
+            assignments.append(
+                _DocumentAssignment(member.path, encode_document(occurrence, value), nullable)
+            )
         elif member.many:
             assignments.append(
-                _DocumentAssignment(member.path, encode_collection(member.type_spelling, value))
+                _DocumentAssignment(
+                    member.path, encode_collection(member.type_spelling, value), False
+                )
             )
         else:
+            nullable = bool(entity.attribute_by_name(name).get("nullable", False))
             assignments.append(
-                _DocumentAssignment(member.path, encode_leaf(member.type_spelling, value))
+                _DocumentAssignment(member.path, encode_leaf(member.type_spelling, value), nullable)
             )
     return tuple(assignments)
 
@@ -389,13 +400,26 @@ def _document_assignment_binds(
     assignments: tuple[_DocumentAssignment, ...], dialect: str
 ) -> list[Any]:
     """The canonical logical binds a document mutation carries before provider
-    adaptation: on Postgres one object keyed by each assigned top-level member,
-    on MariaDB one path and value pair per assignment (m-dialect)."""
+    adaptation (m-dialect): on Postgres the key of every assigned nullable member,
+    where there is one, then one object keyed by each assigned top-level member
+    with a value; on MariaDB the path of each member assigned no value, then one
+    path and value pair per member assigned one."""
     if dialect != "mariadb":
-        return [{assignment.path[0]: assignment.value for assignment in assignments}]
-    binds: list[Any] = []
+        merged = {
+            assignment.path[0]: assignment.value
+            for assignment in assignments
+            if assignment.value is not None
+        }
+        removed = [assignment.path[0] for assignment in assignments if assignment.nullable]
+        return [removed, merged] if removed else [merged]
+    binds: list[Any] = [
+        _document_path_bind(assignment.path)
+        for assignment in assignments
+        if assignment.value is None
+    ]
     for assignment in assignments:
-        binds.extend([_document_path_bind(assignment.path), assignment.value])
+        if assignment.value is not None:
+            binds.extend([_document_path_bind(assignment.path), assignment.value])
     return binds
 
 
@@ -872,7 +896,18 @@ def _assert_temporal_input(
     elif mutation == "amend":
         assert_close(step_statements[0], step_binds[0])
         _assert_milestone_open(
-            case, entity, full_columns, opened_row, step_statements[1], step_binds[1], dialect
+            case,
+            entity,
+            full_columns,
+            opened_row,
+            step_statements[1],
+            step_binds[1],
+            dialect,
+            carried=frozenset(
+                column
+                for occurrence in entity.value_objects
+                if (column := occurrence.get("column")) is not None and column not in columns
+            ),
         )
     elif mutation == "terminate":
         assert_close(step_statements[0], step_binds[0])
@@ -966,8 +1001,15 @@ def _assert_milestone_open(
     statement: str,
     binds: list[Any],
     dialect: str,
+    *,
+    carried: frozenset[str] = frozenset(),
 ) -> None:
-    """Grade a milestone-opening INSERT against the full physical row it writes."""
+    """Grade a milestone-opening INSERT against the full physical row it writes.
+
+    A Value Object Column in *carried* is one the step leaves unassigned, so the
+    successor carries the predecessor's document there, undeclared keys included:
+    ① does not fix it, and `then.tableState` grades what was carried.
+    """
     golden_columns = parse_insert_columns(case, statement)
     if golden_columns != [quote_identifier(c, dialect) for c in full_columns]:
         raise CaseFailure(
@@ -975,6 +1017,11 @@ def _assert_milestone_open(
             f"the entity's full physical row {full_columns} — a milestone always writes the "
             f"whole row (metamodel-sourced, not derived from ①)."
         )
+    if carried and len(binds) == len(expected):
+        kept = [index for index, column in enumerate(full_columns) if column not in carried]
+        expected = [expected[index] for index in kept]
+        binds = [binds[index] for index in kept]
+        full_columns = [full_columns[index] for index in kept]
     document_column = case.model.storage_layout.document(entity.canonical_name).column
     if not document_column or len(binds) != len(expected):
         assert_write_values(case, expected, binds, statement)

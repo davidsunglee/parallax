@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Final, cast
 
-from parallax.core.internal.base import DocumentValue, UnknownFamilyTag
+from parallax.core.internal.base import UnknownFamilyTag
 from parallax.core.internal.db_port import Row
 from parallax.core.internal.document_codec import locate_raw_entity_member
 from parallax.core.internal.read_delivery._convert import EntityReadMapping, judge_positions
@@ -65,9 +65,7 @@ def located_stored_values(
         document_member = document_members[position]
         if document_member is not None:
             values[position] = (
-                None
-                if document is None
-                else locate_raw_entity_member(cast("DocumentValue", document), document_member)
+                None if document is None else locate_raw_entity_member(document, document_member)
             )
         elif (ordinal := ordinals[position]) is not None:
             values[position] = row[ordinal]
@@ -82,9 +80,7 @@ def located_stored_values(
         document_member = document_members[position]
         if document_member is not None:
             values[position] = (
-                None
-                if document is None
-                else locate_raw_entity_member(cast("DocumentValue", document), document_member)
+                None if document is None else locate_raw_entity_member(document, document_member)
             )
         elif (ordinal := ordinals[position]) is not None:
             values[position] = row[ordinal]

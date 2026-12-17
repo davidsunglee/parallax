@@ -1,0 +1,89 @@
+# Keys no model member declares survive a milestone chain under Columns as they do in
+# a shared document (m-temporal-write-011): an amend that leaves `address` unassigned
+# carries its undeclared keys — at the top of the occurrence, inside `geo` and inside
+# a `phones` element — into the successor, on Postgres AND MariaDB.
+model: models/supplier.yaml
+tags: [m-temporal-write, m-value-object, m-document-codec, m-sql, write-sequence, update, audit-only, temporal, json, nested, to-many, slice-snapshot-1]
+shape: writeSequence
+compileEligibility:
+  mode: run-only
+  reason: single-connection
+  note: "given.apply stores document keys no member of the model declares"
+given:
+  apply:
+    - sql: insert into px.supplier(sup_id, name, in_z, out_z, address) values (?, ?, ?, ?, ?)
+      binds:
+        - 3
+        - Fjord Supply
+        - "2026-01-01T00:00:00.000000Z"
+        - infinity
+        - street: 3 Quay Road
+          city: Bergen
+          dockCode: Q-7
+          geo:
+            country: "NO"
+            region: Vestland
+          phones:
+            - { type: work, number: '555-0300', extension: '12' }
+when:
+  writeSequence:
+    - mutation: amend
+      entity: parallax.compatibility.Supplier
+      statements: 2
+      note: assign the name alone — the successor carries the closed row's address, undeclared keys included
+      rows:
+        - id: 3
+          name: Fjord Supply Group
+      at: "2026-06-01T00:00:00.000000Z"
+then:
+  statements:
+    - sql:
+        postgres: update px.supplier set out_z = ? where sup_id = ? and out_z = ? and in_z = ?
+        mariadb: update px.supplier set out_z = ? where sup_id = ? and out_z = ? and in_z = ?
+      binds: ["2026-06-01T00:00:00.000000Z", 3, infinity, "2026-01-01T00:00:00.000000Z"]
+    - sql:
+        postgres: insert into px.supplier(sup_id, name, in_z, out_z, address) values (?, ?, ?, ?, ?)
+        mariadb: insert into px.supplier(sup_id, name, in_z, out_z, address) values (?, ?, ?, ?, ?)
+      binds:
+        - 3
+        - Fjord Supply Group
+        - "2026-06-01T00:00:00.000000Z"
+        - infinity
+        - street: 3 Quay Road
+          city: Bergen
+          dockCode: Q-7
+          geo:
+            country: "NO"
+            region: Vestland
+          phones:
+            - { type: work, number: '555-0300', extension: '12' }
+  tableState:
+    px:
+      supplier:
+        - sup_id: 3
+          name: Fjord Supply
+          in_z: "2026-01-01T00:00:00.000000Z"
+          out_z: "2026-06-01T00:00:00.000000Z"
+          address:
+            street: 3 Quay Road
+            city: Bergen
+            dockCode: Q-7
+            geo:
+              country: "NO"
+              region: Vestland
+            phones:
+              - { type: work, number: '555-0300', extension: '12' }
+        - sup_id: 3
+          name: Fjord Supply Group
+          in_z: "2026-06-01T00:00:00.000000Z"
+          out_z: infinity
+          address:
+            street: 3 Quay Road
+            city: Bergen
+            dockCode: Q-7
+            geo:
+              country: "NO"
+              region: Vestland
+            phones:
+              - { type: work, number: '555-0300', extension: '12' }
+  databaseCalls: 3

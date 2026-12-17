@@ -25,7 +25,7 @@ from parallax.core.internal.base import (
     ManagedValue,
     Numeric,
 )
-from parallax.core.internal.db_port import JSON_NULL, ArrayBind, StructuredDocument
+from parallax.core.internal.db_port import ArrayBind, StructuredDocument
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.metamodel import CompiledEntity, Metamodel
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
@@ -264,14 +264,14 @@ def test_an_array_bind_projects_each_element_under_its_own_element_type() -> Non
     assert statement.wire_binds() == (["2024-01-02T03:04:05.000000Z", INFINITY_LITERAL, None], 7)
 
 
-def test_a_document_array_projects_sql_null_and_the_literal_json_null_alike_as_null() -> None:
+def test_a_document_array_projects_sql_null_as_null() -> None:
     builder = _builder()
-    builder.bind_array(ArrayBind(JSON, [None, JSON_NULL, FrozenMap({"a": (1, None)}), []]))
+    builder.bind_array(ArrayBind(JSON, [None, FrozenMap({"a": (1, None)}), []]))
     builder.bind_document(StructuredDocument(None))
 
     statement = builder.finish("select ?, ?")
 
-    assert statement.wire_binds() == ([None, None, {"a": [1, None]}, []], None)
+    assert statement.wire_binds() == ([None, {"a": [1, None]}, []], None)
 
 
 def test_comparison_text_projection_retains_the_owned_text_without_codec_work() -> None:

@@ -48,10 +48,11 @@ classification that produced it.
 ## What a materialized value carries
 
 Build values from judged Entity State (`m-read-delivery`). Within a
-Value Object preserve each conforming declared member's presence under
-either Storage Layout. Omitted keys stay absent and JSON nulls stay
-present as null. Reads and re-encoding discard undeclared keys.
-Patching a retained document follows `m-document-codec`.
+Value Object carry every conforming declared member under either Storage
+Layout: one with no value, whether its key is missing or holds JSON null,
+is carried as null (`m-document-codec` *Presence*). Values discard
+undeclared keys; only a write's retained state keeps them
+(`m-planned-step` *Predecessor Row*).
 
 - Always carry `Many`. Omission, JSON null and `[]` share one empty
   ordered collection, re-encoded as `[]`.
@@ -61,9 +62,9 @@ Patching a retained document follows `m-document-codec`.
   (`stored-data-required-member-absent`). Omit an undecodable non-null
   leaf and classify its root.
 
-Wire and Typed documents report carried keys. A typed getter reads
-an omitted leaf or `One` as null without adding a key, and always
-reads a `Many` as a collection.
+Wire and Typed documents report every declared member, null where it
+has no value, and always report a `Many` as a collection. A member no
+model declares is not reported.
 
 ## Root View
 

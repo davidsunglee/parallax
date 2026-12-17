@@ -399,10 +399,9 @@ def test_a_document_omits_a_member_the_value_never_populated(build: Builder) -> 
     }
 
 
-def test_a_document_spells_a_member_populated_as_null(build: Builder) -> None:
+def test_a_document_stores_no_key_for_a_member_populated_as_null(build: Builder) -> None:
     assert _stored_document(build(Site, city="Springfield", zip_code=None)) == {
         "city": "Springfield",
-        "zipCode": None,
         "tags": [],
     }
 

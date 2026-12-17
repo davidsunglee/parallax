@@ -20,6 +20,7 @@ from ._statement_bind_inference import (
     ContainmentBindTarget,
     DocumentArrayBindTarget,
     DocumentBindTarget,
+    DocumentRemovalBindTarget,
     LiteralBindTarget,
     array_cast_mismatches,
     column_array_rows,
@@ -728,6 +729,12 @@ def _canonical_target_value(
         _relational_document(case, target.members, value, where)
     elif isinstance(target, DocumentArrayBindTarget):
         return
+    elif isinstance(target, DocumentRemovalBindTarget):
+        if value not in {member.name for member in target.members}:
+            raise CaseFailure(
+                f"{case.path.name}: {where}: a removed document key {value!r} names no member "
+                "the shared Structured Column holds (m-dialect document mutation form)"
+            )
     elif isinstance(target, ContainmentBindTarget):
         _containment_candidate(case, target, value, where)
     else:

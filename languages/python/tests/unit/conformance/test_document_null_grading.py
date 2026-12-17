@@ -1,6 +1,7 @@
 """Golden ``null`` grading at whole document Columns (`m-value-object`): such a
 ``null`` states SQL NULL, so a bind of the literal JSON null document fails
-there, while a JSON null member of a document merge is not a whole Column."""
+there, while a document merge's removed keys and merged members are not a whole
+Column."""
 
 from __future__ import annotations
 
@@ -10,12 +11,12 @@ import pytest
 
 from parallax.conformance import case_format, engine
 from parallax.core.internal.base import INT64, JSON, STRING
-from parallax.core.internal.db_port import JSON_NULL, ArrayBind, StructuredDocument
+from parallax.core.internal.db_port import ArrayBind, StructuredDocument
 from tests._support.bind_positions import assert_document_nulls, whole_document_binds
 from tests._support.case_corpus import case as corpus_case
 from tests._support.sweep_goldens import write_golden_statements
 
-_ROW_302: dict[str, object] = {"street": "2 Birch Rd", "city": None, "geo": None, "phones": []}
+_ROW_302: dict[str, object] = {"street": "2 Birch Rd", "phones": []}
 
 
 def _golden(case_id: str, index: int) -> tuple[case_format.Case, str, list[Any]]:
@@ -49,18 +50,19 @@ def test_a_column_array_holds_sql_null_for_each_null_value_object() -> None:
     ids = ArrayBind(INT64, [301, 302, 303])
     names = ArrayBind(STRING, ["Bea", "Cai", "Dag"])
     _grade(case, sql, golden, [ids, names, ArrayBind(JSON, [None, _ROW_302, None])])
-    for row in (0, 2):
-        values: list[object] = [None, _ROW_302, None]
-        values[row] = JSON_NULL
-        with pytest.raises(AssertionError, match=rf"^bind 2\[{row}\]: "):
-            _grade(case, sql, golden, [ids, names, ArrayBind(JSON, values)])
 
 
-def test_a_document_merge_of_json_null_members_is_not_a_whole_column() -> None:
+def test_a_document_merge_removing_keys_is_not_a_whole_column() -> None:
     case, sql, golden = _golden("m-predicate-write-054", 0)
-    assert golden[0]["joinedOn"] is None
+    assert golden[0] == ["displayName", "score", "joinedOn", "note", "address"]
+    assert "joinedOn" not in golden[1]
     assert whole_document_binds(engine.load_case_metamodel(case), sql) == {}
-    _grade(case, sql, golden, [StructuredDocument(golden[0]), *golden[1:]])
+    _grade(
+        case,
+        sql,
+        golden,
+        [ArrayBind(STRING, golden[0]), StructuredDocument(golden[1]), *golden[2:]],
+    )
 
 
 def test_a_shared_structured_column_insert_writes_its_whole_document() -> None:

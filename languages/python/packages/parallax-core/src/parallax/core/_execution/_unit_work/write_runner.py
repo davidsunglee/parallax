@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Protocol
+from collections.abc import Iterable, Mapping
+from typing import Protocol, cast
 
 from parallax.core.internal.document_codec import apply_prepared_patches
 from parallax.core.internal.planned_step.payload import DocumentPatches
@@ -87,9 +87,19 @@ class _GroupRowCapture:
         if output is None or output.emitter is not revision:
             return
         document = output.predecessor_document
-        self._staged[id(output)] = (
-            document if patches is None else apply_prepared_patches(document, patches.patches)
-        )
+        if patches is not None:
+            self._staged[id(output)] = apply_prepared_patches(document, patches.patches)
+        elif document is None or not revision.assignments.value_objects:
+            self._staged[id(output)] = document
+        else:
+            # Value Object Columns of their own: an assigned occurrence stores
+            # its new value, so its retained document is no longer the row's.
+            index = output.row.row.selection.members.index
+            assigned = {index[identity] for identity in revision.assignments.value_objects}
+            held = cast("Mapping[int, object]", document)
+            self._staged[id(output)] = {
+                position: stored for position, stored in held.items() if position not in assigned
+            } or None
 
     def take_rows(
         self, outputs: Iterable[CurrentRowOutput]

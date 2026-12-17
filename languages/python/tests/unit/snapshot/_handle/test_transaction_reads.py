@@ -675,8 +675,9 @@ def test_what_a_read_publishes_never_reaches_its_retained_evidence(
     # write. The carried head then binds one recursively immutable copy of the retained
     # document and the changed tail patches only `title` into another, both
     # keeping the unknown keys the model declares nowhere; a Handler can mutate
-    # nothing either bind reaches. Under Columns layout the retained document
-    # stays absent and each successor encodes the observed members.
+    # nothing either bind reaches. Under Columns layout the read retains each
+    # Value Object Column holding keys the model declares nowhere, and each
+    # successor binds that stored document as the predecessor held it.
     entity = OwnedDocumentCharter if layout == "document" else OwnedColumnsCharter
     table = "owned_document_charter" if layout == "document" else "owned_columns_charter"
     row = _owned_row(layout)
@@ -735,13 +736,14 @@ def test_what_a_read_publishes_never_reaches_its_retained_evidence(
         assert _as_json(changed) == {**_OWNED_DOCUMENT, "title": "Southbound"}
         assert handler.documents == [carried, changed]
         return
-    assert retained is None
-    declared_route = {"name": "Coastal", "geo": {"country": "NO"}, "stops": [{"port": "Oslo"}]}
+    assert retained is not None
+    held = cast("Mapping[int, object]", retained)
+    assert [_as_json(document) for document in held.values()] == [_OWNED_ROUTE, _OWNED_LEGS]
     for insert, title in ((head, "Northbound"), (tail, "Southbound")):
         route, legs = (cast("StructuredDocument", bind).document for bind in insert[-2:])
         assert insert[1] == title
-        assert _as_json(route) == declared_route
-        assert _as_json(legs) == [{"port": "Bergen"}]
+        assert _as_json(route) == _OWNED_ROUTE
+        assert _as_json(legs) == _OWNED_LEGS
 
 
 def test_a_materialized_temporal_node_still_populates_real_axis_values() -> None:

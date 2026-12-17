@@ -4,7 +4,7 @@ The corpus witnesses the codec's decisions where a database can observe them —
 the comparison split and the leaf spellings a predicate binds. What stays here is
 what no case can reach: the encode/decode inverse over every value space, the
 float shortest-round-trip rule with its even-digit tie-break, the presence
-table's four states, patching's unknown-key preservation, and the refusals that
+table's states, patching's unknown-key preservation, and the refusals that
 keep a consumer from spelling a leaf of its own.
 """
 
@@ -67,6 +67,7 @@ from parallax.core.internal.document_codec import (
     persisted_document_equal,
     prepare_patches,
     reduce_declared_members,
+    removable_members,
 )
 from parallax.core.internal.document_codec._document import encode_managed_many
 from parallax.core.internal.document_codec._leaf import LeafEncodingError
@@ -108,7 +109,7 @@ type _Reading = tuple[object, tuple[DocumentFinding, ...]]
 
 def _read_member(shape: MemberShape, document: object, name: str) -> _Reading:
     """What a read answers for one direct member of a stored document, and its findings."""
-    located = locate_raw_entity_member(cast("DocumentValue", document), name)
+    located = locate_raw_entity_member(document, name)
     return entity_member_plan(shape, name).value(located)
 
 
@@ -295,15 +296,20 @@ def test_classified_member_variants_report_each_detection_without_inventing_valu
         entity_member_plan(shape, "unknown")
 
 
-def test_raw_member_location_preserves_missing_null_and_present_states() -> None:
+def test_raw_member_location_reads_a_json_null_as_no_value_reported_apart() -> None:
     classify = entity_member_plan(
         MemberShape(members=(ScalarDefinition("leaf", INT32, False),)), "leaf"
     ).value
 
     assert locate_raw_entity_member([], "leaf") is MISSING
     assert locate_raw_entity_member({}, "leaf") is MISSING
-    assert classify(locate_raw_entity_member({"leaf": None}, "leaf"))[1][0].code == (
-        "required-member-null"
+    assert classify(locate_raw_entity_member({}, "leaf")) == (
+        None,
+        (DocumentFinding("required-member-absent", ("leaf",), MISSING),),
+    )
+    assert classify(locate_raw_entity_member({"leaf": None}, "leaf")) == (
+        None,
+        (DocumentFinding("required-member-null", ("leaf",), None),),
     )
     assert classify(locate_raw_entity_member({"leaf": 7}, "leaf")) == (7, ())
 
@@ -318,6 +324,7 @@ def test_classified_paths_cover_non_object_and_nested_occurrence_states() -> Non
     )
 
     assert _read_member(shape, [], "one") == (None, ())
+    assert _read_member(shape, {}, "one") == (None, ())
     assert _read_member(shape, {"one": None}, "one") == (None, ())
     assert _read_member(shape, {"one": {"required": 7}}, "one") == ({"required": 7}, ())
     raw_element: dict[str, DocumentValue] = {"required": 7}
@@ -458,21 +465,24 @@ def test_every_member_state_reaches_the_builders_as_one_stream_with_one_finding_
     mapping = _decoded(shape, stored)
 
     assert recorded.presence == Present(("object", 3))
-    assert objects[0] == (element, (None, MISSING))
+    assert objects[0] == (element, (MISSING, MISSING))
     assert objects[1] == (element, (1, 2))
     assert objects[2] == (element, (MISSING, MISSING))
+    # A leaf with no value, and a nullable `one` with none, reach the builder as
+    # the missing marker whether the key is missing or JSON null; a required
+    # `one` with no value reaches it as None.
     assert objects[3] == (
         shape,
         (
             MISSING,
             MISSING,
-            None,
-            None,
+            MISSING,
+            MISSING,
             UNAVAILABLE,
             7,
             MISSING,
             None,
-            None,
+            MISSING,
             None,
             None,
             ("object", 0),
@@ -498,15 +508,12 @@ def test_every_member_state_reaches_the_builders_as_one_stream_with_one_finding_
     assert mapping.findings == recorded.findings
     assert mapping.presence == Present(
         {
-            "nullNullable": None,
-            "nullRequired": None,
             "undecodable": UNAVAILABLE,
             "decoded": 7,
             "omittedRequiredOne": None,
-            "nullNullableOne": None,
             "nullRequiredOne": None,
             "wrongKindOne": None,
-            "presentOne": {"required": None},
+            "presentOne": {},
             "emptyMany": [],
             "omittedMany": [],
             "nullMany": [],
@@ -514,6 +521,35 @@ def test_every_member_state_reaches_the_builders_as_one_stream_with_one_finding_
             "presentMany": [{"required": 1, "optional": 2}, {}],
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("multiplicity", "stored"),
+    [
+        (Multiplicity.ONE, {"flag": True, "unknown": 1}),
+        (Multiplicity.ONE, {"origin": {"city": "Oslo", "unknown": 2}}),
+        (Multiplicity.MANY, [{"flag": True}, {"entries": [{"kind": "a", "unknown": 3}]}]),
+    ],
+    ids=["top", "nested-one", "many-element"],
+)
+def test_a_retained_value_carries_the_stored_document_holding_an_undeclared_key(
+    multiplicity: Multiplicity, stored: DocumentValue
+) -> None:
+    plan = MemberDecodePlan(OccurrenceDefinition("profile", multiplicity, True, _SHAPE))
+    value, findings, retained = plan.retained_value(StructuredDocument(stored))
+    assert (value, findings) == plan.value(StructuredDocument(stored))
+    assert retained == stored
+
+
+def test_a_retained_value_carries_nothing_where_every_key_is_declared() -> None:
+    plan = MemberDecodePlan(OccurrenceDefinition("profile", Multiplicity.ONE, True, _SHAPE))
+    stored: DocumentValue = {"flag": None, "origin": {"city": "Oslo"}, "entries": [{"kind": "a"}]}
+    assert plan.retained_value(StructuredDocument(stored)) == (
+        {"origin": {"city": "Oslo"}, "entries": [{"kind": "a"}]},
+        (),
+        None,
+    )
+    assert plan.retained_value(None) == (None, (), None)
 
 
 def test_top_level_occurrence_classification_uses_the_sql_null_aware_carrier() -> None:
@@ -681,12 +717,12 @@ def test_a_declared_shape_names_leaves_then_occurrences_in_declaration_order() -
     assert entries.multiplicity is Multiplicity.MANY
 
 
-def test_encode_emits_the_presence_table() -> None:
+def test_encode_stores_no_key_for_a_member_without_a_value() -> None:
     document = encoded_document(_SHAPE, {"flag": None, "day": dt.date(2026, 1, 15)})
-    # A required member's encoding, an explicit null, an omitted key that is simply
-    # absent, and a `many` given nothing at all — which still stores `[]`, its sole
+    # A member's encoding, a null and an omitted member that both store no key,
+    # and a `many` given nothing at all — which still stores `[]`, its sole
     # zero-element representation.
-    assert document == {"flag": None, "day": "2026-01-15", "entries": []}
+    assert document == {"day": "2026-01-15", "entries": []}
 
 
 def test_occurrence_encoding_gives_an_absent_many_its_zero_value() -> None:
@@ -750,7 +786,7 @@ def test_managed_encoding_builds_an_immutable_document() -> None:
         cast("dict[str, object]", encoded["origin"])["city"] = "Bergen"
 
     zero_many = encoded_document(_SHAPE, {"origin": None})
-    assert zero_many == {"origin": None, "entries": ()}
+    assert zero_many == {"entries": ()}
 
 
 def test_decode_answers_by_declared_type_and_never_by_inspecting_the_value() -> None:
@@ -770,9 +806,9 @@ def test_decode_answers_by_declared_type_and_never_by_inspecting_the_value() -> 
     )
 
 
-def test_decode_distinguishes_absent_from_explicitly_null_and_collapses_a_many() -> None:
+def test_decode_reads_absent_and_null_alike_and_collapses_a_many() -> None:
     assert _decoded(_SHAPE, {}) == DecodedMember(Present({"entries": []}))
-    assert _decoded(_SHAPE, {"day": None}) == DecodedMember(Present({"day": None, "entries": []}))
+    assert _decoded(_SHAPE, {"day": None}) == DecodedMember(Present({"entries": []}))
     # An absent nullable occurrence carries its whole subtree with it, so nothing
     # below one is judged — including a REQUIRED leaf there, whose requiredness says
     # nothing about a subtree the row never wrote.
@@ -789,7 +825,7 @@ def test_decode_distinguishes_absent_from_explicitly_null_and_collapses_a_many()
         )
     )
     assert _decoded(required_city, {}) == DecodedMember(Present({}))
-    assert _decoded(required_city, {"origin": None}) == DecodedMember(Present({"origin": None}))
+    assert _decoded(required_city, {"origin": None}) == DecodedMember(Present({}))
     zero_states: list[dict[str, object]] = [{}, {"entries": None}, {"entries": []}]
     for zero in zero_states:
         assert _read_member(_SHAPE, zero, "entries") == ([], ())
@@ -896,7 +932,7 @@ def test_a_leaf_patch_spells_its_value_through_the_encoding_table() -> None:
     assert _patched(_SHAPE, {}, [SetScalar(("origin", "city"), Present("Oslo"))]) == {
         "origin": {"city": "Oslo"}
     }
-    assert _patched(_SHAPE, {"flag": True}, [SetScalar(("flag",), NULL)]) == {"flag": None}
+    assert _patched(_SHAPE, {"flag": True}, [SetScalar(("flag",), NULL)]) == {}
     assert _patched(_SHAPE, {"flag": True}, [SetScalar(("flag",), MISSING)]) == {}
 
 
@@ -910,7 +946,7 @@ def test_an_occurrence_patch_replaces_the_whole_subtree_it_names() -> None:
     assert replaced == {"unknown": 1, "origin": {}}
 
 
-def test_both_cardinalities_replace_their_subtree_and_null_stores_json_null() -> None:
+def test_both_cardinalities_replace_their_subtree_and_null_removes_a_one() -> None:
     stored = {
         "origin": {"city": "Oslo", "unknown": 2},
         "entries": [{"kind": "old", "unknown": 3}],
@@ -928,8 +964,11 @@ def test_both_cardinalities_replace_their_subtree_and_null_stores_json_null() ->
         "entries": [{"kind": "new"}],
     }
     assert _patched(_SHAPE, stored, [SetValueObject(("origin",), None)]) == {
-        "origin": None,
         "entries": [{"kind": "old", "unknown": 3}],
+    }
+    assert _patched(_SHAPE, stored, [SetValueObject(("entries",), None)]) == {
+        "origin": {"city": "Oslo", "unknown": 2},
+        "entries": [],
     }
 
 
@@ -985,22 +1024,14 @@ def test_declared_member_reduction_is_recursive_and_drops_undeclared_keys() -> N
         reduce_declared_members(_SHAPE, {"entries": [{"kind": 7}]})
 
 
-def test_declared_member_reduction_can_take_its_presence_from_the_source_document() -> None:
-    # Presence preservation lets the document answer for itself, at every depth —
-    # `entries`' element omits `price`, and the preserved reduction omits it too
-    # rather than fabricating the null a re-serialization would then store. The
-    # unpreserved reduction answers the declared composite instead — one entry per
-    # declared position — which is what a consumer needing that shape asks for.
+def test_declared_member_reduction_answers_every_declared_member() -> None:
+    # A member with no value reduces to None, a `many` to its empty collection,
+    # at every depth, whether the source omits it or holds JSON null.
     stored: dict[str, object] = {
         "flag": None,
         "origin": {},
         "entries": [{"kind": "home"}],
         "unknown": 3,
-    }
-    assert reduce_declared_members(_SHAPE, stored, preserve_presence=True) == {
-        "flag": None,
-        "origin": {},
-        "entries": [{"kind": "home"}],
     }
     assert reduce_declared_members(_SHAPE, stored) == {
         "flag": None,
@@ -1008,36 +1039,24 @@ def test_declared_member_reduction_can_take_its_presence_from_the_source_documen
         "origin": {"city": None},
         "entries": [{"kind": "home", "price": None}],
     }
-
-
-def test_presence_preservation_still_answers_an_omitted_many_with_its_empty_collection() -> None:
-    # A `many` has no absent state to preserve: an omitted key, a JSON null, and
-    # `[]` are three spellings of one zero value, and the document a write composes
-    # from this reduction stores `[]` for all three. Dropping the key would make two
-    # documents of one logical value compare unequal, so the preserved reduction
-    # answers `[]` exactly as the unpreserved one does, at every depth.
-    assert reduce_declared_members(_SHAPE, {"flag": True}, preserve_presence=True) == {
-        "flag": True,
+    assert reduce_declared_members(_SHAPE, {"entries": None}) == {
+        "flag": None,
+        "day": None,
+        "origin": None,
         "entries": [],
     }
-    assert reduce_declared_members(_SHAPE, {"entries": None}, preserve_presence=True) == {
-        "entries": []
+    assert reduce_declared_members(_NESTED_MANY_SHAPE, {"address": {"city": "Oslo"}}) == {
+        "address": {"city": "Oslo", "phones": []}
     }
-    assert reduce_declared_members(
-        _NESTED_MANY_SHAPE, {"address": {"city": "Oslo"}}, preserve_presence=True
-    ) == {"address": {"city": "Oslo", "phones": []}}
 
 
 def test_declared_member_reduction_refuses_wrong_occurrence_kinds() -> None:
     # Invalid storage can never compare equal to a replacement value, so the
-    # reduction refuses a wrong-kind occurrence instead of collapsing it —
-    # under presence preservation too, where the member IS held by the document.
+    # reduction refuses a wrong-kind occurrence instead of collapsing it.
     with pytest.raises(LeafEncodingError, match="expected object"):
         reduce_declared_members(_SHAPE, {"origin": "Oslo"})
     with pytest.raises(LeafEncodingError, match="expected array"):
         reduce_declared_members(_SHAPE, {"entries": {"kind": "home"}})
-    with pytest.raises(LeafEncodingError, match="expected object"):
-        reduce_declared_members(_SHAPE, {"origin": "Oslo"}, preserve_presence=True)
 
 
 def test_patches_apply_left_to_right_each_over_the_result_of_the_last() -> None:
@@ -1097,8 +1116,7 @@ def test_patch_reuses_safe_untouched_subtrees_and_owns_aliased_replacements() ->
     assert predecessor["origin"] == {"city": "Oslo"}
 
 
-def test_patch_treats_a_non_object_root_or_intermediate_as_an_empty_object() -> None:
-    assert _patched(_SHAPE, 7, [SetScalar(("flag",), Present(True))]) == {"flag": True}
+def test_patch_treats_a_non_object_intermediate_as_an_empty_object() -> None:
     assert _patched(
         _SHAPE,
         {"origin": "not-an-object"},
@@ -1177,7 +1195,6 @@ def test_assigned_members_map_each_top_level_patch_to_its_shared_value_in_patch_
     members = assigned_members(prepared)
     assert list(members.items()) == [
         ("origin", {"city": "Bergen"}),
-        ("flag", None),
         ("day", "2026-01-15"),
     ]
     assert members["origin"] is prepared[0].value
@@ -1209,15 +1226,58 @@ def test_merging_assigned_members_into_an_object_root_applies_the_prepared_patch
     root: dict[str, object], patches: list[DocumentPatch]
 ) -> None:
     prepared = prepare_patches(_SHAPE, patches)
-    assert {**root, **assigned_members(prepared)} == apply_prepared_patches(root, prepared)
+    removed = removable_members(prepared)
+    kept = {name: value for name, value in root.items() if name not in removed}
+    assert {**kept, **assigned_members(prepared)} == apply_prepared_patches(root, prepared)
 
 
-def test_assigned_members_refuse_a_removal_and_a_nested_path() -> None:
-    removal = prepare_patches(_SHAPE, [SetScalar(("flag",), MISSING)])
+def test_assigned_members_refuse_a_nested_path() -> None:
     nested = prepare_patches(_SHAPE, [SetScalar(("origin", "city"), Present("Oslo"))])
-    for prepared in (removal, nested):
-        with pytest.raises(ValueError, match="top-level and remove no key"):
-            assigned_members(prepared)
+    with pytest.raises(ValueError, match="assigned members are top-level"):
+        assigned_members(nested)
+
+
+def test_a_patch_giving_a_single_member_no_value_removes_its_key() -> None:
+    prepared = prepare_patches(
+        _SHAPE,
+        [
+            SetScalar(("flag",), NULL),
+            SetScalar(("day",), MISSING),
+            SetValueObject(("origin",), None),
+            SetValueObject(("entries",), None),
+        ],
+    )
+    assert [(patch.value, patch.removes, patch.nullable) for patch in prepared] == [
+        (None, True, True),
+        (None, True, True),
+        (None, True, True),
+        ((), False, False),
+    ]
+    assert assigned_members(prepared) == {"entries": ()}
+
+
+def test_removable_members_name_every_nullable_single_member_assigned_in_patch_order() -> None:
+    shape = MemberShape(
+        members=(
+            ScalarDefinition("required", INT32, False),
+            ScalarDefinition("optional", INT32, True),
+            ScalarDefinition("tags", STRING, False, Multiplicity.MANY),
+            OccurrenceDefinition("origin", Multiplicity.ONE, True, _ORIGIN.member_shape),
+        )
+    )
+    prepared = prepare_patches(
+        shape,
+        [
+            SetValueObject(("origin",), {"city": "Oslo"}),
+            SetScalar(("tags",), NULL),
+            SetScalar(("required",), Present(1)),
+            SetScalar(("optional",), Present(2)),
+        ],
+    )
+    # A nullable member is removed before the merge whether or not this
+    # assignment gives it a value, so every row assigning it removes alike.
+    assert removable_members(prepared) == ("origin", "optional")
+    assert removable_members(prepare_patches(shape, [SetScalar(("required",), Present(1))])) == ()
 
 
 # --------------------------------------------------------------------------- #
@@ -1278,6 +1338,46 @@ def test_documents_differing_in_any_persisted_content_are_unequal(
     assert not persisted_document_equal(right, left)
 
 
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ({"flag": None, "entries": []}, {}),
+        ({"origin": {"city": None}}, {"origin": {}}),
+        ({"entries": None}, {"entries": []}),
+        ({"entries": [{"kind": "a", "price": None}]}, {"entries": [{"kind": "a"}]}),
+        ({"unknown": {"x": None}}, {"unknown": {"x": None}}),
+    ],
+    ids=["null-missing", "nested-null-missing", "null-many", "element-null-missing", "undeclared"],
+)
+def test_declared_members_compare_by_value_under_a_shape(left: object, right: object) -> None:
+    assert persisted_document_equal(left, right, _SHAPE)
+    assert persisted_document_equal(right, left, _SHAPE)
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ({"unknown": None}, {}),
+        ({"origin": {"city": None, "unknown": 1}}, {"origin": {"city": None}}),
+        ({"entries": [{"kind": "a", "x": 1}]}, {"entries": [{"kind": "a", "x": 2}]}),
+        ({"origin": None}, {"origin": {}}),
+        ({"flag": False}, {}),
+    ],
+    ids=["undeclared-presence", "nested-undeclared", "element-undeclared", "one-empty", "value"],
+)
+def test_undeclared_keys_and_values_still_differ_under_a_shape(left: object, right: object) -> None:
+    assert not persisted_document_equal(left, right, _SHAPE)
+    assert not persisted_document_equal(right, left, _SHAPE)
+
+
+def test_an_occurrence_column_compares_under_its_occurrence() -> None:
+    entries = _SHAPE.member("entries")
+    assert isinstance(entries, OccurrenceDefinition)
+    assert persisted_document_equal(None, [], entries)
+    assert persisted_document_equal([{"kind": "a", "price": None}], [{"kind": "a"}], entries)
+    assert not persisted_document_equal([{"kind": "a"}], [{"kind": "a"}, {}], entries)
+
+
 def test_a_value_no_document_can_store_is_refused_rather_than_compared() -> None:
     with pytest.raises(TypeError, match="is not a stored document value"):
         persisted_document_equal({"x": object()}, {"x": 1})
@@ -1308,10 +1408,10 @@ def test_equality_walks_documents_deeper_than_the_interpreter_recursion_limit() 
 
 def test_a_returned_document_is_immutable_and_shares_no_mutable_input_state() -> None:
     stored: dict[str, object] = {"origin": {"city": "Oslo"}, "entries": [{"kind": "home"}]}
-    patched = _patched(_SHAPE, stored, [SetScalar(("flag",), NULL)])
+    patched = _patched(_SHAPE, stored, [SetScalar(("flag",), Present(False))])
     cast("dict[str, object]", stored["origin"])["city"] = "Bergen"
     cast("list[dict[str, object]]", stored["entries"])[0]["kind"] = "work"
-    assert patched == {"origin": {"city": "Oslo"}, "entries": [{"kind": "home"}], "flag": None}
+    assert patched == {"origin": {"city": "Oslo"}, "entries": [{"kind": "home"}], "flag": False}
     with pytest.raises(TypeError):
         cast("dict[str, object]", patched)["flag"] = True
     with pytest.raises(TypeError):
@@ -1343,9 +1443,11 @@ def test_immutable_codec_outputs_compose_through_decode_compare_and_patch() -> N
     )
 
     assert _read_member(_SHAPE, encoded, "origin") == ({"city": "Oslo"}, ())
-    assert reduce_declared_members(_SHAPE, encoded, preserve_presence=True) == {
+    assert reduce_declared_members(_SHAPE, encoded) == {
+        "flag": None,
+        "day": None,
         "origin": {"city": "Oslo"},
-        "entries": [{"kind": "home"}],
+        "entries": [{"kind": "home", "price": None}],
     }
     assert _decoded(_SHAPE, encoded) == DecodedMember(
         Present({"origin": {"city": "Oslo"}, "entries": [{"kind": "home"}]})

@@ -22,7 +22,7 @@ from parallax.core.internal.base import (
     detach_json_container,
 )
 from parallax.core.internal.database_binding import ResolvedBinding
-from parallax.core.internal.dialect import JSON_NULL, ArrayBind, Dialect
+from parallax.core.internal.dialect import ArrayBind, Dialect
 from parallax.core.internal.inheritance import InheritanceFacet
 from parallax.core.internal.metamodel import (
     AttributeMetadata,
@@ -427,9 +427,8 @@ def _document_wire_bind(value: object) -> WireValue:
 def _array_wire_bind(array: ArrayBind) -> WireValue:
     element_type = array.element_type
     if isinstance(element_type, Json):
-        # A literal JSON null projects as null, exactly as `StructuredDocument(None)` does alone.
         return [
-            None if element is JSON_NULL else _document_wire_bind(detach_json_container(element))
+            None if element is None else _document_wire_bind(detach_json_container(element))
             for element in array.values
         ]
     return [

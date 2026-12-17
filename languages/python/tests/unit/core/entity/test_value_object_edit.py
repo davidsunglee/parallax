@@ -84,12 +84,12 @@ def test_an_unset_optional_member_stays_absent_from_the_document() -> None:
     }
 
 
-def test_naming_a_nullable_member_none_stores_an_explicit_null() -> None:
-    # The other side of the same distinction: absence is what was never authored,
-    # and a null is what a caller authored.
+def test_naming_a_nullable_member_none_stores_no_key() -> None:
+    # A caller authored the null, yet a member with no value stores no key, just
+    # as one never authored does.
     edited = _address().edit(geo=None)
     assert "geo" in edited.model_fields_set
-    assert _stored_document(edited)["geo"] is None
+    assert "geo" not in _stored_document(edited)
 
 
 def test_an_edit_replaces_a_nested_occurrence_whole() -> None:

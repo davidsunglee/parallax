@@ -19,7 +19,7 @@ when:
       path: parallax.compatibility.Note.tag
 then:
   result:
-    members: { label: a }
+    members: { label: a, weight: null }
   carry:
     auxiliary: { identity: shared, binding: independent, hooks: none }
     derivedCache: { value: A, evaluations: 1 }

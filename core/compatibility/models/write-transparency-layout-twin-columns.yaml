@@ -13,9 +13,9 @@
 #
 # `spec` carries both nested cardinalities — a nested `one` (`origin`) and a nested
 # `many` (`stops`) — so replacing it at the top is observable at depth, and its two
-# leaves divide the presence trichotomy: `title` is the member every write names,
-# while `note` is the one a write may omit, spell as an explicit null, or leave
-# outside an occurrence that is absent altogether. `marks` is the top-level `many`,
+# leaves divide the work: `title` is the member every write names, while `note`
+# is the one a write may omit or spell as null, which both store as no key, or
+# leave outside an occurrence that is absent altogether. `marks` is the top-level `many`,
 # which is never null and whose empty state is the empty array.
 entities:
   - name: WriteTwinItem

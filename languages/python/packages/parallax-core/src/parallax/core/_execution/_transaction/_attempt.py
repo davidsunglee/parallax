@@ -78,7 +78,7 @@ from parallax.core.execution_lifecycle._events import ResultRepresentation
 from parallax.core.internal import read_planning
 from parallax.core.internal.base import ManagedValue
 from parallax.core.internal.db_port import DatabaseConnection
-from parallax.core.internal.entity._layout import CatalogedModel
+from parallax.core.internal.entity._layout import CatalogedModel, EntityLayout
 from parallax.core.internal.metamodel import CompiledEntity, Metamodel
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.planned_step.steps import (
@@ -88,6 +88,7 @@ from parallax.core.internal.planned_step.steps import (
 )
 from parallax.core.internal.planned_step.write_effects import CurrentRowCapture, EffectSpan
 from parallax.core.internal.read_delivery._acquired_rows import (
+    RetainedOccurrences,
     admitted_member_rows,
     completed_member_rows,
     publishable_member_rows,
@@ -197,6 +198,18 @@ def _bounded_mutation(
     # Deletion has no bounded form, so a stated bound reaches preparation beside
     # the unbounded verb, which refuses it.
     return _window_mutation("delete", "delete", until)
+
+
+def _retained_occurrences(
+    layout: EntityLayout, documents: object | None
+) -> list[RetainedOccurrences | None] | None:
+    """A list to collect the rows' retained occurrence documents into, where
+    ``layout``'s rows can carry undeclared keys only in Value Object Columns of
+    their own: a temporal Entity with occurrences and no shared Structured
+    Column, whose successors carry what the predecessor stored."""
+    if documents is not None or not layout.temporal_ends or not layout.occurrences:
+        return None
+    return []
 
 
 class _TxnAttemptBase:
@@ -741,12 +754,13 @@ class TxnAttempt(_TxnAttemptBase):
         reader as it is asked for."""
         layout = self._write.model.layouts.entity(request.entity.identity)
         rows = request.rows
+        retained = _retained_occurrences(layout, request.documents)
         return consumer(
             request,
             layout.member_selection,
-            completed_member_rows(layout, rows),
+            completed_member_rows(layout, rows, retained),
             ABSENT,
-            request.documents,
+            request.documents if retained is None else retained,
             len(rows),
         )
 
@@ -771,24 +785,30 @@ class TxnAttempt(_TxnAttemptBase):
             raise ValueError(f"{entity.identity.canonical}: write target has no Table")
         stage = read_page(plan, PageReadContext(self._connection, calls))
         page = stage.page
-        rows = (
-            admitted_member_rows(page)
-            if isinstance(request, TargetReadRequest) and request.retains
-            else publishable_member_rows(page)
-        )
+        retained: list[RetainedOccurrences | None] | None = None
+        if isinstance(request, TargetReadRequest) and request.retains:
+            rows = admitted_member_rows(page)
+        else:
+            member_layout = model.layouts.entity(entity.identity)
+            retained = _retained_occurrences(member_layout, stage.documents)
+            rows = (
+                publishable_member_rows(page)
+                if retained is None
+                else completed_member_rows(member_layout, admitted_member_rows(page), retained)
+            )
         try:
             return consumer(
                 request,
                 layout.member_selection,
                 rows,
                 ABSENT,
-                stage.documents,
+                stage.documents if retained is None else retained,
                 page.root_count,
             )
         finally:
             rows.close()
             release_page_rows(page)
-            del stage, page, rows
+            del stage, page, rows, retained
 
     def _target_read(self, request: TargetReadRequest) -> ReadPlan:
         """The point read of the row a target write starts from: the

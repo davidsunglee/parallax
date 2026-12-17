@@ -263,9 +263,12 @@ class PredecessorRow:
     ``document`` is the raw Structured Column document the observing read
     returned, retained beside the member state and never as an entry in it, so a
     successor is built by patching what the row actually held rather than by
-    re-encoding the members this model happens to declare. It is **absent** — not
-    empty — under `Columns` layout, where the row has no Structured Column, and
-    absent likewise for an observation whose source read no row; the member map
+    re-encoding the members this model happens to declare. Under `Columns`
+    layout, where the row has no Structured Column, it instead maps the member
+    position of each Value Object Column whose stored document holds keys its
+    shape does not declare to that document, and is **absent** — not empty —
+    where none does; it is absent likewise for an observation whose source read
+    no row. The member map
     stays purely logical either way, so a consumer iterating members can never
     surface the document as a result field or an Entity member.
 

@@ -70,9 +70,13 @@ class ReadRowConverter:
         builder: PageBuilder,
         *,
         source: SourceLevel,
+        observing: bool = False,
     ) -> tuple[int, EntityIdentity, object | None]:
         """Record one provider row in ``builder``, answering its fetched row
-        index, the Entity it resolved to, and its shared document."""
+        index, the Entity it resolved to, and its shared document — or, where
+        ``observing`` a row with no shared document, the stored documents of
+        its occurrences holding undeclared keys
+        (:attr:`EntityReadMapping.undeclared_occurrences`)."""
         fixed = self._fixed
         if fixed is not None:
             require_arity(self._contract, row)
@@ -97,6 +101,8 @@ class ReadRowConverter:
             if not mapping.requires_state_reduction and unknown is None
             else self._record_reduced
         )
+        if observing and document is None and mapping.undeclared_occurrences is not None:
+            document = mapping.undeclared_occurrences(stored_values)
         return (
             record(mapping, stored_values, carried_positions, unknown, builder, source),
             resolved,
@@ -115,14 +121,17 @@ class ReadRowConverter:
         indices in row order.
 
         Each row is reported under its OWN resolved concrete Entity, together
-        with its raw shared document. ``observer`` is ``None`` for a read that
+        with its raw shared document or, without one, its occurrences' stored
+        documents holding undeclared keys. ``observer`` is ``None`` for a read that
         records nothing about its rows, which then makes no call per row.
         """
         fixed = self._fixed
         if fixed is None:
             refs: list[int] = []
             for row in rows:
-                ref, resolved, document = self.record_row(row, builder, source=source)
+                ref, resolved, document = self.record_row(
+                    row, builder, source=source, observing=observer is not None
+                )
                 refs.append(ref)
                 if observer is not None:
                     observer.observe_fetched_row(ref, resolved, document)
@@ -146,6 +155,7 @@ class ReadRowConverter:
         single = len(mapping.result_ordinals) == 1
         member_positions = mapping.member_positions
         concrete = mapping.concrete_entity
+        undeclared = None if observer is None else mapping.undeclared_occurrences
         refs: list[int] = []
         append = refs.append
         for row in rows:
@@ -153,21 +163,17 @@ class ReadRowConverter:
                 require_arity(contract, row)
             if direct is None:
                 stored_values, carried_positions = located_stored_values(mapping, row, None)
-                ref = record(mapping, stored_values, carried_positions, None, builder, source)
-            elif single:
-                ref = record(mapping, (direct(row),), member_positions, None, builder, source)
             else:
-                ref = record(
-                    mapping,
-                    cast("tuple[object, ...]", direct(row)),
-                    member_positions,
-                    None,
-                    builder,
-                    source,
+                stored_values = (
+                    (direct(row),) if single else cast("tuple[object, ...]", direct(row))
                 )
+                carried_positions = member_positions
+            ref = record(mapping, stored_values, carried_positions, None, builder, source)
             append(ref)
             if observer is not None:
-                observer.observe_fetched_row(ref, concrete, None)
+                observer.observe_fetched_row(
+                    ref, concrete, None if undeclared is None else undeclared(stored_values)
+                )
         return tuple(refs)
 
 

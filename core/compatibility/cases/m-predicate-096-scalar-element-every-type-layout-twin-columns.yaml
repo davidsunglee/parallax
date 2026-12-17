@@ -91,4 +91,5 @@ then:
           words: [deep]
       - sku: b
         marks: []
+        note: null
   databaseCalls: 1

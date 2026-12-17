@@ -206,7 +206,7 @@ class ScenarioRowObservations:
             )
         return retained.Observation(
             rows=observed.rows,
-            nodes=[materialize.edited(node, assignments)],
+            nodes=[materialize.edited(node, assignments, observed.entity)],
             entity=observed.entity,
             includes=observed.includes,
             derived=True,

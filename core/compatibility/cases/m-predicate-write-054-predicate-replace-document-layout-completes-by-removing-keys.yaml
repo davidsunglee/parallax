@@ -35,11 +35,11 @@ when:
       expectAffectedRows: 1
       statements:
         - sql:
-            postgres: update px.traveler set payload = payload || cast(? as jsonb) where id = ?
-            mariadb: update px.traveler set payload = json_set(payload, ?, json_extract(?, '$'), ?, json_extract(?, '$'), ?, json_extract(?, '$'), ?, json_extract(?, '$'), ?, json_extract(?, '$'), ?, json_extract(?, '$')) where id = ?
+            postgres: update px.traveler set payload = (payload - cast(? as text[])) || cast(? as jsonb) where id = ?
+            mariadb: update px.traveler set payload = json_set(json_remove(payload, ?, ?, ?), ?, json_extract(?, '$'), ?, json_extract(?, '$'), ?, json_extract(?, '$')) where id = ?
           binds:
-            postgres: [{ displayName: Dee, score: 13, joinedOn: null, note: null, address: null, tags: [] }, 4]
-            mariadb: ['$.displayName', Dee, '$.score', 13, '$.joinedOn', null, '$.note', null, '$.address', null, '$.tags', [], 4]
+            postgres: [[displayName, score, joinedOn, note, address], { displayName: Dee, score: 13, tags: [] }, 4]
+            mariadb: ['$.joinedOn', '$.note', '$.address', '$.displayName', Dee, '$.score', 13, '$.tags', [], 4]
 then:
   databaseCalls: 1
   tableState:
@@ -80,8 +80,5 @@ then:
           payload:
             displayName: Dee
             score: 13
-            joinedOn: null
-            note: null
-            address: null
             tags: []
             badge: gold

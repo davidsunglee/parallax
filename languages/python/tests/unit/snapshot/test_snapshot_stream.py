@@ -801,7 +801,7 @@ def test_checked_stream_projection_preserves_both_invalid_record_forms() -> None
         assert projected.data == {
             "id": 1,
             "name": "Ada",
-            "address": {"city": "Oslo", "phones": []},
+            "address": {"street": None, "city": "Oslo", "geo": None, "phones": []},
         }
         assert replace(projected, data=hydrated.data) == hydrated
 

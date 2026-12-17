@@ -19,7 +19,6 @@ import pytest
 
 from parallax.core._execution._unit_work.write_plan import SettledWrite, WriteGroup
 from parallax.core._execution._write_lowering import (
-    STORED_DOCUMENT_NOT_OBJECT,
     LoweringCursor,
     stream_physical,
 )
@@ -49,7 +48,6 @@ from parallax.core.internal.planned_step.steps import (
     PlannedUpdate,
 )
 from parallax.core.internal.planned_step.write_effects import EffectSpan
-from parallax.core.internal.read_delivery import InvalidDataError
 from parallax.core.internal.sql_gen import LoweredStatement
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED
 from parallax.core.internal.sql_gen._write import GroupedEffectBuilder
@@ -201,7 +199,7 @@ def _ledger_document_updates() -> list[PlannedUpdate]:
             LEDGER_DOCUMENT,
             "TagLedger",
             2,
-            {"label": None, "tags": ()},
+            {"label": "b", "tags": ()},
             value_objects={"route": {"stops": ("x",)}},
             observed=4,
         ),
@@ -209,38 +207,59 @@ def _ledger_document_updates() -> list[PlannedUpdate]:
 
 
 def test_document_members_bind_as_one_jsonb_array_of_each_rows_assigned_members() -> None:
+    # Every row removes the same nullable keys, bound once ahead of the source
+    # arrays; a row giving one a value merges it back.
     steps = _ledger_document_updates()
     _, (statement,) = grouped(LEDGER_DOCUMENT, steps)
     assert statement.sql == (
-        "update px.tag_ledger t set payload = t.payload || v.c4, version = v.c3 from unnest("
+        "update px.tag_ledger t set payload = (t.payload - cast(? as text[])) || v.c4, "
+        "version = v.c3 from unnest("
         "cast(? as bigint[]), cast(? as int[]), cast(? as int[]), cast(? as jsonb[])) "
         "with ordinality v(c1, c2, c3, c4, ord) where t.id = v.c1 and t.version = v.c2 "
         "returning v.ord"
     )
-    assert [element for element, _ in arrays(statement)] == [INT64, INT32, INT32, JSON]
+    assert [element for element, _ in arrays(statement)] == [STRING, INT64, INT32, INT32, JSON]
     assert statement.wire_binds() == (
+        ["route"],
         [1, 2],
         [1, 4],
         [2, 5],
         [
-            {"label": "a", "tags": ["c", "c"], "route": None},
-            {"label": None, "tags": [], "route": {"stops": ["x"]}},
+            {"label": "a", "tags": ["c", "c"]},
+            {"label": "b", "tags": [], "route": {"stops": ["x"]}},
         ],
     )
-    first, second = arrays(statement)[3][1]
-    assert list(cast("dict[str, object]", first)) == ["label", "tags", "route"]
-    assert cast("dict[str, object]", second)["label"] is None
+    first, _second = arrays(statement)[4][1]
+    assert list(cast("dict[str, object]", first)) == ["label", "tags"]
 
 
-def test_a_document_effects_parameters_are_its_source_arrays() -> None:
+def test_a_document_effect_removing_no_key_binds_only_its_source_arrays() -> None:
+    steps = [
+        update(LEDGER_DOCUMENT, "TagLedger", key, {"tags": ("c",)}, observed=key) for key in (1, 2)
+    ]
+    _, (statement,) = grouped(LEDGER_DOCUMENT, steps)
+    assert statement.sql.startswith("update px.tag_ledger t set payload = t.payload || v.c4, ")
+    assert [element for element, _ in arrays(statement)] == [INT64, INT32, INT32, JSON]
+
+
+@pytest.mark.parametrize(
+    ("step", "parameters"),
+    [
+        (_ledger_document_updates()[0], 5),
+        (update(LEDGER_DOCUMENT, "TagLedger", 1, {"tags": ("c",)}, observed=1), 4),
+    ],
+    ids=["removing", "merging-only"],
+)
+def test_a_document_effects_parameters_are_its_source_arrays_and_any_removed_keys(
+    step: PlannedUpdate, parameters: int
+) -> None:
     preparer = LayoutPayloadPreparer(bound_model(LEDGER_DOCUMENT))
-    step = _ledger_document_updates()[0]
     shape = preparer.effect_shape(step)
     assert shape is not None
     slots = preparer.effect_slots(step.entity, shape)
     assert slots.assignment_sources == (2, 3)
     assert slots.element_types == (INT64, INT32, INT32, JSON)
-    assert slots.parameter_count == 4
+    assert slots.parameter_count == parameters
 
 
 def test_a_document_effect_whose_patches_have_no_merged_form_gathers_nothing() -> None:
@@ -253,15 +272,19 @@ def test_a_document_effect_whose_patches_have_no_merged_form_gathers_nothing() -
     )
     builder.append(steps[0], preparer.assignments(steps[0].entity, steps[0].assignments))
     payload = preparer.assignments(steps[1].entity, steps[1].assignments)
-    removing = tuple(
-        DocumentPatches((dataclasses.replace(value.patches[0], removes=True), *value.patches[1:]))
+    nested = tuple(
+        DocumentPatches(
+            (dataclasses.replace(value.patches[0], path=("route", "stops")), *value.patches[1:])
+        )
         if isinstance(value, DocumentPatches)
         else value
         for value in payload.values
     )
-    with pytest.raises(ValueError, match="top-level and remove no key"):
-        builder.append(steps[1], dataclasses.replace(payload, values=removing))
-    assert [len(values) for _, values in arrays(builder.finish())] == [1, 1, 1, 1]
+    with pytest.raises(ValueError, match="assigned members are top-level"):
+        builder.append(steps[1], dataclasses.replace(payload, values=nested))
+    removed, *sources = arrays(builder.finish())
+    assert removed == (STRING, ["route"])
+    assert [len(values) for _, values in sources] == [1, 1, 1, 1]
 
 
 def test_a_value_object_column_and_a_collection_column_bind_whole_documents() -> None:
@@ -803,37 +826,6 @@ def test_document_revisions_merge_each_rows_assigned_members_from_the_source() -
         "returning v.ord"
     )
     assert statement.wire_binds()[2] == [{"amount": 150}, {"amount": 250}]
-
-
-def test_a_revision_patching_a_document_not_known_to_be_an_object_ends_the_prefix() -> None:
-    preparer = LayoutPayloadPreparer(bound_model(COVERAGE_DOCUMENT))
-    steps = [
-        revision(
-            COVERAGE_DOCUMENT,
-            "CoverageSpan",
-            milestone(COVERAGE_DOCUMENT, "CoverageSpan", key),
-            {"amount": key},
-            document_is_object=key != 3,
-        )
-        for key in (1, 2, 3)
-    ]
-    shape = preparer.effect_shape(steps[0])
-    assert shape is not None and preparer.effect_shape(steps[2]) == shape
-    span = EffectSpan(0, 3, shape)
-    cursor = LoweringCursor(
-        tuple(steps),
-        preparer,
-        bound_model(COVERAGE_DOCUMENT),
-        POSTGRES,
-        effect_spans=(span,),
-    )
-    first = cursor.take()
-    assert first is not None and cursor.grouped_effect_start(first) is span
-    statement, held, raised = cursor.lowered_grouped_effect(first, span)
-    assert held == tuple(steps[:2])
-    assert isinstance(raised, InvalidDataError) and raised.code == STORED_DOCUMENT_NOT_OBJECT
-    assert "not known to be an object" in str(raised)
-    assert arrays(statement)[0] == (INT64, [1, 2])
 
 
 def test_each_milestone_kind_and_gate_is_its_own_shape() -> None:

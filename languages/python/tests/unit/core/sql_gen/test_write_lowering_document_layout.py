@@ -125,14 +125,13 @@ def test_an_insert_binds_one_document_at_the_structured_column() -> None:
     }
 
 
-def test_an_inserts_document_omits_what_the_row_omits_and_nulls_what_it_nulls() -> None:
-    # Presence is the codec's classification, not the caller's: a member the row
-    # never names contributes no key at all, one it sets to `None` contributes JSON
-    # null, and the `many` occurrence contributes its array either way.
+def test_an_inserts_document_stores_no_key_for_a_member_without_a_value() -> None:
+    # A member the row never names and one it sets to `None` both contribute no
+    # key, and the `many` occurrence contributes its array either way.
     (statement,) = _lower(
         KeyedWriteInstruction("insert", "Person", {"id": 2, "displayName": None, "tags": []})
     )
-    assert _document(statement) == {"displayName": None, "tags": []}
+    assert _document(statement) == {"tags": []}
 
 
 def test_an_entity_with_no_document_member_still_binds_the_empty_object() -> None:
@@ -144,16 +143,26 @@ def test_an_entity_with_no_document_member_still_binds_the_empty_object() -> Non
 
 
 _MERGE: Final = "update px.person set payload = payload || cast(? as jsonb) where id = ?"
+_REMOVING_MERGE: Final = (
+    "update px.person set payload = (payload - cast(? as text[])) || cast(? as jsonb) where id = ?"
+)
+
+
+def _removed(statement: LoweredStatement) -> list[object]:
+    """The keys a revising statement removes before it merges, in order."""
+    removed = statement.binds[0]
+    return removed.values if isinstance(removed, ArrayBind) else []
 
 
 def _merged(statement: LoweredStatement) -> dict[str, object]:
     """The one object a revising statement merges into its Structured Column,
     as the driver receives it: a structured document whose Wire projection is
     its own plain mapping, with no override standing in for any part of it."""
-    bound = statement.binds[0]
+    index = 1 if isinstance(statement.binds[0], ArrayBind) else 0
+    bound = statement.binds[index]
     assert isinstance(bound, StructuredDocument)
     assert statement.wire_bind_overrides == ()
-    assert statement.wire_binds()[0] == wire_value_deep(bound.document)
+    assert statement.wire_binds()[index] == wire_value_deep(bound.document)
     return cast("dict[str, object]", bound.document)
 
 
@@ -163,29 +172,31 @@ def test_an_update_merges_only_the_assigned_members_in_canonical_order() -> None
     (statement,) = _lower(
         KeyedWriteInstruction("amend", "Person", {"id": 1, "score": 9, "displayName": "Ada"})
     )
-    assert statement.sql == _MERGE
+    assert statement.sql == _REMOVING_MERGE
+    assert _removed(statement) == ["displayName", "score"]
     assert list(_merged(statement).items()) == [("displayName", "Ada"), ("score", 9)]
-    assert statement.binds[1:] == (1,)
+    assert statement.binds[2:] == (1,)
 
 
 def test_a_single_member_amendment_merges_the_same_term_as_a_wide_one() -> None:
     (statement,) = _lower(KeyedWriteInstruction("amend", "Person", {"id": 1, "score": 9}))
-    assert statement.sql == _MERGE
+    assert statement.sql == _REMOVING_MERGE
+    assert _removed(statement) == ["score"]
     assert _merged(statement) == {"score": 9}
 
 
-def test_an_assigned_none_writes_json_null_rather_than_removing_the_key() -> None:
-    # A NULL Column has one not-present state, so an assignment of `None` writes the
-    # document's null rather than dropping the key — the two read back the same, and
-    # writing neither would leave the stored value standing.
+def test_an_assigned_none_removes_the_key() -> None:
+    # A member with no value stores no key, so an assignment of `None` removes
+    # the stored one and merges nothing in its place.
     (statement,) = _lower(KeyedWriteInstruction("amend", "Person", {"id": 1, "displayName": None}))
-    assert _merged(statement) == {"displayName": None}
+    assert statement.sql == _REMOVING_MERGE
+    assert _removed(statement) == ["displayName"]
+    assert _merged(statement) == {}
 
 
-def test_a_predicate_replacement_completes_every_omitted_member_in_the_merged_object() -> None:
-    # A completed null is the document's null at the member's key and an omitted
-    # `many` the empty array, so the statement removes no key and touches none it
-    # does not write.
+def test_a_predicate_replacement_removes_every_omitted_member_and_empties_a_many() -> None:
+    # A completed null removes the member's key and an omitted `many` is the
+    # empty array, so the statement touches no key it does not write.
     (statement,) = _lower(
         PredicateWriteInstruction(
             "replace",
@@ -198,15 +209,10 @@ def test_a_predicate_replacement_completes_every_omitted_member_in_the_merged_ob
             row={"score": 9},
         )
     )
-    assert statement.sql == _MERGE
-    assert list(_merged(statement).items()) == [
-        ("displayName", None),
-        ("score", 9),
-        ("joinedOn", None),
-        ("address", None),
-        ("tags", ()),
-    ]
-    assert statement.binds[1:] == (1,)
+    assert statement.sql == _REMOVING_MERGE
+    assert _removed(statement) == ["displayName", "score", "joinedOn", "address"]
+    assert list(_merged(statement).items()) == [("score", 9), ("tags", ())]
+    assert statement.binds[2:] == (1,)
 
 
 def test_assigning_a_one_occurrence_merges_its_whole_subtree_under_its_own_key() -> None:
@@ -216,31 +222,35 @@ def test_assigning_a_one_occurrence_merges_its_whole_subtree_under_its_own_key()
     (statement,) = _lower(
         KeyedWriteInstruction("amend", "Person", {"id": 1, "address": {"city": "Bodo"}})
     )
-    assert statement.sql == _MERGE
+    assert statement.sql == _REMOVING_MERGE
     assert _merged(statement) == {"address": {"city": "Bodo"}}
 
 
-def test_assigning_null_to_a_one_occurrence_writes_json_null() -> None:
+def test_assigning_null_to_a_one_occurrence_removes_its_key() -> None:
     (statement,) = _lower(KeyedWriteInstruction("amend", "Person", {"id": 1, "address": None}))
-    assert _merged(statement) == {"address": None}
+    assert _removed(statement) == ["address"]
+    assert _merged(statement) == {}
 
 
 def test_assigning_a_many_occurrence_replaces_its_array_whole() -> None:
     (statement,) = _lower(
         KeyedWriteInstruction("amend", "Person", {"id": 1, "tags": [{"label": "member"}]})
     )
+    assert statement.sql == _MERGE
     assert _merged(statement) == {"tags": ({"label": "member"},)}
 
 
-def test_one_and_many_assignments_render_the_identical_statement_shape() -> None:
-    # The whole collapse in one assertion: cardinality selects no case, so the two
-    # occurrence kinds emit the same expression and differ only in the object each
-    # binds.
+def test_a_nullable_one_assignment_removes_its_key_where_a_many_assignment_does_not() -> None:
+    # Whether the statement removes before merging follows whether an assigned
+    # member may hold no value, not whether this assignment gives it one: a
+    # nullable `one` is removed even when it is given a document, and a `many`,
+    # always stored, never is.
     (one,) = _lower(
         KeyedWriteInstruction("amend", "Person", {"id": 1, "address": {"city": "Bodo"}})
     )
     (many,) = _lower(KeyedWriteInstruction("amend", "Person", {"id": 1, "tags": []}))
-    assert one.sql == many.sql
+    assert (one.sql, _removed(one)) == (_REMOVING_MERGE, ["address"])
+    assert (many.sql, _removed(many)) == (_MERGE, [])
 
 
 def test_a_nested_occurrence_rides_inside_the_document_its_parent_binds() -> None:
@@ -588,7 +598,10 @@ def test_a_successor_patches_exactly_the_resident_members_it_executes() -> None:
 def _assert_patches_follow_execution(changes: Mapping[str, object]) -> None:
     expected: dict[str, object] = dict(_STORED_ROW)
     for name, value in changes.items():
-        expected[name] = value.isoformat() if isinstance(value, dt.date) else value
+        if value is None:
+            expected.pop(name, None)
+        else:
+            expected[name] = value.isoformat() if isinstance(value, dt.date) else value
     for predecessor in (
         _positional_predecessor(_STORED_ROW),
         PredecessorRow(
@@ -652,13 +665,13 @@ def test_a_successor_leaves_an_occurrence_its_predecessor_omits_omitted() -> Non
     assert successor == {**stored, "score": 21}
 
 
-def test_an_occurrence_assigned_null_is_written_where_an_omitted_one_is_not() -> None:
+def test_an_occurrence_assigned_null_stores_no_key_as_an_omitted_one_does() -> None:
     stored = {name: value for name, value in _STORED.items() if name != "address"}
     observed = {name: value for name, value in _DECODED.items() if name != "address"}
 
     assigned = _successor({"address": None}, document=stored, origin=ChangedFrom, observed=observed)
 
-    assert assigned == {**stored, "address": None}
+    assert assigned == stored
 
 
 def _columns_successor(changes: Mapping[str, object]) -> LoweredStatement:

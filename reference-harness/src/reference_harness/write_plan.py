@@ -834,25 +834,24 @@ def _entity_document(
     """The complete Structured Column document one opening ① row implies.
 
     Composed over EVERY document-resident member rather than only the named ones,
-    because presence is the codec's classification: an omitted key stays absent, an
-    authored null becomes JSON null, and a ``many`` occurrence always contributes its
-    array. Members are emitted in canonical placement order — every attribute, then
-    every occurrence — so one set of member values yields exactly one document.
+    because presence is the codec's classification: a member with no value, omitted
+    or null, has no key, and a ``many`` occurrence always contributes its array.
+    Members are emitted in canonical placement order — every attribute, then every
+    occurrence — so one set of member values yields exactly one document.
     """
     document: dict[str, Any] = {}
     for member in resident:
         name = member.name
+        value = row.get(name)
         if member.type_spelling is None:
             occurrence = entity.value_object_by_name(name)
-            if name in row:
-                document[name] = encode_document(occurrence, row[name])
-            elif occurrence.get("multiplicity", "one") == "many":
-                document[name] = []
+            if value is not None or occurrence.get("multiplicity", "one") == "many":
+                document[name] = encode_document(occurrence, value)
             continue
         if member.many:
-            document[name] = encode_collection(member.type_spelling, row.get(name))
-        elif name in row:
-            document[name] = encode_leaf(member.type_spelling, row[name])
+            document[name] = encode_collection(member.type_spelling, value)
+        elif value is not None:
+            document[name] = encode_leaf(member.type_spelling, value)
     return document
 
 

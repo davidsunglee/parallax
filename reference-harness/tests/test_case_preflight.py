@@ -905,9 +905,9 @@ def test_preflight_types_the_scenario_occurrence_path_values_of_a_corpus_case(
     case = _damaged("m-storage-layout-034-chained-occurrence-edits-layout-twin-document")
     statement = case.when["scenario"][0]["statements"][0]
     binds = statement["binds"][dialect]
-    spec = binds[0]["spec"] if dialect == "postgres" else binds[1]
+    spec = binds[1]["spec"] if dialect == "postgres" else binds[1]
     spec["stops"][1]["port"] = 42
-    value_at = _assigned_value_at(dialect, "spec")
+    value_at = r"\[1\]\.spec" if dialect == "postgres" else r"\[1\]"
     with pytest.raises(
         CaseFailure,
         match=rf"when\.scenario\[0\]\.statements\[0\]\.binds\.{dialect}{value_at}"
@@ -923,8 +923,8 @@ def test_preflight_types_every_write_sequence_path_value_of_a_nested_mutation(
     case = _damaged("m-storage-layout-023-document-layout-patch-update")
     binds = case.then["statements"][-1]["binds"][dialect]
     if dialect == "postgres":
-        binds[0]["score"] = "21"
-        score_at = r"\[0\]\.score"
+        binds[1]["score"] = "21"
+        score_at = r"\[1\]\.score"
     else:
         binds[3] = "21"
         score_at = r"\[3\]"
