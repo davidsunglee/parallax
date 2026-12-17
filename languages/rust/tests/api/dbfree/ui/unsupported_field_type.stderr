@@ -1,3 +1,60 @@
+error[E0277]: `u8` is neither a value object nor a field type Parallax supports
+ --> ui/unsupported_field_type.rs:3:10
+  |
+3 | #[derive(Entity)]
+  |          ^^^^^^ unsupported field type
+  |
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
+  = note: a field holds a supported scalar type or a `#[derive(ValueObject)]` struct, bare, in an `Option` or in a `Vec`; the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `FieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl FieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |               |
+  |               `f32`
+  |               `f64`
+  |               `i32`
+  |               `i64`
+...
+  | / field_types! {
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
+... |
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
+  | | }
+  | |_- in this macro invocation
+  = note: required for `u8` to implement `FieldType`
+note: required by a bound in `parallax::Field`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub struct Field<S, T: FieldType, R = Direct> {
+  |                        ^^^^^^^^^ required by this bound in `Field`
+  = note: this error originates in the derive macro `Entity` which comes from the expansion of the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` is neither a value object nor a field type Parallax supports
+ --> ui/unsupported_field_type.rs:3:10
+  |
+3 | #[derive(Entity)]
+  |          ^^^^^^ unsupported field type
+  |
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
+  = note: a field holds a supported scalar type or a `#[derive(ValueObject)]` struct, bare, in an `Option` or in a `Vec`; the supported field types are the implementors of `parallax::FieldType`
+  = note: required for `u8` to implement `FieldType`
+note: required because it appears within the type `parallax::Field<Sensor, u8>`
+ --> $WORKSPACE/crates/parallax/src/entity.rs
+  |
+  | pub struct Field<S, T: FieldType, R = Direct> {
+  |            ^^^^^
+note: required because it appears within the type `SensorFields`
+ --> ui/unsupported_field_type.rs:3:10
+  |
+3 | #[derive(Entity)]
+  |          ^^^^^^
+  = note: shared static variables must have a type that implements `Sync`
+  = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error[E0277]: `u8` is not a field type Parallax supports
  --> ui/unsupported_field_type.rs:8:18
   |
@@ -32,6 +89,36 @@ note: required by a bound in `parallax::__private::declared`
   | pub const fn declared<T: FieldType>() -> Declared {
   |                          ^^^^^^^^^ required by this bound in `declared`
   = note: this error originates in the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `u8` is neither a value object nor a field type Parallax supports
+ --> ui/unsupported_field_type.rs:3:10
+  |
+3 | #[derive(Entity)]
+  |          ^^^^^^ unsupported field type
+  |
+  = help: the trait `parallax::ValueObject` is not implemented for `u8`
+  = note: a field holds a supported scalar type or a `#[derive(ValueObject)]` struct, bare, in an `Option` or in a `Vec`; the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `FieldType`
+ --> $WORKSPACE/crates/parallax/src/field_type.rs
+  |
+  |               impl FieldType for $field_type {
+  |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |               |
+  |               `f32`
+  |               `f64`
+  |               `i32`
+  |               `i64`
+...
+  | / field_types! {
+  | |     bool => Kind::Fixed(NeutralType::Boolean),
+  | |     i32 => Kind::Fixed(NeutralType::Int32),
+  | |     i64 => Kind::Fixed(NeutralType::Int64),
+... |
+  | |     Uuid => Kind::Fixed(NeutralType::Uuid),
+  | | }
+  | |_- in this macro invocation
+  = note: required for `u8` to implement `FieldType`
+  = note: this error originates in the derive macro `Entity` which comes from the expansion of the macro `field_types` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `u8` is not a field type Parallax supports
  --> ui/unsupported_field_type.rs:8:18

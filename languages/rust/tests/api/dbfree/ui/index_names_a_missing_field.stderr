@@ -1,4 +1,4 @@
-error[E0609]: no field `emial` on type `CustomerFields`
+error[E0609]: no field `emial` on type `&'static CustomerFields`
  --> ui/index_names_a_missing_field.rs:5:48
   |
 5 | #[parallax(index("customers_email", attributes(emial), unique))]

@@ -23,7 +23,8 @@ pub use database::{
     TxnContext,
 };
 pub use entity::{
-    Bound, Entity, Field, IgnoringCase, IncludePath, IntoSortKeys, Scope, SortKey, ToMany, ToOne,
+    Bound, Direct, ElementScope, Entity, Field, IgnoringCase, IncludePath, Inner, IntoSortKeys,
+    Scope, SortKey, ToMany, ToOne,
 };
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
@@ -74,9 +75,10 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::entity::{
-        Accessed, Elsewhere, Peer, PositionPath, RelationshipToken, Subtype, TokenPath, Tokens,
-        Traversal, Within, abstract_subtype, concrete_subtype, defining, document_storage, is_a,
-        is_a_where, peer_key, reverse, table_per_concrete_subtype, table_per_hierarchy,
+        Accessed, Collection, Elsewhere, NestedTokens, Peer, PositionPath, RelationshipToken,
+        Subtype, TokenPath, Tokens, Traversal, Unnested, Within, abstract_subtype,
+        concrete_subtype, defining, document_storage, is_a, is_a_where, peer_key, reverse,
+        table_per_concrete_subtype, table_per_hierarchy,
     };
     pub use crate::family::{HasVariant, VariantEntry, VariantListed, VariantOf};
     pub use crate::field_type::{

@@ -1,0 +1,5 @@
+error[E0609]: no field `number` on type `parallax::Field<Customer, Vec<Phone>, Inner>`
+  --> ui/a_list_s_fields_are_read_through_a_quantifier.rs:25:51
+   |
+25 |     let _ = Customer::filter(|c| c.billing.phones.number.eq("555"));
+   |                                                   ^^^^^^ unknown field

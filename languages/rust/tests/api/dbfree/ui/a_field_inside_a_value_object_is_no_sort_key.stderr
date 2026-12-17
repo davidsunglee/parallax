@@ -1,0 +1,7 @@
+error[E0599]: no method named `asc` found for struct `parallax::Field<Customer, std::string::String, Inner>` in the current scope
+  --> ui/a_field_inside_a_value_object_is_no_sort_key.rs:25:57
+   |
+25 |     let _ = Customer::all().order_by(|c| c.billing.city.asc());
+   |                                                         ^^^ method not found in `parallax::Field<Customer, std::string::String, Inner>`
+   |
+   = note: the method was found for `parallax::Field<S, T>`

@@ -10,15 +10,15 @@ help: the trait `parallax::__private::Within<parallax::Bound<'_, Order>>` is not
  6 | pub struct Customer {
    | ^^^^^^^^^^^^^^^^^^^
    = note: use the closure's own scope parameter
-note: required by a bound in `parallax::Field::<S, T>::eq`
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<S, T> Field<S, T> {
+   | impl<S, T: FieldType, R> Field<S, T, R> {
 ...
    |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
 ...
    |         S: Within<O>,
-   |            ^^^^^^^^^ required by this bound in `Field::<S, T>::eq`
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
 
 error[E0277]: this predicate reads a token from another scope
   --> ui/a_condition_reads_the_scope_its_relationship_binds.rs:23:66
@@ -32,12 +32,12 @@ help: the trait `parallax::__private::Within<parallax::Bound<'_, Customer>>` is 
 15 | pub struct Order {
    | ^^^^^^^^^^^^^^^^
    = note: use the closure's own scope parameter
-note: required by a bound in `parallax::Field::<S, T>::eq`
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
   --> $WORKSPACE/crates/parallax/src/entity.rs
    |
-   | impl<S, T> Field<S, T> {
+   | impl<S, T: FieldType, R> Field<S, T, R> {
 ...
    |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
 ...
    |         S: Within<O>,
-   |            ^^^^^^^^^ required by this bound in `Field::<S, T>::eq`
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`

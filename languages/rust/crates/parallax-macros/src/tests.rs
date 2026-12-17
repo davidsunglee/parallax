@@ -470,8 +470,8 @@ fn a_plain_entity_expands_to_its_declaration_and_field_tokens() {
             type Fields<S> = ProductFields<S>;
             type FieldsAt<S, P> = ProductFields<S>;
             type Paths<S> = ProductPaths<S>;
-            const FIELDS: Self::Fields<Self> =
-                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
+            const FIELDS: &'static Self::Fields<Self> =
+                { static FIELDS: <Product as ::parallax::Entity>::Fields<Product> = ::parallax::__private::Tokens::SCOPE; &FIELDS };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::Some("sales"), "Product");
             type Draft = ProductDraft;
@@ -1044,8 +1044,8 @@ fn a_concrete_subtype_expands_to_its_parent_and_inherited_field_tokens() {
             type Fields<S> = CardPaymentFields<S>;
             type FieldsAt<S, P> = CardPaymentFields<S, P>;
             type Paths<S> = CardPaymentPaths<S>;
-            const FIELDS: Self::Fields<Self> =
-                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
+            const FIELDS: &'static Self::Fields<Self> =
+                { static FIELDS: <CardPayment as ::parallax::Entity>::Fields<CardPayment> = ::parallax::__private::Tokens::SCOPE; &FIELDS };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "CardPayment");
             type Draft = CardPaymentDraft;
@@ -1363,8 +1363,8 @@ fn relationships_and_a_storage_policy_expand_to_tokens_accessors_and_declaration
             type Fields<S> = OrderFields<S>;
             type FieldsAt<S, P> = OrderFields<S>;
             type Paths<S> = OrderPaths<S>;
-            const FIELDS: Self::Fields<Self> =
-                <Self::Fields<Self> as ::parallax::__private::Tokens>::SCOPE;
+            const FIELDS: &'static Self::Fields<Self> =
+                { static FIELDS: <Order as ::parallax::Entity>::Fields<Order> = ::parallax::__private::Tokens::SCOPE; &FIELDS };
             const IDENTITY: ::parallax::EntityIdentity =
                 ::parallax::EntityIdentity::new(::core::option::Option::None, "Order");
             type Draft = OrderDraft;

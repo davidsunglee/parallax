@@ -1,0 +1,32 @@
+error[E0277]: `Vec<std::string::String>` is not a field type a comparison or ordering reads
+  --> ui/a_list_is_compared_through_its_elements.rs:25:41
+   |
+25 |     let _ = Customer::filter(|c| c.tags.eq(vec!["gift".to_owned()]));
+   |                                         ^^ not comparable
+   |
+   = help: the trait `parallax::__private::Comparable` is not implemented for `Vec<std::string::String>`
+   = note: a scalar collection is compared through a quantifier, not directly
+help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   |               impl Comparable for $field_type {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / carried_scalars! {
+   | |     bool => Boolean,
+   | |     i32 => Int32,
+   | |     i64 => Int64,
+...  |
+   | |     Uuid => Uuid,
+   | | }
+   | |_- in this macro invocation
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+   |     where
+   |         T: Comparable,
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+   = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)

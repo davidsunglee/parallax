@@ -2,13 +2,23 @@ use std::vec;
 
 use parallax_core::{ConversionError, Document, FieldValue, ValueObjectDeclaration};
 
+use crate::entity::Tokens;
 use crate::field_type::{FieldKind, FieldType};
 
 /// A struct that `#[derive(ValueObject)]` declares as a value object, which
 /// a field of an entity or of another value object may hold.
 ///
 /// Only the derive implements it.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is neither a value object nor a field type Parallax supports",
+    label = "unsupported field type",
+    note = "a field holds a supported scalar type or a `#[derive(ValueObject)]` struct, bare, in an `Option` or in a `Vec`; the supported field types are the implementors of `parallax::FieldType`"
+)]
 pub trait ValueObject: Sized + 'static {
+    /// The generated field tokens a query closure reads the value object
+    /// through, building predicates of the scope `S`.
+    type Fields<S>: Tokens;
+
     /// How many of its fields are scalar attributes.
     #[doc(hidden)]
     const ATTRIBUTES: usize;

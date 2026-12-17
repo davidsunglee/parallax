@@ -1,3 +1,7 @@
+// The field tokens of an entity 32 value objects deep are `Sync` through
+// each level, which takes the compiler past its default recursion limit.
+#![recursion_limit = "256"]
+
 use parallax::prelude::*;
 use parallax::{BuildError, DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
 use parallax_descriptor::{

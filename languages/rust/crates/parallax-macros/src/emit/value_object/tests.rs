@@ -8,9 +8,8 @@ fn value_object_refusal(input: proc_macro2::TokenStream) -> String {
     output
 }
 
-#[test]
-fn a_value_object_expands_to_its_fields_declaration() {
-    let output = value_object(quote! {
+fn address() -> proc_macro2::TokenStream {
+    quote! {
         pub struct Address {
             pub street: String,
             #[parallax(name = "postCode")]
@@ -19,7 +18,12 @@ fn a_value_object_expands_to_its_fields_declaration() {
             pub latitude: Decimal,
             pub geo: Option<GeoPoint>,
         }
-    });
+    }
+}
+
+#[test]
+fn a_value_object_expands_to_its_fields_declaration() {
+    let output = value_object(address());
     let expected = quote! {
         #[doc(hidden)]
         trait __AddressTypes<const POSITION: ::core::primitive::usize> {
@@ -57,6 +61,8 @@ fn a_value_object_expands_to_its_fields_declaration() {
 
         #[automatically_derived]
         impl ::parallax::ValueObject for Address {
+            type Fields<S> = AddressFields<S>;
+
             const ATTRIBUTES: ::core::primitive::usize = 0
                 + ::parallax::__private::attribute_count::< <Address as __AddressTypes<0>>::Type>()
                 + ::parallax::__private::attribute_count::< <Address as __AddressTypes<1>>::Type>()
@@ -108,7 +114,48 @@ fn a_value_object_expands_to_its_fields_declaration() {
             }
         }
     };
-    assert_eq!(output.to_string(), expected.to_string());
+    assert!(
+        output.to_string().starts_with(&expected.to_string()),
+        "{output}"
+    );
+}
+
+#[test]
+fn a_value_object_expands_to_its_field_tokens_last() {
+    let expected = quote! {
+        #[doc = "The field tokens of [`Address`], building predicates of the scope `S`."]
+        pub struct AddressFields<S> {
+            #[doc = "The token of the `street` field, of type `String`."]
+            pub street: ::parallax::Field<S, <Address as __AddressTypes<0>>::Type, ::parallax::Inner>,
+            #[doc = "The token of the `zip` field, of type `Option<String>`."]
+            pub zip: ::parallax::Field<S, <Address as __AddressTypes<1>>::Type, ::parallax::Inner>,
+            #[doc = "The token of the `latitude` field, of type `Decimal`."]
+            pub latitude: ::parallax::Field<S, <Address as __AddressTypes<2>>::Type, ::parallax::Inner>,
+            #[doc = "The token of the `geo` field, of type `Option<GeoPoint>`."]
+            pub geo: ::parallax::Field<S, <Address as __AddressTypes<3>>::Type, ::parallax::Inner>,
+        }
+
+        #[automatically_derived]
+        impl<S> ::parallax::__private::Tokens for AddressFields<S> {
+            const SCOPE: Self = Self {
+                street: ::parallax::Field::new("street"),
+                zip: ::parallax::Field::new("postCode"),
+                latitude: ::parallax::Field::new("latitude"),
+                geo: ::parallax::Field::new("geo"),
+            };
+
+            fn under(path: &::parallax::__private::TokenPath) -> Self {
+                Self {
+                    street: ::parallax::Field::under(path, "street"),
+                    zip: ::parallax::Field::under(path, "postCode"),
+                    latitude: ::parallax::Field::under(path, "latitude"),
+                    geo: ::parallax::Field::under(path, "geo"),
+                }
+            }
+        }
+    };
+    let output = value_object(address()).to_string();
+    assert!(output.ends_with(&expected.to_string()), "{output}");
 }
 
 #[test]
