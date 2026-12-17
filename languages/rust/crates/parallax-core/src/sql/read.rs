@@ -24,7 +24,6 @@ use crate::predicate::{JoinedPredicate, PredicateShape};
 use crate::storage_layout::{
     Column, ColumnType, ConcreteSelectionMapping, FieldPlacement, MappedConcrete,
 };
-use crate::wire::orders_as_text;
 
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
@@ -245,12 +244,7 @@ impl<'m> SelectList<'_, 'm> {
             return value;
         };
         let neutral_type = entity.field(term.field).neutral_type();
-        let text = dialect.text_path(&value, &[key]);
-        if orders_as_text(neutral_type) {
-            text
-        } else {
-            dialect.typed_cast(&text, neutral_type)
-        }
+        dialect.typed_cast(&dialect.text_path(&value, &[key]), neutral_type)
     }
 
     /// The cells a union's candidate relation projects through its

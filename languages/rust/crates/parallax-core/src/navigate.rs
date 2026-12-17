@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
-use crate::model::EntityMetadata;
+use crate::model::{EntityId, EntityMetadata};
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::{
-    Field, Join, JoinedPredicate, OwnerCell, OwnerResults, Place, PredicateShape, Reach, Source,
-    Subject,
+    Field, Join, JoinedPredicate, OwnerCell, OwnerResults, Place, PredicateShape, Quantifier,
+    Reach, Source, Subject,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::temporal_read::axis_fields;
@@ -150,7 +150,13 @@ impl<'m> Scope<'m> {
                 };
                 self.collected(elements)
             }
-            quantified @ Quantified { .. } => self.quantified(quantified),
+            Quantified {
+                quantifier,
+                reach,
+                navigation,
+                candidates,
+                condition,
+            } => self.quantified(quantifier, (reach, navigation), candidates, condition),
             TargetNarrow {
                 reach,
                 target,
@@ -185,19 +191,15 @@ impl<'m> Scope<'m> {
         }
     }
 
-    /// `quantified`, a relationship quantifier, its reach shared where it
-    /// can be, and its condition planned in a scope of the target's own.
-    fn quantified(&mut self, quantified: PredicateShape) -> PredicateShape {
-        let PredicateShape::Quantified {
-            quantifier,
-            reach,
-            navigation,
-            candidates,
-            condition,
-        } = quantified
-        else {
-            return quantified;
-        };
+    /// A relationship quantifier, its reach shared where it can be, and its
+    /// condition planned in a scope of the target's own.
+    fn quantified(
+        &mut self,
+        quantifier: Quantifier,
+        (reach, navigation): (Reach, RelationshipNavigation),
+        candidates: Option<Arc<[EntityId]>>,
+        condition: Option<Arc<JoinedPredicate>>,
+    ) -> PredicateShape {
         let reach = self.share(reach, condition.as_deref());
         let sharing = self.sharing && at_row(&reach);
         PredicateShape::Quantified {
@@ -347,13 +349,12 @@ impl<'m> Scope<'m> {
     /// `place` with the reach of the field it reads shared, which reads a
     /// joined row only where `safe`.
     fn located(&mut self, place: Place, safe: bool) -> Place {
-        let source = match place.source {
-            Source::Field(field) => Source::Field(Field {
-                reach: self.shared(field.reach, safe),
-                ..field
-            }),
-            Source::Element => Source::Element,
-        };
+        let source = place.field().map_or(Source::Element, |field| {
+            Source::Field(Field {
+                reach: self.shared(field.reach.clone(), safe),
+                ..field.clone()
+            })
+        });
         Place { source, ..place }
     }
 
