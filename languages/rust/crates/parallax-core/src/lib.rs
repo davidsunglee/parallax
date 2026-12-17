@@ -31,7 +31,6 @@ mod read_planning;
 mod relationship;
 mod sql;
 mod storage_layout;
-mod supported;
 mod temporal_read;
 mod temporal_write;
 mod unit_work;

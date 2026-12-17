@@ -349,7 +349,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
             Some(narrowed(
                 &["kennel.Dog"],
                 Predicate::Presence {
-                    relationship: Path::field("trainer"),
+                    path: Path::field("trainer"),
                     condition: None,
                     negated: false,
                 }

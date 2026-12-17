@@ -156,14 +156,14 @@ fn quantified(
 ) -> Predicate {
     Predicate::Quantified {
         quantifier,
-        relationship: path(relationship),
+        path: path(relationship),
         condition: condition.map(Box::new),
     }
 }
 
 fn presence(relationship: &str, condition: Option<Predicate>, negated: bool) -> Predicate {
     Predicate::Presence {
-        relationship: path(relationship),
+        path: path(relationship),
         condition: condition.map(Box::new),
         negated,
     }

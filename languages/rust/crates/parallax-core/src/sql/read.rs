@@ -3,13 +3,17 @@
 //! table, and the union of concrete tables, which bounds each branch under
 //! a cap and encloses each branch's lock.
 
+mod partition;
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use super::predicate::{ScopeRows, Scoped};
 use super::temporal::temporal_terms;
-use super::text::{FamilyTags, Row, Text, key_columns, key_join, nulls_last, ordering, tag_guard};
+use super::text::{
+    FamilyTags, Read, Row, Text, direct, key_columns, key_join, nulls_last, ordering, tag_guard,
+};
 use super::{Placeholder, ReadInput, ReadLock, StatementTemplate, Window};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
@@ -17,7 +21,10 @@ use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityMetadata, FieldPosition};
 use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::predicate::{JoinedPredicate, PredicateShape};
-use crate::storage_layout::{Column, ColumnType, ConcreteSelectionMapping, MappedConcrete};
+use crate::storage_layout::{
+    Column, ColumnType, ConcreteSelectionMapping, FieldPlacement, MappedConcrete,
+};
+use crate::wire::orders_as_text;
 
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
@@ -184,10 +191,12 @@ impl<'m> SelectList<'_, 'm> {
         };
         cells
             .into_iter()
-            .chain(order.iter().zip(self.capture_aliases).map(|(term, alias)| {
-                let column = text.owned_column(row, term.entity, term.field);
-                format!("{column} {alias}")
-            }))
+            .chain(
+                order
+                    .iter()
+                    .zip(self.capture_aliases)
+                    .map(|(term, alias)| format!("{} {alias}", text.sort_value(row, term))),
+            )
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -214,16 +223,34 @@ impl<'m> SelectList<'_, 'm> {
             .join(", ")
     }
 
-    /// The result alias, quoted, of the cell holding `field` of a union's
-    /// rows, which every concrete the read selects stores in one cell.
-    fn union_alias(
+    /// The value of `term`'s field a union's rows hold as `term` orders it,
+    /// read through the enclosing select `u`: the cell holding it, which
+    /// every concrete the read selects stores in one, or the key of its
+    /// shared document's cell that holds it.
+    fn union_value(
         &self,
-        field: FieldPosition,
+        model: &DomainModel,
+        term: &FieldSortKey,
         union: &UnionCells<'_>,
         dialect: &Dialect,
     ) -> String {
-        let cell = self.mapping.concretes()[0].field_cells[field.index()];
-        dialect.quote(&union.aliases[cell]).into_owned()
+        let concrete = &self.mapping.concretes()[0];
+        let cell = concrete.field_cells[term.field.index()];
+        let value = format!("u.{}", dialect.quote(&union.aliases[cell]));
+        let entity = model.entity_by_id(concrete.entity);
+        let placement = entity
+            .mapping()
+            .map(|mapping| mapping.placement(term.field));
+        let Some(FieldPlacement::DocumentKey { key, .. }) = placement else {
+            return value;
+        };
+        let neutral_type = entity.field(term.field).neutral_type();
+        let text = dialect.text_path(&value, &[key]);
+        if orders_as_text(neutral_type) {
+            text
+        } else {
+            dialect.typed_cast(&text, neutral_type)
+        }
     }
 
     /// The cells a union's candidate relation projects through its
@@ -368,6 +395,13 @@ pub(super) fn render_read<'m>(
     };
     let (sql, placeholders) = match &select.union {
         Some(union) => render_union(model, clauses, binding, (&select, union)),
+        None if partition::partitioned(entity, &clauses) => partition::render_partitioned(
+            model,
+            (entity, &selection.concretes),
+            clauses,
+            binding,
+            &select,
+        ),
         None => render_one_table(model, (entity, guard.as_ref()), clauses, binding, &select),
     };
     let (concretes, capture_cells, variant_cell) = select.template_cells();
@@ -383,14 +417,16 @@ pub(super) fn render_read<'m>(
 
 /// Whether a stream page's seek after a coordinate whose carriers are null
 /// where `nulls` says has a second part, reading the nulls of the leading
-/// term that its range leaves out.
+/// term that the range over its column leaves out.
 fn two_part_seek(
     model: &DomainModel,
     clauses: &Clauses<'_>,
     nulls: &[bool],
     dialect: &Dialect,
 ) -> bool {
-    !nulls[0] && nulls_last(model, &clauses.sort_keys[0], dialect)
+    !nulls[0]
+        && direct(model, &clauses.sort_keys[0])
+        && nulls_last(model, &clauses.sort_keys[0], dialect)
 }
 
 /// The statement of a read whose concretes one table stores.
@@ -644,9 +680,9 @@ fn outer_order(
             .sort_keys
             .iter()
             .map(|term| {
-                let alias = select.union_alias(term.field, union, dialect);
+                let value = select.union_value(model, term, union, dialect);
                 let nullable = model.entity_by_id(term.entity).field(term.field).nullable();
-                ordering(&format!("u.{alias}"), term, nullable, dialect)
+                ordering(&value, term, nullable, dialect)
             })
             .collect(),
     }
@@ -918,13 +954,13 @@ fn conditions<'t>(
     });
     let seek = match continued {
         Continued::Start => None,
-        Continued::After(nulls) => Some(text.seek(root, clauses.sort_keys, nulls)),
+        Continued::After(nulls) => {
+            let ranged = direct(text.model, &clauses.sort_keys[0]);
+            Some(text.seek(root, clauses.sort_keys, nulls, ranged))
+        }
         Continued::NullTail => {
             let first = &clauses.sort_keys[0];
-            Some(format!(
-                "{} is null",
-                text.owned_column(root, first.entity, first.field)
-            ))
+            Some(format!("{} is null", text.sorted(root, first, Read::Text)))
         }
     };
     let guard = guard.map(|guard| text.tag_test(root, guard));

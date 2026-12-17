@@ -3,11 +3,17 @@
 
 use std::fmt::Write as _;
 
-use super::Placeholder;
-use super::text::{FamilyTags, Row, Text, shares_table, tag_guard};
+use super::text::{Alias, FamilyTags, Read, Row, Text, key_columns, shares_table, tag_guard};
+use super::{Placeholder, ReadInput};
+use crate::document_codec::extracted_type;
 use crate::model::{EntityId, EntityMetadata};
-use crate::predicate::{Comparison, Field, JoinedPredicate, PredicateShape, Quantifier, Reach};
+use crate::neutral_type::NeutralType;
+use crate::predicate::{
+    Comparison, JoinedPredicate, Place, PredicateShape, Quantifier, Reach, Source, Subject,
+};
 use crate::relationship::RelationshipNavigation;
+use crate::value::Value;
+use crate::wire::orders_as_text;
 
 /// What a navigation reaching no row answers.
 #[derive(Clone, Copy)]
@@ -40,6 +46,13 @@ enum Membership<'m> {
 /// and otherwise by the one concrete whose table it is read from.
 fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
     let held = |concrete: EntityMetadata<'_>| concretes.contains(&concrete.id());
+    if row.partitioned() {
+        return if held(row.entity) {
+            Membership::Always
+        } else {
+            Membership::Never
+        };
+    }
     match tag_guard(row.entity, concretes, true) {
         Some(guard) => Membership::Tested(guard),
         None if row.entity.concretes().next().is_some_and(held) => Membership::Always,
@@ -47,34 +60,14 @@ fn membership<'m>(row: Row<'m>, concretes: &[EntityId]) -> Membership<'m> {
     }
 }
 
-/// How many operands `shape` binds, each where its text writes it.
-fn operand_count(shape: &PredicateShape) -> usize {
-    match shape {
-        PredicateShape::Constant(_)
-        | PredicateShape::NullCheck { .. }
-        | PredicateShape::EmptyMembership { .. } => 0,
-        PredicateShape::Compare(..) | PredicateShape::Membership { .. } => 1,
-        PredicateShape::Between(_) => 2,
-        PredicateShape::Match { escaped, .. } => 1 + usize::from(*escaped),
-        PredicateShape::And(operands) | PredicateShape::Or(operands) => {
-            operands.iter().map(operand_count).sum()
-        }
-        PredicateShape::Not(operand)
-        | PredicateShape::Group(operand)
-        | PredicateShape::Narrow { operand, .. } => operand_count(operand),
-        PredicateShape::Quantified { condition, .. }
-        | PredicateShape::Presence { condition, .. }
-        | PredicateShape::TargetNarrow { condition, .. } => condition
-            .as_ref()
-            .map_or(0, |condition| operand_count(&condition.predicate)),
-    }
-}
-
-/// The rows one lexical scope's operations read: its own, and those its
-/// joins reach.
+/// The rows one lexical scope's operations read: its own, those its joins
+/// reach, the derived relation of each of its owner results, and the
+/// element its quantifier binds, where it binds one.
 pub(super) struct ScopeRows<'m> {
     row: Row<'m>,
     joins: Vec<Row<'m>>,
+    results: Vec<(String, Vec<String>)>,
+    element: Option<Alias>,
 }
 
 impl<'m> ScopeRows<'m> {
@@ -143,6 +136,8 @@ impl<'t> Text<'t> {
         let mut rows = ScopeRows {
             row,
             joins: Vec::with_capacity(joined.joins.len()),
+            results: Vec::with_capacity(joined.results.len()),
+            element: None,
         };
         let mut omitted = vec![false; joined.joins.len()];
         let text = joined
@@ -184,7 +179,77 @@ impl<'t> Text<'t> {
                 );
                 text
             });
+        let text = joined.results.iter().fold(text, |mut text, results| {
+            let owner = rows.joins[results.join];
+            let (relation, joined) = self.owner_results(owner, results);
+            rows.results.push(relation);
+            text.push_str(&joined);
+            text
+        });
         (text, rows)
+    }
+
+    /// The `left join` of the owner results `results` of `owner`, a joined
+    /// target's row, and the derived relation's name: a relation reading the
+    /// target's table again, one row per stored row, projecting its key
+    /// columns and each quantifier evaluated at that row, joined to the
+    /// target's row on the whole key, so a missing target reads no result.
+    /// Each quantifier binds its operands where it is written, which is
+    /// before the scope's own condition, at the place its first operand
+    /// takes among the scope's.
+    fn owner_results(
+        &self,
+        owner: Row<'t>,
+        results: &crate::predicate::OwnerResults,
+    ) -> ((String, Vec<String>), String) {
+        let row = self.row(owner.entity);
+        let keys: Vec<_> = key_columns(owner.entity).collect();
+        let names = result_columns(
+            &keys
+                .iter()
+                .map(|(_, column)| column.name())
+                .collect::<Vec<_>>(),
+            results.cells.len(),
+        );
+        let scope = ScopeRows {
+            row,
+            joins: Vec::new(),
+            results: Vec::new(),
+            element: None,
+        };
+        let base = self.operands.get();
+        let cells: Vec<String> = keys
+            .iter()
+            .map(|(_, column)| self.qualified(row, column))
+            .chain(results.cells.iter().zip(&names).map(|(cell, name)| {
+                let name = self.verbatim(name.clone().into());
+                self.operands.set(base + cell.operand);
+                let joined = JoinedPredicate::unjoined(cell.quantifier.clone());
+                let scoped = Scoped {
+                    rows: &scope,
+                    joined: &joined,
+                };
+                let value = self.unknown_as_false(|| self.term(&cell.quantifier, &scoped));
+                format!("{value} {name}")
+            }))
+            .collect();
+        self.operands.set(base);
+        let relation = format!("r{}", self.relations.get());
+        self.relations.set(self.relations.get() + 1);
+        let on = keys
+            .iter()
+            .map(|(_, column)| {
+                let quoted = self.verbatim(self.dialect().quote(column.name()).into_owned().into());
+                format!("{relation}.{quoted} = {}", self.qualified(owner, column))
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let joined = format!(
+            " left join (select {} from {}) {relation} on {on}",
+            cells.join(", "),
+            self.source(row)
+        );
+        ((relation, names), joined)
     }
 
     /// The `on` terms of the join `join` and every join it continues from,
@@ -219,53 +284,37 @@ impl<'t> Text<'t> {
         match shape {
             PredicateShape::Constant(true) => "1 = 1".to_owned(),
             PredicateShape::Constant(false) => "1 = 0".to_owned(),
-            PredicateShape::Compare(operator, field) => {
-                let subject = self.subject(field, rows);
-                format!("{subject} {} {}", comparator(*operator), self.operand())
-            }
-            PredicateShape::Between(field) => {
-                let subject = self.subject(field, rows);
-                let lower = self.operand();
-                format!("{subject} between {lower} and {}", self.operand())
-            }
-            PredicateShape::NullCheck { field, is_null } => {
-                let check = format!("{} is null", self.subject(field, rows));
-                if *is_null {
-                    check
-                } else {
-                    format!("not {check}")
-                }
-            }
-            PredicateShape::Match {
-                field,
-                negated,
-                case_insensitive,
-                escaped,
-            } => self.matched(field, *negated, *case_insensitive, *escaped, rows),
-            PredicateShape::Membership { field, negated } => {
-                let neutral_type = self
-                    .model
-                    .entity_by_id(field.owner)
-                    .field(field.position)
-                    .neutral_type();
-                let subject = self.subject(field, rows);
-                let operand = Placeholder::Array(neutral_type, self.next_operand());
-                let membership = self.membership(&subject, neutral_type, operand);
-                if *negated {
-                    format!("not {membership}")
-                } else {
-                    membership
-                }
-            }
-            // An empty array would be false for a null subject too, and its
-            // negation would select that row.
-            PredicateShape::EmptyMembership { field, negated } => {
-                let membership = format!("({} is null and null)", self.subject(field, rows));
-                if *negated {
-                    format!("not {membership}")
-                } else {
-                    membership
-                }
+            PredicateShape::Compare(..)
+            | PredicateShape::Between(_)
+            | PredicateShape::NullCheck { .. }
+            | PredicateShape::Match { .. }
+            | PredicateShape::Membership { .. }
+            | PredicateShape::EmptyMembership { .. } => self.read(shape, rows),
+            PredicateShape::Elements {
+                quantifier,
+                collection,
+                condition,
+                contained,
+            } => self.elements(
+                *quantifier,
+                collection,
+                (condition.as_deref(), *contained),
+                rows,
+            ),
+            PredicateShape::Occupied { place, negated } => self.occupied(place, *negated, rows),
+            PredicateShape::OwnerResult {
+                results,
+                cell,
+                quantifier,
+                operands,
+            } => {
+                self.skip(*operands);
+                let (relation, columns) = &rows.rows.results[*results];
+                format!(
+                    "coalesce({relation}.{}, {})",
+                    columns[*cell],
+                    vacuous(*quantifier)
+                )
             }
             PredicateShape::And(operands) => operands
                 .iter()
@@ -277,7 +326,12 @@ impl<'t> Text<'t> {
                 .map(|operand| self.term(operand, rows))
                 .collect::<Vec<_>>()
                 .join(" or "),
-            PredicateShape::Not(operand) => format!("not {}", self.whole(operand, rows)),
+            PredicateShape::Not(operand) => {
+                self.negations.set(self.negations.get() + 1);
+                let negated = format!("not {}", self.whole(operand, rows));
+                self.negations.set(self.negations.get() - 1);
+                negated
+            }
             PredicateShape::Group(operand) => format!("({})", self.term(operand, rows)),
             PredicateShape::Quantified {
                 quantifier,
@@ -320,17 +374,102 @@ impl<'t> Text<'t> {
         }
     }
 
+    /// Whether a single value object is present at `place`, or where
+    /// `negated` absent: an object there, never unknown.
+    fn occupied(&self, place: &Place, negated: bool, rows: &Scoped<'_, 't>) -> String {
+        let present = self.placed(
+            place,
+            rows,
+            Absence::Default("false"),
+            0,
+            &|value| {
+                let (present, kind) = self.dialect().object_presence(value);
+                self.placeholder(Placeholder::Fixed(Value::String(kind.to_owned())));
+                present
+            },
+            Read::Document,
+        );
+        if negated {
+            format!("not {present}")
+        } else {
+            present
+        }
+    }
+
+    /// An operation reading one value at its subject's place.
+    fn read(&self, shape: &PredicateShape, rows: &Scoped<'_, 't>) -> String {
+        match shape {
+            PredicateShape::Compare(operator, subject) => {
+                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+                let operand = self.compared_operand(subject);
+                // A value object's field keeps the negated equality an
+                // inequality of its value is.
+                match operator {
+                    Comparison::NotEq if !subject.place.path.is_empty() => {
+                        format!("not {value} = {operand}")
+                    }
+                    _ => format!("{value} {} {operand}", comparator(*operator)),
+                }
+            }
+            PredicateShape::Between(subject) => {
+                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+                let lower = self.compared_operand(subject);
+                format!(
+                    "{value} between {lower} and {}",
+                    self.compared_operand(subject)
+                )
+            }
+            PredicateShape::NullCheck { subject, is_null } => {
+                let check = format!("{} is null", self.subject(subject, Read::Text, rows));
+                if *is_null {
+                    check
+                } else {
+                    format!("not {check}")
+                }
+            }
+            PredicateShape::Match {
+                subject,
+                negated,
+                case_insensitive,
+                escaped,
+            } => self.matched(subject, *negated, *case_insensitive, *escaped, rows),
+            PredicateShape::Membership { subject, negated } => {
+                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+                let (element, operand) = self.compared(subject);
+                let membership =
+                    self.membership(&value, element, Placeholder::Array(element, operand));
+                if *negated {
+                    format!("not {membership}")
+                } else {
+                    membership
+                }
+            }
+            // An empty array would be false for a null subject too, and its
+            // negation would select that row.
+            PredicateShape::EmptyMembership { subject, negated } => {
+                let value = self.subject(subject, Read::Compared(subject.neutral_type), rows);
+                let membership = format!("({value} is null and null)");
+                if *negated {
+                    format!("not {membership}")
+                } else {
+                    membership
+                }
+            }
+            _ => unreachable!("only an operation on one value reads its subject"),
+        }
+    }
+
     /// The `like` match of `field` against the pattern bound next, with
     /// the escape character bound after it where `escaped`.
     fn matched(
         &self,
-        field: &Field,
+        subject: &Subject,
         negated: bool,
         case_insensitive: bool,
         escaped: bool,
         rows: &Scoped<'_, 't>,
     ) -> String {
-        let subject = self.subject(field, rows);
+        let subject = self.subject(subject, Read::Text, rows);
         let pattern = self.operand();
         let (subject, pattern) = if case_insensitive {
             (format!("lower({subject})"), format!("lower({pattern})"))
@@ -357,7 +496,7 @@ impl<'t> Text<'t> {
             let exists = self.exists(navigation, row, None, condition, false);
             exists.unwrap_or_else(|| "1 = 0".to_owned())
         };
-        let binds = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        let binds = condition.map_or(0, |condition| condition.predicate.operands());
         let present = self.reaching(reach, rows, &present, Absence::Default("false"), binds);
         match (negated, present.as_str()) {
             (true, "1 = 0") => "1 = 1".to_owned(),
@@ -397,7 +536,7 @@ impl<'t> Text<'t> {
         } else {
             "true"
         };
-        let binds = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        let binds = condition.map_or(0, |condition| condition.predicate.operands());
         self.reaching(reach, rows, &quantify, Absence::Default(empty), binds)
     }
 
@@ -429,7 +568,7 @@ impl<'t> Text<'t> {
             Membership::Always if grouped => self.whole(operand, rows),
             Membership::Always => self.term(operand, rows),
             Membership::Never => {
-                self.skip(operand_count(operand));
+                self.skip(operand.operands());
                 "1 = 0".to_owned()
             }
         }
@@ -453,6 +592,8 @@ impl<'t> Text<'t> {
             let scope = ScopeRows {
                 row,
                 joins: Vec::new(),
+                results: Vec::new(),
+                element: None,
             };
             let scoped = Scoped {
                 rows: &scope,
@@ -493,7 +634,7 @@ impl<'t> Text<'t> {
             let answer = match membership {
                 Membership::Always => operand(row, condition),
                 Membership::Never => {
-                    self.skip(operand_count(&condition.predicate));
+                    self.skip(condition.predicate.operands());
                     "false".to_owned()
                 }
                 Membership::Tested(guard) => format!(
@@ -504,7 +645,7 @@ impl<'t> Text<'t> {
             };
             dialect.boolean_envelope(&answer)
         };
-        let Some(binds) = condition.map(|condition| operand_count(&condition.predicate)) else {
+        let Some(binds) = condition.map(|condition| condition.predicate.operands()) else {
             return self.reaching(reach, rows, &at, Absence::Default("false"), 0);
         };
         let absent = dialect.boolean_envelope("false");
@@ -548,21 +689,171 @@ impl<'t> Text<'t> {
         }
     }
 
-    /// The value an operation compares: its field of the row it reaches,
-    /// and past a navigation without candidates a null of its type.
-    fn subject(&self, field: &Field, rows: &Scoped<'_, 't>) -> String {
-        let attribute = self.model.entity_by_id(field.owner).field(field.position);
-        let unknown = self
-            .binding
-            .dialect()
-            .typed_null(attribute.neutral_type(), attribute.max_length());
-        self.reaching(
-            &field.reach,
+    /// The value an operation reads at `subject`'s place as `read` says:
+    /// of the row it reaches, and past a navigation without candidates a
+    /// null of its type; or of the element its quantifier binds.
+    fn subject(&self, subject: &Subject, read: Read, rows: &Scoped<'_, 't>) -> String {
+        let unknown = match (&subject.place.source, read) {
+            (Source::Field(field), _)
+                if subject.place.path.is_empty() && !self.resident(&subject.place) =>
+            {
+                let attribute = self.model.entity_by_id(field.owner).field(field.position);
+                self.dialect()
+                    .typed_null(attribute.neutral_type(), attribute.max_length())
+            }
+            (_, Read::Compared(neutral_type)) if !orders_as_text(neutral_type) => {
+                self.dialect().typed_null(neutral_type, None)
+            }
+            _ => self.dialect().typed_null(NeutralType::String, None),
+        };
+        if subject.place.source == Source::Element && subject.place.path.is_empty() {
+            let element = rows.rows.element.unwrap_or_else(|| unreachable!());
+            return self.scalar_element(element, subject.neutral_type, read);
+        }
+        self.placed(
+            &subject.place,
             rows,
-            &|row| self.owned_column(row, field.owner, field.position),
             Absence::Unknown(&unknown),
             0,
+            &|value| value.to_owned(),
+            read,
         )
+    }
+
+    /// What `at` answers of the value at `place`, read as `read` says: at
+    /// the row its field's reach reaches, as [`reaching`](Self::reaching)
+    /// says, answering as `absence` says past a navigation reaching no
+    /// row, or at the element its quantifier binds. `at` binds `binds`
+    /// operands.
+    fn placed(
+        &self,
+        place: &Place,
+        rows: &Scoped<'_, 't>,
+        absence: Absence<'_>,
+        binds: usize,
+        at: &dyn Fn(&str) -> String,
+        read: Read,
+    ) -> String {
+        match &place.source {
+            Source::Element => {
+                let element = rows.rows.element.unwrap_or_else(|| unreachable!());
+                let value = format!("{element}.value");
+                let segments: Vec<&str> = place.path.iter().map(AsRef::as_ref).collect();
+                at(&self.document_value(&value, &segments, read))
+            }
+            Source::Field(field) => self.reaching(
+                &field.reach,
+                rows,
+                &|row| at(&self.field_value(row, (field.owner, field.position), &place.path, read)),
+                absence,
+                binds,
+            ),
+        }
+    }
+
+    /// Whether `place` reads a value a document holds.
+    fn resident(&self, place: &Place) -> bool {
+        place.resident(|owner| self.model.entity_by_id(owner))
+    }
+
+    /// The type the next operand, compared with `subject`, binds in, and
+    /// the operand: the type a document's stored leaf is read in where
+    /// `subject` reads one, its declared type otherwise.
+    fn compared(&self, subject: &Subject) -> (NeutralType, ReadInput) {
+        match self.next_operand() {
+            ReadInput::Operand(operand) if self.resident(&subject.place) => (
+                extracted_type(subject.neutral_type),
+                ReadInput::Extracted(operand),
+            ),
+            operand => (subject.neutral_type, operand),
+        }
+    }
+
+    /// The `?` of the next operand, compared with `subject`.
+    fn compared_operand(&self, subject: &Subject) -> &'static str {
+        let (_, operand) = self.compared(subject);
+        self.placeholder(Placeholder::Scalar(operand))
+    }
+
+    /// A quantifier over the collection a document holds at `collection`:
+    /// where `contained`, whether the collection contains the document it
+    /// binds, coalesced to false where `none` negates it or a `not` could
+    /// observe its unknown; otherwise an `exists` over its elements, an
+    /// array's and none of anything else's, where `any` asks for an
+    /// element making `condition` true, `none` for none, and `all` for none
+    /// leaving it false or unknown. Past a navigation reaching no row, the
+    /// collection holds no element.
+    fn elements(
+        &self,
+        quantifier: Quantifier,
+        collection: &Place,
+        (condition, contained): (Option<&PredicateShape>, bool),
+        rows: &Scoped<'_, 't>,
+    ) -> String {
+        let dialect = self.dialect();
+        let quantify = |document: &str| {
+            if contained {
+                let contains = dialect.containment(document);
+                self.placeholder(Placeholder::Json(self.next_operand()));
+                return match quantifier {
+                    Quantifier::None => format!("not coalesce({contains}, false)"),
+                    _ if self.negations.get() > 0 => format!("coalesce({contains}, false)"),
+                    _ => contains,
+                };
+            }
+            let (guard, [kind, empty]) = dialect.array_guard(document);
+            self.placeholder(Placeholder::Fixed(Value::String(kind.to_owned())));
+            self.placeholder(Placeholder::Fixed(Value::String(empty.to_owned())));
+            let element = self.alias();
+            let source = element.introducing(&dialect.array_elements(&guard));
+            let interior = condition.map(|condition| {
+                let scope = ScopeRows {
+                    row: rows.rows.row,
+                    joins: Vec::new(),
+                    results: Vec::new(),
+                    element: Some(element),
+                };
+                let joined = JoinedPredicate::unjoined(condition.clone());
+                let scoped = Scoped {
+                    rows: &scope,
+                    joined: &joined,
+                };
+                self.unknown_as_false(|| self.term(condition, &scoped))
+            });
+            match (quantifier, interior) {
+                (Quantifier::All, Some(interior)) => {
+                    format!("not exists (select 1 from {source} where not ({interior}) is true)")
+                }
+                (Quantifier::None, interior) => format!(
+                    "not exists (select 1 from {source}{})",
+                    interior.map_or_else(String::new, |interior| format!(" where {interior}"))
+                ),
+                (_, interior) => format!(
+                    "exists (select 1 from {source}{})",
+                    interior.map_or_else(String::new, |interior| format!(" where {interior}"))
+                ),
+            }
+        };
+        let default = vacuous(quantifier);
+        let binds = if contained {
+            1
+        } else {
+            condition.map_or(0, PredicateShape::operands)
+        };
+        let start = self.operands.get();
+        let answer = self.placed(
+            collection,
+            rows,
+            Absence::Default(default),
+            binds,
+            &|document| {
+                self.operands.set(start);
+                quantify(document)
+            },
+            Read::Document,
+        );
+        self.operands.set(start + binds);
+        answer
     }
 
     /// What `at` answers at the row `reach` reaches. Through navigations each
@@ -660,14 +951,14 @@ impl<'t> Text<'t> {
         counterexample: bool,
     ) -> Option<String> {
         let start = self.operands.get();
-        let count = condition.map_or(0, |condition| operand_count(&condition.predicate));
+        let count = condition.map_or(0, |condition| condition.predicate.operands());
         let branches: Vec<String> = self
             .candidates(navigation, candidates)
             .into_iter()
             .map(|(target, guard)| {
                 self.operands.set(start);
                 let correlation = self.correlation(navigation, target, from);
-                let (joins, interior) = condition.map_or((String::new(), None), |condition| {
+                let interior = |condition: &JoinedPredicate| {
                     let (joins, rows) = self.joins(condition, target);
                     let scoped = Scoped {
                         rows: &rows,
@@ -681,6 +972,9 @@ impl<'t> Text<'t> {
                         self.conjunct(&condition.predicate, &scoped)
                     };
                     (joins, Some(interior))
+                };
+                let (joins, interior) = condition.map_or((String::new(), None), |condition| {
+                    self.unknown_as_false(|| interior(condition))
                 });
                 let terms: Vec<String> = std::iter::once(correlation)
                     .chain(interior)
@@ -724,6 +1018,8 @@ impl<'t> Text<'t> {
         let rows = ScopeRows {
             row: target,
             joins: Vec::new(),
+            results: Vec::new(),
+            element: None,
         };
         let scoped = Scoped {
             rows: &rows,
@@ -739,6 +1035,25 @@ impl<'t> Text<'t> {
             present
         }
     }
+}
+
+/// What `quantifier` answers of a collection holding no element.
+fn vacuous(quantifier: Quantifier) -> &'static str {
+    if quantifier == Quantifier::Any {
+        "false"
+    } else {
+        "true"
+    }
+}
+
+/// The name of each of `count` result columns of owner results, `q0`,
+/// `q1`, .., skipping any a key column of the same relation spells.
+fn result_columns(keys: &[&str], count: usize) -> Vec<String> {
+    (0..)
+        .map(|index| format!("q{index}"))
+        .filter(|name| !keys.contains(&name.as_str()))
+        .take(count)
+        .collect()
 }
 
 /// A scope's rows beside the joined predicate whose joins reach them.

@@ -9,13 +9,13 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{Narrowing, SubtypeSelection, covering, resolve};
 use crate::model::{
-    EntityId, EntityMetadata, FieldPosition, Multiplicity, RelationshipMetadata, Spelled,
+    DocumentShape, EntityId, EntityMetadata, FieldForm, FieldPosition, FieldShape, Multiplicity,
+    RelationshipMetadata, Spelled,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::RelationshipNavigation;
-use crate::supported::{filterable, unsupported};
 use crate::value::{Inadmissible, Value};
-use crate::wire::Literal;
+use crate::wire::{Literal, orders_as_text};
 
 /// Which objects a query selects, as the canonical document's nodes state it.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,19 +58,21 @@ pub enum Predicate {
     Not(Box<Predicate>),
     /// An explicit nesting, which keeps its operand one term.
     Group(Box<Predicate>),
-    /// `any`, `all` or `none` over the to-many relationship at
-    /// `relationship`, whose related entities `condition` reads: bare, the
-    /// relationship's occupancy. `all` always states its condition.
+    /// `any`, `all` or `none` over the collection at `path`: a to-many
+    /// relationship, a scalar collection or a `many` value object, each of
+    /// whose elements `condition` reads; bare, the collection's occupancy.
+    /// `all` always states its condition.
     Quantified {
         quantifier: Quantifier,
-        relationship: Path,
+        path: Path,
         condition: Option<Box<Predicate>>,
     },
-    /// `exists`, or `notExists` where `negated`: the to-one relationship at
-    /// `relationship` reaches an entity, one that makes `condition` true
-    /// where it states one.
+    /// `exists`, or `notExists` where `negated`: the single value object or
+    /// the to-one relationship at `path` is present, a related entity that
+    /// makes `condition` true where it states one, which a value object's
+    /// presence never does.
     Presence {
-        relationship: Path,
+        path: Path,
         condition: Option<Box<Predicate>>,
         negated: bool,
     },
@@ -84,7 +86,7 @@ pub enum Predicate {
     },
 }
 
-/// What a quantifier asks of the related entities its condition reads.
+/// What a quantifier asks of the elements its condition reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Quantifier {
     Any,
@@ -293,42 +295,89 @@ impl Path {
         })
     }
 
-    /// The to-one relationships the path follows from `position`, the
-    /// entity they reach, and the name of the field it ends on there.
-    fn walk<'m>(&self, position: &PredicateScope<'m>) -> Result<Walked<'m, '_>, Error> {
+    /// What the path names from `position`: the to-one relationships it
+    /// follows, the entity they reach, and the relationship or field it ends
+    /// on there, a field of a value object's document or of the element the
+    /// scope binds among them.
+    fn walk<'m>(&self, position: &PredicateScope<'m>) -> Result<Walked<'m>, Error> {
         let start = self.anchored(position)?;
-        let (last, crossed) = self
-            .fields
-            .split_last()
-            .map_or(("", &[][..]), |(last, crossed)| (last.as_ref(), crossed));
-        let mut entity = start;
-        let mut navigations = Vec::with_capacity(crossed.len());
-        for name in crossed {
-            let Some(relationship) = entity.relationship(name) else {
-                return Err(if entity.value_object(name).is_some() {
-                    unsupported(entity)
-                } else {
-                    self.unknown(entity, name, navigations.is_empty())
-                });
+        let mut walked = Walked {
+            navigations: Vec::new(),
+            entity: start,
+            field: None,
+            path: Vec::new(),
+            ending: Ending::Entity,
+        };
+        if let Some(element) = position.element {
+            walked.ending = match element {
+                Element::Object(shape) => Ending::Document(shape),
+                Element::Scalar(neutral_type) => Ending::Scalar {
+                    neutral_type,
+                    nullable: false,
+                    many: false,
+                },
             };
-            let navigation = relationship.navigation();
-            if navigation.to_many() {
-                return Err(Error::new(
-                    ErrorKind::Usage,
-                    "path-crosses-many",
-                    format!(
-                        "{self} continues past the to-many relationship {name}, which only a \
-                         quantifier crosses"
-                    ),
-                ));
-            }
-            navigations.push(navigation);
-            entity = relationship.target();
         }
-        Ok(Walked {
-            navigations,
-            entity,
-            last,
+        for (at, name) in self.fields.iter().enumerate() {
+            walked.ending = match walked.ending {
+                Ending::Entity => self.entity_segment(&mut walked, name, at)?,
+                Ending::Document(document) | Ending::Documents(document) => {
+                    if matches!(walked.ending, Ending::Documents(_)) {
+                        return Err(self.crosses_many(&walked.path));
+                    }
+                    let Some(field) = document.fields().iter().find(|field| field.name() == name)
+                    else {
+                        return Err(self.unknown_in_document(name));
+                    };
+                    walked.path.push(name.as_ref().into());
+                    Ending::of(field)
+                }
+                Ending::Relationship(relationship) => {
+                    let navigation = relationship.navigation();
+                    if navigation.to_many() {
+                        return Err(self.crosses_many(&walked.path));
+                    }
+                    walked.navigations.push(navigation);
+                    walked.entity = relationship.target();
+                    self.entity_segment(&mut walked, name, at)?
+                }
+                Ending::Scalar { .. } => {
+                    return Err(Error::new(
+                        ErrorKind::Usage,
+                        "path-unknown-member",
+                        format!("{self} continues past a scalar at {name}"),
+                    ));
+                }
+            };
+        }
+        Ok(walked)
+    }
+
+    /// What `name`, the field at `at` of the path, names of the entity the
+    /// path has reached.
+    fn entity_segment<'m>(
+        &self,
+        walked: &mut Walked<'m>,
+        name: &str,
+        at: usize,
+    ) -> Result<Ending<'m>, Error> {
+        let entity = walked.entity;
+        if let Some(relationship) = entity.relationship(name) {
+            return Ok(Ending::Relationship(relationship));
+        }
+        let Some(field) = entity.any_field_named(name) else {
+            return Err(self.unknown(entity, name, at == 0));
+        };
+        walked.field = Some(field);
+        Ok(match entity.attribute_at(field) {
+            Some(attribute) => Ending::Scalar {
+                neutral_type: attribute.neutral_type(),
+                nullable: attribute.nullable(),
+                many: attribute.multiplicity() == Multiplicity::Many,
+            },
+            None => field_shape(entity, field)
+                .map(Ending::of)
+                .ok_or_else(|| self.unknown(entity, name, at == 0))?,
         })
     }
 
@@ -345,22 +394,25 @@ impl Path {
             ))
         };
         let entity = position.entity;
-        match &self.anchor {
-            Anchor::BoundObject if position.queried => outside(format!(
+        match (&self.anchor, position.element) {
+            (Anchor::BoundObject, _) if position.queried => outside(format!(
                 "{self} is a relative path, which no scope binds at the queried position"
             )),
-            Anchor::EnclosingScope | Anchor::BoundObject => Ok(entity),
-            Anchor::BoundElement => outside(
+            (Anchor::BoundObject | Anchor::EnclosingScope, Some(Element::Scalar(_))) => outside(
+                format!("{self} names a field, and the scalar element a quantifier binds has none"),
+            ),
+            (Anchor::BoundElement, Some(Element::Scalar(_)))
+            | (Anchor::EnclosingScope | Anchor::BoundObject, _) => Ok(entity),
+            (Anchor::BoundElement, _) => outside(
                 "an operation without a path reads the scalar element a quantifier binds, \
                  and none encloses it"
                     .to_owned(),
             ),
-            Anchor::QueriedEntity(_) if !position.queried => outside(format!(
+            (Anchor::QueriedEntity(_), _) if !position.queried => outside(format!(
                 "{self} is Entity-qualified, and the scope a quantifier or a match binds reads \
-                 paths relative to {}",
-                entity.identity()
+                 paths relative to its element"
             )),
-            Anchor::QueriedEntity(spelling) => match entity.spelled(spelling) {
+            (Anchor::QueriedEntity(spelling), _) => match entity.spelled(spelling) {
                 Spelled::One(spelled) if spelled.id() == entity.id() => Ok(spelled),
                 Spelled::One(spelled)
                     if spelled.family_root().id() != entity.family_root().id() =>
@@ -409,7 +461,9 @@ impl Path {
         let declared_below = first
             && entity.placement().is_some_and(|placement| {
                 placement.family().any(|member| {
-                    member.attribute(name).is_some() || member.relationship(name).is_some()
+                    member.attribute(name).is_some()
+                        || member.relationship(name).is_some()
+                        || member.value_object(name).is_some()
                 })
             });
         if declared_below {
@@ -433,6 +487,27 @@ impl Path {
         )
     }
 
+    fn unknown_in_document(&self, name: &str) -> Error {
+        Error::new(
+            ErrorKind::Usage,
+            "path-unknown-member",
+            format!("{self} follows {name}, which the value object declares no field of"),
+        )
+    }
+
+    fn crosses_many(&self, before: &[Box<str>]) -> Error {
+        let crossed = before
+            .last()
+            .map_or_else(String::new, |name| format!(" {name}"));
+        Error::new(
+            ErrorKind::Usage,
+            "path-crosses-many",
+            format!(
+                "{self} continues past the collection{crossed}, which only a quantifier crosses"
+            ),
+        )
+    }
+
     fn mismatched(&self, why: &str) -> Error {
         Error::new(
             ErrorKind::Usage,
@@ -441,51 +516,48 @@ impl Path {
         )
     }
 
-    /// The field the path names from `position`, which an operation reading
-    /// `reading` of it addresses.
+    /// The scalar the path names from `position`, which an operation
+    /// reading `reading` of it addresses.
     pub(crate) fn subject_at<'m>(
         &self,
         position: &PredicateScope<'m>,
         reading: Reading,
-    ) -> Result<Subject<'m>, Error> {
-        let Walked {
-            navigations,
-            entity,
-            last,
-        } = self.walk(position)?;
-        let Some(position) = entity.field_named(last) else {
-            return Err(if entity.value_object(last).is_some() {
-                unsupported(entity)
-            } else if entity.relationship(last).is_some() {
-                self.mismatched("names a relationship, and the operation reads a field")
-            } else {
-                self.unknown(entity, last, navigations.is_empty())
+    ) -> Result<Addressed<'m>, Error> {
+        let walked = self.walk(position)?;
+        let Ending::Scalar {
+            neutral_type,
+            nullable,
+            many,
+        } = walked.ending
+        else {
+            return Err(match walked.ending {
+                Ending::Relationship(_) => {
+                    self.mismatched("names a relationship, and the operation reads a field")
+                }
+                _ => self.mismatched("names a value object, and the operation reads a field"),
             });
         };
-        filterable(entity, position)?;
-        let attribute = entity.field(position);
         let refused =
             |code, why: &str| Err(Error::new(ErrorKind::Usage, code, format!("{self} {why}")));
-        let subject = Subject {
-            navigations,
-            entity,
-            position,
-        };
+        // A null check reads a collection as a whole; every other operation
+        // reads one value.
         match reading {
-            Reading::Nullness if attribute.nullable() => Ok(subject),
-            Reading::Nullness => refused(
+            Reading::Nullness if !nullable => refused(
                 "null-check-non-nullable-member",
                 "is never null, so a null check of it is fixed by the model",
             ),
-            _ if attribute.multiplicity() == Multiplicity::Many => refused(
+            Reading::Value | Reading::Text if many => refused(
                 "scalar-collection-unquantified",
                 "is a scalar collection, whose elements only a quantifier reaches",
             ),
-            Reading::Text if attribute.neutral_type() != NeutralType::String => refused(
+            Reading::Text if neutral_type != NeutralType::String => refused(
                 "string-predicate-non-string-member",
                 "is not a string, which a string operator reads",
             ),
-            Reading::Value | Reading::Text => Ok(subject),
+            Reading::Value | Reading::Text | Reading::Nullness => Ok(Addressed {
+                neutral_type,
+                walked,
+            }),
         }
     }
 
@@ -504,34 +576,19 @@ impl Path {
         ),
         Error,
     > {
-        let Walked {
-            navigations,
-            entity,
-            last,
-        } = self.walk(position)?;
-        let addressed = if to_many {
-            "a quantifier ranges over a collection"
-        } else {
-            "a presence test reads a to-one relationship"
-        };
-        let Some(relationship) = entity.relationship(last) else {
-            return Err(match entity.attribute(last) {
-                Some(attribute) if to_many && attribute.multiplicity() == Multiplicity::Many => {
-                    unsupported(entity)
-                }
-                Some(_) => self.mismatched(&format!("names a field, and {addressed}")),
-                None if entity.value_object(last).is_some() => unsupported(entity),
-                None => self.unknown(entity, last, navigations.is_empty()),
-            });
+        let walked = self.walk(position)?;
+        let Ending::Relationship(relationship) = walked.ending else {
+            return Err(self.mismatched("names a field, and the operation follows a relationship"));
         };
         let navigation = relationship.navigation();
         if navigation.to_many() != to_many {
             return Err(self.mismatched(&format!(
-                "names a relationship reaching {}, and {addressed}",
-                if navigation.to_many() { "many" } else { "one" }
+                "names a relationship reaching {}, and the operation follows one reaching {}",
+                if navigation.to_many() { "many" } else { "one" },
+                if to_many { "many" } else { "one" },
             )));
         }
-        Ok((navigations, navigation, relationship.target()))
+        Ok((walked.navigations, navigation, relationship.target()))
     }
 }
 
@@ -563,24 +620,118 @@ impl Path {
     }
 }
 
-/// What a path follows from the scope it is read in.
-struct Walked<'m, 'p> {
+/// What a path names from the scope it is read in: the to-one
+/// relationships it follows, the entity they reach, the field of that
+/// entity it reads, none where it reads the element its scope binds, the
+/// names it follows into that field's or element's document, and what it
+/// ends on.
+struct Walked<'m> {
     navigations: Vec<RelationshipNavigation>,
     entity: EntityMetadata<'m>,
-    last: &'p str,
+    field: Option<FieldPosition>,
+    path: Vec<Box<str>>,
+    ending: Ending<'m>,
 }
 
-/// The field an operation reads: the field of the entity its to-one
-/// navigations reach from the operation's scope, at `position`.
-pub(crate) struct Subject<'m> {
-    pub(crate) navigations: Vec<RelationshipNavigation>,
-    pub(crate) entity: EntityMetadata<'m>,
-    pub(crate) position: FieldPosition,
+/// What a path has reached.
+#[derive(Clone, Copy)]
+enum Ending<'m> {
+    /// The entity it starts from, before its first field.
+    Entity,
+    Relationship(RelationshipMetadata<'m>),
+    /// A scalar, or with `many` a scalar collection, which is never null.
+    Scalar {
+        neutral_type: NeutralType,
+        nullable: bool,
+        many: bool,
+    },
+    /// A single value object, of this shape.
+    Document(&'m DocumentShape),
+    /// A `many` value object, whose elements are of this shape.
+    Documents(&'m DocumentShape),
+}
+
+impl<'m> Ending<'m> {
+    fn of(field: &'m FieldShape) -> Self {
+        match field.form() {
+            FieldForm::Scalar(neutral_type) => Self::Scalar {
+                neutral_type: *neutral_type,
+                nullable: field.nullable(),
+                many: false,
+            },
+            FieldForm::Scalars(neutral_type) => Self::Scalar {
+                neutral_type: *neutral_type,
+                nullable: false,
+                many: true,
+            },
+            FieldForm::Document(document) => Self::Document(document),
+            FieldForm::Documents(document) => Self::Documents(document),
+        }
+    }
+}
+
+impl Walked<'_> {
+    /// Where the path reads, from the row its navigations reach or the
+    /// element its scope binds.
+    fn place(self) -> Place {
+        let source = match self.field {
+            Some(position) => Source::Field(Field {
+                reach: reach(self.navigations),
+                owner: self.entity.id(),
+                position,
+            }),
+            None => Source::Element,
+        };
+        Place {
+            source,
+            path: self.path.into(),
+        }
+    }
+}
+
+/// The shape of `entity`'s `field`, as a concrete at or below it stores it.
+fn field_shape(entity: EntityMetadata<'_>, field: FieldPosition) -> Option<&FieldShape> {
+    let name = entity.field_at(field).name();
+    entity.concretes().find_map(|concrete| {
+        let mapping = concrete.mapping()?;
+        Some(mapping.shape(concrete.any_field_named(name)?))
+    })
+}
+
+/// The scalar an operation reads, and the declared type it reads it in.
+pub(crate) struct Addressed<'m> {
+    pub(crate) neutral_type: NeutralType,
+    walked: Walked<'m>,
+}
+
+impl<'m> Addressed<'m> {
+    /// The attribute of the entity it reads, where it reads one of its own
+    /// rows' attributes rather than a value object's field or an element.
+    pub(crate) fn attribute(&self) -> Option<(EntityMetadata<'m>, FieldPosition)> {
+        let field = self.walked.field.filter(|_| self.walked.path.is_empty())?;
+        self.walked
+            .entity
+            .attribute_at(field)
+            .map(|_| (self.walked.entity, field))
+    }
+
+    /// Whether it reads through a relationship.
+    pub(crate) fn navigates(&self) -> bool {
+        !self.walked.navigations.is_empty()
+    }
+
+    fn subject(self) -> Subject {
+        Subject {
+            neutral_type: self.neutral_type,
+            place: self.walked.place(),
+        }
+    }
 }
 
 /// Where a predicate's operations read: the active position, whether that
-/// is the queried position or a scope a quantifier or a match binds, and
-/// the concretes it selects.
+/// is the queried position or a scope a quantifier or a match binds, the
+/// concretes it selects, and the element a quantifier over a collection a
+/// document holds binds, where it binds one.
 #[derive(Clone)]
 pub(crate) struct PredicateScope<'m> {
     /// The entity whose fields the scope's paths name: the most specific
@@ -588,6 +739,16 @@ pub(crate) struct PredicateScope<'m> {
     entity: EntityMetadata<'m>,
     concretes: Arc<[EntityId]>,
     queried: bool,
+    element: Option<Element<'m>>,
+}
+
+/// The element a quantifier over a document's collection binds.
+#[derive(Clone, Copy)]
+enum Element<'m> {
+    /// A value object of this shape.
+    Object(&'m DocumentShape),
+    /// A scalar of this type.
+    Scalar(NeutralType),
 }
 
 impl<'m> PredicateScope<'m> {
@@ -597,6 +758,7 @@ impl<'m> PredicateScope<'m> {
             entity: covering(entity, &concretes),
             concretes,
             queried: true,
+            element: None,
         }
     }
 
@@ -607,6 +769,7 @@ impl<'m> PredicateScope<'m> {
             entity: covering(entity, &concretes),
             concretes,
             queried: false,
+            element: None,
         }
     }
 
@@ -619,12 +782,23 @@ impl<'m> PredicateScope<'m> {
         )
     }
 
+    /// The scope a quantifier over a document's collection binds to each of
+    /// its elements, inside this one.
+    fn binding(&self, element: Element<'m>) -> Self {
+        Self {
+            queried: false,
+            element: Some(element),
+            ..self.clone()
+        }
+    }
+
     /// The same scope, narrowed to `concretes`.
     fn narrowed(&self, concretes: Arc<[EntityId]>) -> Self {
         Self {
             entity: covering(self.entity, &concretes),
             concretes,
             queried: self.queried,
+            element: self.element,
         }
     }
 
@@ -708,15 +882,9 @@ pub enum Operand {
 }
 
 impl Operand {
-    /// The value the operand gives the field at `field`, which `subject`
-    /// names.
-    fn value(
-        self,
-        entity: EntityMetadata<'_>,
-        field: FieldPosition,
-        subject: &Path,
-    ) -> Result<Value, Error> {
-        let declared = entity.field(field).neutral_type();
+    /// The value the operand gives a field of `declared` type, which
+    /// `subject` names.
+    fn value(self, declared: NeutralType, subject: &Path) -> Result<Value, Error> {
         match self {
             Self::Managed(value) => {
                 let float = matches!(value, Value::Float32(_) | Value::Float64(_));
@@ -760,12 +928,13 @@ impl Operand {
 }
 
 /// A predicate resolved at one scope's row, as its statement reads it: the
-/// to-one relationships its scope joins and shares, then the predicate's
-/// shape. It holds what the statement's text depends on and no operand
-/// value.
+/// to-one relationships its scope joins and shares, the quantifiers it
+/// evaluates once per row of a join's target, then the predicate's shape.
+/// It holds what the statement's text depends on and no operand value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct JoinedPredicate {
     pub(crate) joins: Arc<[Join]>,
+    pub(crate) results: Arc<[OwnerResults]>,
     pub(crate) predicate: PredicateShape,
 }
 
@@ -774,6 +943,7 @@ impl JoinedPredicate {
     pub(crate) fn unjoined(predicate: PredicateShape) -> Self {
         Self {
             joins: Arc::new([]),
+            results: Arc::new([]),
             predicate,
         }
     }
@@ -786,6 +956,25 @@ pub(crate) struct Join {
     /// The earlier join it continues from, or the scope's own row.
     pub(crate) from: Option<usize>,
     pub(crate) navigation: RelationshipNavigation,
+}
+
+/// The quantifiers over collections a join's target holds that a scope
+/// evaluates once per row of the target's table rather than once per row
+/// of the scope: each is evaluated at the target's row, and the scope reads
+/// its result.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct OwnerResults {
+    /// The join whose target holds the collections.
+    pub(crate) join: usize,
+    pub(crate) cells: Arc<[OwnerCell]>,
+}
+
+/// One quantifier an owner's results evaluate: the quantifier, read at the
+/// owner's row, and the place of its first operand among its scope's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct OwnerCell {
+    pub(crate) operand: usize,
+    pub(crate) quantifier: PredicateShape,
 }
 
 /// How an operation reaches the row it reads from its scope's row.
@@ -807,10 +996,66 @@ pub(crate) enum Reach {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Field {
     pub(crate) reach: Reach,
-    /// The entity whose attributes `position` indexes: the reached row's
+    /// The entity whose fields `position` indexes: the reached row's
     /// position, or an entity covering every concrete it selects.
     pub(crate) owner: EntityId,
     pub(crate) position: FieldPosition,
+}
+
+/// Where an operation reads its value, or a quantifier its collection: a
+/// field of the row it reaches or the element its quantifier binds, then
+/// the names it follows into the document there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Place {
+    pub(crate) source: Source,
+    pub(crate) path: Arc<[Box<str>]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Source {
+    Field(Field),
+    /// The element the innermost quantifier enclosing the operation binds.
+    Element,
+}
+
+impl Place {
+    /// The field it reads of the row it reaches; none for an element.
+    pub(crate) fn field(&self) -> Option<&Field> {
+        match &self.source {
+            Source::Field(field) => Some(field),
+            Source::Element => None,
+        }
+    }
+
+    /// Whether it reads a value a document holds: a value object's field,
+    /// an element's, or a field a row's shared document holds, of the entity
+    /// `entity` finds by its identifier.
+    pub(crate) fn resident<'m>(&self, entity: impl FnOnce(EntityId) -> EntityMetadata<'m>) -> bool {
+        match &self.source {
+            _ if !self.path.is_empty() => true,
+            Source::Element => true,
+            Source::Field(field) => entity(field.owner)
+                .concretes()
+                .filter_map(|concrete| concrete.mapping())
+                .any(|mapping| mapping.resident(field.position).is_some()),
+        }
+    }
+}
+
+impl Subject {
+    /// Whether reading it converts a document's stored text to its declared
+    /// type, which fails where the text spells no value of it.
+    pub(crate) fn converts<'m>(&self, entity: impl FnOnce(EntityId) -> EntityMetadata<'m>) -> bool {
+        !orders_as_text(self.neutral_type) && self.place.resident(entity)
+    }
+}
+
+/// The scalar an operation reads: the value at `place`, of its declared
+/// type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Subject {
+    pub(crate) place: Place,
+    pub(crate) neutral_type: NeutralType,
 }
 
 /// What a resolved predicate's SQL depends on: its nodes, the fields they
@@ -818,28 +1063,28 @@ pub(crate) struct Field {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum PredicateShape {
     Constant(bool),
-    Compare(Comparison, Field),
+    Compare(Comparison, Subject),
     /// Two binds: the lower bound, then the upper.
-    Between(Field),
+    Between(Subject),
     NullCheck {
-        field: Field,
+        subject: Subject,
         is_null: bool,
     },
     /// One pattern bind, then the escape character's where `escaped`.
     Match {
-        field: Field,
+        subject: Subject,
         negated: bool,
         case_insensitive: bool,
         escaped: bool,
     },
     /// One array bind of the operands.
     Membership {
-        field: Field,
+        subject: Subject,
         negated: bool,
     },
     /// A membership of no operands, which binds nothing.
     EmptyMembership {
-        field: Field,
+        subject: Subject,
         negated: bool,
     },
     And(Arc<[PredicateShape]>),
@@ -858,6 +1103,17 @@ pub(crate) enum PredicateShape {
         candidates: Option<Arc<[EntityId]>>,
         condition: Option<Arc<JoinedPredicate>>,
     },
+    /// A quantifier over the collection a document holds at `collection`,
+    /// whose condition reads each element. Where `contained`, an `any` or a
+    /// `none` whose condition is equalities alone, each of a different
+    /// field of the element, it binds one document instead, the element
+    /// they describe, and tests whether the collection contains it.
+    Elements {
+        quantifier: Quantifier,
+        collection: Place,
+        condition: Option<Arc<PredicateShape>>,
+        contained: bool,
+    },
     /// A presence test of the to-one relationship `navigation` of the row
     /// `reach` reaches, read from the scope's join of that target where
     /// `joined` names one.
@@ -867,6 +1123,21 @@ pub(crate) enum PredicateShape {
         condition: Option<Arc<JoinedPredicate>>,
         negated: bool,
         joined: Option<usize>,
+    },
+    /// A presence test, or with `negated` an absence test, of the single
+    /// value object at `place`: one binding the document kind it tests for.
+    Occupied {
+        place: Place,
+        negated: bool,
+    },
+    /// The result of the quantifier `quantifier` its scope's owner results
+    /// at `results` evaluate in their cell at `cell`, which binds `operands`
+    /// where the owner results are written.
+    OwnerResult {
+        results: usize,
+        cell: usize,
+        quantifier: Quantifier,
+        operands: usize,
     },
     /// The scope's row is one of `concretes`, and `operand` holds of it.
     Narrow {
@@ -884,6 +1155,36 @@ pub(crate) enum PredicateShape {
     },
 }
 
+impl PredicateShape {
+    /// How many operands it binds, each where its text writes it.
+    pub(crate) fn operands(&self) -> usize {
+        match self {
+            Self::Constant(_)
+            | Self::NullCheck { .. }
+            | Self::EmptyMembership { .. }
+            | Self::Occupied { .. } => 0,
+            Self::Compare(..)
+            | Self::Membership { .. }
+            | Self::Elements {
+                contained: true, ..
+            } => 1,
+            Self::Between(_) => 2,
+            Self::Match { escaped, .. } => 1 + usize::from(*escaped),
+            Self::And(operands) | Self::Or(operands) => operands.iter().map(Self::operands).sum(),
+            Self::Not(operand) | Self::Group(operand) | Self::Narrow { operand, .. } => {
+                operand.operands()
+            }
+            Self::Elements { condition, .. } => condition.as_ref().map_or(0, |c| c.operands()),
+            Self::OwnerResult { operands, .. } => *operands,
+            Self::Quantified { condition, .. }
+            | Self::Presence { condition, .. }
+            | Self::TargetNarrow { condition, .. } => condition
+                .as_ref()
+                .map_or(0, |condition| condition.predicate.operands()),
+        }
+    }
+}
+
 /// The character an affix pattern escapes its literal text's wildcards
 /// with, which the statement binds beside it.
 pub(crate) const ESCAPE: &str = "\\";
@@ -895,20 +1196,32 @@ pub(crate) struct Resolution {
     pub(crate) binds: Vec<OperandValue>,
 }
 
-/// What one of a predicate's placeholders binds: a value, or the elements
-/// of an array, whose type the placeholder's cast spells.
+/// What one of a predicate's placeholders binds: a value, the elements of
+/// an array, whose type the placeholder's cast spells, or the element a
+/// containment's document describes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum OperandValue {
     Scalar(Value),
     Array(Vec<Value>),
+    /// The one element of a collection a containment binds, by its leaves.
+    Element(Box<[Leaf]>),
+}
+
+/// One value an element holds: its path into the element, empty for a
+/// scalar element, and the value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Leaf {
+    pub(crate) path: Arc<[Box<str>]>,
+    pub(crate) value: Value,
 }
 
 impl OperandValue {
-    /// The values bound: the one, or the array's.
+    /// The values bound: the one, or the array's; none for an element.
     pub(crate) fn values(&self) -> &[Value] {
         match self {
             Self::Scalar(value) => std::slice::from_ref(value),
             Self::Array(values) => values,
+            Self::Element(_) => &[],
         }
     }
 }
@@ -922,15 +1235,6 @@ fn reach(navigations: Vec<RelationshipNavigation>) -> Reach {
             from: None,
             navigations: navigations.into(),
         }
-    }
-}
-
-/// The field `subject` addresses, from the row its navigations lead to.
-fn field_of(subject: Subject<'_>) -> Field {
-    Field {
-        reach: reach(subject.navigations),
-        owner: subject.entity.id(),
-        position: subject.position,
     }
 }
 
@@ -949,19 +1253,19 @@ impl Predicate {
                 subject,
                 operand,
             } => {
-                let field = subject.subject_at(position, Reading::Value)?;
-                let value = operand.value(field.entity, field.position, &subject)?;
+                let addressed = subject.subject_at(position, Reading::Value)?;
+                let value = operand.value(addressed.neutral_type, &subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
-                PredicateShape::Compare(operator, field_of(field))
+                PredicateShape::Compare(operator, addressed.subject())
             }
             Self::Between {
                 subject,
                 lower,
                 upper,
             } => {
-                let field = subject.subject_at(position, Reading::Value)?;
-                let lower = lower.value(field.entity, field.position, &subject)?;
-                let upper = upper.value(field.entity, field.position, &subject)?;
+                let addressed = subject.subject_at(position, Reading::Value)?;
+                let lower = lower.value(addressed.neutral_type, &subject)?;
+                let upper = upper.value(addressed.neutral_type, &subject)?;
                 if lower.ordering(&upper) == Some(Ordering::Greater) {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -972,10 +1276,10 @@ impl Predicate {
                 resolution
                     .binds
                     .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
-                PredicateShape::Between(field_of(field))
+                PredicateShape::Between(addressed.subject())
             }
             Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
-                field: field_of(subject.subject_at(position, Reading::Nullness)?),
+                subject: subject.subject_at(position, Reading::Nullness)?.subject(),
                 is_null,
             },
             Self::Match {
@@ -984,7 +1288,7 @@ impl Predicate {
                 pattern,
                 case_insensitive,
             } => {
-                let field = subject.subject_at(position, Reading::Text)?;
+                let addressed = subject.subject_at(position, Reading::Text)?;
                 let (pattern, escaped) = bound_pattern(operator, &pattern);
                 resolution
                     .binds
@@ -995,7 +1299,7 @@ impl Predicate {
                         .push(OperandValue::Scalar(Value::String(ESCAPE.to_owned())));
                 }
                 PredicateShape::Match {
-                    field: field_of(field),
+                    subject: addressed.subject(),
                     negated: operator == StringMatch::NotLike,
                     case_insensitive,
                     escaped,
@@ -1018,14 +1322,14 @@ impl Predicate {
             }
             Self::Quantified {
                 quantifier,
-                relationship,
+                path,
                 condition,
-            } => quantified(quantifier, &relationship, condition, position, resolution)?,
+            } => quantified(quantifier, &path, condition, position, resolution)?,
             Self::Presence {
-                relationship,
+                path,
                 condition,
                 negated,
-            } => presence(&relationship, condition, negated, position, resolution)?,
+            } => presence(&path, condition, negated, position, resolution)?,
             Self::Narrow {
                 path,
                 selection,
@@ -1045,6 +1349,14 @@ fn narrow(
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let Some(path) = path else {
+        if position.element.is_some() {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "predicate-subject-outside-scope",
+                "a narrowing without a path narrows an entity, and the element a quantifier \
+                 binds is none",
+            ));
+        }
         let narrowing = if position.queried {
             Narrowing::Position
         } else {
@@ -1077,17 +1389,98 @@ fn narrow(
     })
 }
 
-/// A quantifier over the to-many relationship `relationship` names. An
-/// `any` or a `none` whose whole condition narrows the element ranges over
-/// the concretes that narrowing selects alone, and tests its operand.
+/// A quantifier over the collection `path` names: a to-many relationship,
+/// or a collection a document holds.
 fn quantified(
     quantifier: Quantifier,
-    relationship: &Path,
+    path: &Path,
     condition: Option<Box<Predicate>>,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let (navigations, navigation, target) = relationship.relationship(position, true)?;
+    let walked = path.walk(position)?;
+    let element = match walked.ending {
+        Ending::Relationship(_) => {
+            return related(quantifier, path, condition, position, resolution);
+        }
+        Ending::Scalar {
+            neutral_type,
+            many: true,
+            ..
+        } => Element::Scalar(neutral_type),
+        Ending::Documents(shape) => Element::Object(shape),
+        Ending::Entity | Ending::Scalar { .. } | Ending::Document(_) => {
+            return Err(path.mismatched("names no collection, which a quantifier ranges over"));
+        }
+    };
+    // `all` always states its condition; the bare one asks nothing of an element.
+    let condition = condition
+        .or_else(|| (quantifier == Quantifier::All).then(|| Box::new(Predicate::Constant(true))));
+    let scope = position.binding(element);
+    let mut own = Resolution::default();
+    let condition = condition
+        .map(|condition| condition.resolve(&scope, &mut own))
+        .transpose()?;
+    let candidate = (quantifier != Quantifier::All)
+        .then(|| condition.as_ref().and_then(|c| candidate(c, &own.binds)))
+        .flatten();
+    let contained = candidate.is_some();
+    match candidate {
+        Some(candidate) => resolution.binds.push(OperandValue::Element(candidate)),
+        None => resolution.binds.extend(own.binds),
+    }
+    Ok(PredicateShape::Elements {
+        quantifier,
+        collection: walked.place(),
+        condition: condition.map(Arc::new),
+        contained,
+    })
+}
+
+/// The element `condition`, resolved over an element with `binds` its
+/// operands, describes where it is equalities alone, each of a different
+/// field of the element, or of a scalar element itself: the one element a
+/// collection contains exactly where one of its elements makes `condition`
+/// true.
+fn candidate(condition: &PredicateShape, binds: &[OperandValue]) -> Option<Box<[Leaf]>> {
+    let equalities = match condition {
+        PredicateShape::Compare(..) => std::slice::from_ref(condition),
+        PredicateShape::And(operands) => operands,
+        _ => return None,
+    };
+    let leaves: Box<[Leaf]> = equalities
+        .iter()
+        .zip(binds)
+        .map(|(equality, bind)| match (equality, bind) {
+            (PredicateShape::Compare(Comparison::Eq, subject), OperandValue::Scalar(value))
+                if subject.place.source == Source::Element =>
+            {
+                Some(Leaf {
+                    path: Arc::clone(&subject.place.path),
+                    value: value.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let distinct = leaves
+        .iter()
+        .enumerate()
+        .all(|(at, leaf)| leaves[..at].iter().all(|earlier| earlier.path != leaf.path));
+    (distinct && leaves.len() == binds.len()).then_some(leaves)
+}
+
+/// A quantifier over the to-many relationship `path` names. An `any` or a
+/// `none` whose whole condition narrows the element ranges over the
+/// concretes that narrowing selects alone, and tests its operand.
+fn related(
+    quantifier: Quantifier,
+    path: &Path,
+    condition: Option<Box<Predicate>>,
+    position: &PredicateScope<'_>,
+    resolution: &mut Resolution,
+) -> Result<PredicateShape, Error> {
+    let (navigations, navigation, target) = path.relationship(position, true)?;
     let reach = reach(navigations);
     if quantifier != Quantifier::All
         && let Some(narrow) = condition.as_deref()
@@ -1137,33 +1530,56 @@ fn membership(
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let field = subject.subject_at(position, Reading::Value)?;
+    let addressed = subject.subject_at(position, Reading::Value)?;
     if operands.is_empty() {
         return Ok(PredicateShape::EmptyMembership {
-            field: field_of(field),
+            subject: addressed.subject(),
             negated,
         });
     }
     let values = operands
         .into_iter()
-        .map(|operand| operand.value(field.entity, field.position, subject))
+        .map(|operand| operand.value(addressed.neutral_type, subject))
         .collect::<Result<_, _>>()?;
     resolution.binds.push(OperandValue::Array(values));
     Ok(PredicateShape::Membership {
-        field: field_of(field),
+        subject: addressed.subject(),
         negated,
     })
 }
 
-/// A presence test of the to-one relationship `relationship` names.
+/// A presence test of the single value object or the to-one relationship
+/// `path` names.
 fn presence(
-    relationship: &Path,
+    path: &Path,
     condition: Option<Box<Predicate>>,
     negated: bool,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let (navigations, navigation, target) = relationship.relationship(position, false)?;
+    let walked = path.walk(position)?;
+    match walked.ending {
+        Ending::Relationship(_) => {}
+        Ending::Document(_) if condition.is_some() => {
+            return Err(path.mismatched(
+                "names a value object, whose presence states no condition, and a match reads \
+                 a related entity",
+            ));
+        }
+        Ending::Document(_) => {
+            return Ok(PredicateShape::Occupied {
+                place: walked.place(),
+                negated,
+            });
+        }
+        Ending::Entity | Ending::Scalar { .. } | Ending::Documents(_) => {
+            return Err(path.mismatched(
+                "names neither a single value object nor a to-one relationship, which a \
+                 presence test reads",
+            ));
+        }
+    }
+    let (navigations, navigation, target) = path.relationship(position, false)?;
     Ok(PredicateShape::Presence {
         reach: reach(navigations),
         navigation,

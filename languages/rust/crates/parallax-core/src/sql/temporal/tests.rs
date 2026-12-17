@@ -780,7 +780,7 @@ fn a_relationship_test_reads_its_target_at_the_root_s_coordinates_after_its_cond
         query(
             Predicate::Quantified {
                 quantifier: Quantifier::Any,
-                relationship: Path::parse("Policy.coverages").unwrap(),
+                path: Path::parse("Policy.coverages").unwrap(),
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::GreaterThanEquals,
                     subject: Path::field("amount"),
