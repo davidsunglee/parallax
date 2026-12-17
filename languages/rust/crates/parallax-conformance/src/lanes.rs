@@ -5,6 +5,7 @@
 
 mod clock;
 mod conflict;
+mod fixtures;
 mod given;
 mod options;
 mod reads;
@@ -20,7 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
-    Cardinality, ColumnTier, Database, DomainModel, EntityMetadata, InheritanceMetadata, Readable,
+    Cardinality, Column, ColumnType, Database, DomainModel, EntityMetadata, Readable,
     RelationshipKind, RelationshipMetadata, ScopedDatabase, Value, WireQuery,
 };
 use parallax_core::{Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
@@ -314,7 +315,8 @@ fn query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
 }
 
 /// Every row of the table at `reference`, which `owner` owns, read back over
-/// the control connection and keyed by each of its columns.
+/// the control connection and keyed by each of its columns, a structured
+/// column's by the JSON its document holds.
 async fn table_rows(
     database: &TestDatabase,
     owner: EntityMetadata<'_>,
@@ -323,40 +325,38 @@ async fn table_rows(
     let table = owner
         .owned_table()
         .ok_or_else(|| format!("{} owns no table", owner.identity()))?;
-    let columns: Vec<(String, parallax::NeutralType)> = table
-        .columns()
-        .iter()
-        .map(|column| match column.data_type() {
-            parallax::ColumnType::Scalar { neutral_type, .. } => {
-                Ok((column.name().to_owned(), neutral_type))
-            }
-            parallax::ColumnType::Document => Err(format!(
-                "{reference}.{} holds a document, which no table state reads",
-                column.name()
-            )),
-        })
-        .collect::<Result<_, _>>()?;
+    let quote = |column: &str| parallax_postgres::DIALECT.quote(column).into_owned();
     let select = format!(
         "select {} from {reference}",
-        columns
+        table
+            .columns()
             .iter()
-            .map(|(column, declared)| {
-                wire::stored_text(*declared, &parallax_postgres::DIALECT.quote(column))
+            .map(|column| match column.data_type() {
+                ColumnType::Scalar { neutral_type, .. } => {
+                    wire::stored_text(neutral_type, &quote(column.name()))
+                }
+                ColumnType::Document => format!("{}::text", quote(column.name())),
             })
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let cell = |(column, declared): &(String, parallax::NeutralType), text: Option<String>| {
-        wire::stored(*declared, text.as_deref())
-            .map(|literal| (column.clone(), literal))
-            .ok_or_else(|| format!("{reference}.{column} holds an unreadable value"))
+    let cell = |column: &Column, text: Option<String>| {
+        let read = match column.data_type() {
+            ColumnType::Scalar { neutral_type, .. } => wire::stored(neutral_type, text.as_deref()),
+            ColumnType::Document => text
+                .as_deref()
+                .map_or(Some(JsonValue::Null), |text| parse_json(text).ok()),
+        };
+        read.map(|literal| (column.name().to_owned(), literal))
+            .ok_or_else(|| format!("{reference}.{} holds an unreadable value", column.name()))
     };
     database
         .query(&select)
         .await
         .into_iter()
         .map(|cells| {
-            columns
+            table
+                .columns()
                 .iter()
                 .zip(cells)
                 .map(|(column, text)| cell(column, text))
@@ -418,7 +418,10 @@ async fn provisioned(
     database.create_tables(&setup.model, binding.clone()).await;
     if loads_fixtures(case) {
         let fixtures = corpus::fixtures(root, &setup.path)?;
-        seed(&database, &setup.model, &setup.resolved, &fixtures).await?;
+        fixtures::seed(&database, &setup.model, &setup.resolved, &fixtures).await?;
+    }
+    if let Some(entries) = case.given().get("corrupt") {
+        fixtures::corrupt(&database, (&setup.model, &setup.resolved), entries).await?;
     }
     Ok((database, model, binding, resolved))
 }
@@ -669,83 +672,6 @@ fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
                 ..
             }
         ),
-    }
-}
-
-/// Loads `fixtures` over the control connection: each row's cells resolved
-/// through its entity's attributes and inserted, in table order, into the
-/// table the binding places its entity's rows in, a shared table's tag
-/// column holding the entity's tag.
-async fn seed(
-    database: &TestDatabase,
-    model: &DomainModel,
-    resolved: &ResolvedBinding,
-    fixtures: &Mapping,
-) -> Result<(), Unassembled> {
-    let quote = |identifier: &str| parallax_postgres::DIALECT.quote(identifier).into_owned();
-    for (name, rows) in fixtures.iter() {
-        let entity = corpus::entity(model, name)?;
-        let mapping = entity
-            .mapping()
-            .ok_or_else(|| format!("{name} stores no rows a fixture could load"))?;
-        let table = resolved
-            .table(model.entity_by_id(mapping.table().mapping_owner()))
-            .ok_or_else(|| format!("{name} owns no table its rows could load into"))?;
-        let tag = match entity.inheritance() {
-            Some(InheritanceMetadata::ConcreteSubtype {
-                tag_value: Some(tag),
-                ..
-            }) => mapping
-                .table()
-                .columns()
-                .iter()
-                .find(|column| column.tier() == ColumnTier::Discriminator)
-                .map(|column| {
-                    (
-                        quote(column.name()),
-                        sql_literal(&wire::Cell::Value(parallax::Value::from(tag))),
-                    )
-                }),
-            _ => None,
-        };
-        let JsonValue::Sequence(rows) = rows else {
-            return Err(format!("the fixtures of {name} are not a list"));
-        };
-        for row in rows {
-            let JsonValue::Mapping(row) = row else {
-                return Err(format!("a fixture row of {name} is not a mapping"));
-            };
-            let cells = writes::values(entity, row)?
-                .into_iter()
-                .map(|(attribute, cell)| (quote(attribute.column()), sql_literal(&cell)))
-                .chain(tag.clone());
-            let (columns, values): (Vec<String>, Vec<String>) = cells.unzip();
-            database
-                .query(&format!(
-                    "insert into {} ({}) values ({})",
-                    table.sql_reference(),
-                    columns.join(", "),
-                    values.join(", ")
-                ))
-                .await;
-        }
-    }
-    Ok(())
-}
-
-/// `cell` as a SQL literal the server reads into the column it is
-/// inserted into, an open axis end as `'infinity'`.
-fn sql_literal(cell: &wire::Cell) -> String {
-    match cell.literal() {
-        JsonValue::Null => "null".to_owned(),
-        JsonValue::Bool(boolean) => boolean.to_string(),
-        JsonValue::Integer(integer) => integer.to_string(),
-        JsonValue::Float(float) => float.to_string(),
-        JsonValue::String(text) => match cell {
-            wire::Cell::Value(parallax::Value::Bytes(_)) => format!("'\\x{text}'"),
-            _ => format!("'{}'", text.replace('\'', "''")),
-        },
-        JsonValue::Sequence(_) | JsonValue::Mapping(_) => unreachable!(),
     }
 }
 
