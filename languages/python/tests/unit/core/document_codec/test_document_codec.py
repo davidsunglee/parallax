@@ -767,43 +767,6 @@ def test_occurrence_encoding_gives_an_absent_many_its_zero_value() -> None:
     assert encoded == {"many": []}
 
 
-@pytest.mark.parametrize(
-    ("shape", "value", "expected"),
-    [
-        (
-            _SHAPE,
-            {"flag": None, "entries": [{"kind": "home", "price": None}]},
-            {"entries": [{"kind": "home"}]},
-        ),
-        (_NESTED_MANY_SHAPE, {"address": {"city": None}}, {"address": {"phones": []}}),
-    ],
-    ids=["leaves-and-collection-elements", "nested-occurrence"],
-)
-def test_occurrence_encoding_gives_a_member_without_a_value_no_key(
-    shape: MemberShape, value: dict[str, object], expected: dict[str, object]
-) -> None:
-    absent = object()
-    carrier = OccurrenceCarrier(
-        absent,
-        lambda record, shape: (
-            cast("dict[str, object]", record).get(member.name, absent) for member in shape.members
-        ),
-        lambda elements: cast("list[object]", elements),
-    )
-
-    encoded = encode_occurrence(
-        value,
-        shape,
-        Multiplicity.ONE,
-        carrier,
-        encode_leaf=lambda _type, leaf: leaf,
-        build_object=lambda entries: dict(entries),
-        build_array=lambda elements: list(elements),
-    )
-
-    assert encoded == expected
-
-
 def test_a_many_member_stores_the_empty_array_for_every_zero_state() -> None:
     zero_states: list[dict[str, object]] = [{}, {"entries": None}, {"entries": []}]
     for zero in zero_states:

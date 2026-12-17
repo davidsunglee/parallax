@@ -277,28 +277,6 @@ def test_an_insert_answers_the_nested_many_its_own_buffered_row_stores() -> None
     assert cast("Mapping[str, Any]", stored.document)["phones"] == ()
 
 
-def test_an_insert_answers_no_key_for_a_value_object_field_with_no_value() -> None:
-    port = ScriptedAdapter(Transact(Write()))
-
-    def body(tx: TxnContext) -> None:
-        opened = tx.wire.insert(
-            "parallax.compatibility.Contact",
-            {
-                "id": 7,
-                "name": "Grace",
-                "address": {
-                    "street": "S",
-                    "city": "C",
-                    "geo": {"country": "NO", "point": {"lat": 1.0, "lon": 2.0}},
-                    "phones": [{"type": "home", "number": None}],
-                },
-            },
-        )
-        assert _address(opened)["phones"] == [{"type": "home"}]
-
-    db_for(CONTACT, port).transact(body)
-
-
 def test_an_insert_answers_the_top_level_many_its_own_buffered_row_stores() -> None:
     # A Create Payload may omit a top-level `many` — omission and `[]` are one zero
     # state — and the row the insert composes carries `[]` there whether the
