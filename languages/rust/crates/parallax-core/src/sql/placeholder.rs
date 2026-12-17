@@ -2,10 +2,12 @@
 //! writes it, and the one loop that resolves them against what the
 //! statement's submitter supplies.
 
+use crate::document_codec::{candidate, extracted};
 use crate::model::{FieldPosition, TemporalDimension};
 use crate::neutral_type::NeutralType;
 use crate::object_query::TemporalSelection;
 use crate::port::{Bind, NativeCell};
+use crate::predicate::OperandValue;
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalBound;
 use crate::value::{FetchedCell, Value};
@@ -43,6 +45,9 @@ pub(crate) enum ReadInput {
     /// The predicate's operand at this index, as resolving the query formed
     /// it: one for each placeholder its text writes, in text order.
     Operand(usize),
+    /// The same operand as an operation reading a document's stored leaf
+    /// of its type compares it.
+    Extracted(usize),
     /// How many roots the statement reads: the cap, or a page's window.
     RowCount,
     /// How many roots an offset page passes over.
@@ -169,7 +174,9 @@ pub(crate) struct ReadInputs<'p> {
 impl InputSupplier<ReadInput> for ReadInputs<'_> {
     fn rows(&self, input: &ReadInput) -> usize {
         match *input {
-            ReadInput::Operand(operand) => self.plan.operands()[operand].values().len(),
+            ReadInput::Operand(operand) | ReadInput::Extracted(operand) => {
+                self.plan.operands()[operand].values().len()
+            }
             _ => self.parent_keys.len(),
         }
     }
@@ -178,6 +185,9 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
         let count = |count: u64| Value::Int64(i64::try_from(count).unwrap_or(i64::MAX));
         match *input {
             ReadInput::Operand(operand) => self.plan.operands()[operand].values()[row].clone(),
+            ReadInput::Extracted(operand) => {
+                extracted(&self.plan.operands()[operand].values()[row])
+            }
             ReadInput::RowCount => count(self.plan.root_rows()),
             ReadInput::Offset => count(self.plan.root_offset()),
             ReadInput::Prefix => count(
@@ -231,9 +241,22 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
         }
     }
 
-    /// A read binds no document.
-    fn document(&self, _: &ReadInput, _: usize) -> Option<String> {
-        None
+    /// A containment's candidate, the one document a read binds: an array
+    /// holding the element its operand describes.
+    fn document(&self, input: &ReadInput, _: usize) -> Option<String> {
+        match *input {
+            ReadInput::Operand(operand) => match &self.plan.operands()[operand] {
+                OperandValue::Element(leaves) => {
+                    let leaves: Vec<_> = leaves
+                        .iter()
+                        .map(|leaf| (&*leaf.path, &leaf.value))
+                        .collect();
+                    Some(candidate(&leaves))
+                }
+                OperandValue::Scalar(_) | OperandValue::Array(_) => None,
+            },
+            _ => None,
+        }
     }
 }
 

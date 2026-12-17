@@ -173,3 +173,46 @@ fn write_string(string: &str, text: &mut String) {
     }
     text.push('"');
 }
+
+/// The JSON array holding the one element `leaves` describe: each leaf's
+/// value, canonically spelled, at its path below the element, the leaves
+/// sharing a leading name nested in one object, in the order each name
+/// first appears; a leaf at the empty path is the element itself.
+pub(super) fn candidate(leaves: &[(&[Box<str>], &Value)]) -> String {
+    let mut text = String::from("[");
+    write_candidate(leaves, &mut text);
+    text.push(']');
+    text
+}
+
+fn write_candidate(leaves: &[(&[Box<str>], &Value)], text: &mut String) {
+    if let [(path, value)] = leaves
+        && path.is_empty()
+    {
+        write_leaf(value, text);
+        return;
+    }
+    text.push('{');
+    let mut names: Vec<&str> = Vec::new();
+    for (path, _) in leaves {
+        if let Some(name) = path.first()
+            && !names.contains(&name.as_ref())
+        {
+            names.push(name);
+        }
+    }
+    for (at, name) in names.into_iter().enumerate() {
+        if at > 0 {
+            text.push(',');
+        }
+        write_string(name, text);
+        text.push(':');
+        let below: Vec<(&[Box<str>], &Value)> = leaves
+            .iter()
+            .filter(|(path, _)| path.first().is_some_and(|first| first.as_ref() == name))
+            .map(|(path, value)| (&path[1..], *value))
+            .collect();
+        write_candidate(&below, text);
+    }
+    text.push('}');
+}

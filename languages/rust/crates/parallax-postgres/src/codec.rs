@@ -9,7 +9,7 @@ use parallax_core::{
     ResultSetRow, TemporalBound, Value,
 };
 use tokio_postgres::error::DbError;
-use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
+use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type, to_sql_checked};
 
 use crate::DIALECT;
 use binary::{Cell, Encoded};
@@ -102,7 +102,22 @@ impl ToSql for Parameter<'_> {
         true
     }
 
+    fn encode_format(&self, ty: &Type) -> Format {
+        match self {
+            Self::Scalar(Value::String(_)) if spelled(ty) => Format::Text,
+            _ => Format::Binary,
+        }
+    }
+
     to_sql_checked!();
+}
+
+/// Whether a text value bound to a parameter of `ty` is a constant the
+/// statement spells in the type's text input form, such as the empty
+/// document an absent collection reads as or the empty path a scalar
+/// element's text is read at, rather than a value of a text type.
+fn spelled(ty: &Type) -> bool {
+    *ty == Type::JSONB || matches!(ty.kind(), Kind::Array(_))
 }
 
 fn scalar(
@@ -118,6 +133,10 @@ fn scalar(
         Value::Float32(value) => value.to_sql_checked(ty, out),
         Value::Float64(value) => value.to_sql_checked(ty, out),
         Value::Numeric(value) => binary::put_numeric(value, ty, out),
+        Value::String(value) if spelled(ty) => {
+            out.extend_from_slice(value.as_bytes());
+            Ok(IsNull::No)
+        }
         Value::String(value) => value.to_sql_checked(ty, out),
         Value::Bytes(value) => value.to_sql_checked(ty, out),
         Value::Date(value) => binary::put_date(*value, ty, out),

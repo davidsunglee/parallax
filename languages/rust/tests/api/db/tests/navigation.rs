@@ -337,8 +337,7 @@ async fn a_path_the_model_refuses_fails_when_the_read_is_awaited() {
 }
 
 /// A purchase of a patron, a temporal entity holding a scalar collection
-/// and a value object, which no filter reaches into. Each refusal precedes
-/// any statement.
+/// and a value object. Each refusal precedes any statement.
 async fn purchases() -> (TestDatabase, ScopedDatabase) {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     let model = TypedModel::builder()
@@ -378,11 +377,11 @@ async fn a_path_continues_only_through_to_one_relationships_and_ends_on_what_its
             ),
             (
                 is_null("Purchase.patron.address.city"),
-                "entity-shape-unsupported",
+                "null-check-non-nullable-member",
             ),
             (
                 is_null("Purchase.patron.address"),
-                "entity-shape-unsupported",
+                "path-target-kind-mismatch",
             ),
             (is_null("Purchase.patron"), "path-target-kind-mismatch"),
             (is_null("Purchase.missing.note"), "path-unknown-member"),
@@ -390,18 +389,13 @@ async fn a_path_continues_only_through_to_one_relationships_and_ends_on_what_its
             (is_null("Purchase.patron.missing"), "path-unknown-member"),
             (any("Purchase.patron"), "path-target-kind-mismatch"),
             (any("Purchase.note"), "path-target-kind-mismatch"),
-            (any("Purchase.patron.tags"), "entity-shape-unsupported"),
-            (any("Purchase.patron.address"), "entity-shape-unsupported"),
+            (any("Purchase.patron.address"), "path-target-kind-mismatch"),
             (any("Purchase.patron.missing"), "path-unknown-member"),
             (
                 exists("Purchase.patron.purchases"),
                 "path-target-kind-mismatch",
             ),
             (exists("Purchase.patron.tags"), "path-target-kind-mismatch"),
-            (
-                exists("Purchase.patron.address"),
-                "entity-shape-unsupported",
-            ),
         ],
     )
     .await;

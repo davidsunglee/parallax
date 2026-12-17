@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use crate::model::EntityMetadata;
 use crate::object_query::{TemporalSelection, TemporalSelections};
-use crate::predicate::{Field, Join, JoinedPredicate, PredicateShape, Reach};
+use crate::predicate::{
+    Field, Join, JoinedPredicate, OwnerCell, OwnerResults, Place, PredicateShape, Reach, Source,
+    Subject,
+};
 use crate::relationship::RelationshipNavigation;
 use crate::temporal_read::axis_fields;
 
@@ -24,7 +27,9 @@ pub(crate) fn navigated(
 }
 
 /// One lexical scope's row under planning: the joins its operations share,
-/// in the order they are first demanded.
+/// in the order they are first demanded, the quantifiers it reads from each
+/// join's owner results, and how many operands the operations placed so far
+/// bind.
 struct Scope<'m> {
     entity: EntityMetadata<'m>,
     /// Whether the scope's own operations may share joins, and so may the
@@ -34,6 +39,8 @@ struct Scope<'m> {
     /// derives its own from.
     temporal: TemporalSelections<()>,
     joins: Vec<Join>,
+    results: Vec<(usize, Vec<OwnerCell>)>,
+    operands: usize,
 }
 
 impl<'m> Scope<'m> {
@@ -43,6 +50,8 @@ impl<'m> Scope<'m> {
             sharing,
             temporal,
             joins: Vec::new(),
+            results: Vec::new(),
+            operands: 0,
         }
     }
 
@@ -53,71 +62,95 @@ impl<'m> Scope<'m> {
         let condition = self.present(placed);
         JoinedPredicate {
             joins: self.joins.into(),
+            results: self
+                .results
+                .into_iter()
+                .map(|(join, cells)| OwnerResults {
+                    join,
+                    cells: cells.into(),
+                })
+                .collect(),
             predicate: condition,
         }
     }
 
+    /// `shape` with each operation placed, its operands counted where it
+    /// is placed.
     fn place(&mut self, shape: PredicateShape) -> PredicateShape {
-        use PredicateShape::{
-            And, Between, Compare, EmptyMembership, Group, Match, Membership, Narrow, Not,
-            NullCheck, Or, Presence, Quantified, TargetNarrow,
-        };
+        use PredicateShape::{And, Group, Narrow, Not, Or};
         match shape {
-            Compare(operator, field) => Compare(operator, self.field(field)),
-            Between(field) => Between(self.field(field)),
-            NullCheck { field, is_null } => NullCheck {
-                field: self.field(field),
-                is_null,
-            },
-            Match {
-                field,
-                negated,
-                case_insensitive,
-                escaped,
-            } => Match {
-                field: self.field(field),
-                negated,
-                case_insensitive,
-                escaped,
-            },
-            Membership { field, negated } => Membership {
-                field: self.field(field),
-                negated,
-            },
-            EmptyMembership { field, negated } => EmptyMembership {
-                field: self.field(field),
-                negated,
-            },
             And(operands) => And(operands.iter().cloned().map(|op| self.place(op)).collect()),
             Or(operands) => Or(operands.iter().cloned().map(|op| self.place(op)).collect()),
             Not(operand) => Not(Arc::new(self.place(operand.as_ref().clone()))),
             Group(operand) => Group(Arc::new(self.place(operand.as_ref().clone()))),
-            Quantified {
-                quantifier,
-                reach,
-                navigation,
-                candidates,
-                condition,
-            } => {
-                let reach = self.share(reach, condition.as_deref());
-                let sharing = self.sharing && at_row(&reach);
-                Quantified {
-                    quantifier,
-                    condition: condition.map(|condition| {
-                        Arc::new(
-                            Scope::new(self.target(navigation), sharing, self.temporal)
-                                .planned(condition.predicate.clone()),
-                        )
-                    }),
-                    reach,
-                    navigation,
-                    candidates,
-                }
-            }
             Narrow { concretes, operand } => Narrow {
                 concretes,
                 operand: Arc::new(self.place(operand.as_ref().clone())),
             },
+            operation => {
+                let operands = operation.operands();
+                let placed = self.operation(operation);
+                self.operands += operands;
+                placed
+            }
+        }
+    }
+
+    /// One operation placed, which reads no other operation of its scope.
+    fn operation(&mut self, shape: PredicateShape) -> PredicateShape {
+        use PredicateShape::{
+            Between, Compare, Elements, EmptyMembership, Match, Membership, NullCheck, Occupied,
+            Presence, Quantified, TargetNarrow,
+        };
+        match shape {
+            Compare(operator, subject) => Compare(operator, self.subject(subject)),
+            Between(subject) => Between(self.subject(subject)),
+            NullCheck { subject, is_null } => NullCheck {
+                subject: self.subject(subject),
+                is_null,
+            },
+            Match {
+                subject,
+                negated,
+                case_insensitive,
+                escaped,
+            } => Match {
+                subject: self.subject(subject),
+                negated,
+                case_insensitive,
+                escaped,
+            },
+            Membership { subject, negated } => Membership {
+                subject: self.subject(subject),
+                negated,
+            },
+            EmptyMembership { subject, negated } => EmptyMembership {
+                subject: self.subject(subject),
+                negated,
+            },
+            Occupied { place, negated } => Occupied {
+                place: self.located(place, true),
+                negated,
+            },
+            Elements {
+                quantifier,
+                collection,
+                condition,
+                contained,
+            } => {
+                let safe = condition
+                    .as_deref()
+                    .is_none_or(|condition| safe(condition, self.entity));
+                let collection = self.located(collection, safe);
+                let elements = Elements {
+                    quantifier,
+                    collection,
+                    condition,
+                    contained,
+                };
+                self.collected(elements)
+            }
+            quantified @ Quantified { .. } => self.quantified(quantified),
             TargetNarrow {
                 reach,
                 target,
@@ -148,7 +181,94 @@ impl<'m> Scope<'m> {
                 negated,
                 joined,
             },
-            constant @ PredicateShape::Constant(_) => constant,
+            shape => shape,
+        }
+    }
+
+    /// `quantified`, a relationship quantifier, its reach shared where it
+    /// can be, and its condition planned in a scope of the target's own.
+    fn quantified(&mut self, quantified: PredicateShape) -> PredicateShape {
+        let PredicateShape::Quantified {
+            quantifier,
+            reach,
+            navigation,
+            candidates,
+            condition,
+        } = quantified
+        else {
+            return quantified;
+        };
+        let reach = self.share(reach, condition.as_deref());
+        let sharing = self.sharing && at_row(&reach);
+        PredicateShape::Quantified {
+            quantifier,
+            condition: condition.map(|condition| {
+                Arc::new(
+                    Scope::new(self.target(navigation), sharing, self.temporal)
+                        .planned(condition.predicate.clone()),
+                )
+            }),
+            reach,
+            navigation,
+            candidates,
+        }
+    }
+
+    /// `elements`, read from its owner's results where its collection is a
+    /// joined target's own: evaluated there once per row of the target's
+    /// table, at that row, its first operand at the place the scope's
+    /// operands have reached.
+    fn collected(&mut self, elements: PredicateShape) -> PredicateShape {
+        let PredicateShape::Elements {
+            quantifier,
+            collection:
+                Place {
+                    source:
+                        Source::Field(Field {
+                            reach: Reach::Joined(join),
+                            owner,
+                            position,
+                        }),
+                    path,
+                },
+            condition,
+            contained,
+        } = elements
+        else {
+            return elements;
+        };
+        let operands = elements_operands(condition.as_deref(), contained);
+        let at_row = PredicateShape::Elements {
+            quantifier,
+            collection: Place {
+                source: Source::Field(Field {
+                    reach: Reach::Row,
+                    owner,
+                    position,
+                }),
+                path,
+            },
+            condition,
+            contained,
+        };
+        let results = self
+            .results
+            .iter()
+            .position(|(owner, _)| *owner == join)
+            .unwrap_or_else(|| {
+                self.results.push((join, Vec::new()));
+                self.results.len() - 1
+            });
+        let cells = &mut self.results[results].1;
+        cells.push(OwnerCell {
+            operand: self.operands,
+            quantifier: at_row,
+        });
+        PredicateShape::OwnerResult {
+            results,
+            cell: cells.len() - 1,
+            quantifier,
+            operands,
         }
     }
 
@@ -189,7 +309,12 @@ impl<'m> Scope<'m> {
                 };
                 let joined = from
                     .and_then(|from| self.found(from, navigation))
-                    .filter(|_| condition.as_deref().is_none_or(reads_its_row));
+                    .filter(|_| {
+                        let target = self.target(navigation);
+                        condition
+                            .as_deref()
+                            .is_none_or(|condition| safe(&condition.predicate, target))
+                    });
                 let sharing = self.sharing && joined.is_none() && at_row(&reach);
                 Presence {
                     condition: condition.map(|condition| {
@@ -208,22 +333,46 @@ impl<'m> Scope<'m> {
         }
     }
 
-    fn field(&mut self, field: Field) -> Field {
-        Field {
-            reach: self.share(field.reach, None),
-            ..field
+    /// `subject` placed: it reads a joined target's row only where its
+    /// value converts no stored text, which a database may evaluate over a
+    /// row no scope's row reaches.
+    fn subject(&mut self, subject: Subject) -> Subject {
+        let safe = !converts(&subject, self.entity);
+        Subject {
+            place: self.located(subject.place, safe),
+            ..subject
         }
+    }
+
+    /// `place` with the reach of the field it reads shared, which reads a
+    /// joined row only where `safe`.
+    fn located(&mut self, place: Place, safe: bool) -> Place {
+        let source = match place.source {
+            Source::Field(field) => Source::Field(Field {
+                reach: self.shared(field.reach, safe),
+                ..field
+            }),
+            Source::Element => Source::Element,
+        };
+        Place { source, ..place }
+    }
+
+    /// `reach` shared by an operation reading the related row it reaches,
+    /// and nothing past it, alone.
+    fn share(&mut self, reach: Reach, condition: Option<&JoinedPredicate>) -> Reach {
+        let safe = condition.is_none_or(|condition| safe(&condition.predicate, self.entity));
+        self.shared(reach, safe)
     }
 
     /// `reach` with its leading proven navigations shared as joins of this
     /// scope.
     ///
-    /// Where every navigation is proven and the operation reads nothing past
-    /// the last target's row, it reads that row's join. Otherwise every proven
+    /// Where every navigation is proven and the operation is `safe` at the
+    /// last target's row, it reads that row's join. Otherwise every proven
     /// navigation it starts with is shared, but never its last, and it
     /// continues through scalar subqueries confined to the last join. Past no
     /// proven navigation it keeps its own scalar subqueries.
-    fn share(&mut self, reach: Reach, condition: Option<&JoinedPredicate>) -> Reach {
+    fn shared(&mut self, reach: Reach, safe: bool) -> Reach {
         let Reach::Navigations {
             from: None,
             navigations,
@@ -241,7 +390,7 @@ impl<'m> Scope<'m> {
             .iter()
             .take_while(|navigation| self.proven(**navigation))
             .count();
-        let shared = if proven == navigations.len() && condition.is_none_or(reads_its_row) {
+        let shared = if proven == navigations.len() && safe {
             navigations.len()
         } else {
             proven.min(navigations.len() - 1)
@@ -337,29 +486,54 @@ fn at_row(reach: &Reach) -> bool {
     matches!(reach, Reach::Row | Reach::Joined(_))
 }
 
-/// Whether a quantifier's or a match's condition reads only the related row it
-/// tests: no further navigation, quantifier or match, each of which evaluates
-/// other rows.
-fn reads_its_row(condition: &JoinedPredicate) -> bool {
-    fn reads(shape: &PredicateShape) -> bool {
-        match shape {
-            PredicateShape::Constant(_) => true,
-            PredicateShape::Compare(_, field)
-            | PredicateShape::Between(field)
-            | PredicateShape::NullCheck { field, .. }
-            | PredicateShape::Match { field, .. }
-            | PredicateShape::Membership { field, .. }
-            | PredicateShape::EmptyMembership { field, .. } => field.reach == Reach::Row,
-            PredicateShape::And(operands) | PredicateShape::Or(operands) => {
-                operands.iter().all(reads)
-            }
-            PredicateShape::Not(operand) | PredicateShape::Group(operand) => reads(operand),
-            PredicateShape::Narrow { operand, .. } => **operand == PredicateShape::Constant(true),
-            PredicateShape::Presence {
-                reach, condition, ..
-            } => *reach == Reach::Row && condition.is_none(),
-            PredicateShape::Quantified { .. } | PredicateShape::TargetNarrow { .. } => false,
-        }
+/// How many operands a quantifier over a document's collection binds.
+fn elements_operands(condition: Option<&PredicateShape>, contained: bool) -> usize {
+    match condition {
+        _ if contained => 1,
+        Some(condition) => condition.operands(),
+        None => 0,
     }
-    reads(&condition.predicate)
+}
+
+/// Whether `subject` converts stored document text to its declared type.
+fn converts(subject: &Subject, entity: EntityMetadata<'_>) -> bool {
+    subject.converts(|owner| entity.entity_by_id(owner))
+}
+
+/// Whether `shape`, an operand a quantifier, a match or a narrowing reads
+/// at the related row, or at an element of a collection it holds, reads
+/// only that row or element, through no projection that can fail: no
+/// further navigation, quantifier or match, each of which evaluates other
+/// rows, and no stored text it converts.
+fn safe(shape: &PredicateShape, entity: EntityMetadata<'_>) -> bool {
+    match shape {
+        PredicateShape::Constant(_) => true,
+        PredicateShape::Compare(_, subject)
+        | PredicateShape::Between(subject)
+        | PredicateShape::Membership { subject, .. }
+        | PredicateShape::EmptyMembership { subject, .. } => {
+            at_own_row(&subject.place) && !converts(subject, entity)
+        }
+        PredicateShape::NullCheck { subject, .. } | PredicateShape::Match { subject, .. } => {
+            at_own_row(&subject.place)
+        }
+        PredicateShape::Occupied { place, .. } => at_own_row(place),
+        PredicateShape::And(operands) | PredicateShape::Or(operands) => {
+            operands.iter().all(|operand| safe(operand, entity))
+        }
+        PredicateShape::Not(operand) | PredicateShape::Group(operand) => safe(operand, entity),
+        PredicateShape::Narrow { operand, .. } => **operand == PredicateShape::Constant(true),
+        PredicateShape::Presence {
+            reach, condition, ..
+        } => *reach == Reach::Row && condition.is_none(),
+        PredicateShape::Quantified { .. }
+        | PredicateShape::Elements { .. }
+        | PredicateShape::OwnerResult { .. }
+        | PredicateShape::TargetNarrow { .. } => false,
+    }
+}
+
+/// Whether `place` is read at its scope's own row or element.
+fn at_own_row(place: &Place) -> bool {
+    place.field().is_none_or(|field| field.reach == Reach::Row)
 }

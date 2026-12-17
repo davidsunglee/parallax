@@ -15,9 +15,11 @@ use crate::model::{
 use crate::neutral_type::NeutralType;
 use crate::object_query::{FieldSortKey, TemporalSelections};
 
+use crate::document_codec::json_kind;
 use crate::inheritance::Placement;
-use crate::storage_layout::{Column, EntityMapping};
+use crate::storage_layout::{Column, EntityMapping, FieldPlacement};
 use crate::value::Value;
+use crate::wire::orders_as_text;
 
 /// The marker opening a table alias where its table source introduces it.
 const SOURCE: char = '\u{1}';
@@ -30,16 +32,51 @@ const VERBATIM: char = '\u{4}';
 const CLOSE: char = '\u{3}';
 
 /// A table alias while its statement is written. A scalar subquery's
-/// select list precedes its own table source, so an alias takes its number
-/// only once the whole text exists: `t0`, `t1`, .. in the order the table
-/// sources appear.
+/// select list precedes its own table source, so a table source's alias
+/// takes its number only once the whole text exists: `t0`, `t1`, .. in the
+/// order the table sources appear. A partition of a shared table's rows and
+/// the union of partitions take names of their own.
 #[derive(Clone, Copy)]
-pub(super) struct Alias(usize);
+pub(super) enum Alias {
+    Numbered(usize),
+    /// The derived table of one variant's rows, `p1`, `p2`, .. in branch
+    /// order.
+    Partition(usize),
+    /// The union of a read's branches.
+    Union,
+}
+
+impl Alias {
+    /// The table source `relation` introducing it.
+    pub(super) fn introducing(self, relation: &str) -> String {
+        match self {
+            Self::Numbered(alias) => format!("{relation} {SOURCE}{alias}{CLOSE}"),
+            Self::Partition(_) | Self::Union => format!("{relation} {self}"),
+        }
+    }
+}
 
 impl std::fmt::Display for Alias {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{REFERENCE}{}{CLOSE}", self.0)
+        match self {
+            Self::Numbered(alias) => write!(formatter, "{REFERENCE}{alias}{CLOSE}"),
+            Self::Partition(branch) => write!(formatter, "p{branch}"),
+            Self::Union => formatter.write_str("u"),
+        }
     }
+}
+
+/// How an expression reads the value at a place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    /// A document: a value object or a collection.
+    Document,
+    /// Its text, which a null check and a string operator read.
+    Text,
+    /// Its value as a comparison of its declared type reads it: a column's
+    /// own, a document's text where that type compares as text, and
+    /// otherwise the text cast to that type.
+    Compared(NeutralType),
 }
 
 /// The place of the verbatim text at this index while its statement is
@@ -245,6 +282,14 @@ pub(super) struct Row<'m> {
     pub(super) entity: EntityMetadata<'m>,
 }
 
+impl Row<'_> {
+    /// Whether its concrete is known from where it is read, a partition of
+    /// one variant's rows, rather than from its tag.
+    pub(super) fn partitioned(&self) -> bool {
+        matches!(self.alias, Alias::Partition(_))
+    }
+}
+
 /// What a read's text is written from: the model, its binding, the
 /// Temporal Selections of the row whose predicate it writes, the aliases
 /// handed out so far, the text it joins verbatim, and the placeholder of
@@ -257,6 +302,12 @@ pub(super) struct Text<'t> {
     verbatim: RefCell<Vec<Cow<'t, str>>>,
     placeholders: RefCell<Vec<Placeholder<ReadInput>>>,
     pub(super) operands: Cell<usize>,
+    /// How many `not`s enclose the text written now with no `exists` body
+    /// between, where an unknown answer could be observed as other than
+    /// false.
+    pub(super) negations: Cell<usize>,
+    /// How many derived relations of owner results the text has named.
+    pub(super) relations: Cell<usize>,
 }
 
 impl<'t> Text<'t> {
@@ -269,6 +320,8 @@ impl<'t> Text<'t> {
             verbatim: RefCell::default(),
             placeholders: RefCell::default(),
             operands: Cell::new(0),
+            negations: Cell::new(0),
+            relations: Cell::new(0),
         }
     }
 
@@ -312,12 +365,18 @@ impl<'t> Text<'t> {
     }
 
     pub(super) fn row(&self, entity: EntityMetadata<'t>) -> Row<'t> {
-        let alias = self.aliases.get();
-        self.aliases.set(alias + 1);
         Row {
-            alias: Alias(alias),
+            alias: self.alias(),
             entity,
         }
+    }
+
+    /// A table alias of its own, for a table source that reads no entity's
+    /// rows.
+    pub(super) fn alias(&self) -> Alias {
+        let alias = self.aliases.get();
+        self.aliases.set(alias + 1);
+        Alias::Numbered(alias)
     }
 
     pub(super) fn verbatim(&self, text: Cow<'t, str>) -> Verbatim {
@@ -330,7 +389,7 @@ impl<'t> Text<'t> {
     pub(super) fn source(&self, row: Row<'_>) -> String {
         let table = table_reference(self.model, row.entity, self.binding);
         let table = self.verbatim(Cow::Borrowed(table));
-        format!("{table} {SOURCE}{}{CLOSE}", row.alias.0)
+        row.alias.introducing(&table.to_string())
     }
 
     /// `column` of `row`'s table, qualified by its alias.
@@ -362,6 +421,109 @@ impl<'t> Text<'t> {
         field_column(entity, field).map_or_else(String::new, |column| self.qualified(row, column))
     }
 
+    /// Where `row`'s table stores `field` of `owner`'s fields: read as the
+    /// row's own concrete declares it, or for a row of an abstract position
+    /// as `owner` does, the field found by its name where the two index
+    /// their fields apart.
+    fn placement(
+        &self,
+        row: Row<'t>,
+        owner: EntityId,
+        field: FieldPosition,
+    ) -> Option<FieldPlacement<'t>> {
+        let owner = self.model.entity_by_id(owner);
+        let (entity, field) = if row.entity.is_abstract() || row.entity.id() == owner.id() {
+            (owner, field)
+        } else {
+            (
+                row.entity,
+                row.entity.any_field_named(owner.field_at(field).name())?,
+            )
+        };
+        Some(stored_through(entity)?.placement(field))
+    }
+
+    /// The value `row` holds for `field` of `owner`'s fields, then at
+    /// `path` into the document it holds, as `read` says.
+    pub(super) fn field_value(
+        &self,
+        row: Row<'t>,
+        (owner, field): (EntityId, FieldPosition),
+        path: &[Box<str>],
+        read: Read,
+    ) -> String {
+        let path = path.iter().map(AsRef::as_ref);
+        match self.placement(row, owner, field) {
+            Some(FieldPlacement::Column(column)) => {
+                let segments: Vec<&str> = path.collect();
+                self.document_value(&self.qualified(row, column), &segments, read)
+            }
+            Some(FieldPlacement::DocumentKey { column, key }) => {
+                let segments: Vec<&str> = std::iter::once(key).chain(path).collect();
+                self.document_value(&self.qualified(row, column), &segments, read)
+            }
+            None => String::new(),
+        }
+    }
+
+    /// The value at `segments` into the document `base` holds, as `read`
+    /// says; `base` itself where `segments` is empty, a column read as
+    /// itself.
+    pub(super) fn document_value(&self, base: &str, segments: &[&str], read: Read) -> String {
+        let dialect = self.dialect();
+        match read {
+            _ if segments.is_empty() => base.to_owned(),
+            Read::Document => dialect.document_path(base, segments),
+            Read::Text => dialect.text_path(base, segments),
+            Read::Compared(neutral_type) if orders_as_text(neutral_type) => {
+                dialect.text_path(base, segments)
+            }
+            Read::Compared(neutral_type) => {
+                dialect.typed_cast(&dialect.text_path(base, segments), neutral_type)
+            }
+        }
+    }
+
+    /// The scalar element `element` binds, of `neutral_type`, as `read`
+    /// says: projected only where its JSON kind is the one its type's
+    /// canonical encoding takes, binding that kind and then the empty path.
+    pub(super) fn scalar_element(
+        &self,
+        element: Alias,
+        neutral_type: NeutralType,
+        read: Read,
+    ) -> String {
+        let value = format!("{element}.value");
+        if read == Read::Document {
+            return value;
+        }
+        let cast = match read {
+            Read::Compared(neutral_type) if !orders_as_text(neutral_type) => Some(neutral_type),
+            Read::Document | Read::Text | Read::Compared(_) => None,
+        };
+        let (projection, [kind, path]) =
+            self.dialect()
+                .scalar_element(&value, json_kind(neutral_type), cast);
+        self.placeholder(Placeholder::Fixed(Value::String(kind.to_owned())));
+        self.placeholder(Placeholder::Fixed(Value::String(path.to_owned())));
+        projection
+    }
+
+    /// The value `term` orders `row` by, as `read` says.
+    pub(super) fn sorted(&self, row: Row<'t>, term: &FieldSortKey, read: Read) -> String {
+        self.field_value(row, (term.entity, term.field), &[], read)
+    }
+
+    /// The value `term` orders by, as an ordering and a seek compare it.
+    pub(super) fn sort_value(&self, row: Row<'t>, term: &FieldSortKey) -> String {
+        let neutral_type = self
+            .model
+            .entity_by_id(term.entity)
+            .field(term.field)
+            .neutral_type();
+        self.sorted(row, term, Read::Compared(neutral_type))
+    }
+
     /// The test of `row`'s tag against `guard`'s tags.
     pub(super) fn tag_test(&self, row: Row<'t>, guard: &FamilyTags<'t>) -> String {
         let column = self.qualified(row, guard.column);
@@ -391,7 +553,7 @@ impl<'t> Text<'t> {
             .iter()
             .map(|term| {
                 ordering(
-                    &self.owned_column(row, term.entity, term.field),
+                    &self.sort_value(row, term),
                     term,
                     self.model
                         .entity_by_id(term.entity)
@@ -411,14 +573,23 @@ impl<'t> Text<'t> {
 
     /// The seek admitting the rows `order` places after a coordinate whose
     /// carriers are null where `nulls` says, as `m-sql` expands it: a range
-    /// over a non-null leading carrier, then one branch per term, tying
+    /// over a non-null leading carrier where `ranged`, then one branch per
+    /// term, tying
     /// with every term before it and passing its own, each measured against
     /// where the emitted ordering placed nulls. A branch admitting nothing
     /// is left out, and a seek left with none admits no row. Each carrier
     /// it compares binds where it is written.
-    pub(super) fn seek(&self, row: Row<'t>, order: &[FieldSortKey], nulls: &[bool]) -> String {
+    pub(super) fn seek(
+        &self,
+        row: Row<'t>,
+        order: &[FieldSortKey],
+        nulls: &[bool],
+        ranged: bool,
+    ) -> String {
         let dialect = self.binding.dialect();
-        let column = |term: &FieldSortKey| self.owned_column(row, term.entity, term.field);
+        let column = |term: &FieldSortKey| self.sort_value(row, term);
+        let read = |term: &FieldSortKey| self.sorted(row, term, Read::Text);
+        let absent = |term: &FieldSortKey| format!("{} is null", read(term));
         let strict = |term: &FieldSortKey, ranged: bool| match (term.direction, ranged) {
             (SortDirection::Ascending, false) => ">",
             (SortDirection::Ascending, true) => ">=",
@@ -427,7 +598,7 @@ impl<'t> Text<'t> {
         };
         let carrier = |term| self.placeholder(Placeholder::Scalar(ReadInput::Carrier(term)));
         let mut parts = Vec::with_capacity(2);
-        if !nulls[0] {
+        if !nulls[0] && ranged {
             parts.push(format!(
                 "{} {} {}",
                 column(&order[0]),
@@ -445,14 +616,14 @@ impl<'t> Text<'t> {
             let mut conjuncts = Vec::with_capacity(depth + 1);
             for (at, tied) in order[..depth].iter().enumerate() {
                 if nulls[at] {
-                    conjuncts.push(format!("{} is null", column(tied)));
+                    conjuncts.push(absent(tied));
                 } else {
                     conjuncts.push(format!("{} = {}", column(tied), carrier(at)));
                 }
             }
             let spans = !nulls[depth] && last;
             let after = if nulls[depth] {
-                format!("{} is not null", column(term))
+                format!("{} is not null", read(term))
             } else {
                 let passed = format!(
                     "{} {} {}",
@@ -461,7 +632,7 @@ impl<'t> Text<'t> {
                     carrier(depth)
                 );
                 if spans {
-                    format!("{passed} or {} is null", column(term))
+                    format!("{passed} or {}", absent(term))
                 } else {
                     passed
                 }
@@ -498,12 +669,31 @@ impl<'t> Text<'t> {
         let parameter = self.binding.dialect().array_parameter(element);
         format!("{subject} = any({parameter})")
     }
+
+    /// The text `write` writes where an unknown answer reads as false, such
+    /// as an `exists` body's `where`, whatever `not` encloses it.
+    pub(super) fn unknown_as_false<R>(&self, write: impl FnOnce() -> R) -> R {
+        let negations = self.negations.replace(0);
+        let written = write();
+        self.negations.set(negations);
+        written
+    }
 }
 
 /// Whether the ordering a read emits places the nulls of `term` last: its
 /// authored placement for a nullable field, whose term states it where it
 /// differs from the dialect's, and the dialect's own for any other field,
 /// whose term states none whatever the storage holds.
+/// Whether a column of its own holds the value `term` orders by, where an
+/// index over it can serve a range.
+pub(super) fn direct(model: &DomainModel, term: &FieldSortKey) -> bool {
+    model
+        .entity_by_id(term.entity)
+        .concretes()
+        .filter_map(|concrete| concrete.mapping())
+        .all(|mapping| mapping.resident(term.field).is_none())
+}
+
 pub(super) fn nulls_last(model: &DomainModel, term: &FieldSortKey, dialect: &Dialect) -> bool {
     if model.entity_by_id(term.entity).field(term.field).nullable() {
         return term.nulls == NullPlacement::NullsLast;

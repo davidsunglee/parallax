@@ -61,6 +61,11 @@ pub enum NativeErrorCode {
     Sqlstate,
 }
 
+/// `text` as a string literal, each quote doubled.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
 /// Each dialect's curated keywords, read from core's artifact: a JSON object
 /// mapping a dialect identifier to an array of lowercase words.
 static RESERVED_WORDS: LazyLock<BTreeMap<&'static str, BTreeSet<&'static str>>> =
@@ -127,6 +132,129 @@ impl Dialect {
             },
         };
         format!("cast(? as {element}[])")
+    }
+
+    /// What ends a derived table's select so the planner evaluates the
+    /// derived table's own condition before any condition over its rows.
+    pub(crate) fn optimizer_fence(&self) -> &'static str {
+        match self.array_cast {
+            ArrayCast::Postgres => "offset 0",
+        }
+    }
+
+    /// The document at `segments` into the document `base` holds: each
+    /// segment a literal, never a bind, so an expression index over the
+    /// same path serves the statement.
+    pub(crate) fn document_path(&self, base: &str, segments: &[&str]) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => segments.iter().fold(base.to_owned(), |path, segment| {
+                format!("{path} -> {}", literal(segment))
+            }),
+        }
+    }
+
+    /// The text at `segments`, which are not empty, into the document
+    /// `base` holds: SQL NULL where any segment is missing, a JSON null, or
+    /// below a value that is no object.
+    pub(crate) fn text_path(&self, base: &str, segments: &[&str]) -> String {
+        let (last, leading) = segments.split_last().unwrap_or_else(|| unreachable!());
+        match self.array_cast {
+            ArrayCast::Postgres => {
+                format!(
+                    "{} ->> {}",
+                    self.document_path(base, leading),
+                    literal(last)
+                )
+            }
+        }
+    }
+
+    /// `text`, a document's extracted text, cast to the type a value of
+    /// `neutral_type` compares in, which is not one compared as text.
+    pub(crate) fn typed_cast(&self, text: &str, neutral_type: NeutralType) -> String {
+        let target = match self.array_cast {
+            ArrayCast::Postgres => match neutral_type {
+                NeutralType::Boolean => Cow::Borrowed("boolean"),
+                NeutralType::Int32 | NeutralType::Int64 => Cow::Borrowed("bigint"),
+                NeutralType::Float32 => Cow::Borrowed("real"),
+                NeutralType::Float64 => Cow::Borrowed("double precision"),
+                NeutralType::Numeric(numeric) => Cow::Owned(format!(
+                    "decimal({}, {})",
+                    numeric.precision(),
+                    numeric.scale()
+                )),
+                NeutralType::String
+                | NeutralType::Bytes
+                | NeutralType::Date
+                | NeutralType::Time
+                | NeutralType::Timestamp
+                | NeutralType::Uuid => return text.to_owned(),
+            },
+        };
+        format!("cast({text} as {target})")
+    }
+
+    /// The array `document` holds, or an empty one where it holds anything
+    /// else, and the kind and the empty array its two `?`s bind.
+    pub(crate) fn array_guard(&self, document: &str) -> (String, [&'static str; 2]) {
+        match self.array_cast {
+            ArrayCast::Postgres => (
+                format!(
+                    "case when jsonb_typeof({document}) = ? then {document} else cast(? as jsonb) \
+                     end"
+                ),
+                ["array", "[]"],
+            ),
+        }
+    }
+
+    /// The relation of the elements of the array `array` holds.
+    pub(crate) fn array_elements(&self, array: &str) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => format!("jsonb_array_elements({array})"),
+        }
+    }
+
+    /// Whether the array `document` holds contains the document its `?`
+    /// binds: unknown where it holds none.
+    pub(crate) fn containment(&self, document: &str) -> String {
+        format!("{document} @> {}", self.document_parameter())
+    }
+
+    /// Whether `document` holds an object, never unknown, and the kind its
+    /// `?` binds.
+    pub(crate) fn object_presence(&self, document: &str) -> (String, &'static str) {
+        match self.array_cast {
+            ArrayCast::Postgres => (
+                format!("coalesce(jsonb_typeof({document}) = ?, false)"),
+                "object",
+            ),
+        }
+    }
+
+    /// The scalar an unnested element `value` holds where its JSON kind is
+    /// `kind`, its text cast to the type a value of `cast` compares in where
+    /// it names one, and otherwise SQL NULL; with the kind and the empty
+    /// path its two `?`s bind.
+    pub(crate) fn scalar_element(
+        &self,
+        value: &str,
+        kind: &'static str,
+        cast: Option<NeutralType>,
+    ) -> (String, [&'static str; 2]) {
+        match self.array_cast {
+            ArrayCast::Postgres => {
+                let text = format!("{value} #>> ?");
+                let projection = cast.map_or_else(
+                    || text.clone(),
+                    |neutral_type| self.typed_cast(&text, neutral_type),
+                );
+                (
+                    format!("case when jsonb_typeof({value}) = ? then {projection} end"),
+                    [kind, "{}"],
+                )
+            }
+        }
     }
 
     /// The placeholder of one array parameter of documents, cast to the

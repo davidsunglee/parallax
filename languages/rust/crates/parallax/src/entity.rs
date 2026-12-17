@@ -952,13 +952,12 @@ impl<S, T: Entity> ToOne<S, T> {
 
     fn presence<C, O>(&self, condition: Option<Predicate<C>>, negated: bool) -> Predicate<O> {
         Predicate::related(condition, |condition| {
-            self.path.related(
-                |relationship, narrow_to| parallax_core::Predicate::Presence {
-                    relationship,
+            self.path
+                .related(|path, narrow_to| parallax_core::Predicate::Presence {
+                    path,
                     condition: narrowed(narrow_to, condition),
                     negated,
-                },
-            )
+                })
         })
     }
 }
@@ -1085,7 +1084,7 @@ impl<S, T: Entity> ToMany<S, T> {
                 };
                 parallax_core::Predicate::Quantified {
                     quantifier,
-                    relationship,
+                    path: relationship,
                     condition,
                 }
             })

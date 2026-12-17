@@ -548,25 +548,57 @@ async fn a_shared_column_holding_no_object_is_refused_as_an_unreadable_cell() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_filter_or_sort_on_a_field_a_document_holds_is_refused() {
+async fn a_filter_and_a_sort_read_a_field_a_document_holds_where_it_is_stored() {
     let database = database().await;
     let db = scope(&database).await;
-    let unsupported = (ErrorKind::Usage, "entity-shape-unsupported");
+    let scored = |id, name: &str, score| Traveler {
+        id,
+        display_name: name.to_owned(),
+        score,
+        ..dagny()
+    };
+    db.transact(async |tx| {
+        tx.insert(scored(1, "Ann", Some(9))).await?;
+        tx.insert(scored(2, "Bo", None)).await?;
+        tx.insert(scored(3, "Cy", Some(10))).await?;
+        tx.insert(CardPayment {
+            payment: Payment { id: 1, amount: 5 },
+            detail: "4242".to_owned(),
+        })
+        .await?;
+        tx.insert(CashPayment {
+            payment: Payment { id: 2, amount: 7 },
+            detail: "12.5".parse().unwrap(),
+        })
+        .await
+        .map(drop)
+    })
+    .await
+    .unwrap();
+    let named = db
+        .find(Traveler::filter(|t| t.display_name.eq("Bo")))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(named.id, 2);
+    let by_score: Vec<i64> = db
+        .find(Traveler::all().order_by(|t| t.score.desc()))
+        .await
+        .unwrap()
+        .iter()
+        .map(|traveler| traveler.id)
+        .collect();
     assert_eq!(
-        failure(
-            db.find(Traveler::filter(|t| t.display_name.eq("Dagny")))
-                .await
-        ),
-        unsupported
+        by_score,
+        [3, 1, 2],
+        "10 sorts above 9 as a number, not text"
     );
-    assert_eq!(
-        failure(db.find(Traveler::all().order_by(|t| t.score.asc())).await),
-        unsupported
-    );
-    assert_eq!(
-        failure(db.find(Payment::filter(|p| p.amount.eq(5))).await),
-        unsupported
-    );
+    let paid = db
+        .find(Payment::filter(|p| p.amount.eq(7)))
+        .one()
+        .await
+        .unwrap();
+    assert_eq!(paid.id, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

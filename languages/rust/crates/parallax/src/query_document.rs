@@ -464,7 +464,7 @@ fn unary(
 /// `exists`, or `notExists` where `negated`, over the body `related` holds.
 fn presence(negated: bool, Object(Related { path, condition }): Object<Related>) -> Node {
     Node(Predicate::Presence {
-        relationship: path,
+        path,
         condition: condition.map(|Node(condition)| Box::new(condition)),
         negated,
     })
@@ -492,7 +492,7 @@ fn quantified<E: de::Error>(
     }
     Ok(Node(Predicate::Quantified {
         quantifier,
-        relationship: path,
+        path,
         condition: condition.map(|Node(condition)| Box::new(condition)),
     }))
 }

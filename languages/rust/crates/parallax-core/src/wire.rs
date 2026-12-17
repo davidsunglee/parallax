@@ -11,6 +11,21 @@ use crate::value_types::{Date, Refusal, Time, Timestamp};
 mod number;
 
 pub use number::LiteralNumber;
+
+/// Whether values of `neutral_type` equate and order as their canonical
+/// spellings do, which a comparison of stored text can then read without
+/// converting it.
+pub(crate) fn orders_as_text(neutral_type: NeutralType) -> bool {
+    matches!(
+        neutral_type,
+        NeutralType::String
+            | NeutralType::Bytes
+            | NeutralType::Date
+            | NeutralType::Time
+            | NeutralType::Timestamp
+            | NeutralType::Uuid
+    )
+}
 pub(crate) use number::{same_number, write_float};
 
 /// A document's serialized literal: a non-null string, number or boolean,

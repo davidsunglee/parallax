@@ -13,6 +13,7 @@ use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
 use crate::value::{Document, FieldValue, Inadmissible, UndeclaredKeys, Value};
 use crate::wire::WireInput;
+use crate::wire::orders_as_text;
 
 /// Undeclared keys compare as persisted equality says: the same keys, each
 /// holding the same JSON value, numbers by their meaning and object members
@@ -53,6 +54,55 @@ pub(crate) enum FindingKind {
 pub enum PathStep {
     Field(Box<str>),
     Index(usize),
+}
+
+/// `value` as an operation comparing a stored leaf of its type compares
+/// it: as the leaf's canonical text for a type compared as text, widened to
+/// the type the leaf's text is cast to for `Int32`, and otherwise itself.
+pub(crate) fn extracted(value: &Value) -> Value {
+    match value {
+        Value::Int32(value) => Value::Int64(i64::from(*value)),
+        Value::Numeric(_) => value.clone(),
+        value => encode::text(value)
+            .map_or_else(|| value.clone(), |text| Value::String(text.into_owned())),
+    }
+}
+
+/// The type an operation reads a stored leaf of `neutral_type` in, which
+/// [`extracted`] converts its operands to.
+pub(crate) fn extracted_type(neutral_type: NeutralType) -> NeutralType {
+    match neutral_type {
+        neutral_type if orders_as_text(neutral_type) => NeutralType::String,
+        NeutralType::Int32 => NeutralType::Int64,
+        neutral_type => neutral_type,
+    }
+}
+
+/// The JSON kind a leaf of `neutral_type` is canonically encoded as:
+/// `boolean`, `number` for the integer and float types, and `string` for
+/// every type spelled as text.
+pub(crate) fn json_kind(neutral_type: NeutralType) -> &'static str {
+    match neutral_type {
+        NeutralType::Boolean => "boolean",
+        NeutralType::Int32 | NeutralType::Int64 | NeutralType::Float32 | NeutralType::Float64 => {
+            "number"
+        }
+        NeutralType::Numeric(_)
+        | NeutralType::String
+        | NeutralType::Bytes
+        | NeutralType::Date
+        | NeutralType::Time
+        | NeutralType::Timestamp
+        | NeutralType::Uuid => "string",
+    }
+}
+
+/// The JSON array holding the one element `leaves` describe, which a
+/// collection contains exactly where one of its elements holds each leaf's
+/// value at its path: an object nesting each path's names, or for one leaf
+/// at the empty path, the scalar element itself.
+pub(crate) fn candidate(leaves: &[(&[Box<str>], &Value)]) -> String {
+    encode::candidate(leaves)
 }
 
 /// `field` followed by `below`, spelled `field.name[index]`.

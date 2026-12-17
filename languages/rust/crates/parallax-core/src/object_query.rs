@@ -223,23 +223,23 @@ pub(crate) struct FieldSortKey {
 impl SortKey {
     pub(crate) fn resolve(self, position: &PredicateScope<'_>) -> Result<FieldSortKey, Error> {
         let subject = self.attribute.subject_at(position, Reading::Value)?;
-        if !subject.navigations.is_empty() {
-            return Err(Error::new(
+        let refused = |why: &str| {
+            Error::new(
                 ErrorKind::Usage,
                 "query-clause-invalid",
                 format!(
-                    "{} reaches through a relationship, and a Sort Key orders by an attribute of \
-                     the queried entity",
+                    "{} {why}, and a Sort Key orders by an attribute of the queried entity",
                     self.attribute
                 ),
-            ));
+            )
+        };
+        if subject.navigates() {
+            return Err(refused("reaches through a relationship"));
         }
-        Ok(FieldSortKey::new(
-            subject.entity,
-            subject.position,
-            self.direction,
-            self.nulls,
-        ))
+        let (entity, field) = subject
+            .attribute()
+            .ok_or_else(|| refused("names a value object's field"))?;
+        Ok(FieldSortKey::new(entity, field, self.direction, self.nulls))
     }
 }
 

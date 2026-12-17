@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
 use crate::database_call::{Pace, call};
-use crate::document_codec::PathStep;
+use crate::document_codec::{PathStep, extracted_type};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::neutral_type::NeutralType;
@@ -104,12 +104,28 @@ impl Answer {
             .iter()
             .zip(self.template.capture_cells())
             .map(|(&field, &cell)| {
-                stored_cell(row, cell, field)
+                let captured = match captured_type(field) {
+                    Some(neutral_type) => row.value(cell, neutral_type).map(FetchedCell::Value),
+                    None => stored_cell(row, cell, field),
+                };
+                captured
                     .or_else(|refusal| row.native(cell).map(FetchedCell::Native).ok_or(refusal))
                     .map_err(cell_refusal)
             })
             .collect()
     }
+}
+
+/// The type a stream page captures `field` of `entity` in where a shared
+/// document holds it, as its ordering evaluated it: the stored text for a
+/// type compared as text, which a seek binds back unchanged, and otherwise
+/// the type the text is cast to.
+fn captured_type((entity, field): (EntityMetadata<'_>, FieldPosition)) -> Option<NeutralType> {
+    let resident = entity
+        .concretes()
+        .filter_map(|concrete| concrete.mapping())
+        .any(|mapping| mapping.resident(field).is_some());
+    resident.then(|| extracted_type(entity.field(field).neutral_type()))
 }
 
 /// The rows one fetch returned that the read keeps and classified as a
