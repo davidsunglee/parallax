@@ -344,6 +344,8 @@ pub parallax_core::FieldPlacement::Column(&'m parallax_core::Column)
 pub parallax_core::FieldPlacement::DocumentKey
 pub parallax_core::FieldPlacement::DocumentKey::column: &'m parallax_core::Column
 pub parallax_core::FieldPlacement::DocumentKey::key: &'m str
+impl<'m> parallax_core::FieldPlacement<'m>
+pub fn parallax_core::FieldPlacement<'m>::column(self) -> core::option::Option<&'m parallax_core::Column>
 impl<'m> core::clone::Clone for parallax_core::FieldPlacement<'m>
 pub fn parallax_core::FieldPlacement<'m>::clone(&self) -> Self
 impl<'m> core::cmp::Eq for parallax_core::FieldPlacement<'m>

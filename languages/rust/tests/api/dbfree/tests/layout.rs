@@ -245,6 +245,15 @@ fn a_mapping_places_each_field_in_its_owners_table() {
         ]),
         "a field its document carries is a key of the shared column"
     );
+    let note = entity(&typed, "Note");
+    let own = |position| {
+        let placement = note
+            .mapping()
+            .unwrap()
+            .placement(FieldPosition::new(position));
+        placement.column().map(|column| column.name().to_owned())
+    };
+    assert_eq!((own(0).as_deref(), own(1)), (Some("id"), None));
     assert!(
         entity(&typed, "Payment").mapping().is_none(),
         "an abstract position owns no rows"

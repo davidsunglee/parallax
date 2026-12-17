@@ -250,6 +250,17 @@ pub enum FieldPlacement<'m> {
     DocumentKey { column: &'m Column, key: &'m str },
 }
 
+impl<'m> FieldPlacement<'m> {
+    /// The field's own column; none for a key of the shared document.
+    #[must_use]
+    pub fn column(self) -> Option<&'m Column> {
+        match self {
+            Self::Column(column) => Some(column),
+            Self::DocumentKey { .. } => None,
+        }
+    }
+}
+
 /// The shared structured column of an entity whose rows lay their fields
 /// out as a document: the column, the shape of the document it holds, and
 /// the entity's field each of the shape's fields is, in the shape's order.
@@ -365,9 +376,9 @@ impl<'m> EntityMapping<'m> {
             .map(|(field, _)| field)
     }
 
+    /// The shared document, which every document-resident field has.
     fn shared(&self) -> SharedDocument<'m> {
-        self.shared_document()
-            .unwrap_or_else(|| unreachable!("a document-resident field has a shared document"))
+        self.shared_document().unwrap_or_else(|| unreachable!())
     }
 }
 

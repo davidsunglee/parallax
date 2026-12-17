@@ -1059,11 +1059,11 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
 
     fn document(&self, input: &WriteInput, row: usize) -> Option<String> {
         let step = &self.steps[row];
-        match *input {
-            WriteInput::Field(field) => field_document(self.entity, step, field),
-            WriteInput::Shared => shared_document(self.entity, step),
-            WriteInput::Starting => None,
+        if matches!(input, WriteInput::Shared) {
+            return shared_document(self.entity, step);
         }
+        let field = input.field()?;
+        field_document(self.entity, step, field)
     }
 }
 
