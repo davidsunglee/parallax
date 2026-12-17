@@ -2,6 +2,7 @@
 //! model, and the bounded cache that renders each shape once per root.
 
 mod placeholder;
+mod predicate;
 mod read;
 mod temporal;
 mod text;
