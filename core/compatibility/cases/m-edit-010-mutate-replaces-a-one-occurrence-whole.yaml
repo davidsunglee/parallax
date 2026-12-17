@@ -36,7 +36,7 @@ when:
         - id: 1
           title: alpha
           body: first
-          tag: { label: b }
+          tag: { label: b, weight: null }
           marks:
             - { kind: pin, weight: 2 }
             - { kind: flag, weight: null }

@@ -52,12 +52,12 @@ def classify_effective_change(
     are one logical value at this boundary, whatever the member's kind, which is
     the collapse the encoded operations deliberately leave to a consumer.
 
-    Below that top level presence is the shape's: only declared members
-    contribute, an omitted declared leaf or ``one`` inside an assigned occurrence
-    differs from an explicit null and can therefore be an effective change, and
-    an omitted, null, or empty ``many`` is one value, that occurrence's empty
-    collection. Managed leaves compare as they are, so a value contradicting its
-    declared shape is compared as itself rather than refused.
+    Below that top level only declared members contribute: an omitted
+    declared leaf or ``one`` inside an assigned occurrence and an explicit null
+    are one value, no value, and an omitted, null, or empty ``many`` is one
+    value, that occurrence's empty collection. Managed leaves compare as they
+    are, so a value contradicting its declared shape is compared as itself
+    rather than refused.
     """
     effective: set[str] = set()
     restored: set[str] = set()
@@ -168,8 +168,9 @@ def _prepared_member(member: MemberDefinition, value: object) -> object:
 def _prepared_document(shape: MemberShape, document: Mapping[str, object]) -> dict[str, object]:
     prepared: dict[str, object] = {}
     for member in shape.members:
-        if member.name in document:
-            prepared[member.name] = _prepared_member(member, document[member.name])
+        value = document.get(member.name)
+        if value is not None:
+            prepared[member.name] = _prepared_member(member, value)
         elif _is_many(member):
             prepared[member.name] = []
     return prepared
@@ -213,7 +214,7 @@ def _document_restores(
 ) -> bool:
     held = 0
     for member, stored in zip(shape.members, cell, strict=True):
-        if stored is absent:
+        if stored is absent or stored is None:
             if not _is_many(member):
                 continue
             stored = None
@@ -243,6 +244,9 @@ def _canonical_document(shape: MemberShape, document: Mapping[str, object]) -> M
         changed = changed or document_name != member.name
         document_name = next(document_names, _EXHAUSTED)
         value = document[member.name]
+        if value is None and not _is_many(member):
+            changed = True
+            continue
         canonical = _canonical_member(member, value)
         rebuilt[member.name] = canonical
         changed = changed or canonical is not value

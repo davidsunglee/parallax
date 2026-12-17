@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Final, NamedTuple, cast
+from typing import NamedTuple, cast
 
-from parallax.core._stored_data import InvalidDataError
 from parallax.core.internal.base import InternalError
 from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.dialect import Dialect
@@ -43,7 +42,6 @@ from parallax.core.internal.sql_gen._write import (
 )
 
 __all__ = [
-    "STORED_DOCUMENT_NOT_OBJECT",
     "GroupedEffect",
     "GroupedInsert",
     "LoweringCursor",
@@ -206,7 +204,7 @@ class LoweringCursor:
         cells = _entry_cells(entity, slots, entry)
         capture = self._capture
         if capture is not None:
-            capture.inserted(entry, _stored_document(slots, cells))
+            capture.inserted(entry, _stored_document(slots, entry, cells))
         return cells
 
     def grouped_insert_start(self, step: PlannedStep) -> PlannedInsert | None:
@@ -377,36 +375,11 @@ def _demanded_payload(step: PlannedStep, payloads: WritePayloadPreparer) -> Step
                 slots, tuple([_entry_cells(entity, slots, entry) for entry in entries])
             )
         case PlannedTemporalRevision():
-            return _predictable_revision(step, payloads.assignments(step.entity, step.assignments))
+            return payloads.assignments(step.entity, step.assignments)
         case PlannedUpdate() | PlannedClose():
             return payloads.assignments(step.entity, step.assignments)
         case _:
             return None
-
-
-def _predictable_revision(
-    step: PlannedTemporalRevision, payload: AssignmentPayload
-) -> AssignmentPayload:
-    if not step.predecessor_document_is_object and any(
-        isinstance(value, DocumentPatches) for value in payload.values
-    ):
-        raise _non_object_revision_refusal(step)
-    return payload
-
-
-STORED_DOCUMENT_NOT_OBJECT: Final = "stored-document-not-object"
-"""The code of the :class:`~parallax.core.InvalidDataError` a
-temporal revision is refused by where it patches the Structured Column of a
-predecessor not read holding an object there (`m-temporal-write` *Ownership
-disposal*): the stored document is external state no governed write produces."""
-
-
-def _non_object_revision_refusal(step: PlannedTemporalRevision) -> InvalidDataError:
-    return InvalidDataError(
-        STORED_DOCUMENT_NOT_OBJECT,
-        f"{step.entity.canonical}: a revision patches the Structured Column of a row "
-        "whose stored document is not known to be an object",
-    )
 
 
 def _entry_slots(
@@ -447,16 +420,17 @@ def _capture(capture: CurrentRowCapture, step: PlannedStep, payload: StepPayload
     if isinstance(step, PlannedInsert):
         inserted = cast("InsertPayload", payload)
         for entry, cells in zip(step.entries, inserted.rows, strict=True):
-            capture.inserted(entry, _stored_document(inserted.slots, cells))
+            capture.inserted(entry, _stored_document(inserted.slots, entry, cells))
     elif isinstance(step, PlannedTemporalRevision):
         capture.revised(step, _document_patches(cast("AssignmentPayload", payload)))
 
 
-def _stored_document(slots: RowSlots, cells: tuple[object, ...]) -> object | None:
-    """The complete Structured Column document ``cells`` store, or ``None``
-    where their Table has none."""
+def _stored_document(slots: RowSlots, entry: WriteRow, cells: tuple[object, ...]) -> object | None:
+    """The complete Structured Column document ``cells`` store or, without
+    one, the stored occurrence documents ``entry`` carried for the undeclared
+    keys they hold (:meth:`RowSlots.retained`); ``None`` where there is neither."""
     index = slots.shared_document
-    return None if index is None else cells[index]
+    return slots.retained(entry) if index is None else cells[index]
 
 
 def _document_patches(payload: AssignmentPayload) -> DocumentPatches | None:

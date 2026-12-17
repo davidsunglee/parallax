@@ -254,9 +254,10 @@ def encode_document(container: dict[str, Any], values: Any) -> Any:
     ``values`` the case-authored value at that occurrence — a mapping for a ``one``, an
     ordered sequence of them for a ``many``. Members are emitted in the declaration's
     own order (leaves, then nested occurrences), so one set of values produces one
-    document; a member the input omits contributes no key, an explicitly null one
-    contributes JSON null, and a ``many`` occurrence always contributes its array,
-    empty where the input supplies nothing.
+    document; a member with no value — omitted or null — contributes no key, and a
+    ``many`` occurrence always contributes its array, empty where the input supplies
+    nothing. A ``None`` occurrence itself is no document, the SQL NULL of a Column of
+    its own.
     """
     if container.get("multiplicity", "one") == "many":
         elements = values if isinstance(values, list) else []
@@ -274,22 +275,17 @@ def _encode_element(container: dict[str, Any], value: Any) -> Any:
     for attribute in container.get("attributes", []):
         name = attribute["name"]
         many = attribute.get("multiplicity", "one") == "many"
-        if name in element:
-            authored = element.pop(name)
-            document[name] = (
-                encode_collection(attribute["type"], authored)
-                if many
-                else encode_leaf(attribute["type"], authored)
-            )
-        elif many:
-            document[name] = []
+        authored = element.pop(name, None)
+        if many:
+            document[name] = encode_collection(attribute["type"], authored)
+        elif authored is not None:
+            document[name] = encode_leaf(attribute["type"], authored)
     for nested in container.get("valueObjects", []):
         name = nested["name"]
         many = nested.get("multiplicity", "one") == "many"
-        if name in element:
-            document[name] = encode_document(nested, element.pop(name))
-        elif many:
-            document[name] = []
+        authored = element.pop(name, None)
+        if many or authored is not None:
+            document[name] = encode_document(nested, authored)
     # A key no member declares is an unknown key: valid data written by some other
     # version of an application, which a fixture may seed deliberately. It is carried
     # through unencoded — the shape says nothing about how to spell it.

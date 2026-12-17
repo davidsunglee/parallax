@@ -54,7 +54,6 @@ from parallax.conformance._mechanism.sole_connection import (
 from parallax.core.internal.base import DocumentValue, Json
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
-    JSON_NULL,
     AccessMode,
     ArrayBind,
     BeginFailed,
@@ -175,7 +174,7 @@ def inserted_rows(call: WriteCall) -> tuple[tuple[Bind, ...], ...]:
 def _document_bind(element: object) -> Bind:
     if element is None:
         return None
-    return StructuredDocument(None if element is JSON_NULL else cast("DocumentValue", element))
+    return StructuredDocument(cast("DocumentValue", element))
 
 
 @dataclass(frozen=True, slots=True)

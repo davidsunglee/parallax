@@ -303,7 +303,7 @@ then:
           thru_z: "2024-05-01T00:00:00.000000Z"
           in_z: "2024-11-02T00:00:00.000000Z"
           out_z: infinity
-          payload: { amount: 120, label: f, memo: null }
+          payload: { amount: 120, label: f }
         - id: 2
           from_z: "2024-05-01T00:00:00.000000Z"
           thru_z: "2024-06-01T00:00:00.000000Z"

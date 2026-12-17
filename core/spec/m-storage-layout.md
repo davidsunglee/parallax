@@ -76,10 +76,8 @@ JSON-null member under `Document` yields `stored-data-attribute-null`
 without hydration. SQL NULL under `Columns` yields the same where the
 host checks the native Column
 ([`m-read-delivery`](m-read-delivery.md#invalid-stored-data)). A
-generated shared Column is non-SQL-null and constrained to a root object.
-In an older table with a JSON null, array or scalar root, treat every
-requested resident as absent. Do not diagnose the carrier separately.
-Judge occurrences and collections by the same presence and kind rules
+shared Column is non-SQL-null and constrained to a root object
+(*Document root constraint*). Judge occurrences and collections by the same presence and kind rules
 under both layouts. A scalar collection's Column is never a native
 scalar.
 
@@ -313,8 +311,8 @@ object. A mutation creates only the final segment (`m-dialect`).
 
 | Assignment | Effect on the Structured Column | What survives |
 |---|---|---|
-| a document-resident top-level Attribute | writes that one path in place | every other key, including keys no accepted member declares |
-| a top-level Value Object occurrence, `one` or `many` | replaces the subtree at that one path | every key outside it; nothing inside it |
+| a document-resident top-level Attribute | writes that one path in place, or removes its key where a nullable Attribute is assigned no value | every other key, including keys no accepted member declares |
+| a top-level Value Object occurrence, `one` or `many` | replaces the subtree at that one path, or removes its key where a nullable `one` is assigned no value | every key outside it; nothing inside it |
 | an insert, including a temporal successor | binds one complete document | whatever the bound document carries |
 
 An ordinary update never replaces the shared document. Replacing a
@@ -491,7 +489,9 @@ Rendering the checks, the key name, and the exclusion is `m-schema-delta`'s and
 ## Document root constraint
 
 `documentRootConstraint` is a `Document` Table's requirement that every row's shared
-Structured Column hold a JSON object. It selects that Column and is present
+Structured Column hold a JSON object. The codec and the document mutation
+expression rely on it (`m-document-codec`, `m-dialect`), so no rule covers a
+shared column holding anything else. It selects that Column and is present
 exactly when the Table has one, so a table-per-hierarchy family's
 shared Table carries one and each table-per-concrete-subtype concrete Table carries
 its own over its own Column. No consumer infers it from a Column tier or spelling. A

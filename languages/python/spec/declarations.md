@@ -167,8 +167,9 @@ copy's instance state rather than assigning its attributes, so a read-only
 property cannot refuse the carry and a property setter neither runs nor alters
 the carried value. Every `functools.cached_property` cache is dropped on every
 edit, including an empty edit. A manually seeded cache has no such declaration
-and is carried. Value Object presence is reflected by `model_fields_set`:
-omission and explicit `None` remain distinct through nested hydration and edits.
+and is carried. A nullable Value Object field left out at construction means
+what one given `None` means, no value, through nested hydration, edits, and writes
+([`m-document-codec`](../../../core/spec/m-document-codec.md#presence)).
 
 Materialized Entity values, including their edited copies, refuse pickling with
 `pickle.PicklingError`; ordinary constructed Entity values and Value Objects

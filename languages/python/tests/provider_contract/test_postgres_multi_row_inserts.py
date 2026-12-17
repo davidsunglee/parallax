@@ -55,9 +55,9 @@ from parallax.core.execution_lifecycle import (
     DatabaseCallStarted,
     TransactionAttemptFinished,
 )
-from parallax.core.internal.base import INT64, JSON, Json
+from parallax.core.internal.base import JSON, Json
 from parallax.core.internal.db_error import DatabaseError
-from parallax.core.internal.db_port import JSON_NULL, ArrayBind, StructuredDocument
+from parallax.core.internal.db_port import ArrayBind, StructuredDocument
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.execution import RetryPolicy
 from parallax.core.internal.metamodel import EntityIdentity, TablePerConcreteSubtype
@@ -316,27 +316,25 @@ def test_every_scalar_type_null_and_document_inserts_past_the_limit_in_one_state
     assert len(stored) == rows
     for row, members in zip(stored, expected, strict=True):
         assert {name: getattr(row, name) for name in members} == members, members["id"]
-    # A null `place` is SQL NULL in its own Column, and JSON null at its path
-    # inside the shared Structured Column.
+    # A null `place` is SQL NULL in its own Column, and no key inside the
+    # shared Structured Column.
     nulls = sum(members["place"] is None for members in expected)
-    table, place, stored_nulls = (
-        ("mri_wide", "place", (nulls, 0))
-        if entity is Wide
-        else ("mri_wide_sheet", "payload->'place'", (0, nulls))
+    table, place = (
+        ("mri_wide", "place") if entity is Wide else ("mri_wide_sheet", "payload->'place'")
     )
     ((sql_nulls, json_nulls),) = profile_run.port.execute(
         f"select count(*) filter (where {place} is null), "
         f"count(*) filter (where jsonb_typeof({place}) = 'null') from px.{table}",
         [],
     )
-    assert (sql_nulls, json_nulls) == stored_nulls
+    assert (sql_nulls, json_nulls) == (nulls, 0)
 
 
 def test_a_document_array_holds_one_document_per_element_none_being_sql_null(
     profile_run: Any,
 ) -> None:
     profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
-    documents: list[object] = [None, JSON_NULL, {"kind": "object"}, ["nested", None], []]
+    documents: list[object] = [None, {"kind": "object"}, ["nested", None], []]
     rows = profile_run.port.execute(
         "select t.v is null, jsonb_typeof(t.v), t.v::text, array_ndims(?::jsonb[]) "
         "from unnest(cast(? as jsonb[])) with ordinality as t(v, n) order by t.n",
@@ -344,7 +342,6 @@ def test_a_document_array_holds_one_document_per_element_none_being_sql_null(
     )
     assert [tuple(row) for row in rows] == [
         (True, None, None, 1),
-        (False, "null", "null", 1),
         (False, "object", '{"kind": "object"}', 1),
         (False, "array", '["nested", null]', 1),
         (False, "array", "[]", 1),
@@ -391,7 +388,7 @@ def test_a_null_value_object_is_sql_null_whether_written_alone_or_in_a_column_ar
     assert _stored_places(profile_run) == [(1, True, None), (2, True, None), (3, True, None)]
 
 
-def test_a_literal_json_null_document_stays_json_null_alone_and_in_a_column_array(
+def test_a_literal_json_null_document_stays_json_null_alone(
     profile_run: Any,
 ) -> None:
     profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
@@ -399,17 +396,7 @@ def test_a_literal_json_null_document_stays_json_null_alone_and_in_a_column_arra
         "insert into px.mri_wide(id, place, tags, counts) values (?, ?, ?, ?)",
         [1, StructuredDocument(None), StructuredDocument([]), StructuredDocument([])],
     )
-    profile_run.port.execute_write(
-        "insert into px.mri_wide(id, place, tags, counts) select * from unnest("
-        "cast(? as bigint[]), cast(? as jsonb[]), cast(? as jsonb[]), cast(? as jsonb[]))",
-        [
-            ArrayBind(INT64, [2, 3]),
-            ArrayBind(JSON, [JSON_NULL, None]),
-            ArrayBind(JSON, [[], []]),
-            ArrayBind(JSON, [[], []]),
-        ],
-    )
-    assert _stored_places(profile_run) == [(1, False, "null"), (2, False, "null"), (3, True, None)]
+    assert _stored_places(profile_run) == [(1, False, "null")]
 
 
 @pytest.mark.parametrize(

@@ -353,7 +353,6 @@ def test_a_temporal_unique_keys_axis_ends_never_make_a_milestone_effect_ungroupa
             assignments=PlannedAssignments({AttributeIdentity(entity, member): value}),
             concurrency=UNGATED,
             affected_rows=ExactCount(1, STALE_WRITE),
-            predecessor_document_is_object=True,
         )
 
     assert storage.effect_shape(close) is not None

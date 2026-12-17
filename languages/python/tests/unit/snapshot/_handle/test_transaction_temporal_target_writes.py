@@ -852,6 +852,13 @@ def _plain(value: object) -> object:
     return value
 
 
+def _written(value: DocumentValue) -> DocumentValue:
+    """``value`` as a write stores it: no key for a member without a value."""
+    if isinstance(value, Mapping):
+        return {key: _written(item) for key, item in value.items() if item is not None}
+    return value
+
+
 def _inserted(call: WriteCall) -> list[dict[str, object]]:
     """Each row ``call`` inserts, by Column name."""
     columns = call.sql[call.sql.index("(") + 1 : call.sql.index(")")].split(", ")
@@ -925,17 +932,51 @@ def test_a_family_members_bounded_amendment_carries_its_complete_predecessor_for
         (_MAR, _SEP),
         (_SEP, INFINITY_INSTANT),
     ]
+    written = {name: _written(value) for name, value in amendment.items()}
     head, middle, tail = (
-        {**_FAMILY_STATE[member], **(amendment if row["from_z"] == _MAR else {})} for row in rows
+        {**_FAMILY_STATE[member], **(written if row["from_z"] == _MAR else {})} for row in rows
     )
     if layout == "document":
+        # The retained document carries every key the predecessor stored.
         assert [row["payload"] for row in rows] == [
             {**state, family.UNKNOWN_KEY: "kept"} for state in (head, middle, tail)
         ]
     else:
+        # A Value Object Column of its own holding only declared keys stores
+        # its value's encoding.
         assert "payload" not in insert.sql
         assert not any("payload" in read.sql for read in _reads(port))
-        assert [{name: row[name] for name in head} for row in rows] == [head, middle, tail]
+        assert [{name: row[name] for name in head} for row in rows] == [
+            {name: _written(value) for name, value in state.items()}
+            for state in (head, middle, tail)
+        ]
+
+
+@pytest.mark.parametrize("strategy", ["tph", "tpcs"])
+@pytest.mark.parametrize("acquisition", ["optimistic", "locking-covered"])
+@pytest.mark.parametrize(
+    "amendment", [{"name": "m"}, {"origin": {"city": "Milan"}}], ids=["attribute", "occurrence"]
+)
+def test_a_value_object_column_holding_an_undeclared_key_is_carried_where_unassigned(
+    strategy: family.Strategy, acquisition: _Acquisition, amendment: dict[str, DocumentValue]
+) -> None:
+    origin: dict[str, DocumentValue] = {"city": "Rome", "zone": None, family.UNKNOWN_KEY: "kept"}
+    state = {**_FAMILY_STATE["Holding"], "origin": origin}
+    stored = family.stored_row(
+        strategy, "columns", "Holding", state, valid=(_JAN, INFINITY_INSTANT), tx_start=_T0
+    )
+    port = ScriptedAdapter(Transact(Read(rows=[stored]), Write(times=2)))
+    metadata = family.member_metadata(strategy, "columns", "Holding")
+
+    _db_of(family.MODEL, port).transact(
+        lambda tx: _family_amend(tx, metadata, amendment),
+        concurrency="optimistic" if acquisition == "optimistic" else "locking",
+    )
+    rows = _inserted(_writes(port)[-1])
+    assert [row["from_z"] for row in rows] == [_JAN, _MAR, _SEP]
+    assigned = amendment.get("origin", origin)
+    assert [row["origin"] for row in rows] == [origin, assigned, origin]
+    assert [row["home"] for row in rows] == [{"city": "Oslo", "zone": "a"}] * 3
 
 
 @family.FAMILY_AXES

@@ -30,7 +30,6 @@ then:
         - "2026-06-01T00:00:00.000000Z"
         - infinity
         - label: Pilot
-          spec: null
           marks: []
   databaseCalls: 3
   tableState:
@@ -51,5 +50,4 @@ then:
           out_z: infinity
           payload:
             label: Pilot
-            spec: null
             marks: []

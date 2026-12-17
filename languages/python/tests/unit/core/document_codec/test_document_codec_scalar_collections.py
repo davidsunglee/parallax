@@ -29,7 +29,6 @@ from parallax.core.internal.base import (
     TIME,
     TIMESTAMP,
     UUID,
-    DocumentValue,
     FrozenMap,
     ManagedValue,
     NeutralType,
@@ -342,13 +341,13 @@ def test_an_occurrence_encodes_a_nested_collection_through_its_carrier() -> None
 
 @pytest.mark.parametrize(
     "document",
-    [{}, {"tags": None}, {"tags": []}, "not-an-object"],
-    ids=["missing-key", "json-null", "empty-array", "non-object-carrier"],
+    [{}, {"tags": None}, {"tags": []}],
+    ids=["missing-key", "json-null", "empty-array"],
 )
 def test_every_empty_alias_reads_as_the_empty_collection(document: object) -> None:
     classify = entity_member_plan(_SHAPE, "tags").value
 
-    assert classify(locate_raw_entity_member(cast("DocumentValue", document), "tags")) == (
+    assert classify(locate_raw_entity_member(cast("Mapping[str, object]", document), "tags")) == (
         (),
         (),
     )
@@ -369,7 +368,7 @@ def test_a_canonical_array_reads_as_its_ordered_managed_tuple() -> None:
 def test_a_non_array_carrier_leaves_the_whole_collection_unavailable() -> None:
     classify = entity_member_plan(_SHAPE, "tags").value
 
-    assert classify(locate_raw_entity_member(cast("DocumentValue", {"tags": "a,b"}), "tags")) == (
+    assert classify(locate_raw_entity_member({"tags": "a,b"}, "tags")) == (
         UNAVAILABLE,
         (DocumentFinding("leaf-undecodable", ("tags",), "a,b"),),
     )
@@ -418,7 +417,7 @@ def test_an_absent_enclosing_occurrence_invents_no_collection() -> None:
 
 def test_reduction_decodes_a_collection_element_wise_and_refuses_a_non_array() -> None:
     assert reduce_declared_members(_DETAIL, {"labels": ["x", "x"]}) == {"labels": ["x", "x"]}
-    assert reduce_declared_members(_DETAIL, {}, preserve_presence=True) == {"labels": []}
+    assert reduce_declared_members(_DETAIL, {}) == {"labels": []}
     with pytest.raises(LeafEncodingError, match="labels"):
         reduce_declared_members(_DETAIL, {"labels": "x"})
 

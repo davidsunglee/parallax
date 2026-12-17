@@ -49,6 +49,7 @@ __all__ = [
     "POSITIONAL_OUTPUT",
     "EntityReadMapping",
     "MemberClassifier",
+    "RetainedOccurrences",
     "judge_positions",
     "occurrence_completer",
 ]
@@ -65,6 +66,11 @@ POSITIONAL_OUTPUT: Final = DecodeOutput(
 )
 """Each Value Object a declaration-ordered member row, ``ABSENT`` where it holds
 no value, and each Many a tuple of them."""
+
+
+type RetainedOccurrences = Mapping[int, object]
+"""The stored documents of a row's Value Object Columns that hold keys their
+shape does not declare, by member position."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -100,6 +106,11 @@ class EntityReadMapping:
     Attribute by position, the temporal ends one bit each, the positions
     holding a classifier, and the decode plan of each requested occurrence,
     which judges an occurrence its classifier did not already classify.
+
+    ``undeclared_occurrences`` is present for a temporal Entity whose Value
+    Objects live in Columns of their own: it answers the stored documents of a
+    row's occurrences that hold keys their shapes do not declare, which an
+    observing read retains so a successor carries them.
     """
 
     layout: EntityLayout
@@ -125,6 +136,9 @@ class EntityReadMapping:
     positioned_classifiers: tuple[tuple[int, MemberClassifier], ...] = field(init=False)
     occurrence_plans: tuple[MemberDecodePlan | None, ...] = field(init=False)
     projected_occurrence_positions: int = field(init=False)
+    undeclared_occurrences: Callable[[tuple[object, ...]], RetainedOccurrences | None] | None = (
+        field(init=False)
+    )
 
     def __post_init__(
         self,
@@ -244,6 +258,13 @@ class EntityReadMapping:
                 if projected
             ),
         )
+        object.__setattr__(
+            self,
+            "undeclared_occurrences",
+            _undeclared_occurrences(layout, self.document_member_names)
+            if layout.temporal_ends and layout.occurrences
+            else None,
+        )
 
     def decode_payload(
         self,
@@ -342,6 +363,33 @@ def _classify_documents(
             issues.extend([_document_member_issue(finding, mapping) for finding in findings])
         classified |= 1 << position
     return members, issues, classified
+
+
+def _undeclared_occurrences(
+    layout: EntityLayout, document_member_names: tuple[str | None, ...]
+) -> Callable[[tuple[object, ...]], RetainedOccurrences | None] | None:
+    """What answers a stored row's occurrences holding undeclared keys, for an
+    Entity whose occurrences are each read from a Column of its own."""
+    occurrences = tuple(
+        (position, _occurrence_plan(declared))
+        for position, declared in enumerate(layout.occurrences, start=layout.attribute_count)
+    )
+    if any(document_member_names[position] is not None for position, _ in occurrences):
+        return None
+
+    def undeclared(stored_values: tuple[object, ...]) -> RetainedOccurrences | None:
+        retained: dict[int, object] | None = None
+        for position, plan in occurrences:
+            raw = stored_values[position]
+            if raw is ABSENT:
+                continue
+            document = plan.undeclared_document(_occurrence_input(raw))
+            if document is not None:
+                retained = {} if retained is None else retained
+                retained[position] = document
+        return retained
+
+    return undeclared
 
 
 def _occurrence_plan(declared: OccurrenceMetadata) -> MemberDecodePlan:
@@ -512,12 +560,16 @@ def _pending_occurrences(
 
 
 def occurrence_completer(
-    layout: EntityLayout,
-) -> Callable[[tuple[object, ...]], tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...]]]:
+    layout: EntityLayout, *, retaining: bool = False
+) -> Callable[
+    [tuple[object, ...]],
+    tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...], RetainedOccurrences | None],
+]:
     """Judge the Value Object occurrences an Attribute-only judgment left
     pending in a row of ``layout``'s Entity (:meth:`EntityReadMapping.decode_payload`),
-    answering the completed member row and the occurrences' findings in member
-    order.
+    answering the completed member row, the occurrences' findings in member
+    order, and, where ``retaining``, the stored document of each occurrence
+    holding an undeclared key (``None`` where none does).
 
     Each occurrence takes the classification an ordinary read gives it, so the
     completed row and its findings are the ones an ordinary read judges from
@@ -530,13 +582,24 @@ def occurrence_completer(
 
     def complete(
         row: tuple[object, ...],
-    ) -> tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...]]:
+    ) -> tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...], RetainedOccurrences | None]:
         members = list(row)
         issues: list[StoredDataIssueInput] = []
+        retained: dict[int, object] | None = None
         for position, declared, plan in occurrences:
-            members[position], findings = _occurrence(row[position], plan)
+            raw = row[position]
+            if raw is ABSENT:
+                continue
+            stored = _occurrence_input(raw)
+            if retaining:
+                members[position], findings, document = plan.retained_value(stored)
+                if document is not None:
+                    retained = {} if retained is None else retained
+                    retained[position] = document
+            else:
+                members[position], findings = plan.value(stored)
             issues.extend(_occurrence_issue(finding, declared, entity) for finding in findings)
-        return tuple(members), tuple(issues)
+        return tuple(members), tuple(issues), retained
 
     return complete
 

@@ -17,7 +17,7 @@ import pytest
 
 from parallax.conformance import case_format, engine
 from parallax.core.internal.base import FLOAT32, FLOAT64, INT64, JSON, STRING, Numeric
-from parallax.core.internal.db_port import JSON_NULL, ArrayBind, StructuredDocument
+from parallax.core.internal.db_port import ArrayBind, StructuredDocument
 from tests._support.bind_positions import (
     Document,
     EachElement,
@@ -102,11 +102,11 @@ def test_a_nested_casting_extraction_resolves_through_the_occurrence() -> None:
 def test_a_document_merge_types_its_object_bind_as_the_shared_document() -> None:
     case, sql, binds = _golden("m-storage-layout-023", 1)
     positions = statement_bind_positions(engine.load_case_metamodel(case), sql, binds)
-    assert positions.keys() == {0, 1}
-    document = positions[0]
+    assert positions.keys() == {1, 2}
+    document = positions[1]
     assert isinstance(document, Document)
     assert (document.members["displayName"], document.members["score"]) == (STRING, INT64)
-    assert positions[1] == INT64
+    assert positions[2] == INT64
 
 
 _MERGED_NODE = (
@@ -368,9 +368,6 @@ def test_compare_binds_alone_refuses_a_bind_the_golden_does_not_state(
         pytest.param([decimal.Decimal("5.00")], [5.00], id="a-decimal-against-its-literal"),
         pytest.param([StructuredDocument({"a": 1})], [{"a": 1}], id="a-document-unwrapped"),
         pytest.param([ArrayBind(INT64, [1, 2])], [[1, 2]], id="an-array-element-by-element"),
-        pytest.param(
-            [ArrayBind(STRING, ["a", JSON_NULL])], [["a", None]], id="a-json-null-element"
-        ),
     ],
 )
 def test_compare_binds_alone_accepts_an_admitted_second_spelling(

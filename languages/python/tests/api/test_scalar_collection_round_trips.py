@@ -241,7 +241,10 @@ def test_collections_inside_single_and_many_value_objects_round_trip(
     assert read.lines == _NESTED_LINES
     (node,) = db.wire.find(_wire_query(layout)).results()
     assert node["detail"] == {"labels": ["x", "y", "x"]}
-    assert node["lines"] == stored["lines"]
+    assert node["lines"] == [
+        {"sku": "a", "marks": [2, 1, 2], "detail": {"labels": ["deep"]}},
+        {"sku": "b", "marks": [], "detail": None},
+    ]
 
 
 @pytest.mark.parametrize("layout", _LAYOUTS)

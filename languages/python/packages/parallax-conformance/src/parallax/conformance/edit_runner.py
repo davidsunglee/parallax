@@ -103,7 +103,7 @@ def changes(case: case_format.Case) -> Mapping[str, object]:
 
 
 def _members(value: BaseModel) -> dict[str, object]:
-    return cast("dict[str, object]", value.model_dump(mode="json", exclude_unset=True))
+    return cast("dict[str, object]", value.model_dump(mode="json"))
 
 
 @dataclass(frozen=True, slots=True)

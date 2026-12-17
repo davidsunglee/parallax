@@ -70,7 +70,7 @@ when:
               title: Gamma
               note: null
       databaseCalls: 1
-      note: spell `note` as an explicit null — the same member, the other presence state
+      note: spell `note` as an explicit null — stored with no key, exactly as an omitted one
       statements:
         - sql:
             postgres: insert into px.write_twin(id, payload) values (?, ?)
@@ -79,7 +79,6 @@ when:
             - 12
             - spec:
                 title: Gamma
-                note: null
                 stops: []
               marks: []
     - write:
@@ -131,6 +130,8 @@ when:
           label: null
           spec:
             title: Beta
+            note: null
+            origin: null
             stops: []
           marks: []
         - id: 12
@@ -138,6 +139,7 @@ when:
           spec:
             title: Gamma
             note: null
+            origin: null
             stops: []
           marks: []
         - id: 13
@@ -195,7 +197,6 @@ then:
           payload:
             spec:
               title: Gamma
-              note: null
               stops: []
             marks: []
         - id: 13

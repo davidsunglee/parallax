@@ -222,9 +222,9 @@ never guesses a type from a value's shape, so a `string` member holding
 
 Null is not a typed literal because it is not a member of any `NeutralType`.
 Writes own member nullability, predicates use dedicated null-check nodes,
-continuations generate those nodes, and document handling distinguishes missing,
-JSON null, and SQL NULL. Nested null remains ordinary content inside a managed
-Json value.
+continuations generate those nodes, and document handling reads a missing key,
+a JSON null, and SQL NULL alike as no value (`m-document-codec`). Nested null
+remains ordinary content inside a managed Json value.
 
 ## What this module does not own
 

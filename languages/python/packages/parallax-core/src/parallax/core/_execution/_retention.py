@@ -48,7 +48,9 @@ class _ReadEvidenceFetchedRow:
     the evidence built from it reaches the value that fetched row becomes.
     ``entity`` is the row's own resolved concrete Entity. ``document`` is the
     raw Structured Column under Relational Document Layout, held as the dialect
-    transferred it and read only (:class:`PredecessorRow` owns that contract).
+    transferred it and read only, or under `Columns` layout the stored
+    documents of its occurrences holding undeclared keys
+    (:class:`PredecessorRow` owns that contract).
 
     It holds neither a raw driver row nor a materialized node, so an observation
     outlives the read that produced it without pinning either.
@@ -343,7 +345,9 @@ def defer_read_evidence(
 
     Under Relational Document Layout a temporal observation also retains the
     row's raw Structured Column, so a successor is patched from what the row
-    held rather than rebuilt from the members this model declares.
+    held rather than rebuilt from the members this model declares; under
+    `Columns` layout it retains each Value Object Column whose stored document
+    holds undeclared keys, which a successor carries as stored.
     """
     return _DeferredReadEvidenceMap(
         meta,
@@ -447,9 +451,9 @@ def _temporal_observation(
     seam's.
 
     ``document`` is the row's raw Structured Column under Relational Document
-    Layout, which the Predecessor Row retains beside — never among — those
-    members, so a successor built from it keeps keys no member declares. It is
-    absent under `Columns` layout, where the row has no such column.
+    Layout, or under `Columns` layout its Value Object Columns holding
+    undeclared keys, which the Predecessor Row retains beside — never among —
+    those members, so a successor built from it keeps keys no member declares.
     """
     return TemporalObservation(
         predecessor=PredecessorRow.over_row(layout.member_selection, member_row, document, ABSENT)

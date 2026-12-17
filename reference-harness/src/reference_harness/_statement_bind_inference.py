@@ -57,12 +57,21 @@ class ContainmentBindTarget:
     wrapped: bool
 
 
+@dataclass(frozen=True, slots=True)
+class DocumentRemovalBindTarget:
+    """The keys a Postgres document mutation removes from a shared Structured
+    Column before merging: each element names one top-level member of ``members``."""
+
+    members: tuple[DocumentMember, ...]
+
+
 type CanonicalBindTarget = (
     ColumnSlot
     | LiteralBindTarget
     | DocumentMember
     | DocumentBindTarget
     | DocumentArrayBindTarget
+    | DocumentRemovalBindTarget
     | ContainmentBindTarget
 )
 
@@ -350,6 +359,10 @@ def _update_targets(
             targets[index] = _slot_target(case, slot, guarded)
         elif isinstance(slot.contributor, RelationalDocument):
             members = _document_members(case, slot, guarded)
+            removed = _removed_operand(assignment)
+            removed_index = None if removed is None else bound_placeholder_index(removed)
+            if removed_index is not None:
+                targets[removed_index] = DocumentRemovalBindTarget(members)
             merged = _merged_operand(assignment)
             index = None if merged is None else bound_placeholder_index(merged)
             if index is not None:
@@ -360,11 +373,27 @@ def _update_targets(
 
 
 def _merged_operand(assignment: exp.EQ) -> Expr | None:
-    """The operand ``m-dialect``'s Postgres document merge ``col || <operand>``
-    joins to the assigned column itself, whose keys are the members it assigns."""
+    """The operand ``m-dialect``'s Postgres document merge ``col || <operand>``,
+    or ``(col - <removed>) || <operand>``, joins to the assigned column itself,
+    whose keys are the members it assigns a value."""
     merge = _transparent(assignment.expression)
-    if isinstance(merge, exp.DPipe) and _names_column(_transparent(merge.this), assignment.this):
+    if isinstance(merge, exp.DPipe) and (
+        _names_column(_transparent(merge.this), assignment.this)
+        or _removed_operand(assignment) is not None
+    ):
         return merge.expression
+    return None
+
+
+def _removed_operand(assignment: exp.EQ) -> Expr | None:
+    """The keys operand of ``m-dialect``'s Postgres removal ``(col - <removed>) ||
+    <operand>``, which names the assigned nullable members."""
+    merge = _transparent(assignment.expression)
+    if not isinstance(merge, exp.DPipe):
+        return None
+    removal = _transparent(merge.this)
+    if isinstance(removal, exp.Sub) and _names_column(_transparent(removal.this), assignment.this):
+        return removal.expression
     return None
 
 
@@ -503,11 +532,15 @@ def _path_assignments(
     column: exp.Column, expression: Expr
 ) -> Iterator[tuple[exp.Placeholder, exp.Placeholder]]:
     """The (path, value) placeholder pairs of ``m-dialect``'s MariaDB document
-    mutation expression over ``column``: one N-pair ``json_set``."""
+    mutation expression over ``column``: one N-pair ``json_set``, around the
+    ``json_remove`` of the members assigned no value where there are any."""
     if not isinstance(expression, exp.JSONSet):
         return
     arguments = expression.expressions
-    if _names_column(expression.this, column) and len(arguments) % 2 == 0:
+    root = expression.this
+    if isinstance(root, exp.JSONRemove):
+        root = root.this
+    if _names_column(root, column) and len(arguments) % 2 == 0:
         for path, value in zip(arguments[::2], arguments[1::2], strict=True):
             if (
                 isinstance(path, exp.Placeholder)

@@ -39,10 +39,6 @@ stored-data-primary-key-null
 stored-data-primary-key-undecodable
 ```
 
-A non-object Entity document counts as missing at each requested
-document-resident member (`m-document-codec`). The physical carrier
-adds no issue.
-
 The hydration rule is equally closed:
 
 | Stored state | Root hydration |
@@ -107,7 +103,7 @@ finding and reject no value judgment accepted.
 A write's acquisition can read a row whole while deferring its occurrences
 (`m-unit-work` *Retained starting rows*). It judges the row's Attributes as a
 read projecting no occurrence judges them, and locates and tags each occurrence
-— SQL null, present JSON null, or present content — without examining its
+— no value or present content — without examining its
 content. Judging those inputs later, from the retained row alone, applies exactly
 the classification, construction, findings, and paths an ordinary read gives the
 same stored occurrences; only their findings follow the Attributes' in time.

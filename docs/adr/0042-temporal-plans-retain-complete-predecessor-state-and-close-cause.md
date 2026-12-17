@@ -106,3 +106,33 @@ The unit of replacement is the **assigned occurrence**, never the row, so every
 undeclared key outside every assigned occurrence still rides forward exactly as
 recorded above — and every key inside one is gone, which is what the authored
 assignment says.
+
+## Amendment (2026-12): undeclared keys survive under both layouts, in a form the binding chooses
+
+The paragraphs above require a Relational Document Layout predecessor to retain
+"the raw Structured Column document", and the core contract they fed said that
+a predecessor under conventional Columns retains no document. Assigning null was
+also recorded as replacing an occurrence with JSON null.
+
+**Superseding decision:** a predecessor retains every undeclared key its
+documents hold — in the shared Structured Column, and in each Value Object
+occurrence whether it is stored there or in a Column of its own — and a successor
+writes them back outside every occurrence it assigns. The form is the binding's:
+a raw document, the undeclared keys alone, or a document kept only where it
+holds one. A successor may re-encode the declared members it carries, so an
+unassigned member may change to its canonical spelling. A nullable member with no
+value is stored as no key, so assigning null removes the key rather than storing
+JSON null.
+
+The Columns exception lost data the Document layout kept: a key inside a Value
+Object occurrence written by a newer model survived an amend of another member
+under one layout and vanished under the other, which the storage-layout
+transparency rule forbids. Requiring the raw document also tied the contract to
+one binding's representation; a binding that decodes straight from text keeps
+only the undeclared keys and loses nothing. Respelling is safe because every
+read, filter, and comparison treats the two spellings alike, and dropping the
+distinction between a missing key and JSON null is what makes that true
+(`m-document-codec` *Presence*).
+
+Everything else recorded above is unchanged, including the replacement of an
+assigned occurrence's subtree whole.

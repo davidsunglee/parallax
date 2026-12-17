@@ -42,6 +42,7 @@ then:
               words: [deep]
           - sku: b
             marks: []
+            note: null
       - id: 2
         flags: []
         smalls: []

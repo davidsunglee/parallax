@@ -153,24 +153,25 @@ The state is immutable: nothing a caller does to a value after a read changes
 what a successor stores, and no consumer hands retained state to a caller that
 could change it.
 
-Under Relational Document Layout a Predecessor Row additionally retains the
-**raw Structured Column document**. The document is read-only: a successor that
-changes a member composes its own document from a copy (`m-document-codec`
-patching), and no reader alters the retained one.
-
-Under Columns layout no document is retained. A retained document is no member:
-it never surfaces as a result field or an Entity member.
+A Predecessor Row additionally retains every **undeclared key** its documents
+hold, at every depth and under either Storage Layout: the keys no member declares
+in the shared Structured Column under Relational Document Layout, and in each
+Value Object occurrence, whether it is stored in that column or in a Column of its
+own. The form is the binding's: the raw document, the undeclared keys alone, or a
+document kept only where it holds one. Retained state is read-only, and it is no
+member: it never surfaces as a result field or an Entity member.
 
 Retention costs no additional query. A temporal write already materializes its
 predecessor to obtain the key, milestone bounds, and complete state; the read
-that observed it projects the Structured Column for that observation anyway, and this rule says only that the observation path carries the value
-forward instead of discarding it once known members are decoded.
+that observed it projects every Structured Column for that observation anyway,
+and this rule says only that the observation path carries the undeclared keys
+forward instead of discarding them once known members are decoded.
 
-Patch the retained document only at executed assignment paths
-(`m-write-payload`). Replace an assigned occurrence's entire subtree at
-either cardinality even for equal values. Omitted members and undeclared
-keys inside that subtree disappear. Explicit null stores JSON null.
-Preserve everything outside the assignments exactly as stored.
+A successor writes the retained undeclared keys outside its executed
+assignments (`m-write-payload`). Replace an assigned occurrence's entire subtree
+at either cardinality even for equal values: omitted members and undeclared keys
+inside that subtree disappear. An assigned nullable member with no value has no
+key. Everything else keeps its value.
 
 ## Write payloads
 

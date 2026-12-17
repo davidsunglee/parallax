@@ -43,6 +43,7 @@ from parallax.core.internal.base import (
 from parallax.core.internal.database_binding import PhysicalTable
 from parallax.core.internal.dialect import (
     POSTGRES,
+    ArrayBind,
     ColumnDdl,
     Dialect,
     DocumentRootCheckDdl,
@@ -289,17 +290,16 @@ def test_document_mutation_merges_every_assigned_member_as_one_object_bind(
 ) -> None:
     # m-dialect *Document mutation-expression form*: the term is the same for
     # every assignment count, and the members cross as one structured document
-    # in canonical placement order, scalars and JSON null included.
-    one, one_binds = dialect.document_mutation("payload", {"displayName": "Solveig"})
+    # in canonical placement order.
+    one, one_binds = dialect.document_mutation("payload", {"displayName": "Solveig"}, ())
     members: dict[str, object] = {
         "displayName": "Solveig",
         "score": 7,
         "active": True,
-        "note": None,
         "address": {"city": "Oslo"},
         "tags": [],
     }
-    many, many_binds = dialect.document_mutation("t0.payload", members)
+    many, many_binds = dialect.document_mutation("t0.payload", members, ())
     assert one == "payload || cast(? as jsonb)"
     assert many == "t0.payload || cast(? as jsonb)"
     assert one_binds == [StructuredDocument({"displayName": "Solveig"})]
@@ -309,12 +309,26 @@ def test_document_mutation_merges_every_assigned_member_as_one_object_bind(
 
 
 @pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
+def test_document_mutation_removes_the_named_keys_before_merging(dialect: Dialect) -> None:
+    expression, binds = dialect.document_mutation(
+        "payload", {"displayName": "Solveig"}, ("note", "displayName")
+    )
+    assert expression == "(payload - cast(? as text[])) || cast(? as jsonb)"
+    assert binds == [
+        ArrayBind(STRING, ["note", "displayName"]),
+        StructuredDocument({"displayName": "Solveig"}),
+    ]
+    _, (_removed, empty) = dialect.document_mutation("payload", {}, ("note",))
+    assert empty == StructuredDocument({})
+
+
+@pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
 def test_document_mutation_binds_the_members_and_their_values_as_handed_over(
     dialect: Dialect,
 ) -> None:
     frozen_object = FrozenMap({"city": "Oslo"})
     members: dict[str, object] = {"address": frozen_object}
-    _, (bound,) = dialect.document_mutation("payload", members)
+    _, (bound,) = dialect.document_mutation("payload", members, ())
     assert isinstance(bound, StructuredDocument)
     assert bound.document is members
     assert cast("dict[str, object]", bound.document)["address"] is frozen_object
@@ -322,7 +336,17 @@ def test_document_mutation_binds_the_members_and_their_values_as_handed_over(
 
 @pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
 def test_sourced_document_mutation_merges_its_source_and_binds_nothing(dialect: Dialect) -> None:
-    assert dialect.sourced_document_mutation("t.payload", "v.c4") == "t.payload || v.c4"
+    assert (
+        dialect.sourced_document_mutation("t.payload", "v.c4", removes=False) == "t.payload || v.c4"
+    )
+
+
+@pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
+def test_sourced_document_mutation_removes_under_one_array_bind(dialect: Dialect) -> None:
+    assert (
+        dialect.sourced_document_mutation("t.payload", "v.c4", removes=True)
+        == "(t.payload - cast(? as text[])) || v.c4"
+    )
 
 
 @pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)

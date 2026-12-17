@@ -535,7 +535,7 @@ def test_an_unsubmitted_read_of_a_changed_row_continues_and_a_fresh_read_carries
 ) -> None:
     db = _attempt_db(profile_run)
     db.transact(lambda tx: tx.insert(entity(id=1, label="seeded", spec=_SPEC)))
-    other = {"title": "replaced", "origin": None}
+    other = {"title": "replaced"}
 
     def edit(tx: TxnContext) -> None:
         first = _log_find(tx, entity, representation)
@@ -735,7 +735,7 @@ def test_a_read_stays_writable_through_a_change_to_its_state(
     # row the change left.
     db = _attempt_db(profile_run)
     db.transact(lambda tx: tx.insert(entity(id=1, label="seeded", spec=_SPEC)))
-    replaced = {"title": "replaced", "origin": None}
+    replaced = {"title": "replaced"}
 
     def edit(tx: TxnContext) -> None:
         first = _log_find(tx, entity, representation)
@@ -770,7 +770,7 @@ _OCT = dt.datetime(2024, 10, 1, tzinfo=dt.UTC)
 _NOV = dt.datetime(2024, 11, 1, tzinfo=dt.UTC)
 _DEC = dt.datetime(2024, 12, 1, tzinfo=dt.UTC)
 _LATER_SPEC = AttemptSpec(title="later", origin=None)
-_LATER_DOCUMENT = {"title": "later", "origin": None}
+_LATER_DOCUMENT = {"title": "later"}
 
 
 def _seeded_spans(

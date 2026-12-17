@@ -63,13 +63,12 @@ from parallax.core.internal.db_port._resources import (
     Returned,
     StartupPhase,
 )
-from parallax.core.internal.dialect import JSON_NULL, ArrayBind, Dialect, JsonNull
+from parallax.core.internal.dialect import ArrayBind, Dialect
 
 __all__ = [
     "AUTHORIZATION_INVALID",
     "DRIVER_MANAGED",
     "ISOLATION_LEVELS",
-    "JSON_NULL",
     "RESOURCE_LOGGER_NAME",
     "WRITE_RESULT_INTEGRITY_VIOLATED",
     "AccessMode",
@@ -110,7 +109,6 @@ __all__ = [
     "IdleReading",
     "Invalidated",
     "IsolationLevel",
-    "JsonNull",
     "MappingRow",
     "NativeDriver",
     "NativeOperation",

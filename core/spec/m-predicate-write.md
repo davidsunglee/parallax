@@ -49,8 +49,8 @@ PostgreSQL's Repeatable Read the same race raises the snapshot conflict
 Complete `replace` per `m-unit-work` *Source-authorized replacement*
 and lower as an amendment assigning every writable member. Accept a
 stated primary key as payload without using it to address or update rows.
-Under Relational Document Layout write completed nulls as JSON null at
-the member's path and preserve undeclared document keys.
+Under Relational Document Layout a completed null removes the member's
+key, and undeclared document keys survive.
 
 Matching zero rows succeeds and returns zero.
 

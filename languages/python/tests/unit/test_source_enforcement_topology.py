@@ -200,7 +200,9 @@ def test_carrier_neutral_lowering_requires_producer_owned_semantic_products() ->
 # projections borrow `_model`'s class index that adapter resolves Python member
 # names through.
 ACCEPTED_PRIVATE_ENTITY_REACHES: dict[tuple[str, str], frozenset[str]] = {
-    ("parallax.core._execution._transaction._attempt", "_layout"): frozenset({"CatalogedModel"}),
+    ("parallax.core._execution._transaction._attempt", "_layout"): frozenset(
+        {"CatalogedModel", "EntityLayout"}
+    ),
     ("parallax.core._execution._page_origins", "_layout"): frozenset({"EntityLayout"}),
     ("parallax.core._execution._planning", "_layout"): frozenset(
         {"CatalogedModel", "EntityLayout"}

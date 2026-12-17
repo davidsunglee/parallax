@@ -21,8 +21,7 @@ Document                                  # a portable JSON value
 
 Presence =
     Present(value: MemberValue)
-  | ExplicitNull
-  | Missing
+  | Absent                # no value: a missing key and a JSON null alike
 
 MemberValue =
     NeutralValue     # a `One` ScalarDefinition member's value, in the member's
@@ -61,10 +60,9 @@ fresh parsed containers or recognized recursively immutable owned carriers. It
 is not an arbitrary mapping, a driver value, rendered text, or provider-native
 document handle.
 
-An Entity document is a physical carrier. If its root is JSON null,
-an array or a scalar, read each requested member as missing under its
-own presence rules. The root adds no finding. Keep the raw carrier
-unchanged for observation and writing.
+An Entity document's root is a JSON object. Every Document Table constrains its
+shared Structured Column to one (`m-storage-layout` *Document root constraint*), so
+no operation here reads or writes any other root.
 
 Classify `Presence` per declared member. Preserve scalar sequence
 duplicates. For occurrences use only documents produced by `encode`
@@ -91,8 +89,8 @@ order against its shape. Paths contain names only, never array indices.
 A requested document-valued Entity member reads as SQL null, absent, or a present
 document. SQL null has an absent key's presence. A Structured Column of its own
 holding a whole JSON null reads as SQL null at the database boundary (`m-core`).
-Inside a document JSON null stays explicit, and every other document kind is
-preserved for classification.
+Inside a document a JSON null is `Absent`, exactly as a missing key is, and every
+other document kind is preserved for classification.
 
 Classified decoding judges a single requested direct member of an
 Entity root or Logical Judging Cursor. Give conforming inputs their
@@ -131,9 +129,7 @@ patch, decode or structurally compare the probe.
 `preparePatches` resolves and encodes assignments as specified under
 [Patching](#patching-unknown-keys-and-occurrence-assignments).
 `applyPreparedPatches` applies them in memory and must agree with
-`m-dialect`'s database expression over an object root. At a non-object
-root the in-memory operation starts an object. Database behavior is
-dialect-specific.
+`m-dialect`'s database expression.
 
 Every operation is a pure function of its arguments. None mutates its input
 document, and a returned document shares no mutable state with one passed in.
@@ -161,29 +157,24 @@ the remaining value semantics; this does not weaken the obligation on writers.
 
 ## Presence
 
-Encoding writes exactly these canonical presence forms, in a document of either
-kind:
+A declared member has a value or none. Encoding writes exactly these canonical
+forms, in a document of either kind and at every depth:
 
-| Presence | Document form |
+| Member | Document form |
 |---|---|
-| an omitted nullable non-`Many` member | the key is absent |
-| an explicit null nullable leaf or `One` | the key is present with JSON null |
-| a required member | the key is present with a non-null valid encoding |
+| a nullable leaf or `One` with no value | the key is absent |
+| a member with a value | the key is present with its non-null valid encoding |
 | a member not applicable to this row's concrete subtype | the key is absent |
 | an empty `Many` occurrence or scalar collection | the key is present with `[]` |
 
-Scalar collections and `Many` occurrences decode missing keys and
-JSON null as `Present([])`. A scalar collection in its own Structured
-Column also accepts SQL null. Encode all these states, including
-`Missing` and `ExplicitNull`, as `[]`. Elements are never null.
+Encoding never writes JSON null for a declared member. Decoding reads a missing
+key and a JSON null alike as `Absent` for a leaf or a `One`, and as `Present([])`
+for a scalar collection or a `Many`. A scalar collection in its own Structured
+Column also accepts SQL null. Elements are never null.
 
-For nullable leaves and `One` occurrences preserve `Missing` versus
-`ExplicitNull` through encoding and decoding at every depth. See
-*Managed documents and the effective change set* for the distinct
-top-level comparison rule.
-
-Unknown keys are valid. They never become members of results, but
-stay in raw occurrence documents carried forward without assignment.
+Unknown keys are valid. They never become members of results. A write keeps every
+unknown key outside the occurrences it assigns, under either Storage Layout
+(*Patching*).
 
 ## Patching, unknown keys, and occurrence assignments
 
@@ -207,28 +198,21 @@ Patching preserves all keys outside assigned positions, including unknown keys.
 
 - `SetScalar` writes one scalar member's path and leaves every other key
   untouched. The names describe member kind, not multiplicity: its value is a
-  `One` leaf's presence — a `NeutralValue`, `ExplicitNull`, or `Missing` — or a
-  scalar collection's whole `ScalarSequence`, which it writes as one encoded array.
-  Writing `ExplicitNull` stores JSON null for a `One` leaf and `[]` for a scalar
-  collection, and writing `Missing` removes the key. A
-  removal has no SQL assignment form; it exists for documents composed in
-  memory. A whole occurrence is stated only through `SetValueObject`.
+  `One` leaf's presence — a `NeutralValue` or `Absent` — or a scalar collection's
+  whole `ScalarSequence`, which it writes as one encoded array. Writing `Absent`
+  removes a `One` leaf's key and stores `[]` for a scalar collection. A whole
+  occurrence is stated only through `SetValueObject`.
 - `SetValueObject` **replaces** the occurrence at its path with the complete document
   it carries — the object a `one` holds, the ordered array a `many` holds — or
-  stores JSON null when that document is `Null`. Nothing in the old
-  subtree survives, including unknown keys.
+  removes its key when that document is `Null`. Nothing in the old subtree
+  survives, including unknown keys.
 
 The **declared-member reduction** recursively decodes leaves by
 declared type, processes arrays element-wise in order and excludes
-unknown keys. By default return one entry per declared member.
-**Presence preservation** instead omits absent members at every depth,
-including within array elements, and retains explicit nulls. Under
-both modes, absent and null `Many` occurrences and scalar collections
-contribute their empty collection.
-
-Use presence preservation to turn a complete encoded assignment into
-the managed operand of `classifyEffectiveChange`. `m-snapshot-read`
-fixes which members a materialized value carries.
+unknown keys. It returns one entry per declared member at every depth,
+null for an `Absent` one; absent and null `Many` occurrences and scalar
+collections contribute their empty collection. `m-snapshot-read` fixes
+which members a materialized value carries.
 
 Patches apply in the order given, left to right, each over the result of the
 last. `m-storage-layout` fixes that order for a Parallax write: canonical logical
@@ -236,10 +220,13 @@ placement order. Top-level assignments name disjoint subtrees, and a `SetValueOb
 reaches no further than the one path it names, so no dependency sort exists
 between them.
 
-A temporal successor is built by patching the retained raw predecessor document
-at its executed assignments' paths alone rather than by re-encoding decoded
-members, so keys the running application does not declare survive the
-close-and-insert outside every occurrence the mutation assigned (`m-planned-step`).
+A temporal successor keeps every unknown key its predecessor held outside the
+occurrences its executed assignments replace, under either Storage Layout
+(`m-planned-step` *Predecessor Row*). How is the binding's: it may patch a retained
+document at the executed assignments' paths, or encode the declared members from
+their values and add the retained unknown keys back where they were. Both read
+back alike, because an unassigned declared member keeps its value either way and
+at most changes to its canonical spelling (*Presence*).
 
 ## Authored managed document preparation
 
@@ -273,16 +260,16 @@ declared Neutral Types rather than the portable encodings above: what an
 assignment states and what a classified decode answers. Two operations read one,
 and neither decodes a leaf and neither refuses.
 
-`canonicalManagedDocument` applies the presence-preserving reduction
+`canonicalManagedDocument` applies the declared-member reduction
 above to managed values without decoding. Keep each scalar collection
 ordered and compare it element by element.
 
 `classifyEffectiveChange` alone decides whether an assignment changes
 a declared value. Compare only explicitly assigned declared members
-against observations of the same names. At the top level, treat a
-missing original as observed null for every member kind. Within an
-assigned occurrence preserve missing versus explicit null, subject to
-the `Many` normalization above.
+against observations of the same names, by declared content: at every
+depth a missing original and a null are one `Absent` value, and a missing,
+null or empty `Many` or scalar collection is one empty collection. Unknown
+keys take no part.
 
 Both operations are total. Use only composition (declared members,
 leaf, `one` or `many`). Never inspect a leaf as a container or judge
@@ -302,16 +289,20 @@ and insignificant whitespace. Arrays require equal length and equal
 elements in order.
 
 **Persisted document equality** (`persistedDocumentEqual`) answers whether two
-stored documents hold the same persisted content, shape-free. Every member
-participates — keys no shape declares included — and so does key presence: an
-absent key and a JSON null differ. Object-member order does not matter; array
-order does. JSON kinds stay distinct, so `true` is not `1` and `"1"` is not `1`.
-Numbers compare by the exact numeric meaning `m-wire` stores them with, so `1`
-equals `1.0` while a retained `0.10000000000000001` is not `0.1`. Nothing is
-decoded against a shape, reduced to declared members, or serialized. It is not
-the effective-change classification: that one decides whether an assignment
-changes a declared value, and deliberately equates spellings this one keeps
-apart.
+stored documents of one shape hold the same persisted content. Every key
+participates, keys no shape declares included. A declared member compares by
+*Presence*: a missing key equals a JSON null, and a missing or null `Many` or
+scalar collection equals `[]`. An undeclared key compares as stored: present on
+one side and missing on the other differs, and below it a missing key and a JSON
+null differ. Object-member order does not matter; array order does. JSON kinds
+stay distinct, so `true` is not `1` and `"1"` is not `1`. Numbers compare by the
+exact numeric meaning `m-wire` stores them with, so `1` equals `1.0` while a
+retained `0.10000000000000001` is not `0.1`. The shape only tells declared keys
+from undeclared ones: no leaf is decoded and nothing is serialized. A document
+of no shape, such as a `json` member, declares no key and compares wholly as
+stored. It is not the effective-change classification: that one decides whether
+an assignment changes a declared value, and ignores the unknown keys and leaf
+spellings this one compares.
 
 ## Invalid stored data
 
@@ -329,8 +320,7 @@ At a judged member position, the verdict is closed over the five
 | scalar collection present with a non-null value that is not an array | `LeafUndecodable` at the collection | the whole collection `Unavailable` |
 | scalar collection element — JSON null included — not decodable as the declared Neutral Type | `LeafUndecodable` at the collection path plus the element index, one per failing element in element order | the whole collection `Unavailable` |
 
-All other conforming states follow *Presence*. A non-object Entity
-carrier uses this table member by member for requested positions.
+All other conforming states follow *Presence*.
 
 A scalar collection is judged in one traversal of its array: every failing element
 is reported, and no decoded element is published from a collection with any

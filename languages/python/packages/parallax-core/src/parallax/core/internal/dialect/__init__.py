@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import enum
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -9,6 +8,7 @@ from importlib.resources import files
 from typing import Final, Literal, Protocol, cast
 
 from parallax.core.internal.base import (
+    STRING,
     Boolean,
     Bytes,
     Date,
@@ -30,7 +30,6 @@ from parallax.core.internal.base import (
 )
 
 __all__ = [
-    "JSON_NULL",
     "POSTGRES",
     "ArrayBind",
     "ColumnDdl",
@@ -40,7 +39,6 @@ __all__ = [
     "ExclusionDdl",
     "IndexColumnDdl",
     "IntervalCheckDdl",
-    "JsonNull",
     "PhysicalIndexName",
     "RenderedScalarCell",
     "ScalarResult",
@@ -57,16 +55,6 @@ EncodedJsonKind = Literal["boolean", "number", "string"]
 """The JSON primitive kind a scalar's canonical document encoding takes."""
 
 
-class JsonNull(enum.Enum):
-    """The literal JSON ``null`` document as one element of a ``json``
-    :class:`ArrayBind`, distinct from ``None``, which is SQL NULL there."""
-
-    JSON_NULL = "null"
-
-
-JSON_NULL: Final = JsonNull.JSON_NULL
-
-
 @dataclass(frozen=True, slots=True)
 class ArrayBind:
     """A neutral carrier for one array bind whose elements share ``element_type``.
@@ -74,12 +62,11 @@ class ArrayBind:
     ``values`` holds the managed elements in order, with no per-element
     wrapper. A ``None`` element is SQL NULL under every element type, and a
     ``timestamp`` element may be the open upper bound ``INFINITY``. Under
-    ``json`` every other element is one encoded document: ``JSON_NULL`` is the
-    literal JSON null document, and a list is one document rather than a
-    dimension. The carrier is the only owner of its element type, so a concrete
-    adapter binds the array from that type alone rather than by inspecting its
-    elements. ``values`` is the caller's own list, handed over unchanged: it
-    must not be mutated after binding.
+    ``json`` every other element is one encoded document, and a list is one
+    document rather than a dimension. The carrier is the only owner of its
+    element type, so a concrete adapter binds the array from that type alone
+    rather than by inspecting its elements. ``values`` is the caller's own
+    list, handed over unchanged: it must not be mutated after binding.
     """
 
     element_type: NeutralType
@@ -578,29 +565,42 @@ class Dialect:
 
     # -- structured documents (m-storage-layout) --------------------------- #
     def document_mutation(
-        self, document: str, members: Mapping[str, object]
+        self, document: str, members: Mapping[str, object], removed: Sequence[str]
     ) -> tuple[str, list[object]]:
         """The `SET` expression assigning ``members`` inside ``document``, and its
         ordered binds (m-dialect *Document mutation-expression form*).
 
         ``document`` is an ALREADY-RENDERED Structured Column reference, for the
         same reason :meth:`nested_extract` takes one. ``members`` maps each
-        assigned top-level member to its complete encoded value in canonical
-        logical placement order. Postgres merges them as one object, so its
-        supplied keys replace the stored ones whole and every other key stands;
-        the object crosses as one structured document, which the adapter hands
-        to the driver's structured-document wrapper.
+        top-level member the step assigns a value to its complete encoded value
+        in canonical logical placement order, and ``removed`` names every
+        assigned member that may hold no value. Postgres removes those keys and
+        then merges the members as one object, so a member assigned no value is
+        left without a key, its supplied keys replace the stored ones whole, and
+        every other key stands; the object crosses as one structured document,
+        which the adapter hands to the driver's structured-document wrapper.
         """
-        return f"{document} || cast(? as jsonb)", [
-            StructuredDocument(cast("DocumentValue", members))
+        merged = StructuredDocument(cast("DocumentValue", members))
+        if not removed:
+            return f"{document} || cast(? as jsonb)", [merged]
+        return f"{self.document_removal(document)} || cast(? as jsonb)", [
+            ArrayBind(STRING, list(removed)),
+            merged,
         ]
 
-    def sourced_document_mutation(self, document: str, source: str) -> str:
+    def sourced_document_mutation(self, document: str, source: str, *, removes: bool) -> str:
         """The `SET` expression merging the assigned-members object of the
         already-rendered ``source`` expression into ``document``: a grouped
         statement's per-row source column, which already carries the document
-        type, so the term binds nothing of its own."""
-        return f"{document} || {source}"
+        type. Where the effect ``removes`` keys, they are removed first under
+        one array bind the caller supplies, shared by every row."""
+        if not removes:
+            return f"{document} || {source}"
+        return f"{self.document_removal(document)} || {source}"
+
+    def document_removal(self, document: str) -> str:
+        """``document`` without the keys of one text-array bind."""
+        return f"({document} - {self.array_parameter(STRING)})"
 
     # -- inheritance (m-inheritance / m-sql) -------------------------------- #
     def null_cast(self, neutral_type: NeutralType, max_length: int | None) -> str:

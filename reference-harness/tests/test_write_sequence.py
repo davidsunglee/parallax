@@ -1158,12 +1158,12 @@ def test_document_scalar_mutation_binds_render_only_at_the_mariadb_provider_boun
 def test_a_postgres_document_merge_binds_its_members_as_one_jsonb_object() -> None:
     case = _write_case_by_id("m-storage-layout-023")
     statement = case.golden_statements("postgres")[1]
-    logical = [{"displayName": "Dagny", "score": 21}, 6]
+    logical = [["displayName", "score"], {"displayName": "Dagny", "score": 21}, 6]
 
     assert case.statement_binds(1, "postgres") == logical
-    merged, key = postgres_statement_binds(statement, logical)
+    removed, merged, key = postgres_statement_binds(statement, logical)
     assert isinstance(merged, Jsonb)
-    assert (merged.obj, key) == (logical[0], 6)
+    assert (removed, merged.obj, key) == (logical[0], logical[1], 6)
 
 
 def test_json_casts_outside_document_mutation_do_not_reinterpret_logical_binds() -> None:

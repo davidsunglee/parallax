@@ -60,7 +60,6 @@ from parallax.core.internal.database_binding import PhysicalTable
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
     ISOLATION_LEVELS,
-    JSON_NULL,
     WRITE_RESULT_INTEGRITY_VIOLATED,
     ArrayBind,
     BeginFailed,
@@ -631,7 +630,6 @@ def test_a_document_array_is_one_dimension_of_documents_none_being_sql_null() ->
     adapters = _initialized()
     documents: list[object] = [
         None,
-        JSON_NULL,
         {"kind": "object"},
         ["nested", None],
         [],
@@ -645,7 +643,6 @@ def test_a_document_array_is_one_dimension_of_documents_none_being_sql_null() ->
         3802,
         [
             None,
-            b"\x01null",
             b'\x01{"kind": "object"}',
             b'\x01["nested", null]',
             b"\x01[]",
@@ -675,7 +672,7 @@ def test_a_document_array_serializes_each_document_once_through_the_codec(
 
     monkeypatch.setattr(connection_module, "dump_document", recording)
     first, second = {"a": 1}, [2]
-    _dumped(adapters, ArrayBind(JSON, [first, None, JSON_NULL, second]))
+    _dumped(adapters, ArrayBind(JSON, [first, None, second]))
     assert serialized == [first, second]
     assert serialized[0] is first
     assert serialized[1] is second

@@ -136,11 +136,8 @@ class ValueObject(BackedModel, metaclass=ValueObjectMeta, _mint=FRAMEWORK_MINT):
         never independently written — an occurrence reaches storage only as part
         of the Entity that contains it.
 
-        Presence is carried forward exactly: a member this value never populated
-        stays unpopulated, so it stays absent from the document rather than
-        becoming an explicit null, and a member named as ``None`` becomes an
-        explicit null. That distinction is what lets a value read from storage be
-        written back unchanged.
+        A member this value never populated stays unpopulated, and a member
+        named as ``None`` holds no value; a document stores neither with a key.
 
         An edit with no changes is legal and builds nothing new to validate,
         because nothing was authored.

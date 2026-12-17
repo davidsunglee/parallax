@@ -219,7 +219,6 @@ def test_a_structured_column_document_is_handed_over_whole_and_a_revision_with_i
         assignments=PlannedAssignments(attributes={_note("label"): "revised"}),
         concurrency=UNGATED,
         affected_rows=ExactCount(1, STALE_WRITE),
-        predecessor_document_is_object=True,
     )
     captures = _Captures()
     _streamed(

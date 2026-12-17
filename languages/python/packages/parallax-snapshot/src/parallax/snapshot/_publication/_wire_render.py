@@ -361,9 +361,12 @@ def _record(
     ):
         if value is ABSENT:
             if encoding == OCCURRENCE:
-                if cast("WireOccurrenceFacts", detail).many:
-                    rendered[key] = _new_list(_FrozenSequence)
-            elif encoding != PASS and encoding != ENCODE:
+                rendered[key] = (
+                    _new_list(_FrozenSequence) if cast("WireOccurrenceFacts", detail).many else None
+                )
+            elif encoding in (PASS, ENCODE):
+                rendered[key] = None
+            else:
                 rendered[key] = _new_list(_FrozenSequence)
             continue
         if encoding == PASS or value is None:

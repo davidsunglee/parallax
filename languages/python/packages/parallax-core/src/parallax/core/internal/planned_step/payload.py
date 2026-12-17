@@ -82,6 +82,12 @@ class RowSlots(ColumnPlacement, Protocol):
         """
         ...
 
+    def retained(self, write_row: WriteRow) -> object | None:
+        """The stored state ``write_row`` carries beyond its members' values,
+        in the form its predecessor retained it; ``None`` where it carries none
+        or its Table's shared Structured Column cell already holds it."""
+        ...
+
     def column_cells(self, rows: Sequence[tuple[object, ...]]) -> tuple[list[object], ...]:
         """``rows``' cells as one new list per slot, in row order, aligned with
         :attr:`contributors`.

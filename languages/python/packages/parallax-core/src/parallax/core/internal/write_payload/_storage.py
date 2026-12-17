@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from operator import itemgetter
 from typing import Final, cast
@@ -426,6 +426,7 @@ class RowSlots:
     __slots__ = (
         "_document",
         "_gather",
+        "_occurrences",
         "_parts",
         "_residents",
         "columns",
@@ -449,6 +450,7 @@ class RowSlots:
         documents: list[bool] = []
         element_types: list[NeutralType] = []
         parts: list[tuple[int, int, object]] = []
+        occurrences: list[tuple[int, int, Hashable]] = []
         placed = 0
         self.shared_document: int | None = None
         self._residents = residents = storage.residents
@@ -467,6 +469,8 @@ class RowSlots:
                 placed += sum(1 for index in self._document if index >= 0)
             elif slot.position >= 0 and presence >> slot.position & 1:
                 placed += 1
+                if part[0] == _OCCURRENCE:
+                    occurrences.append((len(parts), slot.position, slot.contributor))
             parts.append(part)
             contributors.append(slot.contributor)
             columns.append(slot.column)
@@ -487,6 +491,7 @@ class RowSlots:
         direct = all(kind == _DIRECT for kind, _, _ in parts)
         self._gather = _gather([index for _, index, _ in parts]) if direct else None
         self._parts: tuple[tuple[int, int, object], ...] = tuple(parts)
+        self._occurrences: tuple[tuple[int, int, Hashable], ...] = tuple(occurrences)
 
     def cells(self, write_row: WriteRow) -> tuple[object, ...]:
         """``write_row``'s persisted cells, aligned with :attr:`contributors`.
@@ -524,7 +529,36 @@ class RowSlots:
                 )
             else:
                 stored.append(self._shared_document(write_row, cells, absent))
+        carried = self.retained(write_row) if self._occurrences else None
+        if carried is not None:
+            for part, position, _ in self._occurrences:
+                document = cast("Mapping[int, object]", carried).get(position)
+                if document is not None:
+                    stored[part] = document
         return tuple(stored)
+
+    def retained(self, write_row: WriteRow) -> object | None:
+        """The stored state ``write_row`` carries that its members cannot
+        express, keyed as its predecessor's: under `Columns` the stored
+        document of each Value Object Column the row does not execute whose
+        predecessor held keys its shape does not declare, by member position,
+        so the row stores that document rather than re-encoding its value;
+        ``None`` where there is none, and for a Table with a shared Structured
+        Column, whose own cell carries every key (:meth:`_shared_document`)."""
+        origin = write_row.origin
+        if self.shared_document is not None or isinstance(origin, NewLineage):
+            return None
+        documents = origin.predecessor.document
+        if documents is None:
+            return None
+        executed = write_row.executed
+        held = cast("Mapping[int, object]", documents)
+        kept = {
+            position: held[position]
+            for _, position, contributor in self._occurrences
+            if position in held and contributor not in executed
+        }
+        return kept or None
 
     def column_cells(self, rows: Sequence[tuple[object, ...]]) -> tuple[list[object], ...]:
         """``rows``' cells as one new list per slot, in row order.
@@ -657,12 +691,23 @@ class EffectSlots:
             types.append(attribute_type(shape.gate))
         sources: list[int] = []
         documents: list[bool] = []
+        removal = 0
         for slot in storage.slots:
             kind = slot.kind
             if kind == _SHARED:
                 residents = cast("_Residents", storage.residents)
                 if not any(presence >> position & 1 for position in residents.positions):
                     continue
+                removal = int(
+                    any(
+                        presence >> position & 1
+                        and member.nullable
+                        and member.multiplicity is not Multiplicity.MANY
+                        for position, member in zip(
+                            residents.positions, residents.shape.members, strict=True
+                        )
+                    )
+                )
                 documents.append(True)
                 sources.append(len(types))
                 types.append(JSON)
@@ -678,7 +723,7 @@ class EffectSlots:
         self._documents: tuple[bool, ...] = tuple(documents)
         tag = 0 if storage.view.discriminator is None else 1
         shared_ends = end_sources.count(None)
-        self.parameter_count = len(types) + tag + shared_ends
+        self.parameter_count = len(types) + tag + shared_ends + removal
 
     def gather(
         self,

@@ -1208,7 +1208,7 @@ def test_a_scalar_reusing_a_siblings_value_object_column_stays_in_the_flat_view(
     )
 
     (flat,) = oracle_materialize.scalar_columns(
-        reusing, [oracle_materialize.edited(invoice_row, {"annotation": "stated"})]
+        reusing, [oracle_materialize.edited(invoice_row, {"annotation": "stated"}, None)]
     )
 
     assert flat["annotation"] == "stated"

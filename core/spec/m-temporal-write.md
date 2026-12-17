@@ -524,20 +524,6 @@ nothing and keeps its start leaves it as it was. Where successors merge, the row
 that keeps an address is the merged one, so a revision or removal of an owned
 predecessor is chosen only once they have (*Merging produced successors*).
 
-Under Relational Document Layout a revision's document-resident assignments
-patch the stored Structured Column in place, so what the row holds afterward
-follows from the patches alone only where that column holds an object
-(`m-dialect` *Document mutation-expression form*). Whether the predecessor it
-revises was retained holding an object document therefore decides whether those
-assignments may execute: an absent, SQL NULL, JSON null, array, or scalar
-document is not one. A revision whose prepared
-assignments patch the Structured Column of a predecessor not known to hold an
-object is refused as a lowering failure when its payload is demanded, before
-its statement executes. That is an execution failure (`m-unit-work` *Abort*):
-earlier Write Groups stay completed, its own group completes nothing, and no
-later group executes. A revision assigning only direct Columns, a successor
-insert, and a readless predicate update are unaffected.
-
 ### A close follows its predecessor's start
 
 After deciding ownership and disposition, require the Transaction
@@ -565,8 +551,8 @@ of them are one row when, in Valid-Time order, one starts where the other ends,
 both stand at the same Transaction-Time interval, and their complete stored
 state outside their Valid-Time interval is identical: every directly stored
 value, every final audit value, and every document they store, compared by
-`m-write-payload`'s persisted equality, so unknown keys, presence, array order,
-JSON kinds, and exact numeric meaning all count. A row whose state is not known
+`m-write-payload`'s persisted equality, so declared members count by value and
+unknown keys, array order, JSON kinds, and exact numeric meaning all count. A row whose state is not known
 until the database writes it — a Column left to its default — merges with
 nothing. Only rows one settled write produces for one
 object merge: a kept unchanged milestone, an untouched neighbour, a validated

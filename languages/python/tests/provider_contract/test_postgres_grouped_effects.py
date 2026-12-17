@@ -228,18 +228,11 @@ def _swap_places(entity: type[Any]) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("entity", "table", "place", "absent"),
-    [
-        (Venue, "grp_venue", "place", (True, None)),
-        (VenueSheet, "grp_venue_sheet", "payload->'place'", (False, "null")),
-    ],
+    ("entity", "table", "place"),
+    [(Venue, "grp_venue", "place"), (VenueSheet, "grp_venue_sheet", "payload->'place'")],
 )
 def test_a_grouped_amendment_stores_a_null_value_object_as_one_alone_does(
-    profile_run: Any,
-    entity: type[Any],
-    table: str,
-    place: str,
-    absent: tuple[bool, str | None],
+    profile_run: Any, entity: type[Any], table: str, place: str
 ) -> None:
     stored: list[list[_Row]] = []
     writes: list[int] = []
@@ -263,7 +256,7 @@ def test_a_grouped_amendment_stores_a_null_value_object_as_one_alone_does(
         writes.append(len(_writes(provider)))
     assert writes == [len(_KEYS), 1]
     swapped = [
-        (key, *absent, None) if key % 2 else (key, False, "object", f"c{key}") for key in _KEYS
+        (key, True, None, None) if key % 2 else (key, False, "object", f"c{key}") for key in _KEYS
     ]
     assert stored == [swapped, swapped]
 

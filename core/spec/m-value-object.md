@@ -59,7 +59,8 @@ object or `Many` array of objects opens the occurrence root.
 A Value Object declares no As-Of Axes. Its owner's as-of predicate selects
 the milestone and its document. A close changes only the interval bound.
 Successors carry the occurrence like any other member, preserving unassigned
-state across rectangle splits (`m-temporal-write`).
+state, undeclared keys included, across rectangle splits under either layout
+(`m-temporal-write`, `m-planned-step` *Predecessor Row*).
 
 ## Reading and filtering inner fields
 
@@ -86,8 +87,9 @@ at a scalar leaf.
 
 - Under `Columns` the occurrence takes one document bind in its Storage Layout
   position. A null nullable `one` binds SQL `NULL`.
-- Under `Document` an update replaces the occurrence subtree and preserves
-  every unassigned key outside it. Inserts bind the full Entity document.
+- Under `Document` an update replaces the occurrence subtree, or removes its
+  key for a null nullable `one`, and preserves every unassigned key outside it.
+  Inserts bind the full Entity document.
   [`m-storage-layout`](m-storage-layout.md#assignment-paths-and-mutation-composition-order)
   owns composition and `m-dialect` owns bind grouping.
 

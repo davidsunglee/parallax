@@ -620,11 +620,14 @@ def _scope_tables(scope: exp.Expr) -> Iterator[exp.Table]:
 
 def _merged_operand(assignment: exp.EQ) -> exp.Expr | None:
     """The operand a ``column || <operand>`` merge over the assigned Column itself
-    joins to it: a partial document holding the members it assigns."""
+    joins to it, the Column's removed keys ``(column - ?)`` included: a partial
+    document holding the members it assigns."""
     merge = _transparent(assignment.expression)
     if not isinstance(merge, exp.DPipe):
         return None
     target = _transparent(merge.this)
+    if isinstance(target, exp.Sub):
+        target = _transparent(target.this)
     if not isinstance(target, exp.Column) or target.name != assignment.this.name:
         return None
     return merge.expression

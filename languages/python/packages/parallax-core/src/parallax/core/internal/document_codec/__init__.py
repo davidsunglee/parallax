@@ -23,6 +23,7 @@ from parallax.core.internal.document_codec._document import (
     persisted_document_equal,
     prepare_patches,
     reduce_declared_members,
+    removable_members,
 )
 from parallax.core.internal.document_codec._leaf import (
     encode_leaf,
@@ -87,4 +88,5 @@ __all__ = [
     "prepare_effective_change",
     "prepare_patches",
     "reduce_declared_members",
+    "removable_members",
 ]

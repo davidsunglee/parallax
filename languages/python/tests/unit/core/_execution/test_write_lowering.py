@@ -43,9 +43,7 @@ from parallax.core import Attr, DomainModel, TxTemporal, UnsupportedError, Value
 from parallax.core._execution._unit_work.instructions import (
     WriteInstruction,
 )
-from parallax.core._execution._unit_work.write_plan import SettledWrite, WriteGroup, WritePlan
 from parallax.core._execution._write_lowering import (
-    STORED_DOCUMENT_NOT_OBJECT,
     lowered,
     lowered_within,
     ordered_parameter_ceiling,
@@ -83,7 +81,6 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.metamodel import Column as CoreColumn
 from parallax.core.internal.metamodel import Table as CoreTable
 from parallax.core.internal.planned_step import (
-    ObjectKey,
     PlannedInsert,
     StateObservation,
     VersionObservation,
@@ -121,7 +118,6 @@ from parallax.core.internal.planned_step.steps import (
     WriteRow,
 )
 from parallax.core.internal.planned_step.steps import INFINITY as OPEN_END
-from parallax.core.internal.read_delivery import InvalidDataError
 from parallax.core.internal.sql_gen import LoweredStatement
 from parallax.core.internal.sql_gen._context import (
     SQL_GENERATION_FAILED,
@@ -137,13 +133,11 @@ from parallax.core.internal.unit_work import (
     KeyedWriteInstruction,
     PredicateSelection,
     PredicateWriteInstruction,
-    UnitOfWork,
     WriteAssignment,
 )
 from parallax.core.internal.write_payload import LayoutPayloadPreparer
 from parallax.descriptor import _records
 from tests._support.bindings import bound_model
-from tests._support.db_port import ScriptedAdapter, Write, WriteCall
 from tests._support.errors import raises_code
 from tests._support.lowering_probes import lower_instruction, lower_instruction_steps, lowered_steps
 from tests._support.managed_rows import managed_row_of
@@ -152,7 +146,6 @@ from tests.unit._corpus_model_support import formed, records
 from tests.unit._corpus_model_support import model as corpus_model
 from tests.unit._document_layout_support import PERSON, document_model
 from tests.unit._metamodel_support import Declaration, attribute, identity, key, source
-from tests.unit.core._execution._write_step_support import open_flush, run_plan
 
 ACCOUNT = corpus_model("account")
 ORDERS = corpus_model("orders")
@@ -1352,14 +1345,12 @@ def _span_attribute(name: str) -> AttributeIdentity:
     return AttributeIdentity(_SEQUENCE_SPAN, name)
 
 
-def _span_revision(
-    assigned: Mapping[str, object], *, predecessor_document_is_object: bool, key: int = 1
-) -> PlannedTemporalRevision:
+def _span_revision(assigned: Mapping[str, object]) -> PlannedTemporalRevision:
     return PlannedTemporalRevision(
         entity=_SEQUENCE_SPAN,
         target=MilestoneTarget(
             key_attributes=(_span_attribute("id"),),
-            key_values=(key,),
+            key_values=(1,),
             end_attributes=(_span_attribute("validEnd"), _span_attribute("txEnd")),
             end_values=(OPEN_END, OPEN_END),
         ),
@@ -1368,7 +1359,6 @@ def _span_revision(
         ),
         concurrency=UNGATED,
         affected_rows=ExactCount(expected=1, on_shortfall=STALE_WRITE),
-        predecessor_document_is_object=predecessor_document_is_object,
     )
 
 
@@ -1406,23 +1396,10 @@ _ROUTES = pytest.mark.parametrize(
 
 
 @_ROUTES
-def test_a_revision_patching_a_document_not_known_to_be_an_object_is_refused_once_prepared(
+def test_a_revision_patching_a_document_prepares_it_once(
     lower: Callable[[PlannedStep, WritePayloadPreparer, Metamodel], LoweredStatement],
 ) -> None:
-    step = _span_revision({"amount": 300}, predecessor_document_is_object=False)
-    payloads = _CountingPreparer(_SPANS_DOCUMENT)
-    with raises_code(
-        InvalidDataError, STORED_DOCUMENT_NOT_OBJECT, match="not known to be an object"
-    ):
-        lower(step, payloads, _SPANS_DOCUMENT)
-    assert [assignments is step.assignments for assignments in payloads.prepared] == [True]
-
-
-@_ROUTES
-def test_a_revision_patching_a_document_known_to_be_an_object_prepares_it_once(
-    lower: Callable[[PlannedStep, WritePayloadPreparer, Metamodel], LoweredStatement],
-) -> None:
-    step = _span_revision({"amount": 300}, predecessor_document_is_object=True)
+    step = _span_revision({"amount": 300})
     payloads = _CountingPreparer(_SPANS_DOCUMENT)
     statement = lower(step, payloads, _SPANS_DOCUMENT)
     assert "payload = payload || cast(? as jsonb)" in statement.sql
@@ -1440,54 +1417,14 @@ def test_a_revision_patching_a_document_known_to_be_an_object_prepares_it_once(
 def test_a_revision_patching_no_document_lowers_whatever_its_predecessor_held(
     meta: Metamodel, assigned: Mapping[str, object]
 ) -> None:
-    step = _span_revision(assigned, predecessor_document_is_object=False)
+    step = _span_revision(assigned)
     statement = lowered(step, LayoutPayloadPreparer(bound_model(meta)), bound_model(meta), POSTGRES)
     assert statement.sql.startswith("update px.sequence_span set ")
     assert "||" not in statement.sql
 
 
-def test_a_refused_revision_fails_its_group_after_earlier_groups_completed() -> None:
-    # Execution demands each step's payload at its own turn: the earlier group
-    # and the refused group's own earlier step have run, the refused group
-    # completes none of its writes, and no later group executes. Each settled
-    # write changes one object, so the unit of work's change count says how
-    # many completed.
-    def settled(key: int) -> SettledWrite:
-        return SettledWrite(steps=(), changed=(ObjectKey(_SEQUENCE_SPAN, (("id", key),)),))
-
-    known = _span_revision({"amount": 300}, predecessor_document_is_object=True, key=1)
-    plan = WritePlan(
-        (
-            WriteGroup((settled(1),), (known,)),
-            WriteGroup(
-                (settled(2), settled(3)),
-                (
-                    _span_revision({"amount": 300}, predecessor_document_is_object=True, key=2),
-                    _span_revision({"amount": 300}, predecessor_document_is_object=False, key=3),
-                ),
-            ),
-            WriteGroup(
-                (settled(4),),
-                (_span_revision({"amount": 300}, predecessor_document_is_object=True, key=4),),
-            ),
-        )
-    )
-    port = ScriptedAdapter(Write(), Write())
-    units: list[UnitOfWork] = []
-    with (
-        open_flush() as flush,
-        raises_code(
-            InvalidDataError, STORED_DOCUMENT_NOT_OBJECT, match="not known to be an object"
-        ),
-    ):
-        run_plan(port, plan, flush, _SPANS_DOCUMENT, units=units)
-    assert [call.binds[-3] for call in port.calls if isinstance(call, WriteCall)] == [1, 2]
-    (uow,) = units
-    assert uow.source_registry.freshness == 1
-
-
 def test_a_payload_aligns_one_value_with_each_placed_cell() -> None:
-    # A cell is placed by its contributor's slot, and a document key removal no
+    # A cell is placed by its contributor's slot, and a nested document patch no
     # merge can express is refused rather than silently dropped.
     payloads = LayoutPayloadPreparer(bound_model(_CRATE_MODEL))
     update = _crate_update()
@@ -1510,11 +1447,11 @@ def test_a_payload_aligns_one_value_with_each_placed_cell() -> None:
     (patched,) = prepared.values
     assert isinstance(patched, DocumentPatches)
     (score,) = patched.patches
-    removal = dataclasses.replace(
-        prepared, values=(DocumentPatches((dataclasses.replace(score, removes=True),)),)
+    nested = dataclasses.replace(
+        prepared, values=(DocumentPatches((dataclasses.replace(score, path=("score", "x")),)),)
     )
-    with pytest.raises(ValueError, match="top-level and remove no key"):
-        compile_write_step(step, removal, bound_model(document), POSTGRES)
+    with pytest.raises(ValueError, match="assigned members are top-level"):
+        compile_write_step(step, nested, bound_model(document), POSTGRES)
 
 
 def _noted_crate(column: str) -> Metamodel:

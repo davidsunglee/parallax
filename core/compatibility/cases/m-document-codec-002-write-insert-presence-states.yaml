@@ -9,7 +9,7 @@ when:
     - mutation: insert
       entity: parallax.compatibility.Sample
       statements: 1
-      note: insert one Sample whose profile exercises absent, explicitly null, and empty-many presence
+      note: insert one Sample whose profile holds a value, an omitted member and a null one that both store no key, and an empty many
       rows:
         - id: 101
           label: Kavi
@@ -25,7 +25,6 @@ then:
         - 101
         - Kavi
         - text: only-this
-          flag: null
           entries: []
   tableState:
     px:
@@ -33,7 +32,6 @@ then:
         - id: 101
           label: Kavi
           profile:
-            flag: null
             text: only-this
             entries: []
   databaseCalls: 1

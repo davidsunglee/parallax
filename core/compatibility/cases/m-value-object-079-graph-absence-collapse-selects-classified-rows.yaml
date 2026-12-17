@@ -40,7 +40,8 @@ then:
         name: Kavi
         address:
           street: 5 Harbour Rd
-          geo: {}
+          city: null
+          geo: { country: null, elevation: null, point: null }
           phones: []
       - id: 6
         name: Rin
@@ -53,16 +54,22 @@ then:
         name: Iris
         address:
           street: 8 Null Way
+          city: null
+          geo: null
           phones: []
       - id: 9
         name: Omar
         address:
           street: 9 Scalar Rd
+          city: null
+          geo: null
           phones: []
       - id: 10
         name: Priya
         address:
           street: 10 Object Ct
+          city: null
+          geo: null
           phones: []
   storedDataIssues:
     - ordinal: 2

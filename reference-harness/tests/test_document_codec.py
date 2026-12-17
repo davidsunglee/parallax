@@ -140,11 +140,10 @@ _PROFILE: dict[str, Any] = {
 
 
 def test_encode_emits_the_presence_table() -> None:
-    # A supplied leaf's encoding, an explicit null, an omitted key that is simply
-    # absent, and a `many` given nothing at all — which still stores `[]`, its sole
+    # A supplied leaf's encoding, a null and an omitted member that both have no
+    # key, and a `many` given nothing at all — which still stores `[]`, its sole
     # zero-element representation.
-    assert encode_document(_PROFILE, {"day": "2026-01-15", "flag": None}) == {
-        "flag": None,
+    assert encode_document(_PROFILE, {"day": "2026-01-15", "flag": None, "origin": None}) == {
         "day": "2026-01-15",
         "entries": [],
     }

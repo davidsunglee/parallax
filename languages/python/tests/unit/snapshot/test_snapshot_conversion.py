@@ -408,14 +408,13 @@ def test_every_nested_leaf_decodes_by_its_declared_neutral_type() -> None:
 
 
 def test_a_present_leaf_outside_its_declared_type_is_classified_where_absence_collapses() -> None:
-    # The two halves of one boundary. A member the document DOES supply in a state
-    # the model has — a JSON null, an occurrence of the wrong kind — collapses to
-    # null / () as the read predicates do (m-predicate), and a member it supplies
-    # not at all reads `ABSENT` at its own position, which is how the row keeps the
-    # document's own presence. A leaf that IS supplied and decodes into no member of its
-    # declared value space is a state the model does not have: it is invalid stored
-    # data (m-document-codec), so conversion records an issue instead of retaining
-    # the raw stored value.
+    # The two halves of one boundary. A member the document supplies as JSON null
+    # reads `ABSENT` at its own position exactly as one it supplies not at all,
+    # and an occurrence of the wrong kind collapses to null / () as the read
+    # predicates do (m-predicate). A leaf that IS supplied and decodes into no
+    # member of its declared value space is a state the model does not have: it
+    # is invalid stored data (m-document-codec), so conversion records an issue
+    # instead of retaining the raw stored value.
     node = _converted(
         DOCUMENT_CODEC,
         "Sample",
@@ -426,7 +425,7 @@ def test_a_present_leaf_outside_its_declared_type_is_classified_where_absence_co
         },
     )
     profile = cast("_Record", _occurrence(node, "profile"))
-    assert _leaf(profile, "small") is None
+    assert "small" not in _names(profile)
     assert "amount" not in _names(profile)
     assert _nested(profile, "origin") is None
     assert _nested(profile, "entries") == ()
