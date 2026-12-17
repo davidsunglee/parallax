@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::{ColumnType, EntityMetadata, FieldPosition, ValueObject};
+use parallax::{ColumnType, EntityMetadata, FieldPlacement, FieldPosition, ValueObject};
 
 #[derive(ValueObject)]
 pub struct Address {
@@ -51,6 +51,8 @@ pub struct Note {
     #[parallax(primary_key)]
     pub id: i64,
     pub text: String,
+    pub sender: Option<Address>,
+    pub tags: Vec<String>,
 }
 
 fn model() -> TypedModel {
@@ -87,18 +89,18 @@ fn columns(entity: EntityMetadata<'_>) -> Vec<String> {
         .collect()
 }
 
-/// Each field of the entity and the name of the column its mapping stores
-/// it in, if it has one of its own.
-fn mapping(entity: EntityMetadata<'_>) -> Vec<(String, Option<String>)> {
+/// Each field of the entity and where its mapping places it: the name of
+/// its own column, or its shared document's column and its key there.
+fn mapping(entity: EntityMetadata<'_>) -> Vec<(String, String)> {
     let mapping = entity.mapping().unwrap();
-    entity
-        .attributes()
-        .enumerate()
-        .map(|(position, attribute)| {
-            let column = mapping
-                .column_of(FieldPosition::new(position))
-                .map(|column| mapping.table().column(column).name().to_owned());
-            (attribute.name().to_owned(), column)
+    (0..entity.fields().count())
+        .map(|position| {
+            let field = FieldPosition::new(position);
+            let placed = match mapping.placement(field) {
+                FieldPlacement::Column(column) => column.name().to_owned(),
+                FieldPlacement::DocumentKey { column, key } => format!("{}.{key}", column.name()),
+            };
+            (entity.field_at(field).name().to_owned(), placed)
         })
         .collect()
 }
@@ -150,31 +152,58 @@ fn a_table_lists_its_columns_in_table_order_by_tier() {
 #[test]
 fn a_mapping_places_each_field_in_its_owners_table() {
     let typed = model();
-    let placed = |pairs: &[(&str, Option<&str>)]| {
+    let placed = |pairs: &[(&str, &str)]| {
         pairs
             .iter()
-            .map(|(field, column)| ((*field).to_owned(), column.map(str::to_owned)))
+            .map(|(field, placed)| ((*field).to_owned(), (*placed).to_owned()))
             .collect::<Vec<_>>()
     };
     assert_eq!(
         mapping(entity(&typed, "CardPayment")),
         placed(&[
-            ("amount", Some("amount")),
-            ("id", Some("id")),
-            ("lastFour", Some("last_four")),
+            ("amount", "amount"),
+            ("id", "id"),
+            ("lastFour", "last_four"),
+            ("billing", "card_billing"),
         ])
     );
     assert_eq!(
         mapping(entity(&typed, "CashPayment")),
-        placed(&[("amount", Some("amount")), ("id", Some("id"))])
+        placed(&[
+            ("amount", "amount"),
+            ("id", "id"),
+            ("billing", "cash_billing")
+        ])
     );
     assert_eq!(
         mapping(entity(&typed, "Note")),
-        placed(&[("id", Some("id")), ("text", None)]),
-        "a field its document carries has no column of its own"
+        placed(&[
+            ("id", "id"),
+            ("text", "body.text"),
+            ("tags", "body.tags"),
+            ("sender", "body.sender"),
+        ]),
+        "a field its document carries is a key of the shared column"
     );
     assert!(
         entity(&typed, "Payment").mapping().is_none(),
         "an abstract position owns no rows"
+    );
+}
+
+#[test]
+fn only_a_document_table_requires_its_root_to_be_an_object() {
+    let typed = model();
+    let root = |name| {
+        let table = entity(&typed, name).owned_table().unwrap();
+        table
+            .document_root()
+            .map(|column| table.column(column).name().to_owned())
+    };
+    assert_eq!(root("Note").as_deref(), Some("body"));
+    assert_eq!(
+        root("Account"),
+        None,
+        "a value object's own column holds no root"
     );
 }

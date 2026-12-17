@@ -167,6 +167,39 @@ impl Dialect {
         format!("cast(null as {target})")
     }
 
+    /// The expression an update assigns a shared structured column: the
+    /// stored document `column` holds merged with the object of assigned
+    /// fields `object` reads, the keys `removed` reads removed first where
+    /// a nullable field is assigned, since a merge never removes a key.
+    pub(crate) fn document_merge(
+        &self,
+        column: &str,
+        removed: Option<&str>,
+        object: &str,
+    ) -> String {
+        match (self.array_cast, removed) {
+            (ArrayCast::Postgres, None) => format!("{column} || {object}"),
+            (ArrayCast::Postgres, Some(removed)) => format!("({column} - {removed}) || {object}"),
+        }
+    }
+
+    /// The placeholder of one document parameter where an expression reads
+    /// it as a document rather than storing it in a structured column.
+    pub(crate) fn document_parameter(&self) -> &'static str {
+        match self.array_cast {
+            ArrayCast::Postgres => "cast(? as jsonb)",
+        }
+    }
+
+    /// A null cast to the type a structured column is declared in: what a
+    /// branch of a union projects for a document column its table does not
+    /// store.
+    pub(crate) fn document_null(&self) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => "cast(null as jsonb)".to_owned(),
+        }
+    }
+
     /// The Boolean result envelope holding `boolean`: what a scalar
     /// subquery selects where it must keep an unknown answer apart from an
     /// absent row, which its default stands for.

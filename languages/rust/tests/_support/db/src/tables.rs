@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use parallax_core::{
-    AttributeMetadata, Binding, Column, ColumnPosition, ColumnType, DomainModel, EntityMetadata,
-    IndexMetadata, KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table, derived_name,
-    resolve,
+    AttributeMetadata, Binding, Column, ColumnPosition, ColumnTier, ColumnType, DomainModel,
+    EntityMetadata, IndexMetadata, KeySequence, NeutralType, ResolvedBinding, ResolvedTable, Table,
+    derived_name, resolve,
 };
 
 use crate::failed;
@@ -58,10 +58,17 @@ fn column_type(neutral_type: NeutralType, max_length: Option<u32>) -> String {
     }
 }
 
-/// The definition of `column`: a scalar's, or a structured document's as
-/// `jsonb`.
+/// The width the schema generator gives a table-per-hierarchy tag, which
+/// no declared attribute types: wide enough for any authored tag value.
+const TAG_MAX_LENGTH: u32 = 32;
+
+/// The definition of `column`: a scalar's, a family tag's as the generator
+/// fixes it, or a structured document's as `jsonb`.
 fn column(column: &Column) -> String {
     let data_type = match column.data_type() {
+        _ if column.tier() == ColumnTier::Discriminator => {
+            column_type(NeutralType::String, Some(TAG_MAX_LENGTH))
+        }
         ColumnType::Scalar {
             neutral_type,
             max_length,
@@ -77,7 +84,8 @@ fn column(column: &Column) -> String {
 
 /// The statement creating `layout`'s table where `table` places it: its
 /// columns, its primary key, and, on a temporal table, the key under its
-/// derived name, each axis's interval check and the exclusion.
+/// derived name, each axis's interval check and the exclusion, then a
+/// document table's root-object check.
 fn create_table(layout: &Table, table: &ResolvedTable) -> String {
     let name = |position: ColumnPosition| quote(layout.column(position).name());
     let names = |positions: &[ColumnPosition]| {
@@ -129,6 +137,16 @@ fn create_table(layout: &Table, table: &ResolvedTable) -> String {
         );
         checks.chain([exclusion]).collect::<Vec<_>>()
     });
+    let document = layout
+        .document_root()
+        .zip(table.document_root_check())
+        .map(|(root, named)| {
+            format!(
+                "{}check (jsonb_typeof({}) = 'object')",
+                constraint(named),
+                name(root)
+            )
+        });
     format!(
         "create table {} ({})",
         table.sql_reference(),
@@ -138,6 +156,7 @@ fn create_table(layout: &Table, table: &ResolvedTable) -> String {
             .map(column)
             .chain(key)
             .chain(history)
+            .chain(document)
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -278,8 +297,7 @@ fn create_indices<'m>(
 ///
 /// # Panics
 ///
-/// If `binding` does not place `model` in Postgres, or the model needs what
-/// the fixture does not provision: a column that holds a document.
+/// If `binding` does not place `model` in Postgres.
 pub fn provisioning_statements(model: &DomainModel, binding: impl Into<Binding>) -> Vec<String> {
     let resolved = resolved(model, &binding.into());
     let mut tables: Vec<(&str, &[String], Vec<String>)> = model

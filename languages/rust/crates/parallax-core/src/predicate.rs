@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::RelationshipNavigation;
-use crate::supported::unsupported;
+use crate::supported::{filterable, unsupported};
 use crate::value::{Inadmissible, Value};
 use crate::wire::Literal;
 
@@ -462,6 +462,7 @@ impl Path {
                 self.unknown(entity, last, navigations.is_empty())
             });
         };
+        filterable(entity, position)?;
         let attribute = entity.field(position);
         let refused =
             |code, why: &str| Err(Error::new(ErrorKind::Usage, code, format!("{self} {why}")));

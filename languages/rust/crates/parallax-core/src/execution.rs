@@ -33,7 +33,7 @@ use crate::unit_work::{
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
-use crate::write_payload::{field_bound, field_document, field_value, starting};
+use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
 /// The edition of the model a root serves, which every snapshot it delivers
@@ -1037,10 +1037,10 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
 
     fn value(&self, input: &WriteInput, row: usize) -> Value {
         let step = &self.steps[row];
-        match *input {
-            WriteInput::Field(field) => field_value(self.entity, step, field),
-            WriteInput::Starting => starting(self.entity, step),
-        }
+        input.field().map_or_else(
+            || starting(self.entity, step),
+            |field| field_value(self.entity, step, field),
+        )
     }
 
     /// Each step's endpoint, where `input` names an As-Of Axis endpoint of
@@ -1058,8 +1058,12 @@ impl InputSupplier<WriteInput> for StepInputs<'_> {
     }
 
     fn document(&self, input: &WriteInput, row: usize) -> Option<String> {
-        let field = input.field()?;
-        field_document(self.entity, &self.steps[row], field)
+        let step = &self.steps[row];
+        match *input {
+            WriteInput::Field(field) => field_document(self.entity, step, field),
+            WriteInput::Shared => shared_document(self.entity, step),
+            WriteInput::Starting => None,
+        }
     }
 }
 

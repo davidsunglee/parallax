@@ -25,6 +25,9 @@ pub(crate) enum Placeholder<Input> {
     JsonArray(Input),
     /// One value the statement itself holds: a concrete subtype's tag.
     Fixed(Value),
+    /// One array of elements of this type the statement itself holds: the
+    /// keys an update removes from a shared document.
+    FixedArray(NeutralType, Box<[Value]>),
     /// One array of elements of this type, cast as the text spells it,
     /// holding the value the statement itself holds once for each row the
     /// submitter supplies to the input.
@@ -76,6 +79,10 @@ pub(crate) enum WriteInput {
     /// row's version or a milestone's Transaction-Time start, in the gated
     /// field's type.
     Starting,
+    /// The object of the fields a step states that its entity's shared
+    /// document holds: an insertion's every one, or an update's assigned
+    /// ones.
+    Shared,
 }
 
 impl WriteInput {
@@ -84,7 +91,7 @@ impl WriteInput {
     pub(crate) fn field(self) -> Option<FieldPosition> {
         match self {
             Self::Field(field) => Some(field),
-            Self::Starting => None,
+            Self::Starting | Self::Shared => None,
         }
     }
 }
@@ -142,6 +149,7 @@ pub(crate) fn binds<Input>(
                     .collect(),
             ),
             Placeholder::Fixed(value) => Bind::Scalar(value.clone()),
+            Placeholder::FixedArray(element, values) => Bind::Array(*element, values.to_vec()),
             Placeholder::Repeated(element, value, input) => {
                 Bind::Array(*element, vec![value.clone(); supplier.rows(input)])
             }

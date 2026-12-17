@@ -15,8 +15,8 @@ use crate::model::{
 use crate::relationship::Endpoints;
 
 pub use facet::{
-    AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table,
-    TemporalConstraints,
+    AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, FieldPlacement,
+    Table, TemporalConstraints,
 };
 pub(crate) use facet::{ConcreteSelectionMapping, MappedConcrete, StorageLayoutFacet, compile};
 

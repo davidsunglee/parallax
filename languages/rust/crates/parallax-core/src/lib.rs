@@ -66,8 +66,8 @@ pub use read_delivery::{
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{
-    AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, Table,
-    TemporalConstraints,
+    AxisColumns, Column, ColumnPosition, ColumnTier, ColumnType, EntityMapping, FieldPlacement,
+    Table, TemporalConstraints,
 };
 pub use temporal_read::{
     TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin,

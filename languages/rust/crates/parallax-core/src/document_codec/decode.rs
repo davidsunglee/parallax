@@ -39,6 +39,47 @@ pub(super) fn field(shape: &FieldShape, text: Option<&str>) -> Result<FieldValue
     }
 }
 
+/// The fields' values the JSON text of an entity's shared document holds
+/// as `shape` reads it, each finding at its path from the document's root,
+/// which starts at a field's name; none where the text holds no object.
+pub(super) fn shared(shape: &DocumentShape, text: &str) -> Option<Result<Document, Vec<Finding>>> {
+    let mut decoder = Decoder {
+        findings: Vec::new(),
+        path: Vec::new(),
+    };
+    let mut scanner = Scanner::new(text);
+    scanner.skip_whitespace();
+    if scanner.peek() != Some(b'{') {
+        return None;
+    }
+    let document = decoder.document(shape, &mut scanner).ok()?;
+    scanner.skip_whitespace();
+    let complete = scanner.at == scanner.bytes.len();
+    let outcome = if decoder.findings.is_empty() {
+        Ok(document)
+    } else {
+        Err(decoder.findings)
+    };
+    complete.then_some(outcome)
+}
+
+/// The text of the value the object `text` holds under `key`, its last
+/// where it repeats the key; none where it holds none, or `text` is no
+/// object.
+pub(crate) fn member<'t>(text: &'t str, key: &str) -> Option<&'t str> {
+    let mut scanner = Scanner::new(text);
+    let mut found = None;
+    scanner
+        .members(|name, scanner| {
+            let value = scanner.skip_value();
+            if name == key {
+                found = Some(value);
+            }
+        })
+        .ok()?;
+    found
+}
+
 /// One decoding's findings, and the path of the position it reads, each
 /// field by the name its shape holds.
 struct Decoder<'s> {

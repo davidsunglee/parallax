@@ -19,7 +19,7 @@ use crate::inheritance::ConcreteSelection;
 use crate::model::{DomainModel, EntityMetadata, FieldPosition};
 use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::predicate::{JoinedPredicate, PredicateShape};
-use crate::storage_layout::{Column, ConcreteSelectionMapping, MappedConcrete};
+use crate::storage_layout::{Column, ColumnType, ConcreteSelectionMapping, MappedConcrete};
 
 /// What a read's statement says past its select list.
 #[derive(Clone, Copy)]
@@ -88,12 +88,13 @@ impl<'m> UnionCells<'m> {
         mapping: &ConcreteSelectionMapping<'m>,
         dialect: &Dialect,
     ) -> Self {
-        let spellings: Vec<&str> = (0..mapping.cells())
+        let columns: Vec<&Column> = (0..mapping.cells())
             .map(|cell| {
                 let column = mapping.tables().iter().find_map(|table| table.column(cell));
-                column.map_or_else(|| unreachable!(), Column::name)
+                column.unwrap_or_else(|| unreachable!("some table stores each cell"))
             })
             .collect();
+        let spellings: Vec<&str> = columns.iter().map(|column| column.name()).collect();
         let mut internal = (0..)
             .map(|index| format!("{ATTRIBUTE}{index}"))
             .filter(|alias| !spellings.contains(&alias.as_str()) && alias != FAMILY_VARIANT);
@@ -108,18 +109,14 @@ impl<'m> UnionCells<'m> {
                 }
             })
             .collect();
-        let nulls = (0..mapping.cells())
-            .map(|cell| {
-                let stored = mapping.concretes().iter().find_map(|concrete| {
-                    let field = concrete.field_cells.iter().position(|&at| at == cell)?;
-                    Some(
-                        model
-                            .entity_by_id(concrete.entity)
-                            .field(FieldPosition::new(field)),
-                    )
-                });
-                let attribute = stored.unwrap_or_else(|| unreachable!());
-                dialect.typed_null(attribute.neutral_type(), attribute.max_length())
+        let nulls = columns
+            .iter()
+            .map(|column| match column.data_type() {
+                ColumnType::Scalar {
+                    neutral_type,
+                    max_length,
+                } => dialect.typed_null(neutral_type, max_length),
+                ColumnType::Document => dialect.document_null(),
             })
             .collect();
         let variants = mapping

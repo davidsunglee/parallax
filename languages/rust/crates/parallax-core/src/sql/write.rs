@@ -9,7 +9,7 @@ use super::text::{FamilyTags, family_tags, table_reference};
 use super::{Address, Assigned, Placeholder, Rows, StatementTemplate, WriteInput};
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
-use crate::model::{DomainModel, EntityMetadata, FieldPosition, TemporalDimension};
+use crate::model::{DomainModel, EntityMetadata, FieldPosition, FieldShape, TemporalDimension};
 use crate::neutral_type::NeutralType;
 use crate::storage_layout::ColumnType;
 use crate::temporal_read::{axis_fields, is_endpoint};
@@ -32,13 +32,27 @@ enum Form {
     Array,
 }
 
-/// What a written column holds: a field's value, a field's document, or
-/// the tag of the concrete subtype whose rows share its family's table.
-#[derive(Clone, Copy)]
+/// What a written column holds: a field's value, a field's document, the
+/// shared document an insertion writes whole or an update merges its
+/// assigned fields into, the keys of each assigned nullable one removed
+/// first, or the tag of the concrete subtype whose rows share its family's
+/// table.
+#[derive(Clone)]
 enum Cell<'c> {
     Field(FieldPosition),
     Document(FieldPosition),
+    Shared,
+    Merged(Vec<&'c str>),
     Tag(&'c Value),
+}
+
+/// How a write names the shared document of rows that lay their fields out
+/// as one: an insertion's whole, or an update's merge where it assigns one
+/// of the document's fields.
+#[derive(Clone, Copy)]
+enum SharedWrite {
+    Whole,
+    Merged,
 }
 
 /// The columns a write names, unqualified and in table order, each with
@@ -51,28 +65,50 @@ impl<'c> WrittenColumns<'c> {
     }
 
     /// The columns `entity`'s mapping stores the fields `written` names in,
-    /// in table order.
+    /// in table order, the shared document merging those it holds.
     fn of(
         entity: EntityMetadata<'c>,
         dialect: &Dialect,
         written: impl Fn(FieldPosition) -> bool,
     ) -> Self {
-        Self::tagged(entity, dialect, written, None)
+        Self::tagged(entity, dialect, written, (None, SharedWrite::Merged))
     }
 
     /// The columns [`of`](Self::of) names, with the tag column `guard`
-    /// names, where it names one, in its place in table order.
+    /// names, where it names one, in its place in table order, and the
+    /// shared document as `shared` writes it.
     fn tagged(
         entity: EntityMetadata<'c>,
         dialect: &Dialect,
         written: impl Fn(FieldPosition) -> bool,
-        guard: Option<FamilyTags<'c>>,
+        (guard, shared): (Option<FamilyTags<'c>>, SharedWrite),
     ) -> Self {
         #[expect(clippy::expect_used, reason = "only a row-owning entity is written")]
         let mapping = entity
             .mapping()
             .expect("a write addresses a row-owning entity");
         let table = mapping.table();
+        let document = mapping.shared_document().and_then(|document| {
+            let assigned: Vec<&FieldShape> = document
+                .fields
+                .iter()
+                .zip(document.shape.fields())
+                .filter(|&(&field, _)| written(field))
+                .map(|(_, shape)| shape)
+                .collect();
+            let cell = match shared {
+                SharedWrite::Whole => Cell::Shared,
+                SharedWrite::Merged if assigned.is_empty() => return None,
+                SharedWrite::Merged => Cell::Merged(
+                    assigned
+                        .into_iter()
+                        .filter(|shape| shape.nullable())
+                        .map(FieldShape::name)
+                        .collect(),
+                ),
+            };
+            Some((document.column.index(), table.column(document.column), cell))
+        });
         let mut columns: Vec<_> = mapping
             .stored_fields()
             .filter(|&(field, _)| written(field))
@@ -84,6 +120,7 @@ impl<'c> WrittenColumns<'c> {
                 };
                 (position.index(), column, cell)
             })
+            .chain(document)
             .collect();
         if let Some(guard) = guard {
             let place = columns.partition_point(|&(position, _, _)| position < guard.position);
@@ -139,33 +176,46 @@ impl<'c> WrittenColumns<'c> {
     ) -> Vec<String> {
         self.0
             .iter()
-            .map(|&(_, cell)| match (form, cell) {
+            .map(|(column, cell)| match (form, cell) {
+                (Form::Scalar, Cell::Shared) => {
+                    placeholders.push(Placeholder::Json(WriteInput::Shared));
+                    "?".to_owned()
+                }
+                (Form::Scalar, Cell::Merged(removed)) => {
+                    let removed = removed_keys(dialect, removed, placeholders);
+                    placeholders.push(Placeholder::Json(WriteInput::Shared));
+                    dialect.document_merge(column, removed.as_deref(), dialect.document_parameter())
+                }
+                (Form::Array, Cell::Shared | Cell::Merged(_)) => {
+                    placeholders.push(Placeholder::JsonArray(WriteInput::Shared));
+                    dialect.document_array_parameter()
+                }
                 (Form::Scalar, Cell::Field(field)) => {
-                    placeholders.push(Placeholder::Scalar(input(field)));
+                    placeholders.push(Placeholder::Scalar(input(*field)));
                     "?".to_owned()
                 }
                 (Form::Scalar, Cell::Document(field)) => {
-                    placeholders.push(Placeholder::Json(input(field)));
+                    placeholders.push(Placeholder::Json(input(*field)));
                     "?".to_owned()
                 }
                 (Form::Array, Cell::Document(field)) => {
-                    placeholders.push(Placeholder::JsonArray(input(field)));
+                    placeholders.push(Placeholder::JsonArray(input(*field)));
                     dialect.document_array_parameter()
                 }
                 (Form::Scalar, Cell::Tag(tag)) => {
-                    placeholders.push(Placeholder::Fixed(tag.clone()));
+                    placeholders.push(Placeholder::Fixed((*tag).clone()));
                     "?".to_owned()
                 }
                 (Form::Array, Cell::Field(field)) => {
-                    let element = entity.field(field).neutral_type();
-                    placeholders.push(Placeholder::Array(element, input(field)));
+                    let element = entity.field(*field).neutral_type();
+                    placeholders.push(Placeholder::Array(element, input(*field)));
                     dialect.array_parameter(element)
                 }
                 (Form::Array, Cell::Tag(tag)) => {
                     #[expect(clippy::expect_used, reason = "an accepted entity has a key")]
                     let key = entity.key_fields().next().expect("an entity has a key");
                     let element = NeutralType::String;
-                    placeholders.push(Placeholder::Repeated(element, tag.clone(), input(key)));
+                    placeholders.push(Placeholder::Repeated(element, (*tag).clone(), input(key)));
                     dialect.array_parameter(element)
                 }
             })
@@ -191,6 +241,21 @@ impl<'c> WrittenColumns<'c> {
             .collect::<Vec<_>>()
             .join(separator)
     }
+}
+
+/// The placeholder of the keys `removed` an update removes from a shared
+/// document before merging, pushed onto `placeholders`; none where it
+/// removes none.
+fn removed_keys(
+    dialect: &Dialect,
+    removed: &[&str],
+    placeholders: &mut Vec<Placeholder<WriteInput>>,
+) -> Option<String> {
+    (!removed.is_empty()).then(|| {
+        let keys = removed.iter().map(|&key| Value::String(key.to_owned()));
+        placeholders.push(Placeholder::FixedArray(NeutralType::String, keys.collect()));
+        dialect.array_parameter(NeutralType::String)
+    })
 }
 
 fn is_key(entity: EntityMetadata<'_>, field: FieldPosition) -> bool {
@@ -222,7 +287,7 @@ pub(super) fn render_write(
                 |field| {
                     is_key(entity, field) || stated.contains(field) || is_endpoint(entity, field)
                 },
-                family_tags(entity),
+                (family_tags(entity), SharedWrite::Whole),
             );
             let form = match rows {
                 Rows::One => Form::Scalar,
@@ -384,43 +449,21 @@ pub(super) fn render_grouped(
         }
         Some(Assigned::Itself(_)) | None => WrittenColumns(Vec::new()),
     };
+    // The shared document's merge, in the assignments, removes its keys
+    // before the source binds its rows.
     let mut placeholders = Vec::new();
-    let arrays: Vec<String> = [
-        keys.parameters(
-            (entity, dialect),
-            Form::Array,
-            WriteInput::Field,
-            &mut placeholders,
-        ),
-        ends.parameters(
-            (entity, dialect),
-            Form::Array,
-            WriteInput::Field,
-            &mut placeholders,
-        ),
-        gated.parameters(
-            (entity, dialect),
-            Form::Array,
-            |_| WriteInput::Starting,
-            &mut placeholders,
-        ),
-        valued.parameters(
-            (entity, dialect),
-            Form::Array,
-            WriteInput::Field,
-            &mut placeholders,
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let source = format!(
-        "unnest({}) with ordinality v({}, ord)",
-        arrays.join(", "),
-        (1..=arrays.len())
-            .map(|column| format!("c{column}"))
-            .collect::<Vec<_>>()
-            .join(", "),
+    let removed = valued
+        .0
+        .iter()
+        .find_map(|(_, cell)| match cell {
+            Cell::Merged(removed) => Some(removed),
+            _ => None,
+        })
+        .and_then(|removed| removed_keys(dialect, removed, &mut placeholders));
+    let source = grouped_source(
+        (entity, dialect),
+        [&keys, &ends, &gated, &valued],
+        &mut placeholders,
     );
     let mut predicate = keys
         .0
@@ -460,7 +503,7 @@ pub(super) fn render_grouped(
         );
     }
     let first = keys.len() + ends.len() + gated.len() + 1;
-    let sql = match grouped_assignments((entity, dialect), assigned, &valued, first) {
+    let sql = match grouped_assignments((entity, dialect), assigned, (&valued, removed), first) {
         Some(assignments) => format!(
             "update {table} t set {assignments} from {source} where {predicate} returning v.ord"
         ),
@@ -469,13 +512,61 @@ pub(super) fn render_grouped(
     write_template(sql, placeholders)
 }
 
+/// The source a grouped effect reads its steps' rows from: one array of
+/// each of `keys`, `ends`, `gated` and `valued` columns' values, in that
+/// order, numbered from one beside each row's ordinal.
+fn grouped_source(
+    (entity, dialect): (EntityMetadata<'_>, &Dialect),
+    [keys, ends, gated, valued]: [&WrittenColumns<'_>; 4],
+    placeholders: &mut Vec<Placeholder<WriteInput>>,
+) -> String {
+    let arrays: Vec<String> = [
+        keys.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Field,
+            placeholders,
+        ),
+        ends.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Field,
+            placeholders,
+        ),
+        gated.parameters(
+            (entity, dialect),
+            Form::Array,
+            |_| WriteInput::Starting,
+            placeholders,
+        ),
+        valued.parameters(
+            (entity, dialect),
+            Form::Array,
+            WriteInput::Field,
+            placeholders,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!(
+        "unnest({}) with ordinality v({}, ord)",
+        arrays.join(", "),
+        (1..=arrays.len())
+            .map(|column| format!("c{column}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 /// What a grouped effect's `assigned` assignments set, none for a
 /// deletion: each `valued` column its source column, numbered from `first`,
-/// the version advance last, or each kept column its own value.
+/// the shared document that column's merge, removing the keys `removed`
+/// reads, the version advance last, or each kept column its own value.
 fn grouped_assignments(
     (entity, dialect): (EntityMetadata<'_>, &Dialect),
     assigned: Option<&Assigned>,
-    valued: &WrittenColumns<'_>,
+    (valued, removed): (&WrittenColumns<'_>, Option<String>),
     first: usize,
 ) -> Option<String> {
     match assigned? {
@@ -485,7 +576,16 @@ fn grouped_assignments(
                 .iter()
                 .enumerate()
                 .map(|(index, (column, field))| {
-                    (format!("{column} = v.c{}", first + index), field)
+                    let source = format!("v.c{}", first + index);
+                    let value = match field {
+                        Cell::Merged(_) => dialect.document_merge(
+                            &format!("t.{column}"),
+                            removed.as_deref(),
+                            &source,
+                        ),
+                        _ => source,
+                    };
+                    (format!("{column} = {value}"), field)
                 })
                 .partition(|(_, cell)| {
                     matches!(cell, Cell::Field(field) if entity.version_field() == Some(*field))

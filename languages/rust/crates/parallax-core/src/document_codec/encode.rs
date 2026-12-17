@@ -53,9 +53,35 @@ fn write_array<T>(
     text.push(']');
 }
 
+/// The JSON object holding each of `fields`, a field of `shape` by its
+/// index there, that has a value, in the order given.
+pub(super) fn object<'v>(
+    shape: &DocumentShape,
+    fields: impl Iterator<Item = (usize, &'v FieldValue)>,
+) -> String {
+    let mut text = String::new();
+    let fields = fields.map(|(index, value)| (&shape.fields()[index], value));
+    write_object(fields, None, &mut text);
+    text
+}
+
 /// `object` as `shape` writes it: each field with a value under its name,
 /// a collection always, then each undeclared key as it was stored.
 fn write_document(shape: &DocumentShape, object: &Document, text: &mut String) {
+    write_object(
+        shape.fields().iter().zip(object.fields()),
+        object.undeclared(),
+        text,
+    );
+}
+
+/// The object holding each of `fields` that has a value under its name, a
+/// collection always, then each of `undeclared` as it was stored.
+fn write_object<'v>(
+    fields: impl Iterator<Item = (&'v FieldShape, &'v FieldValue)>,
+    undeclared: Option<&UndeclaredKeys>,
+    text: &mut String,
+) {
     text.push('{');
     let mut first = true;
     let mut key = |name: &str, text: &mut String| {
@@ -65,7 +91,7 @@ fn write_document(shape: &DocumentShape, object: &Document, text: &mut String) {
         write_string(name, text);
         text.push(':');
     };
-    for (field, value) in shape.fields().iter().zip(object.fields()) {
+    for (field, value) in fields {
         if matches!(
             value,
             FieldValue::Scalar(Value::Null) | FieldValue::Document(None)
@@ -75,11 +101,7 @@ fn write_document(shape: &DocumentShape, object: &Document, text: &mut String) {
         key(field.name(), text);
         write_value(field, value, text);
     }
-    for (name, value) in object
-        .undeclared()
-        .into_iter()
-        .flat_map(UndeclaredKeys::entries)
-    {
+    for (name, value) in undeclared.into_iter().flat_map(UndeclaredKeys::entries) {
         key(name, text);
         text.push_str(value);
     }

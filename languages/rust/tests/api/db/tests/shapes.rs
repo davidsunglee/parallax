@@ -7,7 +7,7 @@ use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
 
 #[derive(Entity)]
-#[parallax(namespace = "billing", table = "payments")]
+#[parallax(namespace = "billing", table = "payments", temporality = transaction_time)]
 #[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
 #[parallax(variants(CardPayment, VoucherPayment))]
 pub struct Payment {
@@ -33,7 +33,11 @@ pub struct VoucherPayment {
 }
 
 #[derive(Entity)]
-#[parallax(namespace = "billing", strategy = table_per_concrete_subtype)]
+#[parallax(
+    namespace = "billing",
+    strategy = table_per_concrete_subtype,
+    temporality = transaction_time
+)]
 #[parallax(variants(Van))]
 pub struct Vehicle {
     #[parallax(primary_key)]
@@ -85,7 +89,7 @@ async fn a_subtype_of_a_shared_table_owns_no_table_to_bind() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_refuses_an_entity_that_is_not_plain() {
+async fn a_read_refuses_a_temporal_entity_holding_a_document() {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     let db = Database::connect(
         PostgresAdapter::builder(database.endpoint()).build(),
@@ -106,7 +110,7 @@ async fn a_read_refuses_an_entity_that_is_not_plain() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_write_refuses_an_entity_that_is_not_plain_before_reading_its_payload() {
+async fn a_write_refuses_a_temporal_entity_holding_a_document_before_reading_its_payload() {
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     let db = Database::connect(
         PostgresAdapter::builder(database.endpoint()).build(),
