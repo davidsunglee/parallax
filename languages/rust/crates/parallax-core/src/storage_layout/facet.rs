@@ -8,8 +8,8 @@ use super::{Owner, owners};
 use crate::inheritance::Families;
 use crate::model::{
     Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, EntityId,
-    EntityMetadata, FieldPosition, InheritanceMetadata, Multiplicity, Name, TemporalDimension,
-    ValueObjectId,
+    EntityMetadata, FieldPosition, FieldShape, InheritanceMetadata, Multiplicity, Name, Shapes,
+    TemporalDimension, ValueObjectId,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
@@ -212,6 +212,8 @@ struct EntityMappingData {
     field_columns: Box<[Option<ColumnPosition>]>,
     /// Each field that has a column, with it, in table order.
     stored_fields: Box<[(FieldPosition, ColumnPosition)]>,
+    /// Each field's shape, by field position.
+    shapes: Box<[FieldShape]>,
 }
 
 /// How one row-owning entity's fields are stored in its mapping owner's
@@ -256,6 +258,13 @@ impl<'m> EntityMapping<'m> {
         &self,
     ) -> impl Iterator<Item = (FieldPosition, ColumnPosition)> + use<'m> {
         self.data.stored_fields.iter().copied()
+    }
+
+    /// The shape of `field`: what it holds and, for a value object, how
+    /// its fields nest.
+    #[must_use]
+    pub fn shape(&self, field: FieldPosition) -> &'m FieldShape {
+        &self.data.shapes[field.index()]
     }
 }
 
@@ -529,7 +538,7 @@ impl MappedConcrete {
         mapping: EntityMapping<'_>,
         cell: impl Fn(FieldPosition, ColumnPosition) -> usize,
     ) -> Self {
-        let mut field_cells = vec![None; concrete.attributes().count()];
+        let mut field_cells = vec![None; concrete.field_count()];
         for (field, column) in mapping.stored_fields() {
             field_cells[field.index()] = Some(cell(field, column));
         }
@@ -574,6 +583,7 @@ pub(crate) fn compile<'m>(
     let groups = owners(candidate, families, endpoints);
     let mut tables = HashMap::new();
     let mut mappings = HashMap::new();
+    let mut shapes = Shapes::default();
     for owner in &groups {
         let claims = owner.ordered_claims();
         let row_owners: Vec<RowOwner<'_>> = owner
@@ -587,7 +597,7 @@ pub(crate) fn compile<'m>(
         mappings.extend(row_owners.iter().map(|row_owner| {
             (
                 row_owner.entity.id(),
-                row_owner.mapping(mapping_owner, &claims),
+                row_owner.mapping(mapping_owner, &claims, &mut shapes),
             )
         }));
         let (primary_key, temporal_constraints) = keys(owner.group.root, &claims);
@@ -767,10 +777,12 @@ impl Owner<'_> {
     }
 }
 
-/// An entity whose rows the table stores, and its fields by attribute.
+/// An entity whose rows the table stores, and its fields by attribute and
+/// by value object occurrence.
 struct RowOwner<'m> {
     entity: Entity<'m>,
     fields: HashMap<AttributeId, FieldPosition>,
+    value_objects: HashMap<ValueObjectId, FieldPosition>,
 }
 
 impl<'m> RowOwner<'m> {
@@ -780,7 +792,19 @@ impl<'m> RowOwner<'m> {
             .enumerate()
             .map(|(position, attribute)| (attribute.id(), FieldPosition::new(position)))
             .collect();
-        Self { entity, fields }
+        let attributes = entity.attributes().count();
+        let value_objects = entity
+            .value_objects()
+            .enumerate()
+            .map(|(position, value_object)| {
+                (value_object.id(), FieldPosition::new(attributes + position))
+            })
+            .collect();
+        Self {
+            entity,
+            fields,
+            value_objects,
+        }
     }
 
     /// Whether the entity's rows fill the claim's column.
@@ -795,27 +819,48 @@ impl<'m> RowOwner<'m> {
         }
     }
 
-    /// Each of the entity's fields' column among `claims`, in table order.
-    fn mapping(&self, mapping_owner: EntityId, claims: &[Claim]) -> EntityMappingData {
+    /// Each of the entity's fields' column among `claims`, in table order,
+    /// and each field's shape, which `shapes` builds once per value object
+    /// shape.
+    fn mapping(
+        &self,
+        mapping_owner: EntityId,
+        claims: &[Claim],
+        shapes: &mut Shapes,
+    ) -> EntityMappingData {
         let stored_fields: Box<[(FieldPosition, ColumnPosition)]> = claims
             .iter()
             .enumerate()
-            .filter_map(|(position, claim)| match &claim.contributor {
-                Contributor::Attribute(id) => self
-                    .fields
-                    .get(id)
-                    .map(|&field| (field, ColumnPosition(position))),
-                _ => None,
+            .filter_map(|(position, claim)| {
+                let field = match &claim.contributor {
+                    Contributor::Attribute(id) => self.fields.get(id),
+                    Contributor::ValueObject(id, _) => self.value_objects.get(id),
+                    Contributor::Discriminator | Contributor::Document => None,
+                };
+                field.map(|&field| (field, ColumnPosition(position)))
             })
             .collect();
-        let mut field_columns = vec![None; self.fields.len()];
+        let mut field_columns = vec![None; self.entity.field_count()];
         for &(field, column) in &stored_fields {
             field_columns[field.index()] = Some(column);
         }
+        let field_shapes = self
+            .entity
+            .attributes()
+            .map(FieldShape::attribute)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain(
+                self.entity
+                    .value_objects()
+                    .map(|value_object| shapes.value_object(value_object)),
+            )
+            .collect();
         EntityMappingData {
             mapping_owner,
             field_columns: field_columns.into(),
             stored_fields,
+            shapes: field_shapes,
         }
     }
 }

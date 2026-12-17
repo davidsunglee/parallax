@@ -9,6 +9,7 @@ mod database_binding;
 mod database_call;
 mod db_error;
 mod dialect;
+mod document_codec;
 mod edit;
 mod error;
 mod execution;
@@ -60,8 +61,8 @@ pub use predicate::{
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
-    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, ObjectLocation, RelatedEntries,
-    RootOutcomes, StoredDataIssue, StreamAfterPage, TreePositionEntries,
+    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, ObjectLocation, RejectedValue,
+    RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage, TreePositionEntries,
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{
@@ -79,17 +80,19 @@ pub use unit_work::{
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
 pub use dialect::{Dialect, NativeErrorCode};
+pub use document_codec::PathStep;
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
-    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DomainModel,
-    EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference, FieldPosition,
-    IndexDeclaration, IndexMetadata, Inheritance, InheritanceMetadata, InheritanceStrategy,
-    JoinMetadata, KeySequence, MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity,
-    NestedValueObjectMetadata, NestedValueObjectOccurrence, NullPlacement, OrderDeclaration,
-    PersistenceMode, PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind,
-    RelationshipMetadata, RelationshipOrderMetadata, SequencedKey, SortDirection, StorageLayout,
-    TemporalDimension, Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
+    AsOfAxisMetadata, AttributeDeclaration, AttributeMetadata, Cardinality, DocumentShape,
+    DomainModel, EntityDeclaration, EntityId, EntityIdentity, EntityMetadata, EntityReference,
+    FieldForm, FieldMetadata, FieldPosition, FieldShape, IndexDeclaration, IndexMetadata,
+    Inheritance, InheritanceMetadata, InheritanceStrategy, JoinMetadata, KeySequence,
+    MisplacedFamilyFact, ModelIssue, ModelLocation, Multiplicity, NestedValueObjectMetadata,
+    NestedValueObjectOccurrence, NullPlacement, OrderDeclaration, PersistenceMode,
+    PrimaryKeyGeneration, RelationshipDeclaration, RelationshipKind, RelationshipMetadata,
+    RelationshipOrderMetadata, SequencedKey, SortDirection, StorageLayout, TemporalDimension,
+    Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
 pub use neutral_type::{NeutralType, NumericParameters};
@@ -99,7 +102,7 @@ pub use port::{
     PortError, PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement,
     TaskId, TransactionEnd, TxnMode,
 };
-pub use value::{EntityRow, RowValue, Value};
+pub use value::{Document, EntityRow, FieldValue, RowValue, Value};
 pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
 pub use version::Version;
-pub use wire::{Literal, LiteralNumber, LiteralRefusal};
+pub use wire::{Literal, LiteralNumber, LiteralRefusal, WireInput};

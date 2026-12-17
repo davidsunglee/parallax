@@ -1,14 +1,16 @@
 //! The derive evaluates these functions in constants, where a coverage run
 //! never sees them; these calls run them.
 
-use parallax_core::{Multiplicity, NeutralType, Value};
+use parallax_core::{ConversionError, Document, FieldValue, Multiplicity, NeutralType, Value};
 
 use parallax_core::ValueObjectDeclaration;
 
 use super::{
-    Declared, FieldKind, Kind, Scalar, ScalarAttribute, declared, occurrence, one, optional, scalar,
+    Declared, FieldKind, FieldType, Kind, Scalar, ScalarAttribute, attribute_count, declared, many,
+    occurrence, one, optional, scalar,
 };
 use crate::ValueObject;
+use crate::value_object::{DocumentReader, DocumentWriter};
 
 fn facts(scalar: ScalarAttribute) -> (NeutralType, bool, Multiplicity) {
     (scalar.neutral_type, scalar.nullable, scalar.multiplicity)
@@ -77,9 +79,17 @@ mod numeric {
 struct Probe;
 
 impl ValueObject for Probe {
+    const ATTRIBUTES: usize = 0;
+
     fn declaration() -> ValueObjectDeclaration {
         ValueObjectDeclaration::default()
     }
+
+    fn decode(_: &mut DocumentReader) -> Result<Self, Option<ConversionError>> {
+        Ok(Self)
+    }
+
+    fn encode(&self, _: &mut DocumentWriter) {}
 }
 
 fn occurrence_facts(declared: Declared) -> Option<(bool, Multiplicity)> {
@@ -127,17 +137,73 @@ fn an_occurrence_field_carries_its_type_shape() {
 #[test]
 fn a_codec_decodes_only_values_of_its_own_type() {
     let int = one::<i64>();
-    assert_eq!(int.decode(Value::Int64(7)), Ok(7));
-    assert_eq!(int.decode(Value::Boolean(true)), Err(None));
-    assert_eq!(int.encode(&7), Ok(Value::Int64(7)));
+    assert_eq!(int.decode_scalar(Value::Int64(7)), Ok(7));
+    assert_eq!(int.decode_scalar(Value::Boolean(true)), Err(None));
+    assert_eq!(int.encode_scalar(&7), Ok(Value::Int64(7)));
+    assert_eq!(int.decode(FieldValue::Scalars(Box::new([]))), Err(None));
 
     let text = optional::<String>();
-    assert_eq!(text.decode(Value::Null), Ok(None));
-    assert_eq!(text.decode(Value::Int32(1)), Err(None));
-    assert_eq!(text.encode(&None), Ok(Value::Null));
+    assert_eq!(text.decode_scalar(Value::Null), Ok(None));
+    assert_eq!(text.decode_scalar(Value::Int32(1)), Err(None));
+    assert_eq!(text.encode_scalar(&None), Ok(Value::Null));
     assert_eq!(
-        text.encode(&Some("a".to_owned())),
+        text.encode_scalar(&Some("a".to_owned())),
         Ok(Value::String("a".to_owned()))
+    );
+}
+
+#[test]
+fn a_collection_codec_decodes_every_element_or_none() {
+    let tags = many::<i32>();
+    let stored = FieldValue::Scalars(Box::new([Value::Int32(2), Value::Int32(1)]));
+    assert_eq!(tags.decode(stored.clone()), Ok(vec![2, 1]));
+    assert_eq!(tags.encode(&vec![2, 1]), Ok(stored));
+    let mixed = FieldValue::Scalars(Box::new([Value::Int32(2), Value::Boolean(true)]));
+    assert_eq!(tags.decode(mixed), Err(None));
+    assert_eq!(tags.decode(FieldValue::Scalar(Value::Int32(2))), Err(None));
+}
+
+#[test]
+fn a_value_object_codec_reads_its_occurrence_form() {
+    let empty = || Document::new([]);
+    assert!(
+        Probe::CODEC
+            .decode(FieldValue::Document(Some(empty())))
+            .is_ok()
+    );
+    assert_eq!(
+        Option::<Probe>::CODEC
+            .decode(FieldValue::Document(None))
+            .map(|probe| probe.is_none()),
+        Ok(true)
+    );
+    assert_eq!(
+        Vec::<Probe>::CODEC
+            .decode(FieldValue::Documents(Box::new([empty(), empty()])))
+            .map(|probes| probes.len()),
+        Ok(2)
+    );
+    assert!(matches!(
+        Probe::CODEC.decode(FieldValue::Document(None)),
+        Err(None)
+    ));
+    let scalar = || FieldValue::Scalar(Value::Null);
+    assert!(matches!(Option::<Probe>::CODEC.decode(scalar()), Err(None)));
+    assert!(matches!(Vec::<Probe>::CODEC.decode(scalar()), Err(None)));
+    assert!(matches!(
+        Option::<i64>::CODEC.decode(FieldValue::Document(None)),
+        Err(None)
+    ));
+    assert_eq!(
+        (
+            attribute_count::<Option<i64>>(),
+            attribute_count::<Vec<Probe>>()
+        ),
+        (1, 0)
+    );
+    assert_eq!(
+        Vec::<Probe>::CODEC.encode(&vec![Probe]),
+        Ok(FieldValue::Documents(Box::new([empty()])))
     );
 }
 
@@ -145,10 +211,10 @@ fn a_codec_decodes_only_values_of_its_own_type() {
 #[test]
 fn a_community_codec_decodes_only_values_of_the_type_it_converts_through() {
     let instant = one::<jiff::Timestamp>();
-    assert_eq!(instant.decode(Value::Int64(7)), Err(None));
+    assert_eq!(instant.decode_scalar(Value::Int64(7)), Err(None));
     let max = parallax_core::Timestamp::MAX;
     assert!(matches!(
-        instant.decode(Value::Timestamp(max)),
+        instant.decode_scalar(Value::Timestamp(max)),
         Err(Some(_))
     ));
 }

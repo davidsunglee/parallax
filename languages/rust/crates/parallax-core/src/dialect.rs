@@ -129,6 +129,15 @@ impl Dialect {
         format!("cast(? as {element}[])")
     }
 
+    /// The placeholder of one array parameter of documents, cast to the
+    /// array of the type a structured column is declared in.
+    #[must_use]
+    pub fn document_array_parameter(&self) -> String {
+        match self.array_cast {
+            ArrayCast::Postgres => "cast(? as jsonb[])".to_owned(),
+        }
+    }
+
     /// A null cast to the type a column of `neutral_type` is declared in,
     /// a string column at most `max_length` characters long where one is
     /// given: what a branch of a union projects for a column its table does

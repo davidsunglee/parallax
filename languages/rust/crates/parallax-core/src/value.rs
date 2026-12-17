@@ -197,7 +197,7 @@ impl ObjectKey {
     /// The key of the object `row` states, read from the entity's key
     /// fields, or none where the row omits one.
     pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Option<Self> {
-        Self::read(entity, |field| row.get(field).cloned().ok_or(())).ok()
+        Self::read(entity, |field| row.scalar(field).cloned().ok_or(())).ok()
     }
 
     /// The key of the object whose key fields hold what `value` reads.
@@ -272,6 +272,140 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
     (std::mem::discriminant(value), integer, text, uuid).hash(state);
 }
 
+/// What one field holds: a scalar, a scalar collection's values, one value
+/// object or none, or a collection of value objects, each as the field's
+/// declared form holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldValue {
+    /// A scalar attribute's value, [`Value::Null`] where it has none.
+    Scalar(Value),
+    /// A scalar collection's values, in order, none of them null.
+    Scalars(Box<[Value]>),
+    /// One value object, or none.
+    Document(Option<Document>),
+    /// A collection of value objects, in order.
+    Documents(Box<[Document]>),
+}
+
+/// One value object: each field's value, in its shape's field order, and
+/// the stored document's keys no field declares, which a write that keeps
+/// the value object writes back after its fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    fields: Box<[FieldValue]>,
+    undeclared: Option<Box<UndeclaredKeys>>,
+}
+
+/// A stored document's keys that no field of its shape declares, each with
+/// its value as the stored JSON text, in key order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UndeclaredKeys(Box<[(Box<str>, Box<str>)]>);
+
+impl UndeclaredKeys {
+    /// The keys `keys` gives, each with its value's JSON text, or none
+    /// where it gives none.
+    pub(crate) fn of(keys: Vec<(Box<str>, Box<str>)>) -> Option<Box<Self>> {
+        let mut keys = keys;
+        keys.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        (!keys.is_empty()).then(|| Box::new(Self(keys.into())))
+    }
+
+    /// Each key and its value's JSON text, in key order.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(key, value)| (&**key, &**value))
+    }
+}
+
+impl FieldValue {
+    /// The scalar the field holds; none for a field of another form.
+    #[must_use]
+    pub fn scalar(&self) -> Option<&Value> {
+        match self {
+            Self::Scalar(value) => Some(value),
+            Self::Scalars(_) | Self::Document(_) | Self::Documents(_) => None,
+        }
+    }
+
+    /// Whether the two hold the same declared content at every depth,
+    /// leaving the keys no field declares aside: whether assigning one
+    /// where the other is stored changes a declared value.
+    #[must_use]
+    pub fn eq_ignoring_undeclared(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Document(left), Self::Document(right)) => match (left, right) {
+                (Some(left), Some(right)) => left.eq_ignoring_undeclared(right),
+                (None, None) => true,
+                _ => false,
+            },
+            (Self::Documents(left), Self::Documents(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right.iter())
+                        .all(|(left, right)| left.eq_ignoring_undeclared(right))
+            }
+            _ => self == other,
+        }
+    }
+}
+
+impl From<Value> for FieldValue {
+    fn from(value: Value) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+impl Document {
+    /// The value object whose fields hold `fields`, in its shape's field
+    /// order, and no key its shape does not declare.
+    #[must_use]
+    pub fn new(fields: impl Into<Box<[FieldValue]>>) -> Self {
+        Self {
+            fields: fields.into(),
+            undeclared: None,
+        }
+    }
+
+    pub(crate) fn into_parts(self) -> (Box<[FieldValue]>, Option<Box<UndeclaredKeys>>) {
+        (self.fields, self.undeclared)
+    }
+
+    pub(crate) fn with_undeclared(self, undeclared: Option<Box<UndeclaredKeys>>) -> Self {
+        Self { undeclared, ..self }
+    }
+
+    /// Each field's value, in its shape's field order: its scalar
+    /// attributes', then its nested value objects'.
+    #[must_use]
+    pub fn fields(&self) -> &[FieldValue] {
+        &self.fields
+    }
+
+    /// The value object's fields, each moved out, in its shape's field
+    /// order.
+    #[must_use]
+    pub fn into_fields(self) -> Box<[FieldValue]> {
+        self.fields
+    }
+
+    /// The stored document's keys no field declares, where it had any.
+    pub(crate) fn undeclared(&self) -> Option<&UndeclaredKeys> {
+        self.undeclared.as_deref()
+    }
+
+    /// Whether the two hold the same declared content at every depth,
+    /// leaving the keys no field declares aside.
+    #[must_use]
+    pub fn eq_ignoring_undeclared(&self, other: &Self) -> bool {
+        self.fields.len() == other.fields.len()
+            && self
+                .fields
+                .iter()
+                .zip(other.fields.iter())
+                .all(|(left, right)| left.eq_ignoring_undeclared(right))
+    }
+}
+
 /// One entity's data, each field present or absent: a value for each
 /// present field, in field order. A read row has every field present but
 /// its As-Of Axes' endpoints, which a stored milestone's intervals hold; a
@@ -279,7 +413,7 @@ fn hash_key<H: Hasher>(value: &Value, state: &mut H) {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EntityRow {
     present: FieldMask,
-    values: Box<[Value]>,
+    values: Box<[FieldValue]>,
     /// How many fields the row spans: as many as it was collected from
     /// positionally, else up to its last present field.
     span: usize,
@@ -288,20 +422,20 @@ pub struct EntityRow {
     intervals: Option<TemporalIntervals>,
 }
 
-/// What a row holds for one field: a value, or one of its milestone's
-/// endpoints, a start as an instant.
+/// What a row holds for one field: a value of the field's form, or one of
+/// its milestone's endpoints, a start as an instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RowValue<'r> {
-    Value(&'r Value),
+    Field(&'r FieldValue),
     TemporalBound(TemporalBound),
 }
 
 /// What a fetched cell holds for one field, as the provider read it and
-/// validated no further: a value, or an As-Of Axis end, which no value space
-/// holds. A row's fields are compared and a stream's continuation is bound
-/// back through it; [`RowValue`] lends a decoded row's fields instead. A
-/// continuation holds a cell the provider cannot read as its field's type
-/// undecoded.
+/// validated no further: a value, an As-Of Axis end, which no value space
+/// holds, or a structured column's JSON text, none for SQL NULL. A row's
+/// fields are compared and a stream's continuation is bound back through
+/// it; [`RowValue`] lends a decoded row's fields instead. A continuation
+/// holds a cell the provider cannot read as its field's type undecoded.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FetchedCell {
     Value(Value),
@@ -310,7 +444,8 @@ pub(crate) enum FetchedCell {
 }
 
 impl FetchedCell {
-    /// The value the cell holds; none for an axis end or an undecoded cell.
+    /// The value the cell holds; none for an axis end, an undecoded cell or
+    /// a structured column's text.
     pub(crate) fn value(&self) -> Option<&Value> {
         match self {
             Self::Value(value) => Some(value),
@@ -318,7 +453,7 @@ impl FetchedCell {
         }
     }
 
-    /// The axis end the cell holds; none for a value or an undecoded cell.
+    /// The axis end the cell holds; none for any other cell.
     pub(crate) fn temporal_bound(&self) -> Option<TemporalBound> {
         match self {
             Self::TemporalBound(bound) => Some(*bound),
@@ -337,15 +472,22 @@ impl EntityRow {
     /// as a row collected from `Option`s was given, or up to the last
     /// present field of a row collected from fields. A row a read or an
     /// insertion answered holds every field's.
-    pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&Value>> {
+    pub fn values(&self) -> impl ExactSizeIterator<Item = Option<&FieldValue>> {
         (0..self.span).map(|field| self.get(FieldPosition::new(field)))
     }
 
     /// The value of `field`, if it is present. An endpoint of an As-Of
     /// Axis is never present: [`EntityRow::row_value`] reads it.
     #[must_use]
-    pub fn get(&self, field: FieldPosition) -> Option<&Value> {
+    pub fn get(&self, field: FieldPosition) -> Option<&FieldValue> {
         self.present.rank(field).map(|index| &self.values[index])
+    }
+
+    /// The scalar `field` holds, if it is present and a scalar attribute:
+    /// a key's, a version's or a join field's.
+    #[must_use]
+    pub fn scalar(&self, field: FieldPosition) -> Option<&Value> {
+        self.get(field).and_then(FieldValue::scalar)
     }
 
     /// The stored milestone's intervals, where the row holds one.
@@ -374,7 +516,7 @@ impl EntityRow {
         });
         match endpoint {
             Some(bound) => bound.map(RowValue::TemporalBound),
-            None => self.get(field).map(RowValue::Value),
+            None => self.get(field).map(RowValue::Field),
         }
     }
 }
@@ -386,7 +528,7 @@ impl EntityRow {
     }
 
     /// Each present field and its value, in field order.
-    pub(crate) fn present(&self) -> impl Iterator<Item = (FieldPosition, &Value)> {
+    pub(crate) fn present(&self) -> impl Iterator<Item = (FieldPosition, &FieldValue)> {
         self.present.fields().zip(&self.values)
     }
 
@@ -399,8 +541,8 @@ impl EntityRow {
     }
 
     /// This row with `field` present, holding `value`.
-    pub(crate) fn with(mut self, field: FieldPosition, value: Value) -> Self {
-        self.overlay(&std::iter::once((field, value)).collect());
+    pub(crate) fn with(mut self, field: FieldPosition, value: impl Into<FieldValue>) -> Self {
+        self.overlay(&std::iter::once((field, value.into())).collect());
         self
     }
 
@@ -435,9 +577,9 @@ impl EntityRow {
 }
 
 /// The row of each field's value, absent ones as `None`, in field order.
-impl FromIterator<Option<Value>> for EntityRow {
-    fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
-        let values: Vec<Option<Value>> = values.into_iter().collect();
+impl FromIterator<Option<FieldValue>> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = Option<FieldValue>>>(values: I) -> Self {
+        let values: Vec<Option<FieldValue>> = values.into_iter().collect();
         Self {
             span: values.len(),
             ..values
@@ -451,11 +593,22 @@ impl FromIterator<Option<Value>> for EntityRow {
     }
 }
 
+/// The row of each scalar field's value, absent ones as `None`, in field
+/// order.
+impl FromIterator<Option<Value>> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = Option<Value>>>(values: I) -> Self {
+        values
+            .into_iter()
+            .map(|value| value.map(FieldValue::Scalar))
+            .collect()
+    }
+}
+
 /// The row of the fields given, in any order, a field given twice
 /// holding its last value.
-impl FromIterator<(FieldPosition, Value)> for EntityRow {
-    fn from_iter<I: IntoIterator<Item = (FieldPosition, Value)>>(fields: I) -> Self {
-        let fields: BTreeMap<usize, (FieldPosition, Value)> = fields
+impl FromIterator<(FieldPosition, FieldValue)> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = (FieldPosition, FieldValue)>>(fields: I) -> Self {
+        let fields: BTreeMap<usize, (FieldPosition, FieldValue)> = fields
             .into_iter()
             .map(|(field, value)| (field.index(), (field, value)))
             .collect();
@@ -465,6 +618,17 @@ impl FromIterator<(FieldPosition, Value)> for EntityRow {
             values: fields.into_values().map(|(_, value)| value).collect(),
             intervals: None,
         }
+    }
+}
+
+/// The row of the scalar fields given, in any order, a field given twice
+/// holding its last value.
+impl FromIterator<(FieldPosition, Value)> for EntityRow {
+    fn from_iter<I: IntoIterator<Item = (FieldPosition, Value)>>(fields: I) -> Self {
+        fields
+            .into_iter()
+            .map(|(field, value)| (field, FieldValue::Scalar(value)))
+            .collect()
     }
 }
 

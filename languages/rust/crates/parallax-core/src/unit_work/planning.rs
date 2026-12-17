@@ -612,7 +612,7 @@ fn settle(
             .zip(
                 entity
                     .version_field()
-                    .and_then(|field| step.row().get(field))
+                    .and_then(|field| step.row().scalar(field))
                     .and_then(Version::of),
             )
             .map_or_else(WriteEffects::default, |(start, next)| {

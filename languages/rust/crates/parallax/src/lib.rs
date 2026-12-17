@@ -41,6 +41,9 @@ pub use parallax_core::{
     Timestamp, TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata,
     ValueObjectMetadata, Version, WriteEffect,
 };
+pub use parallax_core::{
+    Document, DocumentShape, FieldForm, FieldShape, FieldValue, PathStep, RejectedValue, WireInput,
+};
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
     AsOf, Find, FindChecked, FindOne, FindOptional, History, IncludePathFrom, Latest, Page,
@@ -49,7 +52,7 @@ pub use read::{
 };
 pub use snapshot::{
     InvalidRoot, Node, NodeIter, NodeList, Representation, Snapshot, SnapshotPage, Unloaded, Wire,
-    WireField, WireObject,
+    WireField, WireObject, WireValueObject, WireValueObjects,
 };
 pub use stream::{CheckedSnapshotStream, SnapshotStream};
 pub use typed_model::{
@@ -59,7 +62,7 @@ pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
     NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, Terminate, WireDraft,
-    WireKey, WireRow,
+    WireKey, WireRow, WireValueObjectInput,
 };
 
 /// What a call site needs, less every name another crate a Parallax
@@ -80,8 +83,8 @@ pub mod __private {
         CarriedScalar, Codec, Comparable, Declared, DeclaredField, FieldKind, KeyFieldType,
         LengthBounded, Nullable, NumericFieldType, Occurrence, Scalar, ScalarAttribute,
         ScalarFieldType, SequenceKeyFieldType, Textual, ValueObjectField, VersionWidth, attribute,
-        declared, field, key, key_sequence, max_length, numeric, read_only, scalar, value_object,
-        value_object_field, version, with_fields,
+        attribute_count, declared, field, key, key_sequence, max_length, numeric, read_only,
+        scalar, value_object, value_object_field, version, with_fields,
     };
     pub use crate::framework_owned::{
         Bitemporal, BitemporalIntervals, ExplicitVersion, FrameworkOwned, Nontemporal, Temporal,
@@ -92,6 +95,7 @@ pub mod __private {
     };
     pub use crate::read::{FieldReader, FieldWriter};
     pub use crate::typed_model::StructType;
+    pub use crate::value_object::{DocumentReader, DocumentWriter};
     pub use crate::write::{NontemporalRepresentation, TemporalRepresentation};
     pub use parallax_core::{
         AttributeDeclaration, EntityDeclaration, IndexDeclaration, OrderDeclaration,

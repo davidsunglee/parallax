@@ -5,11 +5,13 @@ use common::{
     store_literal, store_null,
 };
 use parallax::prelude::*;
-use parallax::{ErrorKind, Node, Value, Wire};
+use parallax::{ErrorKind, FieldValue, Node, Value, Wire};
 use serde_json::json;
 
 fn wire_values(node: &Node<Wire>) -> Vec<Option<Value>> {
-    node.values().map(Option::<&Value>::cloned).collect()
+    node.values()
+        .map(|value| value.and_then(FieldValue::scalar).cloned())
+        .collect()
 }
 
 fn ada_values() -> Vec<Option<Value>> {

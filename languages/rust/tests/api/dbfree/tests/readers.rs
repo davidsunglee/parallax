@@ -3,8 +3,8 @@ use std::future::Future;
 use futures_core::{FusedStream, Stream};
 use parallax::prelude::*;
 use parallax::{
-    EntityRow, Error, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable, ScopedDatabase,
-    Snapshot, SnapshotPage, SnapshotStream, TxnContext, Value, Wire,
+    EntityRow, Error, FieldValue, Node, NodeIter, NodeList, ReadOnlyTxnContext, Readable,
+    ScopedDatabase, Snapshot, SnapshotPage, SnapshotStream, TxnContext, Value, Wire,
 };
 
 /// No `Debug`: a node prints without it.
@@ -118,9 +118,9 @@ fn a_wire_row_collected_from_options_spans_every_field_it_was_given() {
     let row: EntityRow = [Some(Value::Int32(1)), None].into_iter().collect();
     assert_eq!(
         row.values().collect::<Vec<_>>(),
-        [Some(&Value::Int32(1)), None]
+        [Some(&FieldValue::Scalar(Value::Int32(1))), None]
     );
     assert_ne!(row, [Some(Value::Int32(1))].into_iter().collect());
-    let absent: EntityRow = [None].into_iter().collect();
+    let absent: EntityRow = [None::<Value>].into_iter().collect();
     assert_eq!(absent.values().count(), 1);
 }

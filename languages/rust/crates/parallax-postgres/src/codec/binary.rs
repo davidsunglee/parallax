@@ -190,10 +190,8 @@ pub(super) struct Json<'r>(pub(super) Option<&'r str>);
 impl<'r> FromSql<'r> for Json<'r> {
     fn from_sql(ty: &Type, raw: &'r [u8]) -> Result<Self, Failure> {
         let text = if *ty == Type::JSONB {
-            match raw.split_first() {
-                Some((&JSONB_VERSION, text)) => text,
-                _ => return Err("a jsonb cell of an unknown binary version".into()),
-            }
+            raw.strip_prefix(&[JSONB_VERSION])
+                .ok_or("a jsonb cell of an unknown binary version")?
         } else {
             raw
         };

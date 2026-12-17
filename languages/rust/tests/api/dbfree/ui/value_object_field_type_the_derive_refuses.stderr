@@ -25,6 +25,96 @@ note: required by a bound in `parallax::__private::declared`
    |                          ^^^^^^^^^ required by this bound in `declared`
    = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
 
+error[E0277]: `HashSet<std::string::String>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:5:17
+   |
+ 5 |     pub labels: std::collections::HashSet<String>,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `parallax::ValueObject` is not implemented for `HashSet<std::string::String>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `parallax::ValueObject`
+  --> ui/value_object_field_type_the_derive_refuses.rs:3:10
+   |
+ 3 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Tags`
+...
+ 8 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Price`
+...
+13 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Matrix`
+   = note: required for `HashSet<std::string::String>` to implement `FieldType`
+note: required by a bound in `parallax::__private::attribute_count`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn attribute_count<T: FieldType>() -> usize {
+   |                                 ^^^^^^^^^ required by this bound in `attribute_count`
+   = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `HashSet<std::string::String>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:5:17
+   |
+ 3 | #[derive(ValueObject)]
+   |          ----------- required by a bound introduced by this call
+ 4 | pub struct Tags {
+ 5 |     pub labels: std::collections::HashSet<String>,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `parallax::ValueObject` is not implemented for `HashSet<std::string::String>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `parallax::ValueObject`
+  --> ui/value_object_field_type_the_derive_refuses.rs:3:10
+   |
+ 3 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Tags`
+...
+ 8 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Price`
+...
+13 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Matrix`
+   = note: required for `HashSet<std::string::String>` to implement `FieldType`
+note: required by a bound in `parallax::__private::DocumentReader::read`
+  --> $WORKSPACE/crates/parallax/src/value_object.rs
+   |
+   | impl DocumentReader {
+...
+   |     pub fn read<T: FieldType>(&mut self) -> Result<T, Option<ConversionError>> {
+   |                    ^^^^^^^^^ required by this bound in `DocumentReader::read`
+   = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `HashSet<std::string::String>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:5:17
+   |
+ 3 | #[derive(ValueObject)]
+   |          ----------- required by a bound introduced by this call
+ 4 | pub struct Tags {
+ 5 |     pub labels: std::collections::HashSet<String>,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `parallax::ValueObject` is not implemented for `HashSet<std::string::String>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+help: the following other types implement trait `parallax::ValueObject`
+  --> ui/value_object_field_type_the_derive_refuses.rs:3:10
+   |
+ 3 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Tags`
+...
+ 8 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Price`
+...
+13 | #[derive(ValueObject)]
+   |          ^^^^^^^^^^^ `Matrix`
+   = note: required for `HashSet<std::string::String>` to implement `FieldType`
+note: required by a bound in `parallax::__private::DocumentWriter::write`
+  --> $WORKSPACE/crates/parallax/src/value_object.rs
+   |
+   | impl DocumentWriter {
+   |     pub fn write<T: FieldType>(&mut self, field: &T) {
+   |                     ^^^^^^^^^ required by this bound in `DocumentWriter::write`
+   = note: this error originates in the derive macro `ValueObject` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error[E0080]: evaluation panicked: a numeric field declares its `numeric(precision, scale)`
  --> ui/value_object_field_type_the_derive_refuses.rs:8:10
   |
@@ -70,3 +160,84 @@ note: required by a bound in `parallax::__private::declared`
    |
    | pub const fn declared<T: FieldType>() -> Declared {
    |                          ^^^^^^^^^ required by this bound in `declared`
+
+error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:15:15
+   |
+15 |     pub rows: Vec<Vec<i64>>,
+   |               ^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `FieldType` is not implemented for `Vec<Vec<i64>>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+   = help: the following other types implement trait `FieldType`:
+             Vec<Decimal>
+             Vec<T>
+             Vec<Vec<u8>>
+             Vec<bool>
+             Vec<f32>
+             Vec<f64>
+             Vec<i32>
+             Vec<i64>
+           and $N others
+note: required by a bound in `parallax::__private::attribute_count`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | pub const fn attribute_count<T: FieldType>() -> usize {
+   |                                 ^^^^^^^^^ required by this bound in `attribute_count`
+
+error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:15:15
+   |
+13 | #[derive(ValueObject)]
+   |          ----------- required by a bound introduced by this call
+14 | pub struct Matrix {
+15 |     pub rows: Vec<Vec<i64>>,
+   |               ^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `FieldType` is not implemented for `Vec<Vec<i64>>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+   = help: the following other types implement trait `FieldType`:
+             Vec<Decimal>
+             Vec<T>
+             Vec<Vec<u8>>
+             Vec<bool>
+             Vec<f32>
+             Vec<f64>
+             Vec<i32>
+             Vec<i64>
+           and $N others
+note: required by a bound in `parallax::__private::DocumentReader::read`
+  --> $WORKSPACE/crates/parallax/src/value_object.rs
+   |
+   | impl DocumentReader {
+...
+   |     pub fn read<T: FieldType>(&mut self) -> Result<T, Option<ConversionError>> {
+   |                    ^^^^^^^^^ required by this bound in `DocumentReader::read`
+
+error[E0277]: `Vec<Vec<i64>>` is not a field type Parallax supports
+  --> ui/value_object_field_type_the_derive_refuses.rs:15:15
+   |
+13 | #[derive(ValueObject)]
+   |          ----------- required by a bound introduced by this call
+14 | pub struct Matrix {
+15 |     pub rows: Vec<Vec<i64>>,
+   |               ^^^^^^^^^^^^^ unsupported field type
+   |
+   = help: the trait `FieldType` is not implemented for `Vec<Vec<i64>>`
+   = note: the supported field types are the implementors of `parallax::FieldType`
+   = help: the following other types implement trait `FieldType`:
+             Vec<Decimal>
+             Vec<T>
+             Vec<Vec<u8>>
+             Vec<bool>
+             Vec<f32>
+             Vec<f64>
+             Vec<i32>
+             Vec<i64>
+           and $N others
+note: required by a bound in `parallax::__private::DocumentWriter::write`
+  --> $WORKSPACE/crates/parallax/src/value_object.rs
+   |
+   | impl DocumentWriter {
+   |     pub fn write<T: FieldType>(&mut self, field: &T) {
+   |                     ^^^^^^^^^ required by this bound in `DocumentWriter::write`

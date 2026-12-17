@@ -292,8 +292,8 @@ fn product_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
         },
         quote! {
             fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::FieldWriter<'_>,) {
-                writer.skip();
-                writer.skip();
+                writer.skip::< <Product as __ProductTypes<0>>::Type>();
+                writer.skip::< <Product as __ProductTypes<1>>::Type>();
                 writer.assign::< <Product as __ProductTypes<2>>::Type>(&draft.r#type);
             }
         },
@@ -312,7 +312,7 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
         quote! {
             fn encode_draft(draft: &Self::Draft, writer: &mut ::parallax::__private::FieldWriter<'_>,) {
                 let _ = draft;
-                writer.skip();
+                writer.skip::< <Order as __OrderTypes<0>>::Type>();
             }
         },
     )

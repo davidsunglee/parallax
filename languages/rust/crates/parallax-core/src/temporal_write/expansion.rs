@@ -297,7 +297,8 @@ fn disposition<'t>(
 
 /// Whether `successors` leave the milestone stored as `row` over
 /// `coverage` as it was: together they cover all of it, each meeting the
-/// next, and each field one assigns already holds its value there.
+/// next, and each field one assigns already holds its value there, a
+/// value object by its declared fields alone.
 fn unchanged(
     row: &EntityRow,
     coverage: Option<TemporalInterval>,
@@ -318,9 +319,10 @@ fn unchanged(
     whole
         && successors.iter().all(|successor| {
             successor.assigned.is_none_or(|assigned| {
-                assigned
-                    .present()
-                    .all(|(field, value)| row.get(field) == Some(value))
+                assigned.present().all(|(field, value)| {
+                    row.get(field)
+                        .is_some_and(|stored| stored.eq_ignoring_undeclared(value))
+                })
             })
         })
 }

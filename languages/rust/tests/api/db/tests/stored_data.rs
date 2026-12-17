@@ -13,8 +13,8 @@ use common::{
 };
 use parallax::prelude::*;
 use parallax::{
-    Concurrency, Database, Error, ErrorKind, InvalidRoot, Node, ScopedDatabase, Timestamp,
-    TypedQuery, Value, Version, Wire, WireQuery,
+    Concurrency, Database, Error, ErrorKind, InvalidRoot, Node, RejectedValue, ScopedDatabase,
+    Timestamp, TypedQuery, Value, Version, Wire, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use serde_json::json;
@@ -107,7 +107,10 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
     let checked = db.find(items()).checked().await.unwrap();
     assert_eq!(outcomes(&checked, typed_id), expected);
     let invalid = checked.get(2).unwrap().unwrap_err();
-    assert_eq!(invalid.issues()[0].rejected_value(), Some(&Value::Null));
+    assert_eq!(
+        invalid.issues()[0].rejected_value(),
+        Some(RejectedValue::Scalar(&Value::Null))
+    );
     assert_eq!(
         invalid.to_string(),
         "Item [Int64(20)]: the field orderId holds a null, which it does not admit"
@@ -215,7 +218,10 @@ async fn a_primary_key_the_model_does_not_admit_classifies_its_root_with_no_key(
         "a null sorts last"
     );
     let invalid = checked.get(4).unwrap().unwrap_err();
-    assert_eq!(invalid.issues()[0].rejected_value(), Some(&Value::Null));
+    assert_eq!(
+        invalid.issues()[0].rejected_value(),
+        Some(RejectedValue::Scalar(&Value::Null))
+    );
 
     retype_column(&database, "items", "id", "text").await;
     let db = order_scope(&database, 1).await;

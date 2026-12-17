@@ -264,7 +264,7 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
 }
 
 #[test]
-fn a_query_is_diagnosed_before_its_entity_shape_is_judged() {
+fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
     let model = model();
     let tagged = model.entity(&TAGGED).unwrap();
     let code = |query| ReadPlan::new(tagged, query).unwrap_err().code();
@@ -304,10 +304,7 @@ fn a_query_is_diagnosed_before_its_entity_shape_is_judged() {
         }),
         "scalar-collection-unquantified"
     );
-    assert_eq!(
-        code(ObjectQuery::filtered(Predicate::Constant(true))),
-        "entity-shape-unsupported"
-    );
+    assert!(ReadPlan::new(tagged, ObjectQuery::filtered(Predicate::Constant(true))).is_ok());
 }
 
 #[test]

@@ -6,9 +6,9 @@ use std::pin::Pin;
 
 use parallax_core::{
     AuthoredFields, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, FetchedRow, FieldPosition, IncludePath, ObjectQuery, Operand, Origin, Path,
-    ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
-    Value,
+    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ObjectQuery, Operand, Origin,
+    Path, ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections,
+    Timestamp, Value,
 };
 
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
@@ -16,23 +16,31 @@ use crate::database::{EntityReference, Root};
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
-use crate::field_type::FieldType;
+use crate::field_type::{FieldKind, FieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal};
 use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::SnapshotStream;
 use crate::write::Assignment;
 
 /// One fetched row's fields, which a derived struct reads in declaration
-/// order, passing over each framework-owned field.
+/// order: its scalar attributes in their order, passing over each
+/// framework-owned one, and its value objects, which follow every
+/// attribute, in theirs.
 #[doc(hidden)]
 pub struct FieldReader<'f> {
     row: FetchedRow<'f>,
     next: usize,
+    next_value_object: usize,
 }
 
 impl<'f> FieldReader<'f> {
     pub(crate) fn new(row: FetchedRow<'f>) -> Self {
-        Self { row, next: 0 }
+        let attributes = row.entity().attributes().count();
+        Self {
+            row,
+            next: 0,
+            next_value_object: attributes,
+        }
     }
 
     /// The next field's value, as the field's type.
@@ -41,20 +49,27 @@ impl<'f> FieldReader<'f> {
     ///
     /// When the stored value is not one the field admits.
     pub fn read<T: FieldType>(&mut self) -> Result<T, Error> {
-        let entity = self.row.entity();
-        while entity
-            .field(FieldPosition::new(self.next))
-            .framework_owned()
-        {
-            self.next += 1;
-        }
-        let field = FieldPosition::new(self.next);
-        self.next += 1;
-        // A read refuses an entity with a field no codec carries, and the
-        // provider reads each cell as its field's declared type.
+        let field = match T::KIND {
+            FieldKind::Scalar(_) => {
+                let entity = self.row.entity();
+                while entity
+                    .field(FieldPosition::new(self.next))
+                    .framework_owned()
+                {
+                    self.next += 1;
+                }
+                self.next += 1;
+                FieldPosition::new(self.next - 1)
+            }
+            FieldKind::ValueObject(_) => {
+                self.next_value_object += 1;
+                FieldPosition::new(self.next_value_object - 1)
+            }
+        };
+        // The provider reads each cell as its field's declared type, and the
+        // row's shape decodes each document as the field's type declares it.
         self.row.decoded(field, |value| {
-            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-            codec
+            T::CODEC
                 .decode(value)
                 .map_err(|failure| failure.unwrap_or_else(|| unreachable!()))
         })
@@ -84,12 +99,18 @@ pub struct FieldWriter<'m> {
     /// The milestone intervals beside a struct, which the row holds apart
     /// from its fields.
     intervals: Option<TemporalIntervals>,
-    /// Each field's value, or why Parallax cannot store the value it was
-    /// given, beside the place its author stated it: a draft's assignment
-    /// where it was first made, and a struct's every field at once, so its
-    /// fields keep declaration order.
-    values: Vec<Option<(u64, Result<Value, ConversionError>)>>,
+    /// Each attribute's value, or why Parallax cannot store the value it
+    /// was given, beside the place its author stated it: a draft's
+    /// assignment where it was first made, and a struct's every field at
+    /// once, so its fields keep declaration order.
+    values: Vec<Option<Written>>,
+    /// Each value object's, likewise, which follow every attribute.
+    value_objects: Vec<Option<Written>>,
 }
+
+/// A field's value, or why Parallax cannot store the value it was given,
+/// beside the place its author stated it.
+type Written = (u64, Result<FieldValue, ConversionError>);
 
 /// The fields a writer keeps.
 #[derive(Clone, Copy)]
@@ -108,6 +129,7 @@ impl<'m> FieldWriter<'m> {
             version: None,
             intervals: None,
             values: Vec::new(),
+            value_objects: Vec::new(),
         }
     }
 
@@ -143,10 +165,9 @@ impl<'m> FieldWriter<'m> {
         self.push(|| assignment.value());
     }
 
-    /// Passes over a field a draft does not hold.
-    pub fn skip(&mut self) {
-        self.pass_owned();
-        self.values.push(None);
+    /// Passes over a field of type `T` a draft does not hold.
+    pub fn skip<T: FieldType>(&mut self) {
+        self.push::<T>(|| None);
     }
 
     /// Writes each framework-owned field next with the value the writer
@@ -165,7 +186,8 @@ impl<'m> FieldWriter<'m> {
             let value = (version == Some(field) && kept)
                 .then(|| self.version.clone())
                 .flatten();
-            self.values.push(value.map(|value| (0, Ok(value))));
+            self.values
+                .push(value.map(|value| (0, Ok(FieldValue::Scalar(value)))));
         }
     }
 
@@ -181,12 +203,19 @@ impl<'m> FieldWriter<'m> {
     }
 
     fn push<'v, T: FieldType + 'v>(&mut self, value: impl FnOnce() -> Option<(u64, &'v T)>) {
-        self.pass_owned();
-        let encoded = self.kept().then(value).flatten().map(|(stated, value)| {
-            let codec = T::CODEC.unwrap_or_else(|| unreachable!());
-            (stated, codec.encode(value))
-        });
-        self.values.push(encoded);
+        let encode = |(stated, value)| (stated, T::CODEC.encode(value));
+        match T::KIND {
+            FieldKind::Scalar(_) => {
+                self.pass_owned();
+                let encoded = self.kept().then(value).flatten().map(encode);
+                self.values.push(encoded);
+            }
+            FieldKind::ValueObject(_) => {
+                let kept = matches!(self.kept, Kept::Every);
+                let encoded = kept.then(value).flatten().map(encode);
+                self.value_objects.push(encoded);
+            }
+        }
     }
 
     /// The row of every field, each value as its declared type spells it;
@@ -200,31 +229,45 @@ impl<'m> FieldWriter<'m> {
             .with_intervals(intervals)
     }
 
-    fn canonical(mut self) -> impl Iterator<Item = Option<Value>> + use<'m> {
+    fn canonical(self) -> impl Iterator<Item = Option<FieldValue>> + use<'m> {
+        let entity = self.entity;
+        #[expect(
+            clippy::expect_used,
+            reason = "only a row-owning entity's struct is written"
+        )]
+        let mapping = entity
+            .mapping()
+            .expect("a struct is of a row-owning entity");
+        self.into_fields().map(move |(field, value)| {
+            value
+                .and_then(|(_, value)| value.ok())
+                .map(|value| mapping.shape(field).canonical(value))
+        })
+    }
+
+    /// Each field's position and what the writer holds for it, in field
+    /// order: every attribute's, then every value object's.
+    fn into_fields(mut self) -> impl Iterator<Item = (FieldPosition, Option<Written>)> + use<'m> {
         self.pass_owned();
-        self.values
-            .into_iter()
-            .map(Some)
-            .chain(std::iter::repeat(None))
-            .zip(self.entity.attributes())
-            .map(|(value, attribute)| {
-                value
-                    .flatten()
-                    .and_then(|(_, value)| value.ok())
-                    .map(|value| value.canonical(attribute.neutral_type()))
-            })
+        let attributes = self.entity.attributes().count();
+        let pad = |values: Vec<Option<Written>>, count: usize| {
+            values
+                .into_iter()
+                .chain(std::iter::repeat_with(|| None))
+                .take(count)
+        };
+        let value_objects = self.entity.field_count() - attributes;
+        pad(self.values, attributes)
+            .chain(pad(self.value_objects, value_objects))
+            .enumerate()
+            .map(|(position, value)| (FieldPosition::new(position), value))
     }
 
     /// Each field written, in the order its author stated it.
-    pub(crate) fn stated(mut self) -> AuthoredFields {
-        self.pass_owned();
+    pub(crate) fn stated(self) -> AuthoredFields {
         let mut stated: Vec<_> = self
-            .values
-            .into_iter()
-            .enumerate()
-            .filter_map(|(position, value)| {
-                value.map(|(stated, value)| (stated, FieldPosition::new(position), value))
-            })
+            .into_fields()
+            .filter_map(|(field, value)| value.map(|(stated, value)| (stated, field, value)))
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
         AuthoredFields::ByPosition(

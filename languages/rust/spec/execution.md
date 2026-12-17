@@ -254,8 +254,12 @@ tx.amend(product.edit(|p| p.set("sku", "B"))).await?;
 tx.delete(&product).await?;
 ```
 
-- A nullable field an inserted row omits is inserted null, and a field
-  stated twice keeps its last value.
+- `set` takes a `WireInput`, which a `Value` and each Rust carrier of one
+  convert into: a `Vec` or array of them states a scalar collection,
+  `Wire::value_object().set("city", "Oslo")` a value object, and a `Vec` of
+  those many. A value object's field omitted there has no value.
+- A nullable field an inserted row omits is inserted null, an omitted
+  collection empty, and a field stated twice keeps its last value.
 - A value is judged against its field's Neutral Type when the write is
   awaited, and its carrier is never converted. It is refused as core refuses a
   [serialized value](../../../core/spec/m-unit-work.md#serialized-write-elaboration):
@@ -271,6 +275,12 @@ tx.delete(&product).await?;
   `write-required-attribute-missing`, except an omitted key its
   [key sequence](../../../core/spec/m-pk-gen.md) allocates; a key set to
   `Value::Null` is always refused.
+- A required value object omitted or set to `Value::Null`, or many set to
+  it, is refused as `write-required-value-object-missing`, and a value
+  object field stated in a form its multiplicity does not take as
+  `write-value-type-mismatch`; an attribute stated as a list or a value
+  object refuses as any value it cannot hold does. A refusal inside a value
+  object names its place, such as `billing.phones[0].number`.
 - An inserted row that omits such a key is stored under the next key of its
   sequence, which the returned `Inserted<Wire>` reads back; a struct always
   states its key. A key that cannot be allocated is refused with the kind

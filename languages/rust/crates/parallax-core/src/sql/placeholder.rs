@@ -18,6 +18,11 @@ pub(crate) enum Placeholder<Input> {
     /// One array of elements of this type, cast as the text spells it, with
     /// a value for each row the submitter supplies.
     Array(NeutralType, Input),
+    /// One document the submitter supplies, as JSON text.
+    Json(Input),
+    /// One array of documents, cast as the text spells it, with one for
+    /// each row the submitter supplies.
+    JsonArray(Input),
     /// One value the statement itself holds: a concrete subtype's tag.
     Fixed(Value),
     /// One array of elements of this type, cast as the text spells it,
@@ -73,6 +78,17 @@ pub(crate) enum WriteInput {
     Starting,
 }
 
+impl WriteInput {
+    /// The field this input supplies the value of; none for a gate's
+    /// starting point.
+    pub(crate) fn field(self) -> Option<FieldPosition> {
+        match self {
+            Self::Field(field) => Some(field),
+            Self::Starting => None,
+        }
+    }
+}
+
 /// The values a statement's submitter holds for its inputs.
 pub(crate) trait InputSupplier<Input> {
     /// How many values `input` supplies to an array.
@@ -89,6 +105,10 @@ pub(crate) trait InputSupplier<Input> {
     /// The undecoded cell `input` supplies, where it supplies one the
     /// provider could not read as a value or an endpoint.
     fn native(&self, input: &Input) -> Option<NativeCell>;
+
+    /// The JSON text of the document `input` supplies at `row`, the first
+    /// for a scalar; none for SQL NULL, or where it supplies no document.
+    fn document(&self, input: &Input, row: usize) -> Option<String>;
 }
 
 /// The bind of each of `placeholders`, in order.
@@ -115,6 +135,12 @@ pub(crate) fn binds<Input>(
                         .collect(),
                 ),
             },
+            Placeholder::Json(input) => Bind::Json(supplier.document(input, 0)),
+            Placeholder::JsonArray(input) => Bind::JsonArray(
+                (0..supplier.rows(input))
+                    .map(|row| supplier.document(input, row))
+                    .collect(),
+            ),
             Placeholder::Fixed(value) => Bind::Scalar(value.clone()),
             Placeholder::Repeated(element, value, input) => {
                 Bind::Array(*element, vec![value.clone(); supplier.rows(input)])
@@ -193,6 +219,11 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
             },
             _ => None,
         }
+    }
+
+    /// A read binds no document.
+    fn document(&self, _: &ReadInput, _: usize) -> Option<String> {
+        None
     }
 }
 

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
     AuthoredFields, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, StatedRevision,
-    Timestamp, Value, Version, WriteEvidence, WriteIntent,
+    Timestamp, Value, Version, WireInput, WriteEvidence, WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
@@ -105,22 +105,44 @@ impl Assignable<Option<String>> for &str {
 
 /// The fields an edit of a Wire row assigns, by canonical name.
 #[derive(Debug, Default)]
-pub struct WireDraft(Vec<(String, Value)>);
+pub struct WireDraft(Vec<(String, WireInput)>);
 
 impl WireDraft {
-    /// Assigns `value` to the field named `field`. A later `set` of the
-    /// same field replaces its value.
-    pub fn set(&mut self, field: impl Into<String>, value: impl Into<Value>) {
+    /// Assigns `value` to the field named `field`, a value object's whole,
+    /// which replaces every key its stored document holds. A later `set` of
+    /// the same field replaces its value.
+    pub fn set(&mut self, field: impl Into<String>, value: impl Into<WireInput>) {
         set(&mut self.0, field.into(), value.into());
     }
 
-    pub(crate) fn into_fields(self) -> Vec<(String, Value)> {
+    pub(crate) fn into_fields(self) -> Vec<(String, WireInput)> {
         self.0
     }
 }
 
+/// A value object's fields as Wire input states them, by canonical name,
+/// which [`Wire::value_object`] starts. A nullable field it omits holds no
+/// value, and a collection it omits is empty.
+#[derive(Debug, Clone, Default)]
+pub struct WireValueObjectInput(Vec<(String, WireInput)>);
+
+impl WireValueObjectInput {
+    /// This value object with `value` stated for the field named `field`.
+    #[must_use]
+    pub fn set(mut self, field: impl Into<String>, value: impl Into<WireInput>) -> Self {
+        set(&mut self.0, field.into(), value.into());
+        self
+    }
+}
+
+impl From<WireValueObjectInput> for WireInput {
+    fn from(value_object: WireValueObjectInput) -> Self {
+        Self::ValueObject(value_object.0)
+    }
+}
+
 /// States `value` for `field`, in the place the field was first stated.
-fn set(fields: &mut Vec<(String, Value)>, field: String, value: Value) {
+fn set(fields: &mut Vec<(String, WireInput)>, field: String, value: WireInput) {
     match fields.iter_mut().find(|(name, _)| *name == field) {
         Some((_, stated)) => *stated = value,
         None => fields.push((field, value)),
@@ -132,13 +154,13 @@ fn set(fields: &mut Vec<(String, Value)>, field: String, value: Value) {
 #[derive(Debug, Clone)]
 pub struct WireRow {
     entity: String,
-    fields: Vec<(String, Value)>,
+    fields: Vec<(String, WireInput)>,
 }
 
 impl WireRow {
     /// This row with `value` stated for the field named `field`.
     #[must_use]
-    pub fn set(mut self, field: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn set(mut self, field: impl Into<String>, value: impl Into<WireInput>) -> Self {
         set(&mut self.fields, field.into(), value.into());
         self
     }
@@ -153,6 +175,13 @@ impl Wire {
             entity: entity.into(),
             fields: Vec::new(),
         }
+    }
+
+    /// A value object's fields, stating none yet, which a row or another
+    /// value object states for a field of its own.
+    #[must_use]
+    pub fn value_object() -> WireValueObjectInput {
+        WireValueObjectInput::default()
     }
 }
 
@@ -204,7 +233,7 @@ impl<T: ConcreteEntity> InsertPayload for T {
     ) -> Result<(T, T::FrameworkOwned), Error> {
         T::FrameworkOwned::of(
             entity,
-            |field| Ok(opened.get(field).cloned().unwrap_or(Value::Null)),
+            |field| Ok(opened.scalar(field).cloned().unwrap_or(Value::Null)),
             opened.intervals().copied(),
         )
         .map(|framework_owned| (self, framework_owned))
@@ -352,10 +381,9 @@ pub struct StatedTarget<R: Representation, S = Ready> {
 impl<T: ConcreteEntity, S> StatedTarget<T, S> {
     /// The object of `T` whose key is `key`, under `revision`.
     pub(crate) fn typed<K: KeyFieldType>(key: &K, revision: StatedRevision) -> Self {
-        let codec = K::CODEC.unwrap_or_else(|| unreachable!("a key type crosses the port"));
         Self {
             entity: EntityReference::of::<T>(),
-            key: StatedKey::Typed(codec.encode(key)),
+            key: StatedKey::Typed(K::CODEC.encode_scalar(key)),
             revision,
             representation: PhantomData,
         }
@@ -934,8 +962,8 @@ where
                 .attempt()
                 .next_key(root.runtime(), sequenced)
                 .await?;
-            let codec = SequenceKey::<T>::CODEC.unwrap_or_else(|| unreachable!());
-            Ok(codec.decode(key).unwrap_or_else(|_| unreachable!()))
+            let codec = SequenceKey::<T>::CODEC;
+            Ok(codec.decode_scalar(key).unwrap_or_else(|_| unreachable!()))
         })
     }
 }

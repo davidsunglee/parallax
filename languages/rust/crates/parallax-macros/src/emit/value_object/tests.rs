@@ -57,6 +57,12 @@ fn a_value_object_expands_to_its_fields_declaration() {
 
         #[automatically_derived]
         impl ::parallax::ValueObject for Address {
+            const ATTRIBUTES: ::core::primitive::usize = 0
+                + ::parallax::__private::attribute_count::< <Address as __AddressTypes<0>>::Type>()
+                + ::parallax::__private::attribute_count::< <Address as __AddressTypes<1>>::Type>()
+                + ::parallax::__private::attribute_count::< <Address as __AddressTypes<2>>::Type>()
+                + ::parallax::__private::attribute_count::< <Address as __AddressTypes<3>>::Type>();
+
             fn declaration() -> ::parallax::__private::ValueObjectDeclaration {
                 ::parallax::__private::value_object([
                     ::parallax::__private::value_object_field(
@@ -78,6 +84,27 @@ fn a_value_object_expands_to_its_fields_declaration() {
                         const { ::parallax::__private::declared::< <Address as __AddressTypes<3>>::Type>() }
                     )
                 ])
+            }
+
+            fn decode(
+                reader: &mut ::parallax::__private::DocumentReader,
+            ) -> ::core::result::Result<
+                Self,
+                ::core::option::Option<::parallax::ConversionError>,
+            > {
+                ::core::result::Result::Ok(Self {
+                    street: reader.read::< <Address as __AddressTypes<0>>::Type>()?,
+                    zip: reader.read::< <Address as __AddressTypes<1>>::Type>()?,
+                    latitude: reader.read::< <Address as __AddressTypes<2>>::Type>()?,
+                    geo: reader.read::< <Address as __AddressTypes<3>>::Type>()?,
+                })
+            }
+
+            fn encode(&self, writer: &mut ::parallax::__private::DocumentWriter) {
+                writer.write::< <Address as __AddressTypes<0>>::Type>(&self.street);
+                writer.write::< <Address as __AddressTypes<1>>::Type>(&self.zip);
+                writer.write::< <Address as __AddressTypes<2>>::Type>(&self.latitude);
+                writer.write::< <Address as __AddressTypes<3>>::Type>(&self.geo);
             }
         }
     };

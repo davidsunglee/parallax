@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::temporal_write::SegmentEffect;
-use crate::value::{EntityRow, FamilyKey, Value};
+use crate::value::{EntityRow, FamilyKey, FieldValue, Value};
 
 use super::{PendingWrite, WriteKind};
 
@@ -236,9 +236,12 @@ impl EntityOrder {
     /// as a replacement leaves one, is null.
     fn holds_value(&self, row: &EntityRow, field: FieldPosition) -> bool {
         self.key.contains(&field)
-            || row
-                .get(field)
-                .is_some_and(|value| !matches!(value, Value::Null))
+            || row.get(field).is_some_and(|value| {
+                !matches!(
+                    value,
+                    FieldValue::Scalar(Value::Null) | FieldValue::Document(None)
+                )
+            })
     }
 }
 

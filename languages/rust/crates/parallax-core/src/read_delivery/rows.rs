@@ -9,10 +9,11 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, FieldPosition};
 use crate::port::{CellError, PortError, ResultSetRow};
 use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
-use crate::value::{EntityRow, FetchedCell, Value};
+use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
+use super::documents::InvalidDocument;
 use super::grouping::{ConcreteRows, RowLocation};
 use super::{FetchedGraph, StoredDataIssue, read_index};
 
@@ -68,6 +69,32 @@ impl<'f> FetchedRow<'f> {
         self.admitting(field, Self::validated)
     }
 
+    /// The value of `field`, a value object's or a collection's among them,
+    /// read as its declared type.
+    ///
+    /// # Errors
+    ///
+    /// An [`ErrorKind::InvalidData`] error coded as the first stored-data
+    /// issue the stored value raises.
+    pub fn field_value(&self, field: FieldPosition) -> Result<FieldValue, Error> {
+        let Some(shape) = self.document_shape(field) else {
+            return self.value(field).map(FieldValue::Scalar);
+        };
+        self.document(field, shape)
+            .map_err(|invalid| match invalid {
+                InvalidDocument::Unreadable(cell) => {
+                    StoredDataIssue::unreadable_document(self.entity, field, self.key())
+                        .refusal()
+                        .caused_by(cell)
+                }
+                InvalidDocument::Contradicting(findings) => {
+                    let first = findings.into_iter().next();
+                    let first = first.unwrap_or_else(|| unreachable!("a refusal has a finding"));
+                    StoredDataIssue::document(self.entity, field, self.key(), first).refusal()
+                }
+            })
+    }
+
     /// The stored milestone's intervals: none for an entity with no As-Of
     /// Axis.
     ///
@@ -99,7 +126,7 @@ impl<'f> FetchedRow<'f> {
                 if is_endpoint(self.entity, field) {
                     Ok(None)
                 } else {
-                    self.value(field).map(Some)
+                    self.field_value(field).map(Some)
                 }
             })
             .collect::<Result<_, Error>>()?;
@@ -135,10 +162,10 @@ impl<'f> FetchedRow<'f> {
     pub fn decoded<T>(
         &self,
         field: FieldPosition,
-        decode: impl FnOnce(Value) -> Result<T, ConversionError>,
+        decode: impl FnOnce(FieldValue) -> Result<T, ConversionError>,
     ) -> Result<T, Error> {
-        decode(self.value(field)?).map_err(|failure| {
-            let name = self.entity.field(field).name();
+        decode(self.field_value(field)?).map_err(|failure| {
+            let name = self.entity.field_at(field).name();
             Error::new(
                 ErrorKind::Usage,
                 "field-value-out-of-range",
@@ -201,9 +228,14 @@ impl<'f> FetchedRow<'f> {
     pub(super) fn stored_data_issues(&self) -> Vec<StoredDataIssue> {
         (0..self.cells.len())
             .map(FieldPosition::new)
-            .filter_map(|field| {
-                let invalid = self.admitted(field).err()?;
-                Some(self.issue(field, &invalid))
+            .flat_map(|field| match self.document_shape(field) {
+                Some(shape) => self.document_issues(field, shape),
+                None => self
+                    .admitted(field)
+                    .err()
+                    .map(|invalid| self.issue(field, &invalid))
+                    .into_iter()
+                    .collect(),
             })
             .collect()
     }
@@ -216,7 +248,7 @@ impl<'f> FetchedRow<'f> {
 
     /// The row's key values in key order, where each is one a key holds:
     /// none where the provider cannot read one or a null stands in one.
-    fn key(&self) -> Option<Arc<[Value]>> {
+    pub(super) fn key(&self) -> Option<Arc<[Value]>> {
         self.entity
             .key_fields()
             .map(|field| {
