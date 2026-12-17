@@ -88,12 +88,15 @@ from parallax.core.internal.planned_step.steps import (
 )
 from parallax.core.internal.planned_step.write_effects import CurrentRowCapture, EffectSpan
 from parallax.core.internal.read_delivery._acquired_rows import (
-    RetainedOccurrences,
     admitted_member_rows,
     completed_member_rows,
     publishable_member_rows,
 )
-from parallax.core.internal.read_delivery._page import ABSENT, release_page_rows
+from parallax.core.internal.read_delivery._page import (
+    ABSENT,
+    RetainedOccurrences,
+    release_page_rows,
+)
 from parallax.core.internal.read_delivery._page_reader import (
     PageReadContext,
     PageResult,

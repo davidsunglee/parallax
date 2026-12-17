@@ -11,6 +11,7 @@ from parallax.core.internal.read_delivery._page import (
     ABSENT,
     EntityState,
     PageBuilder,
+    RetainedOccurrences,
     RowKey,
     SourceLevel,
     StoredDataIssueInput,
@@ -36,7 +37,9 @@ unrecognized family tag, answering its fetched row index."""
 
 # The named tuples recorded per row are built through ``tuple.__new__``, which skips
 # their generated Python constructors.
-type _StateFields = tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...]]
+type _StateFields = tuple[
+    tuple[object, ...], tuple[StoredDataIssueInput, ...], RetainedOccurrences | None
+]
 _new_state: Final = cast(
     "Callable[[type[EntityState], _StateFields], EntityState]", vars(tuple)["__new__"]
 )
@@ -150,11 +153,12 @@ def record_judged(
     row exists to compare with first.
 
     Each position is judged once, by the rules a deferred judgment applies, and
-    the Page holds the judged member row and its findings rather than the
-    stored values or a decoder."""
+    the Page holds the judged member row, its findings, and what a builder that
+    keeps undeclared keys retained, rather than the stored values or a decoder."""
     routed, identity_findings, correlation_findings = _judge_routing(mapping, stored_values)
     routed_values = stored_values if routed is None else tuple(routed)
     key = _routed_key(mapping, routed_values, unknown_family_tag)
+    retained = None
     if mapping.judges_scalars_only and unknown_family_tag is None:
         members, payload = judge_positions(
             mapping.payload_positions,
@@ -168,12 +172,13 @@ def record_judged(
         member_row = stored_values if members is None else tuple(members)
         payload_findings = () if payload is None else tuple(payload)
     else:
-        member_row, payload_findings = mapping.decode_payload(
+        member_row, payload_findings, retained = mapping.decode_payload(
             stored_values,
             routed_values,
             None if carried_positions == mapping.member_positions else carried_positions,
             () if correlation_findings is None else tuple(correlation_findings),
             unknown_family_tag,
+            retaining=builder.keeps_undeclared,
         )
     identity = () if identity_findings is None else tuple(identity_findings)
     findings = with_identity_findings(payload_findings, identity)
@@ -184,7 +189,9 @@ def record_judged(
         None,
         member_row,
         identity,
-        _new_state(EntityState, (member_row, findings)) if findings else member_row,
+        _new_state(EntityState, (member_row, findings, retained))
+        if findings or retained
+        else member_row,
     )
 
 

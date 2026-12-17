@@ -56,7 +56,7 @@ def retained_sources(
     return defer_read_evidence(
         model,
         observations,
-        lambda node: (layout, member_rows[node]),
+        lambda node: (layout, member_rows[node], None),
         lambda _node: entity,
         lambda node: member_rows[node][layout.primary_key[0]],
         evidence_context=evidence_context,

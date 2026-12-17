@@ -292,7 +292,9 @@ def _build_page[Origin](
     meta = plan.model.meta
     port, calls = context.port, context.calls
     includes = plan.include_tree()
-    builder = plan.page_builder()
+    builder = plan.page_builder(
+        keeps_undeclared=origin_collector is not EMPTY_PAGE_ORIGIN_COLLECTOR
+    )
     root_rows = root_read.take_rows()
     root_refs, documents = _record_roots(root_read, builder, root_rows, origin_collector)
     del root_rows

@@ -300,20 +300,6 @@ class MemberDecodePlan:
         retained = _raw_member(stored) if undeclared else None
         return value, tuple(findings) if findings else (), retained
 
-    def undeclared_document(self, stored: StoredMember) -> object | None:
-        """The stored occurrence document where some object of it holds a key
-        its shape does not declare, read without classifying it; ``None``
-        otherwise, and for anything but an occurrence."""
-        raw: Any = _raw_member(stored)
-        kind = self._kind
-        if kind == _ONE:
-            held = _is_document_object(raw) and self._compiled_shape_plan().holds_undeclared(raw)
-        elif kind == _MANY:
-            held = self._compiled_shape_plan().any_holds_undeclared(raw)
-        else:
-            held = False
-        return raw if held else None
-
     def classified(self, stored: StoredMember) -> DecodedMember:
         """``stored``'s presence and the findings classifying it."""
         findings: list[DocumentFinding] = []
@@ -397,7 +383,6 @@ class _ShapeDecodePlan:
         "_members",
         "_missing",
         "_nested",
-        "_occurrences",
         "_unavailable",
         "_width",
         "shape",
@@ -412,14 +397,6 @@ class _ShapeDecodePlan:
             _ShapeDecodePlan(member.shape, output)
             for member in shape.members
             if isinstance(member, OccurrenceDefinition)
-        )
-        self._occurrences = tuple(
-            (member.name, member.multiplicity is Multiplicity.MANY, plan)
-            for member, plan in zip(
-                (member for member in shape.members if isinstance(member, OccurrenceDefinition)),
-                self._nested,
-                strict=True,
-            )
         )
         self._build_object = output.build_object
         self._build_many = output.build_many
@@ -497,27 +474,6 @@ class _ShapeDecodePlan:
         if undeclared is not None and len(document) + lacking != self._width:
             undeclared.append(None)
         return self._build_object(self.shape, values)
-
-    def holds_undeclared(self, document: Mapping[str, Any]) -> bool:
-        """Whether the stored object, or an object nested in it, holds a key
-        its shape does not declare."""
-        if not document.keys() <= self.shape.by_name.keys():
-            return True
-        for name, many, plan in self._occurrences:
-            raw = document.get(name)
-            if many:
-                if plan.any_holds_undeclared(raw):
-                    return True
-            elif _is_document_object(raw) and plan.holds_undeclared(raw):
-                return True
-        return False
-
-    def any_holds_undeclared(self, raw: object) -> bool:
-        """Whether an object element of the stored array ``raw`` holds a key its
-        shape does not declare."""
-        return _is_document_array(raw) and any(
-            _is_document_object(element) and self.holds_undeclared(element) for element in raw
-        )
 
     def many_value(
         self,

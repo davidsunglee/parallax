@@ -38,6 +38,7 @@ __all__ = [
     "PageBuilder",
     "PageRows",
     "PageSchedule",
+    "RetainedOccurrences",
     "RowKey",
     "StoredDataIssueInput",
     "attribute_state",
@@ -117,11 +118,21 @@ class RowKey(NamedTuple):
     coordinates: tuple[object, ...] = ()
 
 
+type RetainedOccurrences = Mapping[int, object]
+"""The stored documents of a row's Value Object Columns that hold keys their
+shape does not declare, by member position."""
+
+
 class EntityState(NamedTuple):
-    """One judged positional payload shared by every reader of a Page."""
+    """One judged positional payload shared by every reader of a Page.
+
+    ``retained`` holds what a Page that keeps undeclared keys found while
+    judging the row's Value Object Columns, and is ``None`` where none holds one.
+    """
 
     member_row: tuple[object, ...]
     findings: tuple[StoredDataIssueInput, ...]
+    retained: RetainedOccurrences | None = None
 
 
 class PayloadDecoder(Protocol):
@@ -129,7 +140,9 @@ class PayloadDecoder(Protocol):
     its ``stored_values``, the ``routed_values`` recording registered, the
     ``carried_positions`` member mask (``None`` where the row carried every member),
     the findings its correlations raised when recorded, and its unrecognized
-    family tag. One decoder serves every fetched row of its level."""
+    family tag, answering the member row, its findings, and, where
+    ``retaining``, the :data:`RetainedOccurrences` found while judging it. One
+    decoder serves every fetched row of its level."""
 
     def decode_payload(
         self,
@@ -140,7 +153,10 @@ class PayloadDecoder(Protocol):
         unknown_family_tag: UnknownFamilyTag | None,
         *,
         occurrences: bool = True,
-    ) -> tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...]]: ...
+        retaining: bool = False,
+    ) -> tuple[
+        tuple[object, ...], tuple[StoredDataIssueInput, ...], RetainedOccurrences | None
+    ]: ...
 
 
 class SparseIssues:
@@ -202,7 +218,8 @@ class DecoderRows:
     its decoder and inputs. A keyless fetched row's is never retired, since
     every root reaching it judges it again, so the Page keeps its stored values
     and routed row until release. A fetched row judged when it was recorded has
-    no judgment here at all.
+    no judgment here at all. A Page that keeps undeclared keys judges each
+    with ``retaining``.
     """
 
     __slots__ = (
@@ -210,6 +227,7 @@ class DecoderRows:
         "_correlation_findings",
         "_count",
         "_member_rows",
+        "_retaining",
         "_stored_values",
         "_unknown_family_tags",
         "_values",
@@ -224,9 +242,12 @@ class DecoderRows:
         carried_positions: dict[int, int] | None,
         correlation_findings: dict[int, tuple[StoredDataIssueInput, ...]] | None,
         unknown_family_tags: dict[int, UnknownFamilyTag] | None,
+        *,
+        retaining: bool = False,
     ) -> None:
         self._count = count
         self._values = values
+        self._retaining = retaining
         self._stored_values = stored_values
         self._member_rows = member_rows
         self._carried_positions = carried_positions
@@ -242,9 +263,10 @@ class DecoderRows:
 
     def decode(
         self, fetched_row: int, *, occurrences: bool = True
-    ) -> tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...]]:
-        """``fetched_row``'s member row and payload findings, its Value Object
-        occurrences left pending without ``occurrences``."""
+    ) -> tuple[tuple[object, ...], tuple[StoredDataIssueInput, ...], RetainedOccurrences | None]:
+        """``fetched_row``'s member row, payload findings and retained
+        documents, its Value Object occurrences left pending without
+        ``occurrences``."""
         if fetched_row in self._values:
             decoder = self._values[fetched_row]
         else:
@@ -253,7 +275,7 @@ class DecoderRows:
         if decoder is None:  # pragma: no cover - a judged keyed fetched row is read from its state
             raise ValueError("a released fetched row decoder has no unjudged state")
         if isinstance(decoder, tuple):
-            return decoder, ()
+            return decoder, (), None
         masks = self._carried_positions
         findings = self._correlation_findings
         tags = self._unknown_family_tags
@@ -264,6 +286,7 @@ class DecoderRows:
             () if findings is None else findings.get(fetched_row, ()),
             None if tags is None else tags.get(fetched_row),
             occurrences=occurrences,
+            retaining=self._retaining,
         )
 
     def retire(self, fetched_row: int) -> None:
@@ -537,15 +560,15 @@ def attribute_state(rows: PageRows, fetched_row: int) -> EntityState:
 
     Such a partial state is shared with nothing and cached nowhere: no other
     reader of the Page can observe it."""
-    member_row, findings = rows.decoders.decode(fetched_row, occurrences=False)
+    member_row, findings, _ = rows.decoders.decode(fetched_row, occurrences=False)
     return EntityState(member_row, _with_identity_findings(rows, fetched_row, findings))
 
 
 def _judge_entity_state(rows: PageRows, fetched_row: int) -> EntityState:
-    member_row, findings = rows.decoders.decode(fetched_row)
+    member_row, findings, retained = rows.decoders.decode(fetched_row)
     if rows.keys[fetched_row] is not None:
         rows.decoders.retire(fetched_row)
-    return EntityState(member_row, _with_identity_findings(rows, fetched_row, findings))
+    return EntityState(member_row, _with_identity_findings(rows, fetched_row, findings), retained)
 
 
 def _with_identity_findings(
@@ -834,6 +857,11 @@ class PageBuilder:
     moment it is added: ``schema`` lays out its slots from the source level that
     produced it and the Entity it resolved to, so a fan-back names a view and the
     builder resolves the position, and nothing downstream orders a view again.
+
+    A builder that :attr:`keeps_undeclared` belongs to a read a temporal write
+    may start from: each row judged on it, when recorded or later, retains the
+    stored documents of its Value Object Columns that hold undeclared keys in
+    its Entity State.
     """
 
     __slots__ = (
@@ -843,6 +871,7 @@ class PageBuilder:
         "_fetched_rows_by_logical_row",
         "_identity",
         "_issues",
+        "_keeps_undeclared",
         "_keys",
         "_last_member",
         "_last_member_layout",
@@ -865,8 +894,9 @@ class PageBuilder:
         "_views",
     )
 
-    def __init__(self, schema: ViewSchema) -> None:
+    def __init__(self, schema: ViewSchema, *, keeps_undeclared: bool = False) -> None:
         self._schema = schema
+        self._keeps_undeclared = keeps_undeclared
         self._layouts: list[EntityLayout] = []
         self._member_rows: list[tuple[object, ...]] = []
         self._issues: dict[int, tuple[StoredDataIssueInput, ...]] = {}
@@ -1126,6 +1156,7 @@ class PageBuilder:
                 self._carried_positions or None,
                 self._correlation_findings or None,
                 self._unknown_family_tags or None,
+                retaining=self._keeps_undeclared,
             ),
         )
         self._sealed = True
@@ -1154,6 +1185,10 @@ class PageBuilder:
         self._unknown_family_tags = {}
         self._stored_values = []
         return Page(rows)
+
+    @property
+    def keeps_undeclared(self) -> bool:
+        return self._keeps_undeclared
 
     def member_value(self, fetched_row: int, member: MemberIdentity) -> object:
         """``fetched_row``'s value at ``member``, by position.
