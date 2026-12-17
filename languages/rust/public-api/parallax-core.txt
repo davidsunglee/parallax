@@ -853,11 +853,11 @@ pub parallax_core::Predicate::Or(alloc::vec::Vec<parallax_core::Predicate>)
 pub parallax_core::Predicate::Presence
 pub parallax_core::Predicate::Presence::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
 pub parallax_core::Predicate::Presence::negated: bool
-pub parallax_core::Predicate::Presence::relationship: parallax_core::Path
+pub parallax_core::Predicate::Presence::path: parallax_core::Path
 pub parallax_core::Predicate::Quantified
 pub parallax_core::Predicate::Quantified::condition: core::option::Option<alloc::boxed::Box<parallax_core::Predicate>>
+pub parallax_core::Predicate::Quantified::path: parallax_core::Path
 pub parallax_core::Predicate::Quantified::quantifier: parallax_core::Quantifier
-pub parallax_core::Predicate::Quantified::relationship: parallax_core::Path
 impl core::clone::Clone for parallax_core::Predicate
 pub fn parallax_core::Predicate::clone(&self) -> Self
 impl core::cmp::PartialEq for parallax_core::Predicate
