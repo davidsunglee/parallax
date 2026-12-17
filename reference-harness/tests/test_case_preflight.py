@@ -150,12 +150,25 @@ def test_preflight_accepts_a_classified_row_stated_by_its_key() -> None:
     preflight_case_literals(case)
 
 
-def test_preflight_refuses_a_key_only_row_no_classification_names() -> None:
-    case = _case()
-    case.then["rows"][0] = {"id": 1}
+def test_preflight_accepts_an_unclassified_row_of_an_entity_holding_only_its_key() -> None:
+    descriptor = {
+        "entities": [
+            {
+                "name": "Tag",
+                "namespace": "example",
+                "table": "tag",
+                "attributes": [{"name": "id", "type": "int64", "column": "id", "primaryKey": True}],
+            }
+        ]
+    }
+    model = Model(Path("tag.yaml"), descriptor, {"example.Tag": [{"id": 1}]})
+    document = {
+        "shape": "read",
+        "when": {"objectQuery": {"target": "example.Tag"}},
+        "then": {"rows": [{"id": 1}]},
+    }
 
-    with pytest.raises(CaseFailure, match=r"then\.rows\[0\] states only the Object Key"):
-        preflight_case_literals(case)
+    preflight_case_literals(Case(Path("synthetic.yaml"), document, model))
 
 
 def test_preflight_refuses_a_classified_position_stated_whole() -> None:

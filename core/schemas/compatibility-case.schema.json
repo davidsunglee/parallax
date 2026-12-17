@@ -1590,7 +1590,7 @@
           "$ref": "#/$defs/pageObservation"
         },
         "rows": {
-          "description": "The rows the query must return against the fixture data (single-statement / flat-result cases). Every row of an inheritance participant additionally carries a `_type` key holding its concrete Entity's canonical name (m-inheritance *Materialized field keys*), NOT projected as SQL, and an ABSTRACT-target read's rows state it alongside the full concrete-superset columns (non-applicable subtype columns are null). Row objects stay open, so `_type` needs no separate schema property. A classified result position states only its Object Key columns, at the index its `then.storedDataIssues` entry names as `ordinal`; a validator holding the model refuses a key-only row no entry names and an entry whose row states any other column.",
+          "description": "The rows the query must return against the fixture data (single-statement / flat-result cases). Every row of an inheritance participant additionally carries a `_type` key holding its concrete Entity's canonical name (m-inheritance *Materialized field keys*), NOT projected as SQL, and an ABSTRACT-target read's rows state it alongside the full concrete-superset columns (non-applicable subtype columns are null). Row objects stay open, so `_type` needs no separate schema property. A classified result position states only its Object Key columns, at the index its `then.storedDataIssues` entry names as `ordinal`; a validator holding the model refuses an entry whose row states any other column.",
           "type": "array",
           "items": { "type": "object" }
         },

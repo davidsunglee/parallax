@@ -486,8 +486,8 @@ def _expected_rows(case: Case, entity: Entity, rows: object, where: str) -> None
 
 
 def _classified_rows(case: Case, entity: Entity, rows: Sequence[object]) -> None:
-    """Each key-only row of ``then.rows`` is a position ``then.storedDataIssues``
-    names, and each position it names states its Object Key columns alone."""
+    """Each position ``then.storedDataIssues`` names states its Object Key
+    columns alone in ``then.rows``."""
     classified = case.classified_ordinals
     columns = entity.key_columns
     for ordinal in sorted(classified):
@@ -497,12 +497,6 @@ def _classified_rows(case: Case, entity: Entity, rows: Sequence[object]) -> None
                 f"{case.path.name}: then.storedDataIssues names ordinal {ordinal}, whose "
                 f"then.rows row must state the Object Key columns {sorted(columns)} and no "
                 f"other; it states {stated!r}"
-            )
-    for index, stated in enumerate(rows):
-        if isinstance(stated, Mapping) and set(stated) == columns and index not in classified:
-            raise CaseFailure(
-                f"{case.path.name}: then.rows[{index}] states only the Object Key columns "
-                f"{sorted(columns)}, but then.storedDataIssues names no ordinal {index}"
             )
 
 
