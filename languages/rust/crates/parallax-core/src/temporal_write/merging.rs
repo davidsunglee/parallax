@@ -29,8 +29,9 @@ impl Produced {
 /// `produced` as the runs they merge into, in Valid-Time order: two rows
 /// are one run where one starts where the other ends, both stand at one
 /// Transaction-Time interval, and every field each stores beside its key
-/// and endpoints is known and equal. A Transaction-Time-only object's rows
-/// merge with nothing.
+/// and endpoints is known and equal, its value objects' undeclared keys
+/// included, as are the shared document's own. A Transaction-Time-only
+/// object's rows merge with nothing.
 pub(super) fn runs(entity: EntityMetadata<'_>, mut produced: Vec<Produced>) -> Vec<Vec<Produced>> {
     if produced.iter().any(|produced| produced.valid().is_none()) {
         return produced
@@ -59,6 +60,7 @@ fn continues(entity: EntityMetadata<'_>, previous: &Produced, next: &Produced) -
         .is_some_and(|(before, after)| before.meets(after));
     meets
         && tx(previous) == tx(next)
+        && previous.row.undeclared() == next.row.undeclared()
         && known(entity, &previous.row).is_some_and(|state| Some(state) == known(entity, &next.row))
 }
 

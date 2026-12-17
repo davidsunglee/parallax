@@ -54,14 +54,16 @@ fn write_array<T>(
 }
 
 /// The JSON object holding each of `fields`, a field of `shape` by its
-/// index there, that has a value, in the order given.
+/// index there, that has a value, in the order given, then each of
+/// `undeclared` as it was stored.
 pub(super) fn object<'v>(
     shape: &DocumentShape,
     fields: impl Iterator<Item = (usize, &'v FieldValue)>,
+    undeclared: Option<&UndeclaredKeys>,
 ) -> String {
     let mut text = String::new();
     let fields = fields.map(|(index, value)| (&shape.fields()[index], value));
-    write_object(fields, None, &mut text);
+    write_object(fields, undeclared, &mut text);
     text
 }
 

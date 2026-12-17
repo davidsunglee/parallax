@@ -187,12 +187,11 @@ impl FetchRows {
     ) -> Result<Value, CellError> {
         let statement = self.statement();
         let concrete = &statement.template.concretes()[0];
-        FetchedRow {
-            row: statement.rows.row(fetched),
-            entity: model.entity_by_id(concrete.entity),
-            cells: &concrete.field_cells,
-            shared: None,
-        }
+        FetchedRow::new(
+            statement.rows.row(fetched),
+            model.entity_by_id(concrete.entity),
+            &concrete.field_cells,
+        )
         .stored(field)
     }
 
@@ -239,12 +238,11 @@ impl FetchRows {
 
     fn fetched_row<'f>(&'f self, model: &'f DomainModel, row: usize) -> FetchedRow<'f> {
         let (fetched, concrete) = self.located(row);
-        FetchedRow {
-            row: self.statement().rows.row(fetched),
-            entity: model.entity_by_id(concrete.entity),
-            cells: &concrete.field_cells,
-            shared: None,
-        }
+        FetchedRow::new(
+            self.statement().rows.row(fetched),
+            model.entity_by_id(concrete.entity),
+            &concrete.field_cells,
+        )
     }
 
     /// The value of `field` in the row at `row`, read as its concrete

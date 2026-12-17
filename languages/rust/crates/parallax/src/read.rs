@@ -83,6 +83,12 @@ impl<'f> FieldReader<'f> {
             self.row.intervals()?,
         )
     }
+
+    /// What a write starting from the struct read from the row carries that
+    /// the struct cannot hold, once every field is read.
+    pub(crate) fn retained(self) -> Option<Box<EntityRow>> {
+        self.row.retained()
+    }
 }
 
 /// The managed values of a struct's fields and the framework-owned values

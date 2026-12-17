@@ -889,12 +889,10 @@ pub(crate) enum PredicateShape {
 pub(crate) const ESCAPE: &str = "\\";
 
 /// What resolving a query gathers beside its shapes: each value its
-/// statement binds, in bind order, and each entity it reaches through a
-/// relationship.
+/// statement binds, in bind order.
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub(crate) binds: Vec<OperandValue>,
-    pub(crate) reached: Vec<EntityId>,
 }
 
 /// What one of a predicate's placeholders binds: a value, or the elements
@@ -915,31 +913,24 @@ impl OperandValue {
     }
 }
 
-impl Resolution {
-    /// How an operation reaches the row `navigations` lead to, each of whose
-    /// targets the query reaches.
-    fn reach(&mut self, navigations: Vec<RelationshipNavigation>) -> Reach {
-        self.reached.extend(
-            navigations
-                .iter()
-                .map(|navigation| navigation.target_entity()),
-        );
-        if navigations.is_empty() {
-            Reach::Row
-        } else {
-            Reach::Navigations {
-                from: None,
-                navigations: navigations.into(),
-            }
+/// How an operation reaches the row `navigations` lead to.
+fn reach(navigations: Vec<RelationshipNavigation>) -> Reach {
+    if navigations.is_empty() {
+        Reach::Row
+    } else {
+        Reach::Navigations {
+            from: None,
+            navigations: navigations.into(),
         }
     }
+}
 
-    fn field(&mut self, subject: Subject<'_>) -> Field {
-        Field {
-            reach: self.reach(subject.navigations),
-            owner: subject.entity.id(),
-            position: subject.position,
-        }
+/// The field `subject` addresses, from the row its navigations lead to.
+fn field_of(subject: Subject<'_>) -> Field {
+    Field {
+        reach: reach(subject.navigations),
+        owner: subject.entity.id(),
+        position: subject.position,
     }
 }
 
@@ -961,7 +952,7 @@ impl Predicate {
                 let field = subject.subject_at(position, Reading::Value)?;
                 let value = operand.value(field.entity, field.position, &subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
-                PredicateShape::Compare(operator, resolution.field(field))
+                PredicateShape::Compare(operator, field_of(field))
             }
             Self::Between {
                 subject,
@@ -981,10 +972,10 @@ impl Predicate {
                 resolution
                     .binds
                     .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
-                PredicateShape::Between(resolution.field(field))
+                PredicateShape::Between(field_of(field))
             }
             Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
-                field: resolution.field(subject.subject_at(position, Reading::Nullness)?),
+                field: field_of(subject.subject_at(position, Reading::Nullness)?),
                 is_null,
             },
             Self::Match {
@@ -1004,7 +995,7 @@ impl Predicate {
                         .push(OperandValue::Scalar(Value::String(ESCAPE.to_owned())));
                 }
                 PredicateShape::Match {
-                    field: resolution.field(field),
+                    field: field_of(field),
                     negated: operator == StringMatch::NotLike,
                     case_insensitive,
                     escaped,
@@ -1070,7 +1061,7 @@ fn narrow(
     let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
     let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
     navigations.push(navigation);
-    let reach = resolution.reach(navigations);
+    let reach = reach(navigations);
     let condition = match operand {
         Predicate::Constant(true) => None,
         operand => Some(Arc::new(JoinedPredicate::unjoined(operand.resolve(
@@ -1097,7 +1088,7 @@ fn quantified(
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let (navigations, navigation, target) = relationship.relationship(position, true)?;
-    let reach = resolution.reach(navigations);
+    let reach = reach(navigations);
     if quantifier != Quantifier::All
         && let Some(narrow) = condition.as_deref()
         && let Predicate::Narrow {
@@ -1108,7 +1099,6 @@ fn quantified(
     {
         let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
         let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
-        resolution.reached.push(target.id());
         let condition = match operand.as_ref() {
             Predicate::Constant(true) => None,
             operand => Some(Arc::new(JoinedPredicate::unjoined(
@@ -1150,7 +1140,7 @@ fn membership(
     let field = subject.subject_at(position, Reading::Value)?;
     if operands.is_empty() {
         return Ok(PredicateShape::EmptyMembership {
-            field: resolution.field(field),
+            field: field_of(field),
             negated,
         });
     }
@@ -1160,7 +1150,7 @@ fn membership(
         .collect::<Result<_, _>>()?;
     resolution.binds.push(OperandValue::Array(values));
     Ok(PredicateShape::Membership {
-        field: resolution.field(field),
+        field: field_of(field),
         negated,
     })
 }
@@ -1175,7 +1165,7 @@ fn presence(
 ) -> Result<PredicateShape, Error> {
     let (navigations, navigation, target) = relationship.relationship(position, false)?;
     Ok(PredicateShape::Presence {
-        reach: resolution.reach(navigations),
+        reach: reach(navigations),
         navigation,
         condition: bound(condition, target, resolution)?,
         negated,
@@ -1190,7 +1180,6 @@ fn bound(
     target: EntityMetadata<'_>,
     resolution: &mut Resolution,
 ) -> Result<Option<Arc<JoinedPredicate>>, Error> {
-    resolution.reached.push(target.id());
     condition
         .map(|condition| {
             condition

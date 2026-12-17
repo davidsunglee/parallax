@@ -297,8 +297,9 @@ pub struct Document {
 }
 
 /// A stored document's keys that no field of its shape declares, each with
-/// its value as the stored JSON text, in key order.
-#[derive(Debug, Clone, PartialEq)]
+/// its value as the stored JSON text, in key order. Two compare equal as
+/// stored JSON does, by the codec's persisted equality.
+#[derive(Debug, Clone)]
 pub(crate) struct UndeclaredKeys(Box<[(Box<str>, Box<str>)]>);
 
 impl UndeclaredKeys {
@@ -323,6 +324,16 @@ impl FieldValue {
         match self {
             Self::Scalar(value) => Some(value),
             Self::Scalars(_) | Self::Document(_) | Self::Documents(_) => None,
+        }
+    }
+
+    /// Whether a value object the field holds, at any depth, kept keys no
+    /// field of its shape declares.
+    pub(crate) fn holds_undeclared(&self) -> bool {
+        match self {
+            Self::Document(document) => document.iter().any(Document::holds_undeclared),
+            Self::Documents(documents) => documents.iter().any(Document::holds_undeclared),
+            Self::Scalar(_) | Self::Scalars(_) => false,
         }
     }
 
@@ -393,6 +404,12 @@ impl Document {
         self.undeclared.as_deref()
     }
 
+    /// Whether the value object, or one nested in it, kept keys no field
+    /// of its shape declares.
+    fn holds_undeclared(&self) -> bool {
+        self.undeclared.is_some() || self.fields.iter().any(FieldValue::holds_undeclared)
+    }
+
     /// Whether the two hold the same declared content at every depth,
     /// leaving the keys no field declares aside.
     #[must_use]
@@ -420,6 +437,10 @@ pub struct EntityRow {
     /// A stored milestone's intervals; none for a row of an entity with no
     /// As-Of Axis and for a row no read or flush answered.
     intervals: Option<TemporalIntervals>,
+    /// The keys no field declares at the root of the shared document a
+    /// read decoded the row from, which a temporal successor writes back
+    /// after its fields; a row's value objects keep their own.
+    undeclared: Option<Box<UndeclaredKeys>>,
 }
 
 /// What a row holds for one field: a value of the field's form, or one of
@@ -533,6 +554,30 @@ impl EntityRow {
         self.present.fields().zip(&self.values)
     }
 
+    /// The keys no field declares at the root of the shared document the
+    /// row was read from, where it had any.
+    pub(crate) fn undeclared(&self) -> Option<&UndeclaredKeys> {
+        self.undeclared.as_deref()
+    }
+
+    /// This row holding `undeclared` as its shared document's keys no
+    /// field declares.
+    pub(crate) fn with_undeclared(self, undeclared: Option<Box<UndeclaredKeys>>) -> Self {
+        Self { undeclared, ..self }
+    }
+
+    /// This row, a struct's, holding the stored state its read retained
+    /// beside the struct: each value object that kept keys no field
+    /// declares, and the shared document's own such keys.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn retaining(mut self, retained: Option<&Self>) -> Self {
+        if let Some(retained) = retained {
+            self.overlay(retained);
+        }
+        self
+    }
+
     /// This row holding the stored milestone's `intervals`: what a struct's
     /// framework-owned values give the row it writes.
     #[doc(hidden)]
@@ -562,18 +607,26 @@ impl EntityRow {
             values,
             span,
             intervals: over.intervals.or(self.intervals),
+            undeclared: over.undeclared.clone().or_else(|| self.undeclared.take()),
         };
     }
 
     /// This row without each field `drop` names.
     pub(crate) fn without(self, drop: impl Fn(FieldPosition) -> bool) -> Self {
-        let intervals = self.intervals;
-        self.present
+        let Self {
+            present,
+            values,
+            intervals,
+            undeclared,
+            ..
+        } = self;
+        present
             .fields()
-            .zip(self.values)
+            .zip(values)
             .filter(|(field, _)| !drop(*field))
             .collect::<Self>()
             .with_intervals(intervals)
+            .with_undeclared(undeclared)
     }
 }
 
@@ -618,6 +671,7 @@ impl FromIterator<(FieldPosition, FieldValue)> for EntityRow {
             span: fields.keys().next_back().map_or(0, |last| last + 1),
             values: fields.into_values().map(|(_, value)| value).collect(),
             intervals: None,
+            undeclared: None,
         }
     }
 }

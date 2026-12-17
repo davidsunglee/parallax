@@ -19,7 +19,6 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition, SequencedKey, Temporality};
 use crate::planned_step::{ObjectStateKey, Shortfall};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
-use crate::supported::write_target;
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
@@ -486,7 +485,6 @@ impl UnitOfWork {
         payload: impl FnOnce() -> AuthoredFields,
     ) -> Result<Opening, Error> {
         writable(entity)?;
-        write_target(entity)?;
         let lineage = lineage(entity, valid_from, until)?;
         let payload = payload();
         let allocated = entity.sequenced_key().map(|key| key.attribute().name());

@@ -5,7 +5,6 @@ use crate::concurrency::{Concurrency, VersionSource};
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, FieldPosition, PersistenceMode, Temporality};
-use crate::supported::write_target;
 use crate::temporal_read::{TemporalCoordinate, TemporalInterval, TemporalPin};
 use crate::temporal_write::SegmentEffect;
 use crate::value::ObjectKey;
@@ -82,7 +81,6 @@ pub(super) fn keyed(
     intent: WriteIntent<'_>,
 ) -> Result<(ObjectKey, Option<KeyedChange>), Error> {
     writable(entity)?;
-    write_target(entity)?;
     profiled(entity, &intent)?;
     let window = windowed()?;
     let key = addressed()?;

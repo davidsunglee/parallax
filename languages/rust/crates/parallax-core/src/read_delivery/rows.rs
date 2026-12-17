@@ -6,14 +6,14 @@
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityMetadata, FieldPosition};
+use crate::model::{EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::port::{CellError, PortError, ResultSetRow};
 use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
 use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
-use super::documents::{InvalidDocument, document_shape, resident};
+use super::documents::{InvalidDocument, SharedValues, document_shape, resident};
 use super::grouping::{ConcreteRows, RowLocation};
 use super::{FetchedGraph, StoredDataIssue, read_index};
 
@@ -50,11 +50,28 @@ pub struct FetchedRow<'f> {
     /// its shared document's.
     pub(super) cells: &'f [usize],
     /// The values of the shared document's fields, once one is read, each
-    /// until it is taken.
-    pub(super) shared: Option<Box<[Option<FieldValue>]>>,
+    /// until it is taken, and its root's keys no field declares.
+    pub(super) shared: Option<SharedValues>,
+    /// Each value a struct's decoding took that kept keys no field of its
+    /// shape declares, for a temporal entity, whose write carries them.
+    retained: Vec<(FieldPosition, FieldValue)>,
 }
 
 impl<'f> FetchedRow<'f> {
+    pub(super) fn new(
+        row: &'f dyn ResultSetRow,
+        entity: EntityMetadata<'f>,
+        cells: &'f [usize],
+    ) -> Self {
+        Self {
+            row,
+            entity,
+            cells,
+            shared: None,
+            retained: Vec::new(),
+        }
+    }
+
     /// The entity whose fields the row holds.
     #[must_use]
     pub fn entity(&self) -> EntityMetadata<'f> {
@@ -137,7 +154,33 @@ impl<'f> FetchedRow<'f> {
                 }
             })
             .collect::<Result<_, Error>>()?;
-        Ok(row.with_intervals(self.intervals()?))
+        let undeclared = self.shared.take().and_then(|shared| shared.undeclared);
+        Ok(row
+            .with_intervals(self.intervals()?)
+            .with_undeclared(undeclared))
+    }
+
+    /// What a write starting from the struct decoded from the row carries
+    /// that the struct cannot hold, once [`decoded`](Self::decoded) has
+    /// taken each of its fields: for a temporal entity, each value object
+    /// that kept keys no field of its shape declares, at any depth, and the
+    /// keys no field declares at the root of its shared document; none
+    /// where the row kept no such key or its entity is not temporal, whose
+    /// updates leave such keys to the database.
+    #[must_use]
+    pub fn retained(self) -> Option<Box<EntityRow>> {
+        if self.entity.temporality() == Temporality::Nontemporal {
+            return None;
+        }
+        let undeclared = self.shared.and_then(|shared| shared.undeclared);
+        (!self.retained.is_empty() || undeclared.is_some()).then(|| {
+            Box::new(
+                self.retained
+                    .into_iter()
+                    .collect::<EntityRow>()
+                    .with_undeclared(undeclared),
+            )
+        })
     }
 
     /// What `read` reads of `field`, or the refusal of the stored value
@@ -171,7 +214,11 @@ impl<'f> FetchedRow<'f> {
         field: FieldPosition,
         decode: impl FnOnce(FieldValue) -> Result<T, ConversionError>,
     ) -> Result<T, Error> {
-        decode(self.field_value(field)?).map_err(|failure| {
+        let value = self.field_value(field)?;
+        if self.entity.temporality() != Temporality::Nontemporal && value.holds_undeclared() {
+            self.retained.push((field, value.clone()));
+        }
+        decode(value).map_err(|failure| {
             let name = self.entity.field_at(field).name();
             Error::new(
                 ErrorKind::Usage,
