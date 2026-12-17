@@ -380,8 +380,8 @@ def test_value_object_document_column_renders_unaliased() -> None:
         target(CUSTOMER, "Customer"),
     )
     sql, binds = predicate.sql, predicate.binds
-    assert sql == "jsonb_extract_path_text(address, ?) = ?"
-    assert binds == ("city", "Boston")
+    assert sql == "address ->> 'city' = ?"
+    assert binds == ("Boston",)
     # The read lane is the control: identical but for the alias qualification, so
     # this pins the DIFFERENCE rather than merely the write's own text.
     read = compile_read(
@@ -391,7 +391,7 @@ def test_value_object_document_column_renders_unaliased() -> None:
         target(CUSTOMER, "Customer"),
     )
     read_where = read.statement.sql.split(" where ", 1)[1]
-    assert read_where == "jsonb_extract_path_text(t0.address, ?) = ?"
+    assert read_where == "t0.address ->> 'city' = ?"
     assert read_where.replace("t0.", "") == sql
 
 
@@ -405,7 +405,7 @@ def test_to_many_value_object_traversal_keeps_only_its_own_element_alias() -> No
         oa.Quantifier(
             "any",
             "Customer.address.phones",
-            oa.Comparison(op="eq", subject=oa.FieldSubject("number"), value="555"),
+            oa.StringMatch(op="startsWith", subject=oa.FieldSubject("number"), value="555"),
         ),
         oa.Quantifier("none", "Customer.address.phones"),
     ):
@@ -413,7 +413,7 @@ def test_to_many_value_object_traversal_keeps_only_its_own_element_alias() -> No
             op, bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer")
         ).sql
         assert "t0." not in sql
-        assert "jsonb_extract_path(address, ?)" in sql
+        assert "address -> 'phones'" in sql
         assert "jsonb_array_elements(" in sql and " t1" in sql
 
 

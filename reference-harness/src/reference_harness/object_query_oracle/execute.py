@@ -6,10 +6,9 @@ itself rather than about what its rows mean:
 * **Execution.** The golden statement and the independent ``referenceSql`` oracle
   both run through the executor the caller supplied — the same one, so a read
   through a held session compares against state that session can see.
-* **Statement shape.** An abstract read's projection, a ``union all``'s branches,
-  and a Relational Document Layout's presence cell are all read off the golden
-  text, so a zero-row read still witnesses a dropped column or a mis-lowered
-  partition.
+* **Statement shape.** An abstract read's projection and a ``union all``'s
+  branches are both read off the golden text, so a zero-row read still witnesses
+  a dropped column or a mis-lowered partition.
 * **Temporal Selection.** A read's ``temporal`` clause decides which binds its
   statements must carry, so the derivation sits beside the execution it constrains
   rather than in a module of its own.
@@ -25,12 +24,11 @@ import sqlglot
 from sqlglot import exp
 
 from .. import portable_literal
-from ..case import Case, Entity, Model
+from ..case import Case, Entity
 from ..case_assertions import CaseFailure, scalars_equal
 from ..sql_canonical import sqlglot_dialect
 from ..sql_locked_union import enclosed_branch
-from ..sql_normalize import detach_read_lock, is_union_all
-from ..storage_layout import ColumnTier
+from ..sql_normalize import is_union_all
 from .executor import ReadExecutor
 
 # --- statement shape --------------------------------------------------------
@@ -128,228 +126,6 @@ def assert_union_all_only(case: Case, tree: Any) -> None:
             )
 
 
-def _identifier_identity(name: str, dialect: str, *, quoted: bool) -> str:
-    """Database identity used when allocating unquoted execution aliases."""
-    if quoted:
-        return name
-    if dialect in {"postgres", "mariadb"}:
-        return name.casefold()
-    return name
-
-
-def _projection_identity(projection: Any, dialect: str) -> str | None:
-    """The database identity of a projection's output name, or ``None`` if it has none."""
-    output = projection.args.get("alias") if isinstance(projection, exp.Alias) else None
-    if not isinstance(output, exp.Identifier) and isinstance(projection, exp.Column):
-        output = projection.this
-    if isinstance(output, exp.Identifier):
-        return _identifier_identity(output.name, dialect, quoted=bool(output.args.get("quoted")))
-    return (
-        _identifier_identity(projection.output_name, dialect, quoted=False)
-        if projection.output_name
-        else None
-    )
-
-
-def _source_relations(select: Any) -> dict[str, Any]:
-    """Immediate FROM/JOIN relations in ``select``, keyed by their visible alias."""
-    from_clause = select.args.get("from_")
-    relations = ([] if from_clause is None else [from_clause.this, *from_clause.expressions]) + [
-        join.this for join in select.args.get("joins") or ()
-    ]
-    return {
-        relation.alias_or_name: relation
-        for relation in relations
-        if isinstance(relation, (exp.Table, exp.Subquery)) and relation.alias_or_name
-    }
-
-
-def _column_identity(column: Any, dialect: str) -> str:
-    identifier = column.this
-    return _identifier_identity(
-        column.name,
-        dialect,
-        quoted=isinstance(identifier, exp.Identifier) and bool(identifier.args.get("quoted")),
-    )
-
-
-def _passthrough_projection(select: Any, column: Any, dialect: str) -> tuple[int, Any] | None:
-    identity = _column_identity(column, dialect)
-    matches = [
-        (ordinal, projection)
-        for ordinal, projection in enumerate(select.expressions)
-        if _projection_identity(projection, dialect) == identity
-    ]
-    if len(matches) == 1:
-        ordinal, projection = matches[0]
-        candidate = projection_expr(projection)
-        if isinstance(candidate, exp.Column) and not candidate.is_star:
-            return ordinal, candidate
-    return None
-
-
-def _passthrough_column(select: Any, column: Any, dialect: str) -> Any | None:
-    if (matched := _passthrough_projection(select, column, dialect)) is not None:
-        return matched[1]
-    stars = [
-        projection
-        for projection in select.expressions
-        if isinstance(projection, exp.Star)
-        or isinstance(projection, exp.Column)
-        and projection.is_star
-    ]
-    if len(stars) != 1:
-        return None
-    relations = _source_relations(select)
-    star = stars[0]
-    qualifier = star.table if isinstance(star, exp.Column) else ""
-    identifier = column.this
-    quoted = isinstance(identifier, exp.Identifier) and bool(identifier.args.get("quoted"))
-    if qualifier:
-        return exp.column(column.name, table=qualifier, quoted=quoted)
-    if len(relations) == 1:
-        return exp.column(column.name, table=next(iter(relations)), quoted=quoted)
-    return None
-
-
-def _union_projection_ordinal(branches: list[Any], column: Any, dialect: str) -> int | None:
-    """The one `union all` ordinal projected under *column*'s name, which its first
-    branch spells and every branch carries."""
-    if not branches:
-        return None
-    identity = _column_identity(column, dialect)
-    ordinals = [
-        ordinal
-        for ordinal, projection in enumerate(branches[0].expressions)
-        if _projection_identity(projection, dialect) == identity
-    ]
-    if len(ordinals) != 1 or any(len(branch.expressions) <= ordinals[0] for branch in branches):
-        return None
-    return ordinals[0]
-
-
-def _null_placeholder(projection: Any) -> bool:
-    return isinstance(projection, exp.Cast) and isinstance(projection.this, exp.Null)
-
-
-def _ordinal_passthrough_column(select: Any, ordinal: int) -> Any | None:
-    if ordinal >= len(select.expressions):
-        return None
-    projection = select.expressions[ordinal]
-    candidate = projection_expr(projection)
-    return candidate if isinstance(candidate, exp.Column) and not candidate.is_star else None
-
-
-def _physical_column_sources(
-    select: Any, column: Any, dialect: str
-) -> tuple[tuple[str, str], ...] | None:
-    """Trace one selected Column through aliases to every physical Table and Column it
-    can come from, or ``None`` where any branch of the trace stops.
-
-    A derived table over a `union all` contributes one source PER BRANCH, and a
-    table-per-concrete-subtype union's branches read DIFFERENT Tables by construction
-    (m-inheritance) — so a wrapped such read is traceable only if the answer is the
-    whole set. A caller asking a per-source question asks it of every member. A
-    branch padding the column with a typed `null` placeholder reads no Table for it
-    and contributes no source, but at least one branch must.
-    """
-    relations = _source_relations(select)
-    relation = relations.get(column.table)
-    if relation is None and not column.table and len(relations) == 1:
-        relation = next(iter(relations.values()))
-    if isinstance(relation, exp.Table):
-        return ((relation.name, column.name),)
-    if not isinstance(relation, exp.Subquery):
-        return None
-    branches = _select_branches(relation.this)
-    if isinstance(relation.this, exp.SetOperation):
-        ordinal = _union_projection_ordinal(branches, column, dialect)
-        if ordinal is None:
-            return None
-        sourced = [
-            (branch, _ordinal_passthrough_column(branch, ordinal))
-            for branch in branches
-            if not _null_placeholder(projection_expr(branch.expressions[ordinal]))
-        ]
-    else:
-        sourced = [(branch, _passthrough_column(branch, column, dialect)) for branch in branches]
-    if not sourced:
-        return None
-    sources: list[tuple[str, str]] = []
-    for branch, passthrough in sourced:
-        if passthrough is None:
-            return None
-        traced = _physical_column_sources(branch, passthrough, dialect)
-        if traced is None:
-            return None
-        sources.extend(traced)
-    return tuple(dict.fromkeys(sources))
-
-
-def _document_presence_projection(projection: Any) -> bool:
-    """Whether an expression has the physical document-presence syntax."""
-    return (
-        isinstance(projection, exp.Not)
-        and isinstance(projection.this, exp.Is)
-        and isinstance(projection.this.this, exp.Column)
-        and isinstance(projection.this.expression, exp.Null)
-    )
-
-
-def _same_projected_document(
-    presence: Any,
-    document: Any,
-    select: Any,
-    document_columns: Mapping[str, frozenset[str]],
-    dialect: str,
-) -> bool:
-    if not _document_presence_projection(presence):
-        return False
-    candidate = projection_expr(document)
-    if not isinstance(candidate, exp.Column):
-        return False
-    source = presence.this.this
-    if source.name != candidate.name or source.table != candidate.table:
-        return False
-    physical = _physical_column_sources(select, source, dialect)
-    return bool(physical) and all(
-        column in document_columns.get(table, frozenset()) for table, column in physical
-    )
-
-
-def _false_presence_padding(projection: Any) -> bool:
-    return isinstance(projection, exp.Boolean) and projection.this is False
-
-
-def document_presence_ordinals(selects: list[Any], model: Model, dialect: str) -> tuple[int, ...]:
-    """Presence ordinals proved by layout metadata and adjacency across branches."""
-    if not selects:
-        return ()
-    width = len(selects[0].expressions)
-    if any(len(select.expressions) != width for select in selects):
-        return ()
-    document_columns = {
-        table.table: frozenset(
-            slot.column for slot in table.columns if slot.tier is ColumnTier.DOCUMENT
-        )
-        for table in model.storage_layout.tables
-    }
-    ordinals: list[int] = []
-    for ordinal in range(width - 1):
-        arms = [select.expressions[ordinal] for select in selects]
-        next_arms = [select.expressions[ordinal + 1] for select in selects]
-        structural = [
-            _same_projected_document(arm, next_arm, select, document_columns, dialect)
-            for arm, next_arm, select in zip(arms, next_arms, selects, strict=True)
-        ]
-        if any(structural) and all(
-            proved or _false_presence_padding(arm)
-            for proved, arm in zip(structural, arms, strict=True)
-        ):
-            ordinals.append(ordinal)
-    return tuple(ordinals)
-
-
 def golden_projection_columns(case: Case) -> set[str]:
     """The OUTPUT column names the case's (single) golden SELECT projects.
 
@@ -375,12 +151,9 @@ def golden_projection_columns(case: Case) -> set[str]:
     branches = _select_branches(tree)
     if not branches:
         return set()
-    select = branches[0]
-    presence_ordinals = set(document_presence_ordinals(branches, case.model, dialect))
     return {
         name
-        for ordinal, projection in enumerate(select.expressions)
-        if ordinal not in presence_ordinals
+        for projection in branches[0].expressions
         if (name := projection.output_name) and name != "*"
     }
 
@@ -388,50 +161,10 @@ def golden_projection_columns(case: Case) -> set[str]:
 # --- execution --------------------------------------------------------------
 
 
-def _alias_document_presence_projections(
-    sql: str, tree: Any, dialect: str, model: Model
-) -> tuple[str, frozenset[str]]:
-    """Give only proven physical presence cells collision-safe execution aliases."""
-    selects = _select_branches(tree)
-    ordinals = document_presence_ordinals(selects, model, dialect)
-    reserved = {
-        identity
-        for select in selects
-        for projection in select.expressions
-        if (identity := _projection_identity(projection, dialect)) is not None
-    }
-    aliases: dict[int, str] = {}
-    for ordinal in ordinals:
-        base = f"__parallax_document_presence_{ordinal}"
-        alias = base
-        suffix = 1
-        while _identifier_identity(alias, dialect, quoted=False) in reserved:
-            alias = f"{base}_{suffix}"
-            suffix += 1
-        aliases[ordinal] = alias
-        reserved.add(_identifier_identity(alias, dialect, quoted=False))
-    keys = frozenset(aliases.values())
-    for select in selects:
-        projections = list(select.expressions)
-        for ordinal in ordinals:
-            projections[ordinal] = exp.alias_(projections[ordinal], aliases[ordinal])
-        select.set("expressions", projections)
-    if not ordinals:
-        return sql, keys
-    lock_suffix = detach_read_lock(tree, dialect)
-    return tree.sql(dialect=sqlglot_dialect(dialect)) + lock_suffix, keys
-
-
 def query_rows(
     case: Case, reader: ReadExecutor, sql: str, binds: Sequence[Any]
 ) -> list[dict[str, Any]]:
     """Run one golden statement and return its rows.
-
-    Two anonymous adjacent projections over the same Structured Column would
-    collide in the result mapping, so a proven physical document-presence cell is
-    given a collision-safe execution alias before the statement runs and the alias
-    is stripped back out of every row afterwards. The read observes exactly the
-    columns the golden projects.
 
     A `bytes` cell is the dialect's hexadecimal spelling, in either case
     (`m-dialect` *Bytes cell*), and a case states the octets it spells as canonical
@@ -440,17 +173,13 @@ def query_rows(
     """
     tree = sqlglot.parse_one(sql, read=sqlglot_dialect(reader.dialect))
     uppercase_cells = _uppercase_hex_cell_keys(tree)
-    executable, presence_keys = _alias_document_presence_projections(
-        sql, tree, reader.dialect, case.model
-    )
-    rows = reader.query(executable, binds) if binds else reader.query(executable)
-    if not presence_keys and not uppercase_cells:
+    rows = reader.query(sql, binds) if binds else reader.query(sql)
+    if not uppercase_cells:
         return rows
     return [
         {
             key: value.lower() if key in uppercase_cells and isinstance(value, str) else value
             for key, value in row.items()
-            if key not in presence_keys
         }
         for row in rows
     ]

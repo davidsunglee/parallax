@@ -16,6 +16,7 @@ from ._sql_placeholders import (
 )
 from .case import Case
 from .ddl_builder import declared_contributors, slot_neutral_type
+from .sql_canonical import postgres_document_extraction
 from .sql_tables import referenced_layout
 from .storage_layout import (
     AttributeContributor,
@@ -45,8 +46,24 @@ class DocumentArrayBindTarget:
     elements: tuple[DocumentBindTarget, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ContainmentBindTarget:
+    """A containment candidate over the array of ``member``, a ``many`` Value Object
+    occurrence or scalar collection Attribute declaration. ``wrapped`` is whether it
+    binds as a one-element array of that member's elements (Postgres ``@>``) rather
+    than as the element itself (MariaDB ``json_contains``)."""
+
+    member: Mapping[str, object]
+    wrapped: bool
+
+
 type CanonicalBindTarget = (
-    ColumnSlot | LiteralBindTarget | DocumentMember | DocumentBindTarget | DocumentArrayBindTarget
+    ColumnSlot
+    | LiteralBindTarget
+    | DocumentMember
+    | DocumentBindTarget
+    | DocumentArrayBindTarget
+    | ContainmentBindTarget
 )
 
 
@@ -108,6 +125,7 @@ def infer_statement_bind_targets(
         for argument, target, _column in _grouped_sources(case, tree, binds, dialect)
         if (index := bound_placeholder_index(argument)) is not None
     )
+    targets.update(_containment_targets(case, tree, binds, dialect))
     for placeholder in tree.find_all(exp.Placeholder):
         index = placeholder_index(placeholder)
         if index is None or index in targets:
@@ -118,6 +136,90 @@ def infer_statement_bind_targets(
             if target is not None:
                 targets[index] = target
     return targets
+
+
+def _containment_targets(
+    case: Case, tree: Expr, binds: Sequence[object], dialect: str
+) -> Iterator[tuple[int, ContainmentBindTarget]]:
+    """Each containment candidate bind and the array member it is contained in:
+    Postgres ``<array> @> cast(? as jsonb)``, the array a column or its document
+    extraction, and MariaDB ``json_contains(<column>, ?, ?)`` with its path bound
+    last."""
+    if dialect == "postgres":
+        for test in tree.find_all(exp.ArrayContainsAll):
+            index = bound_placeholder_index(test.expression)
+            array = test.this
+            extraction = postgres_document_extraction(array)
+            if extraction is not None and not extraction.text:
+                array, path = extraction.source, extraction.path
+            else:
+                path = ()
+            member = _array_member(case, array, path, binds, dialect)
+            if index is not None and member is not None:
+                yield index, ContainmentBindTarget(member, wrapped=True)
+        return
+    for call in tree.find_all(exp.Anonymous):
+        if call.name.lower() != "json_contains" or len(call.expressions) != 3:
+            continue
+        column, candidate, bound_path = call.expressions
+        index = bound_placeholder_index(candidate)
+        path_index = bound_placeholder_index(bound_path)
+        if index is None or path_index is None or path_index >= len(binds):
+            continue
+        member = _array_member(case, column, _document_path(binds[path_index]), binds, dialect)
+        if member is not None:
+            yield index, ContainmentBindTarget(member, wrapped=False)
+
+
+def _array_member(
+    case: Case, array: Expr, path: tuple[str, ...], binds: Sequence[object], dialect: str
+) -> Mapping[str, object] | None:
+    """The ``many`` declaration whose array the column ``array`` holds at ``path``."""
+    if not isinstance(array, exp.Column):
+        return None
+    slot, guarded = _column_slot(case, array, binds, dialect)
+    contributor = None if slot is None else slot.contributor
+    declaration: Mapping[str, object] | None = None
+    if isinstance(contributor, (AttributeContributor, ValueObjectContributor)):
+        declaration = _member_declaration(case, contributor.owner, (contributor.name, *path))
+    elif isinstance(contributor, RelationalDocument) and slot is not None:
+        declaration = next(
+            (
+                _member_declaration(
+                    case, member.address.owner, (*member.address.path, *path[len(member.path) :])
+                )
+                for member in _document_members(case, slot, guarded)
+                if path[: len(member.path)] == member.path
+            ),
+            None,
+        )
+    if declaration is None or declaration.get("multiplicity", "one") != "many":
+        return None
+    return declaration
+
+
+def _member_declaration(
+    case: Case, owner: str, path: tuple[str, ...]
+) -> Mapping[str, object] | None:
+    """The Attribute or Value Object declaration ``path`` reaches from ``owner``."""
+    entity = case.model.entity(owner)
+    current: Mapping[str, object] | None = {
+        "attributes": entity.attributes,
+        "valueObjects": entity.value_objects,
+    }
+    for segment in path:
+        if current is None:
+            return None
+        declared = (*(current.get("attributes") or ()), *(current.get("valueObjects") or ()))
+        current = next(
+            (
+                candidate
+                for candidate in declared
+                if isinstance(candidate, Mapping) and candidate.get("name") == segment
+            ),
+            None,
+        )
+    return current
 
 
 def _insert_targets(
@@ -650,8 +752,9 @@ def _compared_type(
             return None
         neutral_type = case.model.entity(contributor.owner).attribute_by_name(contributor.name)
         return exp.DataType.build(column_array_element(neutral_type["type"]), dialect="postgres")
+    extraction = postgres_document_extraction(operand)
     text_extraction = isinstance(operand, exp.JSONBExtractScalar) or (
-        isinstance(operand, exp.Anonymous) and operand.name.lower() == "jsonb_extract_path_text"
+        extraction is not None and extraction.text
     )
     return exp.DataType.build("text") if text_extraction else None
 
@@ -668,7 +771,7 @@ def _expression_target(
     if len(columns) != 1:
         return None
     slot, guarded = _column_slot(case, columns[0], binds, dialect)
-    path = _extraction_path(expression, binds)
+    path = _extraction_path(expression, binds, dialect)
     if slot is None or not path:
         return None
     if isinstance(slot.contributor, ValueObjectContributor):
@@ -746,7 +849,14 @@ def _value_object_leaf_type(
     return neutral_type if isinstance(neutral_type, str) else None
 
 
-def _extraction_path(expression: Expr, binds: Sequence[object]) -> tuple[str, ...]:
+def _extraction_path(expression: Expr, binds: Sequence[object], dialect: str) -> tuple[str, ...]:
+    """The Document Path a text extraction reads: Postgres spells it as literal
+    segments of the extraction itself, MariaDB binds it whole as ``$.a.b``."""
+    if dialect == "postgres":
+        extraction = postgres_document_extraction(
+            expression.this if isinstance(expression, exp.Cast) else expression
+        )
+        return extraction.path if extraction is not None and extraction.text else ()
     indexed = sorted(
         (
             (index, binds[index])
@@ -757,8 +867,6 @@ def _extraction_path(expression: Expr, binds: Sequence[object]) -> tuple[str, ..
     )
     if len(indexed) == 1 and isinstance(indexed[0][1], str) and indexed[0][1].startswith("$."):
         return tuple(segment for segment in indexed[0][1][2:].split(".") if segment)
-    if indexed and all(isinstance(value, str) for _index, value in indexed):
-        return tuple(value for _index, value in indexed if isinstance(value, str))
     return ()
 
 

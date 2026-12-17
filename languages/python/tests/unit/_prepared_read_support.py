@@ -36,7 +36,7 @@ from parallax.core.internal.read_delivery._row_converter import ReadRowConverter
 from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.temporal_read import Bitemporal, TransactionTimeOnly, temporal_facet_of
 from tests._support.bindings import TEST_BINDING
-from tests._support.document_reads import fold_mapping_rows, folded_names
+from tests._support.document_reads import fold_mapping_rows, selected_names
 from tests._support.sql import compile_projected_read, compile_read
 
 __all__ = [
@@ -151,7 +151,7 @@ def result_row(compiled: CompiledRead, cells: Mapping[str, object]) -> Row:
     ``None``, never a cell left out.
     """
     sql = compiled.statement.sql
-    names = folded_names(sql, compiled.document_reads)
+    names = selected_names(sql)
     assert set(cells) == set(names), (
         f"{sorted(set(names) - set(cells))} unnamed and "
         f"{sorted(set(cells) - set(names))} unselected by {sql!r}"

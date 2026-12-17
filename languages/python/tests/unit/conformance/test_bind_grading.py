@@ -85,7 +85,7 @@ def test_a_declared_float_leaf_refuses_negative_zero_beside_a_json_key() -> None
 def test_a_casting_extraction_types_its_compared_bind() -> None:
     case, sql, binds = _read_statement("m-document-codec-005")
     positions = statement_bind_positions(engine.load_case_metamodel(case), sql, binds)
-    assert positions == {1: FLOAT32}
+    assert positions == {0: FLOAT32}
 
 
 def test_a_text_extraction_leaves_its_compared_bind_untyped() -> None:
@@ -96,7 +96,7 @@ def test_a_text_extraction_leaves_its_compared_bind_untyped() -> None:
 def test_a_nested_casting_extraction_resolves_through_the_occurrence() -> None:
     case, sql, binds = _read_statement("m-value-object-011")
     positions = statement_bind_positions(engine.load_case_metamodel(case), sql, binds)
-    assert positions == {3: FLOAT64}
+    assert positions == {0: FLOAT64}
 
 
 def test_a_document_merge_types_its_object_bind_as_the_shared_document() -> None:
@@ -230,7 +230,7 @@ def test_a_shared_document_is_typed_by_the_owner_its_row_tags() -> None:
     assert details == [STRING, Numeric(18, 2)]
 
 
-_CASH_DETAIL = "cast(jsonb_extract_path_text(p.payload, ?) as numeric) = ?"
+_CASH_DETAIL = "cast(p.payload ->> 'detail' as numeric) = ?"
 
 
 @pytest.mark.parametrize(
@@ -239,19 +239,19 @@ _CASH_DETAIL = "cast(jsonb_extract_path_text(p.payload, ?) as numeric) = ?"
         pytest.param(
             f"p.kind = ? and {_CASH_DETAIL} and exists "
             "(select 1 from px.payment_document q where q.kind = ?)",
-            ["cash", "detail", 25, "card"],
-            {2: Numeric(18, 2)},
+            ["cash", 25, "card"],
+            {1: Numeric(18, 2)},
             id="its-own-scope-tags-the-owner",
         ),
         pytest.param(
             f"{_CASH_DETAIL} and exists (select 1 from px.payment_document q where q.kind = ?)",
-            ["detail", 25, "cash"],
+            [25, "cash"],
             {},
             id="a-nested-scope-tags-another-row",
         ),
         pytest.param(
             f"p.kind = ? or {_CASH_DETAIL}",
-            ["cash", "detail", 25],
+            ["cash", 25],
             {},
             id="a-disjunct-pins-nothing",
         ),

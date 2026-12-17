@@ -234,10 +234,9 @@ class _CannedPort(ConnectsAsItself):
     default — an empty root level short-circuits every child level, which is
     all a run-through proof needs).
 
-    A queued row is LOGICAL — its own members, keyed by column — and is folded
-    into the adjacent presence/value projection the compiled read asked for, so
-    a value-object-bearing entity can be canned here as the document it holds
-    rather than as the widened cell pair its statement selects."""
+    A queued row is LOGICAL — its own members, keyed by column — and each of
+    its document cells is managed as the compiled read asks, so a
+    value-object-bearing entity can be canned here as the document it holds."""
 
     dialect: Dialect = POSTGRES
 
@@ -249,7 +248,7 @@ class _CannedPort(ConnectsAsItself):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -313,7 +312,7 @@ class _ResponseRecordingConnection:
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -383,7 +382,7 @@ class _ReplayPort(_TransactingCannedPort):
         self,
         sql: str,
         binds: Sequence[Bind],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:

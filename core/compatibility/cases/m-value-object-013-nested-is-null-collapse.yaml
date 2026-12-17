@@ -12,10 +12,10 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0 where jsonb_extract_path_text(t0.address, ?, ?) is null
-        mariadb: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0 where json_value(t0.address, ?) is null
+        postgres: select t0.id, t0.name, t0.address from px.customer t0 where t0.address -> 'geo' ->> 'country' is null
+        mariadb: select t0.id, t0.name, t0.address from px.customer t0 where json_value(t0.address, ?) is null
       binds:
-        postgres: [geo, country]
+        postgres: []
         mariadb: ['$.geo.country']
   referenceSql:
     postgres: select id, name from px.customer where address -> 'geo' ->> 'country' is null

@@ -252,16 +252,12 @@ def test_preflight_requires_canonical_document_leaf_statement_binds() -> None:
     case = _case()
     case.then["statements"] = [
         {
-            "sql": {
-                "postgres": (
-                    "select id from px.reading where jsonb_extract_path_text(profile, ?) = ?"
-                )
-            },
-            "binds": ["expires", "2026-1-15"],
+            "sql": {"postgres": "select id from px.reading where profile ->> 'expires' = ?"},
+            "binds": ["2026-1-15"],
         }
     ]
 
-    with pytest.raises(CaseFailure, match=r"then\.statements\[0\]\.binds\[1\].*noncanonical"):
+    with pytest.raises(CaseFailure, match=r"then\.statements\[0\]\.binds\[0\].*noncanonical"):
         preflight_case_literals(case)
 
 
@@ -294,15 +290,14 @@ def test_preflight_requires_canonical_elements_of_an_array_bind() -> None:
             id="negated-column",
         ),
         pytest.param(
-            "select id from px.reading where jsonb_extract_path_text(profile, ?)"
-            " = any(cast(? as text[]))",
-            ["expires", ["2026-01-15"]],
+            "select id from px.reading where profile ->> 'expires' = any(cast(? as text[]))",
+            [["2026-01-15"]],
             id="text-extraction",
         ),
         pytest.param(
-            "select id from px.reading where cast(jsonb_extract_path_text(profile, ?) as bigint)"
+            "select id from px.reading where cast(profile ->> 'count' as bigint)"
             " = any(cast(? as bigint[]))",
-            ["count", [1]],
+            [[1]],
             id="cast-extraction",
         ),
         pytest.param(
@@ -349,16 +344,15 @@ def test_preflight_accepts_an_array_cast_to_the_type_its_operand_compares_in(
             id="modified-decimal",
         ),
         pytest.param(
-            "select id from px.reading where jsonb_extract_path_text(profile, ?)"
-            " = any(cast(? as date[]))",
-            ["expires", ["2026-01-15"]],
+            "select id from px.reading where profile ->> 'expires' = any(cast(? as date[]))",
+            [["2026-01-15"]],
             "text",
             id="text-extraction-cast-to-its-declared-type",
         ),
         pytest.param(
-            "select id from px.reading where cast(jsonb_extract_path_text(profile, ?) as bigint)"
+            "select id from px.reading where cast(profile ->> 'count' as bigint)"
             " = any(cast(? as int[]))",
-            ["count", [1]],
+            [[1]],
             "bigint",
             id="cast-extraction-cast-to-the-column-type",
         ),
@@ -494,11 +488,7 @@ def test_preflight_excludes_untyped_statement_control_binds() -> None:
     case = _case()
     case.then["statements"] = [
         {
-            "sql": {
-                "postgres": (
-                    "select id from px.reading where jsonb_extract_path_text(profile, ?) = ?"
-                )
-            },
+            "sql": {"mariadb": "select id from px.reading where json_value(profile, ?) = ?"},
             "binds": [7, "2026-01-15"],
         }
     ]
@@ -944,10 +934,15 @@ def test_preflight_types_every_write_sequence_path_value_of_a_nested_mutation(
         preflight_case_literals(case)
 
 
-_NODE_EXTRACTIONS = {
-    "postgres": "cast(jsonb_extract_path_text(t0.payload, {paths}) as {cast})",
-    "mariadb": "cast(json_value(t0.payload, ?) as {cast})",
-}
+def _node_extraction(dialect: str, path: tuple[str, ...]) -> str:
+    if dialect == "mariadb":
+        return "json_value(t0.payload, ?)"
+    *reached, last = path
+    return "".join(f" -> '{segment}'" for segment in reached).join(("t0.payload", "")) + (
+        f" ->> '{last}'"
+    )
+
+
 _NODE_FLOAT_CASTS = {
     "postgres": {"float32": "real", "float64": "double precision"},
     "mariadb": {"float32": "float", "float64": "double"},
@@ -958,10 +953,10 @@ def _node_extraction_comparison(
     dialect: str, path: tuple[str, ...], declared: str, value: object
 ) -> Case:
     model = load_model(_COMPATIBILITY_ROOT, "models/materialization-stress-document.yaml")
-    extraction = _NODE_EXTRACTIONS[dialect].format(
-        paths=", ".join("?" for _segment in path), cast=_NODE_FLOAT_CASTS[dialect][declared]
+    extraction = (
+        f"cast({_node_extraction(dialect, path)} as {_NODE_FLOAT_CASTS[dialect][declared]})"
     )
-    path_binds: list[object] = list(path) if dialect == "postgres" else ["$." + ".".join(path)]
+    path_binds: list[object] = [] if dialect == "postgres" else ["$." + ".".join(path)]
     statement = {
         "sql": {dialect: f"select t0.id from px.materialization_node t0 where {extraction} = ?"},
         "binds": {dialect: [*path_binds, value]},
@@ -987,7 +982,7 @@ def test_preflight_refuses_a_negative_float_zero_compared_with_a_document_extrac
     dialect: str, path: tuple[str, ...], declared: str, value: float
 ) -> None:
     preflight_case_literals(_node_extraction_comparison(dialect, path, declared, 0.0))
-    value_index = len(path) if dialect == "postgres" else 1
+    value_index = 0 if dialect == "postgres" else 1
     with pytest.raises(
         CaseFailure,
         match=rf"then\.statements\[0\]\.binds\.{dialect}\[{value_index}\]: .* not canonical",
@@ -1010,35 +1005,35 @@ def _locking_session_statement(case: Case) -> Any:
         (
             "m-storage-layout-020-document-layout-path-predicate-ordering",
             _read_statement,
-            {"postgres": 1, "mariadb": 1},
+            {"postgres": 0, "mariadb": 1},
             "5",
             "int64",
         ),
         (
             "m-inheritance-124-document-layout-tph-sibling-path-reuse",
             _read_statement,
-            {"postgres": 5, "mariadb": 7},
+            {"postgres": 3, "mariadb": 7},
             10,
             r"numeric\(18,2\)",
         ),
         (
             "m-inheritance-127-document-layout-tpcs-nested-narrow-predicate",
             _read_statement,
-            {"postgres": 3, "mariadb": 3},
+            {"postgres": 1, "mariadb": 3},
             "100",
             "int32",
         ),
         (
             "m-concurrency-054-document-layout-tph-partitioned",
             _read_statement,
-            {"postgres": 5, "mariadb": 7},
+            {"postgres": 3, "mariadb": 7},
             10,
             r"numeric\(18,2\)",
         ),
         (
             "m-concurrency-055-document-layout-tph-partitioned-blocks-writer",
             _locking_session_statement,
-            {"postgres": 2, "mariadb": 3},
+            {"postgres": 1, "mariadb": 3},
             10,
             r"numeric\(18,2\)",
         ),
@@ -1057,6 +1052,31 @@ def test_preflight_types_the_extraction_comparison_of_a_corpus_document_predicat
     with pytest.raises(
         CaseFailure, match=rf"binds\.{dialect}\[{value_index[dialect]}\]: .* for {declared}"
     ):
+        preflight_case_literals(case)
+
+
+_CANDIDATE_ACTIVE_AT = {"postgres": r"\[0\]\[0\]\.active", "mariadb": r"\[2\]\.active"}
+
+
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_preflight_types_a_value_object_containment_candidate_by_its_element(
+    dialect: str,
+) -> None:
+    case = _damaged("m-document-codec-013-nested-exists-non-string-candidate")
+    binds = case.then["statements"][0]["binds"][dialect]
+    candidate = binds[0][0] if dialect == "postgres" else binds[2]
+    candidate["active"] = 7
+    with pytest.raises(
+        CaseFailure,
+        match=rf"binds\.{dialect}{_CANDIDATE_ACTIVE_AT[dialect]}: 7 is type-mismatch for boolean",
+    ):
+        preflight_case_literals(case)
+
+
+def test_preflight_types_a_scalar_collection_containment_candidate_as_an_array_of_leaves() -> None:
+    case = _damaged("m-predicate-059-scalar-any-element-equality")
+    case.then["statements"][0]["binds"][0] = [7]
+    with pytest.raises(CaseFailure, match=r"binds\[0\]\[0\]: 7 is type-mismatch for string"):
         preflight_case_literals(case)
 
 
@@ -1159,15 +1179,22 @@ def test_preflight_types_a_sibling_reused_document_path_by_the_statement_tag(
 
 def _payment_detail_read(dialect: str, where: str, binds: list[object]) -> Case:
     extraction = {
-        "postgres": "cast(jsonb_extract_path_text(p.payload, ?) as numeric)",
+        "postgres": "cast(p.payload ->> 'detail' as numeric)",
         "mariadb": "cast(json_value(p.payload, ?) as decimal(18, 2))",
     }[dialect]
-    path = {"postgres": "detail", "mariadb": "$.detail"}[dialect]
     sql = (
         "select p.id from px.payment_document p join px.payment_document q on q.id = p.id where "
         + where.format(detail=f"{extraction} = ?")
     )
-    return _payment_write(dialect, sql, [path if bind == "<path>" else bind for bind in binds])
+    return _payment_write(
+        dialect,
+        sql,
+        [
+            "$.detail" if bind == "<path>" else bind
+            for bind in binds
+            if bind != "<path>" or dialect == "mariadb"
+        ],
+    )
 
 
 _NESTED_KIND = "exists (select 1 from px.payment_document r where r.kind = ?)"
@@ -1179,7 +1206,10 @@ def test_preflight_types_a_shared_document_by_the_tag_its_own_scope_pins(dialect
     preflight_case_literals(
         _payment_detail_read(dialect, where, ["cash", "<path>", "12.50", "card"])
     )
-    with pytest.raises(CaseFailure, match=rf"binds\.{dialect}\[2\]: .* for numeric\(18,2\)"):
+    detail_at = {"postgres": 1, "mariadb": 2}[dialect]
+    with pytest.raises(
+        CaseFailure, match=rf"binds\.{dialect}\[{detail_at}\]: .* for numeric\(18,2\)"
+    ):
         preflight_case_literals(
             _payment_detail_read(dialect, where, ["cash", "<path>", -0.0, "card"])
         )

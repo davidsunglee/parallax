@@ -12,8 +12,8 @@
 #
 # Its inner fields are read / filtered with the m-predicate nested-attribute
 # access form (a dotted path `Customer.address.field` / `Customer.address.geo.…`).
-# Postgres golden SQL lowers that to a `jsonb_extract_path_text` extraction whose
-# path segments are carried as `?` binds.
+# Postgres golden SQL lowers that to a `->`/`->>` extraction whose path segments
+# are literals.
 #
 # Row data lives in the sibling fixtures/customer.yaml; each `address` fixture
 # value is a nested mapping loaded into the structured-document column. Nested

@@ -204,9 +204,7 @@ def test_tpcs_document_single_branch_projects_its_document() -> None:
         narrow_to=_narrow(DOCUMENT_LAYOUT, "Book"),
         result_form="instance",
     )
-    assert compiled.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from px.publication_book t0"
-    )
+    assert compiled.statement.sql == ("select t0.id, t0.payload from px.publication_book t0")
 
 
 def test_tph_disjunctive_branch_predicate_stays_whole_beside_its_tag() -> None:
@@ -257,9 +255,9 @@ def test_tph_top_level_narrow_partitions_before_variant_specific_document_cast()
         in compiled.statement.sql
     )
     assert compiled.statement.sql.endswith(
-        "where cast(jsonb_extract_path_text(p1.payload, ?) as decimal(18, 2)) > ?"
+        "where cast(p1.payload ->> 'detail' as decimal(18, 2)) > ?"
     )
-    assert compiled.statement.binds == ("cash", "detail", Decimal("10.0"))
+    assert compiled.statement.binds == ("cash", Decimal("10.0"))
 
 
 def _heterogeneous_payment_predicate() -> oa.PredicateNode:
@@ -424,20 +422,20 @@ _TICKET_PREDICATE = oa.Or(
 )
 _CARD_BRANCH = (
     "(select * from px.ticket {table} where {table}.kind = ? offset 0) p1 "
-    "where jsonb_extract_path_text(p1.payload, ?) = ? or 1 = 0"
+    "where p1.payload ->> 'detail' = ? or 1 = 0"
 )
 _CASH_BRANCH = (
     "(select * from px.ticket {table} where {table}.kind = ? offset 0) p2 where 1 = 0 or p2.id > ?"
 )
 _TICKET_SQL = {
     "bare": (
-        "select p1.id, p1.kind, not p1.payload is null, p1.payload from "
+        "select p1.id, p1.kind, p1.payload from "
         + _CARD_BRANCH.format(table="t0")
-        + " union all select p2.id, p2.kind, not p2.payload is null, p2.payload from "
+        + " union all select p2.id, p2.kind, p2.payload from "
         + _CASH_BRANCH.format(table="t0")
     ),
     "wrapped": (
-        "select u.id, u.kind, not u.payload is null, u.payload from ("
+        "select u.id, u.kind, u.payload from ("
         "select p1.id, p1.kind, p1.payload from "
         + _CARD_BRANCH.format(table="t0")
         + " union all select p2.id, p2.kind, p2.payload from "
@@ -445,7 +443,7 @@ _TICKET_SQL = {
         + ") u order by u.id asc limit ?"
     ),
     "locking": (
-        "select t0.id, t0.kind, not t0.payload is null, t0.payload from px.ticket t0 join ("
+        "select t0.id, t0.kind, t0.payload from px.ticket t0 join ("
         "select p1.id from "
         + _CARD_BRANCH.format(table="t1")
         + " union all select p2.id from "
@@ -527,7 +525,7 @@ def test_every_partitioned_tph_statement_delivers_the_same_rows(
 ) -> None:
     # The three statement shapes a variant-partitioned read takes carry one
     # result: each outermost select list is folded, converted, and judged
-    # identically, whether the document pair is selected from a branch, through
+    # identically, whether the document cell is selected from a branch, through
     # the derived union, or off the locked base row.
     options: dict[str, Any] = {
         "bare": {},
@@ -546,13 +544,12 @@ def test_every_partitioned_tph_statement_delivers_the_same_rows(
     assert compiled.statement.sql == _TICKET_SQL[shape]
     assert compiled.statement.binds == (
         "card",
-        "detail",
         "visa",
         "cash",
         0,
         *((5,) if shape != "bare" else ()),
     )
-    assert compiled.document_reads == ((2, 3),)
+    assert compiled.document_reads == (2,)
     delivered = deliver(TICKETS, compiled, _TICKET_ROWS)
     assert [(row.entity, row.members, row.issues, row.document) for row in delivered] == (
         _ticket_delivery(form)
@@ -575,14 +572,14 @@ def _ticket_page(*, shared_lock: bool) -> str:
         result_form="instance",
         shared_lock=shared_lock,
     )
-    assert compiled.statement.binds == ("card", "detail", "visa", "cash", 0, 3, 1)
-    assert compiled.document_reads == ((2, 3),)
+    assert compiled.statement.binds == ("card", "visa", "cash", 0, 3, 1)
+    assert compiled.document_reads == (2,)
     return compiled.statement.sql
 
 
 def test_a_partitioned_page_windows_its_wrapped_union() -> None:
     assert _ticket_page(shared_lock=False) == (
-        "select u.id, u.kind, not u.payload is null, u.payload from ("
+        "select u.id, u.kind, u.payload from ("
         "select p1.id, p1.kind, p1.payload from "
         + _CARD_BRANCH.format(table="t0")
         + " union all select p2.id, p2.kind, p2.payload from "
@@ -596,7 +593,7 @@ def test_a_locking_partitioned_page_keeps_its_branches_and_window_inside_the_can
     # the tag-filtered branches and the window both sit inside the candidate
     # relation, and the locking select reads the base row it joins back to.
     assert _ticket_page(shared_lock=True) == (
-        "select t0.id, t0.kind, not t0.payload is null, t0.payload from ("
+        "select t0.id, t0.kind, t0.payload from ("
         "select u.id from (select p1.id, p1.kind, p1.payload from "
         + _CARD_BRANCH.format(table="t0")
         + " union all select p2.id, p2.kind, p2.payload from "
@@ -970,9 +967,7 @@ def test_tph_abstract_instance_form_projects_the_value_object_document_last() ->
         target(meta, "Root"),
         result_form="instance",
     )
-    assert compiled.statement.sql == (
-        "select t0.id, t0.kind, t0.x, not t0.meta is null, t0.meta from px.root_tbl t0"
-    )
+    assert compiled.statement.sql == ("select t0.id, t0.kind, t0.x, t0.meta from px.root_tbl t0")
     tagged, unknown = deliver(
         meta,
         compiled,
@@ -1100,8 +1095,7 @@ def test_a_partially_composed_document_root_read_stays_unpartitioned_and_unfilte
     )
 
     assert compiled.statement.sql == (
-        "select t0.id, t0.kind, t0.leader_id, not t0.payload is null, t0.payload "
-        "from px.beast_document t0"
+        "select t0.id, t0.kind, t0.leader_id, t0.payload from px.beast_document t0"
     )
     (row,) = deliver(
         COMPOSED_DOCUMENT_BEAST,
@@ -1252,9 +1246,9 @@ def test_a_tpcs_union_lands_its_document_tier_under_one_row_key() -> None:
         result_form="instance",
     )
     assert compiled.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload, 'Book' family_variant "
+        "select t0.id, t0.payload, 'Book' family_variant "
         "from px.publication_book t0 union all "
-        "select t0.id, not t0.payload is null, t0.payload, 'Film' family_variant "
+        "select t0.id, t0.payload, 'Film' family_variant "
         "from px.publication_film t0"
     )
     shared = compiled.result_contract.shared_document
@@ -1557,18 +1551,17 @@ def test_a_locking_union_page_windows_its_candidates() -> None:
 
 
 def test_a_locking_union_stream_captures_its_coordinates_from_the_locked_rows() -> None:
-    # The ordering key is document-resident, so its path binds show the text
-    # order: each candidate branch's capture cell, ordering, and bound, then the
-    # candidate relation's cap, then each join-back branch's capture cell. The
-    # document pair is still expanded on the outer select, over the locked row's
-    # single aliased cell.
+    # The ordering key is document-resident, so each candidate branch's capture
+    # cell and ordering, and each join-back branch's capture cell, read it
+    # through the extraction over that branch's Structured Column. The outer
+    # select reads the document through the locked row's single aliased cell.
     compiled = _locked_continuation(
         DOCUMENT_LAYOUT,
         "Publication",
         (oq.OrderKey(attr="parallax.compatibility.Publication.title", direction="desc"),),
         None,
     )
-    title = "jsonb_extract_path_text(t0.payload, ?)"
+    title = "t0.payload ->> 'title'"
     captures = f"{title} parallax_seek_0, t0.id parallax_seek_1"
     by_captures = "order by u.parallax_seek_0 desc, u.parallax_seek_1 asc"
     assert compiled.statement.sql == (
@@ -1577,7 +1570,7 @@ def test_a_locking_union_stream_captures_its_coordinates_from_the_locked_rows() 
         f"t0 order by {title} desc, t0.id asc limit ?) union all ("
         f"select t0.id, t0.payload, 'Film' family_variant, {captures} from px.publication_film "
         f"t0 order by {title} desc, t0.id asc limit ?)) u {by_captures} limit ?) "
-        "select u.id, not u.payload is null, u.payload, u.family_variant, u.parallax_seek_0, "
+        "select u.id, u.payload, u.family_variant, u.parallax_seek_0, "
         "u.parallax_seek_1 from ("
         f"select * from (select t0.id, t0.payload, 'Book' family_variant, {captures} from p "
         "join px.publication_book t0 on p.id = t0.id and p.family_variant = 'Book' for share "
@@ -1585,13 +1578,8 @@ def test_a_locking_union_stream_captures_its_coordinates_from_the_locked_rows() 
         f"{captures} from p join px.publication_film t0 on p.id = t0.id and p.family_variant = "
         f"'Film' for share of t0) p2) u {by_captures}"
     )
-    assert compiled.statement.binds == (
-        *("title", "title", 2) * 2,
-        2,
-        "title",
-        "title",
-    )
-    assert compiled.document_reads == ((1, 2),)
+    assert compiled.statement.binds == (2, 2, 2)
+    assert compiled.document_reads == (1,)
     assert compiled.result_contract.may_repeat_row_keys
 
 
@@ -1755,10 +1743,9 @@ def test_tpcs_tuple_rows_read_branch_values_through_collision_safe_aliases() -> 
 def test_tpcs_union_orders_a_document_resident_key_through_the_union_alias() -> None:
     # Under a Relational Document Layout the ordering key has no Column of its
     # own, so the term is the dialect's extraction over the Structured Column:
-    # each bounded branch orders by its own Table's, binding its path before its
-    # bound, and the wrap by the ONE the union projects, binding its path after
-    # every branch bind and before the cap's. The wrapped branches project the
-    # document as a single aliased cell and the outer select expands the read pair.
+    # each bounded branch orders by its own Table's, and the wrap by the ONE the
+    # union projects. The wrapped branches project the document as a single
+    # aliased cell and the outer select reads it through.
     compiled = compile_read(
         oa.TrueNode(),
         bound_model(DOCUMENT_LAYOUT),
@@ -1768,16 +1755,16 @@ def test_tpcs_union_orders_a_document_resident_key_through_the_union_alias() -> 
         limit=2,
         result_form="instance",
     )
-    branch = "order by jsonb_extract_path_text(t0.payload, ?) desc limit ?"
+    branch = "order by t0.payload ->> 'title' desc limit ?"
     assert compiled.statement.sql == (
-        "select u.id, not u.payload is null, u.payload, u.family_variant from (("
+        "select u.id, u.payload, u.family_variant from (("
         f"select t0.id, t0.payload, 'Book' family_variant from px.publication_book t0 {branch}) "
         "union all ("
         f"select t0.id, t0.payload, 'Film' family_variant from px.publication_film t0 {branch})) "
-        "u order by jsonb_extract_path_text(u.payload, ?) desc limit ?"
+        "u order by u.payload ->> 'title' desc limit ?"
     )
-    assert compiled.statement.binds == ("title", 2, "title", 2, "title", 2)
-    assert compiled.document_reads == ((1, 2),)
+    assert compiled.statement.binds == (2, 2, 2)
+    assert compiled.document_reads == (1,)
 
 
 _WRAPPED_TPCS_ROWS: dict[str, tuple[dict[str, object], ...]] = {
@@ -1863,7 +1850,7 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
     layout: support.Layout, form: Literal["row", "instance"]
 ) -> None:
     # An ordered, limited union selects every result alias through the derived
-    # table and expands each document pair there, so the encoded Bytes cell, the
+    # table and reads each document cell there, so the encoded Bytes cell, the
     # collision-safe sibling aliases, and the variant literal all reach delivery
     # through `u`.
     namespace = f"read.projection.matrix.tpcs.{layout}"
@@ -1877,14 +1864,14 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
         result_form=form,
     )
     outer = {
-        ("columns", "row"): "u.id, u.holder_id, u.digest, u.note, not u.tags is null, u.tags",
+        ("columns", "row"): "u.id, u.holder_id, u.digest, u.note, u.tags",
         ("columns", "instance"): (
-            "u.id, u.holder_id, u.digest, u.note, not u.tags is null, u.tags, "
-            "not u.origin is null, u.origin, not u.parallax_attr_0 is null, u.parallax_attr_0, "
-            "not u.parallax_attr_1 is null, u.parallax_attr_1"
+            "u.id, u.holder_id, u.digest, u.note, u.tags, "
+            "u.origin, u.parallax_attr_0, "
+            "u.parallax_attr_1"
         ),
-        ("document", "row"): "u.id, u.holder_id, not u.payload is null, u.payload",
-        ("document", "instance"): "u.id, u.holder_id, not u.payload is null, u.payload",
+        ("document", "row"): "u.id, u.holder_id, u.payload",
+        ("document", "instance"): "u.id, u.holder_id, u.payload",
     }[layout, form]
     assert compiled.statement.sql.startswith(f"select {outer}, u.family_variant from ((select ")
     assert compiled.statement.sql.endswith(
@@ -1956,7 +1943,7 @@ def test_tpcs_union_projects_a_top_level_occurrence_for_the_instance_form_alone(
     # `m-sql` *Read projection* rule 3: a top-level Value Object occurrence's own
     # `Document` slot reaches an instance-form read and no row-form one. Under
     # `Columns` layout only the concrete that DECLARES the occurrence carries the
-    # Structured Column, so the owning branch projects the document read pair and
+    # Structured Column, so the owning branch projects the document cell and
     # each sibling branch the typed `NULL` placeholder under the same result alias.
     instance = compile_read(
         oa.TrueNode(),
@@ -1965,11 +1952,9 @@ def test_tpcs_union_projects_a_top_level_occurrence_for_the_instance_form_alone(
         target(DOCUMENT, "Document"),
         result_form="instance",
     )
-    assert (
-        "not t0.annotation is null, t0.annotation, 'Memo' family_variant"
-    ) in instance.statement.sql
-    assert instance.statement.sql.count("false, cast(null as jsonb) annotation") == 2
-    assert instance.document_reads == ((7, 8),)
+    assert ("t0.annotation, 'Memo' family_variant") in instance.statement.sql
+    assert instance.statement.sql.count("cast(null as jsonb) annotation") == 2
+    assert instance.document_reads == (7,)
 
     row_form = compile_read(
         oa.TrueNode(), bound_model(DOCUMENT), POSTGRES, target(DOCUMENT, "Document")
@@ -1988,7 +1973,7 @@ _LATEST: dict[TemporalDimension, oq.TemporalSelection] = {
 }
 _SCALARS = "t0.id, t0.from_z, t0.thru_z, t0.in_z, t0.out_z"
 _HOLDING_SCALARS = "t0.id, t0.name, t0.from_z, t0.thru_z, t0.in_z, t0.out_z"
-_PAYLOAD = "not t0.payload is null, t0.payload"
+_PAYLOAD = "t0.payload"
 
 
 def _family_source(strategy: family.Strategy, layout: family.Layout, member: str) -> str:
@@ -2026,13 +2011,8 @@ def _fanned_out(compiled: Any) -> list[str] | None:
 
 
 _WIDENED_SELECTS: dict[tuple[family.Layout, family.Member], str] = {
-    ("columns", "Holding"): (
-        f"{_HOLDING_SCALARS}, not t0.origin is null, t0.origin, not t0.home is null, t0.home, "
-        "not t0.extra is null, t0.extra"
-    ),
-    ("columns", "Vault"): (
-        f"{_SCALARS}, not t0.origin is null, t0.origin, not t0.deposit is null, t0.deposit"
-    ),
+    ("columns", "Holding"): (f"{_HOLDING_SCALARS}, t0.origin, t0.home, t0.extra"),
+    ("columns", "Vault"): (f"{_SCALARS}, t0.origin, t0.deposit"),
     ("columns", "Bare"): _SCALARS,
     ("document", "Holding"): f"{_SCALARS}, {_PAYLOAD}",
     ("document", "Vault"): f"{_SCALARS}, {_PAYLOAD}",

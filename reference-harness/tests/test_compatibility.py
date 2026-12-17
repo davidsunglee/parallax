@@ -39,6 +39,7 @@ from reference_harness._case_execution import CaseExecution
 from reference_harness.case import Case, dialect_executed_cases, discover_cases
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import run_case
+from reference_harness.document_codec import decode_stored
 from reference_harness.providers import available_dialects, mariadb
 from reference_harness.provisioning import provision
 
@@ -306,6 +307,22 @@ def test_lock_waits_reports_a_session_waiting_on_its_peers_row_lock(provider) ->
     assert provider.lock_waits() == 0
 
 
+_STRUCTURED_COLUMN_TYPES = {"postgres": "jsonb", "mariadb": "json"}
+
+
+def test_a_structured_column_reads_sql_null_and_json_null_alike(provider) -> None:
+    provider.reset([("px",)])
+    provider.apply_ddl(
+        [
+            f"create table px.gauge (id bigint primary key, "
+            f"payload {_STRUCTURED_COLUMN_TYPES[provider.dialect]})"
+        ]
+    )
+    provider.execute("insert into px.gauge values (1, null), (2, 'null'), (3, '{\"v\": 1}')")
+    rows = provider.query("select t0.id, t0.payload from px.gauge t0 order by t0.id asc")
+    assert [decode_stored(row["payload"]) for row in rows] == [None, None, {"v": 1}]
+
+
 def test_bound_sql_preserves_literals_and_transaction_scope(provider) -> None:
     provider.reset([("px",)])
     provider.apply_ddl(["create table px.gauge (id bigint primary key, label varchar(64))"])
@@ -404,12 +421,12 @@ def test_quoted_insert_and_amend_columns(provider, column: str, spellings: dict[
 
 _DOCUMENT_RESIDENT = "m-snapshot-read-035-stream-order-document-resident"
 
-# The Document Path spellings the resident case's pages carry, per dialect: one
-# hole per segment on Postgres, one whole JSON path on MariaDB.
+# The `nights` extractions the resident case's pages carry, per dialect: literal
+# segments on Postgres, one whole bound JSON path on MariaDB.
 _RESIDENT_EXTRACTIONS = {
     "postgres": (
-        "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)",
-        "jsonb_extract_path_text(t0.payload, ?)",
+        "cast(t0.payload ->> 'nights' as bigint)",
+        "t0.payload ->> 'nights'",
     ),
     "mariadb": (
         "cast(json_value(t0.payload, ?) as signed)",

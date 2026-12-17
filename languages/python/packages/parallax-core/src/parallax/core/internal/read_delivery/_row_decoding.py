@@ -5,7 +5,6 @@ from typing import cast
 
 from parallax.core.internal.base import (
     InternalError,
-    SqlNull,
     StructuredDocument,
     UnknownFamilyTag,
     inert_scalar,
@@ -151,8 +150,8 @@ def require_arity(contract: ReadResultContract, row: Row) -> None:
         )
 
 
-def _document_read(document_read: object) -> SqlNull | StructuredDocument:
-    if not isinstance(document_read, (SqlNull, StructuredDocument)):
+def _document_read(document_read: object) -> StructuredDocument | None:
+    if document_read is not None and not isinstance(document_read, StructuredDocument):
         raise _not_a_document_read(document_read)
     return document_read
 

@@ -1065,12 +1065,12 @@ def test_a_DOUBLY_negated_null_check_is_refused_on_either_dialect(
 
 # --- a document-resident Continuation Order ----------------------------------
 
-# The Document Path spellings the resident case's pages carry, per dialect: one
-# hole per segment on Postgres, one whole JSON path on MariaDB.
+# The `nights` extractions the resident case's pages carry, per dialect: literal
+# segments on Postgres, one whole bound JSON path on MariaDB.
 _RESIDENT_EXTRACTIONS = {
     "postgres": (
-        "cast(jsonb_extract_path_text(t0.payload, ?) as bigint)",
-        "jsonb_extract_path_text(t0.payload, ?)",
+        "cast(t0.payload ->> 'nights' as bigint)",
+        "t0.payload ->> 'nights'",
     ),
     "mariadb": (
         "cast(json_value(t0.payload, ?) as signed)",
@@ -1081,7 +1081,7 @@ _RESIDENT_EXTRACTIONS = {
 # The same extraction under a target m-dialect does NOT give `nights`, spelled so
 # that it orders the fixture's values exactly as the declared target does.
 _RETARGETED_RESIDENT_CAST = {
-    "postgres": "cast(jsonb_extract_path_text(t0.payload, ?) as decimal(18, 2))",
+    "postgres": "cast(t0.payload ->> 'nights' as decimal(18, 2))",
     "mariadb": "cast(json_value(t0.payload, ?) as decimal(18, 2))",
 }
 
@@ -1186,7 +1186,8 @@ def test_a_resident_comparison_under_ANOTHER_cast_target_is_refused(
 def test_a_resident_page_binding_the_wrong_path_first_is_refused(
     damaged_case: CaseLoader,
 ) -> None:
-    """Which member an extraction reads is a BIND, so the paths are graded as binds.
+    """Which member a MariaDB extraction reads is a BIND, so its paths are graded as
+    binds.
 
     Two resident terms over one Structured Column spell one expression and are
     told apart only by the Document Paths their holes carry, in the order the seek
@@ -1199,12 +1200,27 @@ def test_a_resident_page_binding_the_wrong_path_first_is_refused(
     case = damaged_case(_DOCUMENT_RESIDENT)
     cells = 2
     for entry in _statements(case)[1:]:
-        for dialect, binds in entry["binds"].items():
-            entry["binds"][dialect] = [*binds]
-            entry["binds"][dialect][cells] = binds[cells + 5]
-    reads = ScriptedReads(results=_resident_script())
+        binds = entry["binds"]["mariadb"]
+        entry["binds"]["mariadb"] = [*binds]
+        entry["binds"]["mariadb"][cells] = binds[cells + 5]
+    reads = ScriptedReads("mariadb", results=_resident_script())
 
     with pytest.raises(CaseFailure, match="root binds"):
+        assert_case_read(case, reads)
+
+
+def test_a_resident_page_spelling_the_wrong_path_first_is_refused(
+    damaged_case: CaseLoader,
+) -> None:
+    """A Postgres extraction spells its path in the text, so the seek grades it there."""
+    case = damaged_case(_DOCUMENT_RESIDENT)
+    for entry in _statements(case)[1:]:
+        entry["sql"]["postgres"] = entry["sql"]["postgres"].replace(
+            "where (t0.payload ->> 'destination' < ?", "where (t0.payload ->> 'nights' < ?", 1
+        )
+    reads = ScriptedReads(results=_resident_script())
+
+    with pytest.raises(CaseFailure, match="seeks .*, not "):
         assert_case_read(case, reads)
 
 
@@ -1344,7 +1360,7 @@ def test_a_streamed_position_with_no_concrete_ends_without_a_page_statement(
 
 
 def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order() -> None:
-    coordinate = 'cast(jsonb_extract_path_text(t0."value? from source", ?) as bigint)'
+    coordinate = "cast(t0.\"value? from source\" ->> 'score' as bigint)"
     first = (
         "select encode(t0.id, ?) id_hex, "
         f"{coordinate} parallax_seek_1 from px.account t0 where t0.owner = ? "
@@ -1356,7 +1372,7 @@ def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order()
     binds, types = stream_oracle._continuing_page_binds(
         first,
         arm,
-        ["hex", "score", "Ada", "score"],
+        ["hex", "Ada"],
         stream_oracle.seek.ComposedSeek("id > ?", (b"\x02",), ("bytes",)),
         3,
         dialect="postgres",
@@ -1365,22 +1381,5 @@ def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order()
             "account", (("id_hex", "id"),), ("hex",)
         ),
     )
-    assert binds == [
-        "hex",
-        "score",
-        "hex",
-        "score",
-        "Ada",
-        b"\x02",
-        "score",
-        3,
-        "hex",
-        "score",
-        "Ada",
-        "score",
-        3,
-        "hex",
-        "score",
-        3,
-    ]
-    assert types == [None] * 5 + ["bytes"] + [None] * 10
+    assert binds == ["hex", "hex", "Ada", b"\x02", 3, "hex", "Ada", 3, "hex", 3]
+    assert types == [None] * 3 + ["bytes"] + [None] * 6

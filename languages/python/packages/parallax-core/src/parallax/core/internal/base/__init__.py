@@ -5,7 +5,7 @@ import enum
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Final, Self, TypeGuard, cast, overload
+from typing import Final, TypeGuard, cast, overload
 
 from parallax.core.internal.base._errors import (
     ConflictError,
@@ -72,7 +72,6 @@ __all__ = [
     "INT64",
     "JSON",
     "NEUTRAL_TYPE_MISMATCH",
-    "SQL_NULL",
     "STRING",
     "TIME",
     "TIMESTAMP",
@@ -98,7 +97,6 @@ __all__ = [
     "Numeric",
     "ParallaxError",
     "ScalarConverter",
-    "SqlNull",
     "String",
     "StructuredDocument",
     "TemporalBound",
@@ -266,65 +264,31 @@ type DocumentValue = (
 """A portable JSON data-model value, including bare JSON null."""
 
 
-class SqlNull:
-    """A structured-document result whose SQL column is NULL.
-
-    Sameness is identity: :data:`SQL_NULL` is the one instance, construction
-    answers it rather than making a second, and it stays that one instance
-    through a copy, a deep copy, and a pickle round trip.
-    """
-
-    __slots__ = ()
-    _instance: ClassVar[SqlNull | None] = None
-
-    def __new__(cls) -> SqlNull:
-        if SqlNull._instance is None:
-            SqlNull._instance = super().__new__(cls)
-        return SqlNull._instance
-
-    def __init_subclass__(cls) -> None:
-        raise TypeError("SqlNull admits one instance and therefore no subclass")
-
-    def __repr__(self) -> str:
-        return "SQL_NULL"
-
-    def __copy__(self) -> Self:
-        return self
-
-    def __deepcopy__(self, _memo: dict[int, object]) -> Self:
-        return self
-
-    def __reduce__(self) -> str:
-        return "SQL_NULL"
-
-
-SQL_NULL: Final[SqlNull] = SqlNull()
-
-
 @dataclass(frozen=True, slots=True)
 class StructuredDocument:
-    """A non-SQL-null structured document, including JSON null, crossing the
-    database seam: a read's document cell, or a document bind, which an adapter
-    hands its driver's structured-document binding.
+    """A structured document crossing the database seam: a read's document
+    cell, or a document bind, which an adapter hands its driver's
+    structured-document binding.
 
     Recursively immutable containers remain the same value inside it, and an
     adapter serializes them directly rather than thawing another tree. SQL NULL
-    binds as a bare ``None``, never as this value.
+    binds as a bare ``None``, never as this value, and a read's document cell
+    holding SQL NULL or a whole JSON null arrives as ``None`` too.
     """
 
     document: DocumentValue
 
 
-type DocumentRead = SqlNull | StructuredDocument
-"""The provider-neutral structured-document read transport."""
+type DocumentRead = StructuredDocument | None
+"""The provider-neutral structured-document read transport; ``None`` is no document."""
 
-type DocumentReadOrdinals = tuple[int, int]
-"""Adjacent zero-based ``(presence, document)`` projection ordinals."""
+type DocumentReadOrdinals = int
+"""The zero-based projection ordinal of one structured-document cell."""
 
 
 def unwrap_document_read(value: DocumentRead) -> DocumentValue | None:
-    """Return a document carrier's payload, mapping SQL NULL to ``None``."""
-    return None if isinstance(value, SqlNull) else value.document
+    """Return a document carrier's payload, ``None`` where there is no document."""
+    return None if value is None else value.document
 
 
 def is_document_value(value: object) -> TypeGuard[DocumentValue]:

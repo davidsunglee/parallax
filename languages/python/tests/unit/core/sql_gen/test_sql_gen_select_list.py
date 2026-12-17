@@ -67,8 +67,8 @@ def _documents() -> tuple[TpcsUnionBranchColumn, TpcsUnionBranchColumn]:
     )
 
 
-def _branch(*, document_pairs: bool) -> SelectListBuilder:
-    branch = SelectListBuilder(POSTGRES, document_pairs=document_pairs)
+def _branch() -> SelectListBuilder:
+    branch = SelectListBuilder(POSTGRES)
     for column in _documents():
         branch.emit_branch(column, table_alias="t0")
     branch.emit_variant("First")
@@ -76,30 +76,18 @@ def _branch(*, document_pairs: bool) -> SelectListBuilder:
 
 
 def test_union_document_branches_alias_owned_cells_and_type_absent_cells() -> None:
-    branch = _branch(document_pairs=True)
-    assert branch.sql == (
-        "not t0.first_payload is null, t0.first_payload payload, false, "
-        "cast(null as jsonb) other_payload, 'First' family_variant"
-    )
-    assert branch.binds == ()
-    assert branch.document_reads == ((0, 1), (2, 3))
-
-
-def test_union_document_branches_omit_the_presence_cell_under_a_wrapped_union() -> None:
-    # A presence cell carries no result alias, so it cannot be addressed from
-    # outside a derived table; a wrapped union leaves the document slot a single
-    # aliased cell per branch and the outer select expands the pair.
-    branch = _branch(document_pairs=False)
+    branch = _branch()
     assert branch.sql == (
         "t0.first_payload payload, cast(null as jsonb) other_payload, 'First' family_variant"
     )
-    assert branch.document_reads == ()
-    outer = branch.select_through("u")
-    assert outer.sql == (
-        "not u.payload is null, u.payload, not u.other_payload is null, u.other_payload, "
-        "u.family_variant"
-    )
-    assert outer.document_reads == ((0, 1), (2, 3))
+    assert branch.binds == ()
+    assert branch.document_reads == (0, 1)
+
+
+def test_a_wrapped_union_selects_each_document_cell_through_its_alias() -> None:
+    outer = _branch().select_through("u")
+    assert outer.sql == "u.payload, u.other_payload, u.family_variant"
+    assert outer.document_reads == (0, 1)
 
 
 def test_two_lists_disagreeing_on_their_cells_are_refused() -> None:

@@ -177,10 +177,8 @@ def test_instance_form_projects_value_object_document_last() -> None:
         target(CUSTOMER, "Customer"),
         result_form="instance",
     )
-    assert instance.statement.sql == (
-        "select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0"
-    )
-    assert instance.document_reads == ((2, 3),)
+    assert instance.statement.sql == ("select t0.id, t0.name, t0.address from px.customer t0")
+    assert instance.document_reads == (2,)
     # Row-form omits slot 4 — the scalars alone.
     row = compile_read(oa.TrueNode(), bound_model(CUSTOMER), POSTGRES, target(CUSTOMER, "Customer"))
     assert row.statement.sql == "select t0.id, t0.name from px.customer t0"
@@ -867,9 +865,7 @@ def test_a_record_free_model_compiles_the_same_reads() -> None:
     instance = compile_read(
         oa.TrueNode(), bound_model(model), POSTGRES, account, result_form="instance"
     )
-    assert instance.statement.sql.endswith(
-        "t0.opened_on, not t0.contact_doc is null, t0.contact_doc from px.account t0"
-    )
+    assert instance.statement.sql.endswith("t0.opened_on, t0.contact_doc from px.account t0")
 
 
 def test_a_record_free_model_lowers_navigation_and_value_object_paths() -> None:
@@ -901,8 +897,8 @@ def test_a_record_free_model_lowers_navigation_and_value_object_paths() -> None:
         POSTGRES,
         account,
     )
-    assert nested.statement.sql.endswith("where jsonb_extract_path_text(t0.contact_doc, ?, ?) = ?")
-    assert nested.statement.binds == ("address", "city", "Oslo")
+    assert nested.statement.sql.endswith("where t0.contact_doc -> 'address' ->> 'city' = ?")
+    assert nested.statement.binds == ("Oslo",)
 
 
 # --------------------------------------------------------------------------- #
@@ -1076,7 +1072,7 @@ def test_a_deferred_root_renders_the_current_operands_as_direct_compilation_bind
     assert [type(bind) for bind in rendered.statement.binds] == [
         type(bind) for bind in concrete.statement.binds
     ]
-    assert rendered.statement.binds == ("displayName", "Bo", "score", 7, "note", "P\\%q%", "\\")
+    assert rendered.statement.binds == ("Bo", 7, "P\\%q%", "\\")
     assert rendered.statement.typed_bind_spans is template.compiled.statement.typed_bind_spans
 
 
@@ -1085,7 +1081,7 @@ def test_direct_compilation_of_a_sourced_query_binds_its_operands_concretely() -
 
     statement = compile_nonempty_read(sourced, _TRAVELERS, POSTGRES).statement
 
-    assert statement.binds == ("displayName", "Ada", "score", 1, "note", "ab%")
+    assert statement.binds == ("Ada", 1, "ab%")
     assert statement.execution_value_positions() == ()
 
 

@@ -20,13 +20,12 @@ merely to infer a count. Row-producing DML such as a grouped effect uses
 and close the native result before returning. Translate failures as for
 other statements.
 
-A selected structured document crosses as one managed `DocumentRead`.
-Use the SQL presence cell projected by `m-sql`, never a driver null
-sentinel or raw document value. Omit that cell from the result.
-A non-boolean presence cell violates the implementation contract.
+A selected structured document crosses as one managed `DocumentRead` in its
+own cell (`m-core`). The compiled statement names the cells that hold documents,
+so the adapter needs no SQL presence signal and interprets no model shape.
 
-Every returned row is **positional**, with one managed cell in the statement's
-select-list order after each document pair has been folded. Column names
+Every returned row is **positional**, with one managed cell per projected
+expression in the statement's select-list order. Column names
 and driver row mappings do not cross the port. The compiled statement owns the
 corresponding result keys; a name-keyed consumer MAY expose a Mapping view over
 those keys and the positional row, but MUST NOT construct a dictionary per row.
@@ -54,7 +53,7 @@ text spellings for the cast to type on the server. Ownership of the element
 sequence passes to the statement; the caller does not mutate it afterwards.
 
 `executePipeline` takes an ordered sequence of independent row-returning
-statements, each carrying its own SQL, binds, and document pairs, and returns
+statements, each carrying its own SQL, binds, and document cells, and returns
 one row batch per statement in the same order. A conforming implementation sends
 the sequence in one transport round trip. The statements share no result state:
 each is fetched through its own cursor/result handle, and one statement's rows
@@ -678,7 +677,7 @@ equality except for explicit case tolerances (`m-case-format`).
 grader result cell. The compiled row transform consumes it to preserve or
 classify the document carrier before ordinary row/graph serialization. A harness
 that observes a logical row therefore renders the classified logical member, not
-the `DocumentRead` tag or its SQL presence discriminator.
+the `DocumentRead` tag.
 
 ## Deployable packaging contract
 

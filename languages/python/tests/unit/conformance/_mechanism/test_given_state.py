@@ -56,7 +56,7 @@ class _CorruptionPort:
         self,
         sql: str,
         binds: Sequence[object],
-        document_reads: Sequence[tuple[int, int]] = (),
+        document_reads: Sequence[int] = (),
         *,
         read_only: bool = False,
     ) -> list[Row]:
@@ -213,7 +213,7 @@ def test_given_corrupt_reports_how_many_rows_its_key_answered_with() -> None:
             self,
             sql: str,
             binds: Sequence[object],
-            document_reads: Sequence[tuple[int, int]] = (),
+            document_reads: Sequence[int] = (),
             *,
             read_only: bool = False,
         ) -> list[Row]:

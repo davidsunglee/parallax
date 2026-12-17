@@ -25,12 +25,12 @@ when:
   stream: { batchSize: 1 }
 then:
   statements:
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [day, day, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [day, day, "0000-13-99", day, day, "0000-13-99", 102, day, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [day, day, "2026-01-15", day, day, "2026-01-15", 101, day, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'day' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 order by t0.coordinates ->> 'day' asc, t0.id asc limit ?" }
+      binds: { postgres: [2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'day' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where (t0.coordinates ->> 'day' > ? or t0.coordinates ->> 'day' is null or (t0.coordinates ->> 'day' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'day' asc, t0.id asc limit ?" }
+      binds: { postgres: ["0000-13-99", "0000-13-99", 102, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'day' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where (t0.coordinates ->> 'day' > ? or t0.coordinates ->> 'day' is null or (t0.coordinates ->> 'day' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'day' asc, t0.id asc limit ?" }
+      binds: { postgres: ["2026-01-15", "2026-01-15", 101, 2] }
   graph:
     StreamCoordinate:
       - null

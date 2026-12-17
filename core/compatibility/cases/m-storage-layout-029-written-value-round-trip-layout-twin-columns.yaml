@@ -107,8 +107,8 @@ when:
       note: read the four written rows back — each one publishes exactly the value its own write composed
       statements:
         - sql:
-            postgres: select t0.id, t0.label, not t0.spec is null, t0.spec, not t0.marks is null, t0.marks from px.write_twin t0 where t0.id > ? order by t0.id asc
-            mariadb: select t0.id, t0.label, not t0.spec is null, t0.spec, not t0.marks is null, t0.marks from px.write_twin t0 where t0.id > ? order by t0.id asc
+            postgres: select t0.id, t0.label, t0.spec, t0.marks from px.write_twin t0 where t0.id > ? order by t0.id asc
+            mariadb: select t0.id, t0.label, t0.spec, t0.marks from px.write_twin t0 where t0.id > ? order by t0.id asc
           binds: [9]
       expectRows:
         - id: 10

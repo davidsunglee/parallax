@@ -40,6 +40,7 @@ from parallax.core.internal.sql_gen._context import (
     EXPANDING_PLACEHOLDER,
     PAGE_WINDOW,
     SQL_GENERATION_FAILED,
+    ContainmentCandidateForm,
     ExecutionValuePositions,
     GatheredKeysForm,
     LoweredStatement,
@@ -255,7 +256,12 @@ def _execution_values(
                 while ordinal < wanted:
                     operand = next(operands)
                     ordinal += 1
-                yield group, _prepared_operand(group.form, operand)
+                if isinstance(group.form, ContainmentCandidateForm):
+                    rest = tuple(next(operands) for _ in group.form.leaves[1:])
+                    ordinal += len(rest)
+                    yield group, _prepared_operand(group.form, (operand, *rest))
+                else:
+                    yield group, _prepared_operand(group.form, operand)
             case _:
                 yield group, _execution_value(group, keys, query)
 
@@ -1007,10 +1013,8 @@ def _agreed(first: _SelectListBuilder | None, branch: _SelectListBuilder) -> _Se
     return first
 
 
-def _select_list(
-    plan: _SingleTableReadPlan, dialect: Dialect, alias: str, *, document_pairs: bool = True
-) -> _SelectListBuilder:
-    select_list = _SelectListBuilder(dialect, document_pairs=document_pairs)
+def _select_list(plan: _SingleTableReadPlan, dialect: Dialect, alias: str) -> _SelectListBuilder:
+    select_list = _SelectListBuilder(dialect)
     for column in plan.columns:
         select_list.emit(column, table_alias=alias)
     return select_list
@@ -1139,9 +1143,7 @@ def _render_tph_partitioned_read(
                 dialect.qualified(branch_scope.alias, column) for column in key_columns
             )
         else:
-            selected = _select_list(
-                plan, dialect, branch_scope.alias, document_pairs=not terms and limit is None
-            )
+            selected = _select_list(plan, dialect, branch_scope.alias)
             branch_list = _agreed(branch_list, selected)
             branch_ctx.bind_structural_all(selected.binds)
             projection = selected.sql
@@ -1338,7 +1340,6 @@ class _TpcsUnion:
             self._branch(
                 index,
                 branch,
-                wrapped=wrapped,
                 bounded=capped,
                 null_tail=tail,
                 lock=lock,
@@ -1388,7 +1389,6 @@ class _TpcsUnion:
         index: int,
         branch: _TpcsUnionBranchPlan,
         *,
-        wrapped: bool,
         bounded: bool,
         null_tail: bool,
         lock: bool,
@@ -1412,7 +1412,7 @@ class _TpcsUnion:
         scope = _EntityRowScope(
             ctx, self.query.entity, _table_layout(self.storage, self.facet, branch.identity)
         )
-        select_list = _SelectListBuilder(dialect, document_pairs=not wrapped)
+        select_list = _SelectListBuilder(dialect)
         for column in branch.columns:
             select_list.emit_branch(column, table_alias=scope.alias)
         select_list.emit_variant(branch.variant)

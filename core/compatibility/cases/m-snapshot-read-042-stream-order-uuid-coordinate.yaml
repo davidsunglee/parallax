@@ -21,10 +21,10 @@ when:
   stream: { batchSize: 1 }
 then:
   statements:
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [token, token, "00000000-0000-4000-8000-0000000000ab", token, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? and (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [token, token, "00000000-0000-4000-8000-0000000000ab", token, "00000000-0000-4000-8000-0000000000ab", token, token, "00000000-0000-4000-8000-0000000000ab", 101, token, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'token' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'token' = ? order by t0.coordinates ->> 'token' asc, t0.id asc limit ?" }
+      binds: { postgres: ["00000000-0000-4000-8000-0000000000ab", 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'token' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'token' = ? and (t0.coordinates ->> 'token' > ? or t0.coordinates ->> 'token' is null or (t0.coordinates ->> 'token' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'token' asc, t0.id asc limit ?" }
+      binds: { postgres: ["00000000-0000-4000-8000-0000000000ab", "00000000-0000-4000-8000-0000000000ab", "00000000-0000-4000-8000-0000000000ab", 101, 2] }
   referenceSql: { postgres: "select id, coordinates ->> 'token' as token from px.stream_coordinate where coordinates ->> 'token' = '00000000-0000-4000-8000-0000000000ab'" }
   graph:
     StreamCoordinate:

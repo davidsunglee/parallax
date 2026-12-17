@@ -34,7 +34,7 @@ import pytest
 
 from parallax.conformance import models
 from parallax.core.internal import predicate as oa
-from parallax.core.internal.base import SQL_NULL, DocumentValue, InternalError, StructuredDocument
+from parallax.core.internal.base import DocumentValue, InternalError, StructuredDocument
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.metamodel import Metamodel
@@ -50,7 +50,7 @@ from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED
 from parallax.core.internal.temporal_read import Pin
 from tests._support.bindings import TEST_BINDING, bound_model
-from tests._support.document_reads import folded_names
+from tests._support.document_reads import selected_names
 from tests._support.errors import raises_code
 from tests._support.sql import compile_read
 from tests.unit._document_layout_support import columns_model, document_model, entity
@@ -303,9 +303,7 @@ def test_an_occurrence_column_requires_a_folded_document_read() -> None:
         result_form="instance",
     )
     folded = list(result_row(compiled, {**_COLUMNS_ROW, "address": None}))
-    folded[folded_names(compiled.statement.sql, compiled.document_reads).index("address")] = {
-        "city": "Oslo"
-    }
+    folded[selected_names(compiled.statement.sql).index("address")] = {"city": "Oslo"}
     prepared = bind(
         CatalogedModel(_TWIN_COLUMNS, TEST_BINDING), compiled.result_contract, compiled.projection
     )
@@ -353,7 +351,7 @@ _BO_ONLY: Mapping[str, object] = {
             ["stored-data-leaf-undecodable"],
             id="undecodable",
         ),
-        pytest.param(SQL_NULL, {**_BO_ONLY, "displayName": None}, [], id="sql-null-document"),
+        pytest.param(None, {**_BO_ONLY, "displayName": None}, [], id="sql-null-document"),
     ],
 )
 def test_a_document_row_classifies_each_member_by_what_its_document_holds(
@@ -368,7 +366,7 @@ def test_a_document_row_classifies_each_member_by_what_its_document_holds(
 
 
 def test_an_sql_null_entity_document_converts_each_member_to_null() -> None:
-    node = _converted(_TWIN_DOCUMENT, "Person", {"id": 1, "payload": SQL_NULL})
+    node = _converted(_TWIN_DOCUMENT, "Person", {"id": 1, "payload": None})
     members = _members(node)
     assert (members["displayName"], members["score"], members["joinedOn"]) == (None, None, None)
     assert node.issues == ()

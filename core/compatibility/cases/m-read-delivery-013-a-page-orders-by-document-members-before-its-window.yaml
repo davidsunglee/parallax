@@ -15,10 +15,10 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from px.trip t0 order by jsonb_extract_path_text(t0.payload, ?) desc nulls last, cast(jsonb_extract_path_text(t0.payload, ?) as bigint) desc nulls last, t0.id asc limit ? offset ?
-        mariadb: select t0.id, t0.traveler_id, not t0.payload is null, t0.payload from px.trip t0 order by json_value(t0.payload, ?) desc, cast(json_value(t0.payload, ?) as signed) desc, t0.id asc limit ? offset ?
+        postgres: select t0.id, t0.traveler_id, t0.payload from px.trip t0 order by t0.payload ->> 'destination' desc nulls last, cast(t0.payload ->> 'nights' as bigint) desc nulls last, t0.id asc limit ? offset ?
+        mariadb: select t0.id, t0.traveler_id, t0.payload from px.trip t0 order by json_value(t0.payload, ?) desc, cast(json_value(t0.payload, ?) as signed) desc, t0.id asc limit ? offset ?
       binds:
-        postgres: [destination, nights, 2, 1]
+        postgres: [2, 1]
         mariadb: ['$.destination', '$.nights', 2, 1]
   referenceSql:
     postgres: select id, traveler_id, payload ->> 'destination' as destination, cast(payload ->> 'nights' as integer) as nights from px.trip order by payload ->> 'destination' desc nulls last, cast(payload ->> 'nights' as integer) desc nulls last, id

@@ -355,18 +355,19 @@ class _Statement:
             # continuation coordinates), so only a casting one binds a declared value.
             return None
         extraction = _unwrapped(operand.this)
-        arguments = (
-            extraction.expressions
-            if isinstance(extraction, exp.Anonymous)
-            and extraction.name.lower() == "jsonb_extract_path_text"
-            else []
-        )
-        if not arguments or not isinstance(arguments[0], exp.Column):
+        if not isinstance(extraction, exp.JSONExtractScalar):
             return None
-        path = [self._bound_text(argument) for argument in arguments[1:]]
-        if not path or None in path:
+        path: list[str] = []
+        document: exp.Expr = extraction
+        while isinstance(document, (exp.JSONExtract, exp.JSONExtractScalar)):
+            keys = document.expression.expressions[1:]
+            if not all(isinstance(key, exp.JSONPathKey) for key in keys):
+                return None
+            path[:0] = [str(key.this) for key in keys]
+            document = document.this
+        if not path or not isinstance(document, exp.Column):
             return None
-        leaf = _at_path(self._column_position(arguments[0]), cast("list[str]", path))
+        leaf = _at_path(self._column_position(document), path)
         return None if isinstance(leaf, (Document, Elements)) else leaf
 
     def _inserted(self, tree: exp.Insert) -> dict[int, BindPosition]:
@@ -564,11 +565,6 @@ class _Statement:
 
     def _bound(self, index: int) -> object:
         return self._binds[index] if index < len(self._binds) else None
-
-    def _bound_text(self, expression: exp.Expr) -> str | None:
-        index = _bare_bind(expression)
-        value = None if index is None else self._bound(index)
-        return value if isinstance(value, str) else None
 
 
 def _column_arrays(source: exp.Expr | None) -> list[exp.Expr] | None:

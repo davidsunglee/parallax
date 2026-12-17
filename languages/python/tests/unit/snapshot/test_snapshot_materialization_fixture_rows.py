@@ -3,10 +3,10 @@ from __future__ import annotations
 import pytest
 
 from parallax.core._execution._publication import read_projection
-from parallax.core.internal.base import SQL_NULL, StructuredDocument
+from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.execution import prepare_model
 from tests._support.bindings import TEST_BINDING
-from tests._support.document_reads import folded_names
+from tests._support.document_reads import selected_names
 from tests.unit._snapshot_materialization_support import (
     LAYOUTS,
     Layout,
@@ -52,9 +52,7 @@ def _first_rows(layout: Layout) -> tuple[tuple[tuple[str, ...], tuple[object, ..
     reads = compiled_levels(layout, plan)
     positional = rows_per_level(layout, model, plan, reads)
     return tuple(
-        None
-        if read is None
-        else (folded_names(read.statement.sql, read.document_reads), level_rows[0])
+        None if read is None else (selected_names(read.statement.sql), level_rows[0])
         for read, level_rows in zip(reads, positional, strict=True)
     )
 
@@ -62,7 +60,7 @@ def _first_rows(layout: Layout) -> tuple[tuple[tuple[str, ...], tuple[object, ..
 # The stress fixtures author only Owner id/name/favoriteId and Node
 # id/ownerId/label/tags. Driver rows must preserve those values and omissions
 # under each physical layout, in the compiled select-list order: Columns exposes
-# the unauthored nullable scalars as nulls, the encoded primary tag as SQL_NULL,
+# the unauthored nullable scalars as nulls, the encoded primary tag as None,
 # and the empty tags in their own document column, while Document puts only the
 # authored document-resident members in payload. This distinguishes catalog row
 # ownership from a helper that fills omitted members locally.
@@ -77,7 +75,7 @@ def test_materialization_driver_rows_preserve_the_sparse_fixture_payload() -> No
             1000,
             "node-0-0",
             *([None] * _UNAUTHORED_SCALARS),
-            SQL_NULL,
+            None,
             StructuredDocument([]),
         ),
     )

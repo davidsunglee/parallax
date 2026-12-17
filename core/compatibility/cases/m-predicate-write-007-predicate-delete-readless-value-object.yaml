@@ -15,8 +15,8 @@ when:
       expectAffectedRows: 1
       statements:
         - sql:
-            postgres: delete from px.customer where jsonb_extract_path_text(address, ?) = ?
-          binds: [city, Boston]
+            postgres: delete from px.customer where address ->> 'city' = ?
+          binds: [Boston]
     - objectQuery:
         target: parallax.compatibility.Customer
         predicate:
@@ -26,8 +26,8 @@ when:
       databaseCalls: 1
       statements:
         - sql:
-            postgres: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0 where jsonb_extract_path_text(t0.address, ?) = ?
-          binds: [city, Boston]
+            postgres: select t0.id, t0.name, t0.address from px.customer t0 where t0.address ->> 'city' = ?
+          binds: [Boston]
       referenceSql: select id, name, address from px.customer where address ->> 'city' = 'Boston'
       expectRows: []
 then:

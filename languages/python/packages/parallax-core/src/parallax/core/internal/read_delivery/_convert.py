@@ -6,11 +6,9 @@ from operator import itemgetter
 from typing import Final, cast
 
 from parallax.core.internal.base import (
-    SQL_NULL,
     Bytes,
     DocumentValue,
     NeutralType,
-    SqlNull,
     StructuredDocument,
     UnknownFamilyTag,
     UsageError,
@@ -494,8 +492,8 @@ def _pending_occurrences(
     members: list[object] | None,
 ) -> list[object] | None:
     """Each Value Object occurrence of a whole read's row an Attribute-only
-    judgment leaves, as the input its own classification takes, SQL null and a
-    present JSON null kept apart and the contents unexamined: its location in
+    judgment leaves, as the input its own classification takes, an absent
+    member and a present JSON null kept apart and the contents unexamined: its location in
     the shared Structured Column tagged as the codec tags it, or the Document
     Read its own Column already is."""
     for position in range(mapping.layout.attribute_count, len(values)):
@@ -543,16 +541,12 @@ def occurrence_completer(
     return complete
 
 
-def _occurrence_input(raw: object) -> SqlNull | StructuredDocument:
+def _occurrence_input(raw: object) -> StructuredDocument | None:
     """The input an occurrence stored in a Column of its own is classified
-    from: the driver's ``None`` is SQL null."""
-    return (
-        raw
-        if isinstance(raw, (SqlNull, StructuredDocument))
-        else SQL_NULL
-        if raw is None
-        else StructuredDocument(cast("DocumentValue", raw))
-    )
+    from: ``None`` is no document."""
+    if raw is None or isinstance(raw, StructuredDocument):
+        return raw
+    return StructuredDocument(cast("DocumentValue", raw))
 
 
 def _occurrence(raw: object, plan: MemberDecodePlan) -> tuple[object, tuple[DocumentFinding, ...]]:

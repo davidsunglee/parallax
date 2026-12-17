@@ -16,7 +16,6 @@ import pytest
 
 from parallax.core import ONE_TO_MANY, Attr, Bitemporal, DomainModel, Entity, Int32, Rel, attr, rel
 from parallax.core._execution._unit_work.evidence import ReadEvidence
-from parallax.core.internal.base import SQL_NULL
 from parallax.core.internal.read_delivery._page import PageSchedule, page_rows
 from parallax.snapshot._publication._graph_view import GraphView
 from tests._support.tpcs_inverse_models import INVERSE_MODEL, LINK_ROW
@@ -331,7 +330,7 @@ def test_a_keyless_root_is_classified_and_its_neighbours_still_share(
     fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
     roots = _orders_reaching_one_item(fixture)
     if keyless:
-        row = encoded_identity_read().record_row((None, None, SQL_NULL), fixture.builder, source=0)
+        row = encoded_identity_read().record_row((None, None, None), fixture.builder, source=0)
         roots = (*roots, row[0])
 
     assert _resolved(fixture, *roots)[0] == invalid

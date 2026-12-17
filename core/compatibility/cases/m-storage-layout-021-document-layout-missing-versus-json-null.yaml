@@ -12,10 +12,10 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, not t0.payload is null, t0.payload from px.traveler t0 where jsonb_extract_path_text(t0.payload, ?) is null
-        mariadb: select t0.id, not t0.payload is null, t0.payload from px.traveler t0 where json_value(t0.payload, ?) is null
+        postgres: select t0.id, t0.payload from px.traveler t0 where t0.payload ->> 'note' is null
+        mariadb: select t0.id, t0.payload from px.traveler t0 where json_value(t0.payload, ?) is null
       binds:
-        postgres: [note]
+        postgres: []
         mariadb: ['$.note']
   referenceSql:
     postgres: select id, payload ->> 'displayName' as display_name, cast(payload ->> 'score' as bigint) as score, payload ->> 'joinedOn' as joined_on, payload ->> 'note' as note from px.traveler where payload ->> 'note' is null

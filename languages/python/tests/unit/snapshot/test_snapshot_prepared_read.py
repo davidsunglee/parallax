@@ -46,13 +46,7 @@ import pytest
 from parallax.core import ONE_TO_MANY, Attr, DomainModel, Entity, Rel, ValueObject, attr, rel
 from parallax.core.internal import predicate as oa
 from parallax.core.internal import read_planning
-from parallax.core.internal.base import (
-    INFINITY,
-    SQL_NULL,
-    DocumentValue,
-    StructuredDocument,
-    UsageError,
-)
+from parallax.core.internal.base import INFINITY, DocumentValue, StructuredDocument, UsageError
 from parallax.core.internal.db_port import Row
 from parallax.core.internal.dialect import POSTGRES, scalar_result
 from parallax.core.internal.entity._layout import CatalogedModel, EntityLayout
@@ -103,7 +97,7 @@ from parallax.descriptor._records import ValueObject as DescriptorValueObject
 from parallax.snapshot._publication._graph_view import GraphView
 from parallax.snapshot._publication._root_publication import publication_issue, publish_roots
 from tests._support.bindings import TEST_BINDING, bound_model
-from tests._support.document_reads import folded_names
+from tests._support.document_reads import selected_names
 from tests._support.errors import raises_code
 from tests._support.sql import compile_nonempty_read as compile_entity_query
 from tests._support.sql import compile_read
@@ -553,7 +547,7 @@ def test_encoded_identity_is_decoded_before_logical_key_formation(
 ) -> None:
     builder = PageBuilder(ViewSchema.of())
     index, _resolved, _document = encoded_identity_read().record_row(
-        (raw, None, SQL_NULL), builder, source=ROOT_LEVEL
+        (raw, None, None), builder, source=ROOT_LEVEL
     )
     claimed = builder.finish((index,), Pin())
     stored_key = page_rows(claimed).keys[index]
@@ -674,7 +668,7 @@ def test_sql_null_in_a_nullable_encoded_column_bypasses_wire_decoding() -> None:
     [
         pytest.param(frozenset({"berth"}), {}, id="the-column-is-not-selected"),
         pytest.param("all", {"decks": None}, id="the-column-is-null-padding"),
-        pytest.param("all", {"decks": SQL_NULL}, id="the-column-is-a-sql-null-document"),
+        pytest.param("all", {"decks": None}, id="the-column-is-a-sql-null-document"),
     ],
 )
 def test_a_sibling_occurrence_does_not_enter_the_concrete_entity_state(
@@ -800,7 +794,7 @@ def _narrowed_matrix_row(layout: projection_support.Layout, concrete: str) -> di
     # The narrowed statement projects `Left`'s Column alone, which a sibling's
     # row leaves null.
     spot = StructuredDocument({"city": "Rome"})
-    home = spot if concrete == "Left" else SQL_NULL
+    home = spot if concrete == "Left" else None
     return {
         "id": 1,
         "kind": concrete.lower(),
@@ -1359,7 +1353,7 @@ def _holding(**cells: object) -> dict[str, object]:
         "holder_id": 101,
         "digest_hex": "d101",
         "custodian_id": 201,
-        "terms": SQL_NULL,
+        "terms": None,
         **cells,
     }
 
@@ -1444,7 +1438,7 @@ def test_payload_findings_keep_their_attribute_positions_after_native_routing() 
     ]
     assert refusal is root.issues[0][0]
 
-    without_document, refusal = _consumed({**failing, "terms": SQL_NULL})
+    without_document, refusal = _consumed({**failing, "terms": None})
     assert [member for _code, member, _path, _value in _diagnoses(without_document)] == [
         _DIGEST,
     ]
@@ -1579,7 +1573,7 @@ def _host_checked_payload_cells(layout: Layout, owners: int) -> int:
     for compiled, level_rows in zip(reads, rows, strict=True):
         if compiled is None:
             continue
-        names = folded_names(compiled.statement.sql, compiled.document_reads)
+        names = selected_names(compiled.statement.sql)
         for driver in level_rows:
             resolved, _unknown, _document = row_identity(compiled.result_contract, driver)
             entity_layout = model.layouts.entity(resolved)

@@ -26,7 +26,6 @@ from typing import Any, cast
 import pytest
 
 from parallax.conformance import class_models, models
-from parallax.core.internal.base import SQL_NULL
 from parallax.core.internal.database_binding import DatabaseBinding
 from parallax.core.internal.entity._layout import (
     CatalogedModel,
@@ -63,7 +62,7 @@ from parallax.core.internal.read_planning import RelationshipViewKey
 from parallax.core.internal.relationship import relationship_facet_of
 from parallax.core.internal.temporal_read import Pin
 from tests._support.bindings import TEST_BINDING, corpus_binding
-from tests._support.document_reads import folded_names
+from tests._support.document_reads import selected_names
 from tests._support.fake_metadata import with_facet
 from tests.unit._corpus_model_support import corpus, formed, target
 from tests.unit._corpus_model_support import model as corpus_model
@@ -414,14 +413,12 @@ def _claimed(
     compiled = compiled_read(model, identity, binding)
     shared = compiled.result_contract.shared_document
     row = tuple(
-        SQL_NULL
+        None
         if shared is not None and key == shared.column
         else f"{seed + position:04x}"
         if key.endswith("_hex")
         else seed + position
-        for position, key in enumerate(
-            folded_names(compiled.statement.sql, compiled.document_reads)
-        )
+        for position, key in enumerate(selected_names(compiled.statement.sql))
     )
     ref, _resolved, _document = bound_read(model, identity, binding=binding).record_row(
         row, builder, source=ROOT_LEVEL

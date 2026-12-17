@@ -13,7 +13,7 @@ import pytest
 
 from parallax.core import Attr, Document, DomainModel, TxTemporal, UsageError, attr
 from parallax.core._execution._write_lowering import STORED_DOCUMENT_NOT_OBJECT
-from parallax.core.internal.base import SQL_NULL, StructuredDocument
+from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.db_port import ArrayBind
 from parallax.core.internal.read_delivery import InvalidDataError
 from parallax.core.internal.unit_work import TRANSACTION_ROLLBACK_ONLY
@@ -48,7 +48,7 @@ _MODEL = DomainModel(RevisedLog, ColumnsLog)
 
 _NON_OBJECT_DOCUMENTS = {
     "json-null": StructuredDocument(None),
-    "sql-null": SQL_NULL,
+    "sql-null": None,
     "array": StructuredDocument(["legacy", "old"]),
     "scalar": StructuredDocument("legacy"),
 }

@@ -1,7 +1,7 @@
 """m-sql: reading a scalar collection's own structured Column.
 
 A Columns collection is a Direct Column, but its Column holds a document, so a
-read projects it as a document pair, keeps its storage key rather than a native
+read projects it as one document cell, keeps its storage key rather than a native
 scalar lane's encoded one, and classifies it through the codec like any other
 direct document. The corpus twins carry the end-to-end SQL and results.
 """

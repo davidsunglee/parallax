@@ -49,8 +49,8 @@ when:
       databaseCalls: 1
       statements:
         - sql:
-            postgres: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0 where t0.id = any(cast(? as bigint[]))
-            mariadb: select t0.id, t0.name, not t0.address is null, t0.address from px.customer t0 where t0.id in (?, ?, ?)
+            postgres: select t0.id, t0.name, t0.address from px.customer t0 where t0.id = any(cast(? as bigint[]))
+            mariadb: select t0.id, t0.name, t0.address from px.customer t0 where t0.id in (?, ?, ?)
           binds: { postgres: [[301, 302, 303]], mariadb: [301, 302, 303] }
       referenceSql:
         postgres: >-

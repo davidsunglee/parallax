@@ -23,9 +23,8 @@ Each row proves the database's answers for the `m-dialect` decision catalog:
 - bytes projection shape and any projection-introduced binds, and the projected
   cell decoding to the same octets in either case
 - temporal infinity bind representation
-- paired document-read parsing, including distinct `SqlNull` and
-  `StructuredDocument(document: JSON null)` results when the raw driver values use
-  the same host-language null sentinel
+- document-read parsing, including one `NoDocument` result for SQL `NULL` and
+  for a whole-cell JSON null
 - native error-code classification
 
 ## 2. Real-database adapter smoke contract
@@ -41,9 +40,8 @@ the case runner. Cover:
 - construction from the language's documented connection configuration
 - a managed scalar read returning adapter-boundary values, not driver defaults
 - precision-sensitive managed values read exactly through the adapter
-- a Structured Column read whose SQL presence/value pair becomes one managed
-  `DocumentRead`, with the presence cell absent from the returned row and SQL
-  `NULL` distinct from JSON null
+- a Structured Column read whose one cell becomes one managed `DocumentRead`,
+  SQL `NULL` and a whole-cell JSON null both reading as `NoDocument`
 - ordinary and Structured Column reads return positional rows in select-list
   order, without exposing driver column-name mappings
 - two independent reads submitted through `executePipeline` use distinct result

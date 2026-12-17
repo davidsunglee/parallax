@@ -56,11 +56,20 @@ mappings that **differ** from Postgres:
 
 | Aspect | Postgres | MariaDB |
 |---|---|---|
-| extraction function | `jsonb_extract_path_text(col, ?, …)` | `json_value(col, ?)` |
-| path binds | one `?` per path segment, in path order (`?, ?` for `geo.country`) | one `?` for the whole JSON-path string (`'$.geo.country'`) |
+| text extraction | `col -> 'geo' ->> 'country'` | `json_value(col, ?)` |
+| document extraction | `col -> 'geo' -> 'point'` | — |
+| path | one string literal per segment, in path order | one `?` for the whole JSON-path string (`'$.geo.country'`) |
 
-Bind comparison operands after the path. Both functions yield SQL `NULL`
-for absent scalar fields (`m-predicate`). JSON booleans extract as
+Postgres reaches every segment but the last with `->`. Text extraction reads the
+last with `->>`, and a document extraction, for a presence probe, an array guard or
+a containment test, with `->`. Its path segments are structural literals, never
+binds: a generic plan uses an expression index only when the statement holds the
+indexed expression, and both directions spell it once, so `->>` is also the only
+text extraction. A segment is a declared member name, whose letters, digits and
+underscores need no escaping.
+
+MariaDB binds its path before the comparison operands. Both dialects yield SQL
+`NULL` for absent scalar fields (`m-predicate`). JSON booleans extract as
 `true` / `false` on Postgres and `1` / `0` on MariaDB.
 
 ### Typed cast form (`m-value-object` / `m-storage-layout`)
@@ -158,15 +167,17 @@ itself: Postgres `case when jsonb_typeof(col) = ? then col else cast(? as jsonb)
 end`, MariaDB with the root path `'$'`.
 
 For nested arrays use the [canonical guard and quantifier forms](m-sql.md#quantifiers-over-a-many-value-object).
-Postgres unnests the guarded array with `jsonb_array_elements`. MariaDB
-tests guarded length or containment, binding paths and candidates.
+Postgres tests containment where it applies and otherwise unnests the guarded
+array with `jsonb_array_elements`. MariaDB tests guarded length or containment,
+binding paths and candidates.
 
-**Scope of the containment golden — equality only.** Filtered containment
-covers `any` and `none` on a `many` value object with an equality or a
-plain conjunction of equalities expressible in one `encodeCandidate`
-document. After collapsing identical constraints, each path must occur
-once. Serialize the document only at the adapter boundary. Postgres
-supports general element predicates and `all`.
+**Scope of containment — equality only.** Filtered containment covers `any` and
+`none` with an equality or a plain conjunction of equalities expressible in one
+`encodeCandidate` document, each path constrained once, so a statement's
+shape never depends on its operand values. MariaDB's containment golden covers a `many` value object.
+Postgres tests the same scope with `@>` over a `many` value object and a scalar
+collection alike, and unnests every other element predicate, including `all`.
+Serialize the document only at the adapter boundary.
 
 ### Scalar element projection (`m-predicate` scalar quantifiers)
 
@@ -196,9 +207,9 @@ execution error route.
 ### Single-object presence
 
 Presence of a single value object (`m-predicate` `exists` / `notExists`) is an
-object at its path: `coalesce(jsonb_typeof(jsonb_extract_path(col, ?, …)) = ?,
-false)`, binding each path segment and then `object`, and `not coalesce(…)` for
-absence. The `coalesce` folds a SQL-`NULL` column's unknown into absence, so the
+object at its path: `coalesce(jsonb_typeof(col -> 'a' -> …) = ?, false)`,
+binding `object`, and `not coalesce(…)` for absence. An empty path probes `col`
+itself. The `coalesce` folds a SQL-`NULL` column's unknown into absence, so the
 test is never unknown.
 
 ### Boolean result envelope
@@ -308,15 +319,10 @@ A conventional Value Object Structured Column keeps its existing derivation: the
 declared nullability. A top-level scalar collection's own Structured Column under
 `Columns` derives the same way: its `Document`-tier slot (`m-storage-layout`)
 renders the `json` type, never its element type, with the slot's effective
-nullability. A read projects `m-sql`'s adjacent SQL presence and raw-value
-cells, and the adapter boundary applies *Document-read parsing* to the pair and
-returns a provider-neutral `m-core` `DocumentRead`. It returns `SqlNull` when the
-SQL discriminator is false and MUST NOT attempt document parsing. When it is true,
-it returns `StructuredDocument` containing the parsed `DocumentValue`, without
-requiring an object or array kind. In particular, a driver null sentinel in the
-true arm is JSON null, even when the same sentinel in the false arm denotes SQL
-`NULL`. Materialization passes the tag to `m-document-codec`'s classified
-decoding. The adapter boundary does not pre-classify JSON null, an object, a
+nullability. A read projects the Structured Column as one cell, and the adapter
+boundary applies *Document-read parsing* to it and returns a provider-neutral
+`m-core` `DocumentRead`. Materialization passes it to `m-document-codec`'s
+classified decoding. The adapter boundary does not pre-classify an object, a
 scalar, an array, or an array containing a non-object element.
 
 No generated `CHECK` constrains document contents below the root on either
@@ -582,20 +588,19 @@ non-nullable key encountering a stored `NULL` (`m-sql`).
   types MUST reject or explicitly normalize non-zero sub-microsecond values
   before binding; dialects with lower-resolution storage cannot satisfy the core
   `timestamp` type without an additional adapter or degraded optional profile.
-- **Document-read parsing.** The adapter boundary applies this rule to one SQL
-  boolean presence cell and its adjacent raw structured-document cell together,
-  forming exactly one `m-core` `DocumentRead`: false produces `SqlNull`; true
-  produces `StructuredDocument` with a portable `DocumentValue`, including JSON
-  null. It MUST use the discriminator before interpreting a driver null sentinel
-  and MUST NOT return a driver document object above the adapter seam.
+- **Document-read parsing.** The adapter boundary forms exactly one `m-core`
+  `DocumentRead` from each structured-document cell: `NoDocument` for SQL `NULL`
+  and for a whole-cell JSON null alike, else `StructuredDocument` with a portable
+  `DocumentValue` or the cell's JSON text. It MUST NOT return a driver document
+  object above the adapter seam.
 - **Bytes cell.** A `bytes` Column projects as hexadecimal text under
   `<column>_hex`, two digits per byte, spelled lowercase by Postgres's `encode` and
   uppercase by MariaDB's `hex`. That text is the dialect's spelling, not Wire text:
   the cell decodes to the same octets in either case, above the port (`m-db-port`).
   `m-wire`'s lowercase-only rule stays with Wire values and stored document leaves.
 - **SELECT shape.** The canonical SELECT projects explicit, table-aliased columns
-  (`t0.id, t0.name`) from a single aliased table (`from orders t0`), with each
-  selected Structured Column expanded to `m-sql`'s adjacent presence/value pair.
+  (`t0.id, t0.name`) from a single aliased table (`from orders t0`), each
+  selected Structured Column included as one cell.
   The alias scheme is `t0, t1, …` (see `m-sql` normalization). No `SELECT *`.
 - **Identifier quoting.** Simple lowercase identifiers are unquoted unless they
   belong to the dialect's curated set in

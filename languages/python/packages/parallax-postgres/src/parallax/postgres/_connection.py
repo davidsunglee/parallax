@@ -379,77 +379,64 @@ def adapt_binds(binds: Sequence[object]) -> list[object]:
     ]
 
 
-type _Parse = Callable[[object, object], object]
+type _Parse = Callable[[object], object]
 
 
 class _DocumentReadRows:
-    """The row factory of one cursor reading adjacent ``(presence, document)`` pairs.
+    """The row factory of one cursor reading structured-document cells.
 
-    Psycopg calls it once per result the cursor receives, and it judges the pair
-    metadata against that result's width then. A refusal is recorded rather
-    than raised, because at pipeline sync psycopg abandons the remaining results
-    of a factory that raises anything but a driver error, leaving the
+    Psycopg calls it once per result the cursor receives, and it judges the
+    document ordinals against that result's width then. A refusal is recorded
+    rather than raised, because at pipeline sync psycopg abandons the remaining
+    results of a factory that raises anything but a driver error, leaving the
     connection unusable; :func:`_fetch` raises it instead. The row maker builds
-    each final provider-neutral row directly from the loaded cells, dropping
-    every presence cell and folding its document through the dialect.
+    each final provider-neutral row directly from the loaded cells, carrying
+    each document cell through the dialect.
     """
 
-    __slots__ = ("_pairs", "_parse", "refusal")
+    __slots__ = ("_ordinals", "_parse", "refusal")
 
     def __init__(self, dialect: Dialect, document_reads: Sequence[DocumentReadOrdinals]) -> None:
         self._parse: _Parse = dialect.parse_owned_document_read
-        self._pairs = tuple(document_reads)
+        self._ordinals = tuple(document_reads)
         self.refusal: str | None = None
 
     def __call__(self, cursor: psycopg.Cursor[Any]) -> RowMaker[Row]:
         description = cursor.description
         width = 0 if description is None else len(description)
-        self.refusal = None if description is None else _pair_refusal(self._pairs, width)
+        self.refusal = None if description is None else _ordinal_refusal(self._ordinals, width)
         if description is None or self.refusal is not None:
             return tuple
-        if len(self._pairs) == 1:
-            ((presence, _document),) = self._pairs
-            return _single_pair_rows(self._parse, width, presence)
-        presences = {document: presence for presence, document in self._pairs}
-        omitted = frozenset(presences.values())
-        schedule = tuple(
-            (ordinal, presences.get(ordinal)) for ordinal in range(width) if ordinal not in omitted
-        )
-        return _scheduled_rows(self._parse, width, schedule)
+        if len(self._ordinals) == 1:
+            return _single_document_rows(self._parse, width, self._ordinals[0])
+        return _scheduled_rows(self._parse, width, frozenset(self._ordinals))
 
 
-def _pair_refusal(pairs: tuple[DocumentReadOrdinals, ...], width: int) -> str | None:
-    occupied: set[int] = set()
-    for presence, document in pairs:
-        if document != presence + 1 or presence < 0 or document >= width:
-            return "document-read ordinals must be adjacent, zero-based, and within the projection"
-        if presence in occupied or document in occupied:
-            return "document-read ordinal pairs must not overlap"
-        occupied.update((presence, document))
+def _ordinal_refusal(ordinals: tuple[DocumentReadOrdinals, ...], width: int) -> str | None:
+    if any(ordinal < 0 or ordinal >= width for ordinal in ordinals):
+        return "document-read ordinals must be zero-based and within the projection"
+    if len(set(ordinals)) != len(ordinals):
+        return "document-read ordinals must not repeat"
     return None
 
 
-def _single_pair_rows(parse: _Parse, width: int, presence: int) -> RowMaker[Row]:
-    document = presence + 1
+def _single_document_rows(parse: _Parse, width: int, document: int) -> RowMaker[Row]:
     rest = document + 1
 
     def row(values: Sequence[Any]) -> Row:
         if len(values) != width:
             raise ValueError("a database row does not match its result description")
-        return (*values[:presence], parse(values[presence], values[document]), *values[rest:])
+        return (*values[:document], parse(values[document]), *values[rest:])
 
     return row
 
 
-def _scheduled_rows(
-    parse: _Parse, width: int, schedule: tuple[tuple[int, int | None], ...]
-) -> RowMaker[Row]:
+def _scheduled_rows(parse: _Parse, width: int, documents: frozenset[int]) -> RowMaker[Row]:
     def row(values: Sequence[Any]) -> Row:
         if len(values) != width:
             raise ValueError("a database row does not match its result description")
         return tuple(
-            values[ordinal] if presence is None else parse(values[presence], values[ordinal])
-            for ordinal, presence in schedule
+            parse(value) if ordinal in documents else value for ordinal, value in enumerate(values)
         )
 
     return row
@@ -550,9 +537,9 @@ CONNECT_KWARGS: dict[str, object] = {"autocommit": True, "row_factory": tuple_ro
 ``autocommit`` leaves the session outside a transaction between statements, so a
 standalone read or a stream page gains no implicit whole-operation transaction
 and an explicit boundary is the only thing that opens one. ``row_factory``
-fixes the shape rows arrive in, so a result read without document pairs is
-returned exactly as the driver built it; only a cursor reading document pairs
-overrides it, with the row factory that folds them.
+fixes the shape rows arrive in, so a result read without document cells is
+returned exactly as the driver built it; only a cursor reading document cells
+overrides it, with the row factory that manages them.
 
 ``close_returns`` is deliberately absent, which leaves the driver's own default:
 closing a connection closes it. The opposite would make the disposal step of

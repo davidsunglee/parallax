@@ -27,7 +27,7 @@ import pytest
 
 from parallax.core import Attr, Document, DomainModel, TxTemporal, ValueObject, attr
 from parallax.core._execution._planning import build_write_planner
-from parallax.core.internal.base import SQL_NULL, StructuredDocument
+from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.document_codec import apply_prepared_patches, persisted_document_equal
 from parallax.core.internal.entity._model import model_of
@@ -192,13 +192,10 @@ def _execute(profile_run: Any, step: PlannedTemporalRevision, payload: Assignmen
 def _persisted(profile_run: Any) -> object:
     """The row's complete stored document as the provider's document-read seam
     answers it."""
-    port = profile_run.port
-    dialect = port.dialect
-    presence, document = dialect.render_document_pair("t0.payload")
-    ((present, raw),) = port.execute(
-        f"select {presence}, {document} from px.{_TABLE} t0 where t0.id = ?", [1]
+    ((document,),) = profile_run.port.execute(
+        f"select t0.payload from px.{_TABLE} t0 where t0.id = ?", [1], (0,)
     )
-    return dialect.parse_owned_document_read(present, raw)
+    return document
 
 
 @pytest.mark.parametrize("patch", _OBJECT_ROOT_PATCHES, ids=lambda patch: patch.id)
@@ -234,7 +231,7 @@ _EXTERNAL_ROOT_OUTCOMES: Final[Mapping[str, Mapping[str, object]]] = {
         "json-null": [None, {"crew": 5}],
         "scalar": ["legacy", {"crew": 5}],
         "array": ["legacy", "old", {"crew": 5}],
-        "sql-null": SQL_NULL,
+        "sql-null": None,
     },
 }
 
@@ -261,8 +258,8 @@ def test_a_patch_outside_an_object_root_does_what_its_provider_does(
     step, payload = _crew_revision()
     assert _execute(profile_run, step, payload) == 1
     persisted = _persisted(profile_run)
-    if expected is SQL_NULL:
-        assert persisted == SQL_NULL
+    if expected is None:
+        assert persisted is None
     else:
         assert isinstance(persisted, StructuredDocument)
         assert persisted_document_equal(expected, persisted.document), persisted.document

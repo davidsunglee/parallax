@@ -64,10 +64,8 @@ def test_a_read_projects_the_structured_column_once_and_never_a_member_column() 
     compiled = compile_read(
         oa.TrueNode(), bound_model(DOCUMENT), POSTGRES, entity(DOCUMENT, "Person")
     )
-    assert compiled.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from px.person t0"
-    )
-    assert compiled.document_reads == ((1, 2),)
+    assert compiled.statement.sql == ("select t0.id, t0.payload from px.person t0")
+    assert compiled.document_reads == (1,)
     # Instance form needs the same one column: the document already carries the
     # Value Object occurrences an instance additionally materializes.
     instance = compile_read(
@@ -77,9 +75,7 @@ def test_a_read_projects_the_structured_column_once_and_never_a_member_column() 
         entity(DOCUMENT, "Person"),
         result_form="instance",
     )
-    assert instance.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from px.person t0"
-    )
+    assert instance.statement.sql == ("select t0.id, t0.payload from px.person t0")
 
 
 def test_a_row_form_read_needing_no_document_member_projects_no_document_at_all() -> None:
@@ -115,10 +111,8 @@ def test_a_target_read_retaining_nothing_of_a_direct_only_entity_projects_no_doc
 def test_a_target_read_retaining_its_row_projects_the_stored_document() -> None:
     compiled = _target_read(entity(DOCUMENT, "Marker"), retain_predecessor=True)
 
-    assert compiled.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from px.marker t0 where t0.id = ?"
-    )
-    assert compiled.document_reads == ((1, 2),)
+    assert compiled.statement.sql == ("select t0.id, t0.payload from px.marker t0 where t0.id = ?")
+    assert compiled.document_reads == (1,)
     shared = compiled.result_contract.shared_document
     assert shared is not None and shared.column == "payload"
 
@@ -149,9 +143,7 @@ def test_an_observing_read_of_the_same_shape_projects_the_structured_column(
     # stored document itself — which a Predecessor Row retains — so each projects the
     # Structured Column wherever the Table has one, however few members live inside.
     compiled = lane(entity(DOCUMENT, "Marker"))
-    assert compiled.statement.sql == (
-        "select t0.id, not t0.payload is null, t0.payload from px.marker t0"
-    )
+    assert compiled.statement.sql == ("select t0.id, t0.payload from px.marker t0")
     shared = compiled.result_contract.shared_document
     assert shared is not None and shared.column == "payload"
     # The column is still never a member: it carries none here, and the raw value
@@ -178,8 +170,8 @@ def test_a_versioned_targets_narrowed_widening_still_projects_only_what_it_needs
 
 
 def test_a_direct_document_carrier_is_a_classified_member() -> None:
-    # Under Columns layout the adapter still folds every adjacent document pair, so
-    # each occurrence Column is classified rather than read as a finished value.
+    # Under Columns layout each occurrence Column is still a document cell the
+    # adapter classifies rather than reads as a finished value.
     compiled = compile_read(
         oa.TrueNode(),
         bound_model(COLUMNS),
@@ -228,41 +220,40 @@ def test_an_entity_document_classifies_each_requested_member() -> None:
     [
         (
             oa.Comparison(op="eq", subject=oa.FieldSubject("Person.displayName"), value="Ada"),
-            "where jsonb_extract_path_text(t0.payload, ?) = ?",
-            ("displayName", "Ada"),
+            "where t0.payload ->> 'displayName' = ?",
+            ("Ada",),
         ),
         (
             oa.Comparison(op="greaterThan", subject=oa.FieldSubject("Person.score"), value=3),
-            "where cast(jsonb_extract_path_text(t0.payload, ?) as bigint) > ?",
-            ("score", 3),
+            "where cast(t0.payload ->> 'score' as bigint) > ?",
+            (3,),
         ),
         (
             oa.Range(subject=oa.FieldSubject("Person.score"), lower=1, upper=9),
-            "where cast(jsonb_extract_path_text(t0.payload, ?) as bigint) between ? and ?",
-            ("score", 1, 9),
+            "where cast(t0.payload ->> 'score' as bigint) between ? and ?",
+            (1, 9),
         ),
         (
             oa.Membership(op="in", subject=oa.FieldSubject("Person.score"), values=(1, 2)),
-            "where cast(jsonb_extract_path_text(t0.payload, ?) as bigint)"
-            " = any(cast(? as bigint[]))",
-            ("score", ArrayBind(INT64, [1, 2])),
+            "where cast(t0.payload ->> 'score' as bigint) = any(cast(? as bigint[]))",
+            (ArrayBind(INT64, [1, 2]),),
         ),
         (
             oa.NullCheck(op="isNull", subject=oa.FieldSubject("Person.displayName")),
-            "where jsonb_extract_path_text(t0.payload, ?) is null",
-            ("displayName",),
+            "where t0.payload ->> 'displayName' is null",
+            (),
         ),
         (
             oa.NullCheck(op="isNotNull", subject=oa.FieldSubject("Person.displayName")),
-            "where not jsonb_extract_path_text(t0.payload, ?) is null",
-            ("displayName",),
+            "where not t0.payload ->> 'displayName' is null",
+            (),
         ),
         (
             oa.StringMatch(
                 op="startsWith", subject=oa.FieldSubject("Person.displayName"), value="Ad"
             ),
-            "where jsonb_extract_path_text(t0.payload, ?) like ?",
-            ("displayName", "Ad%"),
+            "where t0.payload ->> 'displayName' like ?",
+            ("Ad%",),
         ),
     ],
 )
@@ -270,9 +261,8 @@ def test_a_document_path_predicate_lowers_through_the_extraction_and_cast_seams(
     predicate: oa.PredicateNode, expected: str, binds: tuple[object, ...]
 ) -> None:
     # The path comes from the compiled Member Placement, so a top-level Attribute
-    # is a ONE-segment path bind; whether the extraction casts is fixed by the
-    # declared type, and the path segments always bind ahead of the compared
-    # value because the emitted text puts their holes first.
+    # is a ONE-segment literal path that binds nothing; whether the extraction
+    # casts is fixed by the declared type.
     compiled = compile_read(predicate, bound_model(DOCUMENT), POSTGRES, entity(DOCUMENT, "Person"))
     assert _where(compiled.statement.sql) == expected
     assert compiled.statement.binds == binds
@@ -288,7 +278,7 @@ def test_a_text_compared_member_binds_the_comparison_text_the_writer_stored() ->
         POSTGRES,
         entity(DOCUMENT, "Person"),
     )
-    assert compiled.statement.binds == ("joinedOn", "2026-01-15")
+    assert compiled.statement.binds == ("2026-01-15",)
 
 
 def test_a_direct_column_still_binds_its_literal_as_authored() -> None:
@@ -314,9 +304,9 @@ def test_an_ordering_key_over_a_document_member_lowers_through_the_same_seams() 
         order_by=(oq.OrderKey(attr="Person.score", direction="desc", nulls="last"),),
     )
     assert compiled.statement.sql.endswith(
-        "order by cast(jsonb_extract_path_text(t0.payload, ?) as bigint) desc nulls last"
+        "order by cast(t0.payload ->> 'score' as bigint) desc nulls last"
     )
-    assert compiled.statement.binds == ("score",)
+    assert compiled.statement.binds == ()
 
 
 def test_a_nested_occurrence_predicate_walks_from_the_occurrences_own_placement() -> None:
@@ -330,17 +320,17 @@ def test_a_nested_occurrence_predicate_walks_from_the_occurrences_own_placement(
         entity(DOCUMENT, "Person"),
     )
     assert (
-        _where(document.statement.sql) == "where jsonb_extract_path_text(t0.payload, ?, ?, ?) = ?"
+        _where(document.statement.sql) == "where t0.payload -> 'address' -> 'geo' ->> 'country' = ?"
     )
-    assert document.statement.binds == ("address", "geo", "country", "NO")
+    assert document.statement.binds == ("NO",)
     columns = compile_read(
         oa.Comparison(op="eq", subject=oa.FieldSubject("Person.address.geo.country"), value="NO"),
         bound_model(COLUMNS),
         POSTGRES,
         entity(COLUMNS, "Person"),
     )
-    assert _where(columns.statement.sql) == "where jsonb_extract_path_text(t0.address, ?, ?) = ?"
-    assert columns.statement.binds == ("geo", "country", "NO")
+    assert _where(columns.statement.sql) == "where t0.address -> 'geo' ->> 'country' = ?"
+    assert columns.statement.binds == ("NO",)
 
 
 def test_a_to_many_traversal_guards_the_array_at_its_placed_path() -> None:
@@ -348,7 +338,7 @@ def test_a_to_many_traversal_guards_the_array_at_its_placed_path() -> None:
         oa.Quantifier(
             "any",
             "Person.tags",
-            oa.Comparison(op="eq", subject=oa.FieldSubject("label"), value="x"),
+            oa.StringMatch(op="startsWith", subject=oa.FieldSubject("label"), value="x"),
         ),
         bound_model(DOCUMENT),
         POSTGRES,
@@ -356,11 +346,11 @@ def test_a_to_many_traversal_guards_the_array_at_its_placed_path() -> None:
     )
     assert _where(compiled.statement.sql) == (
         "where exists (select 1 from jsonb_array_elements("
-        "case when jsonb_typeof(jsonb_extract_path(t0.payload, ?)) = ? "
-        "then jsonb_extract_path(t0.payload, ?) else cast(? as jsonb) end) t1 "
-        "where jsonb_extract_path_text(t1.value, ?) = ?)"
+        "case when jsonb_typeof(t0.payload -> 'tags') = ? "
+        "then t0.payload -> 'tags' else cast(? as jsonb) end) t1 "
+        "where t1.value ->> 'label' like ?)"
     )
-    assert compiled.statement.binds == ("tags", "array", "tags", "[]", "label", "x")
+    assert compiled.statement.binds == ("array", "[]", "x%")
 
 
 def test_presence_of_a_placed_single_value_object_reads_its_placed_path() -> None:
@@ -370,13 +360,16 @@ def test_presence_of_a_placed_single_value_object_reads_its_placed_path() -> Non
         POSTGRES,
         entity(DOCUMENT, "Person"),
     )
-    assert compiled.statement.binds == ("address", "geo", "object")
+    assert _where(compiled.statement.sql) == (
+        "where not coalesce(jsonb_typeof(t0.payload -> 'address' -> 'geo') = ?, false)"
+    )
+    assert compiled.statement.binds == ("object",)
 
 
 # --------------------------------------------------------------------------- #
 # Temporal visibility beside document-resident reads: an axis bound keeps a   #
 # Column of its own, so a perspective binds managed instants after whatever    #
-# path segments and comparison text the predicate beside it bound.            #
+# comparison text the predicate beside it bound.                              #
 # --------------------------------------------------------------------------- #
 _KEY = {"name": "id", "type": "int64", "primaryKey": True}
 _PAYLOAD = {"document": {"column": "payload"}}
@@ -444,7 +437,7 @@ def _visible(alias: str) -> str:
     return f"{alias}from_z <= ? and {alias}thru_z > ? and {alias}in_z <= ? and {alias}out_z > ?"
 
 
-def test_a_correlated_perspective_binds_after_the_document_path_and_operand_before_it() -> None:
+def test_a_correlated_perspective_binds_after_the_document_operand_before_it() -> None:
     statement = compile_read(
         oa.Quantifier(
             "any", "Fleet.ships", oa.Comparison(op="eq", subject=oa.FieldSubject("flag"), value="X")
@@ -457,13 +450,13 @@ def test_a_correlated_perspective_binds_after_the_document_path_and_operand_befo
 
     assert statement.sql.endswith(
         "from px.fleet t0 where exists (select 1 from px.ship t1 where t1.fleet_id = t0.id and "
-        f"jsonb_extract_path_text(t1.payload, ?) = ? and {_visible('t1.')}) and {_visible('t0.')}"
+        f"t1.payload ->> 'flag' = ? and {_visible('t1.')}) and {_visible('t0.')}"
     )
-    assert statement.binds == ("flag", "X", *_PINNED_BINDS, *_PINNED_BINDS)
-    assert statement.wire_binds() == ("flag", "X", *_PINNED_WIRE, *_PINNED_WIRE)
+    assert statement.binds == ("X", *_PINNED_BINDS, *_PINNED_BINDS)
+    assert statement.wire_binds() == ("X", *_PINNED_WIRE, *_PINNED_WIRE)
     assert _spans(statement) == [
-        (range(1, 2), STRING, "COMPARISON_TEXT"),
-        (range(2, 10), TIMESTAMP, "MANAGED"),
+        (range(1), STRING, "COMPARISON_TEXT"),
+        (range(1, 9), TIMESTAMP, "MANAGED"),
     ]
 
 
@@ -478,14 +471,14 @@ def test_a_shared_join_binds_its_perspective_before_the_document_read_beside_it(
 
     assert statement.sql.endswith(
         f"from px.ship t0 left join px.fleet t1 on t1.id = t0.fleet_id and {_visible('t1.')} "
-        f"where jsonb_extract_path_text(t1.payload, ?) = ? and {_visible('t0.')}"
+        f"where t1.payload ->> 'name' = ? and {_visible('t0.')}"
     )
-    assert statement.binds == (*_PINNED_BINDS, "name", "N", *_PINNED_BINDS)
-    assert statement.wire_binds() == (*_PINNED_WIRE, "name", "N", *_PINNED_WIRE)
+    assert statement.binds == (*_PINNED_BINDS, "N", *_PINNED_BINDS)
+    assert statement.wire_binds() == (*_PINNED_WIRE, "N", *_PINNED_WIRE)
     assert _spans(statement) == [
         (range(4), TIMESTAMP, "MANAGED"),
-        (range(5, 6), STRING, "COMPARISON_TEXT"),
-        (range(6, 10), TIMESTAMP, "MANAGED"),
+        (range(4, 5), STRING, "COMPARISON_TEXT"),
+        (range(5, 9), TIMESTAMP, "MANAGED"),
     ]
 
 
@@ -542,10 +535,10 @@ def test_a_write_root_restriction_follows_a_document_predicate_in_place(
 
     compiled = compile_validated_write_predicate(closed, bound_model(_FLEETS), POSTGRES, ship)
 
-    assert compiled.sql == f"jsonb_extract_path_text(payload, ?) = ? and {_visible('')}"
-    assert compiled.binds == ("flag", "X", *_PINNED_BINDS)
+    assert compiled.sql == f"payload ->> 'flag' = ? and {_visible('')}"
+    assert compiled.binds == ("X", *_PINNED_BINDS)
     assert compiled.lowered is not None
     assert _spans(compiled.lowered) == [
-        (range(1, 2), STRING, "COMPARISON_TEXT"),
-        (range(2, 6), TIMESTAMP, "MANAGED"),
+        (range(1), STRING, "COMPARISON_TEXT"),
+        (range(1, 5), TIMESTAMP, "MANAGED"),
     ]

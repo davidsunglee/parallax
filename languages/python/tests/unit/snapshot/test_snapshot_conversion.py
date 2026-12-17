@@ -40,7 +40,6 @@ from parallax.core.internal.base import (
     FLOAT64,
     INT32,
     INT64,
-    SQL_NULL,
     STRING,
     TIME,
     TIMESTAMP,
@@ -836,9 +835,7 @@ def test_a_native_requested_root_key_is_not_reclassified(key: object) -> None:
     # constraint have admitted it. The provider-normalized value is therefore an
     # identity claim, not fresh input to the host's scalar codec.
     builder = PageBuilder(ViewSchema.of())
-    customers, customer = _bound(
-        CUSTOMER, "Customer", {"id": key, "name": "Ada", "address": SQL_NULL}
-    )
+    customers, customer = _bound(CUSTOMER, "Customer", {"id": key, "name": "Ada", "address": None})
     ref, *_ = customers.record_row(customer, builder, source=ROOT_LEVEL)
     page = builder.finish((ref,), Pin())
     assert page_rows(page).roots == (ref,)
@@ -877,7 +874,7 @@ _NAMED = EntityIdentity(None, "Named")
 
 
 def test_encoded_identifier_findings_use_the_primary_key_issue_code() -> None:
-    page = encoded_identity_page(("not-a-key", None, SQL_NULL))
+    page = encoded_identity_page(("not-a-key", None, None))
     (root,) = observed_roots(cast("Any", page), ENCODED_IDENTITY)
     assert root.invalid_root is not None
     assert [issue.code for issue in root.invalid_root.issues] == [

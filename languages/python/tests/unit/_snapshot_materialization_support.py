@@ -70,7 +70,7 @@ from parallax.core import (
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.execution_lifecycle._activity import INERT
 from parallax.core.internal import read_planning
-from parallax.core.internal.base import SQL_NULL, DocumentValue, ManagedValue, StructuredDocument
+from parallax.core.internal.base import DocumentValue, ManagedValue, StructuredDocument
 from parallax.core.internal.db_port import DocumentReadOrdinals, Row
 from parallax.core.internal.dialect import POSTGRES, Dialect, scalar_result
 from parallax.core.internal.document_codec import (
@@ -450,7 +450,7 @@ def _driver_row(
                 _occurrence_value(occurrence_shape(occurrence), occurrence.multiplicity, raw)
             )
             if name in spec.values and raw is not None
-            else SQL_NULL
+            else None
         )
     discriminator = _discriminator(meta, entity)
     if discriminator is not None and isinstance(

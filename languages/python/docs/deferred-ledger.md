@@ -238,7 +238,7 @@ leading term ranks `NULL`s after its coordinate adds a second run of branches, o
 per Table, reading that term's `is null`. The compiler lowers every one of those
 forms, a locking page's candidate relation and join-back included, and its unit
 tests pin them: a streamed read of `Publication` ordered by the root-declared,
-document-resident `title` emits `jsonb_extract_path_text(t0.payload, ?)
+document-resident `title` emits `t0.payload ->> 'title'
 parallax_seek_0` beside `t0.id parallax_seek_1` in each branch, and the wrap
 orders by `u.parallax_seek_0` and `u.parallax_seek_1`. The reference harness has
 no derivation for any of it: its stream oracle grades one Table's select or the

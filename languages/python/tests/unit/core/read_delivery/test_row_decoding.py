@@ -15,7 +15,7 @@ import pytest
 
 from parallax.core.internal import continuation, read_planning
 from parallax.core.internal import predicate as oa
-from parallax.core.internal.base import SQL_NULL, StructuredDocument
+from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.document_codec import MISSING
 from parallax.core.internal.entity._layout import CatalogedModel
@@ -99,7 +99,7 @@ def test_a_coordinate_is_read_only_off_a_row_of_the_contracts_width() -> None:
     [
         (
             "Payment",
-            {"id": 1, "kind": "card", "payload": SQL_NULL},
+            {"id": 1, "kind": "card", "payload": None},
             ("CardPayment", None, None),
         ),
         (
@@ -122,7 +122,7 @@ def test_a_row_reads_its_carriers_at_their_result_cells(
 
 @pytest.mark.parametrize(
     ("payload", "member"),
-    [(SQL_NULL, SQL_NULL), (StructuredDocument({}), MISSING)],
+    [(None, None), (StructuredDocument({}), MISSING)],
     ids=["sql-null-document", "present-empty-document"],
 )
 def test_a_shared_document_member_keeps_its_carriers_raw_state(

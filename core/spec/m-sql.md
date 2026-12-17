@@ -32,7 +32,7 @@ infers a `NeutralType` from a runtime carrier:
   its canonical literal;
 - a framework bind whose driver form differs from its Wire form, such as a
   dialect-specific temporal sentinel, reports its canonical Wire literal;
-- a structural bind with no declared type — a path segment, a discriminator tag, a
+- a structural bind with no declared type — a MariaDB JSON path, a discriminator tag, a
   row cap — that is already an ordinary Wire Value reports as itself.
 
 A carrier with no such report is a SQL-generation error rather than a guessed
@@ -75,7 +75,8 @@ Every runner re-renders rules 2, 3, 5 and boolean reassociation, rejecting
 incorrect read aliases, unqualified read columns and inline parameters.
 Golden SQL must already satisfy `normalize(sql) == sql` (`m-case-format`,
 layer 3). Structural literals remain as specified, including `1 = 0`,
-`select 1` and the optimizer fence `offset 0`. Other offsets are binds.
+`select 1`, the optimizer fence `offset 0` and Postgres document path segments
+(`m-dialect` *Nested extraction form*). Other offsets are binds.
 Rule 1 covers reads, including key selections nested in readless writes.
 DML uses bare columns and an unaliased target unless its template below
 specifies aliases.
@@ -104,8 +105,8 @@ to each physical Table (`m-storage-layout`).
 
 For each physical branch, SQL selects from the layout values as follows:
 
-1. Project every applicable Attribute slot regardless of tier. For scalar
-   collections use the document read pair and classified collection decoding.
+1. Project every applicable Attribute slot regardless of tier. Scalar
+   collections use classified collection decoding.
 2. Project the table-per-hierarchy discriminator iff the queried target
    is abstract, even when narrowed to one concrete.
 3. Project every applicable top-level Value Object `Document` slot on
@@ -131,24 +132,14 @@ a Column or result-key spelling. Per-type rendering seams — the `bytes`
 `encode(t0.payload, ?) payload_hex` form (`m-dialect` *Bytes cell*) or reserved-word
 quoting `t0."order"` — render a selected slot without changing its position.
 
-### Document read pair
+### Document cells
 
-Every selected `Document` slot expands in place to two adjacent projected cells,
-in this order:
-
-```text
-not <slot expression> is null, <slot expression>
-```
-
-The bind-free **SQL presence discriminator** is false exactly for SQL
-`NULL`. It precedes the raw document even when a driver cannot distinguish
-SQL `NULL` from JSON null. For an absent branch Column project `false` and
-the typed `NULL` placeholder. The pair occupies one logical slot.
-
-`m-db-port` returns one `DocumentRead` under the ordinary result key,
-`SqlNull` or `StructuredDocument(document)`. Pass it unchanged to classified
-materialization or retain the document unchanged for observation. The
-discriminator has no alias and is never an observable result field.
+Every selected `Document` slot projects as one cell, its slot expression, or the
+typed `NULL` placeholder for an absent branch Column. The statement names these
+cells for `m-db-port`, which returns one `DocumentRead` under the ordinary result
+key: `NoDocument` for SQL `NULL` and a whole-cell JSON null alike, or
+`StructuredDocument(document)`. Pass it unchanged to classified materialization or
+retain the document unchanged for observation.
 
 ### Result form
 
@@ -285,7 +276,8 @@ defines the whole term, including any leading rank.
 ### Continuation coordinates — capture, seek, rebind
 
 Use one resolution rule per Continuation Order term for ordering,
-capture and seek. Repeat each document extraction with its own path binds.
+capture and seek. Repeat each document extraction, with its own path binds where
+the dialect binds a path.
 
 **Capture.** Append one hidden cell per term in order, as
 `<expression> parallax_seek_N`. Allocate from 0, skipping allocated names
@@ -345,7 +337,7 @@ through the same lossless projection. Acquire locks atomically in one
 statement. For multiple base Tables see *Locking union read*.
 
 Never hoist a document-resident leading term. Test its placement without
-binding path segments for expressions that will not be emitted.
+binding a path for expressions that will not be emitted.
 
 **Rebind.** Each comparison binds its carrier in the form its own expression
 compares — a direct Column in the engine's own column type, a document extraction
@@ -1096,7 +1088,7 @@ Capture and rebind a `bytes` key as octets within its branch. The hex
 text projected from it has the same order (`m-dialect`).
 
 Project all result aliases through `u`. Each wrapped branch returns a
-`Document` slot as one aliased cell. Expand its read pair only outside.
+`Document` slot as one aliased cell, which the outer select projects through.
 Order by allocated result aliases (capture aliases for streams). Apply
 a document key's extraction and typed cast to the Structured Column's
 alias outside and to each branch's own Structured Column inside.
@@ -1222,9 +1214,9 @@ the placeholders for branch-specific columns.
 ### valueObject — structured-column read and filter
 
 Under `Columns`, project the whole object as the Structured Column's
-Document read pair. For inner fields use `m-dialect` nested extraction.
-Bind the path before operands, one bind per segment on Postgres, one
-for the entire path on MariaDB (`m-case-format` per-dialect binds).
+document cell. For inner fields use `m-dialect` nested extraction: literal
+segments on Postgres, and on MariaDB one bind for the entire path before the
+operands (`m-case-format` per-dialect binds).
 
 Compare the [single-segment](../compatibility/cases/m-value-object-001-nested-eq.yaml)
 and [nested](../compatibility/cases/m-value-object-002-nested-deep-eq.yaml)
@@ -1238,32 +1230,41 @@ including exact `numeric(p, s)` and `boolean`. Uncast comparisons bind
 #### Value-object field operators
 
 Apply the scalar operator forms to the extraction, including typed
-casts for ranges and membership. Bind each path before that operator's
-operands. Keep one `between`, membership's dialect-specific list form,
+casts for ranges and membership, an empty list included. Bind each MariaDB
+path before that operator's operands. Keep one `between`, membership's
+dialect-specific list form,
 infix `not like` and leading `not` for `notIn`, `notEq` and `isNotNull`.
 Apply case folding to both sides and bind `escape ?` only where the
 scalar form does. For `exists` on a single occurrence Postgres uses
-`coalesce(jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ?, false)`,
-outside the MariaDB lane.
+`coalesce(jsonb_typeof(t0.address -> 'geo') = ?, false)`, outside the MariaDB
+lane.
 
-See the [numeric cast](../compatibility/cases/m-value-object-009-nested-gt-cast.yaml)
-and [absence](../compatibility/cases/m-value-object-013-nested-is-null-collapse.yaml) cases.
+See the [numeric cast](../compatibility/cases/m-value-object-009-nested-gt-cast.yaml),
+[absence](../compatibility/cases/m-value-object-013-nested-is-null-collapse.yaml)
+and [empty membership](../compatibility/cases/m-value-object-080-nested-not-in-an-empty-list-excludes-absence.yaml) cases.
 
 Every accepted absence state collapses to SQL `NULL` (`m-predicate`).
 
 #### Quantifiers over a many value object
 
-Bind paths to a `many` array as above. Allocate the next alias per
-Postgres quantifier. Both dialects must guard the traversal so SQL `NULL`,
-missing keys and every non-array JSON value yield zero elements.
+Reach a `many` array as above. Both dialects must treat SQL `NULL`, missing
+keys and every non-array JSON value as zero elements.
 
-- **Postgres** — the strict `jsonb_array_elements` **errors** on a non-array
-  argument, so the array is reached through a `case` that yields the extracted
-  value only when it is an array and an empty `[]` otherwise:
-  `case when jsonb_typeof(jsonb_extract_path(t0.address, ?)) = ? then
-  jsonb_extract_path(t0.address, ?) else cast(? as jsonb) end` — abbreviated
-  `<arr>` below (binds: the path, the type name `array`, the path **again**, and
-  `[]`; the path is bound **twice**).
+- **Postgres** — an `any` or `none` inside the containment scope (`m-dialect`
+  *Array traversal form*) tests `<path> @> cast(? as jsonb)`, where `<path>` is the
+  unguarded document extraction of the array (`t0.address -> 'phones'`) and the
+  bind is a one-element array of the `encodeCandidate` document. `@>` is false for
+  a non-array and unknown for a missing array. A `where` treats unknown as false,
+  so a positive `any` stands bare, which lets an expression index on the array
+  serve it. `none`, and an `any` beneath a `not` that no enclosing `exists`
+  separates from it, test `coalesce(<path> @> cast(? as jsonb), false)` and negate
+  that. Every other quantifier unnests the array. The strict
+  `jsonb_array_elements` **errors** on a non-array argument, so the array is
+  reached through a `case` that yields the extracted value only when it is an
+  array and an empty `[]` otherwise:
+  `case when jsonb_typeof(t0.address -> 'phones') = ? then t0.address -> 'phones'
+  else cast(? as jsonb) end` — abbreviated `<arr>` below (binds: the type name
+  `array`, then `[]`). Allocate the next alias per unnesting quantifier.
 - **MariaDB** — `json_length` / `json_contains` of a JSON scalar or object is
   non-zero / can match, so an array-type guard
   `json_type(json_extract(t0.address, ?)) = ?` (bind: the path, then the type name
@@ -1273,32 +1274,35 @@ missing keys and every non-array JSON value yield zero elements.
 |---|---|---|
 | bare `any(Class.vo.arr)` (non-empty) | `exists (select 1 from jsonb_array_elements(<arr>) t1)` | `<g> and json_length(t0.address, ?) > ?` |
 | bare `none(Class.vo.arr)` (empty-or-absent) | `not exists (select 1 from jsonb_array_elements(<arr>) t1)` | `not coalesce(<g> and json_length(t0.address, ?) > ?, ?)` |
-| `any(Class.vo.arr, eq(field, v))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where jsonb_extract_path_text(t1.value, ?) = ?)` | `<g> and json_contains(t0.address, ?, ?)` |
-| `any(Class.vo.arr, between(field, lo, hi))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where jsonb_extract_path_text(t1.value, ?) between ? and ?)` | — outside the containment golden; reject per `m-dialect` |
-| `any(Class.vo.arr, notIn(field, [v, …]))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where not jsonb_extract_path_text(t1.value, ?) = any(cast(? as text[])))` | — outside the containment golden; reject per `m-dialect` |
-| `any(Class.vo.arr, startsWith(field, s))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where jsonb_extract_path_text(t1.value, ?) like ?)` | — outside the containment golden; reject per `m-dialect` |
-| `any(Class.vo.arr, <conjunction>)` (one element) | one `exists` with every element predicate on the **same** `t1` | `<g> and json_contains(t0.address, ?, ?)` with a candidate object carrying every field |
-| `none(Class.vo.arr, <compound>)` (no element) | `not exists (select 1 from jsonb_array_elements(<arr>) t1 where <compound on t1>)` | `not coalesce(<g> and json_contains(t0.address, ?, ?), ?)` |
+| `any(Class.vo.arr, eq(field, v))` | `t0.address -> 'arr' @> cast(? as jsonb)` | `<g> and json_contains(t0.address, ?, ?)` |
+| `not any(Class.vo.arr, eq(field, v))` | `not coalesce(t0.address -> 'arr' @> cast(? as jsonb), false)` | `not coalesce(<g> and json_contains(t0.address, ?, ?), ?)` |
+| `any(Class.vo.arr, between(field, lo, hi))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where t1.value ->> 'field' between ? and ?)` | — outside the containment golden; reject per `m-dialect` |
+| `any(Class.vo.arr, notIn(field, [v, …]))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where not t1.value ->> 'field' = any(cast(? as text[])))` | — outside the containment golden; reject per `m-dialect` |
+| `any(Class.vo.arr, startsWith(field, s))` | `exists (select 1 from jsonb_array_elements(<arr>) t1 where t1.value ->> 'field' like ?)` | — outside the containment golden; reject per `m-dialect` |
+| `any(Class.vo.arr, <conjunction of equalities>)` (one element) | `t0.address -> 'arr' @> cast(? as jsonb)` with a candidate object carrying every field | `<g> and json_contains(t0.address, ?, ?)` with a candidate object carrying every field |
+| `any(Class.vo.arr, <other conjunction>)` (one element) | one `exists` with every element predicate on the **same** `t1` | — outside the containment golden; reject per `m-dialect` |
+| `none(Class.vo.arr, <conjunction of equalities>)` (no element) | `not coalesce(t0.address -> 'arr' @> cast(? as jsonb), false)` | `not coalesce(<g> and json_contains(t0.address, ?, ?), ?)` |
+| `none(Class.vo.arr, <other compound>)` (no element) | `not exists (select 1 from jsonb_array_elements(<arr>) t1 where <compound on t1>)` | — outside the containment golden; reject per `m-dialect` |
 | `all(Class.vo.arr, <compound>)` (every element) | `not exists (select 1 from jsonb_array_elements(<arr>) t1 where not (<compound on t1>) is true)` | — outside the MariaDB lane; reject per `m-dialect` |
 
-On Postgres read nested arrays with `jsonb_extract_path` and element
-fields with `jsonb_extract_path_text` on `t1.value`. MariaDB binds
-`json_contains(col, candidate, path)` with one candidate per quantifier.
-All constrained paths must match within one element. Wrap negated
-guarded length and containment in `coalesce(…, 0)` under `not`.
+On Postgres read element fields with `m-dialect` nested extraction on
+`t1.value`. MariaDB binds `json_contains(col, candidate, path)` with one
+candidate per quantifier. All constrained paths must match within one element.
+Wrap negated guarded length and containment in `coalesce(…, 0)` under `not`.
 
 Bind a document from `m-document-codec` `encodeCandidate` over the
 element shape. The adapter handles serialization. Use each leaf's
 document encoding and nest through `one` occurrences. Collapse equal
 constraints on one path into one key. Different values for one path
-require a MariaDB capability diagnostic. Postgres evaluates both on
-one alias.
+require a MariaDB capability diagnostic. Postgres unnests them and evaluates
+both on one alias. Containment compares each leaf as its document encoding, so a
+stored leaf whose kind or spelling the model does not allow matches no candidate.
 
 Compare the [single equality](../compatibility/cases/m-value-object-017-nested-any-element-eq.yaml)
 and [same-element conjunction](../compatibility/cases/m-value-object-019-nested-exists-scoped-where.yaml).
 
 Each quantifier has its own guard and alias or containment test. Bind
-the guarded unnest first, then each element path and its predicate's
+the guarded unnest first, then each MariaDB element path and its predicate's
 operands in authored order. Wrong-kind collapse applies even over
 invalid stored state. Publication owns classification.
 
@@ -1311,10 +1315,13 @@ For the containment capability boundary see `m-dialect`, *The MariaDB lane*.
 #### Scalar collection quantifiers
 
 A scalar collection is traversed exactly as a `many` value object is — the same
-array guard (over the column itself when the collection is its whole value, or
-over its document path), the same correlated `exists` on Postgres, the same
-`<g>`-guarded `json_length` occupancy on MariaDB — and its element is the unnested
-value `t1.value` rather than a document. An operation over the element reads
+containment test and array guard (over the column itself when the collection is
+its whole value, or over its document path), the same correlated `exists` on
+Postgres, the same `<g>`-guarded `json_length` occupancy on MariaDB — and its
+element is the unnested value `t1.value` rather than a document. An equality
+inside the containment scope binds the one-element array of its value's document
+encoding (`t0.tags @> cast(? as jsonb)` with `["gift"]`), so only an element of
+the declared kind can match it. Any other operation over the element reads
 `m-dialect`'s **scalar element projection**: the element's declared JSON kind
 guards a typed projection, so a wrong-kind or JSON-`null` element is an unknown
 candidate.
@@ -1337,7 +1344,7 @@ for the replacement boundary.
 ### Relational Document Layout — document-path predicates and ordering
 
 Use Member Placement's Structured Column and complete Document Path
-(`m-storage-layout`). Bind segments in dialect order without rebuilding
+(`m-storage-layout`), spelling its segments in dialect order without rebuilding
 the path from names. A document-resident top-level Attribute has one
 segment. Apply the same extraction, typed casts, comparison binds,
 absence collapse and traversal as for nested fields, including typed
@@ -1382,7 +1389,7 @@ relation rather than on the locking select (*Offset pages*).
 
 A **broad polymorphic read** resolves the variant tag first and decodes only that
 variant's applicable document shape, so projection needs no partitioning: the
-Structured Column is projected as its document read pair and the row transform
+Structured Column is projected as its document cell and the row transform
 chooses the shape from the resulting `StructuredDocument`.
 Under table-per-concrete-subtype each branch projects its own Structured Column
 and decodes against its own applicable shape before the union result is

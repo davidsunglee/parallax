@@ -17,6 +17,7 @@ from ._sql_placeholders import array_bind_indices
 from ._statement_bind_inference import (
     CanonicalBindTarget,
     ColumnArrayShapeError,
+    ContainmentBindTarget,
     DocumentArrayBindTarget,
     DocumentBindTarget,
     LiteralBindTarget,
@@ -727,8 +728,26 @@ def _canonical_target_value(
         _relational_document(case, target.members, value, where)
     elif isinstance(target, DocumentArrayBindTarget):
         return
+    elif isinstance(target, ContainmentBindTarget):
+        _containment_candidate(case, target, value, where)
     else:
         _declared_member_literal(case, target.contributor, value, where)
+
+
+def _containment_candidate(
+    case: Case, target: ContainmentBindTarget, value: object, where: str
+) -> None:
+    """A candidate carries each constrained leaf's document encoding at its declared
+    position in one element of the contained array (m-document-codec
+    ``encodeCandidate``)."""
+    member = target.member
+    neutral_type = member.get("type")
+    if isinstance(neutral_type, str):
+        _declared_literal(case, value, neutral_type, where, many=target.wrapped, canonical=True)
+    elif target.wrapped:
+        _value_object(case, member, value, where, canonical=True)
+    else:
+        _value_object_element(case, member, value, where, canonical=True)
 
 
 def _expected_graph(case: Case, value: object, where: str) -> None:

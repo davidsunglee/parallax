@@ -132,8 +132,8 @@ re-entry refusal, ahead of any join comparison.
 
 `parallax.core.internal.db_port` spells the `m-db-port` behaviors for Python, and its
 protocols own the signatures. `DatabaseConnection.execute` takes SQL, binds, and
-the read's document cells as adjacent ordinal pairs, which an adapter folds into
-one `DocumentRead` each. A bind is `object`: a structured-document bind is a
+the ordinals of the read's document cells. An adapter returns each such cell as a
+`StructuredDocument`, or as `None` where it holds SQL `NULL` or a whole JSON null. A bind is `object`: a structured-document bind is a
 `StructuredDocument` and an array bind an `ArrayBind`, and a bind that states SQL
 `NULL` is `None`, so `StructuredDocument(document=None)` spells the JSON null
 document. `transaction` returns a `TransactionOutcome` rather than raising which

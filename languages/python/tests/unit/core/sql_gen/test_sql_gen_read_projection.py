@@ -136,23 +136,21 @@ _DEMANDS = tuple(
 
 
 class _SelectList:
-    """One expected select list's cells and the document pairs among them."""
+    """One expected select list's cells and the document cells among them."""
 
     def __init__(self) -> None:
         self.cells: list[str] = []
-        self.document_reads: list[tuple[int, int]] = []
+        self.document_reads: list[int] = []
 
     def scalar(self, cell: str) -> None:
         self.cells.append(cell)
 
-    def document(self, presence: str, value: str) -> None:
-        self.document_reads.append((len(self.cells), len(self.cells) + 1))
-        self.cells.extend((presence, value))
+    def document(self, value: str) -> None:
+        self.document_reads.append(len(self.cells))
+        self.cells.append(value)
 
     def column_document(self, column: str, alias: str | None = None) -> None:
-        self.document(
-            f"not t0.{column} is null", f"t0.{column}" + ("" if alias is None else f" {alias}")
-        )
+        self.document(f"t0.{column}" + ("" if alias is None else f" {alias}"))
 
     def sql(self) -> str:
         return ", ".join(self.cells)
@@ -247,7 +245,7 @@ def _union(shape: _Shape, demand: _Demand) -> tuple[_SelectList, str, tuple[obje
                 if concrete == "Plain":
                     select.column_document("tags")
                 else:
-                    select.document("false", "cast(null as jsonb) tags")
+                    select.document("cast(null as jsonb) tags")
             if demand.request == "all":
                 select.column_document("origin")
             if demand.fetches:
@@ -257,7 +255,7 @@ def _union(shape: _Shape, demand: _Demand) -> tuple[_SelectList, str, tuple[obje
                     if owner == concrete:
                         select.column_document("home", alias)
                     else:
-                        select.document("false", f"cast(null as jsonb) {alias}")
+                        select.document(f"cast(null as jsonb) {alias}")
         elif _projects_document(shape, demand):
             select.column_document("payload")
         select.scalar(f"'{concrete}' family_variant")

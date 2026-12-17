@@ -143,7 +143,7 @@ class _FakeSession:
         self._error = error
 
     def execute(
-        self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+        self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
     ) -> list[Row]:
         self.calls.append(("execute", sql, tuple(binds)))
         if self._raises_on is not None and self._raises_on in sql:
@@ -333,7 +333,7 @@ def test_run_rounds_raises_the_originating_failure_not_a_partners_barrier_break(
         dialect: Dialect = POSTGRES
 
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             if _is_session_setup(sql):
                 return []
@@ -366,7 +366,7 @@ def test_run_rounds_reraises_an_unexpected_non_database_error() -> None:
         dialect: Dialect = POSTGRES
 
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             if _is_session_setup(sql):
                 return []
@@ -405,7 +405,7 @@ def test_run_rounds_barrier_blocks_the_next_round_until_both_sides_finish() -> N
         dialect: Dialect = POSTGRES
 
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             if not _is_session_setup(sql):
                 with order_lock:
@@ -422,7 +422,7 @@ def test_run_rounds_barrier_blocks_the_next_round_until_both_sides_finish() -> N
         dialect: Dialect = POSTGRES
 
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             if _is_session_setup(sql):
                 return []
@@ -672,7 +672,7 @@ class _LockingPair:
                 self.calls: list[str] = []
 
             def execute(
-                self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+                self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
             ) -> list[Row]:
                 self.calls.append(sql)
                 if sql == "commit" and node == "A":
@@ -750,7 +750,7 @@ def test_run_rounds_reports_a_blocking_step_that_never_waited() -> None:
 def test_lock_waits_on_counts_through_the_observer_session() -> None:
     class _Observer(_FakeSession):
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             self.calls.append(("execute", sql, tuple(binds)))
             return [(3,)]
@@ -850,7 +850,7 @@ def test_run_rounds_keeps_polling_until_the_wait_is_reported() -> None:
 
     class _Holder(_FakeSession):
         def execute(
-            self, sql: str, binds: Sequence[Any], document_reads: Sequence[tuple[int, int]] = ()
+            self, sql: str, binds: Sequence[Any], document_reads: Sequence[int] = ()
         ) -> list[Row]:
             if sql == "commit":
                 released.set()

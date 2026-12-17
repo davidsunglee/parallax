@@ -232,7 +232,7 @@ _PAYMENTS: list[dict[str, Any]] = [
 def _customers(case: Case, dialect: str, ids: list[int]) -> list[dict[str, Any]]:
     """The Customer fixture rows as each driver hands the owner statement back.
 
-    The golden projects ``t0.id, t0.name, <presence>, t0.address``. On Postgres the
+    The golden projects ``t0.id, t0.name, t0.address``. On Postgres the
     ``jsonb`` column arrives already parsed; on MariaDB the ``json`` column arrives
     as text — the same composite, so the materializer must be dialect-agnostic.
     """
@@ -910,24 +910,18 @@ _TPCS_FLAT_COLLECTIONS = (
 )
 
 
-def _presence(*ordinals_and_values: tuple[int, bool]) -> dict[str, bool]:
-    return {
-        f"__parallax_document_presence_{ordinal}": value for ordinal, value in ordinals_and_values
-    }
-
-
 def test_a_flat_tpcs_read_projects_every_branch_collection(corpus_case: CaseLoader) -> None:
-    """Each collection's presence cell is proven over the branches owning its
-    Column, a typed `null` placeholder arm included, so none reaches the row."""
     reads = ScriptedReads(
         results=[
             [
-                {"id": 1, "tags": ["t"], "bits": [8, 8], "blades": None}
-                | _presence((1, True), (3, True), (5, False))
-                | {"family_variant": "TagDrill"},
-                {"id": 2, "tags": [], "bits": None, "blades": ["rip"]}
-                | _presence((1, True), (3, False), (5, True))
-                | {"family_variant": "TagSaw"},
+                {
+                    "id": 1,
+                    "tags": ["t"],
+                    "bits": [8, 8],
+                    "blades": None,
+                    "family_variant": "TagDrill",
+                },
+                {"id": 2, "tags": [], "bits": None, "blades": ["rip"], "family_variant": "TagSaw"},
             ]
         ]
     )
@@ -1207,7 +1201,7 @@ def _concrete_note_read(case: Case) -> Case:
     case.then["statements"] = [
         {
             "sql": {
-                "postgres": 'select t0.id, not t0."variantProfile" is null, t0."variantProfile" '
+                "postgres": 'select t0.id, t0."variantProfile" '
                 "from px.variant_record t0 where t0.kind = ?"
             },
             "binds": ["note"],
@@ -1250,7 +1244,7 @@ def _with_note_hop(
     )
     level = {
         "sql": {
-            "postgres": f'select t0.id, {tag}not t0."variantProfile" is null, t0."variantProfile" '
+            "postgres": f'select t0.id, {tag}t0."variantProfile" '
             f"from px.variant_record t0 where t0.id = any(cast(? as bigint[])){tag_filter}"
         },
         "binds": {"postgres": [[2], *tag_binds]},
@@ -1309,7 +1303,7 @@ def test_a_union_level_keeps_its_document_beside_its_variant(damaged_case: CaseL
         storage=_table_per_concrete_subtype,
     )
     branch = (
-        'select t0.id, not t0."variantProfile" is null, t0."variantProfile", '
+        'select t0.id, t0."variantProfile", '
         "'{variant}' family_variant from {table} t0 where t0.id = any(cast(? as bigint[]))"
     )
     case.then["statements"][1] = {
@@ -1745,8 +1739,7 @@ def test_a_copy_keeps_the_identity_of_its_source(damaged_case: CaseLoader) -> No
         {"action": "access", "on": 1, "path": "details", "sameObjectAs": 0},
     )
     case.raw["when"]["scenario"][0]["statements"][0]["sql"]["postgres"] = (
-        "select t0.owner_id, t0.target_id, not t0.details is null, t0.details "
-        "from px.profile_owner t0"
+        "select t0.owner_id, t0.target_id, t0.details from px.profile_owner t0"
     )
     stored = {"owner_id": 1, "target_id": 10, "details": json.dumps(_OWNER_PROFILE)}
 
@@ -1789,7 +1782,7 @@ def _streamed_owner_read(case: Case, model: Model, *later_steps: dict[str, Any])
     root["statements"] = [
         {
             "sql": {
-                "postgres": "select t0.id, t0.target_id, not t0.details is null, t0.details, "
+                "postgres": "select t0.id, t0.target_id, t0.details, "
                 "t0.id parallax_seek_0 from px.profile_owner t0 order by t0.id asc limit ?"
             },
             "binds": [3],
@@ -2614,27 +2607,39 @@ def test_an_unordered_level_bounding_its_branches_is_refused(
         assert_case_read(case, _ranked_reads(dialect))
 
 
-@pytest.mark.parametrize(
-    ("dialect", "authored"),
-    [("postgres", ["tier", "priority"]), ("mariadb", ["$.priority", "$.tier", "$.priority"])],
-)
 def test_a_document_key_binding_another_members_path_is_refused(
-    damaged_case: CaseLoader, dialect: str, authored: list[str]
+    damaged_case: CaseLoader,
 ) -> None:
     case = damaged_case(_DOCUMENT_KEY_UNION)
-    binds = _sheet_level(case)["binds"][dialect]
-    binds[-len(authored) :] = authored
+    binds = _sheet_level(case)["binds"]["mariadb"]
+    binds[-3:] = ["$.priority", "$.tier", "$.priority"]
 
     with pytest.raises(CaseFailure, match="outer wrap binds"):
-        assert_case_read(case, _ranked_reads(dialect, []))
+        assert_case_read(case, _ranked_reads("mariadb", []))
 
 
-@pytest.mark.parametrize(("dialect", "dropped"), [("postgres", 2), ("mariadb", 3)])
-def test_a_document_key_dropping_its_trailing_paths_is_refused(
-    damaged_case: CaseLoader, dialect: str, dropped: int
+def test_a_document_key_spelling_another_members_path_is_refused(
+    damaged_case: CaseLoader,
 ) -> None:
     case = damaged_case(_DOCUMENT_KEY_UNION)
-    del _sheet_level(case)["binds"][dialect][-dropped:]
+    sql = _sheet_level(case)["sql"]
+    head, _, order = sql["postgres"].rpartition(" u order by ")
+    swapped = (
+        order.replace("'priority'", "'<tier>'")
+        .replace("'tier'", "'priority'")
+        .replace("'<tier>'", "'tier'")
+    )
+    sql["postgres"] = f"{head} u order by {swapped}"
+
+    with pytest.raises(CaseFailure, match="outer `order by` term 0"):
+        assert_case_read(case, _ranked_reads("postgres", []))
+
+
+def test_a_document_key_dropping_its_trailing_paths_is_refused(
+    damaged_case: CaseLoader,
+) -> None:
+    case = damaged_case(_DOCUMENT_KEY_UNION)
+    del _sheet_level(case)["binds"]["mariadb"][-3:]
 
     with pytest.raises(CaseFailure, match="do not split|as-of suffix|key-set binds"):
-        assert_case_read(case, _ranked_reads(dialect, []))
+        assert_case_read(case, _ranked_reads("mariadb", []))

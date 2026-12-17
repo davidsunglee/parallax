@@ -29,7 +29,7 @@ from .. import portable_literal
 from ..case import Case, Entity
 from ..case_assertions import CaseFailure
 from ..inheritance import Family, query_position
-from ..sql_canonical import NonCanonicalError, sqlglot_dialect
+from ..sql_canonical import NonCanonicalError, postgres_document_extraction, sqlglot_dialect
 from ..sql_wrapped_union import WrapFacts, WrapOrderKey, wrapped_union_source
 from ..storage_layout import AttributeContributor, DocumentMember, MemberAddress, member_address
 from . import execute, materialize
@@ -71,7 +71,7 @@ class ContinuationTerm:
     the type has one, while a null test asks the bare extraction, presence being
     a question the cast does not change. ``path_binds`` is what every one of
     those occurrences binds ahead of its own coordinate — empty for a Column,
-    which names itself.
+    which names itself, and for a Postgres extraction, whose path the text spells.
 
     ``document_resident`` is the placement itself rather than a shorthand read
     off the binds, because it decides something the spellings do not: whether the
@@ -140,8 +140,6 @@ def _direct_term(
     )
 
 
-_DOCUMENT_EXTRACTION = {"postgres": "jsonb_extract_path_text", "mariadb": "json_value"}
-
 _DOCUMENT_CAST_TARGETS = {
     "postgres": {
         "int32": "bigint",
@@ -207,7 +205,7 @@ def _cast_target_spelling(target: exp.DataType | str, dialect: str) -> str:
 def _extraction_path_binds(path: tuple[str, ...], dialect: str) -> tuple[Any, ...]:
     """The binds one document extraction over *path* carries, per dialect.
 
-    Postgres `jsonb_extract_path_text` takes one hole per segment; MariaDB
+    Postgres spells the path as literal segments and binds nothing; MariaDB
     `json_value` takes one hole holding the whole ``$.a.b`` JSON path
     (m-dialect). A read's extraction therefore binds a different NUMBER of values
     on the two dialects for the same member, which is why a seek's bind list is
@@ -215,7 +213,15 @@ def _extraction_path_binds(path: tuple[str, ...], dialect: str) -> tuple[Any, ..
     """
     if dialect == "mariadb":
         return ("$." + ".".join(path),)
-    return tuple(path)
+    return ()
+
+
+def _extraction_spelling(document_column: str, path: tuple[str, ...], dialect: str) -> str:
+    """How a seek leaf names a document extraction: its Structured Column, and on
+    Postgres the literal path its statement text carries, which MariaDB binds."""
+    if dialect == "mariadb":
+        return f"{document_column} extraction"
+    return f"{document_column}/{'/'.join(path)} extraction"
 
 
 def _resident_term(
@@ -227,7 +233,7 @@ def _resident_term(
     nulls: Literal["first", "last"],
     nullable: bool,
 ) -> ContinuationTerm:
-    extraction = f"{document_column} extraction"
+    extraction = _extraction_spelling(document_column, member.path, dialect)
     target = _document_cast_target(member.type_spelling, dialect)
     return ContinuationTerm(
         column=member.column,
@@ -813,13 +819,7 @@ def refuse_a_malformed_continuing_wrapper(
     locking: LockingContinuationFacts | None,
 ) -> None:
     """Grade a two-arm continuation's complete wrapper against its read facts."""
-    document_aliases = frozenset(
-        column
-        for entity in _read_resolved_entities(case, query, root)
-        if (column := case.model.storage_layout.document(entity.canonical_name).column)
-    )
     facts = WrapFacts(
-        document_aliases=document_aliases,
         order_keys=tuple(
             WrapOrderKey(
                 alias=alias,
@@ -827,7 +827,9 @@ def refuse_a_malformed_continuing_wrapper(
                 nulls_first=term.nulls == "first",
                 nullable=term.nullable,
                 neutral_type=term.neutral_type,
-                document_path=tuple(term.path_binds) if locking is not None else (),
+                document_path=term.document_source[1]
+                if locking is not None and term.document_source is not None
+                else (),
             )
             for term, alias in zip(terms, aliases, strict=True)
         ),
@@ -964,48 +966,46 @@ def _seek_member(expression: Expr, dialect: str) -> str:
     """The member a seek leaf compares, in the spelling the composed side uses.
 
     A Column answers its own bare name, dropping the alias the statement
-    qualifies it with. A document-resident member has no name in the statement at
-    all — its Document Path rides in a bind hole — so what the text can be held
-    to is the Structured Column it extracts from and the CAST the declared type
-    compares through, target included: another target can order the same page's
-    rows the same way and carry the same cursor forward, so a wrong one survives
-    the next page and only the target itself refuses it. WHICH member it is stays
-    a bind question, and the seek's bind list is where it is asked.
+    qualifies it with. A document-resident member is named by the Structured
+    Column it extracts from, its Document Path where the dialect spells that in the
+    text rather than binding it, and the CAST the declared type compares through,
+    target included: another target can order the same page's rows the same way and
+    carry the same cursor forward, so a wrong one survives the next page and only
+    the target itself refuses it. A bound path is a bind question, and the seek's
+    bind list is where it is asked.
     """
     if isinstance(expression, exp.Cast):
-        source = _extraction_source(expression.this, dialect)
-        if source is not None:
-            return f"cast({source} extraction as {_cast_target_spelling(expression.to, dialect)})"
-    source = _extraction_source(expression, dialect)
-    if source is not None:
-        return f"{source} extraction"
+        extraction = _extraction_source(expression.this, dialect)
+        if extraction is not None:
+            return f"cast({extraction} as {_cast_target_spelling(expression.to, dialect)})"
+    extraction = _extraction_source(expression, dialect)
+    if extraction is not None:
+        return extraction
     return expression.name if isinstance(expression, exp.Column) else expression.sql()
 
 
 def _extraction_source(node: Expr, dialect: str) -> str | None:
-    """The Structured Column *dialect*'s document extraction reads, else ``None``.
+    """The document extraction *node* is, in :func:`_extraction_spelling`'s terms,
+    else ``None``.
 
-    The extraction takes that column as its first argument and its Document Path
-    as bind holes — one per segment on Postgres, one whole JSON path on MariaDB —
-    so a call carrying a literal path, a second column, or a folded expression is
-    not the extraction `m-sql` compares through. sqlglot parses MariaDB's
-    ``json_value`` into a node of its own and leaves the Postgres spelling an
-    anonymous call, so each dialect is matched by the shape it emits.
+    Postgres spells the path as literal segments (`t0.payload -> 'a' ->> 'b'`) and
+    MariaDB binds it whole (`json_value(t0.payload, ?)`), so a call carrying a
+    second column, a path of the other dialect's form, or a folded expression is not
+    the extraction `m-sql` compares through.
     """
-    extraction = _DOCUMENT_EXTRACTION.get(dialect)
-    if extraction is None:
+    if dialect == "mariadb":
+        if isinstance(node, exp.JSONValue) and isinstance(node.args.get("path"), exp.Placeholder):
+            column = node.this
+            return (
+                _extraction_spelling(column.name, (), dialect)
+                if isinstance(column, exp.Column)
+                else None
+            )
         return None
-    if isinstance(node, exp.JSONValue):
-        if extraction != "json_value":
-            return None
-        column, path = node.this, [node.args.get("path")]
-    elif isinstance(node, exp.Anonymous) and node.name.lower() == extraction:
-        column, *path = node.expressions or [None]
-    else:
+    extraction = postgres_document_extraction(node)
+    if extraction is None or not extraction.text or not isinstance(extraction.source, exp.Column):
         return None
-    if not path or not all(isinstance(segment, exp.Placeholder) for segment in path):
-        return None
-    return column.name if isinstance(column, exp.Column) else None
+    return _extraction_spelling(extraction.source.name, extraction.path, dialect)
 
 
 def _render_seek(node: _SeekNode) -> str:

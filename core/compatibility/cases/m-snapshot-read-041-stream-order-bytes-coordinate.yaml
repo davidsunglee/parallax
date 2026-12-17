@@ -20,10 +20,10 @@ when:
   stream: { batchSize: 1 }
 then:
   statements:
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [payload, payload, "0a1b", payload, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? and (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [payload, payload, "0a1b", payload, "0a1b", payload, payload, "0a1b", 101, payload, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'payload' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'payload' = ? order by t0.coordinates ->> 'payload' asc, t0.id asc limit ?" }
+      binds: { postgres: ["0a1b", 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'payload' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'payload' = ? and (t0.coordinates ->> 'payload' > ? or t0.coordinates ->> 'payload' is null or (t0.coordinates ->> 'payload' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'payload' asc, t0.id asc limit ?" }
+      binds: { postgres: ["0a1b", "0a1b", "0a1b", 101, 2] }
   referenceSql: { postgres: "select id, coordinates ->> 'payload' as payload from px.stream_coordinate where coordinates ->> 'payload' = '0a1b'" }
   graph:
     StreamCoordinate:

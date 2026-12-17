@@ -210,7 +210,7 @@ Canonical checking is recursive through declared Value Object documents. Opaque
 Json values are checked as one recursive JSON value and never treated as inferred
 neutral leaves. Null is checked by the enclosing position's presence/nullability
 contract, never by the Neutral Wire Codec. Golden SQL text and dialect-native
-control binds such as `infinity`, path segments, and document mutation paths are
+control binds such as `infinity`, JSON paths, and document mutation paths are
 not typed literal positions unless the statement metadata identifies them as
 modeled values.
 

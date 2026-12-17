@@ -20,10 +20,10 @@ when:
   stream: { batchSize: 1 }
 then:
   statements:
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [clock, clock, "09:30:00", clock, 2] }
-    - sql: { postgres: "select t0.id, not t0.coordinates is null, t0.coordinates, jsonb_extract_path_text(t0.coordinates, ?) parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where jsonb_extract_path_text(t0.coordinates, ?) = ? and (jsonb_extract_path_text(t0.coordinates, ?) > ? or jsonb_extract_path_text(t0.coordinates, ?) is null or (jsonb_extract_path_text(t0.coordinates, ?) = ? and (t0.id > ? or t0.id is null))) order by jsonb_extract_path_text(t0.coordinates, ?) asc, t0.id asc limit ?" }
-      binds: { postgres: [clock, clock, "09:30:00", clock, "09:30:00", clock, clock, "09:30:00", 101, clock, 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'clock' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'clock' = ? order by t0.coordinates ->> 'clock' asc, t0.id asc limit ?" }
+      binds: { postgres: ["09:30:00", 2] }
+    - sql: { postgres: "select t0.id, t0.coordinates, t0.coordinates ->> 'clock' parallax_seek_0, t0.id parallax_seek_1 from px.stream_coordinate t0 where t0.coordinates ->> 'clock' = ? and (t0.coordinates ->> 'clock' > ? or t0.coordinates ->> 'clock' is null or (t0.coordinates ->> 'clock' = ? and (t0.id > ? or t0.id is null))) order by t0.coordinates ->> 'clock' asc, t0.id asc limit ?" }
+      binds: { postgres: ["09:30:00", "09:30:00", "09:30:00", 101, 2] }
   referenceSql: { postgres: "select id, coordinates ->> 'clock' as clock from px.stream_coordinate where coordinates ->> 'clock' = '09:30:00'" }
   graph:
     StreamCoordinate:
