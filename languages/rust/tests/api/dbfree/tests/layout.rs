@@ -1,5 +1,7 @@
 use parallax::prelude::*;
-use parallax::{ColumnType, EntityMetadata, FieldPlacement, FieldPosition, ValueObject};
+use parallax::{
+    ColumnType, EntityMetadata, FieldForm, FieldPlacement, FieldPosition, NeutralType, ValueObject,
+};
 
 #[derive(ValueObject)]
 pub struct Address {
@@ -55,6 +57,58 @@ pub struct Note {
     pub tags: Vec<String>,
 }
 
+#[derive(Entity)]
+#[parallax(table = "tenders", storage(document(column = "payload")))]
+#[parallax(strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(optimistic_locking(version: i32))]
+#[parallax(variants(CardTender, CashTender))]
+pub struct Tender {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub amount: i64,
+}
+
+#[derive(Entity)]
+#[parallax(tag_value = "card")]
+pub struct CardTender {
+    #[parallax(parent)]
+    pub tender: Tender,
+    pub detail: String,
+}
+
+#[derive(Entity)]
+#[parallax(tag_value = "cash")]
+pub struct CashTender {
+    #[parallax(parent)]
+    pub tender: Tender,
+    #[parallax(numeric(18, 2))]
+    pub detail: Option<parallax::Numeric>,
+}
+
+#[derive(Entity)]
+#[parallax(strategy = table_per_concrete_subtype, variants(Flat, Lot))]
+#[parallax(storage(document(column = "payload")))]
+pub struct Listing {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Entity)]
+#[parallax(table = "flats")]
+pub struct Flat {
+    #[parallax(parent)]
+    pub listing: Listing,
+    pub rooms: i32,
+}
+
+#[derive(Entity)]
+#[parallax(table = "lots")]
+pub struct Lot {
+    #[parallax(parent)]
+    pub listing: Listing,
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Account>()
@@ -62,6 +116,12 @@ fn model() -> TypedModel {
         .entity::<CardPayment>()
         .entity::<CashPayment>()
         .entity::<Note>()
+        .entity::<Tender>()
+        .entity::<CardTender>()
+        .entity::<CashTender>()
+        .entity::<Listing>()
+        .entity::<Flat>()
+        .entity::<Lot>()
         .build()
         .unwrap()
 }
@@ -206,4 +266,65 @@ fn only_a_document_table_requires_its_root_to_be_an_object() {
         None,
         "a value object's own column holds no root"
     );
+}
+
+#[test]
+fn a_document_family_keeps_its_direct_roles_in_columns_and_every_other_field_in_one_document() {
+    let typed = model();
+    assert_eq!(
+        columns(entity(&typed, "Tender")),
+        [
+            "id Int64 Identity",
+            "kind String Discriminator",
+            "version Int32 Domain",
+            "payload document Document",
+        ],
+        "the shared document is never nullable, whichever concretes a row holds"
+    );
+    assert_eq!(
+        mapping(entity(&typed, "CardTender")),
+        [
+            ("id".to_owned(), "id".to_owned()),
+            ("amount".to_owned(), "payload.amount".to_owned()),
+            ("version".to_owned(), "version".to_owned()),
+            ("detail".to_owned(), "payload.detail".to_owned()),
+        ]
+    );
+    for name in ["Flat", "Lot"] {
+        let table = entity(&typed, name).owned_table().unwrap();
+        assert_eq!(
+            table.document_root().map(|root| table.column(root).name()),
+            Some("payload"),
+            "{name} lays its fields out in a document of its own table"
+        );
+    }
+    assert_eq!(
+        mapping(entity(&typed, "Lot")),
+        [
+            ("id".to_owned(), "id".to_owned()),
+            ("title".to_owned(), "payload.title".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn siblings_read_one_document_key_by_their_own_shapes() {
+    let typed = model();
+    let detail = |name| {
+        let concrete = entity(&typed, name);
+        let field = concrete
+            .fields()
+            .position(|field| field.name() == "detail")
+            .map(FieldPosition::new)
+            .unwrap();
+        let shape = concrete.mapping().unwrap().shape(field);
+        let form = match shape.form() {
+            FieldForm::Scalar(NeutralType::String) => "string",
+            FieldForm::Scalar(NeutralType::Numeric(_)) => "numeric",
+            _ => "other",
+        };
+        (form, shape.nullable())
+    };
+    assert_eq!(detail("CardTender"), ("string", false));
+    assert_eq!(detail("CashTender"), ("numeric", true));
 }
