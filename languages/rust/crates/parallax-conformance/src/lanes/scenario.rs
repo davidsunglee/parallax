@@ -656,7 +656,7 @@ fn observed(
                 .then(|| context.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
                 .transpose()?;
             Ok((
-                Some(context.rows(target, Some(query), roots.iter().cloned())?),
+                Some(context.rows(target, Some(query), roots.iter().cloned().map(Ok), true)?),
                 graph,
             ))
         }

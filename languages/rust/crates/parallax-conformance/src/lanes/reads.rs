@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use parallax::{
-    AttributeMetadata, DomainModel, InvalidRoot, Node, Readable, StoredDataIssue,
+    AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, Readable, StoredDataIssue,
     TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
@@ -76,20 +76,19 @@ impl Context<'_> {
             return Ok(vec![("graphs", self.graphs(target, roots, delivery)?)]);
         }
         if then.get("graph").is_none() {
-            let nodes = roots
-                .into_iter()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|invalid| {
-                    format!("a row-form read delivered an invalid root: {invalid}")
-                })?;
-            return Ok(vec![(
-                "rows",
-                self.rows(
-                    target,
-                    self.case.when().get("objectQuery"),
-                    nodes.into_iter(),
-                )?,
-            )]);
+            let rows = self.rows(
+                target,
+                self.case.when().get("objectQuery"),
+                roots.iter().cloned(),
+                false,
+            )?;
+            let issues = stored_data_issues(&self.model, &roots);
+            return Ok(std::iter::once(("rows", rows))
+                .chain(
+                    (!issues.is_empty())
+                        .then_some(("storedDataIssues", JsonValue::Sequence(issues))),
+                )
+                .collect());
         }
         let issues = stored_data_issues(&self.model, &roots);
         Ok(std::iter::once(("graph", self.graph(target, &roots)?))
@@ -164,12 +163,15 @@ impl Context<'_> {
     /// and a family participant's by `_type` besides, the shape a case
     /// states rows in. A row carries null in each column another concrete
     /// the query selects stores, and what a root's included relationships
-    /// reach is no part of its row.
+    /// reach is no part of its row. Where `value_objects` is false, a row
+    /// states no value object, and an invalid root states the columns of
+    /// the Object Key its issues name.
     pub(super) fn rows(
         &self,
         target: &str,
         query: Option<&JsonValue>,
-        roots: impl Iterator<Item = Node<Wire>>,
+        roots: impl Iterator<Item = Result<Node<Wire>, InvalidRoot>>,
+        value_objects: bool,
     ) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
         let columns: BTreeSet<&str> = self
@@ -178,7 +180,14 @@ impl Context<'_> {
             .flat_map(|concrete| concrete.attributes().map(|attribute| attribute.column()))
             .collect();
         let rows = roots
-            .map(|node| {
+            .map(|root| {
+                let node = match root {
+                    Ok(node) => node,
+                    Err(invalid) if !value_objects => return key_row(entity, &invalid),
+                    Err(invalid) => {
+                        return Err(format!("a read delivered an invalid root: {invalid}"));
+                    }
+                };
                 let JsonValue::Mapping(fields) =
                     to_value(&node.to_wire()).map_err(|error| error.to_string())?
                 else {
@@ -188,6 +197,7 @@ impl Context<'_> {
                 let mut row = fields
                     .iter()
                     .filter(|(name, _)| concrete.relationship(name).is_none())
+                    .filter(|(name, _)| value_objects || concrete.value_object(name).is_none())
                     .map(|(name, literal)| {
                         if name == WIRE_TYPE_KEY {
                             return Ok((name.to_owned(), literal.clone()));
@@ -430,6 +440,23 @@ impl Delivery {
             }
         })
     }
+}
+
+/// The row of `invalid`, a root of a read of `entity`: the columns of the
+/// Object Key its issues name, each by its Wire literal.
+fn key_row(entity: EntityMetadata<'_>, invalid: &InvalidRoot) -> Result<JsonValue, Unassembled> {
+    let key = invalid
+        .issues()
+        .iter()
+        .find_map(StoredDataIssue::key)
+        .ok_or_else(|| format!("an invalid root decoded no Object Key: {invalid}"))?;
+    Ok(object(
+        entity
+            .attributes()
+            .filter(AttributeMetadata::is_primary_key)
+            .zip(key)
+            .map(|(attribute, value)| (attribute.column().to_owned(), wire::literal(value))),
+    ))
 }
 
 /// The `storedDataIssues` observation of `roots`: for each invalid root, its
