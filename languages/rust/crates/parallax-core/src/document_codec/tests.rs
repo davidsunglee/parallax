@@ -1,4 +1,4 @@
-use super::{Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected};
+use super::{Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected, same_json};
 use crate::value::{Document, FieldValue, Inadmissible, Value};
 use crate::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
@@ -561,6 +561,15 @@ const BINARY32_TIE: f32 = 1_048_576.0 + 0.25;
 /// a binary64.
 const BINARY64_TIE: f64 = 562_949_953_421_312.0 + 0.25;
 
+/// 2^-96, whose nearest number at its fewest digits, `1.2621774e-29`, reads
+/// back as the binary32 below it: a power of two rounds from a narrower
+/// interval below than above.
+const BINARY32_POWER_OF_TWO: f32 = 1.262_177_5e-29;
+
+/// 2^-24, whose nearest number at its fewest digits is a tie that the even
+/// digit, `5.960464477539062e-8`, settles toward the binary64 below it.
+const BINARY64_POWER_OF_TWO: f64 = 5.960_464_477_539_063e-8;
+
 #[test]
 fn a_float_encodes_as_its_fewest_digits_and_a_tie_between_two_as_the_even_one() {
     let model = sampled();
@@ -568,23 +577,69 @@ fn a_float_encodes_as_its_fewest_digits_and_a_tie_between_two_as_the_even_one() 
         entity_shape(&model, "Sample", field).encode(&FieldValue::Scalars(values.into()))
     };
     assert_eq!(
-        encoded(4, vec![Value::Float32(BINARY32_TIE)]).as_deref(),
-        Some("[1048576.2]")
+        encoded(
+            4,
+            [BINARY32_TIE, BINARY32_POWER_OF_TWO]
+                .map(Value::Float32)
+                .into()
+        )
+        .as_deref(),
+        Some("[1048576.2,0.000000000000000000000000000012621775]")
     );
     assert_eq!(
         encoded(
             5,
-            [BINARY64_TIE, 20.0, 1e-7, 0.0, -2.5]
+            [BINARY64_TIE, 20.0, 1e-7, 0.0, -2.5, BINARY64_POWER_OF_TWO]
                 .map(Value::Float64)
                 .into()
         )
         .as_deref(),
-        Some("[562949953421312.2,20,0.0000001,0,-2.5]")
+        Some("[562949953421312.2,20,0.0000001,0,-2.5,0.00000005960464477539063]")
     );
     assert_eq!(
-        entity_shape(&model, "Sample", 4).decode(Some("[1048576.2]")),
-        Ok(FieldValue::Scalars([Value::Float32(BINARY32_TIE)].into()))
+        entity_shape(&model, "Sample", 4)
+            .decode(Some("[1048576.2,0.000000000000000000000000000012621775]")),
+        Ok(FieldValue::Scalars(
+            [BINARY32_TIE, BINARY32_POWER_OF_TWO]
+                .map(Value::Float32)
+                .into()
+        ))
     );
+    assert_eq!(
+        entity_shape(&model, "Sample", 5).decode(Some("[5.960464477539063e-8]")),
+        Ok(FieldValue::Scalars(
+            [Value::Float64(BINARY64_POWER_OF_TWO)].into()
+        ))
+    );
+}
+
+#[test]
+fn stored_json_is_the_same_by_structure_and_numeric_meaning() {
+    for (left, right) in [
+        (
+            r#"{"a": 1.0, "b": [1, "x"]}"#,
+            r#"{"b":[1e0,"\u0078"],"a":1}"#,
+        ),
+        (r#"{"a": 1, "a": 2}"#, r#"{"a": 2.00}"#),
+        ("[1E+2, 0.5]", "[100,5e-1]"),
+        ("[true, null]", "[ true,null ]"),
+    ] {
+        assert!(same_json(left, right), "{left} and {right}");
+    }
+    for (left, right) in [
+        ("[true]", "[1]"),
+        ("[null]", "[]"),
+        (r#"{"a": 1}"#, r#"{"a": 1, "b": null}"#),
+        (r#"{"a": "1"}"#, r#"{"a": 1}"#),
+        ("[1, 2]", "[2, 1]"),
+        ("[0.10000000000000001]", "[0.1]"),
+        ("[1", "[1.0"),
+        ("[1] x", "[1.0] x"),
+        (r#"{"a": nope}"#, r#"{"a":  nope}"#),
+        (r#"{"a": }"#, r#"{"a":}"#),
+    ] {
+        assert!(!same_json(left, right), "{left} and {right}");
+    }
 }
 
 #[test]

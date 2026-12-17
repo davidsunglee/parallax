@@ -4,6 +4,7 @@
 //! shape collected in the same pass.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use super::{Finding, FindingKind, PathStep, Rejected};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
@@ -314,7 +315,10 @@ fn canonical(neutral_type: NeutralType, literal: Literal, stored: &str) -> Optio
 }
 
 /// Whether `stored` writes the canonical number of `float`.
-fn is_float(float: impl std::fmt::Display + std::fmt::LowerExp, stored: &str) -> bool {
+fn is_float<F>(float: F, stored: &str) -> bool
+where
+    F: Copy + std::fmt::Display + std::fmt::LowerExp + std::str::FromStr + PartialEq,
+{
     let mut canonical = String::new();
     write_float(float, &mut canonical);
     same_number(stored, &canonical)
@@ -323,6 +327,89 @@ fn is_float(float: impl std::fmt::Display + std::fmt::LowerExp, stored: &str) ->
 /// A stored string's characters inside its quotes, its escapes resolved.
 fn characters(stored: &str) -> Option<Cow<'_, str>> {
     resolved(stored.strip_prefix('"')?.strip_suffix('"')?).ok()
+}
+
+/// Whether two JSON texts write one structure: numbers by their meaning,
+/// strings by their characters, object members in any order, the last of
+/// a repeated key, and JSON kinds distinct. Malformed text is the same only
+/// as identical text.
+pub(crate) fn same_json(left: &str, right: &str) -> bool {
+    left == right
+        || matches!((Tree::of(left), Tree::of(right)), (Ok(left), Ok(right)) if left == right)
+}
+
+/// A JSON value's structure, read in full.
+enum Tree<'t> {
+    Word(&'t str),
+    Number(&'t str),
+    String(Cow<'t, str>),
+    Array(Vec<Self>),
+    Object(BTreeMap<String, Self>),
+}
+
+impl<'t> Tree<'t> {
+    fn of(text: &'t str) -> Result<Self, Malformed> {
+        let mut scanner = Scanner::new(text);
+        let tree = Self::read(&mut scanner)?;
+        scanner.skip_whitespace();
+        if scanner.at == scanner.bytes.len() {
+            Ok(tree)
+        } else {
+            Err(Malformed)
+        }
+    }
+
+    fn read(scanner: &mut Scanner<'t>) -> Result<Self, Malformed> {
+        scanner.skip_whitespace();
+        match scanner.peek() {
+            Some(b'"') => scanner.string().map(Self::String),
+            Some(b'-' | b'0'..=b'9') => scanner.number().map(Self::Number),
+            Some(b'[') => {
+                let mut items = Vec::new();
+                scanner.elements(|_, scanner| {
+                    items.push(Self::read(scanner)?);
+                    Ok(())
+                })?;
+                Ok(Self::Array(items))
+            }
+            Some(b'{') => {
+                let mut members = BTreeMap::new();
+                let mut malformed = false;
+                scanner.members(|key, scanner| match Self::read(scanner) {
+                    Ok(value) => {
+                        members.insert(key.to_owned(), value);
+                    }
+                    Err(Malformed) => malformed = true,
+                })?;
+                if malformed {
+                    Err(Malformed)
+                } else {
+                    Ok(Self::Object(members))
+                }
+            }
+            _ => {
+                let start = scanner.at;
+                ["true", "false", "null"]
+                    .into_iter()
+                    .find(|word| scanner.word(word.as_bytes()).is_ok())
+                    .map(|_| Self::Word(&scanner.text[start..scanner.at]))
+                    .ok_or(Malformed)
+            }
+        }
+    }
+}
+
+impl PartialEq for Tree<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Word(left), Self::Word(right)) => left == right,
+            (Self::Number(left), Self::Number(right)) => same_number(left, right),
+            (Self::String(left), Self::String(right)) => left == right,
+            (Self::Array(left), Self::Array(right)) => left == right,
+            (Self::Object(left), Self::Object(right)) => left == right,
+            _ => false,
+        }
+    }
 }
 
 /// JSON text the scanner cannot read as one value.

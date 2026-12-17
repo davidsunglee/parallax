@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use crate::WIRE_TYPE_KEY;
+use crate::document_codec::same_json;
 use crate::error::Error;
 use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition};
 use crate::read_planning::ReadPlan;
@@ -304,12 +305,14 @@ pub(super) fn differing<'m>(
 
 /// Whether two stored values of one field are the same stored value: a
 /// float that is not a number is the same as another such float, and a
-/// document is the same where its JSON text is, which the provider returns
-/// alike for each read of one stored document.
+/// document is the same where its JSON text writes the same structure.
 fn same_stored(left: &FetchedCell, right: &FetchedCell) -> bool {
     let not_a_number = |value: &FetchedCell| {
         matches!(value, FetchedCell::Value(Value::Float32(float)) if float.is_nan())
             || matches!(value, FetchedCell::Value(Value::Float64(float)) if float.is_nan())
     };
-    left == right || (not_a_number(left) && not_a_number(right))
+    match (left, right) {
+        (FetchedCell::Json(Some(left)), FetchedCell::Json(Some(right))) => same_json(left, right),
+        _ => left == right || (not_a_number(left) && not_a_number(right)),
+    }
 }

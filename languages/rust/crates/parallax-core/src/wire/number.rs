@@ -1,4 +1,5 @@
 use std::fmt::{Display, LowerExp};
+use std::str::FromStr;
 
 use super::LiteralRefusal::{self, OutOfSpace, TypeMismatch};
 
@@ -215,11 +216,16 @@ pub(crate) fn same_number(left: &str, right: &str) -> bool {
 /// A finite float's canonical Wire number at its width, written in full:
 /// the number of fewest significant digits that reads back as it, the
 /// nearest such, and of two the one whose last digit is even.
-pub(crate) fn write_float(float: impl Display + LowerExp, text: &mut String) {
+pub(crate) fn write_float<F>(float: F, text: &mut String)
+where
+    F: Copy + Display + LowerExp + FromStr + PartialEq,
+{
     let shortest = float.to_string();
     let digits = Exact::of(&shortest).map_or(0, |exact| exact.significant.len());
-    match Exact::of(&format!("{float:.*e}", digits.saturating_sub(1))) {
-        Ok(nearest) if digits > 0 => nearest.write(text),
+    let nearest = format!("{float:.*e}", digits.saturating_sub(1));
+    let reads_back = nearest.parse::<F>().is_ok_and(|read| read == float);
+    match Exact::of(&nearest) {
+        Ok(nearest) if digits > 0 && reads_back => nearest.write(text),
         _ => text.push_str(&shortest),
     }
 }

@@ -7,6 +7,8 @@
 mod decode;
 mod encode;
 
+pub(crate) use decode::same_json;
+
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
 use crate::value::{Document, FieldValue, Inadmissible, Value};
