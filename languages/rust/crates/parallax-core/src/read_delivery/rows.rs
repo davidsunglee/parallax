@@ -13,7 +13,7 @@ use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
 
 use super::classification::InvalidCell;
-use super::documents::InvalidDocument;
+use super::documents::{InvalidDocument, document_shape};
 use super::grouping::{ConcreteRows, RowLocation};
 use super::{FetchedGraph, StoredDataIssue, read_index};
 
@@ -267,14 +267,17 @@ impl<'f> FetchedRow<'f> {
 }
 
 /// What `row`'s cell at `cell` holds for `field` of `entity`, read as the
-/// field's declared type and never admitted: an As-Of Axis end as a bound,
-/// or a null where it holds none.
+/// field's declared type and never admitted: a document as its JSON text,
+/// an As-Of Axis end as a bound, or a null where it holds none.
 pub(super) fn stored_cell(
     row: &dyn ResultSetRow,
     cell: usize,
     (entity, field): (EntityMetadata<'_>, FieldPosition),
 ) -> Result<FetchedCell, CellError> {
-    if entity.ends_as_of_axis(entity.field(field)) {
+    if document_shape(entity, field).is_some() {
+        row.json(cell)
+            .map(|text| FetchedCell::Json(text.map(Into::into)))
+    } else if entity.ends_as_of_axis(entity.field(field)) {
         Ok(row
             .temporal_bound(cell)?
             .map_or(FetchedCell::Value(Value::Null), FetchedCell::TemporalBound))

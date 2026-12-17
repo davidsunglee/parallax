@@ -9,7 +9,7 @@ use super::{Finding, FindingKind, PathStep, Rejected};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::neutral_type::NeutralType;
 use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
-use crate::wire::{Literal, LiteralNumber};
+use crate::wire::{Literal, LiteralNumber, same_number, write_float};
 
 /// The value a field holding `text`, its JSON text or none for no value,
 /// holds as `shape` reads it, or every finding of a stored value that
@@ -170,32 +170,26 @@ impl<'s> Decoder<'s> {
     }
 
     /// A collection of value objects, or none with one finding where the
-    /// stored value is not an array whose every element is an object.
+    /// stored value is not an array whose every element is an object, and
+    /// none of the findings its elements met before that showed.
     fn documents(&mut self, shape: &'s DocumentShape, scanner: &mut Scanner<'_>) -> FieldValue {
         let start = scanner.at;
+        let mark = self.findings.len();
+        let mut documents = Vec::new();
         let objects = scanner.peek() == Some(b'[')
             && scanner
-                .elements(|_, scanner| {
-                    let object = scanner.peek() == Some(b'{');
-                    scanner.skip_value();
-                    if object { Ok(()) } else { Err(Malformed) }
+                .elements(|index, scanner| {
+                    if scanner.peek() != Some(b'{') {
+                        return Err(Malformed);
+                    }
+                    self.path.push(Step::Index(index));
+                    let document = self.document(shape, scanner);
+                    self.path.pop();
+                    documents.push(document?);
+                    Ok(())
                 })
                 .is_ok();
         if !objects {
-            self.rejecting(FindingKind::ManyWrongKind, start, scanner);
-            return FieldValue::Documents(Box::new([]));
-        }
-        scanner.at = start;
-        let mark = self.findings.len();
-        let mut documents = Vec::new();
-        let elements = scanner.elements(|index, scanner| {
-            self.path.push(Step::Index(index));
-            let document = self.document(shape, scanner);
-            self.path.pop();
-            documents.push(document?);
-            Ok(())
-        });
-        if elements.is_err() {
             self.findings.truncate(mark);
             self.rejecting(FindingKind::ManyWrongKind, start, scanner);
             return FieldValue::Documents(Box::new([]));
@@ -293,7 +287,9 @@ fn leaf(neutral_type: NeutralType, scanner: &mut Scanner<'_>) -> Result<Value, R
 }
 
 /// The value `literal`, stored as `stored`, denotes at `neutral_type`,
-/// where `stored` is that value's canonical spelling.
+/// where `stored` is that value's canonical spelling: any spelling of an
+/// integer's exact value, the canonical float's exact number, and the
+/// canonical text's characters however they are escaped.
 fn canonical(neutral_type: NeutralType, literal: Literal, stored: &str) -> Option<Value> {
     let value = literal
         .decode(neutral_type)
@@ -301,26 +297,32 @@ fn canonical(neutral_type: NeutralType, literal: Literal, stored: &str) -> Optio
         .admitted_as(neutral_type)
         .ok()?;
     let spelled = match &value {
-        Value::Int32(integer) => integer.to_string() == stored,
-        Value::Int64(integer) => integer.to_string() == stored,
-        Value::Numeric(numeric) => quoted(stored) == numeric.to_string(),
-        Value::Bytes(_)
+        Value::Null | Value::Boolean(_) | Value::Int32(_) | Value::Int64(_) | Value::String(_) => {
+            true
+        }
+        Value::Float32(float) => is_float(*float, stored),
+        Value::Float64(float) => is_float(*float, stored),
+        Value::Numeric(_)
+        | Value::Bytes(_)
         | Value::Date(_)
         | Value::Time(_)
         | Value::Timestamp(_)
-        | Value::Uuid(_) => super::encode::text(&value).is_some_and(|text| quoted(stored) == text),
-        _ => true,
+        | Value::Uuid(_) => super::encode::text(&value)
+            .is_some_and(|text| characters(stored).is_some_and(|stored| stored == text)),
     };
     spelled.then_some(value)
 }
 
-/// A stored string's characters inside its quotes, which a canonical
-/// text-spelled leaf never escapes.
-fn quoted(stored: &str) -> &str {
-    stored
-        .strip_prefix('"')
-        .and_then(|inner| inner.strip_suffix('"'))
-        .unwrap_or(stored)
+/// Whether `stored` writes the canonical number of `float`.
+fn is_float(float: impl std::fmt::Display + std::fmt::LowerExp, stored: &str) -> bool {
+    let mut canonical = String::new();
+    write_float(float, &mut canonical);
+    same_number(stored, &canonical)
+}
+
+/// A stored string's characters inside its quotes, its escapes resolved.
+fn characters(stored: &str) -> Option<Cow<'_, str>> {
+    resolved(stored.strip_prefix('"')?.strip_suffix('"')?).ok()
 }
 
 /// JSON text the scanner cannot read as one value.
@@ -392,13 +394,8 @@ impl<'t> Scanner<'t> {
         self.expect(b'"')?;
         let start = self.at;
         let end = self.string_end()?;
-        let raw = &self.text[start..end];
         self.at = end + 1;
-        if raw.contains('\\') {
-            unescape(raw).map(Cow::Owned)
-        } else {
-            Ok(Cow::Borrowed(raw))
-        }
+        resolved(&self.text[start..end])
     }
 
     /// The index of the closing quote of the string whose characters start
@@ -499,6 +496,16 @@ impl<'t> Scanner<'t> {
                 _ => return Err(Malformed),
             }
         }
+    }
+}
+
+/// The characters a JSON string's text inside its quotes, `raw`, stands
+/// for.
+fn resolved(raw: &str) -> Result<Cow<'_, str>, Malformed> {
+    if raw.contains('\\') {
+        unescape(raw).map(Cow::Owned)
+    } else {
+        Ok(Cow::Borrowed(raw))
     }
 }
 

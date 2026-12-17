@@ -1,7 +1,7 @@
 //! Preparation: judging the fields a write states into the managed row it
 //! carries, names before values.
 
-use crate::document_codec::{Refusal, RefusalKind, place};
+use crate::document_codec::{PlacedInput, Refusal, RefusalKind, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{
     AttributeMetadata, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
@@ -16,12 +16,13 @@ use crate::wire::WireInput;
 use super::{AuthoredFields, StatedKey};
 
 /// A field's stated value, as it arrived: a Typed field's value, or why
-/// Parallax cannot store the value it was given, or Wire input, which the
-/// field judges as core judges a serialized value.
+/// Parallax cannot store the value it was given, or Wire input with its
+/// names resolved, which the field judges as core judges a serialized
+/// value.
 #[derive(Debug, Clone)]
 enum Stated {
     Typed(Result<FieldValue, ConversionError>),
-    Wire(WireInput),
+    Wire(PlacedInput),
 }
 
 impl Stated {
@@ -256,11 +257,11 @@ fn named(
                     format!("{} has no field {name}", entity.identity()),
                 )
             })?;
+            let placed = shape(entity, position)
+                .names(value)
+                .map_err(|refusal| refused(entity, position, Ingress::Wire, &refusal))?;
             let Some(attribute) = entity.attribute_at(position) else {
-                shape(entity, position)
-                    .names(&value)
-                    .map_err(|refusal| refused(entity, position, Ingress::Wire, &refusal))?;
-                return Ok((position, Stated::Wire(value)));
+                return Ok((position, Stated::Wire(placed)));
             };
             if attribute.framework_owned() {
                 return Err(Error::new(
@@ -273,7 +274,7 @@ fn named(
                 ));
             }
             assignable(attribute)?;
-            Ok((position, Stated::Wire(value)))
+            Ok((position, Stated::Wire(placed)))
         })
         .collect()
 }
@@ -302,7 +303,7 @@ fn judged(
             None => (Ingress::Wire, Ok(Value::Null)),
             Some(Stated::Typed(Ok(FieldValue::Scalar(value)))) => (Ingress::Typed, Ok(value)),
             Some(Stated::Typed(Err(conversion))) => (Ingress::Typed, Err(conversion)),
-            Some(Stated::Wire(WireInput::Value(value))) => (Ingress::Wire, Ok(value)),
+            Some(Stated::Wire(PlacedInput::Value(value))) => (Ingress::Wire, Ok(value)),
             Some(other) => {
                 let kind = RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch);
                 return Err(refused(

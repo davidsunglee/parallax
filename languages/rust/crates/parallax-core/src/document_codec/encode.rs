@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
-use crate::wire::hex;
+use crate::wire::{hex, write_float};
 
 /// The JSON text a structured column holding `value` of the field `shape`
 /// describes stores, or none for SQL NULL, which a field with no value
@@ -101,8 +101,8 @@ fn write_unquoted(value: &Value, text: &mut String) {
         Value::Boolean(boolean) => text.push_str(if *boolean { "true" } else { "false" }),
         Value::Int32(integer) => write_display(integer, text),
         Value::Int64(integer) => write_display(integer, text),
-        Value::Float32(float) => write_display(float, text),
-        Value::Float64(float) => write_display(float, text),
+        Value::Float32(float) => write_float(*float, text),
+        Value::Float64(float) => write_float(*float, text),
         _ => text.push_str(NULL),
     }
 }

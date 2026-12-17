@@ -11,6 +11,7 @@ use crate::value_types::{Date, Refusal, Time, Timestamp};
 mod number;
 
 pub use number::LiteralNumber;
+pub(crate) use number::{same_number, write_float};
 
 /// A document's serialized literal: a non-null string, number or boolean,
 /// not yet typed by the field it is compared with.

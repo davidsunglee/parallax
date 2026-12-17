@@ -215,7 +215,9 @@ impl InputSupplier<ReadInput> for ReadInputs<'_> {
         match *input {
             ReadInput::Carrier(term) => match self.carrier(term) {
                 FetchedCell::Native(cell) => Some(cell.clone()),
-                FetchedCell::Value(_) | FetchedCell::TemporalBound(_) => None,
+                FetchedCell::Value(_) | FetchedCell::TemporalBound(_) | FetchedCell::Json(_) => {
+                    None
+                }
             },
             _ => None,
         }

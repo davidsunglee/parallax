@@ -441,6 +441,7 @@ pub(crate) enum FetchedCell {
     Value(Value),
     TemporalBound(TemporalBound),
     Native(NativeCell),
+    Json(Option<Box<str>>),
 }
 
 impl FetchedCell {
@@ -449,7 +450,7 @@ impl FetchedCell {
     pub(crate) fn value(&self) -> Option<&Value> {
         match self {
             Self::Value(value) => Some(value),
-            Self::TemporalBound(_) | Self::Native(_) => None,
+            Self::TemporalBound(_) | Self::Native(_) | Self::Json(_) => None,
         }
     }
 
@@ -457,7 +458,7 @@ impl FetchedCell {
     pub(crate) fn temporal_bound(&self) -> Option<TemporalBound> {
         match self {
             Self::TemporalBound(bound) => Some(*bound),
-            Self::Value(_) | Self::Native(_) => None,
+            Self::Value(_) | Self::Native(_) | Self::Json(_) => None,
         }
     }
 
