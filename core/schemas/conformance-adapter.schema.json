@@ -328,7 +328,7 @@
       }
     },
     "milestoneGraphObservation": {
-      "description": "One graph in the ordered observation for a milestone-set snapshot read. Its pin is the milestone pin: the milestone's own from-instant per declared dimension, keyed by `valid-time` and/or `transaction-time`; graph has the same root-class-keyed shape as a single graph observation.",
+      "description": "One graph in the ordered observation for a milestone-set snapshot read. Its pin is the milestone pin: the milestone's own from-instant per declared dimension, keyed by `valid-time` and/or `transaction-time`; graph has the same root-class-keyed shape as a single graph observation, so a classified root stands as `null` in the graph at its own milestone pin.",
       "type": "object",
       "additionalProperties": false,
       "required": ["pin", "graph"],
@@ -343,7 +343,7 @@
           "minProperties": 1,
           "additionalProperties": {
             "type": "array",
-            "items": { "type": "object" }
+            "items": { "type": ["object", "null"] }
           }
         }
       }
@@ -477,7 +477,7 @@
           "minimum": 0
         },
         "storedDataIssues": {
-          "description": "The stored-data diagnoses a read published for the result positions whose stored state contradicted the declared model (m-snapshot-read), compared against the case's `then.storedDataIssues`. Reported by an eager and a STREAMED graph-form read alike: a delivery classifies the same positions at the same ordinals its eager peer does, so the observation is the delivery's own rather than a second eager read's. Optional and additive — a conforming read publishes none and omits it, and existing run outputs stay valid.",
+          "description": "The stored-data diagnoses a read published for the result positions whose stored state contradicted the declared model (m-snapshot-read), compared against the case's `then.storedDataIssues`. Reported by an eager, STREAMED or paged `graph` or `graphs` read alike, each at its flat delivery ordinal however a milestone-set read groups its graphs: a delivery classifies the same positions at the same ordinals its eager peer does, so the observation is the delivery's own rather than a second eager read's. Optional and additive — a conforming read publishes none and omits it, and existing run outputs stay valid.",
           "type": "array",
           "items": { "$ref": "#/$defs/storedDataRecord" }
         },

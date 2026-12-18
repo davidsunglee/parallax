@@ -1,0 +1,4 @@
+parallax.compatibility.Logbook:
+  - { id: 1, title: Voyage, entry: { note: departed }, txStart: "2024-01-01T00:00:00.000000Z", txEnd: "2024-02-01T00:00:00.000000Z" }
+  - { id: 1, title: Voyage, entry: {}, txStart: "2024-02-01T00:00:00.000000Z", txEnd: "2024-03-01T00:00:00.000000Z" }
+  - { id: 1, title: Voyage, entry: { note: arrived }, txStart: "2024-03-01T00:00:00.000000Z", txEnd: infinity }

@@ -688,6 +688,15 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
         ),
         "composed-beast-document-provisioning": _PROVISIONING_ONLY,
         "composed-beast-provisioning": _PROVISIONING_ONLY,
+        "logbook-provisioning": (
+            "provisioning-only model: it establishes the stored state `logbook-reader` "
+            "reads, and no developer surface connects with it"
+        ),
+        "logbook-reader": (
+            "no mirror authored; its Transaction-Time Entity with one `One` Value Object "
+            "repeats the mirrored `balance` and `customer` declarations, and only the run "
+            "sweep reads it, over stored state its provisioning model writes"
+        ),
         "buffered-sequence-layout-twin-document": _BUFFERED_SEQUENCE_TWIN,
         "document-layout-nested-many": (
             "no mirror authored; its nested one/one/many declaration is exercised by the "

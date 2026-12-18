@@ -1,0 +1,14 @@
+# Logbook.entry.note is optional only in this provisioning model, so a milestone
+# stored without it is conforming storage the reader model rejects.
+entity:
+  name: Logbook
+  namespace: parallax.compatibility
+  table: logbook
+  temporality: transaction-time
+  attributes:
+    - { name: id, type: int64, primaryKey: true }
+    - { name: title, type: string, maxLength: 32 }
+  valueObjects:
+    - name: entry
+      attributes:
+        - { name: note, type: string, nullable: true }

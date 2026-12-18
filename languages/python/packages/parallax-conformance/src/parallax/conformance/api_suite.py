@@ -2699,6 +2699,11 @@ CASE_SKIP_REASONS: Final[dict[str, str]] = {
         "The run sweep checks which page reports the unknown family tag and its ordinal. "
         "tests/api/test_offset_page.py covers checked page access.",
     ),
+    "m-read-delivery-024": (
+        "The run sweep checks the null at the invalid milestone's own pin and its "
+        "delivery ordinal. The milestone-set graph story shows the history read, and the "
+        "stored state is one only another model's provisioning can write."
+    ),
     **dict.fromkeys(
         (
             "m-inheritance-180",

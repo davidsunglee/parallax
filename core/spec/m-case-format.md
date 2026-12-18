@@ -442,8 +442,9 @@ Render diamond-shared nodes in full at every position.
 
 A result position whose stored state contradicted the declared model publishes a
 classification rather than itself (`m-snapshot-read`). Its `then.graph` position
-carries `null`; its `then.rows` row states the columns of its Object Key and no
-other. The diagnoses ride **`then.storedDataIssues`** — one entry per invalid
+carries `null`, as does its place in the `then.graphs` entry at its own milestone
+pin; its `then.rows` row states the columns of its Object Key and no other.
+The diagnoses ride **`then.storedDataIssues`** — one entry per invalid
 position, in result order:
 
 ```yaml
@@ -457,10 +458,11 @@ then:
           objectKey: { entity: parallax.compatibility.Customer, key: { id: 6 } }
 ```
 
-`ordinal` is the position's zero-based place in the ordered result, and `issues`
-is the closed diagnosis set that position carries — deduplicated within the
-position and repeated in every position that reaches the same invalid node. A
-conforming read authors the key not at all.
+`ordinal` is the position's zero-based place in the ordered result, before a
+milestone set is grouped into `then.graphs`, and `issues` is the closed
+diagnosis set that position carries — deduplicated within the position and
+repeated in every position that reaches the same invalid node. A conforming
+read authors the key not at all.
 
 Beside `then.rows`, an `ordinal` also indexes the stated row, so those rows are
 stated in result order. An entry whose row states a column outside the Object

@@ -307,6 +307,9 @@ def _grade_read(
         )
     elif "graphs" in then:
         _compare_graphs(case, model, observations["graphs"], then["graphs"])
+        compare_stored_data_issues(
+            observations.get("storedDataIssues"), then.get("storedDataIssues")
+        )
 
 
 def _compare_graphs(
@@ -349,10 +352,14 @@ def test_a_graph_read_states_the_same_at_page_scope(
     lifecycle = LifecycleRun()
     observations: dict[str, Any]
     if "graphs" in then:
-        emissions, graphs, database_calls, has_next = engine.run_graphs_case(
+        emissions, graphs, database_calls, stored_data_issues, has_next = engine.run_graphs_case(
             case, profile_run.port, lifecycle, sharing_scope="page"
         )
-        observations = {"graphs": graphs, "databaseCalls": database_calls}
+        observations = {
+            "graphs": graphs,
+            "databaseCalls": database_calls,
+            "storedDataIssues": stored_data_issues,
+        }
     else:
         emissions, graph, database_calls, stored_data_issues, has_next = engine.run_graph_case(
             case, profile_run.port, lifecycle, sharing_scope="page"
