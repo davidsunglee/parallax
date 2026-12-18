@@ -9,7 +9,7 @@ use crate::inheritance::Families;
 use crate::model::{
     Accepted, AttributeId, AttributeMetadata, Candidate, CandidateDomainModel, DocumentShape,
     EntityId, EntityMetadata, FieldMetadata, FieldPosition, FieldShape, InheritanceMetadata,
-    Multiplicity, Name, Shapes, TemporalDimension, ValueObjectId,
+    Multiplicity, Name, Shapes, TemporalDimension, ValueObjectId, ValueObjectMetadata,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
@@ -206,11 +206,13 @@ impl Table {
 }
 
 /// Every mapping owner's table and every row-owning entity's mapping, by
-/// entity.
+/// entity, and the shape of every value object occurrence, which a dormant
+/// position's occurrences have though no mapping stores them.
 #[derive(Debug)]
 pub(crate) struct StorageLayoutFacet {
     tables: Vec<Option<Table>>,
     mappings: Vec<Option<EntityMappingData>>,
+    value_objects: HashMap<ValueObjectId, FieldShape>,
 }
 
 #[derive(Debug)]
@@ -391,6 +393,22 @@ impl<'m> EntityMetadata<'m, Accepted> {
         facet.mappings[self.id().index()]
             .as_ref()
             .map(|data| EntityMapping { data, facet })
+    }
+
+    /// Whether a shared document holds `field` in the rows of a concrete a
+    /// read of the entity selects.
+    pub(crate) fn document_resident(&self, field: FieldPosition) -> bool {
+        self.concretes()
+            .filter_map(|concrete| concrete.mapping())
+            .any(|mapping| mapping.resident(field).is_some())
+    }
+
+    /// The shape of `value_object`, one of the entity's occurrences.
+    pub(crate) fn value_object_shape(
+        &self,
+        value_object: ValueObjectMetadata<'_>,
+    ) -> &'m FieldShape {
+        &self.facets().layout.value_objects[&value_object.id()]
     }
 
     /// The physical table the entity's declaration supplies, if it is a
@@ -762,6 +780,15 @@ pub(crate) fn compile<'m>(
             },
         );
     }
+    let mut value_objects = HashMap::new();
+    for value_object in candidate
+        .entities()
+        .flat_map(|entity| entity.value_objects())
+    {
+        value_objects
+            .entry(value_object.id())
+            .or_insert_with(|| shapes.value_object(value_object));
+    }
     StorageLayoutFacet {
         tables: candidate
             .entities()
@@ -771,6 +798,7 @@ pub(crate) fn compile<'m>(
             .entities()
             .map(|entity| mappings.remove(&entity.id()))
             .collect(),
+        value_objects,
     }
 }
 

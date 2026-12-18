@@ -130,8 +130,9 @@ impl<'t> Text<'t> {
     /// The `left join`s of the joined predicate `joined` from its scope's row
     /// `row`, and the rows of the scope. A join from a concrete's own table
     /// through a relationship another concrete declares is left out, with
-    /// every join continuing from it: only a narrowing this branch answers
-    /// false reads it.
+    /// every join continuing from it and the owner results of each, which
+    /// name no relation: only a narrowing this branch answers false reads
+    /// them.
     pub(super) fn joins(&self, joined: &JoinedPredicate, row: Row<'t>) -> (String, ScopeRows<'t>) {
         let mut rows = ScopeRows {
             row,
@@ -180,6 +181,10 @@ impl<'t> Text<'t> {
                 text
             });
         let text = joined.results.iter().fold(text, |mut text, results| {
+            if omitted[results.join] {
+                rows.results.push((String::new(), Vec::new()));
+                return text;
+            }
             let owner = rows.joins[results.join];
             let (relation, joined) = self.owner_results(owner, results);
             rows.results.push(relation);

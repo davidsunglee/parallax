@@ -36,7 +36,7 @@ pub(super) fn partitioned(entity: EntityMetadata<'_>, clauses: &Clauses<'_>) -> 
     );
     fields.into_iter().any(|(owner, field)| {
         let owner = entity.entity_by_id(owner);
-        shared(owner, field) && {
+        owner.document_resident(field) && {
             let declaring = entity.entity_by_id(declaring(owner, field));
             !family
                 .iter()
@@ -79,14 +79,6 @@ fn root_fields(shape: &PredicateShape, fields: &mut Vec<(EntityId, FieldPosition
         | PredicateShape::TargetNarrow { .. }
         | PredicateShape::OwnerResult { .. } => {}
     }
-}
-
-/// Whether a family's shared document holds `field` of `owner`'s fields.
-fn shared(owner: EntityMetadata<'_>, field: FieldPosition) -> bool {
-    owner
-        .concretes()
-        .filter_map(|concrete| concrete.mapping())
-        .any(|mapping| mapping.resident(field).is_some())
 }
 
 /// The entity declaring `field` of `owner`'s fields.

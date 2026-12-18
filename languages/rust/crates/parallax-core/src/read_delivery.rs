@@ -121,11 +121,9 @@ impl Answer {
 /// type compared as text, which a seek binds back unchanged, and otherwise
 /// the type the text is cast to.
 fn captured_type((entity, field): (EntityMetadata<'_>, FieldPosition)) -> Option<NeutralType> {
-    let resident = entity
-        .concretes()
-        .filter_map(|concrete| concrete.mapping())
-        .any(|mapping| mapping.resident(field).is_some());
-    resident.then(|| extracted_type(entity.field(field).neutral_type()))
+    entity
+        .document_resident(field)
+        .then(|| extracted_type(entity.field(field).neutral_type()))
 }
 
 /// The rows one fetch returned that the read keeps and classified as a
