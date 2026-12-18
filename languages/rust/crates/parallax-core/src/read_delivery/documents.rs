@@ -180,6 +180,55 @@ impl<'f> FetchedRow<'f> {
         })
     }
 
+    /// The value of each Attribute the row's shared document holds, judged
+    /// alone: no value object it holds is decoded. None where the entity's
+    /// rows lay no Attribute out in one.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a shared cell the provider cannot read as JSON or
+    /// that holds no JSON object, and of the first Attribute whose stored
+    /// value its shape does not admit.
+    pub(super) fn resident_attributes(&self) -> Result<Vec<(FieldPosition, FieldValue)>, Error> {
+        let attributes = self.entity.attributes().count();
+        let Some((shape, fields)) = shared(self.entity)
+            .filter(|(_, fields)| fields.iter().any(|field| field.index() < attributes))
+        else {
+            return Ok(Vec::new());
+        };
+        let cell = self.shared_cell.unwrap_or_else(|| unreachable!());
+        let text = self.row.json(cell).map_err(cell_refusal)?;
+        let members = text.and_then(|text| shape.members(text)).ok_or_else(|| {
+            cell_refusal(CellError::new(
+                cell,
+                NeutralType::String,
+                "the shared document is no JSON object",
+            ))
+        })?;
+        fields
+            .iter()
+            .zip(shape.fields())
+            .zip(members)
+            .filter(|((field, _), _)| field.index() < attributes)
+            .map(|((&field, resident), text)| {
+                let value = resident.decode(text).map_err(|findings| {
+                    let first = findings.into_iter().next();
+                    let first = first.unwrap_or_else(|| unreachable!("a refusal has a finding"));
+                    let finding = Finding {
+                        path: std::iter::once(PathStep::Field(resident.name().into()))
+                            .chain(first.path)
+                            .collect(),
+                        ..first
+                    };
+                    self.resident_issue((shape, fields), self.key(), finding)
+                        .1
+                        .refusal()
+                })?;
+                Ok((field, value))
+            })
+            .collect()
+    }
+
     /// The issues the row's shared document raises, each with the field it
     /// is about, in the document's field order: none where it holds no
     /// field.
