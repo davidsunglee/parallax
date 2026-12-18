@@ -607,11 +607,22 @@ async fn a_checked_read_reports_each_invalid_position_of_a_stored_document() {
     );
     let printed = invalid.to_string();
     assert!(printed.contains("billing.phones[0].number"), "{printed}");
-    assert!(!printed.contains("elsewhere"), "{printed}");
+    let refusal = db.find(Customer::all()).await.unwrap_err();
     assert_eq!(
-        failure(db.find(Customer::all()).await),
+        (refusal.kind(), refusal.code()),
         (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
     );
+    let recovered = refusal.as_invalid_root().unwrap();
+    assert_eq!(recovered.issues(), invalid.issues());
+    for printed in [
+        printed,
+        format!("{invalid:?}"),
+        format!("{refusal}"),
+        format!("{refusal:?}"),
+        format!("{recovered:?}"),
+    ] {
+        assert!(!printed.contains("elsewhere"), "{printed}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

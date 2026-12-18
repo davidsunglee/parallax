@@ -17,7 +17,7 @@ use crate::temporal_read::{
 use crate::temporal_write::{CoverageTransform, SegmentEffect};
 use crate::unit_work::ownership::WriteOwnership;
 use crate::unit_work::{Anchor, Condition, Retained, UnitOfWork, WriteOrderRules};
-use crate::value::{EntityRow, ObjectKey, Value};
+use crate::value::{EntityRow, ModelObjectKey, Value};
 use crate::value_types::Timestamp;
 
 const PRICE: EntityIdentity = EntityIdentity::new(None, "Price");
@@ -51,8 +51,8 @@ fn days(from: u32, until: Option<u32>) -> TemporalInterval {
     )
 }
 
-fn key(model: &DomainModel, entity: &EntityIdentity, id: i64) -> ObjectKey {
-    ObjectKey::read(model.entity(entity).unwrap(), |_| {
+fn key(model: &DomainModel, entity: &EntityIdentity, id: i64) -> ModelObjectKey {
+    ModelObjectKey::read(model.entity(entity).unwrap(), |_| {
         Ok::<_, ()>(Value::Int64(id))
     })
     .unwrap()
@@ -60,7 +60,7 @@ fn key(model: &DomainModel, entity: &EntityIdentity, id: i64) -> ObjectKey {
 
 /// A deferred amendment of `key` missing `windows`, gated where `locked`
 /// is false.
-fn deferred(key: ObjectKey, windows: Vec<TemporalInterval>, locked: bool) -> DeferredWrite {
+fn deferred(key: ModelObjectKey, windows: Vec<TemporalInterval>, locked: bool) -> DeferredWrite {
     DeferredWrite {
         transform: CoverageTransform::over(Some(days(1, None)), SegmentEffect::Destroy),
         gate: (!locked).then_some(FieldPosition::new(0)),

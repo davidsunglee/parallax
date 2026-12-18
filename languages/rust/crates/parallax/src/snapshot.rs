@@ -16,10 +16,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredFields, ClassifiedRoot, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata,
-    EntityRow, Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree,
-    ObjectLocation, Origin, RootId, RootOutcomes, StoredDataIssue, TemporalBound, TemporalInterval,
-    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
+    AuthoredFields, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
+    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ObjectLocation,
+    Origin, RootId, RootOutcomes, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin,
+    Temporality, Timestamp, TreePositionEntries, Version,
 };
 
 use crate::database::Root;
@@ -361,7 +361,7 @@ impl<R: Representation> Snapshot<R> {
     ) -> Result<Self, Error> {
         let (snapshot, outcomes) = Self::classified(root, fetched, origin);
         match (outcomes.classified.first(), outcomes.failure) {
-            (Some(root), _) => Err(InvalidRoot::of(root).into()),
+            (Some(classified), _) => Err(classified.root.clone().into()),
             (None, Some(failure)) => Err(failure),
             (None, None) => Ok(snapshot),
         }
@@ -1151,46 +1151,6 @@ impl<R: Representation> fmt::Debug for Node<R> {
                 |node, (name, field)| node.field(name, &field),
             )
             .finish_non_exhaustive()
-    }
-}
-
-/// A root of a checked read whose stored data contradicts the model, in
-/// place of the node it could not be. It converts into the
-/// [`ErrorKind::InvalidData`] error the read fails with unchecked, coded as
-/// its first issue is.
-#[derive(Debug, Clone)]
-pub struct InvalidRoot(Arc<[StoredDataIssue]>);
-
-impl InvalidRoot {
-    /// The invalid root in place of `root`, sharing the issues its read
-    /// recorded.
-    pub(crate) fn of(root: &ClassifiedRoot) -> Self {
-        Self(Arc::clone(&root.issues))
-    }
-
-    /// What the root's stored data was found to be.
-    #[must_use]
-    pub fn issues(&self) -> &[StoredDataIssue] {
-        &self.0
-    }
-}
-
-impl fmt::Display for InvalidRoot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let issues: Vec<String> = self.0.iter().map(ToString::to_string).collect();
-        formatter.write_str(&issues.join("; "))
-    }
-}
-
-impl std::error::Error for InvalidRoot {}
-
-impl From<InvalidRoot> for Error {
-    fn from(invalid: InvalidRoot) -> Self {
-        Self::new(
-            ErrorKind::InvalidData,
-            invalid.0[0].code(),
-            invalid.to_string(),
-        )
     }
 }
 

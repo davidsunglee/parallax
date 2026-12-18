@@ -19,7 +19,7 @@ use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
 use crate::temporal_read::{CoverageTerm, TemporalBound, TemporalCoordinate, TemporalInterval};
-use crate::value::{FetchedCell, ObjectKey, Value};
+use crate::value::{FetchedCell, ModelObjectKey, Value};
 use crate::value_types::Timestamp;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
@@ -390,7 +390,7 @@ fn coverage(
     let terms: Vec<CoverageTerm> = terms
         .iter()
         .map(|(id, windows)| CoverageTerm {
-            key: ObjectKey::read(entity, |_| Ok::<_, ()>(Value::Int64(*id))).unwrap(),
+            key: ModelObjectKey::read(entity, |_| Ok::<_, ()>(Value::Int64(*id))).unwrap(),
             windows: windows.map(|windows| {
                 windows
                     .iter()

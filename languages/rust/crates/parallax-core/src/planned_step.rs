@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use crate::model::{EntityId, FieldPosition};
 use crate::temporal_read::{TemporalBound, TemporalEdge, TemporalInterval, TemporalIntervals};
-use crate::value::{EntityRow, FieldMask, ObjectKey};
+use crate::value::{EntityRow, FieldMask, ModelObjectKey};
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
@@ -16,7 +16,7 @@ use crate::version::Version;
 /// observed, by its starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ObjectStateKey {
-    key: ObjectKey,
+    key: ModelObjectKey,
     state: ObservedState,
 }
 
@@ -27,7 +27,7 @@ enum ObservedState {
 }
 
 impl ObjectStateKey {
-    pub(crate) fn versioned(key: ObjectKey, version: Version) -> Self {
+    pub(crate) fn versioned(key: ModelObjectKey, version: Version) -> Self {
         Self {
             key,
             state: ObservedState::Version(version),
@@ -36,14 +36,14 @@ impl ObjectStateKey {
 
     /// The state of the milestone of the object `key` whose intervals are
     /// `intervals`: every read selecting that milestone observes it.
-    pub(crate) fn milestone(key: ObjectKey, intervals: &TemporalIntervals) -> Self {
+    pub(crate) fn milestone(key: ModelObjectKey, intervals: &TemporalIntervals) -> Self {
         Self {
             key,
             state: ObservedState::Milestone(intervals.edge()),
         }
     }
 
-    pub(crate) fn key(&self) -> &ObjectKey {
+    pub(crate) fn key(&self) -> &ModelObjectKey {
         &self.key
     }
 
@@ -58,7 +58,7 @@ impl ObjectStateKey {
 /// it holds, without its starts or its fields.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct MilestoneTarget {
-    key: ObjectKey,
+    key: ModelObjectKey,
     tx_end: TemporalBound,
     valid_end: Option<TemporalBound>,
 }
@@ -66,7 +66,7 @@ pub(crate) struct MilestoneTarget {
 impl MilestoneTarget {
     /// The address of the milestone of the object `key` whose intervals
     /// are `intervals`.
-    pub(crate) fn of(key: ObjectKey, intervals: &TemporalIntervals) -> Self {
+    pub(crate) fn of(key: ModelObjectKey, intervals: &TemporalIntervals) -> Self {
         Self {
             key,
             tx_end: intervals.tx_interval().end(),
@@ -110,7 +110,7 @@ impl Derivation {
 #[derive(Debug, Default)]
 pub(crate) struct WriteEffects {
     advanced: Vec<(ObjectStateKey, Version)>,
-    destroyed: Vec<ObjectKey>,
+    destroyed: Vec<ModelObjectKey>,
     opened: Vec<(MilestoneTarget, TemporalIntervals)>,
     removed: Vec<MilestoneTarget>,
     derived: Vec<Derivation>,
@@ -126,7 +126,7 @@ impl WriteEffects {
     }
 
     /// A keyed deletion of the object `key`.
-    pub(crate) fn destroyed(key: ObjectKey) -> Self {
+    pub(crate) fn destroyed(key: ModelObjectKey) -> Self {
         Self {
             destroyed: vec![key],
             ..Self::default()
@@ -153,7 +153,7 @@ impl WriteEffects {
         &self.advanced
     }
 
-    pub(crate) fn destructions(&self) -> &[ObjectKey] {
+    pub(crate) fn destructions(&self) -> &[ModelObjectKey] {
         &self.destroyed
     }
 
@@ -268,7 +268,7 @@ pub(crate) enum Shortfall {
 /// One semantic effect of a write on one object's stored row.
 #[derive(Debug)]
 pub(crate) struct PlannedStep {
-    key: ObjectKey,
+    key: ModelObjectKey,
     kind: StepKind,
     gate: Option<FieldPosition>,
     /// The fields the step's statement writes beside its key: an
@@ -285,7 +285,7 @@ pub(crate) struct PlannedStep {
 impl PlannedStep {
     /// An opening of the row `row` states, a milestone's with its
     /// intervals.
-    pub(crate) fn insert(key: ObjectKey, row: EntityRow) -> Self {
+    pub(crate) fn insert(key: ModelObjectKey, row: EntityRow) -> Self {
         Self {
             key,
             kind: StepKind::Insert,
@@ -301,7 +301,7 @@ impl PlannedStep {
     /// the version `starting` where the row is versioned, gated on the
     /// version field `gate`.
     pub(crate) fn update(
-        key: ObjectKey,
+        key: ModelObjectKey,
         gate: Option<FieldPosition>,
         row: EntityRow,
         starting: Option<Version>,
@@ -320,7 +320,7 @@ impl PlannedStep {
 
     /// A deletion of a non-temporal row.
     pub(crate) fn delete(
-        key: ObjectKey,
+        key: ModelObjectKey,
         gate: Option<FieldPosition>,
         starting: Option<Version>,
         on_shortfall: Shortfall,
@@ -406,7 +406,7 @@ impl PlannedStep {
         self.key.entity()
     }
 
-    pub(crate) fn key(&self) -> &ObjectKey {
+    pub(crate) fn key(&self) -> &ModelObjectKey {
         &self.key
     }
 
@@ -453,7 +453,7 @@ impl PlannedStep {
 /// classified.
 #[derive(Debug, Clone)]
 pub(crate) struct MilestoneStep {
-    pub(crate) key: ObjectKey,
+    pub(crate) key: ModelObjectKey,
     pub(crate) starting: TemporalIntervals,
     pub(crate) gate: Option<FieldPosition>,
     pub(crate) on_shortfall: Shortfall,

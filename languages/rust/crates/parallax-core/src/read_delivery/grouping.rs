@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition};
 use crate::read_planning::ReadPlan;
 use crate::temporal_read::TemporalEdge;
-use crate::value::{FetchedCell, ObjectKey, Value};
+use crate::value::{FetchedCell, ModelObjectKey, Value};
 
 use super::rows::cell_refusal;
 use super::{FetchRows, IndexList, ObjectLocation, ObjectLocations, ordinal, read_index};
@@ -63,13 +63,13 @@ impl ConcreteRows {
 /// One logical row the read observed with unequal stored values: its key,
 /// and the object each unequal observation of it is decoded to.
 pub(super) struct FetchedRowConflict {
-    pub(super) key: ObjectKey,
+    pub(super) key: ModelObjectKey,
     pub(super) objects: Vec<ObjectLocation>,
 }
 
 /// What identifies a logical row within its family: its key, and for a
 /// milestone its Edge, so that two milestones of one object never collapse.
-type LogicalRow = (ObjectKey, Option<TemporalEdge>);
+type LogicalRow = (ModelObjectKey, Option<TemporalEdge>);
 
 /// Each concrete entity's rows, in the order the read first reached it,
 /// where each fetch's rows are as objects, and the logical rows observed
@@ -199,7 +199,7 @@ fn compared_key(
     row: usize,
 ) -> Option<LogicalRow> {
     let fetched = rows.fetched_row(model, row);
-    let key = ObjectKey::read(root, |field| fetched.stored(field)).ok()?;
+    let key = ModelObjectKey::read(root, |field| fetched.stored(field)).ok()?;
     let edge = fetched.intervals().ok()?.map(|intervals| intervals.edge());
     (!key.values().contains(&Value::Null) && fetched.readable()).then_some((key, edge))
 }

@@ -60,8 +60,9 @@ pub use predicate::{
 };
 pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
-    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, ObjectLocation, RejectedValue,
-    RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage, TreePositionEntries,
+    ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, InvalidRoot, ObjectKey,
+    ObjectLocation, RejectedValue, RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage,
+    TreePositionEntries,
 };
 pub use read_planning::{IncludeTree, IncludedRelationship, ReadPlan, entity_named};
 pub use storage_layout::{

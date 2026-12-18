@@ -9,7 +9,7 @@ use crate::model::{EntityId, EntityMetadata, FieldPosition, TemporalDimension, T
 use crate::neutral_type::NeutralType;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::Operand;
-use crate::value::ObjectKey;
+use crate::value::ModelObjectKey;
 use crate::value_types::Timestamp;
 
 /// An interval's endpoint: an instant, or the open end of a milestone that
@@ -152,7 +152,7 @@ pub(crate) struct CoverageReadKey {
 /// an object with no Valid Time.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoverageTerm {
-    pub(crate) key: ObjectKey,
+    pub(crate) key: ModelObjectKey,
     pub(crate) windows: Option<Vec<TemporalInterval>>,
 }
 
@@ -243,18 +243,41 @@ pub(crate) fn is_endpoint(entity: EntityMetadata<'_>, field: FieldPosition) -> b
 /// The first error `interval` answers.
 pub(crate) fn intervals<E>(
     entity: EntityMetadata<'_>,
-    mut interval: impl FnMut(AxisFields) -> Result<TemporalInterval, E>,
+    interval: impl FnMut(AxisFields) -> Result<TemporalInterval, E>,
 ) -> Result<Option<TemporalIntervals>, E> {
+    Ok(per_dimension(entity, interval)?.map(|(tx, valid)| TemporalIntervals::new(tx, valid)))
+}
+
+/// The edge of a milestone of `entity`, each As-Of Axis's start as `start`
+/// reads it, apart from the ends: none for an entity with no As-Of Axis.
+///
+/// # Errors
+///
+/// The first error `start` answers.
+pub(crate) fn edge<E>(
+    entity: EntityMetadata<'_>,
+    mut start: impl FnMut(FieldPosition) -> Result<Timestamp, E>,
+) -> Result<Option<TemporalEdge>, E> {
+    Ok(per_dimension(entity, |axis| start(axis.start))?
+        .map(|(tx, valid)| TemporalEdge { tx, valid }))
+}
+
+/// What `read` reads of each As-Of Axis of `entity`, on Transaction Time
+/// and on Valid Time where the entity declares it: none for an entity with
+/// no As-Of Axis.
+fn per_dimension<T: Copy, E>(
+    entity: EntityMetadata<'_>,
+    mut read: impl FnMut(AxisFields) -> Result<T, E>,
+) -> Result<Option<(T, Option<T>)>, E> {
     let read = axis_fields(entity)
-        .map(|axis| Ok((axis.dimension, interval(axis)?)))
+        .map(|axis| Ok((axis.dimension, read(axis)?)))
         .collect::<Result<Vec<_>, E>>()?;
     let on = |dimension| {
         read.iter()
             .find(|(read, _)| *read == dimension)
-            .map(|(_, interval)| *interval)
+            .map(|(_, value)| *value)
     };
-    Ok(on(TemporalDimension::TransactionTime)
-        .map(|tx| TemporalIntervals::new(tx, on(TemporalDimension::ValidTime))))
+    Ok(on(TemporalDimension::TransactionTime).map(|tx| (tx, on(TemporalDimension::ValidTime))))
 }
 
 /// Where a read stood on one dimension: its current milestone, or a finite

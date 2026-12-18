@@ -7,6 +7,7 @@ use crate::database_binding::{BindingPhase, BindingRefusal};
 use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
+use crate::read_delivery::InvalidRoot;
 use crate::value::Value;
 use crate::value_types::Timestamp;
 
@@ -49,6 +50,7 @@ struct Detail {
     write_effect: Option<WriteEffect>,
     temporal_conflict: Option<TemporalConflict>,
     temporal_overlap: bool,
+    invalid_root: Option<InvalidRoot>,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -66,6 +68,7 @@ impl Error {
             write_effect: None,
             temporal_conflict: None,
             temporal_overlap: false,
+            invalid_root: None,
             source: None,
         }))
     }
@@ -92,6 +95,11 @@ impl Error {
 
     pub(crate) fn with_temporal_conflict(mut self, conflict: TemporalConflict) -> Self {
         Arc::make_mut(&mut self.0).temporal_conflict = Some(conflict);
+        self
+    }
+
+    pub(crate) fn with_invalid_root(mut self, root: InvalidRoot) -> Self {
+        Arc::make_mut(&mut self.0).invalid_root = Some(root);
         self
     }
 
@@ -150,6 +158,13 @@ impl Error {
     #[must_use]
     pub fn as_temporal_conflict(&self) -> Option<&TemporalConflict> {
         self.0.temporal_conflict.as_ref()
+    }
+
+    /// The invalid root a read refused, which a checked read would have
+    /// handed out in its place.
+    #[must_use]
+    pub fn as_invalid_root(&self) -> Option<&InvalidRoot> {
+        self.0.invalid_root.as_ref()
     }
 
     /// Whether the failure is the database refusing a write because it

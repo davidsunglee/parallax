@@ -912,12 +912,21 @@ async fn checked_milestone_sets_keep_each_valid_root_beside_an_undecodable_edge(
         .await;
     let outcome = |root: Result<Node<Balance>, parallax::InvalidRoot>| {
         root.map(|balance| (balance.id, balance.amount))
-            .map_err(|invalid| invalid.issues()[0].code())
+            .map_err(|invalid| {
+                (
+                    invalid.issues()[0].code(),
+                    invalid.ordinal(),
+                    invalid.object_key().map(|key| key.values().to_vec()),
+                    invalid.milestone_pin().map(|pin| pin.tx_time()),
+                )
+            })
     };
+    let null = "stored-data-attribute-null";
+    let key = |id| Some(vec![parallax::Value::Int64(id)]);
     let expected = [
         Ok((1, 150)),
-        Err("stored-data-attribute-null"),
-        Err("stored-data-attribute-null"),
+        Err((null, 1, key(1), None)),
+        Err((null, 2, key(2), Some(on("2024-02-01T00:00:00Z")))),
     ];
     let every = || Balance::all().tx_time(History);
     let checked = db.find(every()).checked().await.unwrap();
@@ -929,7 +938,8 @@ async fn checked_milestone_sets_keep_each_valid_root_beside_an_undecodable_edge(
         assert_eq!(
             streamed.into_iter().map(outcome).collect::<Vec<_>>(),
             expected,
-            "a seek past a null start or end keeps going: pages of {size}"
+            "a seek past a null start or end keeps going, and the stream counts \
+             its roots across pages: pages of {size}"
         );
     }
 }
@@ -951,13 +961,19 @@ async fn checked_milestone_streams_seek_past_endpoints_no_milestone_holds() {
         .await;
     let outcome = |root: Result<Node<Wire>, parallax::InvalidRoot>| {
         root.map(|row| row.to_wire().get("amount").cloned())
-            .map_err(|invalid| invalid.issues()[0].code())
+            .map_err(|invalid| {
+                (
+                    invalid.issues()[0].code(),
+                    invalid.ordinal(),
+                    invalid.milestone_pin().map(|pin| pin.tx_time()),
+                )
+            })
     };
-    let undecodable = || Err("stored-data-leaf-undecodable");
+    let undecodable = "stored-data-leaf-undecodable";
     let expected = [
-        undecodable(),
+        Err((undecodable, 0, Some(on("2024-01-01T00:00:00Z")))),
         Ok(Some(parallax::Value::Int64(150))),
-        undecodable(),
+        Err((undecodable, 2, None)),
     ];
     let ordered = |order: &serde_json::Value| -> WireQuery {
         let mut document = json!({
@@ -992,4 +1008,123 @@ async fn checked_milestone_streams_seek_past_endpoints_no_milestone_holds() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_root_pins_its_own_milestone_where_its_read_stood_elsewhere() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    database
+        .query(
+            "alter table px.balance alter column account drop not null; \
+             update px.balance set account = null where id = 1 and amount = 150; \
+             alter table px.price alter column amount drop not null; \
+             update px.price set amount = null where amount = 12",
+        )
+        .await;
+    let july_15 = at("2024-07-15T00:00:00Z");
+    let june = on("2024-06-01T00:00:00Z");
+    let by_id = || Balance::all().order_by(|b| b.id.asc());
+
+    let checked = db
+        .find(by_id().tx_time(AsOf(july_15)))
+        .checked()
+        .await
+        .unwrap();
+    let invalid = checked.get(0).unwrap().unwrap_err();
+    let valid = checked.get(1).unwrap().unwrap();
+    assert_eq!(
+        valid.temporal_pin().tx_time(),
+        TemporalCoordinate::At(july_15),
+        "a node pins where its read stood"
+    );
+    let pin = invalid.milestone_pin().unwrap();
+    assert_eq!(
+        (pin.tx_time(), pin.valid_time()),
+        (june, None),
+        "an invalid root pins where its milestone began"
+    );
+    assert_eq!(
+        (
+            invalid.object_key().map(|key| key.values().to_vec()),
+            invalid.version()
+        ),
+        (Some(vec![parallax::Value::Int64(1)]), None)
+    );
+
+    let latest = db.find(by_id()).checked().await.unwrap();
+    assert_eq!(
+        latest.get(1).unwrap().unwrap().temporal_pin().tx_time(),
+        TemporalCoordinate::Latest
+    );
+    let invalid = latest.get(0).unwrap().unwrap_err();
+    assert_eq!(invalid.milestone_pin().map(|pin| pin.tx_time()), Some(june));
+
+    let wire = db
+        .find(
+            Wire::query("Balance")
+                .eq("id", 1_i64)
+                .tx_time(AsOf(july_15)),
+        )
+        .checked()
+        .await
+        .unwrap();
+    let invalid = wire.first().unwrap().unwrap_err();
+    assert_eq!(invalid.milestone_pin(), Some(pin));
+
+    let prices = db
+        .find(Price::all().valid_time(AsOf(at("2024-08-01T00:00:00Z"))))
+        .checked()
+        .await
+        .unwrap();
+    let pin = prices
+        .first()
+        .unwrap()
+        .unwrap_err()
+        .milestone_pin()
+        .unwrap();
+    assert_eq!(
+        (pin.valid_time(), pin.tx_time()),
+        (Some(on("2024-07-01T00:00:00Z")), on("2024-01-01T00:00:00Z")),
+        "a bitemporal milestone pins its start on both axes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bitemporal_milestone_missing_its_valid_time_start_has_no_pin() {
+    let database = database().await;
+    let db = connect(&database).await.using_database_login();
+    database
+        .query(
+            "do $$ declare dropped record; begin \
+             for dropped in select conname from pg_constraint \
+             where conrelid = 'px.price'::regclass and contype in ('c', 'x') loop \
+             execute format('alter table px.price drop constraint %I', dropped.conname); \
+             end loop; end $$; \
+             alter table px.price alter column from_z drop not null; \
+             update px.price set from_z = null where amount = 12",
+        )
+        .await;
+    let checked = db
+        .find(Price::all().valid_time(History))
+        .checked()
+        .await
+        .unwrap();
+    let outcomes: Vec<_> = checked
+        .iter()
+        .map(|root| {
+            root.map(|price| price.amount).map_err(|invalid| {
+                (
+                    invalid.issues()[0].code(),
+                    invalid.ordinal(),
+                    invalid.milestone_pin(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [Ok(10), Err(("stored-data-attribute-null", 1, None))],
+        "a Transaction-Time start alone pins no milestone"
+    );
 }

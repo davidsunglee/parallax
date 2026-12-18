@@ -213,9 +213,23 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
   `billing.phones[0].number`. `rejected_value()` answers a `RejectedValue`:
   `Scalar` for a column's value, `Json` for the stored JSON text at the
   path, and `MissingField` for a key the document does not hold.
+  An `InvalidRoot` also says where the root stands. `ordinal()` counts it
+  from zero among every root its delivery handed out: a whole result's, a
+  requested page's whatever its offset, or a stream's across its pages.
+  `object_key()` is an `ObjectKey`, the root's concrete `entity()` and its
+  key `values()`, none where the root's family tag or primary key is at
+  issue; an included object's issue leaves it. `version()` is an
+  explicitly versioned root's version, and `milestone_pin()` a temporal
+  root's milestone as the `TemporalPin` of its own start on each dimension
+  its entity declares, none where a start is undecodable, while an
+  undecodable end leaves it. A node's `temporal_pin()` instead says where
+  its read stood: a point read at January 15 selecting a milestone that
+  began January 1 pins January 15, and an invalid root in its place pins
+  January 1. `version()` and `milestone_pin()` never both answer.
   `?` converts an `InvalidRoot` to `InvalidData` with its first issue's
-  `stored-data-*` code. An unchecked find or page reports only the first invalid
-  root after preparing the whole result. An unchecked stream stops at that root.
+  `stored-data-*` code, and the error's `as_invalid_root()` gives it back.
+  An unchecked find or page reports only the first invalid root after
+  preparing the whole result. An unchecked stream stops at that root.
 - `page(query, size).offset(n)` starts at result `n` (default 0).
   [Paged delivery](../../../core/spec/m-read-delivery.md#paged-delivery)
   owns order, lookahead, locking and how the query limit applies.

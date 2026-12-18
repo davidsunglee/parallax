@@ -7,9 +7,9 @@
 mod common;
 
 use common::{
-    AppError, Item, ItemFields, ItemRelationships, Order, TestDatabase, adapter, app_failure,
-    binding, drained, drained_checked, failure, order_database, order_scope, retype_column,
-    store_literal, store_null,
+    AppError, Item, ItemFields, ItemRelationships, Order, OrderFields, TestDatabase, adapter,
+    app_failure, binding, drained, drained_checked, failure, order_database, order_scope,
+    retype_column, store_literal, store_null,
 };
 use parallax::prelude::*;
 use parallax::{
@@ -47,6 +47,37 @@ fn outcomes<N>(
         .into_iter()
         .map(|root| root.as_ref().map(&id).map_err(issues))
         .collect()
+}
+
+/// An invalid root's ordinal, and its object's entity and key values.
+type Located = (u64, Option<(String, Vec<Value>)>);
+
+fn located(invalid: &InvalidRoot) -> Located {
+    let key = invalid
+        .object_key()
+        .map(|key| (key.entity().to_string(), key.values().to_vec()));
+    (invalid.ordinal(), key)
+}
+
+/// Where each invalid root among `roots` stands.
+fn each_located<'r, N: 'r>(
+    roots: impl IntoIterator<Item = &'r Result<N, InvalidRoot>>,
+) -> Vec<Located> {
+    roots
+        .into_iter()
+        .filter_map(|root| root.as_ref().err().map(located))
+        .collect()
+}
+
+/// The root at `ordinal` whose object is `entity`'s of key `id`.
+fn keyed(ordinal: u64, entity: &str, id: i64) -> Located {
+    (ordinal, Some((entity.to_owned(), vec![Value::Int64(id)])))
+}
+
+/// The ids of every item, through `?` on each root of a checked find.
+async fn checked_item_ids(db: &ScopedDatabase) -> Result<Vec<i64>, Error> {
+    let checked = db.find(items()).checked().await?;
+    checked.iter().map(|root| Ok(root?.id)).collect()
 }
 
 fn typed_id(item: &Node<Item>) -> i64 {
@@ -115,10 +146,46 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
         invalid.to_string(),
         "Item [Int64(20)]: the field orderId holds a null, which it does not admit"
     );
+    let item_20 = || keyed(2, "Item", 20);
+    assert_eq!(
+        (
+            located(&invalid),
+            invalid.version(),
+            invalid.milestone_pin()
+        ),
+        (item_20(), None, None)
+    );
     let wire = db.find(wire_items(&[])).checked().await.unwrap();
     assert_eq!(outcomes(&wire, wire_id), expected);
+    assert_eq!(each_located(&wire.iter().collect::<Vec<_>>()), [item_20()]);
     assert_eq!(Some(failure(db.find(items()).await)), refused);
     assert_eq!(Some(failure(db.find(wire_items(&[])).await)), refused);
+    let unchecked = db.find(items()).await.unwrap_err();
+    assert_eq!(unchecked.as_invalid_root().map(located), Some(item_20()));
+    let converted = checked_item_ids(&db).await.unwrap_err();
+    assert_eq!(
+        (
+            converted.kind(),
+            converted.code(),
+            converted.as_invalid_root().map(located)
+        ),
+        (
+            ErrorKind::InvalidData,
+            "stored-data-attribute-null",
+            Some(item_20())
+        ),
+        "`?` keeps the root it converts"
+    );
+    assert_eq!(converted.to_string(), unchecked.to_string());
+    assert!(
+        db.find(Item::filter(|i| i.id.eq(99)))
+            .one()
+            .await
+            .unwrap_err()
+            .as_invalid_root()
+            .is_none(),
+        "no other error carries an invalid root"
+    );
 
     let page = db.page(items(), 5).checked().await.unwrap();
     assert_eq!(
@@ -132,6 +199,8 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
 
     for size in [2, 9] {
         let (roots, ended) = drained(&mut db.stream(items()).page_size(size)).await;
+        let stopped = ended.as_ref().and_then(Error::as_invalid_root).map(located);
+        assert_eq!(stopped, Some(item_20()), "pages of {size}");
         let ended = ended.map(|error| (error.kind(), error.code()));
         let ids: Vec<i64> = roots.iter().map(typed_id).collect();
         assert_eq!((ids, ended), (vec![10, 11], refused), "pages of {size}");
@@ -142,12 +211,14 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
 
         let checked = db.stream(items()).page_size(size).checked();
         let (roots, ended) = drained_checked(&mut { checked }).await;
+        assert_eq!(each_located(&roots), [item_20()], "pages of {size}");
         assert_eq!(
             (outcomes(roots, typed_id), ended.is_none()),
             (expected.clone(), true)
         );
         let checked = db.stream(wire_items(&[])).page_size(size).checked();
         let (roots, ended) = drained_checked(&mut { checked }).await;
+        assert_eq!(each_located(&roots), [item_20()], "pages of {size}");
         assert_eq!(
             (outcomes(roots, wire_id), ended.is_none()),
             (expected.clone(), true)
@@ -182,12 +253,19 @@ async fn an_included_object_s_issue_classifies_every_root_reaching_it_with_its_o
         .map(|item| item.order().unwrap().map(|order| order.id))
         .collect();
     assert_eq!(reached, [Some(2), Some(3), Some(5)]);
+    let roots_keyed = [keyed(0, "Item", 10), keyed(1, "Item", 11)];
+    assert_eq!(
+        each_located(&typed.iter().collect::<Vec<_>>()),
+        roots_keyed,
+        "an included object's issue leaves each root its own key"
+    );
     let wire = db
         .find(wire_items(&["Item.order"]))
         .checked()
         .await
         .unwrap();
     assert_eq!(outcomes(&wire, wire_id), expected);
+    assert_eq!(each_located(&wire.iter().collect::<Vec<_>>()), roots_keyed);
     assert_eq!(
         failure(db.find(items().include(ItemFields::order)).await),
         (ErrorKind::InvalidData, "stored-data-attribute-null")
@@ -222,6 +300,7 @@ async fn a_primary_key_the_model_does_not_admit_classifies_its_root_with_no_key(
         invalid.issues()[0].rejected_value(),
         Some(RejectedValue::Scalar(&Value::Null))
     );
+    assert_eq!(located(&invalid), (4, None));
 
     retype_column(&database, "items", "id", "text").await;
     let db = order_scope(&database, 1).await;
@@ -240,6 +319,7 @@ async fn a_primary_key_the_model_does_not_admit_classifies_its_root_with_no_key(
     assert_eq!(outcomes(&checked, typed_id), expected);
     let invalid = checked.get(0).unwrap().unwrap_err();
     assert_eq!(invalid.issues()[0].rejected_value(), None);
+    assert_eq!(located(&invalid), (0, None));
     let wire = db.find(wire_items(&[])).checked().await.unwrap();
     assert_eq!(outcomes(&wire, wire_id), expected);
     assert_eq!(
@@ -248,6 +328,42 @@ async fn a_primary_key_the_model_does_not_admit_classifies_its_root_with_no_key(
             ErrorKind::InvalidData,
             "stored-data-primary-key-undecodable"
         )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_versioned_root_reaching_a_keyless_item_keeps_its_own_key_and_version() {
+    let database = order_database().await;
+    database
+        .query("alter table px.items drop constraint items_pkey")
+        .await;
+    store_null(&database, "items", "id", 30).await;
+    let db = order_scope(&database, 1).await;
+    let orders = || {
+        Order::all()
+            .order_by(|o| o.id.asc())
+            .include(OrderFields::items)
+    };
+    let checked = db.find(orders()).checked().await.unwrap();
+    let roots: Vec<_> = checked.iter().collect();
+    let order_3 = || keyed(2, "Order", 3);
+    assert_eq!(each_located(&roots), [order_3()]);
+    let invalid = roots[2].as_ref().unwrap_err();
+    let version: Version = "1".parse().unwrap();
+    assert_eq!(
+        (invalid.version(), invalid.milestone_pin()),
+        (Some(version), None)
+    );
+    assert_eq!(
+        issues(invalid),
+        issue("stored-data-primary-key-null", "Item", "id", None),
+        "the issue names the item, which decoded no key"
+    );
+    let unchecked = db.find(orders()).await.unwrap_err();
+    let refused = unchecked.as_invalid_root().unwrap();
+    assert_eq!(
+        (located(refused), refused.version()),
+        (order_3(), Some(version))
     );
 }
 

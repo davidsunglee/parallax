@@ -9,11 +9,14 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::port::{CellError, PortError, ResultSetRow};
 use crate::sql::MappedConcrete;
-use crate::temporal_read::{self, TemporalBound, TemporalInterval, TemporalIntervals, is_endpoint};
+use crate::temporal_read::{
+    self, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin, is_endpoint,
+};
 use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
 use crate::value_types::ConversionError;
+use crate::version::Version;
 
-use super::classification::InvalidCell;
+use super::classification::{InvalidCell, ObjectKey, Revision};
 use super::documents::{InvalidDocument, SharedValues, document_shape, resident};
 use super::grouping::{ConcreteRows, RowLocation};
 use super::{FetchedGraph, StoredDataIssue, read_index};
@@ -396,6 +399,33 @@ impl<'f> FetchedRow<'f> {
                     .filter(|value| *value != Value::Null)
             })
             .collect()
+    }
+
+    /// The row's object, by its concrete entity and its key values: none
+    /// where [`key`](Self::key) is.
+    pub(super) fn object_key(&self) -> Option<ObjectKey> {
+        self.key()
+            .map(|values| ObjectKey::new(self.entity.identity().clone(), values))
+    }
+
+    /// The revision the row holds: a temporal entity's milestone, its own
+    /// start on each axis, read apart from the ends and none where a start
+    /// is not one its field admits, or else an explicitly versioned
+    /// entity's version, none where it is not one.
+    pub(super) fn revision(&self) -> Option<Revision> {
+        if self.entity.temporality() == Temporality::Nontemporal {
+            let version = self.validated(self.entity.version_field()?).ok()?;
+            Version::of(&version).map(Revision::Version)
+        } else {
+            let edge = temporal_read::edge(self.entity, |start| {
+                self.validated(start)
+                    .ok()
+                    .and_then(|start| start.timestamp())
+                    .ok_or(())
+            });
+            let edge = edge.ok().flatten()?;
+            Some(Revision::Milestone(TemporalPin::milestone(edge)))
+        }
     }
 
     /// Whether the provider reads every field's stored value, so that the

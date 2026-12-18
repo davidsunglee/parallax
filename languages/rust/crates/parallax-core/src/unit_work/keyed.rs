@@ -7,7 +7,7 @@ use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, FieldPosition, PersistenceMode, Temporality};
 use crate::temporal_read::{TemporalCoordinate, TemporalInterval, TemporalPin};
 use crate::temporal_write::SegmentEffect;
-use crate::value::ObjectKey;
+use crate::value::ModelObjectKey;
 
 use super::preparation::{address, assignments, replacement};
 use super::{AuthoredFields, StatedKey, StatedRevision, WriteIntent, WriteKind};
@@ -76,10 +76,10 @@ pub fn judge_keyed(
 /// `addressed` names, then what `intent` asks of it.
 pub(super) fn keyed(
     entity: EntityMetadata<'_>,
-    addressed: impl FnOnce() -> Result<ObjectKey, Error>,
+    addressed: impl FnOnce() -> Result<ModelObjectKey, Error>,
     windowed: impl FnOnce() -> Result<Option<TemporalInterval>, Error>,
     intent: WriteIntent<'_>,
-) -> Result<(ObjectKey, Option<KeyedChange>), Error> {
+) -> Result<(ModelObjectKey, Option<KeyedChange>), Error> {
     writable(entity)?;
     profiled(entity, &intent)?;
     let window = windowed()?;
@@ -147,7 +147,7 @@ pub(super) fn conditioned(
     entity: EntityMetadata<'_>,
     key: StatedKey,
     revision: StatedRevision,
-) -> Result<ObjectKey, Error> {
+) -> Result<ModelObjectKey, Error> {
     let key = address(entity, key)?;
     let temporal = entity.temporality() != Temporality::Nontemporal;
     let why = match revision {

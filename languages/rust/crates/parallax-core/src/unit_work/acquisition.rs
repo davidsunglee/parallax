@@ -15,7 +15,7 @@ use crate::temporal_write::{
     CoverageTransform, ExpansionRole, NewLineage, PendingOpening, Predecessor, PredecessorState,
     TemporalWrite, expand,
 };
-use crate::value::{EntityRow, ObjectKey};
+use crate::value::{EntityRow, ModelObjectKey};
 use crate::value_types::Timestamp;
 
 use super::ownership::WriteOwnership;
@@ -46,7 +46,7 @@ const PARTS_PER_READ: usize = 64;
 /// covers, which its acquisition span reads.
 #[derive(Debug)]
 pub(crate) struct DeferredWrite {
-    key: ObjectKey,
+    key: ModelObjectKey,
     transform: CoverageTransform,
     gate: Option<FieldPosition>,
     held: Vec<(EntityRow, ExpansionRole)>,
@@ -159,7 +159,7 @@ impl DeferredWrite {
     /// window, or a Transaction-Time-only object's current milestone where
     /// nothing is held; none where nothing remains to read.
     fn missing(
-        key: &ObjectKey,
+        key: &ModelObjectKey,
         transform: &CoverageTransform,
         held: &[(EntityRow, ExpansionRole)],
         opening: Option<&(EntityRow, NewLineage)>,
@@ -518,7 +518,7 @@ impl Packed {
     /// or its current milestone where none, in the last read, or in a new
     /// one where it has no room left, answering how many reads the parts
     /// placed so far take.
-    fn place(&mut self, key: &ObjectKey, window: Option<TemporalInterval>) -> usize {
+    fn place(&mut self, key: &ModelObjectKey, window: Option<TemporalInterval>) -> usize {
         if self.room == 0 {
             self.reads.push(Vec::new());
             self.room = PARTS_PER_READ;
@@ -589,7 +589,7 @@ impl Acquiring {
     pub(crate) fn received(&mut self, entity: EntityMetadata<'_>, rows: Vec<EntityRow>) {
         self.done += 1;
         for row in rows {
-            let key = ObjectKey::of(entity, &row);
+            let key = ModelObjectKey::of(entity, &row);
             let waiting = self
                 .waiting
                 .iter_mut()

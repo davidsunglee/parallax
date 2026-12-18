@@ -428,6 +428,11 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   transient, and it is one of the
   [acquisition failures](../../../core/spec/m-db-port.md#acquisition-and-readiness-failures-are-outside-the-sql-categories)
   no retry rule reads.
+- `as_invalid_root()` gives the
+  [invalid root](queries-and-results.md#delivery) an `InvalidData` error
+  stands for: the one `?` converted, or the first an unchecked read or
+  stream refused, with its issues, ordinal and locators. Its code is the
+  root's first issue's. No other error carries one.
 - `as_write_effect()` gives a
   [Write Effect Error](../../../core/spec/m-unit-work.md#affected-row-enforcement)'s
   facts, for a flushed write that affected another number of rows than it

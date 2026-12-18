@@ -6,13 +6,15 @@ use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use parallax_core::{Error, ErrorKind, FetchedGraph, Origin, ReadPlan, StreamAfterPage};
+use parallax_core::{
+    Error, ErrorKind, FetchedGraph, InvalidRoot, Origin, ReadPlan, StreamAfterPage,
+};
 
 use crate::checked::{CheckedIter, CheckedSnapshot};
 use crate::database::{Root, ScopedDatabase};
 use crate::read::Query;
 use crate::read::sealed::ReadSource;
-use crate::snapshot::{InvalidRoot, Node, Representation};
+use crate::snapshot::{Node, Representation};
 
 /// How many roots a stream's page holds when `page_size` sets none.
 const DEFAULT_PAGE_SIZE: usize = 1024;

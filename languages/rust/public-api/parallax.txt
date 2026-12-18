@@ -35,6 +35,7 @@ pub use parallax::FieldValue
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
+pub use parallax::InvalidRoot
 pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
@@ -47,6 +48,7 @@ pub use parallax::NeutralType
 pub use parallax::NullPlacement
 pub use parallax::Numeric
 pub use parallax::NumericParameters
+pub use parallax::ObjectKey
 pub use parallax::PathStep
 pub use parallax::PersistenceMode
 pub use parallax::PrimaryKeyGeneration
@@ -323,8 +325,8 @@ impl<R: parallax::Representation> core::fmt::Debug for parallax::CheckedIter<R>
 pub fn parallax::CheckedIter<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<R: parallax::Representation> core::iter::traits::exact_size::ExactSizeIterator for parallax::CheckedIter<R>
 impl<R: parallax::Representation> core::iter::traits::iterator::Iterator for parallax::CheckedIter<R>
-pub type parallax::CheckedIter<R>::Item = core::result::Result<parallax::Node<R>, parallax::InvalidRoot>
-pub fn parallax::CheckedIter<R>::next(&mut self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>
+pub type parallax::CheckedIter<R>::Item = core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>
+pub fn parallax::CheckedIter<R>::next(&mut self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedIter<R>::size_hint(&self) -> (usize, core::option::Option<usize>)
 impl<R: parallax::Representation> core::iter::traits::marker::FusedIterator for parallax::CheckedIter<R>
 impl<R> core::marker::Forget for parallax::CheckedIter<R>
@@ -339,8 +341,8 @@ impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedIter<R>
 pub struct parallax::CheckedSnapshot<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::CheckedSnapshot<R>
 pub fn parallax::CheckedSnapshot<R>::edition(&self) -> parallax_core::execution::Edition
-pub fn parallax::CheckedSnapshot<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>
-pub fn parallax::CheckedSnapshot<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>
+pub fn parallax::CheckedSnapshot<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
+pub fn parallax::CheckedSnapshot<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshot<R>::is_empty(&self) -> bool
 pub fn parallax::CheckedSnapshot<R>::iter(&self) -> parallax::CheckedIter<R>
 pub fn parallax::CheckedSnapshot<R>::len(&self) -> usize
@@ -350,7 +352,7 @@ impl<R: parallax::Representation> core::fmt::Debug for parallax::CheckedSnapshot
 pub fn parallax::CheckedSnapshot<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<R: parallax::Representation> core::iter::traits::collect::IntoIterator for &parallax::CheckedSnapshot<R>
 pub type &parallax::CheckedSnapshot<R>::IntoIter = parallax::CheckedIter<R>
-pub type &parallax::CheckedSnapshot<R>::Item = core::result::Result<parallax::Node<R>, parallax::InvalidRoot>
+pub type &parallax::CheckedSnapshot<R>::Item = core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>
 pub fn &parallax::CheckedSnapshot<R>::into_iter(self) -> parallax::CheckedIter<R>
 impl<R> core::marker::Forget for parallax::CheckedSnapshot<R>
 impl<R> core::marker::Freeze for parallax::CheckedSnapshot<R>
@@ -364,8 +366,8 @@ impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedSnapshot<R>
 pub struct parallax::CheckedSnapshotPage<R: parallax::Representation>
 impl<R: parallax::Representation> parallax::CheckedSnapshotPage<R>
 pub fn parallax::CheckedSnapshotPage<R>::edition(&self) -> parallax_core::execution::Edition
-pub fn parallax::CheckedSnapshotPage<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>
-pub fn parallax::CheckedSnapshotPage<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>
+pub fn parallax::CheckedSnapshotPage<R>::first(&self) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
+pub fn parallax::CheckedSnapshotPage<R>::get(&self, usize) -> core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>
 pub fn parallax::CheckedSnapshotPage<R>::has_next(&self) -> bool
 pub fn parallax::CheckedSnapshotPage<R>::is_empty(&self) -> bool
 pub fn parallax::CheckedSnapshotPage<R>::iter(&self) -> parallax::CheckedIter<R>
@@ -376,7 +378,7 @@ impl<R: parallax::Representation> core::fmt::Debug for parallax::CheckedSnapshot
 pub fn parallax::CheckedSnapshotPage<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<R: parallax::Representation> core::iter::traits::collect::IntoIterator for &parallax::CheckedSnapshotPage<R>
 pub type &parallax::CheckedSnapshotPage<R>::IntoIter = parallax::CheckedIter<R>
-pub type &parallax::CheckedSnapshotPage<R>::Item = core::result::Result<parallax::Node<R>, parallax::InvalidRoot>
+pub type &parallax::CheckedSnapshotPage<R>::Item = core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>
 pub fn &parallax::CheckedSnapshotPage<R>::into_iter(self) -> parallax::CheckedIter<R>
 impl<R> core::marker::Forget for parallax::CheckedSnapshotPage<R>
 impl<R> core::marker::Freeze for parallax::CheckedSnapshotPage<R>
@@ -389,13 +391,13 @@ impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::CheckedSnapshotPa
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedSnapshotPage<R>
 pub struct parallax::CheckedSnapshotStream<'r, R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::CheckedSnapshotStream<'_, R>
-pub async fn parallax::CheckedSnapshotStream<'_, R>::try_next(&mut self) -> core::result::Result<core::option::Option<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>>, parallax_core::error::Error>
+pub async fn parallax::CheckedSnapshotStream<'_, R>::try_next(&mut self) -> core::result::Result<core::option::Option<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>>, parallax_core::error::Error>
 impl<R: parallax::Representation> core::fmt::Debug for parallax::CheckedSnapshotStream<'_, R>
 pub fn parallax::CheckedSnapshotStream<'_, R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<R: parallax::Representation> futures_core::stream::FusedStream for parallax::CheckedSnapshotStream<'_, R>
 pub fn parallax::CheckedSnapshotStream<'_, R>::is_terminated(&self) -> bool
 impl<R: parallax::Representation> futures_core::stream::Stream for parallax::CheckedSnapshotStream<'_, R>
-pub type parallax::CheckedSnapshotStream<'_, R>::Item = core::result::Result<core::result::Result<parallax::Node<R>, parallax::InvalidRoot>, parallax_core::error::Error>
+pub type parallax::CheckedSnapshotStream<'_, R>::Item = core::result::Result<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>, parallax_core::error::Error>
 pub fn parallax::CheckedSnapshotStream<'_, R>::poll_next(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::option::Option<Self::Item>>
 impl<'r, R> core::marker::Forget for parallax::CheckedSnapshotStream<'r, R>
 impl<'r, R> core::marker::Freeze for parallax::CheckedSnapshotStream<'r, R>
@@ -702,27 +704,6 @@ impl<R> core::marker::Unpin for parallax::Inserted<R>
 impl<R> core::marker::UnsafeUnpin for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::RefUnwindSafe for parallax::Inserted<R>
 impl<R> !core::panic::unwind_safe::UnwindSafe for parallax::Inserted<R>
-pub struct parallax::InvalidRoot(_)
-impl parallax::InvalidRoot
-pub fn parallax::InvalidRoot::issues(&self) -> &[parallax_core::read_delivery::StoredDataIssue]
-impl core::clone::Clone for parallax::InvalidRoot
-pub fn parallax::InvalidRoot::clone(&self) -> Self
-impl core::convert::From<parallax::InvalidRoot> for parallax_core::error::Error
-pub fn parallax_core::error::Error::from(parallax::InvalidRoot) -> Self
-impl core::error::Error for parallax::InvalidRoot
-impl core::fmt::Debug for parallax::InvalidRoot
-pub fn parallax::InvalidRoot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::fmt::Display for parallax::InvalidRoot
-pub fn parallax::InvalidRoot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax::InvalidRoot
-impl core::marker::Freeze for parallax::InvalidRoot
-impl core::marker::Move for parallax::InvalidRoot
-impl core::marker::Send for parallax::InvalidRoot
-impl core::marker::Sync for parallax::InvalidRoot
-impl core::marker::Unpin for parallax::InvalidRoot
-impl core::marker::UnsafeUnpin for parallax::InvalidRoot
-impl core::panic::unwind_safe::RefUnwindSafe for parallax::InvalidRoot
-impl core::panic::unwind_safe::UnwindSafe for parallax::InvalidRoot
 pub struct parallax::Latest
 impl core::clone::Clone for parallax::Latest
 pub fn parallax::Latest::clone(&self) -> Self
