@@ -11,7 +11,7 @@ use common::{
 use parallax::prelude::*;
 use parallax::{
     Concurrency, Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue,
-    ScopedDatabase, TypedQuery, Value, Wire, WireField,
+    ScopedDatabase, TypedQuery, Value, Version, Wire, WireField,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -582,6 +582,55 @@ async fn a_shared_column_holding_no_object_is_refused_as_an_unreadable_cell() {
         ))
         .await;
     let error = db.find(Traveler::all()).await.unwrap_err();
+    assert!(error.to_string().contains("no JSON object"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_stated_write_judges_the_attributes_its_shared_document_holds_and_no_value_object()
+ {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        tx.insert(dagny()).await?;
+        tx.insert(Traveler { id: 7, ..dagny() }).await?;
+        tx.insert(Traveler { id: 8, ..dagny() }).await.map(drop)
+    })
+    .await
+    .unwrap();
+    let check = database
+        .query(
+            "select conname from pg_constraint \
+             where conrelid = 'px.travelers'::regclass and contype = 'c'",
+        )
+        .await;
+    let check = check[0][0].as_deref().unwrap();
+    database
+        .query(&format!(
+            "alter table px.travelers drop constraint {check}; \
+             update px.travelers set payload = payload || '{{\"address\": 7}}' where id = 6; \
+             update px.travelers set payload = payload || '{{\"displayName\": 5}}' where id = 7; \
+             update px.travelers set payload = '[]' where id = 8"
+        ))
+        .await;
+    let locking = db.with_concurrency_preference(Concurrency::Locking);
+    let version: Version = "1".parse().unwrap();
+    let renamed = |id| {
+        let locking = locking.clone();
+        async move {
+            locking
+                .transact(async |tx| {
+                    tx.amend(Traveler::if_version(id, version).edit(|t| t.note.set(None)))
+                        .await
+                })
+                .await
+        }
+    };
+    renamed(6).await.unwrap();
+    assert_eq!(
+        failure(renamed(7).await),
+        (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
+    );
+    let error = renamed(8).await.unwrap_err();
     assert!(error.to_string().contains("no JSON object"), "{error}");
 }
 
