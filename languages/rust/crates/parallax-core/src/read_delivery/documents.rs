@@ -169,15 +169,20 @@ impl<'f> FetchedRow<'f> {
         &self,
         (shape, _): Shared<'f>,
     ) -> Result<Result<Document, Vec<Finding>>, Error> {
+        let (cell, text) = self.shared_text()?;
+        text.and_then(|text| shape.decode(text))
+            .ok_or_else(|| no_object(cell))
+    }
+
+    /// The shared column's cell and the JSON text it holds, none for SQL
+    /// NULL.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a cell the provider cannot read as JSON.
+    fn shared_text(&self) -> Result<(usize, Option<&'f str>), Error> {
         let cell = self.shared_cell.unwrap_or_else(|| unreachable!());
-        let text = self.row.json(cell).map_err(cell_refusal)?;
-        text.and_then(|text| shape.decode(text)).ok_or_else(|| {
-            cell_refusal(CellError::new(
-                cell,
-                NeutralType::String,
-                "the shared document is no JSON object",
-            ))
-        })
+        Ok((cell, self.row.json(cell).map_err(cell_refusal)?))
     }
 
     /// The value of each Attribute the row's shared document holds, judged
@@ -196,15 +201,10 @@ impl<'f> FetchedRow<'f> {
         else {
             return Ok(Vec::new());
         };
-        let cell = self.shared_cell.unwrap_or_else(|| unreachable!());
-        let text = self.row.json(cell).map_err(cell_refusal)?;
-        let members = text.and_then(|text| shape.members(text)).ok_or_else(|| {
-            cell_refusal(CellError::new(
-                cell,
-                NeutralType::String,
-                "the shared document is no JSON object",
-            ))
-        })?;
+        let (cell, text) = self.shared_text()?;
+        let members = text
+            .and_then(|text| shape.members(text))
+            .ok_or_else(|| no_object(cell))?;
         fields
             .iter()
             .zip(shape.fields())
@@ -289,4 +289,13 @@ impl<'f> FetchedRow<'f> {
         let text = self.document_text(fields[0])?;
         Ok(text.and_then(|text| shape.members(text)))
     }
+}
+
+/// The refusal of the shared column `cell`, which holds no JSON object.
+fn no_object(cell: usize) -> Error {
+    cell_refusal(CellError::new(
+        cell,
+        NeutralType::String,
+        "the shared document is no JSON object",
+    ))
 }
