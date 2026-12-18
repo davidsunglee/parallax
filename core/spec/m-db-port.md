@@ -82,9 +82,8 @@ infer a port, adapter or connection from one.
 
 The port depends only on neutral `m-core` types and driver-free `m-dialect`.
 Under its **normalize-at-boundary contract**, return managed values without
-exposing raw driver representations. A `bytes` cell alone crosses as
-projected hexadecimal text (`m-dialect` *Bytes cell*) decoded above the
-port before reaching the caller. `executeWrite`
+exposing raw driver representations. A `bytes` cell crosses as its octets,
+never as a driver's buffer type. `executeWrite`
 returns the concrete driver's native affected-row count and no rows; whether that
 count includes rows an `UPDATE` matched and left unchanged is the dialect's
 declared fact (`m-dialect` *Unchanged-row count*), and an adapter reports counts

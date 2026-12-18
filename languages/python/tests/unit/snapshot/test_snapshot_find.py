@@ -190,20 +190,20 @@ class ProfileOwner(Entity, table="profile_owner", namespace="parallax.compatibil
 _PROFILE_OWNER_MODEL = DomainModel(ProfileOwner)
 
 
-class EncodedParent(Entity, table="encoded_parent", namespace="parallax.compatibility"):
+class BytesParent(Entity, table="bytes_parent", namespace="parallax.compatibility"):
     id: Attr[int] = attr(primary_key=True)
     payload: Attr[bytes]
-    children: Rel[tuple[EncodedChild, ...]] = rel(cardinality=ONE_TO_MANY, join=("id", "parent_id"))
+    children: Rel[tuple[BytesChild, ...]] = rel(cardinality=ONE_TO_MANY, join=("id", "parent_id"))
 
 
-class EncodedChild(Entity, table="encoded_child", namespace="parallax.compatibility"):
+class BytesChild(Entity, table="bytes_child", namespace="parallax.compatibility"):
     id: Attr[int] = attr(primary_key=True)
     parent_id: Attr[int]
     payload: Attr[bytes]
-    parent: Rel[EncodedParent | None] = rel(reverse_of="children")
+    parent: Rel[BytesParent | None] = rel(reverse_of="children")
 
 
-_ENCODED_RELATIONSHIP_MODEL = DomainModel(EncodedParent, EncodedChild)
+_BYTES_RELATIONSHIP_MODEL = DomainModel(BytesParent, BytesChild)
 
 
 def _rows(page: Page) -> PageRows:
@@ -382,39 +382,38 @@ class PipelineQueuePort(QueuePort):
         return super().execute_pipeline(batch, read_only=read_only)
 
 
-def test_encoded_payloads_preserve_integer_identity_gather_and_fanback() -> None:
+def test_bytes_payloads_preserve_integer_identity_gather_and_fanback() -> None:
     port = QueuePort(
         [
-            [{"id": 1, "payload_hex": "0a1b"}],
-            [{"id": 7, "parent_id": 1, "payload_hex": "0c1d"}],
+            [{"id": 1, "payload": b"\x0a\x1b"}],
+            [{"id": 7, "parent_id": 1, "payload": b"\x0c\x1d"}],
         ]
     )
     query = deserialize_query(
         {
-            "target": "EncodedParent",
+            "target": "BytesParent",
             "predicate": {"true": {}},
             "includes": [
                 {
                     "segments": [
-                        {"rel": "EncodedParent.children"},
-                        {"rel": "EncodedChild.parent"},
+                        {"rel": "BytesParent.children"},
+                        {"rel": "BytesChild.parent"},
                     ]
                 }
             ],
         }
     )
 
-    result = _find(query, model_of(_ENCODED_RELATIONSHIP_MODEL), port)
+    result = _find(query, model_of(_BYTES_RELATIONSHIP_MODEL), port)
     rows = _rows(result.page)
     root = _root(result)
     assert len(_refs(_view(rows, root, "children"))) == 1
 
     assert port.executed[1][1][-1] == ArrayBind(INT64, [1])
-    assert _value(rows, root, "EncodedParent", "id") == 1
-    (consumed,) = observed_roots(result.page, model_of(_ENCODED_RELATIONSHIP_MODEL))
+    assert _value(rows, root, "BytesParent", "id") == 1
+    (consumed,) = observed_roots(result.page, model_of(_BYTES_RELATIONSHIP_MODEL))
     assert (
-        consumed.view(1, consumed.view_layouts[1].index_of[_view_key("EncodedChild", "parent")])
-        == 0
+        consumed.view(1, consumed.view_layouts[1].index_of[_view_key("BytesChild", "parent")]) == 0
     )
     parent_values = consumed.member_values[0]
     child_values = consumed.member_values[1]
@@ -422,7 +421,7 @@ def test_encoded_payloads_preserve_integer_identity_gather_and_fanback() -> None
         parent_values[
             consumed.layouts[0].index_of[
                 AttributeIdentity(
-                    EntityIdentity("parallax.compatibility", "EncodedParent"), "payload"
+                    EntityIdentity("parallax.compatibility", "BytesParent"), "payload"
                 )
             ]
         ]
@@ -431,9 +430,7 @@ def test_encoded_payloads_preserve_integer_identity_gather_and_fanback() -> None
     assert (
         child_values[
             consumed.layouts[1].index_of[
-                AttributeIdentity(
-                    EntityIdentity("parallax.compatibility", "EncodedChild"), "payload"
-                )
+                AttributeIdentity(EntityIdentity("parallax.compatibility", "BytesChild"), "payload")
             ]
         ]
         == b"\x0c\x1d"

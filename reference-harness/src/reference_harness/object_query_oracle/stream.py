@@ -74,7 +74,7 @@ def _stream_page(
     the discarded root gathers no key, receives no child, and is read again by
     the page that delivers it.
     """
-    raw = execute.query_rows(case, reader, root_sql, root_binds)
+    raw = execute.query_rows(reader, root_sql, root_binds)
     returned = materialize.materialize_read(case, seek.without_captured_coordinates(raw, aliases))
     keep = requested - 1 if lookahead and len(returned) == requested else len(returned)
     root_rows = returned[:keep]
@@ -153,8 +153,8 @@ def _continuing_page_binds(
     The seek's binds sit where the range arm diverges from the first page's
     statement, between the carried query binds, and the requested size follows.
     A NULL-tail arm repeats the carried binds and size. A locking wrapper also
-    repeats the physical projection before both arms, then binds its identity
-    join, physical ordering, and cap after them.
+    repeats the physical projection before both arms, then binds its physical
+    ordering and cap after them.
     """
     spliced_at, _spliced_to = seek.seek_splice(first_root_sql, range_arm)
     seek_bind_position = placeholder_count(range_arm[:spliced_at], dialect)
@@ -170,7 +170,6 @@ def _continuing_page_binds(
         *([None] * (len(carried_binds) - seek_bind_position + 1)),
     ]
     if null_tail:
-        identity_binds = () if locking is None else locking.identity_binds
         projection_binds: list[Any] = []
         ordering_binds: list[Any] = []
         if locking is not None:
@@ -188,14 +187,13 @@ def _continuing_page_binds(
             *expected_binds,
             *carried_binds,
             requested,
-            *identity_binds,
             *ordering_binds,
             requested,
         ]
         expected_bind_types = [
             *([None] * len(projection_binds)),
             *expected_bind_types,
-            *([None] * (len(carried_binds) + len(identity_binds) + len(ordering_binds) + 2)),
+            *([None] * (len(carried_binds) + len(ordering_binds) + 2)),
         ]
     return expected_binds, expected_bind_types
 

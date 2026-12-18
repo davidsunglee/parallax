@@ -20,8 +20,6 @@ Each row proves the database's answers for the `m-dialect` decision catalog:
   optimistic-mode object reads
 - neutral scalar to column-type mapping, including parametric decimals and
   bounded strings
-- bytes projection shape and any projection-introduced binds, and the projected
-  cell decoding to the same octets in either case
 - temporal infinity bind representation
 - document-read parsing, including one `NoDocument` result for SQL `NULL` and
   for a whole-cell JSON null
@@ -125,7 +123,8 @@ the case runner. Cover:
   transaction of its own and the next scope over it starts clean
 - **isolation between two concurrent scopes** of one runtime: uncommitted work in
   one is not visible in the other, and becomes visible when it commits
-- a bytes write round trip through the dialect bind seam
+- a bytes round trip: a value written through the dialect bind seam reads back as
+  the same octets
 - affected-row semantics for matched and unmatched DML
 - **row-producing DML** through `execute` (`m-db-port`): an insert answering a
   value it stored returns it as a positional managed row inside a transaction

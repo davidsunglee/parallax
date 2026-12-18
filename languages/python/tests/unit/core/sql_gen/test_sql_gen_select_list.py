@@ -80,7 +80,6 @@ def test_union_document_branches_alias_owned_cells_and_type_absent_cells() -> No
     assert branch.sql == (
         "t0.first_payload payload, cast(null as jsonb) other_payload, 'First' family_variant"
     )
-    assert branch.binds == ()
     assert branch.document_reads == (0, 1)
 
 

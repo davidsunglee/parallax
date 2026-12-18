@@ -31,7 +31,7 @@ _NODE_COLUMNS = (
     "ratio",
     "measure",
     "amount",
-    "blob_hex",
+    "blob",
     "day",
     "clock",
     "instant",

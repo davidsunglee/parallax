@@ -68,7 +68,7 @@ def _eager_rows(case: Case, reader: ReadExecutor) -> list[materialize.PublishedR
         _assert_tph_document_partition_shape(case, dialect)
         _assert_temporal_only_union_binds(case, dialect, statements[0])
     return materialize.materialize_read(
-        case, execute.query_rows(case, reader, statements[0], case.statement_binds(0, dialect))
+        case, execute.query_rows(reader, statements[0], case.statement_binds(0, dialect))
     )
 
 
@@ -239,7 +239,7 @@ def _assert_deep_fetch(case: Case, reader: ReadExecutor) -> None:
     # both because the graph's root nodes carry it and because a path-root guard
     # selects the participating roots by it.
     root_rows = materialize.materialize_read(
-        case, execute.query_rows(case, reader, statements[0], case.statement_binds(0, dialect))
+        case, execute.query_rows(reader, statements[0], case.statement_binds(0, dialect))
     )
 
     levels = [

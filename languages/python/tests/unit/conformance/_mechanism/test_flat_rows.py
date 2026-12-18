@@ -74,7 +74,6 @@ _PUBLISHED_CAR: MappingRow = {
 }
 
 _THING = "parallax.compatibility.ScalarThing"
-_ALPHA = "snapshot.materialization.Alpha"
 _COLLECTION_ITEM = "parallax.compatibility.CollectionTwinItem"
 _POSITION = "parallax.compatibility.Position"
 _CUSTOMER = "parallax.compatibility.Customer"
@@ -96,33 +95,6 @@ def test_a_classified_position_whose_key_never_decoded_states_no_row() -> None:
         _rendered("customer", _CUSTOMER, [cast("Any", _record(None))])
 
 
-def test_a_column_resident_bytes_scalar_takes_its_result_spelling() -> None:
-    (row,) = _rendered("scalars", _THING, [{"id": 1, "payload": "01020304"}])
-
-    assert row == {"id": 1, "payload_hex": "01020304"}
-
-
-def test_a_document_resident_bytes_scalar_keeps_its_storage_key() -> None:
-    (row,) = _rendered("materialization-stress-document", _ALPHA, [{"id": 1, "blob": "0aff"}])
-
-    assert row == {"id": 1, "blob": "0aff"}
-
-
-def test_a_columns_twin_of_that_scalar_takes_the_result_spelling() -> None:
-    (row,) = _rendered("materialization-stress-columns", _ALPHA, [{"id": 1, "blob": "0aff"}])
-
-    assert row == {"id": 1, "blob_hex": "0aff"}
-
-
-@pytest.mark.parametrize(
-    "model", ["scalar-collection-layout-twin-columns", "scalar-collection-layout-twin-document"]
-)
-def test_a_bytes_collection_keeps_its_storage_key_under_either_layout(model: str) -> None:
-    (row,) = _rendered(model, _COLLECTION_ITEM, [{"id": 1, "blobs": ["0aff", ""]}])
-
-    assert row == {"id": 1, "blobs": ["0aff", ""]}
-
-
 def test_a_scalar_collection_is_stated_element_by_element() -> None:
     (row,) = _rendered(
         "scalar-collection-layout-twin-columns",
@@ -133,10 +105,10 @@ def test_a_scalar_collection_is_stated_element_by_element() -> None:
     assert row == {"id": 1, "amounts": ["1.50", "2.00"], "tags": []}
 
 
-def test_a_null_stays_null_under_its_result_spelling() -> None:
+def test_a_null_stays_null() -> None:
     (row,) = _rendered("scalars", _THING, [{"id": 1, "payload": None, "f64": None}])
 
-    assert row == {"id": 1, "payload_hex": None, "f64": None}
+    assert row == {"id": 1, "payload": None, "f64": None}
 
 
 def test_a_temporal_row_keeps_its_instants_and_open_ends() -> None:

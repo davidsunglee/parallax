@@ -1031,7 +1031,7 @@ def test_tpcs_literal_identity_selects_the_direct_value_object_contract() -> Non
     (row,) = deliver(
         meta,
         compiled,
-        [{"id": 1, "payload": "00ff", "meta": {"note": "literal"}, "family_variant": "First"}],
+        [{"id": 1, "payload": b"\x00\xff", "meta": {"note": "literal"}, "family_variant": "First"}],
     )
     assert (row.entity, row.issues) == ("First", ())
     assert row.members == {"id": 1, "payload": b"\x00\xff", "meta": {"note": "literal"}}
@@ -1773,7 +1773,7 @@ _WRAPPED_TPCS_ROWS: dict[str, tuple[dict[str, object], ...]] = {
         {
             "id": 1,
             "holder_id": 10,
-            "digest": "0a0b",
+            "digest": b"\x0a\x0b",
             "origin": {"city": "Rome"},
             "parallax_attr_0": {"city": "Lyon"},
             "family_variant": "Left",
@@ -1790,7 +1790,7 @@ _WRAPPED_TPCS_ROWS: dict[str, tuple[dict[str, object], ...]] = {
         {
             "id": 3,
             "holder_id": 30,
-            "digest": "ff",
+            "digest": b"\xff",
             "parallax_attr_1": None,
             "family_variant": "Right",
         },
@@ -1850,7 +1850,7 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
     layout: support.Layout, form: Literal["row", "instance"]
 ) -> None:
     # An ordered, limited union selects every result alias through the derived
-    # table and reads each document cell there, so the encoded Bytes cell, the
+    # table and reads each document cell there, so the Bytes cell, the
     # collision-safe sibling aliases, and the variant literal all reach delivery
     # through `u`.
     namespace = f"read.projection.matrix.tpcs.{layout}"
@@ -1899,8 +1899,7 @@ def test_a_wrapped_tpcs_union_delivers_through_its_outer_select(
 
 def test_a_tpcs_stream_seeks_a_bytes_key_in_each_branch_as_its_octets() -> None:
     # Each branch captures and compares its own `bytea` Column, so the carrier
-    # rebinds as octets in every branch of both runs; the hex-encoded cell each
-    # branch projects is payload alone.
+    # rebinds as octets in every branch of both runs.
     meta = support.MATRIX_META
     entity = support.matrix_entity("tpcs", "columns", "Root")
     query = oq.validate_object_query(
@@ -1921,7 +1920,6 @@ def test_a_tpcs_stream_seeks_a_bytes_key_in_each_branch_as_its_octets() -> None:
         POSTGRES,
     )
     sql = compiled.statement.sql
-    assert sql.count("encode(t0.digest, ?) digest") == 6
     assert sql.count("t0.digest parallax_seek_0, t0.id parallax_seek_1") == 6
     assert (
         sql.count(
@@ -1933,8 +1931,8 @@ def test_a_tpcs_stream_seeks_a_bytes_key_in_each_branch_as_its_octets() -> None:
     assert sql.count("where t0.digest is null order by t0.digest asc, t0.id asc limit ?") == 3
     assert sql.endswith(") u order by u.parallax_seek_0 asc, u.parallax_seek_1 asc limit ?")
     assert compiled.statement.binds == (
-        *("hex", b"\x0a", b"\x0a", b"\x0a", 1, 2) * 3,
-        *("hex", 2) * 3,
+        *(b"\x0a", b"\x0a", b"\x0a", 1, 2) * 3,
+        *(2,) * 3,
         2,
     )
 

@@ -154,9 +154,9 @@ line-length norm (~120 characters), and as a **block map** otherwise. Result row
 are almost always inline (`- { order_id: 2, total_quantity: 4 }`); wide bitemporal
 table-state rows, which do not fit, stay readable as block maps. Timestamp columns
 in `then.tableState` are ISO-8601 UTC strings at core microsecond precision, with
-the open-bound `infinity` as the literal string `infinity`. A `bytes` cell under its
-`<column>_hex` result key states its octets in `m-wire`'s lowercase spelling on every
-dialect, and the runner reads the cell itself by `m-dialect` *Bytes cell*.
+the open-bound `infinity` as the literal string `infinity`. A `bytes` cell, under its
+column's ordinary result key, states its octets in `m-wire`'s lowercase hexadecimal
+spelling on every dialect, and the runner compares the octets.
 
 **A document-valued cell compares structurally, in every dialect.** Where a cell
 holds a structured document — a Value Object, scalar collection or shared

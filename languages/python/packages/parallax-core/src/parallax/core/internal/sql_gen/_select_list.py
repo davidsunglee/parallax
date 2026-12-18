@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Final, NamedTuple
 
 from parallax.core.internal.base import JSON, DocumentReadOrdinals, InternalError, NeutralType
-from parallax.core.internal.dialect import Dialect, RenderedScalarCell, ScalarResult, scalar_result
+from parallax.core.internal.dialect import Dialect
 from parallax.core.internal.inheritance import InheritanceFacet
 from parallax.core.internal.metamodel import AttributeMetadata, EntityIdentity, ValueObjectMetadata
 from parallax.core.internal.read_planning import ResolvedReadProjection
@@ -15,7 +15,6 @@ from parallax.core.internal.sql_gen._inheritance import (
     CellSource,
     DocumentMemberSource,
     EntitySources,
-    LiteralRowIdentity,
     MemberSource,
     ProjectedColumn,
     ReadResultContract,
@@ -57,28 +56,26 @@ type _Role = ColumnContributor | _Coordinate | _VariantLiteral
 class _Cell(NamedTuple):
     """One logical select-list cell as emitted.
 
-    ``alias`` is the name an enclosing select addresses it by, and
-    ``publication_key`` the key its value publishes under.
+    ``alias`` is the name an enclosing select addresses it by; ``neutral_type``
+    is a scalar cell's declared type, which carriers and document cells do not
+    have.
     """
 
     alias: str
     role: _Role
     document: bool
-    publication_key: str
     neutral_type: NeutralType | None
-    scalar: ScalarResult | None
 
 
 class SelectListBuilder:
-    """One select list under construction: its SQL, its binds, its document
-    cells, and what each cell carries, emitted together.
+    """One select list under construction: its SQL, its document cells, and
+    what each cell carries, emitted together.
 
     Compilation state: a compiled read retains only the result contract and
     statement it produces, never the builder.
     """
 
     __slots__ = (
-        "_binds",
         "_cells",
         "_dialect",
         "_document_reads",
@@ -88,7 +85,6 @@ class SelectListBuilder:
     def __init__(self, dialect: Dialect) -> None:
         self._dialect = dialect
         self._parts: list[str] = []
-        self._binds: list[object] = []
         self._cells: list[_Cell] = []
         self._document_reads: list[DocumentReadOrdinals] = []
 
@@ -97,33 +93,23 @@ class SelectListBuilder:
         return ", ".join(self._parts)
 
     @property
-    def binds(self) -> tuple[object, ...]:
-        """The emitted cells' binds, in select-list order."""
-        return tuple(self._binds)
-
-    @property
     def document_reads(self) -> tuple[DocumentReadOrdinals, ...]:
         """The ordinal of every emitted document cell."""
         return tuple(self._document_reads)
 
     def emit(self, column: ProjectedColumn, *, table_alias: str) -> None:
         """One planned single-Table column against ``table_alias``."""
+        reference = self._dialect.qualified(table_alias, column.column)
+        cell = _Cell(
+            column.column,
+            column.contributor,
+            column.document,
+            None if column.document else column.type,
+        )
         if column.document:
-            self._emit_document(
-                self._dialect.qualified(table_alias, column.column),
-                _Cell(column.column, column.contributor, True, column.column, None, None),
-            )
-        elif column.type is None:
-            self._append(
-                self._dialect.qualified(table_alias, column.column),
-                _Cell(column.column, column.contributor, False, column.column, None, None),
-            )
+            self._emit_document(reference, cell)
         else:
-            self._emit_scalar(
-                self._dialect.render_scalar(table_alias, column.column, column.type),
-                column.contributor,
-                column.type,
-            )
+            self._append(reference, cell)
 
     def emit_branch(self, column: TpcsUnionBranchColumn, *, table_alias: str) -> None:
         """One union contributor as one table-per-concrete-subtype branch
@@ -132,7 +118,7 @@ class SelectListBuilder:
         union's allocated alias."""
         alias = column.result_alias
         if column.document:
-            cell = _Cell(alias, column.contributor, True, column.column, None, None)
+            cell = _Cell(alias, column.contributor, True, None)
             if not column.owned:
                 placeholder = f"cast(null as {self._dialect.null_cast(JSON, None)}) {alias}"
                 self._emit_document(placeholder, cell)
@@ -144,21 +130,13 @@ class SelectListBuilder:
             raise InternalError(
                 SQL_GENERATION_FAILED, "a table-per-concrete-subtype scalar contributor has no type"
             )
-        if column.owned:
-            self._emit_scalar(
-                self._dialect.render_scalar(
-                    table_alias, column.column, column.type, output_alias=alias
-                ),
-                column.contributor,
-                column.type,
-            )
+        cell = _Cell(alias, column.contributor, False, column.type)
+        if not column.owned:
+            cast_type = self._dialect.null_cast(column.type, column.max_length)
+            self._append(f"cast(null as {cast_type}) {alias}", cell)
             return
-        result = scalar_result(column.column, column.type)
-        cast_type = self._dialect.null_cast(column.type, column.max_length)
-        self._append(
-            f"cast(null as {cast_type}) {alias}",
-            _Cell(alias, column.contributor, False, result.publication_key, column.type, result),
-        )
+        reference = self._dialect.qualified(table_alias, column.column)
+        self._append(reference if alias == column.column else f"{reference} {alias}", cell)
 
     def emit_variant(self, variant: str) -> None:
         """A union branch's `family_variant` literal.
@@ -168,16 +146,14 @@ class SelectListBuilder:
         """
         self._append(
             f"'{variant}' {_VARIANT_ALIAS}",
-            _Cell(_VARIANT_ALIAS, _VARIANT_LITERAL, False, _VARIANT_ALIAS, None, None),
+            _Cell(_VARIANT_ALIAS, _VARIANT_LITERAL, False, None),
         )
 
     def emit_coordinate(self, term: LoweredTerm, expression: str) -> None:
         """The hidden cell capturing ``term``'s coordinate as ``expression``,
         which is what the statement orders by."""
         role = _Coordinate(term.alias)
-        self._append(
-            f"{expression} {term.alias}", _Cell(term.alias, role, False, term.alias, None, None)
-        )
+        self._append(f"{expression} {term.alias}", _Cell(term.alias, role, False, None))
 
     def select_through(
         self,
@@ -189,7 +165,7 @@ class SelectListBuilder:
         or over just the cells carrying ``only``'s contributors, in that order.
 
         Each cell is referenced by the name this list gave it, so nothing is
-        rendered or encoded again.
+        rendered again.
         """
         outer = SelectListBuilder(self._dialect)
         cells = (
@@ -219,7 +195,7 @@ class SelectListBuilder:
         """Refuse ``other`` unless it yields the same cells as this list.
 
         Two branches of one union, or the ordinary and NULL-tail branches of one
-        read, must name, carry, and encode every cell alike; a typed `NULL`
+        read, must name and carry every cell alike; a typed `NULL`
         placeholder answers for its contributor exactly as an owner does.
         """
         if len(other._cells) != len(self._cells) or other.document_reads != self.document_reads:
@@ -233,20 +209,21 @@ class SelectListBuilder:
                     f"two select lists of one read disagree on the cell {mine.alias!r}",
                 )
 
-    def scalar_cells(self) -> Mapping[ColumnContributor, tuple[str, ScalarResult]]:
-        """Each scalar cell's alias and scalar facts, by the contributor it
-        carries; a select over this list names a member by that alias."""
+    def scalar_cells(self) -> Mapping[ColumnContributor, str]:
+        """Each scalar cell's alias, by the contributor it carries; a select
+        over this list names a member by that alias."""
         return {
-            cell.role: (cell.alias, cell.scalar)
+            cell.role: cell.alias
             for cell in self._cells
-            if cell.scalar is not None and not isinstance(cell.role, (_Coordinate, _VariantLiteral))
+            if cell.neutral_type is not None
+            and not isinstance(cell.role, (_Coordinate, _VariantLiteral))
         }
 
-    def selected_scalar(self, contributor: ColumnContributor) -> tuple[str, NeutralType]:
-        """The alias and type of the scalar cell carrying ``contributor``."""
+    def selected_scalar(self, contributor: ColumnContributor) -> str:
+        """The alias of the scalar cell carrying ``contributor``."""
         for cell in self._cells:
             if cell.role == contributor and cell.neutral_type is not None:
-                return cell.alias, cell.neutral_type
+                return cell.alias
         raise InternalError(
             SQL_GENERATION_FAILED, f"{contributor} has no scalar cell in the read's select list"
         )
@@ -264,21 +241,13 @@ class SelectListBuilder:
         the row identity's, the shared document, one capture cell per term of
         ``coordinates``, and a source for every member the plan fetches for
         each concrete of the position. A requirement no cell meets refuses the
-        read here, as do two cells under one addressable name and two members
-        one Entity would publish under one key.
+        read here, as do two cells under one addressable name.
         """
         identity_ordinal: int | None = None
         shared_ordinal: int | None = None
         coordinate_ordinals: list[int] = []
         by_contributor: dict[ColumnContributor, int] = {}
         addressed: set[str] = set()
-        slots: list[ScalarResult | None] = []
-        padded: dict[str, int] = {}
-        encoded: set[int] = set()
-        # A union read narrowing each row to its own branch pads no sibling.
-        narrow = isinstance(shape.row_identity, LiteralRowIdentity) and (
-            shape.row_identity.narrow_to_owned
-        )
         for ordinal, cell in enumerate(self._cells):
             if cell.alias in addressed:
                 raise ValueError(f"duplicate result key {cell.alias!r}")
@@ -292,10 +261,6 @@ class SelectListBuilder:
                 shared_ordinal = ordinal
             else:
                 by_contributor[role] = ordinal
-                _record_publication(cell, ordinal, narrow=narrow, padded=padded, encoded=encoded)
-                slots.append(cell.scalar)
-                continue
-            slots.append(None)
         if [self._cells[ordinal].alias for ordinal in coordinate_ordinals] != [
             term.alias for term in coordinates
         ]:
@@ -307,43 +272,23 @@ class SelectListBuilder:
         entity_sources: list[EntitySources] = []
         for entity in resolvable_entities(shape.concrete_types, shape.row_identity):
             selection = entity_view(facet, entity).member_selection
-            entry = EntitySources(
-                entity,
-                selection,
-                sources.of(entity, selection.bindings, planned=entity in position),
+            entity_sources.append(
+                EntitySources(
+                    entity,
+                    selection,
+                    sources.of(entity, selection.bindings, planned=entity in position),
+                )
             )
-            if encoded:
-                _refuse_colliding_publication(entry, self._cells, padded)
-            entity_sources.append(entry)
         return ReadResultContract(
             shape.row_identity,
             shape.shared_document,
             shape.direct_documents,
             tuple(entity_sources),
-            tuple(slots),
+            len(self._cells),
             identity_ordinal,
             shared_ordinal,
             tuple(coordinate_ordinals),
             shape.may_repeat_row_keys,
-        )
-
-    def _emit_scalar(
-        self,
-        rendered: RenderedScalarCell,
-        contributor: ColumnContributor,
-        neutral_type: NeutralType,
-    ) -> None:
-        self._binds.extend(rendered.binds)
-        self._append(
-            rendered.select_sql,
-            _Cell(
-                rendered.output_alias,
-                contributor,
-                False,
-                rendered.scalar_result.publication_key,
-                neutral_type,
-                rendered.scalar_result,
-            ),
         )
 
     def _emit_document(self, document: str, cell: _Cell) -> None:
@@ -353,23 +298,6 @@ class SelectListBuilder:
     def _append(self, sql: str, cell: _Cell) -> None:
         self._parts.append(sql)
         self._cells.append(cell)
-
-
-def _record_publication(
-    cell: _Cell, ordinal: int, *, narrow: bool, padded: dict[str, int], encoded: set[int]
-) -> None:
-    """Record value cell ``ordinal``'s claim on a publication key in ``padded``
-    and its ordinal in ``encoded``, where they apply.
-
-    A cell claims its key in every resolved row where its name is its own
-    publication key, unless the read narrows each row to what its own branch
-    owns; a renamed or encoded union alias publishes only for its owners.
-    """
-    scalar = cell.scalar
-    if scalar is not None and scalar.encoded:
-        encoded.add(ordinal)
-    if not narrow and cell.alias == cell.publication_key:
-        padded[cell.publication_key] = ordinal
 
 
 class _SourceFactory:
@@ -422,10 +350,7 @@ class _SourceFactory:
 
     def _unplanned(self, member: AttributeMetadata | ValueObjectMetadata) -> CellSource | None:
         ordinal = self._by_contributor.get(member.identity)
-        if ordinal is None:
-            return None
-        scalar = self._cells[ordinal].scalar
-        return None if scalar is not None and scalar.encoded else self._cell(ordinal)
+        return None if ordinal is None else self._cell(ordinal)
 
     def _planned(
         self,
@@ -469,29 +394,3 @@ class _SourceFactory:
                 self._shared_ordinal, member_name
             )
         return source
-
-
-def _refuse_colliding_publication(
-    entry: EntitySources, cells: Sequence[_Cell], padded: Mapping[str, int]
-) -> None:
-    """Refuse a read whose rows of ``entry.entity`` would publish two cells
-    under one key: an encoded member's key beside another cell spelling it,
-    whether that cell is the Entity's own or a sibling's ``padded`` one. Only
-    an encoded key can meet another cell's, since every other key is its own
-    cell's spelling and the union allocates aliases outside every spelling."""
-    claims = [
-        (
-            scalar.publication_key
-            if (scalar := cells[source.ordinal].scalar) is not None and scalar.encoded
-            else member.storage.name,
-            source.ordinal,
-        )
-        for member, source in zip(entry.selection.bindings, entry.sources, strict=True)
-        if isinstance(source, CellSource)
-    ]
-    own = {ordinal for _key, ordinal in claims}
-    published: set[str] = set()
-    for key, _ordinal in claims:
-        if key in published or padded.get(key, _ordinal) not in own:
-            raise ValueError(f"duplicate result key {key!r}")
-        published.add(key)

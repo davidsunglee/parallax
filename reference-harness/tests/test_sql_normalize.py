@@ -395,8 +395,7 @@ def _facts(
     offset: int | None = None,
     binds: tuple[object, ...] | None = None,
     lock_table: str | None = None,
-    physical_identity: tuple[tuple[str, str], ...] = (),
-    identity_binds: tuple[object, ...] = (),
+    physical_identity: tuple[str, ...] = (),
     branch_order_keys: tuple[tuple[WrapOrderKey, ...], ...] | None = None,
 ) -> WrapFacts:
     return WrapFacts(
@@ -406,7 +405,6 @@ def _facts(
         binds=binds,
         lock_table=lock_table,
         physical_identity=physical_identity,
-        identity_binds=identity_binds,
         branch_order_keys=branch_order_keys,
     )
 
@@ -430,16 +428,6 @@ _LOCKED_WRAP = (
     "order by t0.id asc limit ? for share of t0"
 )
 
-_ENCODED_LOCKED_WRAP = (
-    "select encode(t0.id, ?) id_hex, t0.id parallax_seek_0 from (("
-    "select encode(t0.id, ?) id_hex, t0.id parallax_seek_0 from encoded_key t0 "
-    "where t0.id > ? order by t0.id asc limit ?) union all ("
-    "select encode(t0.id, ?) id_hex, t0.id parallax_seek_0 from encoded_key t0 "
-    "where t0.id is null order by t0.id asc limit ?)) u "
-    "join encoded_key t0 on u.id_hex = encode(t0.id, ?) "
-    "order by t0.id asc limit ? for share of t0"
-)
-
 
 def test_a_locking_wrap_requires_the_complete_outer_physical_identity() -> None:
     # PostgreSQL's two-arm continuation locks only through one outer base-table
@@ -457,7 +445,7 @@ def test_a_locking_wrap_requires_the_complete_outer_physical_identity() -> None:
         limit=2,
         binds=(1, 2, 2, 2),
         lock_table="history",
-        physical_identity=(("id", "id"), ("out_z", "out_z")),
+        physical_identity=("id", "out_z"),
     )
     tree = sqlglot.parse_one(_LOCKED_WRAP, read="postgres")
 
@@ -484,7 +472,7 @@ def test_a_locking_wrap_refuses_an_outer_physical_identity_join(side: str) -> No
         limit=2,
         binds=(1, 2, 2, 2),
         lock_table="history",
-        physical_identity=(("id", "id"), ("out_z", "out_z")),
+        physical_identity=("id", "out_z"),
     )
     sql = _LOCKED_WRAP.replace(" u join history", f" u {side} join history", 1)
 
@@ -492,48 +480,13 @@ def test_a_locking_wrap_refuses_an_outer_physical_identity_join(side: str) -> No
         wrapped_union_source(sqlglot.parse_one(sql, read="postgres"), "postgres", facts)
 
 
-def test_a_locking_wrap_admits_an_encoded_physical_identity_projection() -> None:
-    # An encoded key's derived alias is deliberately not the base Column spelling:
-    # the join must compare it to PostgreSQL's canonical encode(t0.key, ?) form,
-    # retaining a lossless equality while making the extra bind explicit.
-    facts = _facts(
-        order_keys=(
-            WrapOrderKey(
-                alias="parallax_seek_0",
-                descending=False,
-                nulls_first=False,
-                nullable=False,
-            ),
-        ),
-        limit=2,
-        binds=("hex", "hex", b"1", 2, "hex", 2, "hex", 2),
-        lock_table="encoded_key",
-        physical_identity=(("id_hex", "id"),),
-        identity_binds=("hex",),
-    )
+def test_a_locking_wrap_refuses_an_encoded_physical_identity_join() -> None:
+    sql = _LOCKED_WRAP.replace(
+        "select t0.id, t0.out_z,", "select encode(t0.id, ?) id_hex, t0.out_z,"
+    ).replace("u.id = t0.id", "u.id_hex = encode(t0.id, ?)")
 
-    assert is_canonical(_ENCODED_LOCKED_WRAP, "postgres")
-    assert (
-        wrapped_union_source(
-            sqlglot.parse_one(_ENCODED_LOCKED_WRAP, read="postgres"),
-            "postgres",
-            facts,
-        )
-        is not None
-    )
-    with pytest.raises(NonCanonicalError, match="outer wrap binds"):
-        wrapped_union_source(
-            sqlglot.parse_one(_ENCODED_LOCKED_WRAP, read="postgres"),
-            "postgres",
-            _facts(
-                order_keys=facts.order_keys,
-                limit=2,
-                binds=("hex", "hex", b"1", 2, "hex", 2, "base64", 2),
-                lock_table="encoded_key",
-                physical_identity=(("id_hex", "id"),),
-                identity_binds=("hex",),
-            ),
-        )
+    with pytest.raises(NonCanonicalError, match="equate derived and base"):
+        wrapped_union_source(sqlglot.parse_one(sql, read="postgres"), "postgres")
 
 
 _EXTRACTION_WRAP = (
@@ -1470,21 +1423,6 @@ def test_locking_continuations_refuse_stale_derived_state(correct: str, stale: s
     assert not is_canonical(_LOCKED_WRAP.replace(correct, stale, 1), "postgres")
 
 
-def test_locking_projection_encoding_binds_precede_the_arms() -> None:
-    facts = _facts(
-        order_keys=(WrapOrderKey("parallax_seek_0", False, False, False),),
-        limit=2,
-        binds=("base64", "hex", b"1", 2, "hex", 2, "hex", 2),
-        lock_table="encoded_key",
-        physical_identity=(("id_hex", "id"),),
-        identity_binds=("hex",),
-    )
-    tree = sqlglot.parse_one(_ENCODED_LOCKED_WRAP, read="postgres")
-    assert isinstance(tree, exp.Select)
-    with pytest.raises(NonCanonicalError, match="outer locking projection binds"):
-        wrapped_union_source(tree, "postgres", facts)
-
-
 def test_locking_document_projection_keeps_coordinate_paths_and_bind_order() -> None:
     coordinate = "cast(t0.payload ->> 'score' as bigint)"
     sql = _LOCKED_WRAP.replace(
@@ -1499,7 +1437,7 @@ def test_locking_document_projection_keeps_coordinate_paths_and_bind_order() -> 
         limit=2,
         binds=(1, 2, 2, 2),
         lock_table="history",
-        physical_identity=(("id", "id"), ("out_z", "out_z")),
+        physical_identity=("id", "out_z"),
     )
     tree = sqlglot.parse_one(sql, read="postgres")
     assert isinstance(tree, exp.Select)
@@ -1533,24 +1471,6 @@ def test_locking_projection_resolves_a_partitioned_arm_to_its_physical_table() -
             column.set("table", exp.to_identifier("u"))
         for column in branch_select.args["order"].find_all(exp.Column):
             column.set("table", exp.to_identifier("u"))
-    assert wrapped_union_source(tree, "postgres") is not None
-
-
-def test_locking_projection_preserves_an_encoded_alias_from_a_derived_arm() -> None:
-    arm = (
-        "select u.id_hex, u.id parallax_seek_0 from "
-        "(select encode(t1.id, ?) id_hex, t1.id from encoded_key t1) u"
-    )
-    sql = _ENCODED_LOCKED_WRAP.replace(
-        "select encode(t0.id, ?) id_hex, t0.id parallax_seek_0 from encoded_key t0", arm
-    )
-    tree = sqlglot.parse_one(sql, read="postgres")
-    assert isinstance(tree, exp.Select)
-    union = tree.args["from_"].this.this
-    for branch in (union.this, union.expression):
-        for clause in ("where", "order"):
-            for column in branch.this.args[clause].find_all(exp.Column):
-                column.set("table", exp.to_identifier("u"))
     assert wrapped_union_source(tree, "postgres") is not None
 
 

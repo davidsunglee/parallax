@@ -206,6 +206,11 @@ their PostgreSQL path in the SQL text (`address ->> 'city'`) instead of binding 
 expression index on that path can serve them, and an `any` or `none` whose `where` holds
 only equalities tests the array with `@>`, which a GIN index on it can serve.
 
+A `bytes` field's column is now read as itself (`t0.payload`) rather than as
+`encode(t0.payload, ?) payload_hex` with a `hex` bind, so its value arrives as its bytes
+instead of as hexadecimal text twice that size. Logged SQL shows the plain column and one
+bind fewer per `bytes` column read.
+
 **Breaking:** inside a stored document, a nullable field with no value now has no key,
 whether you left it out or set it to `None`; Parallax never writes a JSON `null` for a
 declared field, and a list is always stored, as `[]` when empty. A JSON `null` that other

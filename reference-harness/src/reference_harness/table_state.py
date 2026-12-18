@@ -52,9 +52,8 @@ def read_table(
     ``jsonb`` already parsed while MariaDB returns raw JSON text, and both
     dialects must collapse to the same ``dict`` / ``list`` / ``None`` a
     ``then.tableState`` document row is authored as. A ``bytes`` contributor
-    reads back as raw driver bytes (Postgres ``memoryview`` / MariaDB
-    ``bytes``); it renders to lowercase hex text so a write round-trip compares
-    dialect-agnostically to the authored hex string.
+    reads back as octets and renders to lowercase hex text, so a write round-trip
+    compares dialect-agnostically to the authored hex string.
     """
     projection = ", ".join(
         f"t0.{quote_identifier(slot.column, db.dialect)}" for slot in layout.columns

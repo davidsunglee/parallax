@@ -20,7 +20,6 @@ not.
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
@@ -91,12 +90,11 @@ class WrapFacts:
     root count rather than the query's authored one. ``offset`` is an offset page's
     skipped root count, present exactly for one, whose bind follows the cap's.
     ``binds`` is the whole statement's bind list in order. The outer projection binds
-    first; the join, ordering, cap, and offset binds follow every branch (m-sql).
+    first; the ordering, cap, and offset binds follow every branch (m-sql).
     ``None`` where the caller has no bind list to grade against. ``lock_table`` and
     ``physical_identity`` are present together for PostgreSQL's locking continuation:
-    each identity pair is the derived result alias and base Column, in the Table
-    Layout's physical-key order. ``identity_binds`` carries the structural binds those
-    key expressions require in the same order.
+    the identity is the base Columns the outer join equates with the same-named
+    result aliases, in the Table Layout's physical-key order.
 
     ``branch_order_keys`` is each branch's ordering over its own Table, in branch
     order, for a table-per-concrete-subtype union: a capped read bounds every branch
@@ -110,8 +108,7 @@ class WrapFacts:
     offset: int | None = None
     binds: tuple[object, ...] | None = None
     lock_table: str | None = None
-    physical_identity: tuple[tuple[str, str], ...] = ()
-    identity_binds: tuple[object, ...] = ()
+    physical_identity: tuple[str, ...] = ()
     branch_order_keys: tuple[tuple[WrapOrderKey, ...], ...] | None = None
 
 
@@ -121,23 +118,19 @@ def _conjuncts(expression: Expr | None) -> list[Expr]:
     return [] if expression is None else [expression]
 
 
-def _identity_equality(expression: Expr) -> tuple[str, str] | None:
+def _identity_equality(expression: Expr) -> str | None:
     if not isinstance(expression, exp.EQ):
         return None
     left, right = expression.this, expression.expression
     for derived, base in ((left, right), (right, left)):
-        if not isinstance(derived, exp.Column) or derived.table != _WRAP_ALIAS:
-            continue
-        if isinstance(base, exp.Column) and base.table == "t0" and derived.name == base.name:
-            return derived.name, base.name
         if (
-            isinstance(base, exp.Encode)
-            and isinstance(base.this, exp.Column)
-            and base.this.table == "t0"
-            and isinstance(base.args.get("charset"), exp.Placeholder)
-            and derived.name == f"{base.this.name}_hex"
+            isinstance(derived, exp.Column)
+            and derived.table == _WRAP_ALIAS
+            and isinstance(base, exp.Column)
+            and base.table == "t0"
+            and derived.name == base.name
         ):
-            return derived.name, base.this.name
+            return base.name
     return None
 
 
@@ -586,18 +579,14 @@ def _assert_authored_wrap_order(
 def _assert_wrap_binds(facts: WrapFacts, expected: list[_OrderTerm], dialect: str) -> None:
     """The outer join, ordering, and cap bind the read's trailing values.
 
-    PostgreSQL's encoded physical-identity expressions bind first, in physical-key
-    order, followed by the Document paths its ``order by`` extracts under, in term
-    order, then the cap. These binds follow every branch's (m-sql), so those are the
-    bind list's trailing entries. Comparing the VALUES is what refuses an encoded key,
-    path, or cap whose shape is canonical but whose value belongs to another fragment.
+    The Document paths its ``order by`` extracts under bind first, in term order,
+    then the cap. These binds follow every branch's (m-sql), so those are the bind
+    list's trailing entries. Comparing the VALUES is what refuses a path or cap whose
+    shape is canonical but whose value belongs to another fragment.
     """
     if facts.binds is None:
         return
-    values: list[object] = [
-        *facts.identity_binds,
-        *(bind for term in expected for bind in term.binds),
-    ]
+    values: list[object] = [bind for term in expected for bind in term.binds]
     if facts.limit is not None:
         values.append(facts.limit)
     if facts.offset is not None:
@@ -776,41 +765,28 @@ def _bounded_branch(node: Expr, position: int) -> exp.Select | None:
     return branch
 
 
-def _branch_values(branch: exp.Select) -> dict[str, list[Expr]]:
-    """What each result alias *branch* projects can be ordered by inside the branch.
-
-    The projected expression itself, and for a hex-encoded projection also the
-    Column it encodes, whose octets order as the hex text does (m-dialect).
-    """
-    values: dict[str, list[Expr]] = {}
+def _branch_values(branch: exp.Select) -> dict[str, Expr]:
+    """What each result alias *branch* projects, which the branch orders by."""
+    values: dict[str, Expr] = {}
     for cell in branch.expressions:
-        value = cell.this if isinstance(cell, exp.Alias) else cell
-        candidates = [value]
-        if isinstance(value, (exp.Encode, exp.Hex)) and isinstance(value.this, exp.Column):
-            candidates.append(value.this)
-        values.setdefault(cell.alias_or_name, candidates)
+        values.setdefault(cell.alias_or_name, cell.this if isinstance(cell, exp.Alias) else cell)
     return values
 
 
-def _substituted(term: Expr, chosen: Mapping[str, Expr]) -> Expr:
+def _resolved_against_branch(term: Expr | None, values: Mapping[str, Expr]) -> Expr | None:
+    """*term* with every wrap-alias reference replaced by what the branch projects,
+    else ``None`` where the branch projects no such alias."""
+    if term is None:
+        return None
+    aliases = {alias for column in term.find_all(exp.Column) if (alias := _wrap_column(column))}
+    if not aliases <= values.keys():
+        return None
+
     def substitute(node: Expr) -> Expr:
         alias = _wrap_column(node)
-        return chosen[alias].copy() if alias is not None and alias in chosen else node
+        return values[alias].copy() if alias is not None else node
 
     return term.transform(substitute)
-
-
-def _resolved_against_branch(term: Expr | None, values: dict[str, list[Expr]]) -> list[Expr]:
-    """*term* with every wrap-alias reference replaced by what the branch projects."""
-    if term is None:
-        return []
-    names = sorted(
-        {alias for column in term.find_all(exp.Column) if (alias := _wrap_column(column))}
-    )
-    return [
-        _substituted(term, dict(zip(names, choice, strict=True)))
-        for choice in itertools.product(*(values.get(name, []) for name in names))
-    ]
 
 
 def _assert_branch_mirrors_outer(
@@ -835,7 +811,8 @@ def _assert_branch_mirrors_outer(
     for index, (outer, found) in enumerate(zip(outer_terms, terms, strict=True)):
         if (
             type(found) is not type(outer)
-            or _ordered_term(found) not in _resolved_against_branch(_ordered_term(outer), values)
+            or (resolved := _resolved_against_branch(_ordered_term(outer), values)) is None
+            or _ordered_term(found) != resolved
             or found.args.get("desc") != outer.args.get("desc")
             or bool(found.args.get("nulls_first")) != bool(outer.args.get("nulls_first"))
         ):
@@ -1023,8 +1000,6 @@ def _assert_locked_tail(
             for bind in (
                 _path_binds(coordinates[cell.alias].document_path, seam)
                 if cell.alias in coordinates
-                else ("hex",)
-                if cell.find(exp.Encode) is not None
                 else ()
             )
         )

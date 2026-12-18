@@ -10,7 +10,6 @@ from sqlglot.expressions.core import Expr
 from .sql_canonical import NonCanonicalError, page_order
 from .sql_tables import physical_table_of, referenced_layout
 from .sql_wrapped_union import physical_expression
-from .storage_layout import AttributeContributor
 
 if TYPE_CHECKING:
     from .case import Case
@@ -111,49 +110,39 @@ def _assert_locking_window(select: exp.Select, candidate: exp.Select, base: exp.
 def _assert_candidate_identity(
     candidate: exp.Select, base: exp.Table, on: Expr | None, dialect: str, case: Case | None
 ) -> None:
-    keys = [_identity_equality(term, dialect) for term in _conjuncts(on)]
+    keys = [_identity_equality(term) for term in _conjuncts(on)]
     if not keys or any(key is None for key in keys):
         raise NonCanonicalError(
             "join-back page: `on` must equate candidate and base physical-key columns (m-sql)"
         )
     identities = [key for key in keys if key is not None]
-    aliases = [alias for alias, _, _ in identities]
-    if len(set(aliases)) != len(aliases) or aliases != candidate.named_selects:
+    columns = [column.name for column in identities]
+    if len(set(columns)) != len(columns) or columns != candidate.named_selects:
         raise NonCanonicalError(
             "join-back page: the candidate must project exactly the joined identity cells "
             "in physical-key order (m-sql)"
         )
     table = physical_table_of(base)
-    for cell, (_, _, base_expression) in zip(candidate.expressions, identities, strict=True):
+    for cell, base_column in zip(candidate.expressions, identities, strict=True):
         value = cell.this if isinstance(cell, exp.Alias) else cell
-        if physical_expression(value, candidate, table) != base_expression:
+        if physical_expression(value, candidate, table) != base_column:
             raise NonCanonicalError(
                 "join-back page: candidate and base must use the same physical-key expressions"
             )
     if case is not None:
         expected = _model_keys(case, base, dialect)
-        found = [(column, alias != column) for alias, column, _ in identities]
-        if found != expected:
+        if columns != expected:
             raise NonCanonicalError(
-                f"join-back page: physical key {found!r} must match the Table Layout's "
+                f"join-back page: physical key {columns!r} must match the Table Layout's "
                 f"complete physical key in order {expected!r} (m-sql)"
             )
 
 
-def _model_keys(case: Case, base: exp.Table, dialect: str) -> list[tuple[str, bool]]:
+def _model_keys(case: Case, base: exp.Table, dialect: str) -> list[str]:
     layout = referenced_layout(case, base, dialect)
     if layout is None:
         raise NonCanonicalError("join-back page: the base Table is outside the case's layout")
-    keys = []
-    for slot in layout.physical_primary_key:
-        contributor = slot.contributor
-        attribute = (
-            case.model.entity(contributor.owner).attribute_by_name(contributor.name)
-            if isinstance(contributor, AttributeContributor)
-            else {}
-        )
-        keys.append((slot.column, attribute.get("type") == "bytes"))
-    return keys
+    return [slot.column for slot in layout.physical_primary_key]
 
 
 def _conjuncts(expression: Expr | None) -> list[Expr]:
@@ -162,28 +151,16 @@ def _conjuncts(expression: Expr | None) -> list[Expr]:
     return [] if expression is None else [expression]
 
 
-def _base_key(expression: Expr, dialect: str) -> tuple[str, str] | None:
-    if isinstance(expression, exp.Column) and expression.table == "t0":
-        return expression.name, expression.name
-    if dialect == "postgres":
-        encoded = isinstance(expression, exp.Encode) and isinstance(
-            expression.args.get("charset"), exp.Placeholder
-        )
-    else:
-        encoded = isinstance(expression, exp.Hex)
-    column = expression.this
-    if encoded and isinstance(column, exp.Column) and column.table == "t0":
-        return f"{column.name}_hex", column.name
-    return None
-
-
-def _identity_equality(term: Expr, dialect: str) -> tuple[str, str, Expr] | None:
+def _identity_equality(term: Expr) -> exp.Column | None:
     if not isinstance(term, exp.EQ):
         return None
     for candidate, base in ((term.this, term.expression), (term.expression, term.this)):
-        if not isinstance(candidate, exp.Column) or candidate.table != _CANDIDATE_ALIAS:
-            continue
-        key = _base_key(base, dialect)
-        if key is not None and candidate.name == key[0]:
-            return *key, base
+        if (
+            isinstance(candidate, exp.Column)
+            and candidate.table == _CANDIDATE_ALIAS
+            and isinstance(base, exp.Column)
+            and base.table == "t0"
+            and candidate.name == base.name
+        ):
+            return base
     return None

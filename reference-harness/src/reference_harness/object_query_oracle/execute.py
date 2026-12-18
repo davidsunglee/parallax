@@ -161,42 +161,9 @@ def golden_projection_columns(case: Case) -> set[str]:
 # --- execution --------------------------------------------------------------
 
 
-def query_rows(
-    case: Case, reader: ReadExecutor, sql: str, binds: Sequence[Any]
-) -> list[dict[str, Any]]:
-    """Run one golden statement and return its rows.
-
-    A `bytes` cell is the dialect's hexadecimal spelling, in either case
-    (`m-dialect` *Bytes cell*), and a case states the octets it spells as canonical
-    Wire, so a cell the statement spells uppercase is folded to that case here and
-    the authored value stays strict.
-    """
-    tree = sqlglot.parse_one(sql, read=sqlglot_dialect(reader.dialect))
-    uppercase_cells = _uppercase_hex_cell_keys(tree)
-    rows = reader.query(sql, binds) if binds else reader.query(sql)
-    if not uppercase_cells:
-        return rows
-    return [
-        {
-            key: value.lower() if key in uppercase_cells and isinstance(value, str) else value
-            for key, value in row.items()
-        }
-        for row in rows
-    ]
-
-
-def _uppercase_hex_cell_keys(tree: Any) -> frozenset[str]:
-    """The result keys *tree* projects through MariaDB's `hex`, in any branch.
-
-    A wrapped `union all` publishes its arms' cells under the alias they carry, so a
-    nested projection names the result key too. Postgres's `encode` spells the case a
-    case states already.
-    """
-    return frozenset(
-        projection.alias
-        for projection in tree.find_all(exp.Alias)
-        if isinstance(projection.this, exp.Hex)
-    )
+def query_rows(reader: ReadExecutor, sql: str, binds: Sequence[Any]) -> list[dict[str, Any]]:
+    """Run one golden statement and return its rows."""
+    return reader.query(sql, binds) if binds else reader.query(sql)
 
 
 def reference_rows(reader: ReadExecutor, sql: str) -> list[dict[str, Any]]:

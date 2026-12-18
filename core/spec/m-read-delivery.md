@@ -60,8 +60,7 @@ A **host-checked position** is one whose installed SQL type and constraints do n
 by themselves establish the managed value. The set comprises an unconstrained
 inheritance discriminator, a refinement not expressed by the installed SQL type
 or constraint, a temporal end whose native infinity is admitted only as an open
-upper bound, an encoded Column whose selected cell is canonical Wire, and every
-document occurrence.
+upper bound, and every document occurrence.
 
 Under `Document` translate an absent or JSON-null non-nullable
 top-level Entity Attribute to `stored-data-attribute-null`, retaining

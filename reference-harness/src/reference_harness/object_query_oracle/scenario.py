@@ -140,7 +140,7 @@ class ScenarioRowObservations:
             )
         statement, binds = pairs[0]
         step_read = _step_as_read(case, step_index)
-        rows = execute.query_rows(case, reader, statement, binds)
+        rows = execute.query_rows(reader, statement, binds)
         reference = self._reference_rows(step, reader)
         if reference is not None:
             self._assert_reference_rows(step_index, reference, rows, entity)
@@ -304,7 +304,7 @@ class ScenarioRowObservations:
         reference_sql = _reference_sql_for(step, reader.dialect)
         if reference_sql is None:
             return None
-        return execute.query_rows(self._case, reader, reference_sql, [])
+        return execute.query_rows(reader, reference_sql, [])
 
     def _assert_reference_rows(
         self,

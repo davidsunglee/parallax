@@ -11,7 +11,7 @@ view-union split the Root View is stated in.
 Per-row conversion lives in `test_snapshot_conversion.py`; the inspection surface
 these assertions read through has its own suite in `test_snapshot_inspection.py`.
 A native Column is trusted as its provider normalized it, so the rejected stored
-state here is carried by encoded Bytes Columns and document members.
+state here is carried by document members.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ from parallax.core.internal.read_delivery._page import (
     release_finished_rows,
     stored_order_key,
 )
-from parallax.core.internal.read_delivery._row_converter import ReadRowConverter
+from parallax.core.internal.read_delivery._row_converter import ReadRowConverter, bind
 from parallax.core.internal.read_planning import RelationshipViewKey
 from parallax.core.internal.temporal_read import Edge, Pin
 from parallax.snapshot import (
@@ -96,16 +96,9 @@ from tests._support import snapshot_models as sm
 from tests._support.bindings import TEST_BINDING
 from tests._support.errors import raises_code
 from tests._support.model_capabilities import graph_construction_for
-from tests.unit._prepared_read_support import compiled_read, convert_cells
+from tests.unit._prepared_read_support import compiled_read, convert_cells, result_row
 from tests.unit._root_publication_support import RootObservation, each_root, observed_roots
-from tests.unit.snapshot._encoded_identity_read import (
-    ENCODED_IDENTITY,
-    KEY_TEXT,
-    OTHER_KEY_TEXT,
-    encoded_identity_page,
-    encoded_identity_read,
-)
-from tests.unit.snapshot._encoded_page_models import ENCODED_ORDERS, EncodedOrder
+from tests.unit.snapshot._document_page_models import DOC_ORDERS, DocOrder
 from tests.unit.snapshot._snapshot_page_support import (
     PageFixture,
     identity_of,
@@ -143,17 +136,19 @@ _DOG_ROW: dict[str, object] = {
     "license_id": "L-100",
     "bark_volume": 7,
 }
-_ENCODED_ORDER_ROW: dict[str, object] = {
+_DOC_ORDER_ROW: dict[str, object] = {
     "id": 1,
-    "name": "Ada",
-    "badge_hex": None,
-    "address": None,
+    "payload": {"name": "Ada", "badge": None, "address": None},
 }
-_ENCODED_ITEM_ROW: dict[str, object] = {"id": 11, "order_id": 1, "code_hex": "0c"}
-_ENCODED_ITEMS = "parallax.compatibility.EncodedOrder.items"
-_ENCODED_ITEMS_BY_CODE = "parallax.compatibility.EncodedOrder.itemsByCode"
-_ENCODED_ORDER = EntityIdentity(_NAMESPACE, "EncodedOrder")
-_ENCODED_ITEM = EntityIdentity(_NAMESPACE, "EncodedOrderItem")
+_DOC_ITEM_ROW: dict[str, object] = {
+    "id": 11,
+    "order_id": 1,
+    "payload": {"code": "0c"},
+}
+_DOC_ITEMS = "parallax.compatibility.DocOrder.items"
+_DOC_ITEMS_BY_CODE = "parallax.compatibility.DocOrder.itemsByCode"
+_DOC_ORDER = EntityIdentity(_NAMESPACE, "DocOrder")
+_DOC_ITEM = EntityIdentity(_NAMESPACE, "DocOrderItem")
 _CAT_ROW: dict[str, object] = {
     "id": 2,
     "name": "Tom",
@@ -259,53 +254,31 @@ def test_roots_publish_in_the_order_they_were_given() -> None:
     assert [root.id for root in roots] == [2, 1]
 
 
-def test_an_invalid_root_preserves_its_result_position_without_allocating_a_node() -> None:
-    # The keyless row sits BETWEEN two valid ones, so the hole it leaves is a
-    # result position rather than a truncation, and the two survivors keep the
-    # allocation indices their own walk order gives them.
-    roots = observed_roots(
-        encoded_identity_page(
-            (KEY_TEXT, None, None), (None, None, None), (OTHER_KEY_TEXT, None, None)
-        ),
-        ENCODED_IDENTITY,
-    )
-    assert [root.names for root in roots] == [["EncodedIdentity"], [], ["EncodedIdentity"]]
-    assert [root.invalid_root is None for root in roots] == [True, False, True]
-    invalid = cast("InvalidRootInput", roots[1].invalid_root)
-    assert [issue.code for issue in invalid.issues] == ["stored-data-primary-key-null"]
-    assert invalid.ordinal == 1
+def _doc_order_row(order_id: int, badge: str | None) -> dict[str, object]:
+    return {
+        "id": order_id,
+        "payload": StructuredDocument({"name": "Ada", "badge": badge, "address": None}),
+    }
 
 
 def _publication_issues(page: Page, model: Metamodel) -> list[tuple[object, object]]:
-    """Each root's publication issue beside the first finding it carries
-    itself, its own identity's before its nodes' in node order."""
+    """Each root's publication issue beside the first finding its nodes carry,
+    in node order."""
 
     def issues(root: GraphView, _ordinal: int) -> tuple[object, object]:
-        invalid = root.invalid_root
-        carried = (
-            invalid.issues
-            if invalid is not None
-            else next((root.issues(node) for node in range(len(root)) if root.issues(node)), ())
-        )
+        carried = next((root.issues(node) for node in range(len(root)) if root.issues(node)), ())
         return publication_issue(root), carried[0] if carried else None
 
     return each_root(page, model, issues)
 
 
-def test_publication_issue_reads_the_first_invalid_root_issue() -> None:
-    ((issue, first),) = _publication_issues(
-        encoded_identity_page((None, None, None)), ENCODED_IDENTITY
-    )
-    assert issue is first is not None
-
-
 def test_publication_issue_reads_the_first_node_issue_in_node_order() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    clean = fixture.node("EncodedOrderItem", _ENCODED_ITEM_ROW)
-    invalid = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "id": 12, "code_hex": "no"})
-    later = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "id": 13, "code_hex": "nope"})
-    fixture.attach(order, _ENCODED_ITEMS, (clean, invalid, later))
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    clean = fixture.node("DocOrderItem", _DOC_ITEM_ROW)
+    invalid = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "id": 12, "payload": {"code": "no"}})
+    later = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "id": 13, "payload": {"code": "nope"}})
+    fixture.attach(order, _DOC_ITEMS, (clean, invalid, later))
 
     ((issue, first),) = _publication_issues(fixture.page(order), fixture.model)
 
@@ -316,12 +289,12 @@ def test_publication_issue_reads_the_first_node_issue_in_node_order() -> None:
 def test_a_discarded_relationship_values_finding_is_no_publication_issue() -> None:
     # An arm the root's carried views discard publishes nowhere, so its finding
     # neither classifies nor refuses the compacted graph.
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    discarded = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"})
-    current = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "id": 12})
-    fixture.attach(order, _ENCODED_ITEMS, (discarded,))
-    fixture.attach(order, _ENCODED_ITEMS, (current,))
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    discarded = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "not-hex"}})
+    current = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "id": 12})
+    fixture.attach(order, _DOC_ITEMS, (discarded,))
+    fixture.attach(order, _DOC_ITEMS, (current,))
 
     assert _publication_issues(fixture.page(order), fixture.model) == [(None, None)]
 
@@ -330,9 +303,12 @@ def test_an_issue_bearing_root_view_is_refused_with_its_first_issue() -> None:
     # A lifecycle that has no in-band channel for a stored-data verdict refuses
     # the Root View before deriving anything from it, naming the issue the
     # publication order reaches first; a conforming one passes untouched.
-    ((first, _carried),) = _publication_issues(
-        encoded_identity_page((None, None, None)), ENCODED_IDENTITY
-    )
+    def page(badge: str) -> Page:
+        fixture = PageFixture(DOC_ORDERS)
+        return fixture.page(fixture.node("DocOrder", _doc_order_row(1, badge)))
+
+    meta = model_of(DOC_ORDERS)
+    ((first, _carried),) = _publication_issues(page("not-hex"), meta)
     first = cast("StoredDataIssueInput", first)
 
     def refusal(root: GraphView, _ordinal: int) -> object:
@@ -340,26 +316,31 @@ def test_an_issue_bearing_root_view_is_refused_with_its_first_issue() -> None:
             require_publishable(root)
         return refused.value.args[1]
 
-    assert each_root(encoded_identity_page((None, None, None)), ENCODED_IDENTITY, refusal) == [
-        f"{first.entity.canonical} holds invalid stored data at id ({first.code})"
+    assert each_root(page("not-hex"), meta, refusal) == [
+        f"{first.entity.canonical} holds invalid stored data at badge ({first.code})"
     ]
-    assert each_root(
-        encoded_identity_page((KEY_TEXT, None, None)),
-        ENCODED_IDENTITY,
-        lambda root, _ordinal: require_publishable(root),
-    ) == [None]
+    assert each_root(page("0f"), meta, lambda root, _ordinal: require_publishable(root)) == [None]
 
 
 def test_one_converter_records_each_page_it_converts_as_a_fresh_converter_would() -> None:
-    converter = encoded_identity_read()
-    for rows in (
-        ((KEY_TEXT, None, None), (None, None, None)),
-        ((None, None, None), (OTHER_KEY_TEXT, None, StructuredDocument({"street": "Main"}))),
-    ):
+    meta = model_of(DOC_ORDERS)
+    compiled = compiled_read(meta, "DocOrder")
+
+    def fresh() -> ReadRowConverter:
+        return bind(
+            CatalogedModel(meta, TEST_BINDING), compiled.result_contract, compiled.projection
+        )
+
+    converter = fresh()
+    for badges in (("0e", "not-hex"), ("not-hex", "0f")):
+        rows = tuple(
+            result_row(compiled, _doc_order_row(order_id, badge))
+            for order_id, badge in enumerate(badges, 1)
+        )
         recorded = _recorded_page(converter, rows)
 
-        assert recorded == _recorded_page(encoded_identity_read(), rows)
-        assert [bool(codes) for _key, codes in recorded] == [row[0] is None for row in rows]
+        assert recorded == _recorded_page(fresh(), rows)
+        assert [bool(codes) for _key, codes in recorded] == [badge == "not-hex" for badge in badges]
 
 
 def _recorded_page(
@@ -374,22 +355,6 @@ def _recorded_page(
     ]
 
 
-def test_a_keyless_root_with_rejected_structured_evidence_dedupes_in_band() -> None:
-    page = encoded_identity_page(
-        (None, None, StructuredDocument({"street": "1 Park Ave", "phones": {"type": "home"}})),
-    )
-
-    (root,) = observed_roots(page, ENCODED_IDENTITY)
-
-    assert len(root.layouts) == 0
-    invalid = cast("InvalidRootInput", root.invalid_root)
-    assert [issue.code for issue in invalid.issues] == [
-        "stored-data-many-wrong-kind",
-        "stored-data-primary-key-null",
-    ]
-    assert invalid.issues[0].stored_value == {"type": "home"}
-
-
 def test_invalid_root_carriers_require_a_position_and_an_issue() -> None:
     issue = StoredDataIssueInput(
         "stored-data-primary-key-null",
@@ -400,19 +365,6 @@ def test_invalid_root_carriers_require_a_position_and_an_issue() -> None:
         InvalidRootInput(-1, (issue,))
     with pytest.raises(ValueError, match="at least one"):
         InvalidRootInput(0, ())
-
-
-def test_an_invalid_root_ordinal_is_its_result_position_by_construction() -> None:
-    # A caller never spells one: sealing derives the ordinal from the position
-    # the root occupies, so the mismatch a whole-Page validation pass used to
-    # look for is unrepresentable rather than checked.
-    roots = observed_roots(
-        encoded_identity_page((KEY_TEXT, None, None), (None, None, None)), ENCODED_IDENTITY
-    )
-    assert [None if root.invalid_root is None else root.invalid_root.ordinal for root in roots] == [
-        None,
-        1,
-    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -494,11 +446,11 @@ def test_each_to_many_view_keeps_its_own_order_through_the_root_view() -> None:
 
 
 def _mixed_page(item_code: str) -> tuple[Page, int]:
-    """A proved EncodedOrder root level whose one item two merging levels fetch,
+    """A proved DocOrder root level whose one item two merging levels fetch,
     the second time with ``item_code``."""
-    meta = model_of(ENCODED_ORDERS)
+    meta = model_of(DOC_ORDERS)
     items, by_code = (
-        RelationshipViewKey(RelationshipIdentity(identity_of(meta, "EncodedOrder"), name))
+        RelationshipViewKey(RelationshipIdentity(identity_of(meta, "DocOrder"), name))
         for name in ("items", "itemsByCode")
     )
     builder = PageBuilder(
@@ -509,8 +461,8 @@ def _mixed_page(item_code: str) -> tuple[Page, int]:
     cataloged = CatalogedModel(meta, TEST_BINDING)
     order = convert_cells(
         cataloged,
-        compiled_read(meta, "EncodedOrder"),
-        {**_ENCODED_ORDER_ROW, "badge_hex": "0f"},
+        compiled_read(meta, "DocOrder"),
+        _doc_order_row(1, "0f"),
         builder,
         source=ROOT_LEVEL,
         singleton=True,
@@ -518,8 +470,8 @@ def _mixed_page(item_code: str) -> tuple[Page, int]:
     fetched = tuple(
         convert_cells(
             cataloged,
-            compiled_read(meta, "EncodedOrderItem"),
-            {**_ENCODED_ITEM_ROW, "code_hex": code},
+            compiled_read(meta, "DocOrderItem"),
+            {**_DOC_ITEM_ROW, "payload": StructuredDocument({"code": code})},
             builder,
             source=level,
         )
@@ -531,33 +483,33 @@ def _mixed_page(item_code: str) -> tuple[Page, int]:
 
 
 def test_a_mixed_root_reads_its_proved_state_and_compares_its_merged_rows_first() -> None:
-    meta = model_of(ENCODED_ORDERS)
+    meta = model_of(DOC_ORDERS)
     with recorded_conversion_dependencies() as calls:
         page, _order = _mixed_page("0c")
-        assert calls.decoded == ["0f"]
+        assert calls.decoded == ["Ada", "0f"]
         (root,) = observed_roots(page, meta)
-        assert calls.decoded == ["0f", "0c"]
+        assert calls.decoded == ["Ada", "0f", "0c"]
         conflicting, _order = _mixed_page("0d")
         with raises_code(InvalidDataError, "snapshot-fetched-row-conflict"):
             observed_roots(conflicting, meta)
-        assert calls.decoded == ["0f", "0c", "0f"]
+        assert calls.decoded == ["Ada", "0f", "0c", "Ada", "0f"]
 
-    assert root.names == ["EncodedOrder", "EncodedOrderItem"]
+    assert root.names == ["DocOrder", "DocOrderItem"]
     assert root.member_values[0][2] == b"\x0f"
 
 
 def test_unequal_scalar_witnesses_refuse_before_any_payload_decode() -> None:
-    # Each item's native key is trusted when claimed, while its encoded
+    # Each item's native key is trusted when claimed, while its document
     # `code` is payload: judging it waits for the Root View, which refuses the
     # unequal witnesses before decoding either.
-    items, by_code = _ENCODED_ITEMS, _ENCODED_ITEMS_BY_CODE
+    items, by_code = _DOC_ITEMS, _DOC_ITEMS_BY_CODE
 
     def conflict(*views: str) -> InvalidDataError:
         with recorded_conversion_dependencies() as calls:
-            fixture = PageFixture(ENCODED_ORDERS, *views)
-            order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-            first = fixture.node("EncodedOrderItem", _ENCODED_ITEM_ROW)
-            second = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "0d"})
+            fixture = PageFixture(DOC_ORDERS, *views)
+            order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+            first = fixture.node("DocOrderItem", _DOC_ITEM_ROW)
+            second = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "0d"}})
             fixture.attach(order, items, (first,))
             fixture.attach(order, by_code, (second,))
             page = fixture.page(order)
@@ -572,7 +524,7 @@ def test_unequal_scalar_witnesses_refuse_before_any_payload_decode() -> None:
     reverse = conflict(by_code, items)
     assert forward.args == reverse.args
     assert forward.args[1] == (
-        "parallax.compatibility.EncodedOrderItem {'id': 11}: fetched rows (0, 1) and (0, 2) "
+        "parallax.compatibility.DocOrderItem {'id': 11}: fetched rows (0, 1) and (0, 2) "
         "hold unequal stored values for code"
     )
 
@@ -694,17 +646,17 @@ def test_three_concrete_disagreements_select_one_canonical_pair() -> None:
 # witnesses before decoding and reuses one Page-owned Entity State when they are
 # equal, so the published node lists the shared rejected value exactly once.
 def test_duplicate_projections_of_one_finding_retain_it_once() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS, _ENCODED_ITEMS_BY_CODE)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    invalid_row = {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"}
-    via_items = fixture.node("EncodedOrderItem", invalid_row)
-    via_code = fixture.node("EncodedOrderItem", invalid_row)
-    fixture.attach(order, _ENCODED_ITEMS, (via_items,))
-    fixture.attach(order, _ENCODED_ITEMS_BY_CODE, (via_code,))
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS, _DOC_ITEMS_BY_CODE)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    invalid_row = {**_DOC_ITEM_ROW, "payload": {"code": "not-hex"}}
+    via_items = fixture.node("DocOrderItem", invalid_row)
+    via_code = fixture.node("DocOrderItem", invalid_row)
+    fixture.attach(order, _DOC_ITEMS, (via_items,))
+    fixture.attach(order, _DOC_ITEMS_BY_CODE, (via_code,))
 
     page = fixture.page(order)
     (root,) = fixture.observed_roots(order)
-    item = _sole_node(root, "EncodedOrderItem")
+    item = _sole_node(root, "DocOrderItem")
     assert [issue.code for issue in root.issues[item]] == ["stored-data-leaf-undecodable"]
     assert _judged_state_count(page) == 2
 
@@ -714,12 +666,12 @@ def test_a_duplicate_projection_with_different_rejected_state_conflicts() -> Non
     # may see different stored state. Sharing is what two equal judgments earn,
     # not what arriving second costs: a distinct rejected value is a distinct
     # fact about the stored row and both reach the same resolved node.
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS, _ENCODED_ITEMS_BY_CODE)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    via_items = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"})
-    via_code = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "also-not-hex"})
-    fixture.attach(order, _ENCODED_ITEMS, (via_items,))
-    fixture.attach(order, _ENCODED_ITEMS_BY_CODE, (via_code,))
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS, _DOC_ITEMS_BY_CODE)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    via_items = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "not-hex"}})
+    via_code = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "also-not-hex"}})
+    fixture.attach(order, _DOC_ITEMS, (via_items,))
+    fixture.attach(order, _DOC_ITEMS_BY_CODE, (via_code,))
 
     with raises_code(InvalidDataError, "snapshot-fetched-row-conflict"):
         fixture.observed_roots(order)
@@ -779,34 +731,25 @@ def test_equal_witnesses_share_across_roots_but_unequal_witnesses_do_not() -> No
 def test_an_invalid_descendant_classifies_the_reachable_root() -> None:
     # Classification is root-granular: a clean root cannot hide an invalid
     # included child merely because the root's own members are constructible.
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    invalid = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"})
-    fixture.attach(order, _ENCODED_ITEMS, (invalid,))
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    invalid = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "not-hex"}})
+    fixture.attach(order, _DOC_ITEMS, (invalid,))
 
     published = invalid_record(fixture.materialize(order)[0])
     assert {(issue.code, issue.member) for issue in published.issues} == {
-        ("stored-data-leaf-undecodable", AttributeIdentity(_ENCODED_ITEM, "code"))
+        ("stored-data-leaf-undecodable", AttributeIdentity(_DOC_ITEM, "code"))
     }
-    assert published.object_key == ObjectKey(_ENCODED_ORDER, (("id", 1),))
+    assert published.object_key == ObjectKey(_DOC_ORDER, (("id", 1),))
 
 
 def test_an_unrequested_invalid_projection_does_not_refuse_a_clean_root() -> None:
-    fixture = PageFixture(ENCODED_ORDERS)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "payload": {"code": "not-hex"}})
 
     (root,) = fixture.materialize(order)
-    assert isinstance(root, EncodedOrder)
-
-
-def test_an_invalid_encoded_key_publishes_no_logical_identity() -> None:
-    page = encoded_identity_page((None, None, None))
-    assert page_rows(page).keys[0] is None
-    (root,) = observed_roots(page, ENCODED_IDENTITY)
-    assert len(root.layouts) == 0
-    invalid = cast("InvalidRootInput", root.invalid_root)
-    assert [issue.code for issue in invalid.issues] == ["stored-data-primary-key-null"]
+    assert isinstance(root, DocOrder)
 
 
 # --------------------------------------------------------------------------- #
@@ -1300,19 +1243,15 @@ def test_every_root_view_accessor_answers_the_identical_object_on_a_second_call(
     # pass over exactly the defect it forbids: two equal answers built twice.
     # The root-wide properties are held to the same rule as the per-node
     # reads, over a Root View whose every one of them is nonempty — a resolved node
-    # with duplicate projections, a loaded to-many, and a keyless root.
-    fixture = PageFixture(ENCODED_ORDERS, _ENCODED_ITEMS)
-    order = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    first = fixture.node("EncodedOrderItem", _ENCODED_ITEM_ROW)
-    second = fixture.node("EncodedOrderItem", {**_ENCODED_ITEM_ROW, "id": 12})
-    duplicate = fixture.node("EncodedOrder", _ENCODED_ORDER_ROW)
-    keyless = encoded_identity_read().record_row((None, None, None), fixture.builder, source=0)[0]
-    fixture.attach(order, _ENCODED_ITEMS, (first, second))
+    # with duplicate projections and a loaded to-many.
+    fixture = PageFixture(DOC_ORDERS, _DOC_ITEMS)
+    order = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    first = fixture.node("DocOrderItem", _DOC_ITEM_ROW)
+    second = fixture.node("DocOrderItem", {**_DOC_ITEM_ROW, "id": 12})
+    duplicate = fixture.node("DocOrder", _DOC_ORDER_ROW)
+    fixture.attach(order, _DOC_ITEMS, (first, second))
 
     def answers_identically(root: GraphView, _ordinal: int) -> tuple[object, ...]:
-        if root.invalid_root is not None:
-            assert root.invalid_root is root.invalid_root
-            return (len(root), root.invalid_root.ordinal)
         assert root.layout(0) is root.layout(0)
         assert root.member_values(0) is root.member_values(0)
         assert root.issues(0) is root.issues(0)
@@ -1322,8 +1261,8 @@ def test_every_root_view_accessor_answers_the_identical_object_on_a_second_call(
         assert root.reached is root.reached
         return (len(root), root.view(0, 0))
 
-    page = fixture.page(order, keyless, duplicate)
-    assert each_root(page, fixture.model, answers_identically) == [(3, (1, 2)), (0, 1), (1, ABSENT)]
+    page = fixture.page(order, duplicate)
+    assert each_root(page, fixture.model, answers_identically) == [(3, (1, 2)), (1, ABSENT)]
 
 
 def test_one_view_shape_is_shared_by_every_node_that_carries_it() -> None:
@@ -1349,28 +1288,6 @@ def test_a_member_the_read_did_not_carry_reads_absent_rather_than_null() -> None
     # A failed assertion over a row has to name the absence it found, so the
     # sentinel spells itself rather than an address.
     assert repr(ABSENT) == "ABSENT"
-
-
-def test_two_unreadable_projections_of_one_row_never_share_with_each_other() -> None:
-    # An invalid key short-circuits identity entirely, so a second read of the
-    # identical unreadable row is a second logical node rather than the same one
-    # diagnosed twice — which is what keeps each physical finding attributable.
-    roots = observed_roots(
-        encoded_identity_page(
-            (None, None, None),
-            (None, None, None),
-            (KEY_TEXT, None, None),
-            (KEY_TEXT, None, None),
-        ),
-        ENCODED_IDENTITY,
-    )
-    # Both unreadable roots are invalid-root holes with their own findings, and
-    # the two readable ones share one judged Entity State.
-    assert [len(root.layouts) for root in roots] == [0, 0, 1, 1]
-    first, second = (cast("InvalidRootInput", root.invalid_root) for root in roots[:2])
-    assert [first.ordinal, second.ordinal] == [0, 1]
-    assert first.issues is not second.issues
-    assert roots[2].member_values[0] is roots[3].member_values[0]
 
 
 def test_no_published_value_is_the_absent_sentinel() -> None:

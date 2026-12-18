@@ -13,7 +13,7 @@ from parallax.core.internal.base import (
     NeutralType,
     StructuredDocument,
 )
-from parallax.core.internal.dialect import ArrayBind, Dialect, ScalarResult
+from parallax.core.internal.dialect import ArrayBind, Dialect
 from parallax.core.internal.document_codec import (
     comparison_text,
     encode_candidate,
@@ -162,19 +162,19 @@ class MemberSubject:
     compares ``compared`` while a null check and a string pattern read
     ``extraction``, exactly as the conventional nested vocabulary already does.
     ``document_resident`` is what decides which literal form a compared value
-    binds in. ``text_compared`` is the narrower fact a REBIND needs: whether
-    ``compared`` yields the codec's comparison text rather than a value of the
-    declared type. It is not derivable from the other three — a wrapped `union
-    all` names a `bytes` member by the result key its branches already
-    hex-encoded, so that expression compares as text while claiming no document
-    residence at all.
+    binds in.
     """
 
     extraction: str
     compared: str
     type: NeutralType
     document_resident: bool
-    text_compared: bool = False
+
+    @property
+    def text_compared(self) -> bool:
+        """Whether ``compared`` yields the codec's comparison text rather than a
+        value of the declared type, which a REBIND binds its carrier as."""
+        return self.document_resident and is_text_compared(self.type)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,12 +196,10 @@ class EntityRowScope:
     A branch of a table-per-concrete-subtype union carries its OWN branch layout
     even though its active entity stays the read's queried `target`.
 
-    ``wrapped`` is the alias and scalar facts of each scalar cell a union's
-    branches select, by contributor, where :attr:`alias` is a derived table
-    over that union: a direct member is then named by the alias its branch
-    cell was selected under rather than by the physical Column no such union
-    yields — and an encoded member is the canonical text that cell carries
-    rather than the stored value.
+    ``wrapped`` is the alias of each scalar cell a union's branches select,
+    by contributor, where :attr:`alias` is a derived table over that union: a
+    direct member is then named by the alias its branch cell was selected under
+    rather than by the physical Column no such union yields.
     """
 
     ctx: StatementBuilder[EntityRowScope]
@@ -209,7 +207,7 @@ class EntityRowScope:
     layout: TableLayout
     alias: str = "t0"
     unaliased: bool = False
-    wrapped: Mapping[ColumnContributor, tuple[str, ScalarResult]] | None = None
+    wrapped: Mapping[ColumnContributor, str] | None = None
 
     @property
     def meta(self) -> Metamodel:
@@ -272,20 +270,15 @@ class EntityRowScope:
         if not isinstance(placement, DocumentPath):
             if self.wrapped is None:
                 column = self.own_column(self.slot_column(attribute.identity))
-                encoded = False
             else:
-                cell = self.wrapped.get(attribute.identity)
-                if cell is None:  # pragma: no cover - a wrapped union selects every direct member
+                alias = self.wrapped.get(attribute.identity)
+                if alias is None:  # pragma: no cover - a wrapped union selects every direct member
                     raise InternalError(
                         SQL_GENERATION_FAILED,
                         f"{attribute.identity} is not selected through the union",
                     )
-                alias, result = cell
                 column = self.own_column(alias)
-                encoded = result.encoded
-            return MemberSubject(
-                column, column, attribute.type, document_resident=False, text_compared=encoded
-            )
+            return MemberSubject(column, column, attribute.type, document_resident=False)
         document = self.own_column(placement.slot.column.name)
         extraction, path_binds = self.dialect.nested_extract(document, placement.path)
         self.ctx.bind_structural_all(path_binds)
@@ -294,7 +287,6 @@ class EntityRowScope:
             self.dialect.nested_cast(extraction, attribute.type),
             attribute.type,
             document_resident=True,
-            text_compared=is_text_compared(attribute.type),
         )
 
     def document_resident(self, attribute: AttributeMetadata) -> bool:
@@ -701,7 +693,6 @@ def _subject_reached(
         expression,
         first.type,
         document_resident=first.document_resident,
-        text_compared=first.text_compared,
     )
 
 
@@ -741,7 +732,6 @@ def _subject(member: ResolvedPredicateMember, scope: PredicateScope) -> MemberSu
         scope.dialect.nested_cast(extraction, member.type),
         member.type,
         document_resident=True,
-        text_compared=is_text_compared(member.type),
     )
 
 
@@ -762,7 +752,6 @@ def _element_subject(member: ResolvedPredicateMember, scope: ScalarElementScope)
         compared,
         member.type,
         document_resident=True,
-        text_compared=is_text_compared(member.type),
     )
 
 
@@ -811,7 +800,7 @@ def _render_membership(
             _bind_operand(value, subject, scope)
         fragment = f"{subject.compared} in ({', '.join('?' for _ in values)})"
     else:
-        form = membership_form(subject.type, _compares_text(subject), array)
+        form = membership_form(subject.type, subject.text_compared, array)
         if source is None:
             scope.ctx.bind_concrete(prepared_operand(form, values), form)
         else:
@@ -824,11 +813,6 @@ def _render_membership(
         else:
             fragment = f"{subject.compared} in ({EXPANDING_PLACEHOLDER})"
     return fragment if tag == "in" else f"not {fragment}"
-
-
-def _compares_text(subject: MemberSubject) -> bool:
-    """Whether an operand compared with ``subject`` binds its comparison text."""
-    return subject.document_resident and subject.text_compared
 
 
 def _bind_operand(
@@ -857,7 +841,7 @@ def _bind_operand(
             )
         form: ExecutionValueForm = (
             comparison_text_form(subject.type)
-            if _compares_text(subject)
+            if subject.text_compared
             else managed_operand_form(subject.type)
         )
         scope.ctx.bind_deferred(source, form)

@@ -62,7 +62,7 @@ def _read(meta: Metamodel, name: str) -> CompiledRead:
 def test_a_positional_row_of_the_wrong_width_is_refused(meta: Metamodel, name: str) -> None:
     contract = _read(meta, name).result_contract
     with pytest.raises(
-        ValueError, match=f"result cell count {len(contract.slots)} does not match row arity 9"
+        ValueError, match=f"result cell count {contract.width} does not match row arity 9"
     ):
         row_identity(contract, tuple(range(9)))
 
@@ -85,7 +85,7 @@ def test_a_coordinate_is_read_only_off_a_row_of_the_contracts_width() -> None:
         POSTGRES,
     )
     contract = compiled.result_contract
-    width = len(contract.slots)
+    width = contract.width
     assert row_coordinates(contract, (tuple(range(width)),)) == (
         ContinuationCoordinate((width - 1,)),
     )

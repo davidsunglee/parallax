@@ -1,5 +1,9 @@
 # The dialect seam is a decision catalog and the port is a behavior contract
 
+*Superseded in part (2026-12, [ADR 0106](0106-a-bytes-cell-crosses-the-port-as-octets.md)):*
+a `bytes` cell no longer crosses the port as projected hexadecimal text; it is
+selected natively and crosses as octets. The rest of this decision stands.
+
 The database-dialect seam is now a catalog of decisions judged by the output each
 dialect's answers produce, and `m-db-port` is a behavior contract each language
 spells in its own public port. Neither fixes a signature. The overview names them

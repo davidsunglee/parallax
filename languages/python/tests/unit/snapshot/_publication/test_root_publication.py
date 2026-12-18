@@ -15,7 +15,7 @@ from typing import Any, Final, Literal, cast
 
 import pytest
 
-from parallax.core.internal.base import InternalError, NeutralType, StructuredDocument
+from parallax.core.internal.base import InternalError, NeutralType
 from parallax.core.internal.entity import UNLOADED
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.read_delivery import InvalidData, InvalidDataError
@@ -40,16 +40,16 @@ from tests._support.model_capabilities import (
     wire_facts_for,
 )
 from tests.unit._root_publication_support import each_root, observed
-from tests.unit.snapshot._encoded_page_models import ENCODED_ACCOUNT, ENCODED_ORDERS, EncodedOrder
+from tests.unit.snapshot._document_page_models import DOC_ACCOUNT, DOC_ORDERS, DocOrder
 from tests.unit.snapshot._snapshot_page_support import PageFixture, identity_of, invalid_record
 
 _NS: Final = "parallax.compatibility"
-_ITEMS: Final = f"{_NS}.EncodedOrder.items"
-_BY_CODE: Final = f"{_NS}.EncodedOrder.itemsByCode"
-_ITEM_ORDER: Final = f"{_NS}.EncodedOrderItem.order"
-_NARROWED: Final = "items[EncodedOrderItem]"
+_ITEMS: Final = f"{_NS}.DocOrder.items"
+_BY_CODE: Final = f"{_NS}.DocOrder.itemsByCode"
+_ITEM_ORDER: Final = f"{_NS}.DocOrderItem.order"
+_NARROWED: Final = "items[DocOrderItem]"
 _UNDECODABLE: Final = "not-hex"
-_WRONG_KIND: Final = StructuredDocument("not-a-document")
+_WRONG_KIND: Final = "not-a-document"
 
 type _Form = Literal["typed", "wire"]
 
@@ -61,23 +61,28 @@ def _order(
     fixture: PageFixture, order_id: int = 1, *, badge: str | None = None, address: object = None
 ) -> int:
     return fixture.node(
-        "EncodedOrder",
-        {"id": order_id, "name": f"order-{order_id}", "badge_hex": badge, "address": address},
+        "DocOrder",
+        {
+            "id": order_id,
+            "payload": {"name": f"order-{order_id}", "badge": badge, "address": address},
+        },
     )
 
 
 def _item(fixture: PageFixture, item_id: int, *, order_id: int = 1, code: str = "0c") -> int:
-    return fixture.node("EncodedOrderItem", {"id": item_id, "order_id": order_id, "code_hex": code})
+    return fixture.node(
+        "DocOrderItem", {"id": item_id, "order_id": order_id, "payload": {"code": code}}
+    )
 
 
 def _order_tree(fixture: PageFixture) -> IncludeTree:
     """Order with its items and by-code items, each item with its order."""
     return fixture.include_tree(
-        "EncodedOrder",
-        (0, _ITEMS, "EncodedOrderItem"),
-        (1, _ITEM_ORDER, "EncodedOrder"),
-        (0, _BY_CODE, "EncodedOrderItem"),
-        (3, _ITEM_ORDER, "EncodedOrder"),
+        "DocOrder",
+        (0, _ITEMS, "DocOrderItem"),
+        (1, _ITEM_ORDER, "DocOrder"),
+        (0, _BY_CODE, "DocOrderItem"),
+        (3, _ITEM_ORDER, "DocOrder"),
     )
 
 
@@ -117,15 +122,15 @@ def _evidence(form: _Form, value: object) -> object:
 
 
 def test_a_failed_shared_attempt_publishes_every_root_through_the_per_root_pass() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second = _order(fixture, 1), _order(fixture, 2)
     item = _item(fixture, 11)
     fixture.attach(first, _ITEMS, (item,))
     fixture.attach(second, _ITEMS, (item,))
     publisher = TypedRootPublisher(
         fixture.model,
-        graph_construction_for(ENCODED_ORDERS),
-        prepared_view_keys_for(ENCODED_ORDERS),
+        graph_construction_for(DOC_ORDERS),
+        prepared_view_keys_for(DOC_ORDERS),
     )
 
     def failing(_view: GraphView, _positions: object) -> tuple[object, ...]:
@@ -153,7 +158,7 @@ def test_a_failure_publishing_a_later_root_keeps_the_prefix_its_delivery_promise
     # An eager result is one publication boundary, so root zero, though
     # prepared, never crosses it once root one fails; a stream has already
     # delivered root zero.
-    fixture = PageFixture(ENCODED_ORDERS)
+    fixture = PageFixture(DOC_ORDERS)
     page = fixture.page(_order(fixture, 1), _order(fixture, 2))
 
     def failing_at_root_one(_root: GraphView, ordinal: int) -> tuple[object, ...]:
@@ -172,7 +177,7 @@ def test_a_failure_publishing_a_later_root_keeps_the_prefix_its_delivery_promise
 def test_a_failure_publishing_an_invalid_root_keeps_the_prefix_its_delivery_promises(
     atomic: bool, prefix: int
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     orders = tuple(_order(fixture, order_id) for order_id in (1, 2, 3, 4))
     shared_item = _item(fixture, 11)
     fixture.attach(orders[0], _ITEMS, (shared_item,))
@@ -181,8 +186,8 @@ def test_a_failure_publishing_an_invalid_root_keeps_the_prefix_its_delivery_prom
     fixture.attach(orders[3], _ITEMS, (_item(fixture, 13, code=_UNDECODABLE),))
     publisher = TypedRootPublisher(
         fixture.model,
-        graph_construction_for(ENCODED_ORDERS),
-        prepared_view_keys_for(ENCODED_ORDERS),
+        graph_construction_for(DOC_ORDERS),
+        prepared_view_keys_for(DOC_ORDERS),
     )
     shared_positions: list[tuple[int, ...]] = []
 
@@ -219,7 +224,7 @@ def _overwritten_relationship_value(
 ) -> tuple[PageFixture, int]:
     """An order whose items view was written twice, the invalid item relationship value first
     when it is ``discarded`` and last when it is ``current``."""
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture)
     valid = _item(fixture, 11)
     broken = _item(fixture, 12, code=_UNDECODABLE)
@@ -256,7 +261,7 @@ def test_a_current_invalid_relationship_value_still_classifies_its_root(
     record = invalid_record(published)
     (issue,) = record.issues
     assert issue.code == "stored-data-leaf-undecodable"
-    assert issue.entity == identity_of(fixture.model, "EncodedOrderItem")
+    assert issue.entity == identity_of(fixture.model, "DocOrderItem")
     assert issue.stored_value == _UNDECODABLE
 
 
@@ -265,7 +270,7 @@ def test_a_current_invalid_relationship_value_still_classifies_its_root(
 def test_a_projection_conflict_in_a_discarded_relationship_value_still_refuses(
     form: _Form, atomic: bool
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture)
     discarded = _item(fixture, 11, code="0d")
     current = _item(fixture, 11)
@@ -283,7 +288,7 @@ def _continuing_past_a_discarded_relationship_value() -> tuple[PageFixture, int,
     ``itemsByCode``, each item's order cycling back to it. Item 11's order view
     was first written to an invalid order the later write discards, so Page
     reach visits that order before item 12."""
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _BY_CODE, _ITEM_ORDER)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _BY_CODE, _ITEM_ORDER)
     order = _order(fixture)
     first = _item(fixture, 11)
     second = _item(fixture, 12)
@@ -322,7 +327,7 @@ def test_compaction_renumbers_every_carried_reference_and_keeps_full_reach() -> 
 
     (root,) = fixture.observed_roots(order)
 
-    assert root.names == ["EncodedOrder", "EncodedOrderItem", "EncodedOrderItem"]
+    assert root.names == ["DocOrder", "DocOrderItem", "DocOrderItem"]
     assert not root.has_issues
     items = root.view_layouts[0].index_of[fixture.view_key(_ITEMS)]
     by_code = root.view_layouts[0].index_of[fixture.view_key(_BY_CODE)]
@@ -338,14 +343,14 @@ def test_compaction_renumbers_every_carried_reference_and_keeps_full_reach() -> 
 def test_a_back_reference_survives_compacting_a_discarded_relationship_value(
     form: _Form, atomic: bool
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, references={_ITEM_ORDER: ("EncodedOrder",)})
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, references={_ITEM_ORDER: ("DocOrder",)})
     order = _order(fixture)
     discarded = _item(fixture, 12, code=_UNDECODABLE)
     current = _item(fixture, 11)
     fixture.attach(order, _ITEMS, (discarded,))
     fixture.attach(order, _ITEMS, (current,))
     for item in (discarded, current):
-        fixture.attach_reference(item, _ITEM_ORDER, "EncodedOrder", "EncodedOrderItem.orderId")
+        fixture.attach_reference(item, _ITEM_ORDER, "DocOrder", "DocOrderItem.orderId")
 
     (published,) = _published(fixture, form, order, atomic=atomic)
 
@@ -366,7 +371,7 @@ def test_a_claimants_losing_slot_does_not_classify_the_merged_node(
     # Two equal projections of item 11 merge into one node, which carries the
     # first claimant's order view; the second claimant's invalid order is reached
     # and judged but published nowhere.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _BY_CODE, _ITEM_ORDER)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _BY_CODE, _ITEM_ORDER)
     order = _order(fixture)
     first = _item(fixture, 11)
     second = _item(fixture, 11)
@@ -431,7 +436,7 @@ def _origins_for(fixture: PageFixture, *roots: int, failing: bool = False) -> _R
 def test_only_a_conforming_root_acquires_origins_for_a_state_it_shares(
     form: _Form, atomic: bool, valid_first: bool
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     valid = _order(fixture)
     invalid = _order(fixture, 2, address=_WRONG_KIND)
     shared = _item(fixture, 11)
@@ -471,9 +476,9 @@ def test_a_deferring_atomic_page_acquires_origins_after_judging_and_before_relea
 ) -> None:
     # Versioned roots defer their states and release each projection at its
     # last use, so a lookup made before judging or after release would refuse.
-    fixture = PageFixture(ENCODED_ACCOUNT)
+    fixture = PageFixture(DOC_ACCOUNT)
     accounts = tuple(
-        fixture.node("EncodedAccount", {"id": key, "token_hex": "0a", "version": 1})
+        fixture.node("DocAccount", {"id": key, "payload": {"token": "0a"}, "version": 1})
         for key in (1, 2, 1)
     )
     origins = _origins_for(fixture, *accounts)
@@ -492,7 +497,7 @@ def test_a_deferring_atomic_page_acquires_origins_after_judging_and_before_relea
 @_DELIVERY
 @_FORM
 def test_an_origin_resolution_failure_propagates_unwrapped(form: _Form, atomic: bool) -> None:
-    fixture = PageFixture(ENCODED_ORDERS)
+    fixture = PageFixture(DOC_ORDERS)
     order = _order(fixture)
     origins = _origins_for(fixture, order, failing=True)
 
@@ -520,7 +525,7 @@ def test_nodes_stating_the_same_facts_share_one_provenance_within_one_page_only(
     form: _Form, atomic: bool
 ) -> None:
     def two_orders() -> tuple[object, ...]:
-        fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+        fixture = PageFixture(DOC_ORDERS, _ITEMS)
         orders = (_order(fixture), _order(fixture, 2))
         for order, item in zip(orders, (11, 12), strict=True):
             fixture.attach(order, _ITEMS, (_item(fixture, item, order_id=order),))
@@ -560,7 +565,7 @@ class _EqualEvidence(Mapping[int, object]):
 @_DELIVERY
 @_FORM
 def test_equal_read_evidence_is_never_shared_between_nodes(form: _Form, atomic: bool) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture)
     items = (_item(fixture, 11), _item(fixture, 12))
     fixture.attach(order, _ITEMS, items)
@@ -586,7 +591,7 @@ def _alternating() -> tuple[PageFixture, tuple[int, ...]]:
     and a cycle; an order whose own badge never decodes; an item root with a
     null order; an order with empty items and unloaded by-code items; and an
     order whose address is the wrong kind."""
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _BY_CODE, (_ITEMS, _NARROWED), _ITEM_ORDER)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _BY_CODE, (_ITEMS, _NARROWED), _ITEM_ORDER)
     diamond = _order(fixture)
     first = _item(fixture, 11)
     second = _item(fixture, 12)
@@ -610,7 +615,7 @@ def _typed_shape(value: object) -> object:
     if isinstance(value, InvalidData):
         return ("invalid", value.ordinal)
     entity = cast("Any", value)
-    if type(value).__name__ == "EncodedOrderItem":
+    if type(value).__name__ == "DocOrderItem":
         order = entity.order
         return ("item", entity.id, None if order is None else order.id)
     return (
@@ -618,7 +623,7 @@ def _typed_shape(value: object) -> object:
         entity.id,
         tuple(item.id for item in entity.items),
         tuple(item.id for item in entity.items_by_code)
-        if is_view_loaded(entity, EncodedOrder.items_by_code)
+        if is_view_loaded(entity, DocOrder.items_by_code)
         else "unloaded",
     )
 
@@ -627,7 +632,7 @@ def _typed_objects(value: object) -> list[object]:
     if isinstance(value, InvalidData):
         return []
     entity = cast("Any", value)
-    if type(value).__name__ == "EncodedOrderItem":
+    if type(value).__name__ == "DocOrderItem":
         return [entity] if entity.order is None else [entity, entity.order]
     return [entity, *entity.items]
 
@@ -667,12 +672,12 @@ def test_alternating_wire_roots_reset_every_per_root_fact(atomic: bool, reverse:
     fixture, roots = _alternating()
     ordered = tuple(reversed(roots)) if reverse else roots
     includes = fixture.include_tree(
-        "EncodedOrder",
-        (0, _ITEMS, "EncodedOrderItem"),
-        (1, _ITEM_ORDER, "EncodedOrder"),
-        (0, _BY_CODE, "EncodedOrderItem"),
-        (0, _ITEMS, "EncodedOrderItem", _NARROWED),
-        also=("EncodedOrderItem",),
+        "DocOrder",
+        (0, _ITEMS, "DocOrderItem"),
+        (1, _ITEM_ORDER, "DocOrder"),
+        (0, _BY_CODE, "DocOrderItem"),
+        (0, _ITEMS, "DocOrderItem", _NARROWED),
+        also=("DocOrderItem",),
     )
 
     published = fixture.materialize_wire(*ordered, includes=includes, atomic=atomic)
@@ -725,7 +730,7 @@ class _Boom(Exception):
 def test_the_wire_renderer_forgets_a_root_whose_rendering_failed() -> None:
     # Item 12's code refuses to encode after item 11 rendered, so a memo kept
     # across roots would answer the next root's item from the failed root.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     failed = _order(fixture)
     fixture.attach(failed, _ITEMS, (_item(fixture, 11), _item(fixture, 12, code="0d")))
     later = _order(fixture, 2)
@@ -737,7 +742,7 @@ def test_the_wire_renderer_forgets_a_root_whose_rendering_failed() -> None:
             raise _Boom
         return encode_managed_wire(neutral_type, cast("Any", value))
 
-    includes = fixture.include_tree("EncodedOrder", (0, _ITEMS, "EncodedOrderItem"))
+    includes = fixture.include_tree("DocOrder", (0, _ITEMS, "DocOrderItem"))
     publisher = WireRootPublisher(
         fixture.model, wire_facts_for(CatalogedModel(fixture.model, TEST_BINDING)), includes, encode
     )
@@ -758,7 +763,7 @@ def test_the_wire_renderer_forgets_a_root_whose_rendering_failed() -> None:
 # The Typed boundary wraps publisher-side failures only.                      #
 # --------------------------------------------------------------------------- #
 def _two_orders() -> tuple[PageFixture, tuple[int, int]]:
-    fixture = PageFixture(ENCODED_ORDERS)
+    fixture = PageFixture(DOC_ORDERS)
     return fixture, (_order(fixture), _order(fixture, 2))
 
 
@@ -843,13 +848,13 @@ def test_a_pass_side_or_wire_failure_propagates_unwrapped(
 def test_a_typed_publisher_clears_its_root_bookkeeping_however_a_root_ends(
     conforms: bool,
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture, address=None, badge=None)
     fixture.attach(order, _ITEMS, (_item(fixture, 11, code="0c" if conforms else _UNDECODABLE),))
     publisher = TypedRootPublisher(
         fixture.model,
-        graph_construction_for(ENCODED_ORDERS),
-        prepared_view_keys_for(ENCODED_ORDERS),
+        graph_construction_for(DOC_ORDERS),
+        prepared_view_keys_for(DOC_ORDERS),
     )
     held: list[GraphView | None] = []
 
@@ -867,13 +872,13 @@ def test_a_typed_publisher_clears_its_root_bookkeeping_however_a_root_ends(
 def test_a_typed_publisher_clears_its_root_bookkeeping_when_construction_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture)
     fixture.attach(order, _ITEMS, (_item(fixture, 11),))
     publisher = TypedRootPublisher(
         fixture.model,
-        graph_construction_for(ENCODED_ORDERS),
-        prepared_view_keys_for(ENCODED_ORDERS),
+        graph_construction_for(DOC_ORDERS),
+        prepared_view_keys_for(DOC_ORDERS),
     )
 
     def failing_state(*_args: object) -> object:
@@ -893,7 +898,7 @@ def test_a_root_view_answers_broad_relationship_values_as_node_indices() -> None
     # The graph Typed publication hands Entity Graph Construction: a loaded
     # to-many is the tuple of this root's nodes in carried order, and a direction
     # no fetched row loaded is the unloaded sentinel.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     order = _order(fixture)
     fixture.attach(order, _ITEMS, (_item(fixture, 11), _item(fixture, 12)))
 
@@ -907,7 +912,7 @@ def test_a_root_view_answers_broad_relationship_values_as_node_indices() -> None
 
 
 def test_a_retained_root_view_answers_for_the_last_root_while_copies_survive() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first = _order(fixture)
     fixture.attach(first, _ITEMS, (_item(fixture, 11), _item(fixture, 12)))
     second = _item(fixture, 31, order_id=9)
@@ -924,14 +929,14 @@ def test_a_retained_root_view_answers_for_the_last_root_while_copies_survive() -
     assert retained[0] is retained[1]
     assert [len(retained[0])] * 2 == [1, 1]
     assert [copy.names for copy in cast("list[Any]", copies)] == [
-        ["EncodedOrder", "EncodedOrderItem", "EncodedOrderItem"],
-        ["EncodedOrderItem"],
+        ["DocOrder", "DocOrderItem", "DocOrderItem"],
+        ["DocOrderItem"],
     ]
 
 
 @_FORM
 def test_a_zero_root_atomic_page_still_releases_its_storage(form: _Form) -> None:
-    fixture = PageFixture(ENCODED_ORDERS)
+    fixture = PageFixture(DOC_ORDERS)
     _order(fixture)
     page = fixture.page()
 

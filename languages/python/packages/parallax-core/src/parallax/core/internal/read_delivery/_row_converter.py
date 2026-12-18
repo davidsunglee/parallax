@@ -140,7 +140,7 @@ class ReadRowConverter:
         """Record a fixed-identity read's rows, each under ``mapping`` with its
         arity still checked."""
         contract = self._contract
-        width = len(contract.slots)
+        width = contract.width
         record = self._record_reduced if mapping.requires_state_reduction else self._record_trusted
         direct = mapping.direct_row
         single = len(mapping.result_ordinals) == 1
@@ -235,17 +235,11 @@ def _entity_read_mapping(
         )
     ordinals = sources.cell_ordinals()
     document_members = sources.document_member_names()
-    slots = contract.slots
     return EntityReadMapping(
         layout,
         projection,
         ordinals,
         member_classifiers(contract, identity, layout.member_selection.bindings, document_members),
         document_members,
-        sum(
-            1 << position
-            for position, ordinal in enumerate(ordinals[: layout.attribute_count])
-            if ordinal is not None and (scalar := slots[ordinal]) is not None and scalar.encoded
-        ),
         correlation_members,
     )

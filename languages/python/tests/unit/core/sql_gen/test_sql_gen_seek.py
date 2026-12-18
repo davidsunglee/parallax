@@ -422,13 +422,13 @@ _NULL_TAIL_ROWS: tuple[dict[str, object], ...] = (
         "id": 2,
         "kind": "plain",
         "holder_id": 12,
-        "digest_hex": None,
+        "digest": None,
         "note": "memo",
         "tags": ["a"],
         "origin": {"city": "Bern"},
     },
-    {"id": 3, "kind": "right", "digest_hex": "ff", "right_home": {"city": "Oslo"}},
-    {"id": 7, "kind": "ghost", "digest_hex": "00"},
+    {"id": 3, "kind": "right", "digest": b"\xff", "right_home": {"city": "Oslo"}},
+    {"id": 7, "kind": "ghost", "digest": b"\x00"},
 )
 
 
@@ -458,10 +458,13 @@ def _null_tail_delivery(instance: bool) -> list[tuple[object, ...]]:
             (),
         ),
         (
-            # An unclaimed tag resolves to the family root, which reads its
-            # encoded Column by storage spelling and so carries none.
             "Root",
-            {"id": 7, "holderId": None, **({"origin": None} if instance else {})},
+            {
+                "id": 7,
+                "holderId": None,
+                "digest": b"\x00",
+                **({"origin": None} if instance else {}),
+            },
             (("stored-data-family-tag-unknown", "ghost"),),
         ),
     ]
@@ -495,14 +498,13 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
     )
     alias = "t0" if shared_lock else "u"
     occurrences = f", {alias}.origin, {alias}.home, {alias}.right_home" if instance else ""
-    digest = "encode(t0.digest, ?) digest_hex" if shared_lock else "u.digest_hex"
     coordinates = (
         "t0.holder_id parallax_seek_0, t0.id parallax_seek_1"
         if shared_lock
         else "u.parallax_seek_0, u.parallax_seek_1"
     )
     assert compiled.statement.sql.startswith(
-        f"select {alias}.id, {alias}.kind, {alias}.holder_id, {digest}, {alias}.note, "
+        f"select {alias}.id, {alias}.kind, {alias}.holder_id, {alias}.digest, {alias}.note, "
         f"{alias}.tags{occurrences}, {coordinates} from ((select "
     )
     assert compiled.statement.sql.endswith(
@@ -514,18 +516,7 @@ def test_a_null_tail_wrapper_delivers_its_rows_with_or_without_the_base_row_lock
         )
         + (" for share of t0" if shared_lock else "")
     )
-    assert compiled.statement.binds == (
-        *(("hex",) if shared_lock else ()),
-        "hex",
-        10,
-        10,
-        10,
-        1,
-        3,
-        "hex",
-        3,
-        3,
-    )
+    assert compiled.statement.binds == (10, 10, 10, 1, 3, 3, 3)
     assert compiled.document_reads == ((5, 6, 7, 8) if instance else (5,))
 
     rows = [

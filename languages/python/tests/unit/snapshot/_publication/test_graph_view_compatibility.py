@@ -19,14 +19,13 @@ from parallax.core._execution._unit_work.evidence import ReadEvidence
 from parallax.core.internal.read_delivery._page import PageSchedule, page_rows
 from parallax.snapshot._publication._graph_view import GraphView
 from tests._support.tpcs_inverse_models import INVERSE_MODEL, LINK_ROW
-from tests.unit.snapshot._encoded_identity_read import encoded_identity_read
-from tests.unit.snapshot._encoded_page_models import ENCODED_ORDERS
+from tests.unit.snapshot._document_page_models import DOC_ORDERS
 from tests.unit.snapshot._snapshot_page_support import PageFixture
 
 _NS: Final = "parallax.compatibility"
-_ITEMS: Final = f"{_NS}.EncodedOrder.items"
-_ITEM_ORDER: Final = f"{_NS}.EncodedOrderItem.order"
-_BY_CODE: Final = f"{_NS}.EncodedOrder.itemsByCode"
+_ITEMS: Final = f"{_NS}.DocOrder.items"
+_ITEM_ORDER: Final = f"{_NS}.DocOrderItem.order"
+_BY_CODE: Final = f"{_NS}.DocOrder.itemsByCode"
 _PARENTS: Final = "InverseOwner.parents"
 _LINKS: Final = "InverseParent.links"
 _UNDECODABLE: Final = "not-hex"
@@ -65,13 +64,13 @@ def _resolved(
 
 def _order(fixture: PageFixture, order_id: int, *, badge: str | None = None) -> int:
     return fixture.node(
-        "EncodedOrder",
-        {"id": order_id, "name": "order", "badge_hex": badge, "address": None},
+        "DocOrder",
+        {"id": order_id, "payload": {"name": "order", "badge": badge, "address": None}},
     )
 
 
 def _item(fixture: PageFixture, item_id: int = 11, *, code: str = "0c") -> int:
-    return fixture.node("EncodedOrderItem", {"id": item_id, "order_id": 1, "code_hex": code})
+    return fixture.node("DocOrderItem", {"id": item_id, "order_id": 1, "payload": {"code": code}})
 
 
 def _orders_reaching_one_item(fixture: PageFixture) -> tuple[int, int]:
@@ -83,7 +82,7 @@ def _orders_reaching_one_item(fixture: PageFixture) -> tuple[int, int]:
 
 
 def test_roots_reaching_one_row_share_it_and_keep_their_own_nodes() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second = _orders_reaching_one_item(fixture)
 
     invalid, view = _resolved(fixture, first, second)
@@ -94,7 +93,7 @@ def test_roots_reaching_one_row_share_it_and_keep_their_own_nodes() -> None:
 
 
 def test_a_diamond_within_one_root_is_no_overlap() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _BY_CODE)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _BY_CODE)
     first, second = _order(fixture, 1), _order(fixture, 2)
     fixture.attach(first, _ITEMS, (_item(fixture),))
     fixture.attach(first, _BY_CODE, (_item(fixture),))
@@ -104,7 +103,7 @@ def test_a_diamond_within_one_root_is_no_overlap() -> None:
 
 @pytest.mark.parametrize(("views", "shares"), [((_ITEMS,), True), ((), False)])
 def test_roots_carrying_no_view_are_not_walked(views: tuple[str, ...], shares: bool) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, *views)
+    fixture = PageFixture(DOC_ORDERS, *views)
     roots = (_order(fixture, 1), _order(fixture, 1))
 
     assert (_resolved(fixture, *roots)[0] is not None) is shares
@@ -112,7 +111,7 @@ def test_roots_carrying_no_view_are_not_walked(views: tuple[str, ...], shares: b
 
 @pytest.mark.parametrize(("code", "shares"), [("0c", True), ("0d", False)])
 def test_stored_state_must_be_equal(code: str, shares: bool) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second = _order(fixture, 1), _order(fixture, 2)
     fixture.attach(first, _ITEMS, (_item(fixture),))
     fixture.attach(second, _ITEMS, (_item(fixture, code=code),))
@@ -223,7 +222,7 @@ def test_a_back_reference_must_name_one_logical_row(
 
 @pytest.mark.parametrize(("code", "shares"), [("0c", True), (_UNDECODABLE, False)])
 def test_a_finding_on_a_reached_row_keeps_the_page_from_sharing(code: str, shares: bool) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second = _order(fixture, 1), _order(fixture, 2)
     item = _item(fixture, code=code)
     fixture.attach(first, _ITEMS, (item,))
@@ -236,7 +235,7 @@ def test_a_finding_on_a_reached_row_keeps_the_page_from_sharing(code: str, share
     ("code", "invalid"), [("0c", _NONE_INVALID), (_UNDECODABLE, frozenset({0}))]
 )
 def test_a_finding_leaves_only_the_root_that_reaches_it(code: str, invalid: frozenset[int]) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second, third = _order(fixture, 1), _order(fixture, 2), _order(fixture, 3)
     fixture.attach(first, _ITEMS, (_item(fixture, 12, code=code),))
     shared = _item(fixture)
@@ -250,7 +249,7 @@ def test_a_finding_leaves_only_the_root_that_reaches_it(code: str, invalid: froz
 
 
 def test_valid_roots_that_no_longer_overlap_have_nothing_to_share() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second = _order(fixture, 1), _order(fixture, 2)
     shared = _item(fixture)
     fixture.attach(first, _ITEMS, (shared, _item(fixture, 12, code=_UNDECODABLE)))
@@ -275,7 +274,7 @@ class _RecordedEvidence(Mapping[int, ReadEvidence]):
 
 
 def test_classifying_the_roots_reads_no_evidence_for_a_row_the_shared_graph_discards() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
     first, second, third = _order(fixture, 1), _order(fixture, 2), _order(fixture, 3)
     fixture.attach(first, _ITEMS, (_item(fixture, 12, code=_UNDECODABLE),))
     node_row, duplicate = _item(fixture), _item(fixture)
@@ -303,7 +302,7 @@ def _order_past_a_discarded_item(fixture: PageFixture, discarded: int, *, badge:
 def test_a_finding_only_a_merged_node_leads_to_sends_the_page_to_the_per_root_pass(
     reached_item: int, invalid: frozenset[int] | None
 ) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _ITEM_ORDER)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _ITEM_ORDER)
     first = _order_past_a_discarded_item(fixture, _item(fixture, 12), badge=_UNDECODABLE)
     second = _order(fixture, 2)
     fixture.attach(second, _ITEMS, (_item(fixture, reached_item),))
@@ -312,7 +311,7 @@ def test_a_finding_only_a_merged_node_leads_to_sends_the_page_to_the_per_root_pa
 
 
 def test_compaction_keeps_each_root_at_its_own_node() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, _ITEM_ORDER)
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, _ITEM_ORDER)
     first = _order_past_a_discarded_item(fixture, _item(fixture, 12), badge=_UNDECODABLE)
     second = _order(fixture, 2)
     fixture.attach(second, _ITEMS, (_item(fixture),))
@@ -321,16 +320,3 @@ def test_compaction_keeps_each_root_at_its_own_node() -> None:
 
     assert len(view) == 3
     assert [view.member_values(view.root_node(position))[0] for position in (0, 1)] == [1, 2]
-
-
-@pytest.mark.parametrize(("keyless", "invalid"), [(False, _NONE_INVALID), (True, frozenset({2}))])
-def test_a_keyless_root_is_classified_and_its_neighbours_still_share(
-    keyless: bool, invalid: frozenset[int]
-) -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    roots = _orders_reaching_one_item(fixture)
-    if keyless:
-        row = encoded_identity_read().record_row((None, None, None), fixture.builder, source=0)
-        roots = (*roots, row[0])
-
-    assert _resolved(fixture, *roots)[0] == invalid

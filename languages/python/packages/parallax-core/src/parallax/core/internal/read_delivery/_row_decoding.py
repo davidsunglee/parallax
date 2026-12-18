@@ -158,10 +158,8 @@ def _coordinate(
 
 def require_arity(contract: ReadResultContract, row: Row) -> None:
     """Refuse a provider row whose cell count is not the read's."""
-    if len(row) != len(contract.slots):
-        raise ValueError(
-            f"result cell count {len(contract.slots)} does not match row arity {len(row)}"
-        )
+    if len(row) != contract.width:
+        raise ValueError(f"result cell count {contract.width} does not match row arity {len(row)}")
 
 
 def _document_read(document_read: object) -> StructuredDocument | None:

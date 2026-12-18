@@ -10,7 +10,6 @@ from parallax.core.internal.base import (
     NeutralType,
     UnknownFamilyTag,
 )
-from parallax.core.internal.dialect import ScalarResult
 from parallax.core.internal.document_codec import MemberShape
 from parallax.core.internal.inheritance import (
     EntityMemberSelection,
@@ -315,10 +314,8 @@ class ReadResultContract:
     never a concrete in the position. Such an Entity carries only the cells
     that are its own members under their own spelling.
 
-    ``slots`` has one entry per folded cell, so its length is the row's arity:
-    the cell's scalar publication spelling and encoding, which carriers and
-    document cells do not have. The carrier
-    ordinals locate the row identity's cell, the shared Structured Column, and
+    ``width`` is the row's arity, one per folded cell. The carrier ordinals
+    locate the row identity's cell, the shared Structured Column, and
     one Continuation Order coordinate per ordering term, in term order — none
     for a read that pages through nothing. A caller that needs the stored
     document — a temporal observation retains it (`m-planned-step`'s Predecessor
@@ -329,7 +326,7 @@ class ReadResultContract:
     shared_document: SharedDocumentMapping | None
     direct_documents: DirectDocumentMappings | None
     entity_sources: tuple[EntitySources, ...] = field(repr=False)
-    slots: tuple[ScalarResult | None, ...] = field(repr=False)
+    width: int = field(repr=False)
     identity_ordinal: int | None
     shared_document_ordinal: int | None
     coordinate_ordinals: tuple[int, ...]

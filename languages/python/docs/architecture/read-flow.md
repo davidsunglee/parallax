@@ -164,9 +164,9 @@ An eager graph read, from the lane's entry point to the sealed Page:
    │                                                                     sql_gen._compile
    │     resolve storage layout, inheritance and physical reads; append the lock
    │     a SelectListBuilder per select list renders each cell           sql_gen._select_list
-   │       (the dialect renders scalar cells) and records what it carries
+   │       (the dialect qualifies each Column) and records what it carries
    │     → SelectListBuilder.result_contract → one ReadResultContract:
-   │       each Entity's member sources, a scalar slot per cell, and the
+   │       each Entity's member sources, the row's width, and the
    │       ordinals of the row identity, the shared document and each coordinate
    ├ bind(model, result_contract, projection) → a ReadRowConverter per compiled read
    └ ReadPlan: kind + purpose + milestone shape + prepared read work
@@ -288,10 +288,10 @@ raw documents for acquisition. Validation and read admission stay outside the ca
 - `parallax.core.internal.sql_gen._compile:CompiledTemplate.render`
 - `parallax.core.internal.sql_gen._select_list:SelectListBuilder`
 - `parallax.core.internal.sql_gen._select_list:SelectListBuilder.result_contract`
-- `parallax.core.internal.dialect:Dialect.render_scalar`
+- `parallax.core.internal.dialect:Dialect.qualified`
 - `parallax.core.internal.sql_gen._inheritance:ReadResultContract`
 - `parallax.core.internal.sql_gen._inheritance:ReadResultContract.entity_sources`
-- `parallax.core.internal.sql_gen._inheritance:ReadResultContract.slots`
+- `parallax.core.internal.sql_gen._inheritance:ReadResultContract.width`
 - `parallax.core.internal.sql_gen._inheritance:ReadResultContract.identity_ordinal`
 - `parallax.core.internal.sql_gen._inheritance:ReadResultContract.shared_document_ordinal`
 - `parallax.core.internal.sql_gen._inheritance:ReadResultContract.coordinate_ordinals`

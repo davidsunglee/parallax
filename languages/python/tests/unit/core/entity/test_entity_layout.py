@@ -413,11 +413,7 @@ def _claimed(
     compiled = compiled_read(model, identity, binding)
     shared = compiled.result_contract.shared_document
     row = tuple(
-        None
-        if shared is not None and key == shared.column
-        else f"{seed + position:04x}"
-        if key.endswith("_hex")
-        else seed + position
+        None if shared is not None and key == shared.column else seed + position
         for position, key in enumerate(selected_names(compiled.statement.sql))
     )
     ref, _resolved, _document = bound_read(model, identity, binding=binding).record_row(
