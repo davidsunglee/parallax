@@ -2,13 +2,17 @@
 //! shared document: every successor a write opens carries the keys no field
 //! declares outside what it assigns, from a read, a stated target's
 //! coverage read or the rows an earlier flush left, and the rows one write
-//! produces merge only where they store the same documents.
+//! produces merge only where they store the same documents. A Locking
+//! stated target's call judges its row's Attributes, and its value objects
+//! are judged only where the write's range reuses that row.
 
 mod common;
 
-use common::{AppError, adapter, log_writes, logged_writes, stored_rows};
+use common::{AppError, adapter, app_failure, log_writes, logged_writes, stored_rows};
 use parallax::prelude::*;
-use parallax::{AsOf, Database, ScopedDatabase, Timestamp, TypedQuery, Wire};
+use parallax::{
+    AsOf, Concurrency, Database, ErrorKind, ScopedDatabase, Timestamp, TypedQuery, Wire,
+};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
 
@@ -605,4 +609,65 @@ async fn a_shared_document_holding_no_field_carries_its_undeclared_keys_into_eac
             "kiosk {id}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locking_stated_write_judges_a_value_object_only_where_its_range_reuses_the_row() {
+    let database = database().await;
+    database
+        .query(
+            "update px.suppliers set address = '{\"street\": 7}' where id = 1; \
+             update px.vendors set payload = payload || '{\"address\": {\"street\": 7}}' \
+             where id = 1",
+        )
+        .await;
+    let locking = scope(&database)
+        .await
+        .with_concurrency_preference(Concurrency::Locking);
+    let supplier =
+        || Supplier::if_tx_start(1, month(1)).edit(|s| s.name.set("Fjord Group".to_owned()));
+    let vendor = || Vendor::if_tx_start(1, month(1)).edit(|v| v.name.set("Fjord Group".to_owned()));
+    let abandoned = locking
+        .transact(async |tx| {
+            tx.amend(supplier())
+                .valid_from(month(3))
+                .until(month(5))
+                .await?;
+            tx.amend(vendor())
+                .valid_from(month(3))
+                .until(month(5))
+                .await?;
+            Err::<(), _>(AppError::Declined)
+        })
+        .await;
+    assert!(
+        matches!(abandoned, Err(AppError::Declined)),
+        "the calls judge no value object: {abandoned:?}"
+    );
+    let flushed = locking
+        .transact(async |tx| {
+            tx.amend(supplier())
+                .valid_from(month(3))
+                .until(month(5))
+                .await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(flushed),
+        (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
+    );
+    let flushed = locking
+        .transact(async |tx| {
+            tx.amend(vendor())
+                .valid_from(month(3))
+                .until(month(5))
+                .await?;
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        app_failure(flushed),
+        (ErrorKind::InvalidData, "stored-data-leaf-undecodable")
+    );
 }

@@ -33,6 +33,7 @@ pub(crate) use acquisition::AcquisitionSpan;
 pub use keyed::{KeyedChange, judge_keyed};
 use keyed::{conditioned, family_judged, gate, keyed, pinned, writable};
 use ownership::{FlushContinuation, WriteOwnership};
+pub(crate) use pending::StoredRow;
 use pending::{
     Anchor, Claim, Combination, Condition, Held, Join, Observed, PendingWrite, Place, Retained,
     SlotOrder, TemporalChange, WriteKind, combine,
@@ -827,7 +828,7 @@ impl UnitOfWork {
     /// no row stands at the revision the caller states.
     pub(crate) fn proved(
         acquisition: Acquisition<'_>,
-        stored: Option<EntityRow>,
+        stored: Option<StoredRow>,
     ) -> Result<Prepared<'_>, Error> {
         let valid_from = acquisition.valid_from();
         let Acquisition {
@@ -838,23 +839,30 @@ impl UnitOfWork {
         let (entity, key) = (prepared.entity, &prepared.write.key);
         match prepared.write.authority {
             WriteAuthority::TxStartConditioned(stated) => {
-                let start = stored
+                let milestone = stored
                     .as_ref()
-                    .and_then(EntityRow::intervals)
-                    .map(|intervals| intervals.tx_interval().start());
-                let row = stored
+                    .and_then(|stored| stored.attributes.intervals())
+                    .copied();
+                let start = milestone.map(|intervals| intervals.tx_interval().start());
+                let milestone = milestone
                     .filter(|_| start == Some(stated))
                     .ok_or_else(|| stated_start_failed(entity, key, stated, valid_from, start))?;
+                let row = stored.and_then(|stored| stored.completed);
+                let completed = row.unwrap_or_else(|| unreachable!("a temporal row is read whole"));
                 let temporal = prepared.write.temporal.as_mut();
                 let change = temporal.unwrap_or_else(|| unreachable!("a target composes a change"));
-                change.retained.push(Retained { row, read: asked });
+                change.retained.push(Retained {
+                    milestone,
+                    completed,
+                    read: asked,
+                });
             }
             authority => {
                 let stated = authority.version();
-                let stored = stored.and_then(|row| {
+                let stored = stored.and_then(|stored| {
                     entity
                         .version_field()
-                        .and_then(|version| row.scalar(version))
+                        .and_then(|version| stored.attributes.scalar(version))
                         .and_then(Version::of)
                 });
                 if stored != stated {

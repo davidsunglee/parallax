@@ -189,6 +189,24 @@ impl<'f> FetchedRow<'f> {
             .with_intervals(self.intervals()?))
     }
 
+    /// The row's Attributes, judged as [`attributes`](Self::attributes)
+    /// judges them, beside the whole row or the refusal of the first value
+    /// object whose stored data is invalid: a temporal target write's
+    /// starting row, whose occurrences are judged only where its range
+    /// reuses it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal [`attributes`](Self::attributes) gives.
+    pub(crate) fn pending(self) -> Result<(EntityRow, Result<EntityRow, Error>), Error> {
+        let whole = Self {
+            shared: None,
+            retained: Vec::new(),
+            ..self
+        };
+        Ok((self.attributes()?, whole.entity_row()))
+    }
+
     /// What a write starting from the struct decoded from the row carries
     /// that the struct cannot hold, once [`decoded`](Self::decoded) has
     /// taken each of its fields: for a temporal entity, each value object

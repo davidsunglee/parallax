@@ -182,7 +182,7 @@ fn parts_pack_in_write_order_and_an_object_s_windows_continue_in_the_next_read()
             deferred(key(&model, &PRICE, 3), windows(2), true),
         ],
     };
-    let mut acquiring = span.begin(&WriteOwnership::default());
+    let mut acquiring = span.begin(&WriteOwnership::default()).unwrap();
     assert_eq!(
         acquiring
             .waiting
@@ -222,7 +222,7 @@ fn a_read_s_rows_go_to_the_object_their_own_key_names_once_and_ready_writes_lead
             deferred(key(&model, &PRICE, 3), vec![days(2, None)], true),
         ],
     };
-    let mut acquiring = span.begin(&WriteOwnership::default());
+    let mut acquiring = span.begin(&WriteOwnership::default()).unwrap();
     assert!(
         acquiring.ready().is_empty(),
         "nothing is ready before its read"
@@ -271,7 +271,7 @@ fn a_ready_prefix_binds_every_write_before_any_runs_and_stops_at_its_first_refus
         },
         writes: vec![anchored(1, 2), anchored(2, 2), anchored(3, 2)],
     };
-    let mut acquiring = span.begin(&WriteOwnership::default());
+    let mut acquiring = span.begin(&WriteOwnership::default()).unwrap();
     acquiring.next_read();
     acquiring.received(
         entity,
@@ -325,7 +325,11 @@ fn a_span_reuses_each_still_current_starting_row_and_reads_what_a_changed_one_he
     )]);
     let retained = [changed, current.clone()]
         .into_iter()
-        .map(|row| Retained { row, read })
+        .map(|row| Retained {
+            milestone: *row.intervals().unwrap(),
+            completed: Ok(row),
+            read,
+        })
         .collect();
     let span = AcquisitionSpan {
         read: CoverageReadKey {
@@ -337,7 +341,7 @@ fn a_span_reuses_each_still_current_starting_row_and_reads_what_a_changed_one_he
             ..deferred(key.clone(), vec![days(1, None)], true)
         }],
     };
-    let mut acquiring = span.begin(&ownership);
+    let mut acquiring = span.begin(&ownership).unwrap();
     assert_eq!(acquiring.waiting[0].acquired, [current]);
     assert_eq!(
         acquiring.next_read().map(|(_, terms)| terms),
@@ -359,14 +363,18 @@ fn a_span_whose_starting_rows_cover_every_window_reads_nothing() {
             locked: true,
         },
         writes: vec![DeferredWrite {
-            retained: vec![Retained {
-                row: milestone(&model, &PRICE, 1, days(1, None)),
-                read: Stamp::now(),
+            retained: vec![{
+                let row = milestone(&model, &PRICE, 1, days(1, None));
+                Retained {
+                    milestone: *row.intervals().unwrap(),
+                    completed: Ok(row),
+                    read: Stamp::now(),
+                }
             }],
             ..deferred(key, vec![days(2, None)], true)
         }],
     };
-    let mut acquiring = span.begin(&WriteOwnership::default());
+    let mut acquiring = span.begin(&WriteOwnership::default()).unwrap();
     assert_eq!(acquiring.ready().len(), 1, "the write is ready at once");
     assert!(acquiring.next_read().is_none());
 }
