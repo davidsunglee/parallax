@@ -3,8 +3,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::db_error::DatabaseError;
-use crate::neutral_type::NeutralType;
 use crate::port::Release;
+use crate::value::NeutralType;
 
 /// Everything a port call can fail with.
 #[derive(Debug, Clone)]

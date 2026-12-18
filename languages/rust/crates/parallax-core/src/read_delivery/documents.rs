@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
+use crate::document_codec::{Document, FieldValue, UndeclaredKeys};
 use crate::document_codec::{Finding, PathStep};
 use crate::error::Error;
 use crate::model::{DocumentShape, EntityMetadata, FieldForm, FieldPosition, FieldShape};
-use crate::neutral_type::NeutralType;
 use crate::port::CellError;
-use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
+use crate::value::{NeutralType, Value};
 
 use super::StoredDataIssue;
 use super::rows::{FetchedRow, cell_refusal};

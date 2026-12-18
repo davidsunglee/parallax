@@ -1,9 +1,9 @@
 use super::{Continuation, ReadPlan};
 use crate::error::Error;
-use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
 use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate, Quantifier};
-use crate::value::{FetchedCell, Value};
+use crate::row::FetchedCell;
+use crate::value::{NeutralType, Value};
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,

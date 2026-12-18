@@ -1,6 +1,6 @@
 use super::{AttributeDeclaration, EntityDeclaration, PrimaryKeyGeneration};
-use crate::NeutralType;
 use crate::model::EntityIdentity;
+use crate::value::NeutralType;
 
 fn keyed(name: &'static str) -> EntityDeclaration {
     EntityDeclaration::new(EntityIdentity::new(None, name)).attributes([AttributeDeclaration::new(

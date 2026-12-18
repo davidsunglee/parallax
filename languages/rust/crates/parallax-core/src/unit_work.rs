@@ -2,6 +2,7 @@
 //! each keyed write passes at its verb, and the Write Plan a flush runs.
 
 mod acquisition;
+mod family_key;
 mod keyed;
 mod ownership;
 mod pending;
@@ -15,21 +16,24 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::concurrency::Concurrency;
+use crate::document_codec::FieldValue;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition, SequencedKey, Temporality};
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{ObjectStateKey, Shortfall};
 use crate::provenance::{AttemptId, InsertionAuthority, Origin, RootId, Stamp};
+use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
 use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
-use crate::value::{EntityRow, FamilyKey, FieldMask, FieldValue, ModelObjectKey, Value};
-use crate::value_types::{ConversionError, Timestamp};
+use crate::value::{ConversionError, Timestamp, Value};
 use crate::version::Version;
 use crate::wire::WireInput;
 
 pub(crate) use crate::temporal_write::TEMPORAL_CONFLICT;
 pub(crate) use acquisition::AcquisitionSpan;
+use family_key::FamilyKey;
 pub use keyed::{KeyedChange, judge_keyed};
 use keyed::{conditioned, family_judged, gate, keyed, pinned, writable};
 use ownership::{FlushContinuation, WriteOwnership};
@@ -169,7 +173,7 @@ pub enum WriteIntent<'p> {
 #[derive(Debug)]
 pub struct Opening {
     row: EntityRow,
-    written: FieldMask,
+    written: FieldSet,
     lineage: Option<NewLineage>,
 }
 
@@ -529,7 +533,7 @@ impl UnitOfWork {
             },
         );
         self.opened.insert(key.clone());
-        let family = key.family(entity);
+        let family = FamilyKey::of(&key, entity);
         let write = PendingWrite {
             key,
             kind: WriteKind::Insert,
@@ -787,7 +791,7 @@ impl UnitOfWork {
     /// write of that state stands in, or an acquisition proved it with no
     /// change in flight when its read was asked for and none taken since.
     pub(crate) fn buffer<'e>(&mut self, prepared: Prepared<'e>) -> Result<Buffered<'e>, Error> {
-        let family = prepared.write.key.family(prepared.entity);
+        let family = FamilyKey::of(&prepared.write.key, prepared.entity);
         let join = self.join(prepared.entity, &family, &prepared.write)?;
         let proved = prepared.proved_at.is_some() && prepared.proved_at == self.settled();
         if prepared.participates && !proved && !self.stands_in(&family, &prepared.write) {

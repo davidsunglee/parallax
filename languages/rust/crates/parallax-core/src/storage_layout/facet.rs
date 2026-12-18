@@ -11,9 +11,8 @@ use crate::model::{
     EntityId, EntityMetadata, FieldMetadata, FieldPosition, FieldShape, InheritanceMetadata,
     Multiplicity, Name, Shapes, TemporalDimension, ValueObjectId, ValueObjectMetadata,
 };
-use crate::neutral_type::NeutralType;
 use crate::relationship::Endpoints;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 /// A column's position in its table's [`Table::columns`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

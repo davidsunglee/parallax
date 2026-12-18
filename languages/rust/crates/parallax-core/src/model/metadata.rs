@@ -16,7 +16,7 @@ use super::issue::ModelLocation;
 use super::relationship::{Cardinality, NullPlacement, SortDirection};
 use super::temporal::{TemporalDimension, Temporality};
 use super::value_object::ValueObjectAttributeDeclaration;
-use crate::NeutralType;
+use crate::value::NeutralType;
 
 use stage::Stage;
 pub(crate) use stage::{Accepted, Candidate};

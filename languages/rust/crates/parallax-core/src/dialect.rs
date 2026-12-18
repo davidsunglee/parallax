@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
-use crate::neutral_type::NeutralType;
+use crate::value::NeutralType;
 
 /// One database's answers, declared by the adapter that executes its SQL.
 #[derive(Debug, PartialEq, Eq)]

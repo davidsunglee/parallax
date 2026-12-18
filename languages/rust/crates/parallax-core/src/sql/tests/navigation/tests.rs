@@ -3,13 +3,12 @@ use crate::model::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
     EntityReference, IndexDeclaration, PrimaryKeyGeneration, RelationshipDeclaration,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::ObjectQuery;
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::sql::tests::{binds, path, presence, quantified, sql, text};
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 const CUSTOMER: EntityIdentity = EntityIdentity::new(Some("sales"), "Customer");
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");

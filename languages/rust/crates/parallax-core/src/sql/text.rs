@@ -12,13 +12,12 @@ use crate::dialect::{Dialect, NullOrder};
 use crate::model::{
     DomainModel, EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::{FieldSortKey, TemporalSelections};
+use crate::value::{NeutralType, Value};
 
 use crate::document_codec::json_kind;
 use crate::inheritance::Placement;
 use crate::storage_layout::{Column, EntityMapping, FieldPlacement};
-use crate::value::Value;
 
 /// The marker opening a table alias where its table source introduces it.
 const SOURCE: char = '\u{1}';

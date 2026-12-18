@@ -555,22 +555,28 @@ fn a_planned_scope_owning_a_claimed_module_fails() {
 #[test]
 fn a_scope_owning_two_claimed_modules_fails() {
     let mut repository = Fixture::repository();
-    replace_once(&mut repository.page, "\"m-core\",", "");
-    replace_once(&mut repository.page, ", \"m-wire\"", "");
+    replace_once(
+        &mut repository.page,
+        "\"m-execution-authority\", \"m-execution-lifecycle\", ",
+        "",
+    );
 
     assert_eq!(
         repository.violations(),
         [
             Violation::SharedClaimedScope {
                 scope: scope("parallax_core"),
-                modules: vec!["m-core".to_owned(), "m-wire".to_owned()],
+                modules: vec![
+                    "m-execution-authority".to_owned(),
+                    "m-execution-lifecycle".to_owned(),
+                ],
             },
             Violation::ClaimedModuleOutsideChild {
-                module: "m-core".to_owned(),
+                module: "m-execution-authority".to_owned(),
                 scope: scope("parallax_core"),
             },
             Violation::ClaimedModuleOutsideChild {
-                module: "m-wire".to_owned(),
+                module: "m-execution-lifecycle".to_owned(),
                 scope: scope("parallax_core"),
             },
         ]

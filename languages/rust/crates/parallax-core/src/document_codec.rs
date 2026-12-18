@@ -6,27 +6,16 @@
 
 mod decode;
 mod encode;
+mod field_value;
 
 pub(crate) use decode::same_json;
+pub(crate) use field_value::UndeclaredKeys;
+pub use field_value::{Document, FieldValue};
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
-use crate::neutral_type::NeutralType;
-use crate::value::{Document, FieldValue, Inadmissible, UndeclaredKeys, Value};
+use crate::value::{Inadmissible, NeutralType, Value};
 use crate::wire::WireInput;
 use crate::wire::orders_as_text;
-
-/// Undeclared keys compare as persisted equality says: the same keys, each
-/// holding the same JSON value, numbers by their meaning and object members
-/// in any order.
-impl PartialEq for UndeclaredKeys {
-    fn eq(&self, other: &Self) -> bool {
-        self.entries().count() == other.entries().count()
-            && self
-                .entries()
-                .zip(other.entries())
-                .all(|((key, left), (other_key, right))| key == other_key && same_json(left, right))
-    }
-}
 
 /// One position of a stored document that contradicts its shape: what it
 /// was found to be, its path below the field the document fills, and the

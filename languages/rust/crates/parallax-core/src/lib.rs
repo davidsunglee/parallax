@@ -19,7 +19,7 @@ mod formation_profile;
 mod inheritance;
 mod model;
 mod navigate;
-mod neutral_type;
+mod object_key;
 mod object_query;
 mod pk_gen;
 mod planned_step;
@@ -29,6 +29,7 @@ mod provenance;
 mod read_delivery;
 mod read_planning;
 mod relationship;
+mod row;
 mod sql;
 mod storage_layout;
 mod temporal_read;
@@ -36,7 +37,6 @@ mod temporal_write;
 mod unit_work;
 mod value;
 mod value_object;
-mod value_types;
 mod version;
 mod wire;
 mod write_payload;
@@ -80,7 +80,7 @@ pub use unit_work::{
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};
 pub use db_error::{Category, DatabaseError, NativeFailure, PhysicalTable};
 pub use dialect::{Dialect, NativeErrorCode};
-pub use document_codec::PathStep;
+pub use document_codec::{Document, FieldValue, PathStep};
 pub use formation::ModelIssues;
 pub use formation_profile::form_model;
 pub use model::{
@@ -95,14 +95,15 @@ pub use model::{
     Temporality, ValueObjectAttributeDeclaration, ValueObjectAttributeMetadata,
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
-pub use neutral_type::{NeutralType, NumericParameters};
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
     DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, NativeCell, PortConnection,
     PortError, PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement,
     TaskId, TransactionEnd, TxnMode,
 };
-pub use value::{Document, EntityRow, FieldValue, RowValue, Value};
-pub use value_types::{ConversionError, Date, Numeric, Time, Timestamp, Uuid};
+pub use row::{EntityRow, RowValue};
+pub use value::{
+    ConversionError, Date, NeutralType, Numeric, NumericParameters, Time, Timestamp, Uuid, Value,
+};
 pub use version::Version;
 pub use wire::{Literal, LiteralNumber, LiteralRefusal, WireInput};

@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::neutral_type::NeutralType;
+use crate::value::NeutralType;
 use crate::value::Value;
 
 /// The version an explicitly versioned object's read observed, whatever the

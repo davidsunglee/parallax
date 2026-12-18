@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use super::declaration::Multiplicity;
 use super::identity::{Name, default_column};
-use crate::NeutralType;
+use crate::value::NeutralType;
 
 /// What a value object holds: its scalar attributes and the value objects
 /// nested inside it, each in declaration order.

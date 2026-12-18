@@ -19,8 +19,9 @@ use crate::object_query::{FieldSortKey, TemporalSelections};
 use crate::planned_step::{PlannedStep, StepKind};
 use crate::predicate::JoinedPredicate;
 use crate::read_planning::{ReadPlan, TreePositionFetch};
+use crate::row::{FetchedCell, FieldSet};
 pub(crate) use crate::storage_layout::MappedConcrete;
-use crate::value::{FetchedCell, FieldMask, Value};
+use crate::value::Value;
 pub(crate) use placeholder::{
     InputSupplier, Placeholder, ReadInput, ReadInputs, WindowBound, WriteInput, binds,
 };
@@ -47,7 +48,7 @@ pub(crate) enum StatementShape {
     /// Opens rows holding their keys and these fields.
     Insert {
         entity: EntityId,
-        stated: FieldMask,
+        stated: FieldSet,
         rows: Rows,
     },
     /// Assigns fields of the rows it addresses.
@@ -75,8 +76,8 @@ pub(crate) enum StatementShape {
 /// stored value, as a guard proves its row without changing it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Assigned {
-    Values(FieldMask),
-    Itself(FieldMask),
+    Values(FieldSet),
+    Itself(FieldSet),
 }
 
 /// The lock a read takes on the rows it selects.

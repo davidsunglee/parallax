@@ -16,7 +16,6 @@ use crate::database_binding::{Binding, ResolvedBinding, TemporalConstraintNames,
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, SequencedKey, Temporality};
-use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
     AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, NativeCell, PortConnection,
@@ -25,14 +24,14 @@ use crate::port::{
 use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
+use crate::row::EntityRow;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
     AcquisitionSpan, AuthoredFields, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
     WriteEvidence, WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
 };
-use crate::value::{EntityRow, Value};
-use crate::value_types::Timestamp;
+use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 use key_allocation::{Allocation, KeyAllocator};
 

@@ -7,7 +7,9 @@ use std::collections::VecDeque;
 
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata, FieldPosition};
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{ObjectStateKey, SettledWrite};
+use crate::row::EntityRow;
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals, uncovered,
 };
@@ -15,8 +17,7 @@ use crate::temporal_write::{
     CoverageTransform, ExpansionRole, NewLineage, PendingOpening, Predecessor, PredecessorState,
     TemporalWrite, expand,
 };
-use crate::value::{EntityRow, ModelObjectKey};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 
 use super::ownership::WriteOwnership;
 use super::planning::{SettledUnit, UnitStatements, WriteGroup};

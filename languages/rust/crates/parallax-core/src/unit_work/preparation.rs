@@ -1,15 +1,17 @@
 //! Preparation: judging the fields a write states into the managed row it
 //! carries, names before values.
 
+use crate::document_codec::FieldValue;
 use crate::document_codec::{PlacedInput, Refusal, RefusalKind, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{
     AttributeMetadata, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
     Multiplicity,
 };
+use crate::object_key::ModelObjectKey;
+use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::is_endpoint;
-use crate::value::{EntityRow, FieldMask, FieldValue, Inadmissible, ModelObjectKey, Value};
-use crate::value_types::ConversionError;
+use crate::value::{ConversionError, Inadmissible, Value};
 use crate::version::Version;
 use crate::wire::WireInput;
 
@@ -56,7 +58,7 @@ enum Ingress {
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
     payload: AuthoredFields,
-) -> Result<(EntityRow, FieldMask), Error> {
+) -> Result<(EntityRow, FieldSet), Error> {
     let stated = by_field(entity, stated(entity, payload, |_| Ok(()))?);
     let opened = entity
         .fields()

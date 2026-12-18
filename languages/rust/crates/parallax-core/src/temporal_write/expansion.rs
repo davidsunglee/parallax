@@ -4,13 +4,14 @@
 
 use crate::error::{Error, ErrorKind, TemporalConflict};
 use crate::model::{EntityMetadata, FieldPosition, TemporalDimension};
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{
     Derivation, MilestoneStep, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite,
     Shortfall, WriteEffects,
 };
+use crate::row::EntityRow;
 use crate::temporal_read::{TemporalBound, TemporalInterval, TemporalIntervals, axis_fields};
-use crate::value::{EntityRow, ModelObjectKey};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 
 use super::NewLineage;
 use super::merging::{Produced, runs};

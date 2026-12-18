@@ -10,9 +10,8 @@ use crate::database_binding::{ResolvedBinding, ResolvedSequence};
 use crate::dialect::Dialect;
 use crate::error::{Error, ErrorKind};
 use crate::model::{KeySequence, SequencedKey};
-use crate::neutral_type::NeutralType;
 use crate::port::{Bind, ResultSet, Statement};
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 /// What one key is allocated from: a logical allocator's physical sequence,
 /// under the declaration's batch size and increment size, for a key of one

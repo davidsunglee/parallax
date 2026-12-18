@@ -7,18 +7,18 @@ use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
     PrimaryKeyGeneration, Temporality,
 };
-use crate::neutral_type::NeutralType;
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{Derivation, ObjectStateKey, Shortfall, StepKind, WriteEffects};
 use crate::provenance::AttemptId;
 use crate::provenance::Stamp;
+use crate::row::EntityRow;
 use crate::temporal_read::{
     CoverageReadKey, CoverageTerm, TemporalBound, TemporalInterval, TemporalIntervals,
 };
 use crate::temporal_write::{CoverageTransform, SegmentEffect};
 use crate::unit_work::ownership::WriteOwnership;
 use crate::unit_work::{Anchor, Condition, Retained, UnitOfWork, WriteOrderRules};
-use crate::value::{EntityRow, ModelObjectKey, Value};
-use crate::value_types::Timestamp;
+use crate::value::{NeutralType, Timestamp, Value};
 
 const PRICE: EntityIdentity = EntityIdentity::new(None, "Price");
 const RATE: EntityIdentity = EntityIdentity::new(None, "Rate");

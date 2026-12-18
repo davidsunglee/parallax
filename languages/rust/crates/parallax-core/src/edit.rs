@@ -1,7 +1,7 @@
 //! Edits: a write of an edited object states exactly the fields assigned
 //! along its derivation, and leaves every other field as stored.
 
-use crate::value::EntityRow;
+use crate::row::EntityRow;
 
 /// Folds the edit `over` into the write `under` it follows: the write then
 /// states every field either states, holding `over`'s value where both do.

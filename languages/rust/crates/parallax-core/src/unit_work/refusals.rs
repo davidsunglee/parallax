@@ -3,9 +3,9 @@
 
 use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::model::EntityMetadata;
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{PlannedStep, Shortfall};
-use crate::value::ModelObjectKey;
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 use crate::version::Version;
 
 /// The refusal of a write of the object `key`, of `entity`, that a pending

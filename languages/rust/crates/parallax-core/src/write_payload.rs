@@ -4,8 +4,9 @@
 
 use crate::model::{EntityMetadata, FieldPosition};
 use crate::planned_step::PlannedStep;
+use crate::row::RowValue;
 use crate::temporal_read::TemporalBound;
-use crate::value::{RowValue, Value};
+use crate::value::Value;
 
 /// The value `step` holds for `field`: its key's, for a key field, and
 /// the one it states for any other.

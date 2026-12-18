@@ -5,15 +5,16 @@
 
 use std::sync::Arc;
 
+use crate::document_codec::FieldValue;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::port::{CellError, PortError, ResultSetRow};
+use crate::row::{EntityRow, FetchedCell};
 use crate::sql::MappedConcrete;
 use crate::temporal_read::{
     self, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin, is_endpoint,
 };
-use crate::value::{EntityRow, FetchedCell, FieldValue, Value};
-use crate::value_types::ConversionError;
+use crate::value::{ConversionError, Value};
 use crate::version::Version;
 
 use super::classification::{InvalidCell, ObjectKey, Revision};

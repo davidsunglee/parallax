@@ -1,8 +1,7 @@
 use super::ordinal_counts;
-use crate::neutral_type::NeutralType;
 use crate::port::{CellError, NativeCell, ResultSet, ResultSetRow};
 use crate::temporal_read::TemporalBound;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 struct Returned(Vec<Row>);
 

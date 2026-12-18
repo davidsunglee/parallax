@@ -4,15 +4,16 @@
 use crate::edit::follow;
 use crate::error::Error;
 use crate::model::FieldPosition;
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::ObjectStateKey;
 use crate::provenance::Stamp;
+use crate::row::EntityRow;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::temporal_write::{CoverageTransform, NewLineage};
-use crate::value::{EntityRow, FamilyKey, ModelObjectKey};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 
 use super::write_order::{WriteActions, WritePositions};
-use super::{UnitOfWork, WriteAuthority, WriteOrderRules};
+use super::{FamilyKey, UnitOfWork, WriteAuthority, WriteOrderRules};
 
 /// What a buffered write does to its object's row, which decides the
 /// batches it can join.

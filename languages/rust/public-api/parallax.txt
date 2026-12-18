@@ -119,10 +119,10 @@ pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> wher
 pub fn S::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
 pub fn S::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 pub trait parallax::prelude::StatedTargets: parallax::ConcreteEntity
-pub fn parallax::prelude::StatedTargets::if_tx_start(Self::Key, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
+pub fn parallax::prelude::StatedTargets::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn parallax::prelude::StatedTargets::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 impl<T: parallax::ConcreteEntity> parallax::StatedTargets for T
-pub fn T::if_tx_start(Self::Key, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
+pub fn T::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 pub trait parallax::prelude::ValueObject: core::marker::Sized + 'static
 pub type parallax::prelude::ValueObject::Fields<S>: Tokens
@@ -202,7 +202,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::Ready
 impl core::panic::unwind_safe::UnwindSafe for parallax::Ready
 pub enum parallax::Wire
 impl parallax::Wire
-pub fn parallax::Wire::if_tx_start(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<parallax::Wire>
+pub fn parallax::Wire::if_tx_start(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<parallax::Wire>
 pub fn parallax::Wire::if_version(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::version::Version) -> parallax::StatedTarget<parallax::Wire>
 impl parallax::Wire
 pub fn parallax::Wire::query(impl core::convert::Into<alloc::string::String>) -> parallax::WireQuery
@@ -216,7 +216,7 @@ pub fn parallax::Wire::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::R
 impl core::marker::Copy for parallax::Wire
 impl parallax::Representation for parallax::Wire
 pub type parallax::Wire::Draft = parallax::WireDraft
-pub type parallax::Wire::Row = parallax_core::value::EntityRow
+pub type parallax::Wire::Row = parallax_core::row::EntityRow
 impl core::marker::Forget for parallax::Wire
 impl core::marker::Freeze for parallax::Wire
 impl core::marker::Move for parallax::Wire
@@ -255,12 +255,12 @@ impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireField<'w>
 impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireField<'w>
 pub struct parallax::Amend<'t, R: parallax::Representation, S>
 impl parallax::Amend<'_, parallax::Wire>
-pub fn parallax::Amend<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
-pub fn parallax::Amend<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Amend<'_, parallax::Wire>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Amend<'_, parallax::Wire>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::Entity> parallax::Amend<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Amend<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> parallax::Amend<'t, T>
+pub fn parallax::Amend<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Amend<'t, T>
 impl<T: parallax::Entity> parallax::Amend<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Amend<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Amend<'_, T>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Amend<'t, R>
 pub type parallax::Amend<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Amend<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
@@ -274,7 +274,7 @@ impl<'t, R, S> core::marker::Unpin for parallax::Amend<'t, R, S> where <R as par
 impl<'t, R, S> core::marker::UnsafeUnpin for parallax::Amend<'t, R, S> where <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
 impl<'t, R, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Amend<'t, R, S>
 impl<'t, R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Amend<'t, R, S>
-pub struct parallax::AsOf(pub parallax_core::value_types::timestamp::Timestamp)
+pub struct parallax::AsOf(pub parallax_core::value::scalar::timestamp::Timestamp)
 impl core::clone::Clone for parallax::AsOf
 pub fn parallax::AsOf::clone(&self) -> Self
 impl core::cmp::Eq for parallax::AsOf
@@ -662,12 +662,12 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::Inner
 impl core::panic::unwind_safe::UnwindSafe for parallax::Inner
 pub struct parallax::Insert<'t, P, S>
 impl parallax::Insert<'_, parallax::WireRow, parallax::Ready>
-pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
-pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::ConcreteEntity> parallax::Insert<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::Ready>
+pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::Ready>
 impl<T: parallax::ConcreteEntity> parallax::Insert<'_, T, parallax::Ready> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Insert<'_, T, parallax::Ready>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, T, parallax::Ready>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, P: parallax::InsertPayload + 't> core::future::into_future::IntoFuture for parallax::Insert<'t, P, parallax::Ready>
 pub type parallax::Insert<'t, P, parallax::Ready>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Insert<'t, P, parallax::Ready>::Output = core::result::Result<parallax::Inserted<<P as parallax::InsertPayload>::Target>, parallax_core::error::Error>
@@ -751,9 +751,9 @@ pub fn parallax::Node<T>::variant(&self) -> <T as parallax::AbstractEntity>::Var
 impl<T: parallax::Entity> parallax::Node<T>
 pub fn parallax::Node<T>::temporal_pin(&self) -> parallax_core::temporal_read::TemporalPin where <T as parallax::Entity>::FrameworkOwned: Temporal
 pub fn parallax::Node<T>::tx_end(&self) -> parallax_core::temporal_read::TemporalBound where <T as parallax::Entity>::FrameworkOwned: Temporal
-pub fn parallax::Node<T>::tx_start(&self) -> parallax_core::value_types::timestamp::Timestamp where <T as parallax::Entity>::FrameworkOwned: Temporal
+pub fn parallax::Node<T>::tx_start(&self) -> parallax_core::value::scalar::timestamp::Timestamp where <T as parallax::Entity>::FrameworkOwned: Temporal
 pub fn parallax::Node<T>::valid_end(&self) -> parallax_core::temporal_read::TemporalBound where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Node<T>::valid_start(&self) -> parallax_core::value_types::timestamp::Timestamp where <T as parallax::Entity>::FrameworkOwned: Bitemporal
+pub fn parallax::Node<T>::valid_start(&self) -> parallax_core::value::scalar::timestamp::Timestamp where <T as parallax::Entity>::FrameworkOwned: Bitemporal
 pub fn parallax::Node<T>::version(&self) -> parallax_core::version::Version where <T as parallax::Entity>::FrameworkOwned: Versioned
 pub fn parallax::Node<T>::view<P: Accessed>(&self, impl core::ops::function::FnOnce(&<T as parallax::Entity>::Paths) -> P) -> core::result::Result<<P as >::Loaded, parallax::Unloaded>
 impl<R: parallax::Representation> core::clone::Clone for parallax::Node<R>
@@ -931,12 +931,12 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::RegistrationIssue
 impl core::panic::unwind_safe::UnwindSafe for parallax::RegistrationIssue
 pub struct parallax::Replace<'t, R: parallax::Representation, S>
 impl parallax::Replace<'_, parallax::Wire>
-pub fn parallax::Replace<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
-pub fn parallax::Replace<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Replace<'_, parallax::Wire>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Replace<'_, parallax::Wire>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::Entity> parallax::Replace<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Replace<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> parallax::Replace<'t, T>
+pub fn parallax::Replace<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Replace<'t, T>
 impl<T: parallax::Entity> parallax::Replace<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Replace<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Replace<'_, T>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Replace<'t, R>
 pub type parallax::Replace<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Replace<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
@@ -1102,12 +1102,12 @@ impl<R, S> core::panic::unwind_safe::RefUnwindSafe for parallax::StatedTarget<R,
 impl<R, S> core::panic::unwind_safe::UnwindSafe for parallax::StatedTarget<R, S>
 pub struct parallax::Terminate<'t, R: parallax::Representation, S>
 impl parallax::Terminate<'_, parallax::Wire>
-pub fn parallax::Terminate<'_, parallax::Wire>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
-pub fn parallax::Terminate<'_, parallax::Wire>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Terminate<'_, parallax::Wire>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Terminate<'_, parallax::Wire>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::Entity> parallax::Terminate<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Terminate<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value_types::timestamp::Timestamp) -> parallax::Terminate<'t, T>
+pub fn parallax::Terminate<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Terminate<'t, T>
 impl<T: parallax::Entity> parallax::Terminate<'_, T> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
-pub fn parallax::Terminate<'_, T>::until(self, parallax_core::value_types::timestamp::Timestamp) -> Self
+pub fn parallax::Terminate<'_, T>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, R: parallax::Representation> core::future::into_future::IntoFuture for parallax::Terminate<'t, R>
 pub type parallax::Terminate<'t, R>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<(), parallax_core::error::Error>> + core::marker::Send + 't)>>
 pub type parallax::Terminate<'t, R>::Output = core::result::Result<(), parallax_core::error::Error>
@@ -1475,11 +1475,11 @@ impl parallax::FieldType for alloc::vec::Vec<i64>
 impl parallax::FieldType for alloc::vec::Vec<jiff::civil::date::Date>
 impl parallax::FieldType for alloc::vec::Vec<jiff::civil::time::Time>
 impl parallax::FieldType for alloc::vec::Vec<jiff::timestamp::Timestamp>
-impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::date::Date>
-impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::numeric::Numeric>
-impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::time::Time>
-impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::timestamp::Timestamp>
-impl parallax::FieldType for alloc::vec::Vec<parallax_core::value_types::uuid::Uuid>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value::scalar::date::Date>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value::scalar::numeric::Numeric>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value::scalar::time::Time>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value::scalar::timestamp::Timestamp>
+impl parallax::FieldType for alloc::vec::Vec<parallax_core::value::scalar::uuid::Uuid>
 impl parallax::FieldType for alloc::vec::Vec<rust_decimal::decimal::Decimal>
 impl parallax::FieldType for alloc::vec::Vec<u8>
 impl parallax::FieldType for alloc::vec::Vec<uuid::Uuid>
@@ -1494,11 +1494,11 @@ impl parallax::FieldType for core::option::Option<i64>
 impl parallax::FieldType for core::option::Option<jiff::civil::date::Date>
 impl parallax::FieldType for core::option::Option<jiff::civil::time::Time>
 impl parallax::FieldType for core::option::Option<jiff::timestamp::Timestamp>
-impl parallax::FieldType for core::option::Option<parallax_core::value_types::date::Date>
-impl parallax::FieldType for core::option::Option<parallax_core::value_types::numeric::Numeric>
-impl parallax::FieldType for core::option::Option<parallax_core::value_types::time::Time>
-impl parallax::FieldType for core::option::Option<parallax_core::value_types::timestamp::Timestamp>
-impl parallax::FieldType for core::option::Option<parallax_core::value_types::uuid::Uuid>
+impl parallax::FieldType for core::option::Option<parallax_core::value::scalar::date::Date>
+impl parallax::FieldType for core::option::Option<parallax_core::value::scalar::numeric::Numeric>
+impl parallax::FieldType for core::option::Option<parallax_core::value::scalar::time::Time>
+impl parallax::FieldType for core::option::Option<parallax_core::value::scalar::timestamp::Timestamp>
+impl parallax::FieldType for core::option::Option<parallax_core::value::scalar::uuid::Uuid>
 impl parallax::FieldType for core::option::Option<rust_decimal::decimal::Decimal>
 impl parallax::FieldType for core::option::Option<uuid::Uuid>
 impl parallax::FieldType for f32
@@ -1508,11 +1508,11 @@ impl parallax::FieldType for i64
 impl parallax::FieldType for jiff::civil::date::Date
 impl parallax::FieldType for jiff::civil::time::Time
 impl parallax::FieldType for jiff::timestamp::Timestamp
-impl parallax::FieldType for parallax_core::value_types::date::Date
-impl parallax::FieldType for parallax_core::value_types::numeric::Numeric
-impl parallax::FieldType for parallax_core::value_types::time::Time
-impl parallax::FieldType for parallax_core::value_types::timestamp::Timestamp
-impl parallax::FieldType for parallax_core::value_types::uuid::Uuid
+impl parallax::FieldType for parallax_core::value::scalar::date::Date
+impl parallax::FieldType for parallax_core::value::scalar::numeric::Numeric
+impl parallax::FieldType for parallax_core::value::scalar::time::Time
+impl parallax::FieldType for parallax_core::value::scalar::timestamp::Timestamp
+impl parallax::FieldType for parallax_core::value::scalar::uuid::Uuid
 impl parallax::FieldType for rust_decimal::decimal::Decimal
 impl parallax::FieldType for uuid::Uuid
 impl<T: parallax::ValueObject> parallax::FieldType for T
@@ -1572,7 +1572,7 @@ pub type parallax::Representation::Draft: core::default::Default + core::marker:
 pub type parallax::Representation::Row: core::marker::Send + core::marker::Sync + 'static
 impl parallax::Representation for parallax::Wire
 pub type parallax::Wire::Draft = parallax::WireDraft
-pub type parallax::Wire::Row = parallax_core::value::EntityRow
+pub type parallax::Wire::Row = parallax_core::row::EntityRow
 impl<T: parallax::Entity> parallax::Representation for T
 pub type T::Draft = <T as parallax::Entity>::Draft
 pub type T::Row = T
@@ -1580,13 +1580,13 @@ pub trait parallax::RootModel: parallax::database::sealed::Sealed
 impl parallax::RootModel for parallax::TypedModel
 impl parallax::RootModel for parallax_core::model::domain_model::DomainModel
 pub trait parallax::StatedTargets: parallax::ConcreteEntity
-pub fn parallax::StatedTargets::if_tx_start(Self::Key, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
+pub fn parallax::StatedTargets::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn parallax::StatedTargets::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 impl<T: parallax::ConcreteEntity> parallax::StatedTargets for T
-pub fn T::if_tx_start(Self::Key, parallax_core::value_types::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
+pub fn T::if_tx_start(Self::Key, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<Self, <Self::FrameworkOwned as FrameworkOwned>::ValidFromState> where Self::FrameworkOwned: Temporal, Self::Key: parallax::field_type::KeyFieldType
 pub fn T::if_version(Self::Key, parallax_core::version::Version) -> parallax::StatedTarget<Self> where Self::FrameworkOwned: Versioned, Self::Key: parallax::field_type::KeyFieldType
 pub trait parallax::TemporalSelection: parallax::read::temporal_selection::Sealed
-impl parallax::TemporalSelection for core::ops::range::Range<parallax_core::value_types::timestamp::Timestamp>
+impl parallax::TemporalSelection for core::ops::range::Range<parallax_core::value::scalar::timestamp::Timestamp>
 impl parallax::TemporalSelection for parallax::AsOf
 impl parallax::TemporalSelection for parallax::History
 impl parallax::TemporalSelection for parallax::Latest

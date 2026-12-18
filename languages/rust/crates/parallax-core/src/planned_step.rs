@@ -6,9 +6,10 @@
 use std::ops::Range;
 
 use crate::model::{EntityId, FieldPosition};
+use crate::object_key::ModelObjectKey;
+use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::{TemporalBound, TemporalEdge, TemporalInterval, TemporalIntervals};
-use crate::value::{EntityRow, FieldMask, ModelObjectKey};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 use crate::version::Version;
 
 /// One observed state of an object: its key, and the version a read of a
@@ -242,7 +243,7 @@ pub(crate) struct EffectShape<'s> {
     /// row's advanced version among them, a close's Transaction-Time end,
     /// a guard's Transaction-Time start, and none for a deletion or a
     /// removal.
-    pub(crate) stated: &'s FieldMask,
+    pub(crate) stated: &'s FieldSet,
     /// The field a gated step compares: the version field, or a
     /// milestone's Transaction-Time start.
     pub(crate) gate: Option<FieldPosition>,
@@ -274,7 +275,7 @@ pub(crate) struct PlannedStep {
     /// The fields the step's statement writes beside its key: an
     /// insert's opened fields, an update's or a revision's assignments, a
     /// close's Transaction-Time end and a guard's Transaction-Time start.
-    stated: FieldMask,
+    stated: FieldSet,
     /// Each stated field's value: an opened milestone's endpoints and a
     /// close's Transaction-Time end in its intervals.
     row: EntityRow,
@@ -329,7 +330,7 @@ impl PlannedStep {
             key,
             kind: StepKind::Delete,
             gate,
-            stated: FieldMask::default(),
+            stated: FieldSet::default(),
             row: EntityRow::default(),
             starting: starting.map(StartingState::Version),
             on_shortfall,
@@ -384,7 +385,7 @@ impl PlannedStep {
     pub(crate) fn removal(target: MilestoneStep) -> Self {
         target.step(
             StepKind::TemporalRemoval,
-            FieldMask::default(),
+            FieldSet::default(),
             EntityRow::default(),
         )
     }
@@ -463,7 +464,7 @@ impl MilestoneStep {
     /// A step whose row carries the intervals it leaves the milestone at:
     /// `row`'s, or the starting ones where it moves no endpoint. Their
     /// Valid-Time end, which no step moves, is the one the address compares.
-    fn step(self, kind: StepKind, stated: FieldMask, row: EntityRow) -> PlannedStep {
+    fn step(self, kind: StepKind, stated: FieldSet, row: EntityRow) -> PlannedStep {
         let intervals = row.intervals().copied().unwrap_or(self.starting);
         PlannedStep {
             key: self.key,

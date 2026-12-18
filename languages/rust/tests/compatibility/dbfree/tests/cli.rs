@@ -99,6 +99,7 @@ fn describe_reports_the_effective_claim() {
         [
             "m-auto-retry",
             "m-concurrency",
+            "m-core",
             "m-database-binding",
             "m-db-error",
             "m-read-planning",

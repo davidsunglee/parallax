@@ -10,7 +10,7 @@ mod transform;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, Temporality};
 use crate::temporal_read::{TemporalBound, TemporalInterval};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 
 pub(crate) use expansion::{
     ExpansionRole, PendingOpening, Predecessor, PredecessorState, TEMPORAL_CONFLICT, TemporalWrite,

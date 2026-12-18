@@ -3,13 +3,13 @@ use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, NullPlacement, PrimaryKeyGeneration,
     SortDirection,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Path, Predicate};
 use crate::read_planning::{Continuation, ReadPlan};
+use crate::row::FetchedCell;
 use crate::sql::tests::{SALES, binds, id_is, locked, model, planned, rendered, sort, sql};
-use crate::value::{FetchedCell, Value};
+use crate::value::{NeutralType, Value};
 
 #[test]
 fn a_null_placement_orders_a_nullable_field_alone_and_the_cap_binds_last() {

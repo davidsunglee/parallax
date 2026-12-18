@@ -12,12 +12,11 @@ use crate::model::{
     PrimaryKeyGeneration, SortDirection, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
     ValueObjectOccurrence, ValueObjectSource,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
 
