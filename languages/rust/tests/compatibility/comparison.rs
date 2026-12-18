@@ -28,10 +28,27 @@ pub fn canonical(value: &JsonValue) -> JsonValue {
 
 /// The integer `float` is, where it is one other than negative zero: its
 /// spelling, the shortest of its binary64 or the number written where that
-/// binary64 could misread it, spells an integer.
+/// binary64 could misread it, read exactly as a decimal is an integer.
 fn integral(float: &Float) -> Option<i64> {
-    let integer: i64 = float.to_string().parse().ok()?;
-    (integer != 0 || float.to_f64().is_sign_positive()).then_some(integer)
+    let spelling = float.to_string();
+    let (negative, unsigned) = spelling
+        .strip_prefix('-')
+        .map_or((false, spelling.as_str()), |unsigned| (true, unsigned));
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    if significant.trim_start_matches('0').is_empty() {
+        return (!negative).then_some(0);
+    }
+    let count = |text: &str| i64::try_from(text.len()).ok();
+    let scale =
+        exponent.parse::<i64>().ok()? - count(fraction)? + count(&digits)? - count(significant)?;
+    let magnitude = significant
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(10_i128.checked_pow(u32::try_from(scale).ok()?)?)?;
+    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
 pub fn rejection(value: &JsonValue) -> Option<(&'static str, JsonValue)> {
