@@ -7,7 +7,7 @@
 //! It holds the rows a case's `given` state and its earlier writes leave,
 //! and answers a read only with the rows a lane asked it to, since nothing
 //! here evaluates SQL. A statement's affected-row count is the number of
-//! rows it carries: the length of its array binds, or one. A write answering
+//! rows it carries over its array binds, or one. A write answering
 //! rows is a grouped effect, which answers the ordinal of each row it
 //! carries.
 
@@ -19,7 +19,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use parallax::{EntityMetadata, NeutralType, Value};
+use parallax_yaml_json::to_json;
 
+use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
     Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, NativeCell, PortConnection, PortError,
@@ -27,7 +29,7 @@ use parallax_core::{
     TxnMode,
 };
 
-/// One row a case states: each attribute's cell by its name.
+/// One row a case states: each field's cell by its name.
 pub(crate) type Row = Vec<(String, Cell)>;
 
 /// What the stand-in holds: each entity's rows, and the result sets queued
@@ -80,10 +82,11 @@ impl Standin {
     }
 
     /// Queues, as the next read's result, the rows of `entity` whose `key`
-    /// is one of `keys`, each in the order the entity declares its
-    /// attributes, which a find selects them in.
+    /// is one of `keys`, each laid out as a find of the entity selects its
+    /// stored columns.
     pub(crate) fn answer(&self, entity: EntityMetadata<'_>, key: &str, keys: &[Value]) {
         let name = entity.identity().to_string();
+        let selected: Vec<_> = entity.concretes().collect();
         let rows = self
             .tables
             .lock()
@@ -95,18 +98,17 @@ impl Standin {
                     .filter(|row| {
                         value(row, key).is_some_and(|held| match held {
                             Cell::Value(held) => keys.contains(held),
-                            Cell::End(_) => false,
+                            Cell::End(_) | Cell::Document(_) => false,
                         })
                     })
                     .map(|row| {
-                        entity
-                            .attributes()
-                            .map(|attribute| {
-                                value(row, attribute.name())
-                                    .cloned()
-                                    .unwrap_or(Cell::Value(Value::Null))
-                            })
-                            .collect()
+                        let stored = fixtures::columns(entity, row);
+                        entity.read_cells(&selected, entity, |column| {
+                            stored
+                                .iter()
+                                .find(|(held, _)| held.name() == column.name())
+                                .map_or(Cell::Value(Value::Null), |(_, cell)| cell.clone())
+                        })
                     })
                     .collect()
             });
@@ -136,19 +138,25 @@ fn value<'r>(row: &'r [(String, Cell)], name: &str) -> Option<&'r Cell> {
         .map(|(_, value)| value)
 }
 
-/// How many rows `statement` carries: the length of its array binds, or
-/// one.
+/// How many rows `statement` carries: one, or, where it spreads its rows
+/// over arrays it unnests or matches with `any`, the length of its last
+/// array bind. An array binding before them, such as the keys a document
+/// merge removes, carries no row.
 fn carried(statement: &Statement) -> usize {
+    let spread = ["unnest(", "any("]
+        .iter()
+        .any(|form| statement.sql().contains(form));
     statement
         .binds()
         .iter()
-        .filter_map(|bind| match bind {
+        .rev()
+        .filter(|_| spread)
+        .find_map(|bind| match bind {
             Bind::Array(_, values) => Some(values.len()),
             Bind::TemporalBounds(bounds) => Some(bounds.len()),
             Bind::JsonArray(texts) => Some(texts.len()),
             Bind::Scalar(_) | Bind::TemporalBound(_) | Bind::Native(_) | Bind::Json(_) => None,
         })
-        .max()
         .unwrap_or(1)
 }
 
@@ -216,7 +224,7 @@ impl PortConnection for StandinConnection {
                 .collect()
         };
         let rows: Box<dyn ResultSet> =
-            Box::new(Answered(rows.into_iter().map(AnsweredRow).collect()));
+            Box::new(Answered(rows.into_iter().map(AnsweredRow::new).collect()));
         Box::pin(async move { Ok(rows) })
     }
 
@@ -246,11 +254,29 @@ impl ResultSet for Answered {
     }
 }
 
-struct AnsweredRow(Vec<Cell>);
+/// A row's cells, with each stored document's JSON text beside it.
+struct AnsweredRow(Vec<(Cell, Option<String>)>);
 
 impl AnsweredRow {
+    fn new(cells: Vec<Cell>) -> Self {
+        Self(
+            cells
+                .into_iter()
+                .map(|cell| {
+                    let text = match &cell {
+                        Cell::Document(document) => to_json(document)
+                            .ok()
+                            .map(|text| text.trim_end().to_owned()),
+                        Cell::Value(_) | Cell::End(_) => None,
+                    };
+                    (cell, text)
+                })
+                .collect(),
+        )
+    }
+
     fn cell(&self, column: usize, neutral_type: NeutralType) -> Result<&Cell, CellError> {
-        self.0.get(column).ok_or_else(|| {
+        self.0.get(column).map(|(cell, _)| cell).ok_or_else(|| {
             CellError::new(column, neutral_type, "the stand-in answered no such column")
         })
     }
@@ -272,6 +298,11 @@ impl ResultSetRow for AnsweredRow {
                 neutral_type,
                 "the stand-in holds an open axis end, which is no instant",
             )),
+            Cell::Document(_) => Err(CellError::new(
+                column,
+                neutral_type,
+                "the stand-in holds a document, which is no scalar",
+            )),
         }
     }
 
@@ -280,7 +311,7 @@ impl ResultSetRow for AnsweredRow {
             Cell::End(end) => Ok(Some(*end)),
             Cell::Value(Value::Timestamp(instant)) => Ok(Some(TemporalBound::At(*instant))),
             Cell::Value(Value::Null) => Ok(None),
-            Cell::Value(_) => Err(CellError::new(
+            Cell::Value(_) | Cell::Document(_) => Err(CellError::new(
                 column,
                 NeutralType::Timestamp,
                 "the stand-in answered no axis end",
@@ -289,11 +320,15 @@ impl ResultSetRow for AnsweredRow {
     }
 
     fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
-        Err(CellError::new(
-            column,
-            NeutralType::String,
-            "the stand-in answers no document",
-        ))
+        match self.0.get(column) {
+            Some((Cell::Value(Value::Null), _)) => Ok(None),
+            Some((Cell::Document(_), Some(text))) => Ok(Some(text)),
+            _ => Err(CellError::new(
+                column,
+                NeutralType::String,
+                "the stand-in answered no document here",
+            )),
+        }
     }
 
     fn native(&self, _: usize) -> Option<NativeCell> {

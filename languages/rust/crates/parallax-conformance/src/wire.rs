@@ -2,8 +2,8 @@
 //! connection, each through core's one Wire codec.
 
 use parallax::{AttributeMetadata, EntityMetadata, NeutralType, Value};
-use parallax_core::{Literal, TemporalBound};
-use parallax_yaml_json::{Integer, JsonValue, to_value};
+use parallax_core::{Literal, TemporalBound, WireInput};
+use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 
 /// The canonical literal of `value`, through its one `Serialize`.
 #[expect(
@@ -26,12 +26,14 @@ pub(crate) fn bound(bound: TemporalBound) -> JsonValue {
 /// How a case spells an open axis end.
 const INFINITY: &str = "infinity";
 
-/// One cell of a row a case states or a store holds: an ordinary value, or
-/// an axis end, which may be open and so is no ordinary value.
+/// One cell of a row a case states or a store holds: an ordinary value, an
+/// axis end, which may be open and so is no ordinary value, or the raw
+/// stored data of a value object, a collection or a shared document.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Cell {
     Value(Value),
     End(TemporalBound),
+    Document(JsonValue),
 }
 
 impl From<Value> for Cell {
@@ -46,7 +48,29 @@ impl Cell {
         match self {
             Self::Value(value) => literal(value),
             Self::End(end) => bound(*end),
+            Self::Document(document) => document.clone(),
         }
+    }
+}
+
+/// The literal a case would author for the Wire input `input`: a value's
+/// canonical literal, a list's items and a value object's fields by name.
+#[expect(
+    clippy::expect_used,
+    reason = "a value object's input is read from a mapping, whose keys are distinct"
+)]
+pub(crate) fn input_literal(input: &WireInput) -> JsonValue {
+    match input {
+        WireInput::Value(value) => literal(value),
+        WireInput::List(items) => JsonValue::Sequence(items.iter().map(input_literal).collect()),
+        WireInput::ValueObject(fields) => JsonValue::Mapping(
+            Mapping::from_entries(
+                fields
+                    .iter()
+                    .map(|(name, input)| (name.clone(), input_literal(input))),
+            )
+            .expect("a value object's input names each field once"),
+        ),
     }
 }
 

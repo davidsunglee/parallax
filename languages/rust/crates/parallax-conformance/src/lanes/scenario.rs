@@ -14,11 +14,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use parallax::{
-    ColumnType, DomainModel, Node, ScopedDatabase, Timestamp, TxnContext, Value, Wire, WireQuery,
+    DomainModel, EntityMetadata, Node, ScopedDatabase, Timestamp, TxnContext, Value, Wire,
+    WireQuery,
 };
+use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use super::fixtures;
 use super::options::optimistic_retries;
 use super::reads::{Delivered, Delivery};
 use super::recording::Purpose;
@@ -28,6 +31,7 @@ use crate::corpus::{self, Unassembled};
 use crate::wire;
 
 /// What a step asks of its transaction.
+#[derive(Clone)]
 enum Command {
     Find(String, Box<WireQuery>, Delivery),
     Write(Vec<Write>),
@@ -77,9 +81,9 @@ enum Unfinished {
     },
     /// A step met a failure the case declares nowhere.
     Broken,
-    /// The retry loop ran the group's work again after its last step had
-    /// run, which a case grading the group's fate resolves no bound for.
-    Replayed,
+    /// A replay of the group's steps met a failure its first attempt did
+    /// not.
+    Diverged(String),
 }
 
 impl From<parallax::Error> for Unfinished {
@@ -92,7 +96,7 @@ impl parallax::TransactionError for Unfinished {
     fn parallax_error(&self) -> Option<&parallax::Error> {
         match self {
             Self::Failed { error, .. } => Some(error),
-            Self::Abandoned | Self::Broken | Self::Replayed => None,
+            Self::Abandoned | Self::Broken | Self::Diverged(_) => None,
         }
     }
 }
@@ -143,6 +147,9 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     let mut step_graphs = Vec::new();
     let mut errors = Vec::new();
     let mut published: Vec<Published> = Vec::new();
+    // The rows each step's value publishes: a read's, and the copy a
+    // `mutate` derives.
+    let mut values: Vec<Option<JsonValue>> = Vec::new();
     // The read step whose roots each step's value is: a read's own, and the
     // one an action's `on` names, through any action it names in turn.
     let mut denotes: Vec<Option<usize>> = Vec::new();
@@ -163,24 +170,10 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             expect_rows(context, fields)?;
         }
         context.clock.set(instant(steps, &labels, index)?);
-        let answer = match (command, &labels[index]) {
-            (None, _) => Answer::default(),
-            (Some(command), None) => {
-                let rollback = matches!(fields.get("rollback"), Some(JsonValue::Bool(true)));
-                alone(context, index, command, rollback).await?
-            }
-            (Some(command), Some(label)) => {
-                let last = labels[index + 1..]
-                    .iter()
-                    .all(|later| later.as_deref() != Some(label));
-                let group = groups.entry(label.clone()).or_insert_with(|| {
-                    held(
-                        context.scoped.clone(),
-                        context.model.clone(),
-                        abandons(context, label),
-                    )
-                });
-                group.ask(label, index, command, last).await?
+        let answer = match command {
+            None => Answer::default(),
+            Some(command) => {
+                answer(context, &mut groups, (&labels, index), fields, command).await?
             }
         };
         errors.extend(answer.refused.into_iter().map(|(at, code)| {
@@ -199,6 +192,14 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             ]));
         }
         let (rows, graph) = observed(context, fields, outcome.as_ref(), accessed)?;
+        let (rows, value) = valued(
+            context,
+            fields,
+            rows,
+            source.map(|read| &steps[read]),
+            &values,
+        )?;
+        values.push(value);
         let at = || JsonValue::String(format!("/scenario/{index}"));
         step_rows.extend(rows.map(|rows| object([("at", at()), ("rows", rows)])));
         step_graphs.extend(graph.map(|graph| object([("at", at()), ("graph", graph)])));
@@ -247,6 +248,28 @@ fn refuse_a_replayable_conflict(context: &Context<'_>) -> Result<(), Failure> {
         )));
     }
     Ok(())
+}
+
+/// The fields of `concrete` a stated row names by their columns, by name.
+#[expect(
+    clippy::expect_used,
+    reason = "each field of an entity has a name of its own"
+)]
+fn stated_fields(concrete: EntityMetadata<'_>, columns: &Mapping) -> Mapping {
+    Mapping::from_entries(concrete.fields().filter_map(|field| {
+        columns
+            .get(column(field))
+            .map(|literal| (field.name().to_owned(), literal.clone()))
+    }))
+    .expect("an entity names each field once")
+}
+
+/// The key a published row holds `field` under: its column's name.
+fn column(field: FieldMetadata<'_>) -> &str {
+    match field {
+        FieldMetadata::Attribute(attribute) => attribute.column(),
+        FieldMetadata::ValueObject(occurrence) => occurrence.column(),
+    }
 }
 
 fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
@@ -335,31 +358,18 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
     let rows = rows
         .iter()
         .map(|row| {
-            let JsonValue::Mapping(fields) = row else {
+            let JsonValue::Mapping(columns) = row else {
                 return Err(format!("{row:?} is no row"));
             };
-            let concrete = concrete_of(entity, fields)?;
-            let mut refused = None;
-            let cells = entity.read_cells(&selected, concrete, |column| {
-                let null = wire::Cell::Value(Value::Null);
-                let (Some(literal), ColumnType::Scalar { neutral_type, .. }) =
-                    (member(row, column.name()), column.data_type())
-                else {
-                    return null;
-                };
-                let cell = match concrete
-                    .attributes()
-                    .find(|attribute| attribute.column() == column.name())
-                {
-                    Some(attribute) => wire::cell(concrete, attribute, literal),
-                    None => wire::value(neutral_type, literal).map(wire::Cell::Value),
-                };
-                cell.unwrap_or_else(|| {
-                    refused = Some(format!("{literal:?} is no {}", column.name()));
-                    null
-                })
-            });
-            refused.map_or(Ok(cells), Err)
+            let concrete = concrete_of(entity, columns)?;
+            let row = fixtures::row(concrete, &stated_fields(concrete, columns))?;
+            let stored = fixtures::columns(concrete, &row);
+            Ok(entity.read_cells(&selected, concrete, |column| {
+                stored
+                    .iter()
+                    .find(|(held, _)| held.name() == column.name())
+                    .map_or(wire::Cell::Value(Value::Null), |(_, cell)| cell.clone())
+            }))
         })
         .collect::<Result<_, _>>()?;
     context.answer(rows);
@@ -438,7 +448,7 @@ async fn alone(
     match outcome {
         Ok(()) => {
             for write in &writes {
-                context.wrote(write);
+                context.wrote(write)?;
             }
             Ok(answer)
         }
@@ -455,24 +465,47 @@ const ROLLED_BACK: &str = "the step rolls its attempt back";
 /// it runs each step it is sent against what the group's finds and inserts
 /// have answered, and ends the transaction after the last, abandoning it
 /// when the case states the group a plain rollback. The last step answers
-/// once the transaction has ended, so the commit's Flush is its own.
+/// once the transaction has ended, so the commit's Flush is its own. A
+/// replay the retry policy runs performs every step the group has run
+/// again, at the group's same instant, and answers none of them twice
+/// (`m-case-format` *Unit fates*).
 fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
     let (requests, receiver) = mpsc::unbounded_channel::<Request>();
     let receiver = Arc::new(Mutex::new(receiver));
     let fate = tokio::task::spawn_local(async move {
         let evidence: Mutex<Evidence> = Mutex::new(Evidence::new(model.clone()));
         let last: Mutex<Option<(Reply, Answer)>> = Mutex::new(None);
-        let ran = Cell::new(false);
+        let performed: Mutex<Vec<(usize, Command)>> = Mutex::new(Vec::new());
+        let finished = Cell::new(false);
         let ended = scoped
             .transact(async |tx| -> Result<(), Unfinished> {
-                if ran.replace(true) {
-                    return Err(Unfinished::Replayed);
+                let replayed = performed.lock().await.clone();
+                for (step, command) in replayed {
+                    match perform(tx, step, command, &evidence).await {
+                        Ok(_) => {}
+                        Err(Halt::Flush(error)) => {
+                            return Err(Unfinished::Failed {
+                                at: Some(step),
+                                error,
+                            });
+                        }
+                        Err(Halt::Broken(message)) => return Err(Unfinished::Diverged(message)),
+                    }
+                }
+                if finished.get() {
+                    return if abandons {
+                        Err(Unfinished::Abandoned)
+                    } else {
+                        Ok(())
+                    };
                 }
                 loop {
                     let Some(request) = receiver.lock().await.recv().await else {
                         return Ok(());
                     };
                     let step = request.step;
+                    performed.lock().await.push((step, request.command.clone()));
+                    finished.set(request.last);
                     let outcome = match perform(tx, step, request.command, &evidence).await {
                         Ok(answer) => answer,
                         Err(Halt::Flush(error)) => {
@@ -513,11 +546,7 @@ fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
                 Some(failure) => Ok(object([outcome("rolledBack"), ("flushFailure", failure)])),
                 None => Err(format!("{error} ({})", error.code())),
             },
-            Err(Unfinished::Replayed) => Err(
-                "its transaction ran again after its last step, so the case resolves a bound \
-                 that replays it"
-                    .to_owned(),
-            ),
+            Err(Unfinished::Diverged(message)) => Err(format!("a replay of its steps: {message}")),
         }
     });
     Group { requests, fate }
@@ -538,24 +567,33 @@ impl From<Unassembled> for Halt {
 }
 
 /// The flush failure `error` reports, run by step `at` or, where `at` is
-/// `None`, by the commit: the object it names and its Shortfall
-/// (`m-conformance-adapter` *Unit fates*). None where `error` reports no
-/// Shortfall.
+/// `None`, by the commit: the object it names, and its Shortfall or, for a
+/// Temporal Conflict, its error (`m-conformance-adapter` *Unit fates*).
+/// None where `error` reports neither.
 fn flush_failure(
     model: &DomainModel,
     error: &parallax::Error,
     at: Option<usize>,
 ) -> Option<JsonValue> {
-    let shortfall = match error.code() {
-        "missing-target" => "missingTarget",
-        "stale-write" => "staleWrite",
-        "optimistic-lock-conflict" => "optimisticConflict",
-        "write-precondition-failed" => "failedPrecondition",
-        _ => return None,
+    let (entity, key, outcome) = if let Some(conflict) = error.as_temporal_conflict() {
+        let outcome = ("error", "temporalConflict");
+        (conflict.entity(), conflict.key(), outcome)
+    } else {
+        let shortfall = match error.code() {
+            "missing-target" => "missingTarget",
+            "stale-write" => "staleWrite",
+            "optimistic-lock-conflict" => "optimisticConflict",
+            "write-precondition-failed" => "failedPrecondition",
+            _ => return None,
+        };
+        let effect = error.as_write_effect()?;
+        (
+            effect.entity(),
+            effect.keys().next()?,
+            ("shortfall", shortfall),
+        )
     };
-    let effect = error.as_write_effect()?;
-    let entity = corpus::entity(model, &effect.entity().to_string()).ok()?;
-    let key = effect.keys().next()?;
+    let entity = corpus::entity(model, &entity.to_string()).ok()?;
     let key = object(
         entity
             .key_fields()
@@ -567,7 +605,7 @@ fn flush_failure(
         ("at", at),
         ("entity", JsonValue::String(entity.identity().to_string())),
         ("key", key),
-        ("shortfall", JsonValue::String(shortfall.to_owned())),
+        (outcome.0, JsonValue::String(outcome.1.to_owned())),
     ]))
 }
 
@@ -770,6 +808,106 @@ fn mutate(
     (node.to_wire() == before)
         .then_some(())
         .ok_or_else(|| "an edit changed the row it edits".to_owned())
+}
+
+/// What step `index` answers running `command`: alone, or in the group
+/// its label among `labels` names, which `groups` holds once its first
+/// step runs.
+async fn answer(
+    context: &Context<'_>,
+    groups: &mut BTreeMap<String, Group>,
+    (labels, index): (&[Option<String>], usize),
+    fields: &parallax_yaml_json::Mapping,
+    command: Command,
+) -> Result<Answer, Failure> {
+    let Some(label) = &labels[index] else {
+        let rollback = matches!(fields.get("rollback"), Some(JsonValue::Bool(true)));
+        return alone(context, index, command, rollback).await;
+    };
+    let last = labels[index + 1..]
+        .iter()
+        .all(|later| later.as_deref() != Some(label));
+    let group = groups.entry(label.clone()).or_insert_with(|| {
+        held(
+            context.scoped.clone(),
+            context.model.clone(),
+            abandons(context, label),
+        )
+    });
+    group.ask(label, index, command, last).await
+}
+
+/// The rows a step owns in `stepRows`, and the rows its value publishes:
+/// a read's `rows` for both, and for a `mutate` the copy it derives from
+/// the value of the step its `on` names, among `values`, which it owns
+/// where it states `expectRows`. `read` is the read step its `on` denotes.
+fn valued(
+    context: &Context<'_>,
+    fields: &parallax_yaml_json::Mapping,
+    rows: Option<JsonValue>,
+    read: Option<&JsonValue>,
+    values: &[Option<JsonValue>],
+) -> Result<(Option<JsonValue>, Option<JsonValue>), Unassembled> {
+    let query = read.and_then(|read| member(read, "objectQuery"));
+    match (fields.get("action"), query) {
+        (Some(JsonValue::String(action)), Some(query)) if action == "mutate" => {
+            let edited = on(fields)
+                .and_then(|on| values.get(on))
+                .and_then(Option::as_ref);
+            let copy = derived(context, fields, edited, target(query))?;
+            Ok((fields.get("expectRows").map(|_| copy.clone()), Some(copy)))
+        }
+        _ => Ok((rows.clone(), rows)),
+    }
+}
+
+/// The Edited Copy a `mutate` derives from `source`, the rows the step its
+/// `on` names publishes: the one row, each member its `set` assigns
+/// replacing whole what the row publishes under that member's key; no row
+/// where the source holds none, as a compile's stand-in answers.
+fn derived(
+    context: &Context<'_>,
+    fields: &parallax_yaml_json::Mapping,
+    source: Option<&JsonValue>,
+    target: &str,
+) -> Result<JsonValue, Unassembled> {
+    let rows = match source {
+        Some(JsonValue::Sequence(rows)) => rows.as_slice(),
+        _ => &[],
+    };
+    let row = match rows {
+        [] if context.offline() => return Ok(JsonValue::Sequence(Vec::new())),
+        [JsonValue::Mapping(row)] => row,
+        _ => {
+            return Err(format!(
+                "a mutate edits {} rows rather than one",
+                rows.len()
+            ));
+        }
+    };
+    let concrete = concrete_of(context.entity(target)?, row)?;
+    let set = match fields.get("set") {
+        None => Vec::new(),
+        Some(JsonValue::Mapping(set)) => set
+            .iter()
+            .map(|(name, literal)| {
+                let field = concrete.fields().find(|field| field.name() == name);
+                let field =
+                    field.ok_or_else(|| format!("{} has no field {name}", concrete.identity()))?;
+                Ok((column(field).to_owned(), literal.clone()))
+            })
+            .collect::<Result<_, Unassembled>>()?,
+        Some(_) => return Err("a mutate's set is not a mapping".to_owned()),
+    };
+    let copy = Mapping::from_entries(row.iter().map(|(key, value)| {
+        let assigned = set.iter().find(|(assigned, _)| assigned == key);
+        (
+            key.to_owned(),
+            assigned.map_or(value, |(_, literal)| literal).clone(),
+        )
+    }))
+    .map_err(|error| format!("a published row repeats a key: {error:?}"))?;
+    Ok(JsonValue::Sequence(vec![JsonValue::Mapping(copy)]))
 }
 
 /// An `access` action: the contents its `path` reaches from the roots

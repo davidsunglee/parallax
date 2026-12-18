@@ -37,7 +37,7 @@ use options::Options;
 #[cfg(test)]
 pub(crate) use reads::{Delivery, MilestonePin, milestone_graphs, window};
 use recording::{Call, Ledger, Purpose, Recording};
-use standin::{Refusing, Row, Standin, StandinAdapter};
+use standin::{Refusing, Standin, StandinAdapter};
 
 /// One statement the run presented to the database, under the case pointer
 /// of the step that presented it, and what it served where that was other
@@ -183,14 +183,18 @@ impl Context<'_> {
         }
     }
 
-    /// After a committed write, has the stand-in hold what it wrote.
-    fn wrote(&self, write: &writes::Write) {
+    /// After a committed write, has the stand-in hold what it wrote, as a
+    /// fixture would state it.
+    fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
         if let Store::Offline(standin) = &self.store {
-            let row: Row = write
-                .row
-                .iter()
-                .map(|(name, value)| (name.clone(), wire::Cell::Value(value.clone())))
-                .collect();
+            let authored = Mapping::from_entries(
+                write
+                    .row
+                    .iter()
+                    .map(|(name, input)| (name.clone(), wire::input_literal(input))),
+            )
+            .map_err(|repeated| repeated.to_string())?;
+            let row = fixtures::row(self.entity(&write.entity)?, &authored)?;
             let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
             match write.mutation {
                 writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
@@ -202,6 +206,7 @@ impl Context<'_> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Whether the lane's statements reach no database.
@@ -583,7 +588,7 @@ async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure
                 JsonValue::Sequence(rows) => rows
                     .iter()
                     .map(|row| match row {
-                        JsonValue::Mapping(row) => writes::values(entity, row).map(named),
+                        JsonValue::Mapping(row) => fixtures::row(entity, row),
                         _ => Err(format!("a fixture row of {name} is not a mapping")),
                     })
                     .collect::<Result<Vec<_>, _>>()?,
@@ -606,13 +611,6 @@ async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure
         adapter,
     )
     .await
-}
-
-/// A row's values keyed by attribute name.
-fn named(row: Vec<(parallax::AttributeMetadata<'_>, wire::Cell)>) -> Row {
-    row.into_iter()
-        .map(|(attribute, value)| (attribute.name().to_owned(), value))
-        .collect()
 }
 
 async fn connect<A: DatabaseAdapter + 'static>(

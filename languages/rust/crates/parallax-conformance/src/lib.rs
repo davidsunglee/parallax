@@ -15,9 +15,11 @@ mod wire;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use parallax::DomainModel;
 use parallax_core::Binding;
 use parallax_descriptor::__private::Undiagnosed;
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestServer};
+use parallax_postgres::PostgresBinding;
 use parallax_yaml_json::JsonValue;
 
 pub use case::CaseError;
@@ -178,8 +180,9 @@ impl Adapter {
 
     /// The `run` envelope of the case at `case` under the profile named
     /// `profile`. A claimed rejected case is answered with its rule or issues,
-    /// with no emission or database call: a model by [`rejected_model`], a binding
-    /// by resolving it, a write by the shipped API over a stand-in, and a
+    /// with no emission or database call: a model by [`rejected_model`] or,
+    /// where formation accepts it, by resolving its binding, a binding by
+    /// reading and resolving it, a write by the shipped API over a stand-in, and a
     /// query by the shipped API over a port that fails every statement.
     ///
     /// # Errors
@@ -210,7 +213,8 @@ impl Adapter {
             _ if case.on_api_lane() => failed(API_LANE.to_owned()),
             _ if case.choreographed() => failed(ROUNDS_LANE.to_owned()),
             ("rejected", Some(("model", model))) => {
-                rejected_model(model).map_or_else(failed, rejected)
+                diagnosed(model, || self.placement_refusal(&case, model))
+                    .map_or_else(failed, rejected)
             }
             ("rejected", Some(("write", write))) => {
                 match lanes::rejected_write(&self.root, &case, write) {
@@ -280,8 +284,31 @@ impl Adapter {
         })
     }
 
+    /// The one issue resolving the case's binding, or the corpus default,
+    /// against the inline model `model`, which formation accepts, reports,
+    /// as an application meets it before any statement.
+    fn placement_refusal(
+        &self,
+        case: &Case,
+        model: &JsonValue,
+    ) -> Result<(&'static str, JsonValue), String> {
+        let model = parallax_descriptor::from_json(
+            &parallax_yaml_json::to_json(model).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| format!("the accepted model does not load: {error}"))?;
+        let document = match case.binding() {
+            Some(document) => document.clone(),
+            None => corpus::default_binding(&self.root)?,
+        };
+        let binding = corpus::binding(&document)?;
+        resolution_rule(binding, &model)
+            .map(envelope::rule_field)
+            .map_err(|reason| format!("no rule refuses the model: {reason}"))
+    }
+
     /// The rule that refuses the binding `document` presents for the case's
-    /// model: the code of the one issue resolving it reports.
+    /// model: a key the closed binding format does not define, or the code
+    /// of the one issue resolving it reports.
     fn binding_rule(&self, case: &Case, document: &JsonValue) -> Result<&'static str, String> {
         let JsonValue::Mapping(documents) = document else {
             return Err("the rejected binding is not keyed by dialect".to_owned());
@@ -294,16 +321,10 @@ impl Adapter {
             case.model()
                 .ok_or_else(|| "the case names no model".to_owned())?,
         )?;
-        let binding = Binding::from(corpus::binding(document)?);
-        match parallax_core::resolve(&binding, &model) {
-            Ok(_) => Err("the binding places the whole model".to_owned()),
-            Err(refusal) => match refusal.issues() {
-                [issue] => Ok(issue.code()),
-                issues => Err(format!(
-                    "the binding is refused with {} issues",
-                    issues.len()
-                )),
-            },
+        match corpus::binding(document) {
+            Ok(binding) => resolution_rule(binding, &model),
+            Err(corpus::Unread::FieldUnknown(_)) => Ok(corpus::BINDING_FIELD_UNKNOWN),
+            Err(corpus::Unread::Untranslated(reason)) => Err(reason),
         }
     }
 
@@ -371,10 +392,39 @@ impl Adapter {
 /// Formation accepted the model, ingestion failed outside the admitted
 /// shapes, or an issue location has no representation in the case format.
 pub fn rejected_model(model: &JsonValue) -> Result<(&'static str, JsonValue), String> {
+    diagnosed(model, || {
+        Err(format!(
+            "no rule refuses the model: {}",
+            Undiagnosed::Accepted
+        ))
+    })
+}
+
+/// The observation field of the diagnosis refusing the descriptor
+/// `model`, and `accepted`'s answer where formation accepts it.
+fn diagnosed(
+    model: &JsonValue,
+    accepted: impl FnOnce() -> Result<(&'static str, JsonValue), String>,
+) -> Result<(&'static str, JsonValue), String> {
     match rejected_rule(model) {
         Ok(rule) => Ok(envelope::rule_field(rule)),
         Err(Undiagnosed::Several(issues)) => envelope::issues_field(&issues),
+        Err(Undiagnosed::Accepted) => accepted(),
         Err(reason) => Err(format!("no rule refuses the model: {reason}")),
+    }
+}
+
+/// The code of the one issue resolving `binding` against `model` reports.
+fn resolution_rule(binding: PostgresBinding, model: &DomainModel) -> Result<&'static str, String> {
+    match parallax_core::resolve(&Binding::from(binding), model) {
+        Ok(_) => Err("the binding places the whole model".to_owned()),
+        Err(refusal) => match refusal.issues() {
+            [issue] => Ok(issue.code()),
+            issues => Err(format!(
+                "the binding is refused with {} issues",
+                issues.len()
+            )),
+        },
     }
 }
 

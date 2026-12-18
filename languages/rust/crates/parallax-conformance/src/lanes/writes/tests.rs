@@ -64,7 +64,7 @@ fn a_literal_no_field_holds_reaches_the_verb_as_written() {
     );
     assert_eq!(
         write.row.last(),
-        Some(&("owner".to_owned(), Value::String("Ada".to_owned())))
+        Some(&("owner".to_owned(), Value::String("Ada".to_owned()).into()))
     );
 }
 
