@@ -185,15 +185,15 @@ impl Hash for KeyValue {
     }
 }
 
-/// An object's identity: its entity and its primary-key values, in key
-/// order.
+/// An object's identity within its model: its entity, by the id the model
+/// gives it, and its primary-key values, in key order.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ObjectKey {
+pub(crate) struct ModelObjectKey {
     entity: EntityId,
     values: Box<[Value]>,
 }
 
-impl ObjectKey {
+impl ModelObjectKey {
     /// The key of the object `row` states, read from the entity's key
     /// fields, or none where the row omits one.
     pub(crate) fn of(entity: EntityMetadata<'_>, row: &EntityRow) -> Option<Self> {
@@ -236,20 +236,20 @@ impl ObjectKey {
 /// family sharing a key value name one object and two unrelated entities
 /// never do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct FamilyKey(ObjectKey);
+pub(crate) struct FamilyKey(ModelObjectKey);
 
 /// A key holds no float, so equality is reflexive.
-impl Eq for ObjectKey {}
+impl Eq for ModelObjectKey {}
 
 /// A key hashes each of its values as a [`KeyValue`] is hashed.
-impl Hash for ObjectKey {
+impl Hash for ModelObjectKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entity.hash(state);
         self.values.iter().for_each(|value| hash_key(value, state));
     }
 }
 
-impl fmt::Display for ObjectKey {
+impl fmt::Display for ModelObjectKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_list().entries(self.values.iter()).finish()
     }

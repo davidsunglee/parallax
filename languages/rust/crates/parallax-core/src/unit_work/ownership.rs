@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::planned_step::{MilestoneTarget, ObjectStateKey, PlannedStep, WriteEffects};
 use crate::provenance::Stamp;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
-use crate::value::{EntityRow, ObjectKey};
+use crate::value::{EntityRow, ModelObjectKey};
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
@@ -18,7 +18,7 @@ use crate::version::Version;
 #[derive(Debug, Default)]
 pub(super) struct WriteOwnership {
     advanced: Advances,
-    destroyed: HashMap<ObjectKey, Stamp>,
+    destroyed: HashMap<ModelObjectKey, Stamp>,
     opened: HashMap<MilestoneTarget, TemporalIntervals>,
     /// Each change of a milestone state, in completion order: when it
     /// completed and the states it left in its place, each with the Valid
@@ -35,12 +35,12 @@ impl WriteOwnership {
     /// The version a source that observed `observed` of the object `key`
     /// reaches: the one completed updates carried that state to, through
     /// any number of them.
-    pub(super) fn reached(&self, key: &ObjectKey, observed: Version) -> Version {
+    pub(super) fn reached(&self, key: &ModelObjectKey, observed: Version) -> Version {
         self.advanced.reached(key, observed)
     }
 
     /// When the deletion of the object `key` completed, where one did.
-    pub(super) fn destroyed(&self, key: &ObjectKey) -> Option<Stamp> {
+    pub(super) fn destroyed(&self, key: &ModelObjectKey) -> Option<Stamp> {
         self.destroyed.get(key).copied()
     }
 
@@ -48,7 +48,7 @@ impl WriteOwnership {
     /// holds `intervals` and still holds it: its address recorded with
     /// those very intervals, so no milestone that only shares its address
     /// is taken for it.
-    pub(super) fn owns(&self, key: &ObjectKey, intervals: &TemporalIntervals) -> bool {
+    pub(super) fn owns(&self, key: &ModelObjectKey, intervals: &TemporalIntervals) -> bool {
         self.opened
             .get(&MilestoneTarget::of(key.clone(), intervals))
             == Some(intervals)
@@ -167,8 +167,8 @@ pub(super) struct FlushContinuation {
     /// When the flush began, which every change it made follows.
     since: Stamp,
     advanced: Advances,
-    replaced: HashMap<ObjectKey, Vec<ObjectStateKey>>,
-    opened: HashMap<ObjectKey, Vec<EntityRow>>,
+    replaced: HashMap<ModelObjectKey, Vec<ObjectStateKey>>,
+    opened: HashMap<ModelObjectKey, Vec<EntityRow>>,
 }
 
 impl FlushContinuation {
@@ -220,7 +220,7 @@ impl FlushContinuation {
     /// at `version` to, through any number of them. Where it reaches is
     /// remembered for `version`, so each later stage continuing from it
     /// walks only the updates completed since.
-    pub(super) fn version(&mut self, key: &ObjectKey, version: Version) -> Version {
+    pub(super) fn version(&mut self, key: &ModelObjectKey, version: Version) -> Version {
         let reached = self.advanced.reached(key, version);
         if reached != version {
             let started = ObjectStateKey::versioned(key.clone(), version);
@@ -231,14 +231,14 @@ impl FlushContinuation {
 
     /// Whether a completed write of the flush changed a milestone of the
     /// temporal object `key` standing at the Transaction-Time start `start`.
-    pub(super) fn replaced(&self, key: &ObjectKey, start: Timestamp) -> bool {
+    pub(super) fn replaced(&self, key: &ModelObjectKey, start: Timestamp) -> bool {
         self.replaced
             .get(key)
             .is_some_and(|states| states.iter().any(|state| state.starts_at(start)))
     }
 
     /// The rows the flush's completed inserts opened of the object `key`.
-    pub(super) fn opened(&self, key: &ObjectKey) -> &[EntityRow] {
+    pub(super) fn opened(&self, key: &ModelObjectKey) -> &[EntityRow] {
         self.opened.get(key).map_or(&[], Vec::as_slice)
     }
 }
@@ -246,7 +246,7 @@ impl FlushContinuation {
 /// The versions completed updates carried each versioned object's states
 /// to, by object, so a deletion forgets its object's at once.
 #[derive(Debug, Default)]
-struct Advances(HashMap<ObjectKey, HashMap<ObjectStateKey, Version>>);
+struct Advances(HashMap<ModelObjectKey, HashMap<ObjectStateKey, Version>>);
 
 impl Advances {
     fn record(&mut self, advances: &[(ObjectStateKey, Version)]) {
@@ -258,13 +258,13 @@ impl Advances {
         }
     }
 
-    fn forget(&mut self, key: &ObjectKey) {
+    fn forget(&mut self, key: &ModelObjectKey) {
         self.0.remove(key);
     }
 
     /// The version the recorded updates carried the object `key` at
     /// `version` to, through any number of them.
-    fn reached(&self, key: &ObjectKey, version: Version) -> Version {
+    fn reached(&self, key: &ModelObjectKey, version: Version) -> Version {
         let Some(advances) = self.0.get(key) else {
             return version;
         };

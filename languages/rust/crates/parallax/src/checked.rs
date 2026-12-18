@@ -6,17 +6,16 @@ use std::fmt;
 use std::iter::FusedIterator;
 use std::sync::Arc;
 
-use parallax_core::{ClassifiedRoot, Edition, Error, FetchedGraph, Origin};
+use parallax_core::{ClassifiedRoot, Edition, Error, FetchedGraph, InvalidRoot, Origin};
 
 use crate::database::Root;
-use crate::snapshot::{InvalidRoot, Node, Representation, Snapshot};
+use crate::snapshot::{Node, Representation, Snapshot};
 
 /// Every root one checked read selected, in result order: a frozen value,
 /// as a [`Snapshot`] is.
 pub struct CheckedSnapshot<R: Representation> {
     nodes: Snapshot<R>,
-    /// The issues of each invalid root, by its index among the roots, in
-    /// result order.
+    /// Each invalid root, by its index among the roots, in result order.
     invalid: Arc<[ClassifiedRoot]>,
 }
 
@@ -73,11 +72,9 @@ impl<R: Representation> CheckedSnapshot<R> {
     pub fn get(&self, index: usize) -> Option<Result<Node<R>, InvalidRoot>> {
         let before = self
             .invalid
-            .partition_point(|invalid| (invalid.ordinal as usize) < index);
+            .partition_point(|invalid| (invalid.index as usize) < index);
         match self.invalid.get(before) {
-            Some(invalid) if invalid.ordinal as usize == index => {
-                Some(Err(InvalidRoot::of(invalid)))
-            }
+            Some(invalid) if invalid.index as usize == index => Some(Err(invalid.root.clone())),
             _ => self.nodes.get(index - before).map(Ok),
         }
     }

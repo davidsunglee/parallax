@@ -4,13 +4,13 @@
 use crate::error::{Error, ErrorKind, WriteEffect};
 use crate::model::EntityMetadata;
 use crate::planned_step::{PlannedStep, Shortfall};
-use crate::value::ObjectKey;
+use crate::value::ModelObjectKey;
 use crate::value_types::Timestamp;
 use crate::version::Version;
 
 /// The refusal of a write of the object `key`, of `entity`, that a pending
 /// write of it already claims.
-pub(super) fn already_claimed(entity: EntityMetadata<'_>, key: &ObjectKey) -> Error {
+pub(super) fn already_claimed(entity: EntityMetadata<'_>, key: &ModelObjectKey) -> Error {
     refusal(
         "write-evidence-already-claimed",
         entity,
@@ -22,7 +22,7 @@ pub(super) fn already_claimed(entity: EntityMetadata<'_>, key: &ObjectKey) -> Er
 pub(super) fn refusal(
     code: &'static str,
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     why: &str,
 ) -> Error {
     Error::new(
@@ -39,7 +39,7 @@ pub(crate) const OPTIMISTIC_LOCK_CONFLICT: &str = "optimistic-lock-conflict";
 /// classify it, with the write effect that records both.
 pub(super) fn shortfall(
     entity: EntityMetadata<'_>,
-    keys: &[&ObjectKey],
+    keys: &[&ModelObjectKey],
     (expected, affected): (u64, u64),
     (kind, code): (ErrorKind, &'static str),
 ) -> Error {
@@ -68,7 +68,7 @@ pub(super) fn shortfall(
 /// The refusal of a write of the object `key` of `entity` that an
 /// insertion authorized where no current milestone holds that insertion's
 /// anchor once it is read: the write expected the one row it starts from.
-pub(super) fn missing_target(entity: EntityMetadata<'_>, key: &ObjectKey) -> Error {
+pub(super) fn missing_target(entity: EntityMetadata<'_>, key: &ModelObjectKey) -> Error {
     shortfall(
         entity,
         &[key],
@@ -85,7 +85,7 @@ pub(super) const WRITE_PRECONDITION_FAILED: &str = "write-precondition-failed";
 /// again.
 pub(super) fn precondition_failed(
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     stated: &str,
     found: &str,
 ) -> Error {
@@ -106,7 +106,7 @@ pub(super) fn precondition_failed(
 /// one stands.
 pub(super) fn stated_start_failed(
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     stated: Timestamp,
     valid_from: Option<Timestamp>,
     found: Option<Timestamp>,
@@ -133,7 +133,7 @@ pub(super) fn stated_start_failed(
 /// records as a gated statement's shortfall would.
 pub(super) fn read_start_failed(
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     stated: Timestamp,
     valid_from: Option<Timestamp>,
     found: Option<Timestamp>,
@@ -164,7 +164,7 @@ pub(crate) fn enforce(
         return Ok(());
     };
     let first = steps.first().unwrap_or_else(|| unreachable!());
-    let keys: Vec<&ObjectKey> = steps.iter().map(PlannedStep::key).collect();
+    let keys: Vec<&ModelObjectKey> = steps.iter().map(PlannedStep::key).collect();
     let classified =
         |kind, code: &'static str| shortfall(entity, &keys, (expected, affected), (kind, code));
     match affected.cmp(&expected) {

@@ -25,7 +25,7 @@ use crate::temporal_read::{
     self, CoverageTerm, TemporalInterval, TemporalIntervals, TemporalPin, TemporalStance,
     axis_fields,
 };
-use crate::value::{FetchedCell, ObjectKey, Value};
+use crate::value::{FetchedCell, ModelObjectKey, Value};
 use crate::value_types::Timestamp;
 
 /// An object query over one entity, resolved: its include tree, the
@@ -322,7 +322,7 @@ impl ReadPlan {
             operand: Operand::Managed(value),
         };
         let key_path = || Path::named(entity.primary_key().name());
-        let keyed = |key: &ObjectKey| Predicate::Compare {
+        let keyed = |key: &ModelObjectKey| Predicate::Compare {
             operator: Comparison::Eq,
             subject: key_path(),
             operand: Operand::Managed(key.values()[0].clone()),

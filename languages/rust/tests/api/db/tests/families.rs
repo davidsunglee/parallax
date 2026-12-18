@@ -393,18 +393,36 @@ async fn a_checked_find_puts_each_root_whose_tag_names_no_concrete_in_its_place(
         issue.rejected_value(),
         Some(RejectedValue::Scalar(&Value::String("bus".to_owned())))
     );
-    for printed in [
-        format!("{invalid}"),
-        format!("{invalid:?}"),
-        format!("{checked:?}"),
-    ] {
-        assert!(!printed.contains("bus"), "{printed}");
-    }
-    let refusal = parallax::Error::from(invalid);
+    let version: Version = "1".parse().unwrap();
+    assert_eq!(
+        (
+            invalid.ordinal(),
+            invalid.object_key(),
+            invalid.version(),
+            invalid.milestone_pin()
+        ),
+        (2, None, Some(version), None),
+        "a tag naming no concrete leaves the root no key, and its version stands"
+    );
+    let refusal = parallax::Error::from(invalid.clone());
     assert_eq!(
         (refusal.kind(), refusal.code()),
         (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
     );
+    let recovered = refusal.as_invalid_root().unwrap();
+    assert_eq!(
+        (recovered.ordinal(), recovered.version(), recovered.issues()),
+        (2, Some(version), invalid.issues())
+    );
+    for printed in [
+        format!("{invalid}"),
+        format!("{invalid:?}"),
+        format!("{checked:?}"),
+        format!("{refusal}"),
+        format!("{refusal:?}"),
+    ] {
+        assert!(!printed.contains("bus"), "{printed}");
+    }
     let mut roots = checked.clone().iter();
     assert_eq!(roots.len(), 4);
     roots.next();
@@ -457,6 +475,19 @@ async fn a_checked_page_counts_an_invalid_root_among_its_roots_and_its_offset() 
         (checked_ids(rest.iter()), rest.has_next()),
         (vec![Ok(4)], false)
     );
+    let offset = db
+        .page(Vehicle::all(), 2)
+        .offset(2)
+        .checked()
+        .await
+        .unwrap();
+    assert_eq!(checked_ids(&offset), [Err(unknown_tag()), Ok(4)]);
+    let invalid = offset.first().unwrap().unwrap_err();
+    assert_eq!(
+        invalid.ordinal(),
+        0,
+        "a page counts its roots from its own first, whatever its offset"
+    );
     assert_eq!(
         failure(db.page(Vehicle::all(), 3).await),
         (ErrorKind::InvalidData, "stored-data-family-tag-unknown")
@@ -482,6 +513,11 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
             "stored-data-family-tag-unknown"
         )
     );
+    assert_eq!(
+        refusal.as_invalid_root().map(InvalidRoot::ordinal),
+        Some(2),
+        "the second page's first root is the stream's third"
+    );
     assert!(unchecked.is_terminated());
     let polled: Vec<_> = db.stream(Vehicle::all()).page_size(2).collect().await;
     assert_eq!(
@@ -501,6 +537,11 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
     );
     let (roots, ended) = drained_checked(&mut checked).await;
     assert!(ended.is_none());
+    let ordinals: Vec<u64> = roots
+        .iter()
+        .filter_map(|root| root.as_ref().err().map(InvalidRoot::ordinal))
+        .collect();
+    assert_eq!(ordinals, [2]);
     assert_eq!(
         checked_ids(roots),
         [Ok(1), Ok(2), Err(unknown_tag()), Ok(4)]

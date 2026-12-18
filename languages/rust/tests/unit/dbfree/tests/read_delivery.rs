@@ -786,7 +786,7 @@ fn equal_observations_of_one_row_holding_a_float_that_is_not_a_number_are_one_ob
     assert_eq!(entries[1].location(0), entries[2].location(0));
 }
 
-/// The ordinal and issue codes of each root `outcomes` classifies, and the
+/// The index and issue codes of each root `outcomes` classifies, and the
 /// code its failure carries.
 fn resolved(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&'static str>) {
     let classified = outcomes
@@ -794,8 +794,12 @@ fn resolved(outcomes: &RootOutcomes) -> (Vec<(u32, Vec<&'static str>)>, Option<&
         .iter()
         .map(|root| {
             (
-                root.ordinal,
-                root.issues.iter().map(StoredDataIssue::code).collect(),
+                root.index,
+                root.root
+                    .issues()
+                    .iter()
+                    .map(StoredDataIssue::code)
+                    .collect(),
             )
         })
         .collect();

@@ -23,7 +23,7 @@ use crate::temporal_read::{
     TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin, covers,
 };
 use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
-use crate::value::{EntityRow, FamilyKey, FieldMask, FieldValue, ObjectKey, Value};
+use crate::value::{EntityRow, FamilyKey, FieldMask, FieldValue, ModelObjectKey, Value};
 use crate::value_types::{ConversionError, Timestamp};
 use crate::version::Version;
 use crate::wire::WireInput;
@@ -415,8 +415,8 @@ pub(crate) struct UnitOfWork {
     /// never build it. Object identity is `by_object`'s.
     order: Option<SlotOrder>,
     rules: Arc<WriteOrderRules>,
-    standing: HashMap<ObjectKey, Standing>,
-    opened: HashSet<ObjectKey>,
+    standing: HashMap<ModelObjectKey, Standing>,
+    opened: HashSet<ModelObjectKey>,
     ownership: WriteOwnership,
     staged: VecDeque<FlushStage<PendingWrite>>,
     continuation: Option<FlushContinuation>,
@@ -510,7 +510,7 @@ impl UnitOfWork {
             written,
             lineage,
         } = opening;
-        let key = ObjectKey::of(entity, &row).unwrap_or_else(|| unreachable!());
+        let key = ModelObjectKey::of(entity, &row).unwrap_or_else(|| unreachable!());
         if self.standing.contains_key(&key) {
             return Err(refusal(
                 "write-value-already-stored",
@@ -571,7 +571,7 @@ impl UnitOfWork {
         let (entity, key, judged, authority, observed) = match evidence {
             WriteEvidence::Source(source) => {
                 let entity = source.entity;
-                let key = ObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
+                let key = ModelObjectKey::of(entity, source.row).unwrap_or_else(|| unreachable!());
                 self.provenance(root, source, &key, verb)?;
                 pinned(entity, source.pin)?;
                 let start = self.source_start(source, &key, valid_from)?;
@@ -669,7 +669,7 @@ impl UnitOfWork {
     fn source_start(
         &self,
         source: Source<'_>,
-        key: &ObjectKey,
+        key: &ModelObjectKey,
         valid_from: Option<Timestamp>,
     ) -> Result<Option<Timestamp>, Error> {
         let entity = source.entity;
@@ -722,7 +722,11 @@ impl UnitOfWork {
     /// where an insertion published the source, whose pending opening the
     /// write edits or whose coverage its flush reads; and the milestone
     /// state its source observed. None for a non-temporal object.
-    fn observed(&self, source: Source<'_>, key: &ObjectKey) -> Result<Option<Observed>, Error> {
+    fn observed(
+        &self,
+        source: Source<'_>,
+        key: &ModelObjectKey,
+    ) -> Result<Option<Observed>, Error> {
         let entity = source.entity;
         if entity.temporality() == Temporality::Nontemporal {
             return Ok(None);
@@ -893,7 +897,7 @@ impl UnitOfWork {
         &self,
         root: RootId,
         source: Source<'_>,
-        key: &ObjectKey,
+        key: &ModelObjectKey,
         verb: Verb,
     ) -> Result<(), Error> {
         if verb != Verb::Amend {
@@ -928,7 +932,7 @@ impl UnitOfWork {
         &self,
         root: RootId,
         source: Source<'_>,
-        key: &ObjectKey,
+        key: &ModelObjectKey,
     ) -> Result<WriteAuthority, Error> {
         let entity = source.entity;
         let unavailable = || {
@@ -991,7 +995,7 @@ impl UnitOfWork {
     }
 
     /// The authority the standing insertion of the object `key` granted.
-    fn standing_authority(&self, key: &ObjectKey) -> Option<InsertionAuthority> {
+    fn standing_authority(&self, key: &ModelObjectKey) -> Option<InsertionAuthority> {
         self.standing.get(key).map(|standing| standing.authority)
     }
 

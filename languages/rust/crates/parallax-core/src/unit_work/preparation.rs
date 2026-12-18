@@ -8,7 +8,7 @@ use crate::model::{
     Multiplicity,
 };
 use crate::temporal_read::is_endpoint;
-use crate::value::{EntityRow, FieldMask, FieldValue, Inadmissible, ObjectKey, Value};
+use crate::value::{EntityRow, FieldMask, FieldValue, Inadmissible, ModelObjectKey, Value};
 use crate::value_types::ConversionError;
 use crate::version::Version;
 use crate::wire::WireInput;
@@ -128,13 +128,13 @@ pub(super) fn assignments(
 /// The key a stated target addresses its object by: the value its caller
 /// states for the entity's one key field, judged as that field's value, so
 /// that a null key or one of another type names no object.
-pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ObjectKey, Error> {
+pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ModelObjectKey, Error> {
     let (ingress, value) = match key {
         StatedKey::Typed(value) => (Ingress::Typed, value),
         StatedKey::Wire(value) => (Ingress::Wire, Ok(value)),
     };
     let mut value = Some(value);
-    ObjectKey::read(entity, |field| {
+    ModelObjectKey::read(entity, |field| {
         let stated = value.take().unwrap_or(Ok(Value::Null));
         judged_scalar(entity, ingress, entity.field(field), stated)
     })
@@ -149,7 +149,7 @@ pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<Obje
 /// one the write addresses.
 pub(super) fn replacement(
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     payload: AuthoredFields,
 ) -> Result<EntityRow, Error> {
     let stated = by_field(

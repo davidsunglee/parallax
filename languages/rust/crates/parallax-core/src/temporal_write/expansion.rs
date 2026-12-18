@@ -9,7 +9,7 @@ use crate::planned_step::{
     Shortfall, WriteEffects,
 };
 use crate::temporal_read::{TemporalBound, TemporalInterval, TemporalIntervals, axis_fields};
-use crate::value::{EntityRow, ObjectKey};
+use crate::value::{EntityRow, ModelObjectKey};
 use crate::value_types::Timestamp;
 
 use super::NewLineage;
@@ -39,7 +39,7 @@ fn stamped(row: EntityRow, valid: Option<TemporalInterval>, instant: Timestamp) 
 /// gates, and the attempt's Transaction Instant, read only where the write
 /// closes or opens a milestone.
 pub(crate) struct TemporalWrite<'w> {
-    pub(crate) key: &'w ObjectKey,
+    pub(crate) key: &'w ModelObjectKey,
     pub(crate) transform: &'w CoverageTransform,
     pub(crate) gate: Option<FieldPosition>,
     pub(crate) instant: &'w dyn Fn() -> Timestamp,
@@ -505,7 +505,7 @@ fn settled(
 
 fn conflict(
     entity: EntityMetadata<'_>,
-    key: &ObjectKey,
+    key: &ModelObjectKey,
     instant: Timestamp,
     stored: Timestamp,
 ) -> Error {

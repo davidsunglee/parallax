@@ -29,11 +29,11 @@ use crate::sql::{
     Window, binds,
 };
 use crate::value::{FetchedCell, KeyValue, Value};
-use classification::{Rejected, StoredDataIssueCode};
+use classification::{Rejected, StoredDataIssueCode, UnresolvedFamilyRow};
 use grouping::{ConcreteRows, GroupedRows, RowLocation, group_by_concrete};
 use rows::{cell_refusal, stored_cell};
 
-pub use classification::{ClassifiedRoot, RejectedValue, RootOutcomes};
+pub use classification::{ClassifiedRoot, InvalidRoot, ObjectKey, RejectedValue, RootOutcomes};
 pub use rows::{FetchedConcreteRows, FetchedRow};
 
 /// What a read fetched: each fetch's rows, those rows grouped by the
@@ -53,6 +53,8 @@ pub struct FetchedGraph {
     /// Each root the read kept whose own row's family tag classifies it, in
     /// result order. The root position has no entry for one.
     classified_roots: Box<[ClassifiedRoot]>,
+    /// How many roots the delivery handed out before this page's.
+    preceding: u64,
     /// Each entry of the root position reaching an included row whose
     /// family tag classifies that row, in entry order, and what each such
     /// row was found to be.
@@ -152,11 +154,14 @@ enum KeptRows {
 
 impl FetchRows {
     /// The first `kept` rows of `answer`, each filed under the concrete its
-    /// variant cell names, and the classification of each whose tag names
-    /// no concrete the read selects or cannot be read, by its index among
-    /// the `kept`. No row past them is classified, decoded, published or
-    /// followed below.
-    fn answered(model: &DomainModel, answer: Answer, kept: usize) -> (Self, Vec<ClassifiedRoot>) {
+    /// variant cell names, and each whose tag names no concrete the read
+    /// selects or cannot be read. No row past them is classified, decoded,
+    /// published or followed below.
+    fn answered(
+        model: &DomainModel,
+        answer: Answer,
+        kept: usize,
+    ) -> (Self, Vec<UnresolvedFamilyRow>) {
         let Answer { template, rows } = answer;
         let kept = kept.min(rows.len());
         let (kept, classified) = match template.variant_cell() {
@@ -171,11 +176,9 @@ impl FetchRows {
                         .and_then(|tag| template.concrete_named(model, tag))
                     {
                         Some(concrete) => listed.push((read_index(row), read_index(concrete))),
-                        None => classified.push(ClassifiedRoot {
-                            ordinal: read_index(row),
-                            issues: Arc::new([StoredDataIssue::family_tag_unknown(
-                                model, &template, tag,
-                            )]),
+                        None => classified.push(UnresolvedFamilyRow {
+                            row: read_index(row),
+                            issue: StoredDataIssue::family_tag_unknown(model, &template, tag),
                         }),
                     }
                 }
@@ -199,6 +202,13 @@ impl FetchRows {
         fetched: usize,
         field: FieldPosition,
     ) -> Result<Value, CellError> {
+        self.unresolved_row(model, fetched).stored(field)
+    }
+
+    /// The row at `fetched` in the result set, whatever concrete it is,
+    /// read as the fetch's first concrete: only a field the fetch's tree
+    /// position's entity declares reads as it is.
+    fn unresolved_row<'f>(&'f self, model: &'f DomainModel, fetched: usize) -> FetchedRow<'f> {
         let statement = self.statement();
         let concrete = &statement.template.concretes()[0];
         FetchedRow::new(
@@ -206,7 +216,6 @@ impl FetchRows {
             model.entity_by_id(concrete.entity),
             concrete,
         )
-        .stored(field)
     }
 
     fn statement(&self) -> &FetchedStatement {
@@ -379,7 +388,7 @@ impl FetchedGraph {
     /// root's walk meets. No root after the first that fails comes to
     /// anything. The root position keeps only the roots before it that
     /// nothing classifies, and the classifications of roots the root
-    /// position never held merge with these by ordinal. A read where
+    /// position never held merge with these by index. A read where
     /// nothing failed walks no root.
     pub fn resolve_roots(&mut self, undecoded: Vec<(ObjectLocation, Error)>) -> RootOutcomes {
         self.root_outcomes(undecoded)
@@ -784,17 +793,27 @@ pub(crate) async fn read(
             "the query selected more than one row where it asked for one",
         ));
     }
+    let preceding = plan.continuation().map_or(0, |after| after.delivered);
     let (kept, after_page) = match &answer {
-        Some(answer) if plan.streamed_delivery() => {
-            let preceding = plan.continuation().map_or(0, |after| after.delivered);
-            streamed(model, plan, answer, preceding)
-        }
+        Some(answer) if plan.streamed_delivery() => streamed(model, plan, answer, preceding),
         _ => (plan.kept(returned), StreamAfterPage::Exhausted),
     };
-    let (root, classified_roots) = match answer {
+    let (root, unresolved) = match answer {
         Some(answer) => FetchRows::answered(model, answer, kept),
         None => (FetchRows(None), Vec::new()),
     };
+    let classified_roots = unresolved
+        .into_iter()
+        .map(|UnresolvedFamilyRow { row, issue }| ClassifiedRoot {
+            index: row,
+            root: InvalidRoot::new(
+                vec![issue],
+                preceding.saturating_add(u64::from(row)),
+                None,
+                root.unresolved_row(model, row as usize).revision(),
+            ),
+        })
+        .collect();
     let has_next = kept < returned;
     let root_entries = read_index(root.len());
     let mut builder = FetchedGraphBuilder {
@@ -809,7 +828,7 @@ pub(crate) async fn read(
     for depth in plan.fetch_depths() {
         builder.fetch_depth(&mut reading, depth).await?;
     }
-    builder.finish(has_next, after_page, classified_roots.into())
+    builder.finish(has_next, after_page, (classified_roots, preceding))
 }
 
 /// How many of the roots a stream page's statement returned, `root`, the
@@ -939,7 +958,7 @@ impl FetchedGraphBuilder<'_> {
                 let navigation = tree.arrived_by(planned.tree_position);
                 let navigation = navigation.unwrap_or_else(|| unreachable!());
                 let (joined, keys) = gathered.next().unwrap_or_else(|| unreachable!());
-                let (rows, classified) = if keys.is_empty() {
+                let (rows, unresolved) = if keys.is_empty() {
                     (FetchRows(None), Vec::new())
                 } else {
                     let answer = answers.next().unwrap_or_else(|| unreachable!());
@@ -951,7 +970,7 @@ impl FetchedGraphBuilder<'_> {
                     &joined,
                     &rows,
                     navigation.target_field(),
-                    classified,
+                    unresolved,
                 )?;
                 let (picked, arrival) = attached(
                     &joined,
@@ -980,25 +999,25 @@ impl FetchedGraphBuilder<'_> {
         Ok(())
     }
 
-    /// Gives the issues of each row `rows` classified to every root whose
-    /// entry of the parent fetch joins on that row's `target_field`.
+    /// Gives the issue of each row of `rows` whose family tag is
+    /// unresolved to every root whose entry of the parent fetch joins on
+    /// that row's `target_field`.
     fn invalidate(
         &mut self,
         parent: u32,
         joined: &[Option<KeyValue>],
         rows: &FetchRows,
         target_field: FieldPosition,
-        classified: Vec<ClassifiedRoot>,
+        unresolved: Vec<UnresolvedFamilyRow>,
     ) -> Result<(), Error> {
-        for row in classified {
+        for UnresolvedFamilyRow { row, issue } in unresolved {
             let key = rows
-                .fetched_value(self.model, row.ordinal as usize, target_field)
+                .fetched_value(self.model, row as usize, target_field)
                 .map_err(cell_refusal)?;
             let key = Some(KeyValue(key));
             for (entry, _) in joined.iter().enumerate().filter(|(_, held)| **held == key) {
                 let root = self.roots[parent as usize][entry];
-                self.invalidated
-                    .extend(row.issues.iter().map(|issue| (root, issue.clone())));
+                self.invalidated.push((root, issue.clone()));
             }
         }
         Ok(())
@@ -1091,13 +1110,13 @@ impl FetchedGraphBuilder<'_> {
     /// root that reaches unequal observations of one logical row and each
     /// root an included row's family tag classifies; `has_next` says
     /// whether a root follows its page, `after_page` what a stream does
-    /// after it, and `classified_roots` which of its roots no entry stands
-    /// for.
+    /// after it, `classified_roots` which of its roots no entry stands for,
+    /// and `preceding` how many roots its delivery handed out before them.
     fn finish(
         mut self,
         has_next: bool,
         after_page: StreamAfterPage<Continuation>,
-        classified_roots: Box<[ClassifiedRoot]>,
+        (classified_roots, preceding): (Box<[ClassifiedRoot]>, u64),
     ) -> Result<FetchedGraph, Error> {
         self.invalidated.sort_by_key(|(root, _)| *root);
         let tagged_entries: Vec<(u32, Vec<StoredDataIssue>)> =
@@ -1150,6 +1169,7 @@ impl FetchedGraphBuilder<'_> {
             concrete_rows,
             position_entries,
             classified_roots,
+            preceding,
             tagged_entries,
             first_conflict: None,
             has_next,

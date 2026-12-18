@@ -10,7 +10,9 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::port::CellError;
 use crate::sql::StatementTemplate;
+use crate::temporal_read::TemporalPin;
 use crate::value::Value;
+use crate::version::Version;
 
 use super::grouping::{FetchedRowConflict, RowLocation, differing};
 use super::rows::cell_refusal;
@@ -28,12 +30,169 @@ pub struct RootOutcomes {
 }
 
 /// A root a read kept whose stored data contradicts the model, which no
-/// object stands for: its index among the roots the read kept, and what
-/// its stored data was found to be.
+/// object stands for: its index among the roots the page kept, and the
+/// invalid root published in its place.
 #[derive(Debug, Clone)]
 pub struct ClassifiedRoot {
-    pub ordinal: u32,
-    pub issues: Arc<[StoredDataIssue]>,
+    pub index: u32,
+    pub root: InvalidRoot,
+}
+
+/// A fetched row whose family tag names no concrete the read selects: its
+/// index among the rows its fetch kept, and the tag's issue.
+pub(super) struct UnresolvedFamilyRow {
+    pub(super) row: u32,
+    pub(super) issue: StoredDataIssue,
+}
+
+/// A root of a checked read whose stored data contradicts the model, in
+/// place of the node it could not be: what its stored data was found to be,
+/// where it stands in its delivery, and each locator its own row decoded.
+/// It publishes none of the root's data and grants no write. It converts
+/// into the [`ErrorKind::InvalidData`] error the read fails with unchecked,
+/// coded as its first issue is, which
+/// [`Error::as_invalid_root`] gives back.
+#[derive(Clone)]
+pub struct InvalidRoot(Arc<Located>);
+
+struct Located {
+    issues: Box<[StoredDataIssue]>,
+    ordinal: u64,
+    object_key: Option<ObjectKey>,
+    revision: Option<Revision>,
+}
+
+/// Which revision of its object a root's row holds: an explicitly
+/// versioned object's version, or a temporal object's milestone.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Revision {
+    Version(Version),
+    Milestone(TemporalPin),
+}
+
+impl InvalidRoot {
+    /// The invalid root of the root at `ordinal` in its delivery, whose row
+    /// decoded `object_key` and `revision`.
+    pub(super) fn new(
+        issues: Vec<StoredDataIssue>,
+        ordinal: u64,
+        object_key: Option<ObjectKey>,
+        revision: Option<Revision>,
+    ) -> Self {
+        Self(Arc::new(Located {
+            issues: issues.into(),
+            ordinal,
+            object_key,
+            revision,
+        }))
+    }
+
+    /// What the root's stored data was found to be: each issue of an
+    /// object it reaches, its own or an included one's.
+    #[must_use]
+    pub fn issues(&self) -> &[StoredDataIssue] {
+        &self.0.issues
+    }
+
+    /// The root's position among every root its delivery handed out,
+    /// counted from zero: in a whole result or one requested page, among
+    /// that result's or page's roots, and in a stream, across all of its
+    /// pages. It tells roots of one delivery apart and selects nothing in
+    /// another read.
+    #[must_use]
+    pub fn ordinal(&self) -> u64 {
+        self.0.ordinal
+    }
+
+    /// The root's own object: none where its row's family tag or primary
+    /// key is what its stored data contradicts. An issue of an included
+    /// object leaves it.
+    #[must_use]
+    pub fn object_key(&self) -> Option<&ObjectKey> {
+        self.0.object_key.as_ref()
+    }
+
+    /// The version the root's row holds, of an explicitly versioned entity;
+    /// none where its version is not one.
+    #[must_use]
+    pub fn version(&self) -> Option<Version> {
+        match self.0.revision {
+            Some(Revision::Version(version)) => Some(version),
+            _ => None,
+        }
+    }
+
+    /// The milestone the root's row holds, as the pin of its own start on
+    /// each dimension its entity declares: where the root's milestone
+    /// stands, whatever instant the read stood at, which
+    /// `Node::temporal_pin()` reports instead. None for an entity with no
+    /// As-Of Axis and where a start is no instant; an end alone leaves it.
+    #[must_use]
+    pub fn milestone_pin(&self) -> Option<TemporalPin> {
+        match self.0.revision {
+            Some(Revision::Milestone(pin)) => Some(pin),
+            _ => None,
+        }
+    }
+}
+
+/// Prints the root's issues, which spell no stored value.
+impl std::fmt::Display for InvalidRoot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let issues: Vec<String> = self.issues().iter().map(ToString::to_string).collect();
+        formatter.write_str(&issues.join("; "))
+    }
+}
+
+impl std::fmt::Debug for InvalidRoot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InvalidRoot")
+            .field("ordinal", &self.0.ordinal)
+            .field("object_key", &self.0.object_key)
+            .field("revision", &self.0.revision)
+            .field("issues", &self.0.issues)
+            .finish()
+    }
+}
+
+impl std::error::Error for InvalidRoot {}
+
+impl From<InvalidRoot> for Error {
+    fn from(invalid: InvalidRoot) -> Self {
+        Self::new(
+            ErrorKind::InvalidData,
+            invalid.issues()[0].code(),
+            invalid.to_string(),
+        )
+        .with_invalid_root(invalid)
+    }
+}
+
+/// An object's identity: its concrete entity and its primary-key values, in
+/// key order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectKey {
+    entity: EntityIdentity,
+    values: Arc<[Value]>,
+}
+
+impl ObjectKey {
+    pub(super) fn new(entity: EntityIdentity, values: Arc<[Value]>) -> Self {
+        Self { entity, values }
+    }
+
+    /// The object's concrete entity.
+    #[must_use]
+    pub fn entity(&self) -> &EntityIdentity {
+        &self.entity
+    }
+
+    /// The key's values, in key order.
+    #[must_use]
+    pub fn values(&self) -> &[Value] {
+        &self.values
+    }
 }
 
 /// Each of core's stored-data issue codes a Rust read reports.
@@ -465,23 +624,36 @@ impl FetchedGraph {
             }
         }
         let failure = failure.or(conflict);
+        let indices: Vec<u32> = entry_indices(&fetched).take(roots as usize).collect();
+        let classified: Vec<ClassifiedRoot> = classified
+            .into_iter()
+            .map(|(root, issues)| {
+                let index = indices[root as usize];
+                let row = self.object_row(self.position_entries[0].location(root));
+                ClassifiedRoot {
+                    index,
+                    root: InvalidRoot::new(
+                        issues,
+                        self.preceding.saturating_add(u64::from(index)),
+                        row.object_key(),
+                        row.revision(),
+                    ),
+                }
+            })
+            .collect();
         if read_index(kept.len()) < roots {
             self.position_entries[0] = self.position_entries[0].picked(&kept);
         }
-        let ordinals: Vec<u32> = entry_ordinals(&fetched).take(roots as usize).collect();
         let failing = failure
             .as_ref()
-            .map_or(u32::MAX, |(root, _)| ordinals[*root as usize]);
+            .map_or(u32::MAX, |(root, _)| indices[*root as usize]);
         let mut classified: Vec<ClassifiedRoot> = fetched
             .into_vec()
             .into_iter()
-            .filter(|root| root.ordinal < failing)
-            .chain(classified.into_iter().map(|(root, issues)| ClassifiedRoot {
-                ordinal: ordinals[root as usize],
-                issues: issues.into(),
-            }))
+            .filter(|root| root.index < failing)
+            .chain(classified)
             .collect();
-        classified.sort_unstable_by_key(|root| root.ordinal);
+        classified.sort_unstable_by_key(|root| root.index);
         RootOutcomes {
             classified: classified.into(),
             failure: failure.map(|(_, error)| error),
@@ -544,10 +716,10 @@ impl FetchedGraph {
     }
 }
 
-/// The ordinal of each entry of a root position, in entry order: each
-/// ordinal among the roots a read kept that `classified`, the roots its
+/// The index of each entry of a root position among the roots a read
+/// kept, in entry order: each index that `classified`, the roots its
 /// fetches classified in result order, does not hold.
-fn entry_ordinals(classified: &[ClassifiedRoot]) -> impl Iterator<Item = u32> + '_ {
-    let mut skipped = classified.iter().map(|root| root.ordinal).peekable();
-    (0..u32::MAX).filter(move |ordinal| skipped.next_if_eq(ordinal).is_none())
+fn entry_indices(classified: &[ClassifiedRoot]) -> impl Iterator<Item = u32> + '_ {
+    let mut skipped = classified.iter().map(|root| root.index).peekable();
+    (0..u32::MAX).filter(move |index| skipped.next_if_eq(index).is_none())
 }

@@ -8,7 +8,7 @@ use crate::planned_step::ObjectStateKey;
 use crate::provenance::Stamp;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
 use crate::temporal_write::{CoverageTransform, NewLineage};
-use crate::value::{EntityRow, FamilyKey, ObjectKey};
+use crate::value::{EntityRow, FamilyKey, ModelObjectKey};
 use crate::value_types::Timestamp;
 
 use super::write_order::{WriteActions, WritePositions};
@@ -28,7 +28,7 @@ pub(super) enum WriteKind {
 #[derive(Debug)]
 pub(super) struct PendingWrite {
     /// The only holder of the object's entity and key.
-    pub(super) key: ObjectKey,
+    pub(super) key: ModelObjectKey,
     pub(super) kind: WriteKind,
     /// The field the write's gate compares: the version field, or a
     /// temporal object's Transaction-Time start.
