@@ -193,18 +193,31 @@ impl<'f> FetchedRow<'f> {
     /// judges them, beside the whole row or the refusal of the first value
     /// object whose stored data is invalid: a temporal target write's
     /// starting row, whose occurrences are judged only where its range
-    /// reuses it.
+    /// reuses it. A valid row is decoded once, its Attributes taken from
+    /// the whole row; only an invalid one has its Attributes judged alone.
     ///
     /// # Errors
     ///
     /// The refusal [`attributes`](Self::attributes) gives.
     pub(crate) fn pending(self) -> Result<(EntityRow, Result<EntityRow, Error>), Error> {
-        let whole = Self {
+        let alone = Self {
             shared: None,
             retained: Vec::new(),
             ..self
         };
-        Ok((self.attributes()?, whole.entity_row()))
+        let attributes = self.entity.attributes().count();
+        match self.entity_row() {
+            Ok(whole) => {
+                let own = whole
+                    .present()
+                    .filter(|(field, _)| field.index() < attributes)
+                    .map(|(field, value)| (field, value.clone()))
+                    .collect::<EntityRow>()
+                    .with_intervals(whole.intervals().copied());
+                Ok((own, Ok(whole)))
+            }
+            Err(refusal) => Ok((alone.attributes()?, Err(refusal))),
+        }
     }
 
     /// What a write starting from the struct decoded from the row carries
