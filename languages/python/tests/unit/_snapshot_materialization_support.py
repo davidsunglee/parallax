@@ -72,12 +72,11 @@ from parallax.core.execution_lifecycle._activity import INERT
 from parallax.core.internal import read_planning
 from parallax.core.internal.base import DocumentValue, ManagedValue, StructuredDocument
 from parallax.core.internal.db_port import DocumentReadOrdinals, Row
-from parallax.core.internal.dialect import POSTGRES, Dialect, scalar_result
+from parallax.core.internal.dialect import POSTGRES, Dialect
 from parallax.core.internal.document_codec import (
     MemberShape,
     OccurrenceDefinition,
     ScalarDefinition,
-    encode_leaf,
     occurrence_shape,
 )
 from parallax.core.internal.entity._layout import CatalogedModel, EntityLayout
@@ -428,15 +427,11 @@ def _driver_row(
     for attribute in layout.attributes:
         if not isinstance(table.placement(attribute.identity), DirectColumn):
             continue
-        result = scalar_result(attribute.storage.name, attribute.type)
         raw = spec.values.get(attribute.identity.name)
-        scalar = (
+        row[attribute.storage.name] = (
             fixture_literal(attribute.type, raw)
             if attribute.identity.name in spec.values and raw is not None
             else None
-        )
-        row[result.publication_key] = (
-            encode_leaf(attribute.type, scalar) if result.encoded and scalar is not None else scalar
         )
     for occurrence in layout.occurrences:
         if occurrence.storage.name not in projected or not isinstance(

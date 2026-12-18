@@ -35,46 +35,48 @@ from parallax.snapshot._publication._wire_render import (
 )
 from tests._support.bindings import TEST_BINDING
 from tests._support.model_capabilities import graph_construction_for, wire_facts_for
-from tests.unit.snapshot._encoded_page_models import ENCODED_ORDERS
+from tests.unit.snapshot._document_page_models import DOC_ORDERS
 from tests.unit.snapshot._snapshot_page_support import PageFixture, identity_of
 
 _NS: Final = "parallax.compatibility"
-_ITEMS: Final = f"{_NS}.EncodedOrder.items"
-_ITEM_ORDER: Final = f"{_NS}.EncodedOrderItem.order"
+_ITEMS: Final = f"{_NS}.DocOrder.items"
+_ITEM_ORDER: Final = f"{_NS}.DocOrderItem.order"
 
 
 def _fixture() -> PageFixture:
-    return PageFixture(ENCODED_ORDERS, _ITEMS, references={_ITEM_ORDER: ("EncodedOrder",)})
+    return PageFixture(DOC_ORDERS, _ITEMS, references={_ITEM_ORDER: ("DocOrder",)})
 
 
 def _order(fixture: PageFixture, order_id: int) -> int:
     order = fixture.node(
-        "EncodedOrder",
+        "DocOrder",
         {
             "id": order_id,
-            "name": f"order-{order_id}",
-            "badge_hex": "0a",
-            "address": {"street": f"{order_id} Main", "city": "Oslo"},
+            "payload": {
+                "name": f"order-{order_id}",
+                "badge": "0a",
+                "address": {"street": f"{order_id} Main", "city": "Oslo"},
+            },
         },
     )
     items = tuple(
         fixture.node(
-            "EncodedOrderItem",
-            {"id": order_id * 10 + offset, "order_id": order_id, "code_hex": "0c"},
+            "DocOrderItem",
+            {"id": order_id * 10 + offset, "order_id": order_id, "payload": {"code": "0c"}},
         )
         for offset in (1, 2)
     )
     fixture.attach(order, _ITEMS, items)
     for item in items:
-        fixture.attach_reference(item, _ITEM_ORDER, "EncodedOrder", "EncodedOrderItem.orderId")
+        fixture.attach_reference(item, _ITEM_ORDER, "DocOrder", "DocOrderItem.orderId")
     return order
 
 
 def _includes(fixture: PageFixture) -> IncludeTree:
     return fixture.include_tree(
-        "EncodedOrder",
-        (0, _ITEMS, "EncodedOrderItem"),
-        (1, _ITEM_ORDER, "EncodedOrder"),
+        "DocOrder",
+        (0, _ITEMS, "DocOrderItem"),
+        (1, _ITEM_ORDER, "DocOrder"),
     )
 
 
@@ -107,8 +109,8 @@ def _refuse(*_args: object, **_kwargs: object) -> Any:
 
 
 def test_value_object_facts_recurse_through_every_nested_occurrence() -> None:
-    facts = wire_facts_for(ENCODED_ORDERS)
-    order = facts.entity(identity_of(_fixture().model, "EncodedOrder"))
+    facts = wire_facts_for(DOC_ORDERS)
+    order = facts.entity(identity_of(_fixture().model, "DocOrder"))
     ((key, address),) = order.occurrences
 
     assert order.attribute_keys == ("id", "name", "badge")
@@ -130,7 +132,7 @@ def test_a_warm_plan_renders_a_new_page_without_resolving_anything_per_node(
 ) -> None:
     fixture = _fixture()
     includes = _includes(fixture)
-    facts = wire_facts_for(ENCODED_ORDERS)
+    facts = wire_facts_for(DOC_ORDERS)
     first = _order(fixture, 1)
     assert _published(fixture, includes, facts, first) == (_expected(1),)
 
@@ -162,7 +164,7 @@ def test_direct_reads_and_typed_projection_render_through_the_same_plans(
         cast("Any", typed),
         Pin(),
         "fixture",
-        TypedWireSource(graph_construction_for(ENCODED_ORDERS), facts, includes),
+        TypedWireSource(graph_construction_for(DOC_ORDERS), facts, includes),
     )
     assert snapshot.wire().results() == list(direct)
 
@@ -170,8 +172,8 @@ def test_direct_reads_and_typed_projection_render_through_the_same_plans(
 def test_two_preparations_render_through_their_own_plans() -> None:
     fixture = _fixture()
     includes = _includes(fixture)
-    order_entity = identity_of(fixture.model, "EncodedOrder")
-    first, second = wire_facts_for(ENCODED_ORDERS), wire_facts_for(ENCODED_ORDERS)
+    order_entity = identity_of(fixture.model, "DocOrder")
+    first, second = wire_facts_for(DOC_ORDERS), wire_facts_for(DOC_ORDERS)
 
     first_plan = requested_plan(includes, first, includes.root, order_entity)
     second_plan = requested_plan(includes, second, includes.root, order_entity)
@@ -187,9 +189,9 @@ def test_two_preparations_render_through_their_own_plans() -> None:
 def test_a_relationship_resolves_each_target_plan_once_on_its_first_node() -> None:
     fixture = _fixture()
     includes = _includes(fixture)
-    facts = wire_facts_for(ENCODED_ORDERS)
-    order_entity = identity_of(fixture.model, "EncodedOrder")
-    item_entity = identity_of(fixture.model, "EncodedOrderItem")
+    facts = wire_facts_for(DOC_ORDERS)
+    order_entity = identity_of(fixture.model, "DocOrder")
+    item_entity = identity_of(fixture.model, "DocOrderItem")
     plan = requested_plan(includes, facts, includes.root, order_entity)
     assert plan is not None
     (items,) = plan.relationships

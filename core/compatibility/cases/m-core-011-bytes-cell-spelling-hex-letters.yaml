@@ -1,3 +1,6 @@
+# Octets whose hexadecimal spelling has letters read back as those octets on
+# every dialect, authored in m-wire's lowercase spelling under the column's own
+# result key.
 model: models/bytes-cell.yaml
 tags: [m-core, m-sql, m-dialect, scalar, slice-snapshot-1]
 shape: read
@@ -9,11 +12,8 @@ when:
 then:
   statements:
     - sql:
-        postgres: select t0.id, encode(t0.payload, ?) payload_hex from px.bytes_cell t0
-        mariadb: select t0.id, hex(t0.payload) payload_hex from px.bytes_cell t0
-      binds:
-        postgres: [hex]
-        mariadb: []
+        postgres: select t0.id, t0.payload from px.bytes_cell t0
+        mariadb: select t0.id, t0.payload from px.bytes_cell t0
   rows:
-    - { id: 1, payload_hex: "0a1b" }
+    - { id: 1, payload: "0a1b" }
   databaseCalls: 1

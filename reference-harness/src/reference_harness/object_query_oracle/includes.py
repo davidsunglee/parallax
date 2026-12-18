@@ -823,7 +823,7 @@ def execute_fetch_levels(
         if key_array is None and step.union_set is None:
             _assert_level_lists_keys(label, level_sql, child_col, len(parent_keys), dialect)
 
-        child_rows = execute.query_rows(case, reader, level_sql, executed_binds)
+        child_rows = execute.query_rows(reader, level_sql, executed_binds)
         # The level is materialized WHOLE by the seam that owns its kind of
         # position, which it states its own facts to: the raw tag column a
         # polymorphic (abstract-target, table-per-hierarchy) hop projects and the

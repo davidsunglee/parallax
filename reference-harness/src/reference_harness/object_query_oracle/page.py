@@ -91,9 +91,7 @@ def deliver_page(
             f"is uniquely determined."
         )
 
-    returned = materialize.materialize_read(
-        case, execute.query_rows(case, reader, root_sql, root_binds)
-    )
+    returned = materialize.materialize_read(case, execute.query_rows(reader, root_sql, root_binds))
     if len(returned) > requested:
         raise CaseFailure(
             f"{case.path.name}: {source} ({dialect}) root statement returned "

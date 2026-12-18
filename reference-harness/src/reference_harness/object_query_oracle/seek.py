@@ -31,7 +31,7 @@ from ..case_assertions import CaseFailure
 from ..inheritance import Family, query_position
 from ..sql_canonical import NonCanonicalError, postgres_document_extraction, sqlglot_dialect
 from ..sql_wrapped_union import WrapFacts, WrapOrderKey, wrapped_union_source
-from ..storage_layout import AttributeContributor, DocumentMember, MemberAddress, member_address
+from ..storage_layout import DocumentMember, MemberAddress, member_address
 from . import execute, materialize
 
 # --- the order ---------------------------------------------------------------
@@ -762,8 +762,7 @@ class LockingContinuationFacts:
     """PostgreSQL facts contributed by one effective Locking read strategy."""
 
     table: str
-    physical_identity: tuple[tuple[str, str], ...]
-    identity_binds: tuple[object, ...]
+    physical_identity: tuple[str, ...]
 
 
 def locking_continuation_facts(
@@ -788,20 +787,9 @@ def locking_continuation_facts(
     view = None if not resolved else case.model.storage_layout.entity(resolved[0].canonical_name)
     if view is None:
         raise CaseFailure(f"{case.path.name}: a locking continuation resolves no physical Table")
-    pairs: list[tuple[str, str]] = []
-    binds: list[object] = []
-    for slot in view.layout.physical_primary_key:
-        contributor = slot.contributor
-        if not isinstance(contributor, AttributeContributor):
-            raise CaseFailure(
-                f"{case.path.name}: physical key column {slot.column!r} is not Attribute-owned"
-            )
-        attribute = case.model.entity(contributor.owner).attribute_by_name(contributor.name)
-        encoded = attribute["type"] == "bytes"
-        pairs.append((f"{slot.column}_hex" if encoded else slot.column, slot.column))
-        if encoded:
-            binds.append("hex")
-    return LockingContinuationFacts(view.layout.table, tuple(pairs), tuple(binds))
+    return LockingContinuationFacts(
+        view.layout.table, tuple(slot.column for slot in view.layout.physical_primary_key)
+    )
 
 
 def refuse_a_malformed_continuing_wrapper(
@@ -837,7 +825,6 @@ def refuse_a_malformed_continuing_wrapper(
         binds=tuple(binds),
         lock_table=None if locking is None else locking.table,
         physical_identity=() if locking is None else locking.physical_identity,
-        identity_binds=() if locking is None else locking.identity_binds,
     )
     try:
         tree = sqlglot.parse_one(sql, read=sqlglot_dialect(dialect))

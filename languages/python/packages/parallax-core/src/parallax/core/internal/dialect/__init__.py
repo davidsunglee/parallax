@@ -40,16 +40,10 @@ __all__ = [
     "IndexColumnDdl",
     "IntervalCheckDdl",
     "PhysicalIndexName",
-    "RenderedScalarCell",
-    "ScalarResult",
     "SequenceDdl",
     "TableReference",
     "Unsupported",
-    "decode_bytes_cell",
-    "scalar_result",
 ]
-
-_HEX_DIGITS: Final = re.compile(r"[0-9a-fA-F]*")
 
 EncodedJsonKind = Literal["boolean", "number", "string"]
 """The JSON primitive kind a scalar's canonical document encoding takes."""
@@ -71,58 +65,6 @@ class ArrayBind:
 
     element_type: NeutralType
     values: list[object]
-
-
-@dataclass(frozen=True, slots=True)
-class ScalarResult:
-    """How one Column's scalar arrives in a result row and is published.
-
-    ``encoded`` cells arrive as text the read decodes above the port rather than
-    as the driver's native scalar, under ``publication_key`` rather than the
-    Column's own spelling.
-    """
-
-    publication_key: str
-    encoded: bool
-
-
-def scalar_result(column: str, neutral_type: NeutralType) -> ScalarResult:
-    """The result spelling and encoding of ``column``'s scalar of ``neutral_type``.
-
-    A pure function of the value's type, shared by every dialect: `bytes`
-    arrives as hexadecimal text under ``<column>_hex``.
-    """
-    if isinstance(neutral_type, Bytes):
-        return ScalarResult(f"{column}_hex", True)
-    return ScalarResult(column, False)
-
-
-def decode_bytes_cell(cell: object) -> object:
-    """The octets a `bytes` cell spells, or ``cell`` itself where it spells none.
-
-    The cell is a dialect's hexadecimal spelling rather than a Wire value, so
-    either case decodes, and admission judges whatever comes back undecoded.
-    """
-    if isinstance(cell, str) and len(cell) % 2 == 0 and _HEX_DIGITS.fullmatch(cell) is not None:
-        return bytes.fromhex(cell)
-    return cell
-
-
-@dataclass(frozen=True, slots=True)
-class RenderedScalarCell:
-    """One rendered scalar select-list cell.
-
-    ``select_sql`` is the cell as the select list spells it, naming
-    ``output_alias`` where that differs from the expression's own name;
-    ``expression_sql`` is the same value without an alias, for a comparison
-    that reads the Column directly. ``binds`` belong to either spelling.
-    """
-
-    select_sql: str
-    expression_sql: str
-    binds: tuple[object, ...]
-    output_alias: str
-    scalar_result: ScalarResult
 
 
 # A "simple" identifier needs no quoting: lowercase, starts with a letter.
@@ -350,34 +292,6 @@ class Dialect:
     def qualified(self, alias: str, column: str) -> str:
         """An alias-qualified column reference (`t0.col` / `t0."order"`)."""
         return f"{alias}.{self.quote(column)}"
-
-    # -- select-list rendering ------------------------------------------- #
-    def render_scalar(
-        self,
-        alias: str,
-        column: str,
-        neutral_type: NeutralType,
-        *,
-        output_alias: str | None = None,
-    ) -> RenderedScalarCell:
-        """One Column's scalar select-list cell against ``alias``.
-
-        A `bytes` column renders its hex-encoded text
-        (`encode(t0.col, ?) col_hex`, bind `hex`); every other column renders the
-        plain alias-qualified reference with no bind. The cell is named by its
-        publication key unless ``output_alias`` names it otherwise, which changes
-        only the SQL name, never the encoding or the publication key.
-        """
-        result = scalar_result(column, neutral_type)
-        output = result.publication_key if output_alias is None else output_alias
-        reference = self.qualified(alias, column)
-        if result.encoded:
-            expression = f"encode({reference}, ?)"
-            return RenderedScalarCell(
-                f"{expression} {output}", expression, ("hex",), output, result
-            )
-        select = reference if output == column else f"{reference} {output}"
-        return RenderedScalarCell(select, reference, (), output, result)
 
     def parse_owned_document_read(self, document: object) -> DocumentRead:
         """Parse a document cell whose plain JSON containers transfer to the

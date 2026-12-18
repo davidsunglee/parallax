@@ -575,48 +575,6 @@ def test_a_locking_continuation_omitting_a_physical_key_component_is_refused(
         assert_case_read(case, reads)
 
 
-def test_an_encoded_locking_continuation_grades_join_binds_after_both_arms(
-    damaged_case: CaseLoader, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The outer projection encodes the locked key before either arm binds;
-    # the identity join encodes it again after both arms.
-    case = _locking_stream_step(damaged_case(_LOCKING_CONTINUATION))
-    case.model.entity_defs[0]["attributes"][0]["type"] = "bytes"
-    first, second = _statements(case)
-    first["sql"]["postgres"] = first["sql"]["postgres"].replace(
-        "select t0.id, t0.owner", "select encode(t0.id, ?) id_hex, t0.owner", 1
-    )
-    first["binds"] = ["hex", 3]
-    second_sql = second["sql"]["postgres"].replace(
-        "select t0.id, t0.owner", "select encode(t0.id, ?) id_hex, t0.owner"
-    )
-    second["sql"]["postgres"] = second_sql.replace(
-        "join px.account t0 on u.id = t0.id",
-        "join px.account t0 on u.id_hex = encode(t0.id, ?)",
-        1,
-    )
-    second["binds"]["postgres"] = [
-        "hex",
-        "hex",
-        b"\x02",
-        b"\x02",
-        3,
-        "hex",
-        3,
-        "hex",
-        3,
-    ]
-    pages = iter(
-        [
-            stream_oracle._StreamPage([], [], [], [(b"\x02",)], 0, 3),
-            stream_oracle._StreamPage([], [], [], [], 0, 1),
-        ]
-    )
-    monkeypatch.setattr(stream_oracle, "_stream_page", lambda *_args, **_kwargs: next(pages))
-
-    stream_oracle.deliver_stream(case, ScriptedReads(results=[]), "then.statements")
-
-
 @pytest.mark.parametrize(
     ("name", "locking"),
     [(_ROOT_LOCKING_CONTINUATION, True), (_ROOT_OVERRIDDEN_CONTINUATION, False)],
@@ -1360,10 +1318,9 @@ def test_a_streamed_position_with_no_concrete_ends_without_a_page_statement(
 
 
 def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order() -> None:
-    coordinate = "cast(t0.\"value? from source\" ->> 'score' as bigint)"
+    coordinate = 'cast(t0."value? from source" ->> ? as bigint)'
     first = (
-        "select encode(t0.id, ?) id_hex, "
-        f"{coordinate} parallax_seek_1 from px.account t0 where t0.owner = ? "
+        f"select t0.id, {coordinate} parallax_seek_1 from px.account t0 where t0.owner = ? "
         f"order by t0.id asc, {coordinate} asc limit ? for share of t0"
     )
     arm = first.removesuffix(" for share of t0").replace(
@@ -1372,14 +1329,12 @@ def test_a_locking_wrapper_repeats_projection_and_ordering_binds_in_text_order()
     binds, types = stream_oracle._continuing_page_binds(
         first,
         arm,
-        ["hex", "Ada"],
-        stream_oracle.seek.ComposedSeek("id > ?", (b"\x02",), ("bytes",)),
+        ["score", "Ada", "score"],
+        stream_oracle.seek.ComposedSeek("id > ?", (2,), ("int64",)),
         3,
         dialect="postgres",
         null_tail=True,
-        locking=stream_oracle.seek.LockingContinuationFacts(
-            "account", (("id_hex", "id"),), ("hex",)
-        ),
+        locking=stream_oracle.seek.LockingContinuationFacts("account", ("id",)),
     )
-    assert binds == ["hex", "hex", "Ada", b"\x02", 3, "hex", "Ada", 3, "hex", 3]
-    assert types == [None] * 3 + ["bytes"] + [None] * 6
+    assert binds == ["score", "score", "Ada", 2, "score", 3, "score", "Ada", "score", 3, "score", 3]
+    assert types == [None] * 3 + ["int64"] + [None] * 8

@@ -1040,18 +1040,18 @@ def test_tpcs_temporal_union_oracle_does_not_derive_user_predicate_binds() -> No
 def test_tpcs_temporal_union_oracle_excludes_projection_binds() -> None:
     case = copy.deepcopy(_inheritance_case("m-inheritance-093"))
     case.model.entity_defs[0]["attributes"].insert(
-        2, {"name": "payload", "type": "bytes", "nullable": True}
+        2, {"name": "payload", "type": "json", "nullable": True}
     )
     statement = case.then["statements"][0]
     statement["sql"]["postgres"] = statement["sql"]["postgres"].replace(
-        "t0.amount,", "t0.amount, encode(t0.payload, ?) payload_hex,"
+        "t0.amount,", "t0.amount, t0.payload ->> ? payload_title,"
     )
     statement["sql"]["mariadb"] = statement["sql"]["mariadb"].replace(
-        "t0.amount,", "t0.amount, hex(t0.payload) payload_hex,"
+        "t0.amount,", "t0.amount, t0.payload,"
     )
     temporal = statement["binds"]
     statement["binds"] = {
-        "postgres": ["hex", *temporal[:3], "hex", *temporal[3:]],
+        "postgres": ["title", *temporal[:3], "title", *temporal[3:]],
         "mariadb": temporal,
     }
     reader = _NoReads()

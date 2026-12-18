@@ -3,8 +3,7 @@
 The non-family, non-navigation, non-value-object lane of the read compiler: the
 package's export, ordinary scalar/row projection, result-shaping directive
 composition, the shared-lock suffix, templates and their deferred operands,
-and the bind-ORDER invariants the whole compiler rests
-on (projection binds before predicate binds, limit bind last). Inheritance
+and the bind-ORDER invariant the whole compiler rests on (limit bind last). Inheritance
 families, navigation hops, value-object traversal, and write predicates each
 have their own suite.
 """
@@ -13,7 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import uuid
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any, Literal, cast
@@ -87,8 +85,6 @@ from parallax.core.internal.sql_gen._predicate import affix_needs_escape
 from parallax.core.internal.sql_gen._predicate import prepared_operand as prepare_operand
 from parallax.core.internal.storage_layout import _compile as storage_layout_compile
 from parallax.core.internal.temporal_read import _compile as temporal_read_compile
-from parallax.descriptor._records import Attribute, Entity, Inheritance
-from parallax.descriptor._records import Metamodel as Records
 from tests._support import fake_metadata
 from tests._support.binary32 import narrowed
 from tests._support.bindings import TEST_BINDING, binding_for, bound_model
@@ -102,7 +98,6 @@ from tests._support.sql import (
 )
 from tests._support.sql import compile_nonempty_read as compile_entity_query
 from tests.unit._corpus_model_support import formed, model, records, target
-from tests.unit.core.sql_gen._delivery_support import deliver
 from tests.unit.core.sql_gen._plan_reuse_support import (
     assert_planned_once,
     reaches_compilation_state,
@@ -288,152 +283,6 @@ def test_a_read_paging_through_nothing_reads_no_coordinate_off_any_row() -> None
 
     assert compiled.result_contract.coordinate_ordinals == ()
     assert row_coordinates(compiled.result_contract, ((), ())) == (None, None)
-
-
-# --------------------------------------------------------------------------- #
-# Bind ORDER across the four phases (m-sql; the state invariants the private   #
-# split must preserve). Bind order is produced STRUCTURALLY by call ordering   #
-# — projection, then the user predicate, then any framework guard, then the    #
-# limit — never by a sorting pass, so these pins are what catch a reordered    #
-# lowering that still emits byte-identical SQL text.                           #
-#                                                                              #
-# `ScalarThing` is the only corpus model with a bind-EMITTING projection: a    #
-# `bytes` column projects `encode(t0.payload, ?) payload_hex` with the bind    #
-# `hex` (m-dialect). Combining it with a bind-emitting predicate and a         #
-# trailing limit is a shape no Docker-free corpus case reaches — the one that  #
-# does (`m-navigate-024`) is `compileEligibility: run-only` — so the pins are  #
-# built from the corpus-loaded model directly.                                 #
-# --------------------------------------------------------------------------- #
-def test_projection_binds_precede_predicate_binds() -> None:
-    # The projection's own dialect bind (`hex`) is spliced into the context BEFORE
-    # the predicate lowers, so it leads the tuple however many predicate binds
-    # follow. Placeholder order in the SQL and bind order must agree.
-    compiled = compile_read(
-        oa.Comparison(op="greaterThan", subject=oa.FieldSubject("ScalarThing.f64"), value=1.5),
-        bound_model(SCALARS),
-        POSTGRES,
-        target(SCALARS, "ScalarThing"),
-    )
-    assert compiled.statement.sql == (
-        "select t0.id, t0.f32, t0.f64, encode(t0.payload, ?) payload_hex, t0.local_time, "
-        "t0.external_id from px.scalar_thing t0 where t0.f64 > ?"
-    )
-    assert compiled.statement.binds == ("hex", 1.5)
-
-
-def test_an_encoded_cell_delivers_its_logical_scalar_under_its_encoded_key() -> None:
-    compiled = compile_read(
-        oa.TrueNode(), bound_model(SCALARS), POSTGRES, target(SCALARS, "ScalarThing")
-    )
-    clock = dt.time(9, 30)
-    token = uuid.UUID("123e4567-e89b-12d3-a456-426614174000")
-    (row,) = deliver(
-        SCALARS,
-        compiled,
-        [
-            {
-                "id": 1,
-                "f32": 1.5,
-                "f64": 2.5,
-                "payload_hex": "0a1b",
-                "local_time": clock,
-                "external_id": token,
-            }
-        ],
-    )
-    assert row.members == {
-        "id": 1,
-        "f32": 1.5,
-        "f64": 2.5,
-        "payload": b"\x0a\x1b",
-        "localTime": clock,
-        "externalId": token,
-    }
-
-
-_BLOB_ID = Attribute(name="id", type="int64", column="id", primary_key=True)
-_BLOB = Attribute(name="blob", type="bytes", column="blob", nullable=True)
-_BLOB_HEX = Attribute(name="blobHex", type="string", column="blob_hex", nullable=True)
-
-
-def _blob_family(
-    strategy: Literal["table-per-hierarchy", "table-per-concrete-subtype"],
-    root: tuple[Attribute, ...],
-    *concretes: tuple[Attribute, ...],
-) -> Metamodel:
-    """A ``strategy`` family whose root declares ``root`` and whose concretes
-    `C0`, `C1`, … declare ``concretes`` in order."""
-    union = strategy == "table-per-concrete-subtype"
-    return formed(
-        Records(
-            entities=(
-                Entity(
-                    name="Item",
-                    table=None if union else "item",
-                    inheritance=Inheritance(
-                        role="root", strategy=strategy, tag_column=None if union else "kind"
-                    ),
-                    attributes=(_BLOB_ID, *root),
-                ),
-                *(
-                    Entity(
-                        name=f"C{index}",
-                        table=f"item_c{index}" if union else None,
-                        inheritance=Inheritance(
-                            role="concrete-subtype",
-                            parent="Item",
-                            tag_value=None if union else f"c{index}",
-                        ),
-                        attributes=declared,
-                    )
-                    for index, declared in enumerate(concretes)
-                ),
-            )
-        )
-    )
-
-
-@pytest.mark.parametrize(
-    ("meta", "result_form"),
-    [
-        pytest.param(
-            formed(
-                Records(
-                    entities=(
-                        Entity(name="Item", table="item", attributes=(_BLOB_ID, _BLOB, _BLOB_HEX)),
-                    )
-                )
-            ),
-            "row",
-            id="standalone",
-        ),
-        pytest.param(
-            _blob_family("table-per-hierarchy", (_BLOB, _BLOB_HEX), ()),
-            "row",
-            id="table-per-hierarchy",
-        ),
-        pytest.param(
-            _blob_family("table-per-concrete-subtype", (_BLOB, _BLOB_HEX), (), ()),
-            "instance",
-            id="union-inherited",
-        ),
-    ],
-)
-def test_an_encoded_result_key_an_authored_column_also_spells_refuses_the_read(
-    meta: Metamodel, result_form: Literal["row", "instance"]
-) -> None:
-    # `blob` encodes under `blob_hex`, which `blobHex` stores as its own Column:
-    # one row would answer both under one name — in one statement's select list,
-    # or among one union branch's members — so the read is refused when compiled
-    # rather than delivering either member from the other's cell.
-    with pytest.raises(ValueError, match="duplicate result key 'blob_hex'"):
-        compile_read(
-            oa.TrueNode(),
-            bound_model(meta),
-            POSTGRES,
-            target(meta, "Item"),
-            result_form=result_form,
-        )
 
 
 _MARIADB = dataclasses.replace(
@@ -799,8 +648,8 @@ def test_member_sources_align_with_each_resolvable_entitys_own_member_selection(
 
 def test_limit_bind_lands_after_predicate_binds() -> None:
     # The limit clause is appended by the shared clause tail AFTER the `where`
-    # clause is already assembled, so its bind is last — behind both the
-    # projection bind and every user-predicate bind.
+    # clause is already assembled, so its bind is last, behind every
+    # user-predicate bind.
     compiled = compile_read(
         oa.Comparison(op="greaterThan", subject=oa.FieldSubject("ScalarThing.f64"), value=1.5),
         bound_model(SCALARS),
@@ -809,7 +658,7 @@ def test_limit_bind_lands_after_predicate_binds() -> None:
         limit=3,
     )
     assert compiled.statement.sql.endswith("from px.scalar_thing t0 where t0.f64 > ? limit ?")
-    assert compiled.statement.binds == ("hex", 1.5, 3)
+    assert compiled.statement.binds == (1.5, 3)
 
 
 # --------------------------------------------------------------------------- #

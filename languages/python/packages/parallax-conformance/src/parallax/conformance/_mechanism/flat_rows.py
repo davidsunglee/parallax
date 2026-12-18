@@ -7,17 +7,14 @@ from parallax.conformance._actual_wire import ActualWireProjection
 from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.envelope import UnclassifiedEngineError
 from parallax.conformance._mechanism.model_facts import case_entity
-from parallax.core.internal import inheritance, read_delivery, storage_layout
+from parallax.core.internal import inheritance, read_delivery
 from parallax.core.internal.base import ManagedValue
 from parallax.core.internal.db_port import MappingRow
-from parallax.core.internal.dialect import scalar_result
 from parallax.core.internal.metamodel import (
     AbstractRoot,
     AbstractSubtype,
     AttributeMetadata,
-    EntityIdentity,
     MemberIdentity,
-    Multiplicity,
     ValueObjectMetadata,
 )
 from parallax.core.internal.metamodel import Metamodel as AcceptedMetamodel
@@ -180,8 +177,6 @@ def _read_projection(
     if not isinstance(entity.inheritance, (AbstractRoot, AbstractSubtype)):
         return (
             _member_columns(
-                model,
-                (entity.identity,),
                 view.applicable_attributes,
                 view.applicable_value_objects if value_objects else (),
             ),
@@ -200,8 +195,6 @@ def _read_projection(
         position = narrowed
     return (
         _member_columns(
-            model,
-            position.concrete_subtypes,
             position.superset_attributes,
             position.superset_value_objects if value_objects else (),
         ),
@@ -210,8 +203,6 @@ def _read_projection(
 
 
 def _member_columns(
-    model: AcceptedMetamodel,
-    concretes: Sequence[EntityIdentity],
     attributes: Sequence[AttributeMetadata],
     value_objects: Sequence[ValueObjectMetadata],
 ) -> _MemberColumns:
@@ -219,7 +210,7 @@ def _member_columns(
     columns: dict[str, dict[MemberIdentity, tuple[str, _Member]]] = {}
     for attribute in attributes:
         columns.setdefault(attribute.identity.name, {})[attribute.identity] = (
-            _attribute_column(model, concretes, attribute),
+            attribute.storage.name,
             attribute,
         )
     for occurrence in value_objects:
@@ -228,32 +219,3 @@ def _member_columns(
             occurrence,
         )
     return {name: tuple(options.values()) for name, options in columns.items()}
-
-
-def _attribute_column(
-    model: AcceptedMetamodel, concretes: Sequence[EntityIdentity], attribute: AttributeMetadata
-) -> str:
-    """The key ``attribute`` is stated under.
-
-    A scalar in a Column of its own takes that Column's result spelling, the one
-    the read's own select list states for it. A collection and a document-resident
-    member have no scalar result cell to take one from, so they keep the member's
-    storage name whatever their type.
-    """
-    name = attribute.storage.name
-    if attribute.multiplicity is Multiplicity.MANY or not _in_own_column(
-        model, concretes, attribute
-    ):
-        return name
-    return scalar_result(name, attribute.type).publication_key
-
-
-def _in_own_column(
-    model: AcceptedMetamodel, concretes: Sequence[EntityIdentity], attribute: AttributeMetadata
-) -> bool:
-    facet = storage_layout.storage_layout_facet_of(model)
-    return any(
-        isinstance(view.layout.placement(attribute.identity), storage_layout.DirectColumn)
-        for concrete in concretes
-        if (view := facet.entity(concrete)) is not None
-    )

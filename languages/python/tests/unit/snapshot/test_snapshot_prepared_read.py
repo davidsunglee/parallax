@@ -5,9 +5,7 @@ bind into a prepared read, and every row of that statement is converted through
 ``ReadRowConverter.record_row`` and observed through it. What a row carries into
 conversion — the concrete it resolved, the findings the transform raised, the
 members it already classified — is the compiled read's own provenance, so
-normally compiled payload cases drive a real ``compile_read``. Encoded UUID
-identity cases instead grade the generic compiled-read consumer contract; the
-Postgres compiler delivers UUID keys natively.
+normally compiled payload cases drive a real ``compile_read``.
 
 The levels exist before the rows do: a read whose position is one concrete can
 still answer a row of a sibling or of the family root. A row converts to the
@@ -39,16 +37,25 @@ from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
-from uuid import UUID
 
 import pytest
 
-from parallax.core import ONE_TO_MANY, Attr, DomainModel, Entity, Rel, ValueObject, attr, rel
+from parallax.core import (
+    ONE_TO_MANY,
+    Attr,
+    Document,
+    DomainModel,
+    Entity,
+    Rel,
+    ValueObject,
+    attr,
+    rel,
+)
 from parallax.core.internal import predicate as oa
 from parallax.core.internal import read_planning
 from parallax.core.internal.base import INFINITY, DocumentValue, StructuredDocument, UsageError
 from parallax.core.internal.db_port import Row
-from parallax.core.internal.dialect import POSTGRES, scalar_result
+from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity._layout import CatalogedModel, EntityLayout
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.metamodel import (
@@ -132,13 +139,6 @@ from tests.unit._snapshot_materialization_support import (
     query,
     read_plan,
     rows_per_level,
-)
-from tests.unit.snapshot._encoded_identity_read import (
-    ENCODED_IDENTITY,
-    KEY,
-    KEY_TEXT,
-    OTHER_KEY_TEXT,
-    encoded_identity_read,
 )
 from tests.unit.snapshot._snapshot_page_support import (
     physical_members,
@@ -310,10 +310,9 @@ def _converted(
     rows = page_rows(page)
     layout = rows.layouts[index]
     (root,) = observed_roots(page, _model_of(prepared))
-    invalid = root.invalid_root
-    values = rows.member_rows[index] if invalid is not None else root.member_values[0]
-    issues = invalid.issues if invalid is not None else root.issues[0]
-    return _Converted(layout.concrete, rendered_members(layout, values), issues)
+    return _Converted(
+        layout.concrete, rendered_members(layout, root.member_values[0]), root.issues[0]
+    )
 
 
 def _model_of(prepared: _Prepared) -> Metamodel:
@@ -519,64 +518,42 @@ def test_native_identity_and_document_members_need_no_scalar_admission() -> None
     with recorded_conversion_dependencies() as calls:
         node = _register(_ADA)
     assert calls.admitted == []
-    assert calls.decoded == []
     assert set(node.members) == {"id", "label", "note", "stamp", "marks"}
 
 
-@pytest.mark.parametrize(
-    ("raw", "key", "issue"),
-    [
-        pytest.param(KEY_TEXT, KEY, None, id="canonical-wire"),
-        pytest.param(None, None, "stored-data-primary-key-null", id="sql-null"),
-        pytest.param(
-            "not-a-uuid",
-            None,
-            "stored-data-primary-key-undecodable",
-            id="malformed-wire",
-        ),
-        pytest.param(
-            KEY_TEXT.upper(),
-            None,
-            "stored-data-primary-key-undecodable",
-            id="noncanonical-wire",
-        ),
-    ],
-)
-def test_encoded_identity_is_decoded_before_logical_key_formation(
-    raw: object, key: object, issue: str | None
-) -> None:
-    builder = PageBuilder(ViewSchema.of())
-    index, _resolved, _document = encoded_identity_read().record_row(
-        (raw, None, None), builder, source=ROOT_LEVEL
-    )
-    claimed = builder.finish((index,), Pin())
-    stored_key = page_rows(claimed).keys[index]
-    (root,) = observed_roots(claimed, ENCODED_IDENTITY)
-    issues = root.invalid_root.issues if root.invalid_root is not None else root.issues[0]
-
-    assert (None if stored_key is None else stored_key.primary_key) == key
-    assert [finding.code for finding in issues] == ([] if issue is None else [issue])
+def _balance_member(name: str) -> AttributeIdentity:
+    return AttributeIdentity(target(BALANCE, "Balance").identity, name)
 
 
-def _encoded_member(name: str) -> AttributeIdentity:
-    return AttributeIdentity(target(ENCODED_IDENTITY, "EncodedIdentity").identity, name)
+def _balance(key: int, **cells: object) -> dict[str, object]:
+    """One stored transaction-time `Balance` row, current, keyed ``key``."""
+    return {
+        "bal_id": key,
+        "acct_num": "A-1",
+        "val": decimal.Decimal("1.50"),
+        "in_z": _OPENED,
+        "out_z": INFINITY,
+        **cells,
+    }
 
 
 def test_identity_routing_skips_an_absent_non_identity_cell() -> None:
-    token = _encoded_member("token")
+    # A temporal end is host-checked, so routing by one judges it when the row
+    # is recorded, unless the read carries no cell for it.
+    tx_end = _balance_member("txEnd")
     builder = PageBuilder(ViewSchema.of())
     index = convert_cells(
-        CatalogedModel(ENCODED_IDENTITY, TEST_BINDING),
-        uncarried(compiled_read(ENCODED_IDENTITY, "EncodedIdentity"), "token"),
-        {"id": KEY, "token_hex": "0e", "address": None},
+        CatalogedModel(BALANCE, TEST_BINDING),
+        uncarried(compiled_read(BALANCE, "Balance"), "out_z"),
+        _balance(1),
         builder,
         source=ROOT_LEVEL,
-        correlation_members=(token,),
+        correlation_members=(tx_end,),
     )
 
-    assert builder.member_value(index, _encoded_member("id")) == KEY
-    assert builder.member_value(index, token) is ABSENT
-    (root,) = observed_roots(builder.finish((index,), Pin()), ENCODED_IDENTITY)
+    assert builder.member_value(index, _balance_member("id")) == 1
+    assert builder.member_value(index, tx_end) is ABSENT
+    (root,) = observed_roots(builder.finish((index,), Pin()), BALANCE)
     assert root.issues[0] == ()
 
 
@@ -585,49 +562,49 @@ def test_a_rejected_correlation_cell_routes_nothing_and_is_diagnosed_once(proved
     # Its verdict is formed for routing and reused by the payload judgment,
     # whether that judgment follows when the row is recorded or when its state
     # is first needed.
-    token = _encoded_member("token")
+    tx_end = _balance_member("txEnd")
     builder = PageBuilder(ViewSchema.of(repeating_levels=frozenset() if proved else None))
     with recorded_conversion_dependencies() as calls:
         index = convert_cells(
-            CatalogedModel(ENCODED_IDENTITY, TEST_BINDING),
-            compiled_read(ENCODED_IDENTITY, "EncodedIdentity"),
-            {"id": KEY, "token_hex": "zz", "address": None},
+            CatalogedModel(BALANCE, TEST_BINDING),
+            compiled_read(BALANCE, "Balance"),
+            _balance(1, out_z=None),
             builder,
             source=ROOT_LEVEL,
-            correlation_members=(token,),
+            correlation_members=(tx_end,),
             singleton=proved,
         )
-        assert builder.member_value(index, token) is ABSENT
-        (root,) = observed_roots(builder.finish((index,), Pin()), ENCODED_IDENTITY)
+        assert builder.member_value(index, tx_end) is ABSENT
+        (root,) = observed_roots(builder.finish((index,), Pin()), BALANCE)
 
-    assert calls.decoded == ["zz"]
+    assert calls.admitted == [None]
     assert [(issue.code, issue.member) for issue in root.issues[0]] == [
-        ("stored-data-leaf-undecodable", token)
+        ("stored-data-attribute-null", tx_end)
     ]
 
 
 def test_a_rejected_correlation_verdict_is_released_with_its_fetched_row() -> None:
     # Two fetched rows share one logical row, so an atomic publication releases
     # each at its last use while a later root's verdict is still pending.
-    token = _encoded_member("token")
+    tx_end = _balance_member("txEnd")
     builder = PageBuilder(ViewSchema.of())
-    cataloged = CatalogedModel(ENCODED_IDENTITY, TEST_BINDING)
-    compiled = compiled_read(ENCODED_IDENTITY, "EncodedIdentity")
+    cataloged = CatalogedModel(BALANCE, TEST_BINDING)
+    compiled = compiled_read(BALANCE, "Balance")
     fetched = tuple(
         convert_cells(
             cataloged,
             compiled,
-            {"id": key, "token_hex": "zz", "address": None},
+            _balance(key, out_z=None),
             builder,
             source=ROOT_LEVEL,
-            correlation_members=(token,),
+            correlation_members=(tx_end,),
         )
-        for key in (KEY, KEY, UUID(OTHER_KEY_TEXT))
+        for key in (1, 1, 2)
     )
 
-    roots = observed_roots(builder.finish(fetched, Pin()), ENCODED_IDENTITY, atomic=True)
+    roots = observed_roots(builder.finish(fetched, Pin()), BALANCE, atomic=True)
 
-    assert [[issue.member for issue in root.issues[0]] for root in roots] == [[token]] * 3
+    assert [[issue.member for issue in root.issues[0]] for root in roots] == [[tx_end]] * 3
 
 
 def test_identity_routing_keeps_native_non_identity_cells_unchanged() -> None:
@@ -637,7 +614,14 @@ def test_identity_routing_keeps_native_non_identity_cells_unchanged() -> None:
     index = convert_cells(
         CatalogedModel(SCALARS, TEST_BINDING),
         compiled_read(SCALARS, "ScalarThing"),
-        {**_SCALAR_THING, "payload_hex": "0a1b", "f32": 1.5},
+        {
+            "id": 1,
+            "f32": 1.5,
+            "f64": 2.5,
+            "payload": b"\x0a\x1b",
+            "local_time": dt.time(9, 30),
+            "external_id": None,
+        },
         builder,
         source=ROOT_LEVEL,
         correlation_members=(payload, f32),
@@ -645,19 +629,6 @@ def test_identity_routing_keeps_native_non_identity_cells_unchanged() -> None:
 
     assert builder.member_value(index, payload) == b"\x0a\x1b"
     assert builder.member_value(index, f32) == 1.5
-
-
-def test_sql_null_in_a_nullable_encoded_column_bypasses_wire_decoding() -> None:
-    with recorded_conversion_dependencies() as calls:
-        node = _converted(
-            _prepared(ENCODED_IDENTITY, "EncodedIdentity"),
-            {"id": KEY, "token_hex": None, "address": None},
-        )
-
-    assert node.members == {"id": KEY, "token": None, "address": None}
-    assert node.issues == ()
-    assert calls.decoded == []
-    assert calls.admitted == [None]
 
 
 # --------------------------------------------------------------------------- #
@@ -707,25 +678,6 @@ def test_a_sibling_document_does_not_enter_the_concrete_entity_state() -> None:
         {"id": 1, "kind": "tug", "berth": None, "decks": _stored_decks()},
     )
     assert "decks" not in observed
-
-
-def test_an_encoded_projection_is_observed_under_its_physical_column() -> None:
-    # A Predecessor MappingRow is keyed by the column the value is STORED in, so the
-    # alias an encoded cell arrives under is excluded from the passthrough and
-    # the decoded value is answered under the Column's own name instead.
-    observed = _observed(
-        _prepared(SCALARS, "ScalarThing"),
-        {
-            "id": 1,
-            "f32": 1.5,
-            "f64": 2.5,
-            "payload_hex": "0a1b",
-            "local_time": None,
-            "external_id": None,
-        },
-    )
-    assert "payload_hex" not in observed
-    assert observed["payload"] == b"\x0a\x1b"
 
 
 def test_a_document_row_is_observed_with_its_members_under_their_own_columns() -> None:
@@ -799,7 +751,7 @@ def _narrowed_matrix_row(layout: projection_support.Layout, concrete: str) -> di
         "id": 1,
         "kind": concrete.lower(),
         "holder_id": None,
-        "digest_hex": None,
+        "digest": None,
         "origin": spot,
         "home": home,
     }
@@ -852,22 +804,6 @@ ORDERS = corpus_model("orders")
 TWIN_COLUMNS = columns_model()
 
 
-def _shadowed_payload_model() -> Metamodel:
-    """An encoded Attribute whose result key spells another Attribute's Column."""
-    blob = DescriptorEntity(
-        name="Blob",
-        table="blob",
-        attributes=(
-            Attribute(name="id", type="int64", column="id", primary_key=True),
-            Attribute(name="payload", type="bytes", column="payload", nullable=True),
-            Attribute(name="shadow", type="bytes", column="payload_hex", nullable=True),
-        ),
-    )
-    return formed(DescriptorMetamodel(entities=(blob,)))
-
-
-SHADOWED = _shadowed_payload_model()
-
 _ORDER: Final[Mapping[str, object]] = {
     "id": 1,
     "name": "Ada",
@@ -881,7 +817,7 @@ _SCALAR_THING: Final[Mapping[str, object]] = {
     "id": 1,
     "f32": 1.5,
     "f64": 2.5,
-    "payload_hex": "0a1b",
+    "payload": b"\x0a\x1b",
     "local_time": dt.time(9, 30),
     "external_id": None,
 }
@@ -967,7 +903,7 @@ def _delivered(
                 "localTime": dt.time(9, 30),
                 "externalId": None,
             },
-            id="encoded-column",
+            id="bytes-column",
         ),
         pytest.param(
             POSITION,
@@ -1015,18 +951,6 @@ def test_a_row_converts_its_members_whether_kept_or_reduced(
     assert delivered.key == (target(model, entity).identity, *key)
     assert delivered.members == members
     assert delivered.issues == ()
-
-
-def test_a_member_stored_at_another_members_result_key_reads_its_own_cell() -> None:
-    # `payload` arrives under its encoded alias `payload_hex`, which is the Column
-    # `shadow` is stored in, so `shadow`'s own cell arrives aliased once more.
-    # Each Attribute reads the cell its own result key names.
-    cells = {"id": 1, "payload_hex": "00ff", "payload_hex_hex": "0102"}
-    delivered = _delivered(SHADOWED, "Blob", cells)
-    assert (delivered.members["payload"], delivered.members["shadow"]) == (
-        b"\x00\xff",
-        b"\x01\x02",
-    )
 
 
 def test_a_read_without_a_members_cell_carries_no_value_for_it() -> None:
@@ -1310,9 +1234,12 @@ class CorrelatedCustodian(Entity, table="correlated_custodian", namespace=_NAMES
     )
 
 
-class CorrelatedHolding(Entity, table="correlated_holding", namespace=_NAMESPACE):
-    """Joined to two owners through integral Columns, with an unrelated
-    encoded payload Column between them and a document Column after them."""
+class CorrelatedHolding(
+    Entity, table="correlated_holding", namespace=_NAMESPACE, layout=Document(column="payload")
+):
+    """Joined to two owners through integral Columns, with an unrelated Bytes
+    member declared between them and a Value Object after them, both stored in
+    one Structured Column."""
 
     id: Attr[int] = attr(primary_key=True)
     holder_id: Attr[int | None]
@@ -1347,13 +1274,14 @@ def _held(
     )
 
 
-def _holding(**cells: object) -> dict[str, object]:
+def _holding(
+    *, digest: object = "d101", terms: object = None, **cells: object
+) -> dict[str, object]:
     return {
         "id": 1,
         "holder_id": 101,
-        "digest_hex": "d101",
         "custodian_id": 201,
-        "terms": None,
+        "payload": StructuredDocument(cast("DocumentValue", {"digest": digest, "terms": terms})),
         **cells,
     }
 
@@ -1377,13 +1305,12 @@ def test_native_correlations_are_reused_without_scalar_admission() -> None:
         assert builder.member_value(index, _HOLDER) == 101
         assert builder.member_value(index, _CUSTODIAN) == 201
         assert calls.decoded == []
-        assert calls.admitted == []
 
         (root,) = observed_roots(builder.finish((index,), Pin()), HOLDINGS)
         members = rendered_members(root.layouts[0], root.member_values[0])
 
     assert calls.decoded == ["d101"]
-    assert calls.admitted == [b"\xd1\x01"]
+    assert calls.admitted == []
     assert (members["holderId"], members["digest"], members["custodianId"]) == (
         101,
         b"\xd1\x01",
@@ -1426,19 +1353,16 @@ def _diagnoses(root: RootObservation) -> list[tuple[object, ...]]:
 
 
 def test_payload_findings_keep_their_attribute_positions_after_native_routing() -> None:
-    failing = _holding(
-        digest_hex="yy",
-        terms=StructuredDocument({"label": 7}),
-    )
+    failing = _holding(digest="yy", terms={"label": 7})
     root, refusal = _consumed(failing)
     undecodable = "stored-data-leaf-undecodable"
     assert _diagnoses(root) == [
-        (undecodable, _TERMS_LABEL, ("terms", "label"), 7),
         (undecodable, _DIGEST, (), "yy"),
+        (undecodable, _TERMS_LABEL, ("terms", "label"), 7),
     ]
     assert refusal is root.issues[0][0]
 
-    without_document, refusal = _consumed({**failing, "terms": None})
+    without_document, refusal = _consumed(_holding(digest="yy"))
     assert [member for _code, member, _path, _value in _diagnoses(without_document)] == [
         _DIGEST,
     ]
@@ -1449,7 +1373,7 @@ def test_payload_findings_keep_their_attribute_positions_after_native_routing() 
 def test_a_rejected_payload_freezes_its_evidence_when_it_is_judged() -> None:
     rejected: list[object] = ["0a", {"k": "1b"}]
     builder = PageBuilder(ViewSchema.of())
-    index = _held(builder, _holding(digest_hex=rejected))
+    index = _held(builder, _holding(digest=rejected))
     (root,) = observed_roots(builder.finish((index,), Pin()), HOLDINGS)
     cast("dict[str, object]", rejected[1])["k"] = "changed"
     rejected.append("more")
@@ -1478,7 +1402,7 @@ def test_a_keyless_holding_keeps_its_payload_finding_for_every_holder_reaching_i
         RelationshipIdentity(EntityIdentity(_NAMESPACE, "CorrelatedHolder"), "holdings")
     )
     builder = PageBuilder(ViewSchema.of(holdings))
-    holding = _held(builder, _holding(digest_hex="zz"), uncarrying=("id",))
+    holding = _held(builder, _holding(digest="zz"), uncarrying=("id",))
     holder_read = bound_read(HOLDINGS, "CorrelatedHolder")
     holder = compiled_read(HOLDINGS, "CorrelatedHolder")
     roots = tuple(
@@ -1566,7 +1490,7 @@ def _workload(
 
 def _host_checked_payload_cells(layout: Layout, owners: int) -> int:
     """Non-identity Attribute cells whose storage contract needs a host check:
-    each distinct row's encoded Columns and temporal ends."""
+    each distinct row's temporal ends."""
     model, reads, rows = _workload(layout, owners)
     total = 0
     seen: set[object] = set()
@@ -1580,14 +1504,11 @@ def _host_checked_payload_cells(layout: Layout, owners: int) -> int:
             identity_positions = frozenset(
                 (*entity_layout.primary_key, *entity_layout.temporal_starts)
             )
-            cells = [
-                scalar_result(attribute.storage.name, attribute.type)
-                for attribute in entity_layout.attributes
-            ]
+            attributes = entity_layout.attributes
             occurrence: object = (
                 resolved,
                 tuple(
-                    driver[names.index(cells[position].publication_key)]
+                    driver[names.index(attributes[position].storage.name)]
                     for position in identity_positions
                 ),
             )
@@ -1598,14 +1519,9 @@ def _host_checked_payload_cells(layout: Layout, owners: int) -> int:
             seen.add(occurrence)
             total += sum(
                 1
-                for position, (attribute, cell) in enumerate(
-                    zip(entity_layout.attributes, cells, strict=True)
-                )
+                for position, attribute in enumerate(attributes)
                 if position not in identity_positions
-                and (
-                    (cell.encoded and cell.publication_key in names)
-                    or attribute.identity in entity_layout.temporal_ends
-                )
+                and attribute.identity in entity_layout.temporal_ends
             )
     return total
 
@@ -1617,8 +1533,8 @@ def test_the_conforming_path_checks_only_host_checked_payload_positions(
     # Work fixed by a layout, a member declaration, or a Neutral Type does not
     # scale with rows, measured over the report's own workload. Every
     # document a conforming row carries is classified only if its deferred state
-    # is reached. The admissions that remain are exactly encoded Columns and
-    # temporal ends, so doubling the rows doubles them and nothing else moves.
+    # is reached. The admissions that remain are exactly temporal ends, so
+    # doubling the rows doubles them and nothing else moves.
     one = _conversion_calls(layout, OWNERS)
     twice = _conversion_calls(layout, OWNERS * 2)
     assert [one[site] for site in _DECLARATION_FIXED] == [0, 0]

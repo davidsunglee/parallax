@@ -128,9 +128,8 @@ stable declaration order inside each tier. A cross-table
 table-per-concrete-subtype union uses the Concrete Selection Mapping's one
 logical cell sequence and aligns each branch through its mapped table's
 Column-or-absence entries. Duplicate removal is by declaration identity, never by
-a Column or result-key spelling. Per-type rendering seams — the `bytes`
-`encode(t0.payload, ?) payload_hex` form (`m-dialect` *Bytes cell*) or reserved-word
-quoting `t0."order"` — render a selected slot without changing its position.
+a Column or result-key spelling. A rendering seam such as reserved-word quoting
+`t0."order"` renders a selected slot without changing its position.
 
 ### Document cells
 
@@ -288,9 +287,9 @@ Always emit the compared expression separately, even when already
 projected. Use the qualified Column or the dialect's extraction with
 its declared cast. Capture inside each table-per-concrete-subtype
 branch. When ordering a variant-partitioned union by wrapped aliases,
-capture and compare those aliases as rendered, including hex TEXT for
-`bytes`. Keep the raw coordinate usable after connection release,
-without decoding it, admitting it as a managed value or publishing it.
+capture and compare those aliases as rendered. Keep the raw coordinate
+usable after connection release, without decoding it, admitting it as a
+managed value or publishing it.
 
 **Seek.** A continuing page's seek lowers to the lexicographic branch tree,
 conjoined after the caller's own predicate:
@@ -341,12 +340,11 @@ binding a path for expressions that will not be emitted.
 
 **Rebind.** Each comparison binds its carrier in the form its own expression
 compares — a direct Column in the engine's own column type, a document extraction
-that casts in the declared type, and one that does not — a wrapped union's
-already-encoded `bytes` alias included — as the codec's comparison text. That is
-the split an authored predicate over the same member already takes. One carrier
-is neither: the open upper bound of a temporal interval reads back as the
-`m-core` temporal sentinel, which is a member of no declared value space, so it
-crosses as a framework bind whose canonical Wire report is the `infinity`
+that casts in the declared type, and one that does not as the codec's comparison
+text. That is the split an authored predicate over the same member already takes.
+One carrier is neither: the open upper bound of a temporal interval reads back as
+the `m-core` temporal sentinel, which is a member of no declared value space, so
+it crosses as a framework bind whose canonical Wire report is the `infinity`
 literal — the form a written temporal row already binds it in.
 
 Report every reachable coordinate as in *Binds and their canonical
@@ -1085,8 +1083,7 @@ each reading the leading term's `is null` in place of the seek, after every bran
 of the first run, under the same wrap; every bind of the first run precedes every
 bind of the second.
 
-Capture and rebind a `bytes` key as octets within its branch. The hex
-text projected from it has the same order (`m-dialect`).
+Capture and rebind a `bytes` key as octets within its branch.
 
 Project all result aliases through `u`. Each wrapped branch returns a
 `Document` slot as one aliased cell, which the outer select projects through.

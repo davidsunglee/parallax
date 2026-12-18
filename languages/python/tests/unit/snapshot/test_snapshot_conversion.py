@@ -95,10 +95,8 @@ from tests.unit._corpus_model_support import formed, target
 from tests.unit._corpus_model_support import model as corpus_model
 from tests.unit._prepared_read_support import bound_cells, compiled_read, uncarried
 from tests.unit._root_publication_support import observed_roots
-from tests.unit.snapshot._encoded_identity_read import ENCODED_IDENTITY, encoded_identity_page
 from tests.unit.snapshot._snapshot_page_support import (
     driver_row,
-    identity_of,
     rendered_occurrence,
 )
 
@@ -198,12 +196,7 @@ def _recorded(
     page = builder.finish((index,), Pin())
     rows = page_rows(page)
     (root,) = observed_roots(page, model)
-    return _Projection(
-        rows.layouts[index],
-        rows.member_rows[index] if root.invalid_root is not None else root.member_values[0],
-        root.invalid_root.issues if root.invalid_root is not None else root.issues[0],
-        rows.keys[index],
-    )
+    return _Projection(rows.layouts[index], root.member_values[0], root.issues[0], rows.keys[index])
 
 
 def _bound(
@@ -275,42 +268,6 @@ def test_a_scalar_column_becomes_its_own_attribute_identity() -> None:
     node = _converted(ORDERS, "Order", _ORDER)
     assert node.carried == {"id", "name", "sku", "qty", "price", "active", "orderedOn"}
     assert node.member(AttributeIdentity(EntityIdentity(_NAMESPACE, "Order"), "id")) == 1
-
-
-def test_an_encoded_projection_key_decodes_into_its_logical_attribute() -> None:
-    identity = identity_of(SCALARS, "ScalarThing")
-    entity = SCALARS.entity(identity)
-    assert entity is not None
-    payload = entity.attribute("payload")
-    assert payload is not None
-    node = _converted(SCALARS, "ScalarThing", {**_SCALAR_THING, "payload_hex": "0a1b"})
-    assert node.member(payload.identity) == b"\x0a\x1b"
-
-    # An undecodable scalar records its issue AND leaves its own position absent,
-    # so nothing downstream reads the raw stored spelling in its place.
-    invalid = _converted(SCALARS, "ScalarThing", {**_SCALAR_THING, "payload_hex": "not-hex"})
-    assert [issue.code for issue in invalid.issues] == ["stored-data-leaf-undecodable"]
-    assert invalid.member(payload.identity) is ABSENT
-
-
-@pytest.mark.parametrize("cell", ["0A1B", "0a1B"])
-def test_a_bytes_cell_decodes_in_either_case(cell: str) -> None:
-    # The cell is a dialect's spelling, not Wire text: MariaDB's `hex()` answers
-    # uppercase, which Wire refuses as noncanonical.
-    identity = identity_of(SCALARS, "ScalarThing")
-    entity = SCALARS.entity(identity)
-    assert entity is not None
-    payload = entity.attribute("payload")
-    assert payload is not None
-    node = _converted(SCALARS, "ScalarThing", {**_SCALAR_THING, "payload_hex": cell})
-    assert node.issues == ()
-    assert node.member(payload.identity) == b"\x0a\x1b"
-
-
-@pytest.mark.parametrize("cell", ["0a 1b", "0a1", "0a1g"])
-def test_a_bytes_cell_spelling_no_octets_is_undecodable(cell: str) -> None:
-    invalid = _converted(SCALARS, "ScalarThing", {**_SCALAR_THING, "payload_hex": cell})
-    assert [issue.code for issue in invalid.issues] == ["stored-data-leaf-undecodable"]
 
 
 def test_a_sibling_column_and_the_family_tag_contribute_nothing() -> None:
@@ -872,16 +829,6 @@ NAMED_COLUMNS = _named(document=False)
 _NAMED = EntityIdentity(None, "Named")
 
 
-def test_encoded_identifier_findings_use_the_primary_key_issue_code() -> None:
-    page = encoded_identity_page(("not-a-key", None, None))
-    (root,) = observed_roots(cast("Any", page), ENCODED_IDENTITY)
-    assert root.invalid_root is not None
-    assert [issue.code for issue in root.invalid_root.issues] == [
-        "stored-data-primary-key-undecodable"
-    ]
-    assert page_rows(page).keys[0] is None
-
-
 # --------------------------------------------------------------------------- #
 # Evidence: the rejected value itself, and the place it was found.             #
 # --------------------------------------------------------------------------- #
@@ -1024,20 +971,6 @@ def test_structured_evidence_is_detached_read_only_and_recursive() -> None:
         cast("dict[str, object]", evidence)["type"] = "work"
     phones["type"] = "work"
     assert evidence["type"] == "home"
-
-
-@pytest.mark.parametrize("view", [False, True], ids=["bytearray", "memoryview"])
-def test_a_mutable_provider_carrier_is_copied_out_of_the_evidence(view: bool) -> None:
-    # An encoded projection is host-checked. A driver may answer it with a buffer
-    # it still owns, either directly or through a view; retained diagnostic
-    # evidence must therefore be detached from that mutable carrier.
-    buffer = bytearray(b"\x0a\x1b")
-    carrier: object = memoryview(buffer) if view else buffer
-    (issue,) = _converted(SCALARS, "ScalarThing", {**_SCALAR_THING, "payload_hex": carrier}).issues
-    del carrier
-    buffer[0] = 0xFF
-    assert issue.stored_value == b"\x0a\x1b"
-    assert type(issue.stored_value) is bytes
 
 
 def _diagnoses(node: _Projection) -> list[tuple[object, ...]]:

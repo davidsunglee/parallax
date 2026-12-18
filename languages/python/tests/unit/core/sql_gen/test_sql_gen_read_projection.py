@@ -203,8 +203,7 @@ def _single_table(shape: _Shape, demand: _Demand) -> tuple[_SelectList, str, tup
             select.scalar("t0.kind")
         select.scalar("t0.holder_id")
         if shape.layout == "columns":
-            select.scalar("encode(t0.digest, ?) digest_hex")
-            binds = ("hex",)
+            select.scalar("t0.digest")
             if "Plain" in shape.position:
                 select.scalar("t0.note")
                 select.column_document("tags")
@@ -237,9 +236,7 @@ def _union(shape: _Shape, demand: _Demand) -> tuple[_SelectList, str, tuple[obje
         select.scalar("t0.id")
         select.scalar("t0.holder_id")
         if shape.layout == "columns":
-            # Every branch owns the inherited Bytes Column, so each renders its
-            # encoding under the raw spelling the union allocates.
-            select.scalar("encode(t0.digest, ?) digest")
+            select.scalar("t0.digest")
             if "Plain" in shape.position:
                 select.scalar("t0.note" if concrete == "Plain" else "cast(null as text) note")
                 if concrete == "Plain":
@@ -264,8 +261,7 @@ def _union(shape: _Shape, demand: _Demand) -> tuple[_SelectList, str, tuple[obje
         )
         first = first or select
     assert first is not None
-    binds = ("hex",) * len(shape.position) if shape.layout == "columns" else ()
-    return first, " union all ".join(branches), binds
+    return first, " union all ".join(branches), ()
 
 
 def _shared(shape: _Shape, demand: _Demand) -> _Mapping | None:
@@ -366,15 +362,14 @@ def test_an_abstract_target_narrowed_to_one_concrete_still_projects_its_discrimi
     )
     concrete = compile_read(oa.TrueNode(), bound_model(support.MATRIX_META), POSTGRES, left)
 
-    digest = ", encode(t0.digest, ?) digest_hex" if layout == "columns" else ""
+    digest = ", t0.digest" if layout == "columns" else ""
     assert narrowed.statement.sql == (
         f"select t0.id, t0.kind, t0.holder_id{digest} from px.mx_tph_{layout} t0 where t0.kind = ?"
     )
     assert concrete.statement.sql == (
         f"select t0.id, t0.holder_id{digest} from px.mx_tph_{layout} t0 where t0.kind = ?"
     )
-    binds = ("hex", "left") if layout == "columns" else ("left",)
-    assert narrowed.statement.binds == concrete.statement.binds == binds
+    assert narrowed.statement.binds == concrete.statement.binds == ("left",)
 
 
 # --------------------------------------------------------------------------- #
@@ -422,10 +417,6 @@ def _decoded(stored: object) -> object:
     return None if stored is _JSON_NULL else stored
 
 
-def _hex(stored: object) -> str | None:
-    return None if stored is None else cast("bytes", stored).hex()
-
-
 def _concretes(shape: _Shape) -> tuple[str, ...]:
     """The concretes whose rows the statement can return: its position, plus an
     unclaimed tag wherever an abstract read carries no tag guard."""
@@ -451,7 +442,7 @@ def _cells(shape: _Shape, demand: _Demand, concrete: str) -> dict[str, object]:
         cells["kind"] = _UNKNOWN_TAG if concrete == "Root" else concrete.lower()
     fetched = {name for owner, name in _fetched(shape, demand) if owner in (concrete, "Root")}
     if shape.layout == "columns":
-        cells["digest" if shape.union else "digest_hex"] = _hex(stored["digest"])
+        cells["digest"] = stored["digest"]
         if concrete == "Plain":
             cells["note"] = stored["note"]
             cells["tags"] = [*cast("tuple[str, ...]", stored["tags"])]
@@ -504,9 +495,7 @@ def _members(shape: _Shape, demand: _Demand, concrete: str) -> dict[str, object]
     """The judged member row by declared name, its absent members omitted."""
     stored = _STORED[concrete]
     members: dict[str, object] = {"id": stored["id"], "holderId": stored["holder_id"]}
-    # A row an unclaimed tag resolves to the family root reads each Attribute
-    # by its own storage spelling, so the encoded Bytes Column stays absent.
-    if shape.layout == "columns" and concrete != "Root":
+    if shape.layout == "columns":
         members["digest"] = stored["digest"]
     if concrete == "Plain":
         members["note"] = stored["note"]

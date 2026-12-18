@@ -13,7 +13,7 @@ Per-row detection lives in `test_snapshot_conversion.py`, propagation through th
 Root View in `test_materializer_roots.py`, and the accessors that consume what
 publishes here in `test_snapshot_find.py`. A native Column is trusted as its
 provider normalized it, so the stored state these Pages reject is carried by
-encoded Bytes Columns, document members, and temporal ends.
+document members and temporal ends.
 """
 
 from __future__ import annotations
@@ -83,11 +83,10 @@ from tests._support.db_port import (
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 from tests.unit._root_publication_support import each_root
-from tests.unit.snapshot._encoded_identity_read import ENCODED_IDENTITY, encoded_identity_page
-from tests.unit.snapshot._encoded_page_models import (
-    ENCODED_ACCOUNT,
-    ENCODED_ORDERS,
-    EncodedOrder,
+from tests.unit.snapshot._document_page_models import (
+    DOC_ACCOUNT,
+    DOC_ORDERS,
+    DocOrder,
 )
 from tests.unit.snapshot._layout_twin_columns import COLUMNS_TWIN
 from tests.unit.snapshot._layout_twin_columns import LayoutTwinItem as ColumnsItem
@@ -97,11 +96,14 @@ from tests.unit.snapshot._snapshot_page_support import PageFixture, invalid_reco
 
 _NAMESPACE = "parallax.compatibility"
 
-_ORDER_ROW: dict[str, object] = {"id": 1, "name": "Ada", "badge_hex": None, "address": None}
-_ITEM_ROW: dict[str, object] = {"id": 11, "order_id": 1, "code_hex": "0c"}
-_ITEMS = "parallax.compatibility.EncodedOrder.items"
-_ITEM_ORDER = "parallax.compatibility.EncodedOrderItem.order"
-_ITEM = EntityIdentity(_NAMESPACE, "EncodedOrderItem")
+_ORDER_ROW: dict[str, object] = {
+    "id": 1,
+    "payload": {"name": "Ada", "badge": None, "address": None},
+}
+_ITEM_ROW: dict[str, object] = {"id": 11, "order_id": 1, "payload": {"code": "0c"}}
+_ITEMS = "parallax.compatibility.DocOrder.items"
+_ITEM_ORDER = "parallax.compatibility.DocOrderItem.order"
+_ITEM = EntityIdentity(_NAMESPACE, "DocOrderItem")
 
 
 def _classified(root: ConformingRoot | InvalidData) -> InvalidData:
@@ -115,7 +117,7 @@ def _classify(
 ) -> list[tuple[ConformingRoot | InvalidData, int]]:
     """Each root's verdict at result ordinal ``offset`` onward, beside the
     number of nodes its publication segment holds."""
-    model = model_of(ENCODED_ORDERS)
+    model = model_of(DOC_ORDERS)
 
     def classified(root: GraphView, ordinal: int) -> tuple[ConformingRoot | InvalidData, int]:
         return classify_root(
@@ -137,9 +139,9 @@ def _verdicts(
 def test_a_conforming_graph_is_answered_without_walking_or_wrapping() -> None:
     # The common case pays nothing: no issue anywhere means no reachability walk,
     # no excluded node, and no record to unwrap at publication.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    order = fixture.node("EncodedOrder", _ORDER_ROW)
-    fixture.attach(order, _ITEMS, (fixture.node("EncodedOrderItem", _ITEM_ROW),))
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
+    order = fixture.node("DocOrder", _ORDER_ROW)
+    fixture.attach(order, _ITEMS, (fixture.node("DocOrderItem", _ITEM_ROW),))
 
     ((verdict, nodes),) = _classify(fixture, order)
     assert verdict is CONFORMING_ROOT
@@ -151,10 +153,10 @@ def test_an_invalid_included_node_invalidates_every_root_that_reaches_it() -> No
     # Reaching one affected object through several roots repeats its diagnosis in
     # each affected root's record, because classification is root-granular and no
     # root may deliver a pruned or partly published tree.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    first = fixture.node("EncodedOrder", _ORDER_ROW)
-    second = fixture.node("EncodedOrder", {**_ORDER_ROW, "id": 2})
-    shared = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
+    first = fixture.node("DocOrder", _ORDER_ROW)
+    second = fixture.node("DocOrder", {**_ORDER_ROW, "id": 2})
+    shared = fixture.node("DocOrderItem", {**_ITEM_ROW, "payload": {"code": "not-hex"}})
     fixture.attach(first, _ITEMS, (shared,))
     fixture.attach(second, _ITEMS, (shared,))
 
@@ -172,17 +174,17 @@ def test_an_invalid_included_node_invalidates_every_root_that_reaches_it() -> No
 
 
 def test_a_root_reaching_no_issue_stays_conforming_beside_an_invalid_sibling() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    clean = fixture.node("EncodedOrder", _ORDER_ROW)
-    affected = fixture.node("EncodedOrder", {**_ORDER_ROW, "id": 2})
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
+    clean = fixture.node("DocOrder", _ORDER_ROW)
+    affected = fixture.node("DocOrder", {**_ORDER_ROW, "id": 2})
     fixture.attach(clean, _ITEMS, ())
     fixture.attach(
         affected,
         _ITEMS,
         (
             fixture.node(
-                "EncodedOrderItem",
-                {**_ITEM_ROW, "id": 12, "order_id": 2, "code_hex": "nope"},
+                "DocOrderItem",
+                {**_ITEM_ROW, "id": 12, "order_id": 2, "payload": {"code": "nope"}},
             ),
         ),
     )
@@ -196,45 +198,33 @@ def test_one_invalid_node_reached_twice_from_one_root_carries_one_diagnosis() ->
     # A broad view and its narrowed sibling reach the same node, and an object
     # diagnosed once is diagnosed once: the record is a set of facts, not a walk
     # log, so the second path adds nothing.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS, (_ITEMS, "items[EncodedOrderItem]"))
-    order = fixture.node("EncodedOrder", _ORDER_ROW)
-    item = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS, _ITEMS, (_ITEMS, "items[DocOrderItem]"))
+    order = fixture.node("DocOrder", _ORDER_ROW)
+    item = fixture.node("DocOrderItem", {**_ITEM_ROW, "payload": {"code": "not-hex"}})
     fixture.attach(order, _ITEMS, (item,))
-    fixture.attach(order, _ITEMS, (item,), narrowed="items[EncodedOrderItem]")
+    fixture.attach(order, _ITEMS, (item,), narrowed="items[DocOrderItem]")
 
     (classified,) = _verdicts(fixture, order)
     assert len(_classified(classified).issues) == 1
 
 
 def test_the_ordinal_offset_positions_a_record_in_the_published_result() -> None:
-    fixture = PageFixture(ENCODED_ORDERS)
-    order = fixture.node("EncodedOrder", {**_ORDER_ROW, "badge_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS)
+    order = fixture.node(
+        "DocOrder", {"id": 1, "payload": {"name": "Ada", "badge": "not-hex", "address": None}}
+    )
 
     (classified,) = _verdicts(fixture, order, offset=4)
     assert _classified(classified).ordinal == 4
-
-
-def test_a_root_whose_key_never_decoded_locates_itself_by_ordinal_alone() -> None:
-    page = encoded_identity_page((None, "0e", None))
-    (classified,) = each_root(
-        cast("Any", page),
-        ENCODED_IDENTITY,
-        lambda root, ordinal: classify_root(
-            root, ENCODED_IDENTITY, concurrency_facet_of(ENCODED_IDENTITY), ordinal=3 + ordinal
-        ),
-    )
-    root = _classified(classified)
-    assert (root.ordinal, root.object_key, root.version, root.edge) == (3, None, None, None)
-    assert [issue.code for issue in root.issues] == ["stored-data-primary-key-null"]
 
 
 # --------------------------------------------------------------------------- #
 # The construction scope narrows with the classification.                      #
 # --------------------------------------------------------------------------- #
 def test_an_invalid_root_leaves_its_own_subtree_out_of_construction() -> None:
-    fixture = PageFixture(ENCODED_ORDERS, _ITEM_ORDER, _ITEMS)
-    order = fixture.node("EncodedOrder", _ORDER_ROW)
-    item = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS, _ITEM_ORDER, _ITEMS)
+    order = fixture.node("DocOrder", _ORDER_ROW)
+    item = fixture.node("DocOrderItem", {**_ITEM_ROW, "payload": {"code": "not-hex"}})
     # A loaded-null view reaches nothing and so attributes nothing, which is the
     # relationship value distinct from an empty to-many and from an unloaded relationship.
     fixture.attach(item, _ITEM_ORDER, None)
@@ -249,11 +239,11 @@ def test_a_node_a_conforming_root_also_reaches_stays_in_construction() -> None:
     # Exclusion follows publication, not blame: the shared item is constructible
     # and the conforming root needs it, so only the nodes no publishable root
     # reaches are left out.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEMS)
-    clean = fixture.node("EncodedOrder", _ORDER_ROW)
-    affected = fixture.node("EncodedOrder", {**_ORDER_ROW, "id": 2})
-    shared = fixture.node("EncodedOrderItem", _ITEM_ROW)
-    broken = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "id": 12, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS, _ITEMS)
+    clean = fixture.node("DocOrder", _ORDER_ROW)
+    affected = fixture.node("DocOrder", {**_ORDER_ROW, "id": 2})
+    shared = fixture.node("DocOrderItem", _ITEM_ROW)
+    broken = fixture.node("DocOrderItem", {**_ITEM_ROW, "id": 12, "payload": {"code": "not-hex"}})
     fixture.attach(clean, _ITEMS, (shared,))
     fixture.attach(affected, _ITEMS, (shared, broken))
 
@@ -262,7 +252,7 @@ def test_a_node_a_conforming_root_also_reaches_stays_in_construction() -> None:
     assert (type(classified), affected_nodes) == (InvalidData, 3)
     published, invalid = fixture.materialize(clean, affected)
     assert isinstance(invalid, InvalidData)
-    order = cast("EncodedOrder", published)
+    order = cast("DocOrder", published)
     assert order.id == 1
     assert len(order.items) == 1
 
@@ -346,9 +336,11 @@ def test_a_temporal_root_whose_milestone_was_not_carried_locates_no_edge() -> No
 
 
 def test_a_versioned_root_whose_version_was_not_carried_locates_no_version() -> None:
-    fixture = PageFixture(ENCODED_ACCOUNT)
+    fixture = PageFixture(DOC_ACCOUNT)
     root = fixture.node(
-        "EncodedAccount", {"id": 1, "token_hex": "not-hex", "version": 3}, uncarrying=("version",)
+        "DocAccount",
+        {"id": 1, "payload": {"token": "not-hex"}, "version": 3},
+        uncarrying=("version",),
     )
     published = invalid_record(fixture.materialize(root)[0])
     assert published.version is None
@@ -369,7 +361,7 @@ class OwnedFridge(
     namespace="parallax.ownership",
     inheritance=ConcreteSubtype,
 ):
-    serial: Attr[bytes | None]
+    address: Attr[vo.Address | None]
 
 
 @pytest.mark.parametrize("form", ["typed", "wire"])
@@ -379,7 +371,8 @@ def test_an_inherited_versioned_root_locates_itself_by_the_version_its_abstract_
 ) -> None:
     fixture = PageFixture(DomainModel(OwnedAppliance, OwnedFridge))
     root = fixture.node(
-        "OwnedFridge", {"id": 2, "name": "Chill", "version": 3, "serial_hex": "not-hex"}
+        "OwnedFridge",
+        {"id": 2, "name": "Chill", "version": 3, "address": {"street": 7, "phones": []}},
     )
     (published,) = (
         fixture.materialize(root, atomic=atomic)
@@ -525,9 +518,9 @@ def test_classification_locates_a_root_without_reading_its_axis_ends(
 def test_a_loaded_to_one_view_carries_attribution_to_its_parent() -> None:
     # A to-one relationship value is a lone allocation index rather than a tuple, and reaching an
     # invalid node through one invalidates its holder exactly as a to-many does.
-    fixture = PageFixture(ENCODED_ORDERS, _ITEM_ORDER, _ITEMS)
-    order = fixture.node("EncodedOrder", _ORDER_ROW)
-    item = fixture.node("EncodedOrderItem", {**_ITEM_ROW, "code_hex": "not-hex"})
+    fixture = PageFixture(DOC_ORDERS, _ITEM_ORDER, _ITEMS)
+    order = fixture.node("DocOrder", _ORDER_ROW)
+    item = fixture.node("DocOrderItem", {**_ITEM_ROW, "payload": {"code": "not-hex"}})
     fixture.attach(item, _ITEM_ORDER, order)
     fixture.attach(order, _ITEMS, (item,))
 

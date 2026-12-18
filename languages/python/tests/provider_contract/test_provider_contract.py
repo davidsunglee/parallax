@@ -2,8 +2,9 @@
 
 Exercises the reusable provider obligations over the container — reset, applyDdl,
 loadFixtures, query, exec, execRolledBack, peer, lockWaits — plus a minimal psycopg adapter
-smoke (construction, scalar read, bytes round trip through the dialect bind seam,
-affected-row semantics, and a transaction callback that commits its value). The
+smoke (construction, scalar read, a bytes value written through the dialect bind seam
+reading back as its octets, affected-row semantics, and a transaction callback that
+commits its value). The
 `m-db-error` translation-boundary proof completes the smoke: two crossed-update
 px.`peer` connections provoke a genuine `40P01`, and the port boundary re-raises it as
 a neutral ``DatabaseError`` -- narrowed to the FULL-shape assertions
@@ -142,6 +143,27 @@ def test_a_failing_row_producing_statement_leaves_the_connection_usable(profile_
 def test_scalar_read_returns_managed_values(profile_run: Any) -> None:
     (row,) = profile_run.port.execute("select 1 as one, 'x'::text as who", [])
     assert row == (1, "x")
+
+
+def test_a_bytes_value_written_through_the_bind_seam_reads_back_as_its_octets(
+    profile_run: Any,
+) -> None:
+    case = load_case(default_cases_dir() / "m-core-011-bytes-cell-spelling-hex-letters.yaml")
+    meta = engine.load_case_metamodel(case)
+    profile_run.reset(meta, provision.load_fixtures(str(case.document["model"])), TEST_BINDING)
+    written = b"\x00\xff\x0a"
+    assert (
+        profile_run.port.execute_write(
+            "update px.bytes_cell set payload = ? where id = ?", [written, 1]
+        )
+        == 1
+    )
+    sql = "select t0.payload from px.bytes_cell t0 where t0.id = ?"
+    executed = profile_run.port.execute(sql, [1])
+    (pipelined,) = profile_run.port.execute_pipeline([PipelineStatement(sql, (1,))])
+    for rows in (executed, pipelined):
+        assert rows == [(written,)]
+        assert type(rows[0][0]) is bytes
 
 
 def test_live_structured_document_reads_sql_null_and_json_null_alike(profile_run: Any) -> None:

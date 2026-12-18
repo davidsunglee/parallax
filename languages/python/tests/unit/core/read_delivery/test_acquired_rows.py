@@ -12,7 +12,7 @@ import pytest
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.execution_lifecycle._activity import INERT
 from parallax.core.internal import read_planning
-from parallax.core.internal.base import StructuredDocument
+from parallax.core.internal.base import DocumentValue, StructuredDocument
 from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity._layout import CatalogedModel
 from parallax.core.internal.entity._model import model_of
@@ -35,15 +35,23 @@ from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import Read, ScriptedAdapter
 from tests.unit._corpus_model_support import model
 from tests.unit._prepared_read_support import result_row
-from tests.unit.snapshot._encoded_page_models import ENCODED_ORDERS
+from tests.unit.snapshot._document_page_models import DOC_ORDERS
 
-_ENCODED: Final = model_of(ENCODED_ORDERS)
+_DOC: Final = model_of(DOC_ORDERS)
 _DOCUMENT: Final = model("document")
-_ADDRESS: Final = StructuredDocument({"street": "Main", "city": None, "geo": None, "phones": []})
+_ADDRESS: Final[dict[str, DocumentValue]] = {
+    "street": "Main",
+    "city": None,
+    "geo": None,
+    "phones": [],
+}
 
 
 def _order(order_id: int, badge: str) -> dict[str, object]:
-    return {"id": order_id, "name": "Ada", "badge_hex": badge, "address": _ADDRESS}
+    return {
+        "id": order_id,
+        "payload": StructuredDocument({"name": "Ada", "badge": badge, "address": _ADDRESS}),
+    }
 
 
 def _acquisition_plan(meta: Metamodel, name: str, *, complete: bool = False) -> ReadPlan:
@@ -74,7 +82,7 @@ def _acquisition_page(plan: ReadPlan, rows: Sequence[Mapping[str, object]]) -> P
 
 def test_an_acquisition_defers_its_payload_on_a_level_that_records_each_key_once() -> None:
     stage = _acquisition_page(
-        _acquisition_plan(_ENCODED, "EncodedOrder", complete=True),
+        _acquisition_plan(_DOC, "DocOrder", complete=True),
         (_order(1, "0e"), _order(2, "0f")),
     )
 
@@ -84,7 +92,7 @@ def test_an_acquisition_defers_its_payload_on_a_level_that_records_each_key_once
     assert [page.decoders.pending(fetched_row) for fetched_row in (0, 1)] == [True, True]
     admitted = list(_acquired_rows.admitted_member_rows(stage.page))
     assert [row[2] for row in admitted] == [b"\x0e", b"\x0f"]
-    assert all(row[3] == _ADDRESS for row in admitted)
+    assert all(row[3] == StructuredDocument(_ADDRESS) for row in admitted)
 
 
 def test_a_union_acquisition_keeps_colliding_concrete_keys_as_distinct_rows() -> None:
@@ -125,8 +133,8 @@ def test_a_union_acquisition_keeps_colliding_concrete_keys_as_distinct_rows() ->
 
 def test_an_acquisition_projecting_no_value_object_leaves_its_occurrence_unjudged() -> None:
     stage = _acquisition_page(
-        _acquisition_plan(_ENCODED, "EncodedOrder"),
-        ({"id": 1, "name": "Ada", "badge_hex": "0e"},),
+        _acquisition_plan(_DOC, "DocOrder"),
+        ({"id": 1, "payload": StructuredDocument({"name": "Ada", "badge": "0e"})},),
     )
 
     (row,) = _acquired_rows.publishable_member_rows(stage.page)
@@ -138,12 +146,12 @@ def test_a_level_recording_each_key_once_judges_its_rows_as_it_records_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     query = resolve_read_query(
-        deserialize({"target": "EncodedOrder", "predicate": {"true": {}}}),
-        model=_ENCODED,
+        deserialize({"target": "DocOrder", "predicate": {"true": {}}}),
+        model=_DOC,
     )
     plan = ReadPlanCache(0).plan(
         edition="",
-        model=CatalogedModel(_ENCODED, TEST_BINDING),
+        model=CatalogedModel(_DOC, TEST_BINDING),
         dialect=POSTGRES,
         query=query,
         preference=None,

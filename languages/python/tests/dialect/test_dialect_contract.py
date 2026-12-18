@@ -3,9 +3,8 @@
 Table-driven over the concrete dialects (one row today: postgres), covering the
 `m-dialect` decision catalog: identifier quoting, NULL ordering per direction,
 row-limit rendering, optimizer fencing, shared-read-lock application, neutral-scalar column-type
-mapping (parametric decimals, bounded strings), the bytes projection shape and
-its projection-introduced bind, the structured-document extraction / typed-cast
-forms, the infinity sentinel, the
+mapping (parametric decimals, bounded strings), the structured-document
+extraction / typed-cast forms, the infinity sentinel, the
 native error-code classification predicates, and the DDL primitives a schema
 generator composes statements out of. Pure strategy, no driver I/O.
 
@@ -51,12 +50,8 @@ from parallax.core.internal.dialect import (
     IndexColumnDdl,
     IntervalCheckDdl,
     PhysicalIndexName,
-    RenderedScalarCell,
-    ScalarResult,
     SequenceDdl,
     Unsupported,
-    decode_bytes_cell,
-    scalar_result,
 )
 from tests._support.repo import REPO_ROOT
 
@@ -180,50 +175,6 @@ def test_null_cast_spells_every_declared_column_type(
     neutral_type: NeutralType, max_length: int | None, spelling: str
 ) -> None:
     assert POSTGRES.null_cast(neutral_type, max_length) == spelling
-
-
-@pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
-def test_bytes_projection_shape(dialect: Dialect) -> None:
-    encoded = dialect.render_scalar("t0", "payload", BYTES)
-    assert encoded == RenderedScalarCell(
-        "encode(t0.payload, ?) payload_hex",
-        "encode(t0.payload, ?)",
-        ("hex",),
-        "payload_hex",
-        ScalarResult("payload_hex", True),
-    )
-    plain = dialect.render_scalar("t0", "name", STRING)
-    assert plain == RenderedScalarCell(
-        "t0.name", "t0.name", (), "name", ScalarResult("name", False)
-    )
-
-
-@pytest.mark.parametrize(
-    ("cell", "octets"),
-    [("", b""), ("0a1b", b"\x0a\x1b"), ("0A1B", b"\x0a\x1b"), ("0a1B", b"\x0a\x1b")],
-)
-def test_a_bytes_cell_decodes_in_either_case(cell: str, octets: bytes) -> None:
-    assert decode_bytes_cell(cell) == octets
-
-
-@pytest.mark.parametrize("cell", ["0a 1b", "0a1", "0a1g", "\u0660\u0661", b"\x0a\x1b", 7])
-def test_a_cell_spelling_no_octets_comes_back_as_it_arrived(cell: object) -> None:
-    assert decode_bytes_cell(cell) is cell
-
-
-@pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)
-def test_an_output_alias_renames_the_cell_and_keeps_its_scalar_result(dialect: Dialect) -> None:
-    # A union alias changes the SQL name a select addresses the cell by, never
-    # the value's encoding or the key it publishes under.
-    encoded = dialect.render_scalar("t0", "payload", BYTES, output_alias="parallax_attr_0")
-    assert (encoded.select_sql, encoded.output_alias) == (
-        "encode(t0.payload, ?) parallax_attr_0",
-        "parallax_attr_0",
-    )
-    assert encoded.scalar_result == scalar_result("payload", BYTES)
-    renamed = dialect.render_scalar("t0", "name", STRING, output_alias="parallax_attr_1")
-    assert (renamed.select_sql, renamed.expression_sql) == ("t0.name parallax_attr_1", "t0.name")
-    assert dialect.render_scalar("t0", "name", STRING, output_alias="name").select_sql == "t0.name"
 
 
 @pytest.mark.parametrize("dialect", DIALECTS, ids=IDS)

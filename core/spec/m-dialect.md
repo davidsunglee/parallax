@@ -26,7 +26,6 @@ error classification.
 |---|---|---|
 | `dialect` identifier | `postgres` | `mariadb` |
 | type mapping (neutral type → column type) | per the `m-core` Postgres column | see MariaDB type mapping below |
-| **bytes projection** (`m-sql`) | `encode(col, ?) col_hex`, binding `hex` — lowercase | `hex(col) col_hex`, no bind — uppercase |
 | `SELECT` shape (column list, alias scheme) | `select t0.col, … from tbl t0 where …` | identical |
 | identifier quoting | unquoted lowercase; `"…"` quote on demand | unquoted lowercase; **backtick** quote on demand (divergent quote char) |
 | row-limit clause | `limit ?` | `limit ?` |
@@ -590,11 +589,6 @@ non-nullable key encountering a stored `NULL` (`m-sql`).
   and for a whole-cell JSON null alike, else `StructuredDocument` with a portable
   `DocumentValue` or the cell's JSON text. It MUST NOT return a driver document
   object above the adapter seam.
-- **Bytes cell.** A `bytes` Column projects as hexadecimal text under
-  `<column>_hex`, two digits per byte, spelled lowercase by Postgres's `encode` and
-  uppercase by MariaDB's `hex`. That text is the dialect's spelling, not Wire text:
-  the cell decodes to the same octets in either case, above the port (`m-db-port`).
-  `m-wire`'s lowercase-only rule stays with Wire values and stored document leaves.
 - **SELECT shape.** The canonical SELECT projects explicit, table-aliased columns
   (`t0.id, t0.name`) from a single aliased table (`from orders t0`), each
   selected Structured Column included as one cell.

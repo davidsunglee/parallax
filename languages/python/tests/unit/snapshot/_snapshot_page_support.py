@@ -36,7 +36,7 @@ from parallax.core.internal.base import (
     StructuredDocument,
     check_stored_scalar,
 )
-from parallax.core.internal.dialect import decode_bytes_cell
+from parallax.core.internal.document_codec import _document
 from parallax.core.internal.entity._layout import CatalogedModel, EntityLayout, LayoutCatalog
 from parallax.core.internal.entity._model import class_index, model_of
 from parallax.core.internal.inheritance import inheritance_facet_of
@@ -138,8 +138,8 @@ def _carried(value: object) -> object:
 
 @dataclass(frozen=True, slots=True)
 class ConversionCalls:
-    """The stored scalars conversion decoded from canonical wire and admitted,
-    in call order."""
+    """The stored document leaves conversion decoded and the stored scalars it
+    admitted, in call order."""
 
     decoded: list[object] = field(default_factory=list[object])
     admitted: list[object] = field(default_factory=list[object])
@@ -147,18 +147,14 @@ class ConversionCalls:
 
 @contextmanager
 def recorded_conversion_dependencies() -> Generator[ConversionCalls]:
-    """Record every cell decode and scalar admission conversion reaches, each
-    delegating to the original, patched only where the conversion module looks
-    them up — document classification's own use of the wire codec is untouched."""
+    """Record every document leaf decode and scalar admission conversion
+    reaches, each delegating to the original, patched only where the document
+    codec and the conversion module look them up."""
     calls = ConversionCalls()
 
     def decoding(declared: NeutralType, raw: WireValue) -> object:
         calls.decoded.append(raw)
         return decode_canonical_wire(declared, raw)
-
-    def decoding_bytes(cell: object) -> object:
-        calls.decoded.append(cell)
-        return decode_bytes_cell(cell)
 
     def admitting(
         value: object, declared: NeutralType, *, nullable: bool, temporal_end: bool
@@ -167,8 +163,7 @@ def recorded_conversion_dependencies() -> Generator[ConversionCalls]:
         return check_stored_scalar(value, declared, nullable=nullable, temporal_end=temporal_end)
 
     with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(_convert, "decode_canonical_wire", decoding)
-        patched.setattr(_convert, "decode_bytes_cell", decoding_bytes)
+        patched.setattr(_document, "decode_canonical_wire", decoding)
         patched.setattr(_convert, "check_stored_scalar", admitting)
         yield calls
 

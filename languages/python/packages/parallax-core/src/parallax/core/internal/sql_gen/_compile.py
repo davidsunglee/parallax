@@ -6,14 +6,12 @@ from itertools import chain
 from typing import Literal, cast
 
 from parallax.core.internal.base import (
-    Bytes,
     DocumentReadOrdinals,
     InternalError,
     ManagedValue,
 )
 from parallax.core.internal.database_binding import ResolvedBinding
 from parallax.core.internal.dialect import ArrayBind, Dialect
-from parallax.core.internal.document_codec import is_text_compared
 from parallax.core.internal.inheritance import InheritanceFacet, inheritance_facet_of
 from parallax.core.internal.metamodel import (
     AttributeIdentity,
@@ -614,17 +612,16 @@ def _join_back_locking(
     physical key Column, projecting payload and any coordinates from that locked
     row, ordered over it, and ending with the shared-row lock.
 
-    Its binds follow its text: the projection's, the derived relation's, the
-    identity join's encoded keys, then the ordering's. An ``outer_cap`` recaps
-    the joined rows, as a two-arm continuation needs; an offset page's window
-    already sits inside ``derived`` and must not be applied to the locking
-    select, which would lock every row it skips.
+    Its binds follow its text: the projection's, the derived relation's, then
+    the ordering's. An ``outer_cap`` recaps the joined rows, as a two-arm
+    continuation needs; an offset page's window already sits inside ``derived``
+    and must not be applied to the locking select, which would lock every row it
+    skips.
     """
     dialect = ctx.dialect
     layout = plan.layout.branches[0].layout
     scope = _EntityRowScope(ctx, query.entity, layout)
     outer_list = _select_list(plan, dialect, scope.alias)
-    ctx.bind_structural_all(outer_list.binds)
     _emit_coordinates(outer_list, terms, scope.subject_for, query.paging)
     for fragment in derived.fragments:
         ctx.append_fragment(fragment)
@@ -655,16 +652,17 @@ def _physical_key(layout: _TableLayout) -> tuple[AttributeIdentity, ...]:
 
 def _key_join(scope: _EntityRowScope, derived: _DerivedRelation) -> str:
     """The match of ``scope``'s row to ``derived``'s on every physical key
-    Column, each compared through the encoding ``derived`` carries it in."""
+    Column, each named by the alias ``derived`` selected it under."""
     dialect = scope.dialect
     terms: list[str] = []
     for slot, contributor in zip(
         scope.layout.physical_primary_key, _physical_key(scope.layout), strict=True
     ):
-        alias, neutral_type = derived.cells.selected_scalar(contributor)
-        base = dialect.render_scalar(scope.alias, slot.column.name, neutral_type)
-        scope.ctx.bind_structural_all(base.binds)
-        terms.append(f"{dialect.qualified(derived.alias, alias)} = {base.expression_sql}")
+        alias = derived.cells.selected_scalar(contributor)
+        terms.append(
+            f"{dialect.qualified(derived.alias, alias)} = "
+            f"{dialect.qualified(scope.alias, slot.column.name)}"
+        )
     return " and ".join(terms)
 
 
@@ -781,9 +779,8 @@ def _reserved_result_keys(model: Metamodel, storage: _StorageLayoutFacet) -> fro
     authored spellings reach a row: a projected cell named by its own Column
     spelling, and — under Relational Document Layout — the member spelling the
     document fan-out writes each resident member under, which claims no Column
-    at all and so is free to spell anything. A cell's `_hex` projection and an
-    allocated internal alias are the other two forms, and neither can collide
-    with the framework's own prefix.
+    at all and so is free to spell anything. An allocated internal alias is the
+    other form, and it cannot collide with the framework's own prefix.
 
     Taken over the whole model rather than over one read's projection or one
     member's placement, so a given model allocates the same aliases for every
@@ -1069,7 +1066,6 @@ def _render_single_table_read(
         if identities
         else _select_list(plan, dialect, scope.alias)
     )
-    ctx.bind_structural_all(select_list.binds)
     _emit_coordinates(select_list, terms, scope.subject_for, paging)
     parts = [f"select {select_list.sql}", f"from {ctx.table_sql(plan.root_table)} {scope.alias}"]
     where_sql = _render_selection(statement_plan, statement_plan.root_scopes[None], scope, parts)
@@ -1145,7 +1141,6 @@ def _render_tph_partitioned_read(
         else:
             selected = _select_list(plan, dialect, branch_scope.alias)
             branch_list = _agreed(branch_list, selected)
-            branch_ctx.bind_structural_all(selected.binds)
             projection = selected.sql
         branch_ctx.bind_framework_all(tag_binds)
         branch_ctx.bind_framework_all(fence_binds)
@@ -1166,7 +1161,6 @@ def _render_tph_partitioned_read(
         )
         outer_scope = _EntityRowScope(statement_ctx, entity, layout)
         select_list = _select_list(plan, dialect, outer_scope.alias)
-        statement_ctx.bind_structural_all(select_list.binds)
         _emit_coordinates(select_list, terms, outer_scope.subject_for, paging)
         join_terms = " and ".join(
             f"{dialect.qualified('u', column)} = {dialect.qualified(outer_scope.alias, column)}"
@@ -1416,7 +1410,6 @@ class _TpcsUnion:
         for column in branch.columns:
             select_list.emit_branch(column, table_alias=scope.alias)
         select_list.emit_variant(branch.variant)
-        ctx.bind_structural_all(select_list.binds)
         _emit_coordinates(select_list, self.terms, scope.subject_for, paging)
         table = f"{scope.table_sql(branch.table)} {scope.alias}"
         parts = [f"select {select_list.sql}"]
@@ -1489,9 +1482,7 @@ def _tpcs_subject(plan: _TpcsUnionReadPlan, scope: _EntityRowScope) -> _TermSubj
     One thing differs from the generic scope resolver: a member is named by the
     result alias every branch projects it under rather than by any one branch's
     physical spelling, because a colliding spelling reaches the wrap only
-    through its allocated alias. That alias also carries what the branch
-    already rendered into it, so a `bytes` member is a hex-encoded TEXT
-    expression under the union, ordered as the codec's own text.
+    through its allocated alias.
 
     The positional rule (`m-object-query`) admits a Sort Key only over a member
     applicable to every concrete in the active position, so a legal key is owned
@@ -1522,7 +1513,6 @@ def _tpcs_order_subject(
             reference,
             attribute.type,
             document_resident=False,
-            text_compared=isinstance(attribute.type, Bytes),
         )
     extraction, path_binds = scope.dialect.nested_extract(reference, document.path)
     scope.ctx.bind_structural_all(path_binds)
@@ -1531,7 +1521,6 @@ def _tpcs_order_subject(
         scope.dialect.nested_cast(extraction, attribute.type),
         attribute.type,
         document_resident=True,
-        text_compared=is_text_compared(attribute.type),
     )
 
 

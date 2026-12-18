@@ -833,7 +833,6 @@
  "tests/api/test_native_float_delivery.py::test_restating_a_value_object_float32_leaf_as_read_keeps_its_bits[typed-predicate]": 0.14,
  "tests/api/test_native_float_delivery.py::test_restating_a_value_object_float32_leaf_as_read_keeps_its_bits[wire-keyed]": 0.131,
  "tests/api/test_native_float_delivery.py::test_restating_a_value_object_float32_leaf_as_read_keeps_its_bits[wire-predicate]": 0.133,
- "tests/api/test_nullable_encoded_null.py::test_nullable_encoded_sql_null_survives_delivery_and_predecessor_observation": 0.076,
  "tests/api/test_observed_rectangle.py::test_a_baseline_equal_assignment_sets_every_later_interval_literally[ColumnsSpan-typed-locking]": 0.451,
  "tests/api/test_observed_rectangle.py::test_a_baseline_equal_assignment_sets_every_later_interval_literally[ColumnsSpan-typed-optimistic]": 0.436,
  "tests/api/test_observed_rectangle.py::test_a_baseline_equal_assignment_sets_every_later_interval_literally[ColumnsSpan-wire-locking]": 0.445,

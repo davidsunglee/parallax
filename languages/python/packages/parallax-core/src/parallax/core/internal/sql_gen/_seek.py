@@ -314,11 +314,10 @@ def _compared[RowScope](
     The carrier is bound in the form that expression compares, which is the
     split an authored predicate over the same member already takes: a direct
     Column compares in the engine's own column type, a document extraction that
-    casts compares in the declared type, and one that does not — like a wrapped
-    union's already-encoded `bytes` result key — compares as the codec's own
-    text. Which of the two a resolved subject is stands on the subject itself,
-    so a shape whose expression is neither a bare Column nor an extraction still
-    rebinds in the form it actually compares.
+    casts compares in the declared type, and one that does not compares as the
+    codec's own text. Which of the two a resolved subject is stands on the
+    subject itself, so a shape whose expression is neither a bare Column nor an
+    extraction still rebinds in the form it actually compares.
 
     An open temporal bound is the one carrier that is neither: the database
     answers it as the `m-core` sentinel, which is a member of no declared value

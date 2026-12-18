@@ -7,15 +7,11 @@ from types import MappingProxyType
 from typing import Final, Protocol, cast, runtime_checkable
 
 from parallax.core.internal.base import (
-    Bytes,
     DocumentValue,
-    NeutralType,
     StructuredDocument,
     UnknownFamilyTag,
-    UsageError,
     check_stored_scalar,
 )
-from parallax.core.internal.dialect import decode_bytes_cell
 from parallax.core.internal.document_codec import (
     UNAVAILABLE,
     DecodeOutput,
@@ -45,7 +41,6 @@ from parallax.core.internal.read_delivery._page import (
     StoredDataIssueInput,
 )
 from parallax.core.internal.read_planning import ResolvedReadProjection
-from parallax.core.internal.wire import WireValue, decode_canonical_wire
 
 __all__ = [
     "POSITIONAL_OUTPUT",
@@ -94,13 +89,12 @@ class EntityReadMapping:
     source aligns with ``layout.members``: the folded driver-row cell a member
     is read from, its prepared document classifier, and its member name in the
     row's unwrapped shared document. A member with neither a cell nor a
-    document location is not carried. ``encoded_positions`` marks, one bit per
-    position, the Attributes whose cell arrives as text :func:`_decoded_cell` decodes.
+    document location is not carried.
 
-    Only encoded result cells and temporal ends are host-checked: their storage
-    contract does not itself establish the managed value. Native scalar Columns
-    are accepted exactly as the provider normalized them, and document members
-    are classified by their document codec rather than admitted.
+    Of the scalar Columns only temporal ends are host-checked: their storage
+    contract does not itself establish the managed value. Every other scalar
+    Column is accepted exactly as the provider normalized it, and document
+    members are classified by their document codec rather than admitted.
 
     The judgment selections are fixed here, once per bound read. A reduced row's
     host-checked identity positions, then its host-checked non-identity
@@ -132,7 +126,6 @@ class EntityReadMapping:
     result_ordinals: tuple[int | None, ...]
     classifiers: tuple[MemberClassifier | None, ...]
     document_member_names: tuple[str | None, ...]
-    encoded_positions: int
     correlation_members: InitVar[tuple[MemberIdentity, ...]]
     concrete_entity: EntityIdentity = field(init=False)
     projected_by_occurrence: tuple[bool, ...] = field(init=False)
@@ -185,7 +178,7 @@ class EntityReadMapping:
         host_checked = frozenset(
             position
             for position, attribute in enumerate(layout.attributes)
-            if self.encoded_positions >> position & 1 or attribute.identity in layout.temporal_ends
+            if attribute.identity in layout.temporal_ends
         )
         identity = frozenset((*layout.primary_key, *layout.temporal_starts))
         eager_identity = tuple(
@@ -456,10 +449,9 @@ def judge_positions(  # noqa: C901
     Given ``routed_values``, the mapping's eager correlation positions reuse the
     value their recording routed and the finding it ``captured``, in attribute order;
     a ``classified`` position takes its document codec's verdict; every other
-    position is a host-checked stored scalar, decoded and admitted here.
+    position is a host-checked stored scalar, admitted here.
     """
     attributes = mapping.attributes
-    encoded = mapping.encoded_positions
     temporal_ends = mapping.temporal_end_positions
     reused = mapping.eager_correlation_positions if routed_values else ()
     next_reused = 0
@@ -486,10 +478,8 @@ def judge_positions(  # noqa: C901
             )
         else:
             value = raw
-            if raw is not None and encoded >> position & 1:
-                value = _decoded_cell(attribute.type, raw)
             verdict = check_stored_scalar(
-                value,
+                raw,
                 attribute.type,
                 nullable=attribute.nullable,
                 temporal_end=bool(temporal_ends >> position & 1),
@@ -506,16 +496,6 @@ def judge_positions(  # noqa: C901
                 members = list(values)
             members[position] = value
     return members, issues
-
-
-def _decoded_cell(neutral_type: NeutralType, cell: object) -> object:
-    """The managed value an encoded ``cell`` spells, or ``cell`` itself where it spells none."""
-    if isinstance(neutral_type, Bytes):
-        return decode_bytes_cell(cell)
-    try:
-        return decode_canonical_wire(neutral_type, cast("WireValue", cell))
-    except UsageError:
-        return cell
 
 
 def _attribute_issue(
