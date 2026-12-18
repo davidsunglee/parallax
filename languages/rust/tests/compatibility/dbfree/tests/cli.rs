@@ -11,8 +11,7 @@ use parallax_conformance::{Answer, command_line};
 use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 const CLAIMED: &str = "core/compatibility/cases/m-metamodel-011-rejected-primary-key-missing.yaml";
-const UNCLAIMED: &str =
-    "core/compatibility/cases/m-value-object-036-rejected-quantifier-over-single-value-object.yaml";
+const UNCLAIMED: &str = "core/compatibility/cases/m-predicate-write-047-rejected-predicate-amend-of-a-versioned-target.yaml";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
@@ -105,6 +104,7 @@ fn describe_reports_the_effective_claim() {
             "m-read-planning",
             "m-descriptor",
             "m-dialect",
+            "m-document-codec",
             "m-edit",
             "m-execution",
             "m-inheritance",
@@ -118,9 +118,11 @@ fn describe_reports_the_effective_claim() {
             "m-relationship",
             "m-snapshot-read",
             "m-sql",
+            "m-storage-layout",
             "m-temporal-read",
             "m-temporal-write",
             "m-unit-work",
+            "m-value-object",
             "m-write-payload",
             "m-planned-step",
         ]
@@ -133,9 +135,7 @@ fn describe_reports_the_effective_claim() {
     assert!(texts(capabilities, "caseShapes").contains(&"rejected"));
     let case_tags = object(capabilities, "caseTags");
     assert_eq!(texts(case_tags, "include"), ["slice-snapshot-1"]);
-    let exclude = texts(case_tags, "exclude");
-    assert!(exclude.contains(&"binding-document-shape"));
-    assert_eq!(exclude.last(), Some(&"ordered-write-transport"));
+    assert_eq!(texts(case_tags, "exclude"), ["ordered-write-transport"]);
     assert_eq!(text(capabilities, "provisioning"), "self-managed");
 }
 
