@@ -28,8 +28,8 @@ use crate::read_planning::ReadPlan;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AcquisitionSpan, AuthoredFields, Buffered, Opening, PlanEntry, UnitOfWork, WriteEvidence,
-    WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
+    AcquisitionSpan, AuthoredFields, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
+    WriteEvidence, WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
 };
 use crate::value::{EntityRow, Value};
 use crate::value_types::Timestamp;
@@ -680,16 +680,16 @@ impl TxnAttempt {
     /// lock on the attempt's connection, or none where no row stands: a
     /// temporal entity's current milestone, the one holding `valid_from`
     /// where the entity has Valid Time. How many rows the read found is
-    /// judged before any of them, and only a unique row's stored data: a
-    /// Non-Temporal entity's Attributes, which establish its presence and
-    /// revision, and a temporal entity's whole row.
+    /// judged before any of them, and only a unique row's Attributes; a
+    /// temporal entity's whole row is kept for its write to judge where
+    /// it reuses the row.
     async fn acquire(
         &self,
         runtime: &Runtime,
         entity: EntityMetadata<'_>,
         key: &[Value],
         valid_from: Option<Timestamp>,
-    ) -> Result<Option<EntityRow>, Error> {
+    ) -> Result<Option<StoredRow>, Error> {
         let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let fetched = self
             .in_flight(
@@ -718,11 +718,16 @@ impl TxnAttempt {
                 ),
             ));
         }
-        if entity.temporality() == Temporality::Nontemporal {
-            row.attributes().map(Some)
+        let (attributes, completed) = if entity.temporality() == Temporality::Nontemporal {
+            (row.attributes()?, None)
         } else {
-            row.entity_row().map(Some)
-        }
+            let (attributes, whole) = row.pending()?;
+            (attributes, Some(whole))
+        };
+        Ok(Some(StoredRow {
+            attributes,
+            completed,
+        }))
     }
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
@@ -784,7 +789,7 @@ impl TxnAttempt {
     async fn cover(&self, runtime: &Runtime, span: AcquisitionSpan) -> Result<(), Error> {
         let model = runtime.model();
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
-        let mut acquiring = self.written().begin(span);
+        let mut acquiring = self.written().begin(span)?;
         loop {
             let ready = self.written().bound(model, &mut acquiring, &instant)?;
             if let Some(group) = ready {

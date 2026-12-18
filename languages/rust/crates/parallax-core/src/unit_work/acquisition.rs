@@ -187,24 +187,31 @@ impl DeferredWrite {
     /// stated targets retained that no write of the attempt completed since
     /// its read has changed: those it reuses as coverage, which leave
     /// uncovered only what none of its rows holds. A stale one is dropped
-    /// unread.
-    fn reusing(mut self, ownership: &WriteOwnership) -> (Self, Vec<EntityRow>) {
+    /// unjudged.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the first reused row holding a value object whose
+    /// stored data is invalid.
+    fn reusing(mut self, ownership: &WriteOwnership) -> Result<(Self, Vec<EntityRow>), Error> {
         let reused = std::mem::take(&mut self.retained)
             .into_iter()
             .filter(|retained| {
-                let intervals = milestone(&retained.row);
-                let state = ObjectStateKey::milestone(self.key.clone(), intervals);
+                let state = ObjectStateKey::milestone(self.key.clone(), &retained.milestone);
                 !ownership.changed_since(&state, retained.read)
             })
-            .fold(Vec::<EntityRow>::new(), |mut reused, retained| {
+            .fold(Vec::<Retained>::new(), |mut reused, retained| {
                 if !reused
                     .iter()
-                    .any(|row| row.intervals() == retained.row.intervals())
+                    .any(|kept| kept.milestone == retained.milestone)
                 {
-                    reused.push(retained.row);
+                    reused.push(retained);
                 }
                 reused
-            });
+            })
+            .into_iter()
+            .map(|retained| retained.completed)
+            .collect::<Result<Vec<_>, _>>()?;
         if !reused.is_empty() {
             self.uncovered = Self::missing(
                 &self.key,
@@ -214,7 +221,7 @@ impl DeferredWrite {
                 &reused,
             );
         }
-        (self, reused)
+        Ok((self, reused))
     }
 
     /// Whether the write waits for a coverage read.
@@ -460,13 +467,17 @@ impl AcquisitionSpan {
     /// coverage reads of at most [`PARTS_PER_READ`] parts each. A current
     /// milestone is never split, and an object's windows that do not fit
     /// continue in the next read.
-    fn begin(self, ownership: &WriteOwnership) -> Acquiring {
+    ///
+    /// # Errors
+    ///
+    /// What reusing a write's starting rows refuses.
+    fn begin(self, ownership: &WriteOwnership) -> Result<Acquiring, Error> {
         let mut packed = Packed::default();
         let waiting = self
             .writes
             .into_iter()
             .map(|write| {
-                let (mut write, reused) = write.reusing(ownership);
+                let (mut write, reused) = write.reusing(ownership)?;
                 let after = write.uncovered.take().map_or(0, |term| {
                     let parts: Vec<Option<TemporalInterval>> = term.windows.map_or_else(
                         || vec![None],
@@ -478,19 +489,19 @@ impl AcquisitionSpan {
                         .last()
                         .unwrap_or(0)
                 });
-                Waiting {
+                Ok(Waiting {
                     write,
                     after,
                     acquired: reused,
-                }
+                })
             })
-            .collect();
-        Acquiring {
+            .collect::<Result<_, Error>>()?;
+        Ok(Acquiring {
             read: self.read,
             waiting,
             reads: packed.reads.into(),
             done: 0,
-        }
+        })
     }
 }
 
@@ -598,7 +609,11 @@ impl Acquiring {
 impl UnitOfWork {
     /// `span` at its turn, judged against what the attempt's completed
     /// groups left, as [`AcquisitionSpan::begin`] begins it.
-    pub(crate) fn begin(&self, span: AcquisitionSpan) -> Acquiring {
+    ///
+    /// # Errors
+    ///
+    /// What [`AcquisitionSpan::begin`] refuses.
+    pub(crate) fn begin(&self, span: AcquisitionSpan) -> Result<Acquiring, Error> {
         span.begin(&self.ownership)
     }
 

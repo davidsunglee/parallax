@@ -2,6 +2,7 @@
 //! buffer's slots.
 
 use crate::edit::follow;
+use crate::error::Error;
 use crate::model::FieldPosition;
 use crate::planned_step::ObjectStateKey;
 use crate::provenance::Stamp;
@@ -72,10 +73,22 @@ pub(super) struct TemporalChange {
 /// under the shared lock, kept with its write as data, not evidence: its
 /// coverage reuses it while no write of the attempt that completed after
 /// `read`, when that read was asked for, has changed that milestone.
+/// Its value objects are judged only where it is reused: `completed` is
+/// the whole row, or the refusal of the first whose stored data is invalid.
 #[derive(Debug, Clone)]
 pub(super) struct Retained {
-    pub(super) row: EntityRow,
+    pub(super) milestone: TemporalIntervals,
+    pub(super) completed: Result<EntityRow, Error>,
     pub(super) read: Stamp,
+}
+
+/// The row a stated target's acquisition found, as the call judges it: its
+/// Attributes and a temporal milestone's intervals, and for a temporal
+/// target the whole row as [`Retained`] keeps it.
+#[derive(Debug)]
+pub(crate) struct StoredRow {
+    pub(crate) attributes: EntityRow,
+    pub(crate) completed: Option<Result<EntityRow, Error>>,
 }
 
 /// A stated target's condition: the milestone holding its window's start,
