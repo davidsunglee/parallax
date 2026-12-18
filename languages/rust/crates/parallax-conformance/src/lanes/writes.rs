@@ -316,6 +316,16 @@ fn submitted(entity: EntityMetadata<'_>, row: &Mapping) -> Result<Submitted, Una
     Ok((fields, observed))
 }
 
+/// The Wire input `literal` states for `entity`'s field `name`, as a
+/// submitted row's field reads it.
+pub(super) fn assignment(
+    entity: EntityMetadata<'_>,
+    name: &str,
+    literal: &JsonValue,
+) -> Result<WireInput, Unassembled> {
+    declared(entity, name).input(literal)
+}
+
 /// What an entity declares a field of a submitted row to hold.
 #[derive(Clone, Copy)]
 enum Declared<'m> {
