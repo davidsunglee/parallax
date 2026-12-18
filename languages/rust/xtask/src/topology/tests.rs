@@ -542,7 +542,7 @@ fn a_support_scope_without_its_crate_fails() {
 #[test]
 fn a_planned_scope_owning_a_claimed_module_fails() {
     let mut repository = Fixture::repository();
-    replace_once(&mut repository.page, "\"m-model-evolution\", ", "");
+    replace_once(&mut repository.page, "\"m-model-evolution\",", "");
 
     assert_eq!(
         repository.violations(),
@@ -556,7 +556,7 @@ fn a_planned_scope_owning_a_claimed_module_fails() {
 fn a_scope_owning_two_claimed_modules_fails() {
     let mut repository = Fixture::repository();
     replace_once(&mut repository.page, "\"m-core\",", "");
-    replace_once(&mut repository.page, "\"m-wire\",", "");
+    replace_once(&mut repository.page, ", \"m-wire\"", "");
 
     assert_eq!(
         repository.violations(),

@@ -10,11 +10,8 @@ slice, including unclaimed features. For available signatures see the
   "slice": "slice-snapshot-1",
   "unclaimed": [
     "m-api-conformance", "m-case-format", "m-conformance-adapter", "m-core",
-    "m-document-codec", "m-execution-authority", "m-execution-lifecycle",
-    "m-model-evolution", "m-predicate-write", "m-schema-delta",
-    "m-storage-layout",
-    "m-value-object", "m-wire",
-    "binding-document-shape", "document-layout"
+    "m-execution-authority", "m-execution-lifecycle", "m-model-evolution",
+    "m-predicate-write", "m-schema-delta", "m-wire"
   ]
 }
 ```

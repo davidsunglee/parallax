@@ -221,10 +221,6 @@ fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_un
     let adapter = adapter();
     let corpus = corpus();
     let capabilities = capabilities(&adapter);
-    let formation: Vec<&str> = formation_cases(&corpus, &slices(&capabilities))
-        .iter()
-        .map(|case| case.name.as_str())
-        .collect();
     let (claimed, unclaimed): (Vec<&Case>, Vec<&Case>) = corpus
         .iter()
         .partition(|case| claims(&capabilities, "run", "postgres", case));
@@ -254,10 +250,8 @@ fn every_claimed_rejected_case_is_answered_by_run_and_every_unclaimed_case_is_un
         "every claimed rejected model names a formation owner: {ownerless:?}"
     );
     assert!(
-        unclaimed
-            .iter()
-            .any(|case| formation.contains(&case.name.as_str())),
-        "a formation case outside the claim is answered unsupported"
+        unclaimed.iter().any(|case| rejected(&case)),
+        "a rejected case outside the claim is answered unsupported"
     );
 }
 
