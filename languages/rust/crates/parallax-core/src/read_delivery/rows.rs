@@ -165,6 +165,30 @@ impl<'f> FetchedRow<'f> {
             .with_undeclared(undeclared))
     }
 
+    /// The row's Attributes, each judged as a read judges it, and none of
+    /// its value objects, which stay undecoded: what a Non-Temporal target
+    /// write's acquisition establishes is the row's presence and revision.
+    ///
+    /// # Errors
+    ///
+    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// the first Attribute whose stored value its field does not admit
+    /// raises.
+    pub(crate) fn attributes(mut self) -> Result<EntityRow, Error> {
+        let residents = self.resident_attributes()?;
+        let entity = self.entity;
+        let own: Vec<(FieldPosition, FieldValue)> = (0..self.entity.attributes().count())
+            .map(FieldPosition::new)
+            .filter(|&field| resident(entity, field).is_none() && !is_endpoint(entity, field))
+            .map(|field| Ok((field, self.field_value(field)?)))
+            .collect::<Result<_, Error>>()?;
+        Ok(own
+            .into_iter()
+            .chain(residents)
+            .collect::<EntityRow>()
+            .with_intervals(self.intervals()?))
+    }
+
     /// What a write starting from the struct decoded from the row carries
     /// that the struct cannot hold, once [`decoded`](Self::decoded) has
     /// taken each of its fields: for a temporal entity, each value object

@@ -15,7 +15,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::{Binding, ResolvedBinding, TemporalConstraintNames, resolve};
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, SequencedKey};
+use crate::model::{DomainModel, EntityMetadata, SequencedKey, Temporality};
 use crate::neutral_type::NeutralType;
 use crate::planned_step::PlannedStep;
 use crate::port::{
@@ -680,7 +680,9 @@ impl TxnAttempt {
     /// lock on the attempt's connection, or none where no row stands: a
     /// temporal entity's current milestone, the one holding `valid_from`
     /// where the entity has Valid Time. How many rows the read found is
-    /// judged before any of them, and only a unique row's stored data.
+    /// judged before any of them, and only a unique row's stored data: a
+    /// Non-Temporal entity's Attributes, which establish its presence and
+    /// revision, and a temporal entity's whole row.
     async fn acquire(
         &self,
         runtime: &Runtime,
@@ -716,7 +718,11 @@ impl TxnAttempt {
                 ),
             ));
         }
-        row.entity_row().map(Some)
+        if entity.temporality() == Temporality::Nontemporal {
+            row.attributes().map(Some)
+        } else {
+            row.entity_row().map(Some)
+        }
     }
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
