@@ -48,7 +48,7 @@ enum Ingress {
 /// a nullable one Wire input omits stated empty, a collection it omits
 /// stated as the empty one, and an explicit version opened at its initial
 /// version; the statement writes every field but one the input omits and
-/// the framework does not supply, and every value object and collection.
+/// the framework does not supply, and every collection.
 /// A key the input omits whose key sequence allocates it is absent, since
 /// a key is supplied or omitted by whether its field was stated and never
 /// by its value. An As-Of Axis endpoint is no part of the row: the
@@ -85,7 +85,9 @@ pub(super) fn opening(
                         || attribute.multiplicity() == Multiplicity::Many)
                         && !attribute.is_primary_key()
                 }
-                FieldMetadata::ValueObject(_) => true,
+                FieldMetadata::ValueObject(occurrence) => {
+                    value.is_some() || occurrence.multiplicity() == Multiplicity::Many
+                }
             };
             let value = judged(entity, position, value)?;
             Ok((position, value, writes))

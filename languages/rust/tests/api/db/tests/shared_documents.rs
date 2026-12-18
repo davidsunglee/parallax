@@ -329,9 +329,9 @@ async fn an_amend_merges_the_assigned_fields_and_removes_a_nullable_one_assigned
     assert_eq!(
         logged_writes(&database).await,
         [
-            "update px.travelers set version = $1, payload = (payload - cast($2 as text[])) \
-             || cast($3 as jsonb) where id = $4 and version = $5",
-            "update px.travelers set version = $1, payload = payload || cast($2 as jsonb) \
+            "update px.travelers set payload = (payload - cast($1 as text[])) \
+             || cast($2 as jsonb), version = $3 where id = $4 and version = $5",
+            "update px.travelers set payload = payload || cast($1 as jsonb), version = $2 \
              where id = $3 and version = $4",
         ]
     );

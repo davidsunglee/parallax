@@ -137,6 +137,13 @@ impl<'c> WrittenColumns<'c> {
         )
     }
 
+    /// The columns in their order, but the version advance's last, where
+    /// `set` binds it (`m-sql` *Versioned UPDATE and DELETE*).
+    fn advance_last(mut self, entity: EntityMetadata<'_>) -> Self {
+        self.0.sort_by_key(|(_, cell)| advances(entity, cell));
+        self
+    }
+
     /// The tag column `guard` names, alone, or no column.
     fn guard(dialect: &Dialect, guard: Option<FamilyTags<'c>>) -> Self {
         WrittenColumns(
@@ -309,7 +316,8 @@ pub(super) fn render_write(
             let assignments = match assigned {
                 Assigned::Values(stated) => {
                     let written =
-                        WrittenColumns::of(entity, dialect, |field| stated.contains(field));
+                        WrittenColumns::of(entity, dialect, |field| stated.contains(field))
+                            .advance_last(entity);
                     let parameters = written.parameters(
                         (entity, dialect),
                         Form::Scalar,
@@ -587,9 +595,7 @@ fn grouped_assignments(
                     };
                     (format!("{column} = {value}"), field)
                 })
-                .partition(|(_, cell)| {
-                    matches!(cell, Cell::Field(field) if entity.version_field() == Some(*field))
-                });
+                .partition(|(_, cell)| advances(entity, cell));
             Some(
                 rest.into_iter()
                     .chain(advance)
@@ -602,6 +608,11 @@ fn grouped_assignments(
             Some(WrittenColumns::of(entity, dialect, |field| kept.contains(field)).kept("t."))
         }
     }
+}
+
+/// Whether `cell` writes `entity`'s version advance.
+fn advances(entity: EntityMetadata<'_>, cell: &Cell<'_>) -> bool {
+    matches!(cell, Cell::Field(field) if entity.version_field() == Some(*field))
 }
 
 fn write_template(sql: String, placeholders: Vec<Placeholder<WriteInput>>) -> StatementTemplate {
