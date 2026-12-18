@@ -156,9 +156,9 @@ solely to compute them.
 
 Observations depend on case shape:
 
-- reads report `rows`, `graph` or ordered per-milestone `graphs`. For graph
-  results report `storedDataIssues` at the diagnosed result positions,
-  omitting the key if none. See streamed and paged reads below.
+- reads report `rows`, `graph` or ordered per-milestone `graphs`. For `graph`
+  and `graphs` results report `storedDataIssues` at the diagnosed result
+  positions, omitting the key if none. See streamed and paged reads below.
 - write-sequence cases report `tableState`
 - conflict cases report `affectedRows`, the final attempt's count, and MAY report
   `tableState`

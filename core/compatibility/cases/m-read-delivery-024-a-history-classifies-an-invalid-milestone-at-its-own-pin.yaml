@@ -1,0 +1,42 @@
+model: models/logbook-reader.yaml
+tags: [m-read-delivery, m-snapshot-read, m-temporal-read, m-value-object, read, temporal, history, edge-pinned, graph, stored-data, audit-only, slice-snapshot-1]
+shape: read
+given:
+  provisioningModel: models/logbook-provisioning.yaml
+when:
+  objectQuery:
+    target: parallax.compatibility.Logbook
+    predicate:
+      eq:
+        path: parallax.compatibility.Logbook.id
+        value: 1
+    temporal:
+      transaction-time:
+        history: {}
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.title, t0.in_z, t0.out_z, t0.entry from px.logbook t0 where t0.id = ? order by t0.id asc, t0.in_z asc
+        mariadb: select t0.id, t0.title, t0.in_z, t0.out_z, t0.entry from px.logbook t0 where t0.id = ? order by t0.id asc, t0.in_z asc
+      binds: [1]
+  referenceSql: select id, title, in_z, out_z, entry from px.logbook where id = 1 order by id asc, in_z asc
+  graphs:
+    - pin: { transaction-time: "2024-01-01T00:00:00.000000Z" }
+      graph:
+        Logbook:
+          - { id: 1, title: Voyage, entry: { note: departed }, txStart: "2024-01-01T00:00:00.000000Z", txEnd: "2024-02-01T00:00:00.000000Z" }
+    - pin: { transaction-time: "2024-02-01T00:00:00.000000Z" }
+      graph:
+        Logbook: [null]
+    - pin: { transaction-time: "2024-03-01T00:00:00.000000Z" }
+      graph:
+        Logbook:
+          - { id: 1, title: Voyage, entry: { note: arrived }, txStart: "2024-03-01T00:00:00.000000Z", txEnd: infinity }
+  storedDataIssues:
+    - ordinal: 1
+      issues:
+        - code: stored-data-required-member-absent
+          entity: parallax.compatibility.Logbook
+          member: parallax.compatibility.Logbook.entry.note
+          objectKey: { entity: parallax.compatibility.Logbook, key: { id: 1 } }
+  databaseCalls: 1

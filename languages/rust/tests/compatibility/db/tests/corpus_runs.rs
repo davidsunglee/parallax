@@ -222,9 +222,9 @@ fn same_graphs(
         })
 }
 
-/// Whether every root of `graph` holds the instant `pin` states for each
-/// dimension `target` declares in that dimension's start, and `pin` states
-/// no other dimension.
+/// Whether every valid root of `graph` holds the instant `pin` states for
+/// each dimension `target` declares in that dimension's start, and `pin`
+/// states no other dimension. A classified root's null states no start.
 fn stands_at(
     target: EntityMetadata<'_>,
     pin: Option<&JsonValue>,
@@ -248,9 +248,10 @@ fn stands_at(
         .collect();
     pin.iter().len() == starts.len()
         && roots.iter().all(|root| {
-            starts
-                .iter()
-                .all(|(instant, start)| instant.is_some() && get(root, start) == *instant)
+            matches!(root, JsonValue::Null)
+                || starts
+                    .iter()
+                    .all(|(instant, start)| instant.is_some() && get(root, start) == *instant)
         })
 }
 
@@ -869,6 +870,96 @@ fn check_claimed_runs(prefix: &str) {
     assert!(graded > 0, "the claim selects a case");
 }
 
+#[test]
+fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
+    let scratch = std::env::temp_dir().join(format!(
+        "parallax-compatibility-unpinned-{}",
+        std::process::id()
+    ));
+    let claim_and_binding = [
+        "core/spec/slices.md",
+        "languages/rust/spec/rust.md",
+        "core/compatibility/bindings/default.yaml",
+    ]
+    .map(|path| (path, fs::read_to_string(root().join(path)).unwrap()));
+    let stated = [
+        (
+            "core/compatibility/models/provisioning.yaml",
+            "entity:
+  name: Logbook
+  namespace: parallax.compatibility
+  table: logbook
+  attributes:
+    - { name: id, type: int64, primaryKey: true }
+    - { name: inZ, column: in_z, type: timestamp, nullable: true }
+    - { name: outZ, column: out_z, type: timestamp }
+"
+            .to_owned(),
+        ),
+        (
+            "core/compatibility/fixtures/provisioning.yaml",
+            "parallax.compatibility.Logbook:
+  - { id: 1, inZ: null, outZ: '2024-02-01T00:00:00.000000Z' }
+"
+            .to_owned(),
+        ),
+        (
+            "core/compatibility/models/reader.yaml",
+            "entity:
+  name: Logbook
+  namespace: parallax.compatibility
+  table: logbook
+  temporality: transaction-time
+  attributes:
+    - { name: id, type: int64, primaryKey: true }
+"
+            .to_owned(),
+        ),
+        (
+            "core/compatibility/cases/unpinned.yaml",
+            "model: models/reader.yaml
+tags: [m-read-delivery, slice-snapshot-1]
+shape: read
+given:
+  provisioningModel: models/provisioning.yaml
+when:
+  objectQuery:
+    target: parallax.compatibility.Logbook
+    predicate: { \"true\": {} }
+    temporal: { transaction-time: { history: {} } }
+then:
+  graphs: []
+"
+            .to_owned(),
+        ),
+    ];
+    for (path, text) in claim_and_binding.into_iter().chain(stated) {
+        let path = scratch.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let adapter = Adapter::load(&scratch)
+        .unwrap()
+        .with_provisioner(provisioner());
+    let envelope = parse_json(
+        &adapter
+            .run(
+                &scratch.join("core/compatibility/cases/unpinned.yaml"),
+                "pg-full",
+            )
+            .unwrap()
+            .to_json(),
+    )
+    .unwrap();
+    let message = text(
+        sequence(get(&envelope, "diagnostics"))
+            .first()
+            .and_then(|diagnostic| get(diagnostic, "message")),
+    );
+    assert_eq!(text(get(&envelope, "status")), "error", "{envelope:?}");
+    assert!(message.contains("decoded no milestone"), "{message}");
+}
+
 /// A replay of the case whose file name starts with `prefix`, reporting
 /// `error` under `round` and `node` and every other stated step answering
 /// cleanly.
@@ -1129,6 +1220,64 @@ then:
         !disagreements(Path::new("read"), &case, &envelope).is_empty(),
         "a root whose start is not its entry's pin disagrees even with a golden stating it"
     );
+}
+
+#[test]
+fn a_classified_milestone_agrees_only_as_null_at_its_own_pin() {
+    let entry = |pin: &str, root: &str| {
+        format!("{{pin: {{transaction-time: '{pin}'}}, graph: {{InvoiceLine: [{root}]}}}}")
+    };
+    let january = "2024-01-01T00:00:00.000000Z";
+    let april = "2024-04-01T00:00:00.000000Z";
+    let valid = |start: &str, end: &str| {
+        format!("{{id: 1000, invoiceId: 100, amount: '75.00', txStart: '{start}', txEnd: {end}}}")
+    };
+    let graphs = |entries: &[String]| format!("[{}]", entries.join(", "));
+    let stated = graphs(&[
+        entry(january, "null"),
+        entry(april, &valid(april, "infinity")),
+    ]);
+    let agrees = |observed: &str| {
+        let case = parse_yaml(&format!(
+            "model: models/invoice.yaml
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.InvoiceLine
+    temporal: {{transaction-time: {{history: {{}}}}}}
+then:
+  graphs: {stated}"
+        ))
+        .unwrap();
+        let envelope = parse_yaml(&format!(
+            "observations: {{databaseCalls: 1, graphs: {observed}}}"
+        ))
+        .unwrap();
+        disagreements(Path::new("read"), &case, &envelope).is_empty()
+    };
+    assert!(agrees(&stated));
+    for (observed, what) in [
+        (
+            graphs(&[
+                entry(january, &valid(january, &format!("'{april}'"))),
+                entry(april, &valid(april, "infinity")),
+            ]),
+            "a valid root in the null's place",
+        ),
+        (
+            graphs(&[
+                entry(april, "null"),
+                entry(january, &valid(april, "infinity")),
+            ]),
+            "the null under another pin",
+        ),
+        (
+            graphs(&[entry(april, &valid(april, "infinity"))]),
+            "no entry for the null",
+        ),
+    ] {
+        assert!(!agrees(&observed), "{what}");
+    }
 }
 
 #[test]

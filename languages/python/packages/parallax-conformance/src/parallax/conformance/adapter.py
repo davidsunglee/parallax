@@ -266,8 +266,12 @@ def _read_observations(
     observations: dict[str, Any]
     has_next: bool | None
     if isinstance(then, Mapping) and "graphs" in then:
-        emissions, graphs, database_calls, has_next = engine.run_graphs_case(case, port, lifecycle)
+        emissions, graphs, database_calls, stored_data_issues, has_next = engine.run_graphs_case(
+            case, port, lifecycle
+        )
         observations = {"graphs": graphs, "databaseCalls": database_calls}
+        if stored_data_issues is not None:
+            observations["storedDataIssues"] = stored_data_issues
     elif isinstance(then, Mapping) and "graph" in then:
         emissions, graph, database_calls, stored_data_issues, has_next = engine.run_graph_case(
             case, port, lifecycle

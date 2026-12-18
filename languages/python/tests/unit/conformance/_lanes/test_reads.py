@@ -406,7 +406,7 @@ def test_a_streamed_graphs_case_groups_a_delivery_back_into_milestone_ranked_gra
         ]
     )
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 1})
-    emissions, graphs, database_calls, _has_next = reads.run_graphs_case(case, port)
+    emissions, graphs, database_calls, _records, _has_next = reads.run_graphs_case(case, port)
     assert database_calls == 3
     assert len(emissions) == 3
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
@@ -432,7 +432,7 @@ def test_a_streamed_graphs_case_ranks_a_milestone_delivered_after_a_later_one() 
         [[line(1000, _APRIL), line(1001, _JANUARY)], [line(1001, _JANUARY)]],
     )
     case = _doctored("m-snapshot-read-013", stream={"batchSize": 1})
-    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, port)
+    _emissions, graphs, _calls, _records, _has_next = reads.run_graphs_case(case, port)
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
         "2024-01-01T00:00:00.000000Z",
         "2024-04-01T00:00:00.000000Z",
@@ -458,7 +458,7 @@ def test_a_streamed_graphs_case_ranks_valid_time_before_transaction_time() -> No
         ]
     )
     case = _case("m-snapshot-read-037")
-    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, port)
+    _emissions, graphs, _calls, _records, _has_next = reads.run_graphs_case(case, port)
     assert [_entry(g, "pin") for g in graphs] == [
         {
             "valid-time": "2024-01-01T00:00:00.000000Z",
@@ -497,7 +497,9 @@ def test_run_graphs_case_closes_a_partition_wherever_the_pin_changes() -> None:
             ]
         ]
     )
-    _emissions, graphs, _calls, _ = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
+    _emissions, graphs, _calls, _records, _ = reads.run_graphs_case(
+        _case("m-snapshot-read-013"), port
+    )
     assert [_entry(g, "pin")["transaction-time"] for g in graphs] == [
         "2024-01-01T00:00:00.000000Z",
         "2024-04-01T00:00:00.000000Z",
@@ -513,7 +515,9 @@ def test_a_milestone_observation_states_the_pin_production_retained_rather_than_
 
     monkeypatch.setattr(reads, "pin_of", retained)
     port = QueueDbPort([[_invoice_line("50.00", _JANUARY, INFINITY)]])
-    _emissions, graphs, _calls, _ = reads.run_graphs_case(_case("m-snapshot-read-013"), port)
+    _emissions, graphs, _calls, _records, _ = reads.run_graphs_case(
+        _case("m-snapshot-read-013"), port
+    )
     assert [_entry(g, "pin") for g in graphs] == [
         {"transaction-time": "2030-01-01T00:00:00.000000Z"}
     ]
@@ -550,8 +554,8 @@ def test_a_milestone_root_retaining_the_empty_pin_is_no_observation(
 def test_an_invalid_milestone_root_with_an_undecoded_end_stands_at_its_start(
     run: Callable[[QueueDbPort], object],
 ) -> None:
-    _emissions, graphs, _calls, _has_next = cast(
-        "tuple[object, list[dict[str, object]], object, object]",
+    _emissions, graphs, _calls, _records, _has_next = cast(
+        "tuple[object, list[dict[str, object]], object, object, object]",
         run(QueueDbPort([[_invoice_line("50.00", _JANUARY, None)]])),
     )
     assert [_entry(g, "pin") for g in graphs] == [
@@ -588,7 +592,9 @@ def test_an_invalid_milestone_root_stands_at_its_decoded_edge() -> None:
         ),
         model="models/branch.yaml",
     )
-    _emissions, graphs, _calls, _has_next = reads.run_graphs_case(case, QueueDbPort([[row]]))
+    _emissions, graphs, _calls, _records, _has_next = reads.run_graphs_case(
+        case, QueueDbPort([[row]])
+    )
     assert [_entry(g, "pin") for g in graphs] == [
         {
             "valid-time": "2024-01-01T00:00:00.000000Z",

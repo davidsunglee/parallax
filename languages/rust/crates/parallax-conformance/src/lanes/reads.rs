@@ -5,11 +5,11 @@
 use std::collections::{BTreeSet, HashMap};
 
 use parallax::{
-    AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, Readable, StoredDataIssue,
-    TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
+    AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, ObjectKey, Readable,
+    StoredDataIssue, TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
-use parallax_yaml_json::{JsonValue, Mapping, to_value};
+use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 
 use super::{Context, Emission, Failure, Ran, concrete_of, count, object};
 use crate::corpus::Unassembled;
@@ -62,9 +62,9 @@ impl Context<'_> {
     /// What a read published of the roots `roots`, in the shape the case
     /// states it: each milestone pin's graph where the case states graphs,
     /// as `delivery` groups them; the graph of each root's Wire value under
-    /// the queried entity's local name where it states a graph, and the
-    /// issues of each invalid root where there is one; else its rows,
-    /// where every root is valid.
+    /// the queried entity's local name where it states a graph; else its
+    /// rows. Each form also states the issues of each invalid root where
+    /// there is one.
     pub(super) fn published(
         &self,
         target: &str,
@@ -72,26 +72,16 @@ impl Context<'_> {
         delivery: Delivery,
     ) -> Result<Vec<(&'static str, JsonValue)>, Unassembled> {
         let then = self.case.then();
-        if then.get("graphs").is_some() {
-            return Ok(vec![("graphs", self.graphs(target, roots, delivery)?)]);
-        }
-        if then.get("graph").is_none() {
-            let rows = self.rows(
-                target,
-                self.case.when().get("objectQuery"),
-                roots.iter().cloned(),
-                false,
-            )?;
-            let issues = stored_data_issues(&self.model, &roots);
-            return Ok(std::iter::once(("rows", rows))
-                .chain(
-                    (!issues.is_empty())
-                        .then_some(("storedDataIssues", JsonValue::Sequence(issues))),
-                )
-                .collect());
-        }
         let issues = stored_data_issues(&self.model, &roots);
-        Ok(std::iter::once(("graph", self.graph(target, &roots)?))
+        let result = if then.get("graphs").is_some() {
+            ("graphs", self.graphs(target, roots, delivery)?)
+        } else if then.get("graph").is_some() {
+            ("graph", self.graph(target, &roots)?)
+        } else {
+            let query = self.case.when().get("objectQuery");
+            ("rows", self.rows(target, query, roots.into_iter(), false)?)
+        };
+        Ok(std::iter::once(result)
             .chain(
                 (!issues.is_empty()).then_some(("storedDataIssues", JsonValue::Sequence(issues))),
             )
@@ -99,9 +89,9 @@ impl Context<'_> {
     }
 
     /// The `{pin, graph}` entries of a milestone-set read's roots: each
-    /// root grouped under the milestone pin its node reports, as
-    /// [`milestone_graphs`] groups them for `delivery`, each graph keyed by
-    /// the queried entity's local name.
+    /// root grouped under the milestone pin it reports, an invalid root as
+    /// null under its own milestone's, as [`milestone_graphs`] groups them
+    /// for `delivery`, each graph keyed by the queried entity's local name.
     fn graphs(
         &self,
         target: &str,
@@ -110,16 +100,26 @@ impl Context<'_> {
     ) -> Result<JsonValue, Unassembled> {
         let pinned = roots
             .into_iter()
-            .map(|root| {
-                let node = root.map_err(|invalid| {
-                    format!("a milestone-set read delivered an invalid root: {invalid}")
-                })?;
-                let pin = node
-                    .temporal_pin()
-                    .and_then(MilestonePin::of)
-                    .ok_or_else(|| "a milestone-set root stands at no milestone pin".to_owned())?;
-                let value = to_value(&node.to_wire()).map_err(|error| error.to_string())?;
-                Ok((pin, value))
+            .map(|root| match root {
+                Ok(node) => {
+                    let pin = node
+                        .temporal_pin()
+                        .and_then(MilestonePin::of)
+                        .ok_or_else(|| {
+                            "a milestone-set root stands at no milestone pin".to_owned()
+                        })?;
+                    let value = to_value(&node.to_wire()).map_err(|error| error.to_string())?;
+                    Ok((pin, value))
+                }
+                Err(invalid) => {
+                    let pin = invalid
+                        .milestone_pin()
+                        .and_then(MilestonePin::of)
+                        .ok_or_else(|| {
+                            format!("a milestone-set invalid root decoded no milestone: {invalid}")
+                        })?;
+                    Ok((pin, JsonValue::Null))
+                }
             })
             .collect::<Result<Vec<_>, Unassembled>>()?;
         let name = self.entity(target)?.identity().name().to_owned();
@@ -165,7 +165,7 @@ impl Context<'_> {
     /// another concrete the query selects stores, and what a root's
     /// included relationships reach is no part of its row. Where
     /// `value_objects` is false, a row states no value object, and an
-    /// invalid root states the columns of the Object Key its issues name.
+    /// invalid root states the columns of its Object Key.
     pub(super) fn rows(
         &self,
         target: &str,
@@ -455,13 +455,12 @@ impl Delivery {
     }
 }
 
-/// The row of `invalid`, a root of a read of `entity`: the columns of the
-/// Object Key its issues name, each by its Wire literal.
+/// The row of `invalid`, a root of a read of `entity`: the columns of its
+/// Object Key, each by its Wire literal.
 fn key_row(entity: EntityMetadata<'_>, invalid: &InvalidRoot) -> Result<JsonValue, Unassembled> {
     let key = invalid
-        .issues()
-        .iter()
-        .find_map(StoredDataIssue::key)
+        .object_key()
+        .map(ObjectKey::values)
         .ok_or_else(|| format!("an invalid root decoded no Object Key: {invalid}"))?;
     Ok(object(
         entity
@@ -481,9 +480,8 @@ fn stored_data_issues(
 ) -> Vec<JsonValue> {
     roots
         .iter()
-        .enumerate()
-        .filter_map(|(ordinal, root)| root.as_ref().err().map(|invalid| (ordinal, invalid)))
-        .map(|(ordinal, invalid)| {
+        .filter_map(|root| root.as_ref().err())
+        .map(|invalid| {
             let mut issues: Vec<(&str, Option<String>, String, Option<JsonValue>)> = invalid
                 .issues()
                 .iter()
@@ -513,7 +511,12 @@ fn stored_data_issues(
                 })
                 .collect();
             object([
-                ("ordinal", count(ordinal)),
+                (
+                    "ordinal",
+                    JsonValue::Integer(Integer::from(
+                        i64::try_from(invalid.ordinal()).unwrap_or(i64::MAX),
+                    )),
+                ),
                 ("issues", JsonValue::Sequence(issues)),
             ])
         })

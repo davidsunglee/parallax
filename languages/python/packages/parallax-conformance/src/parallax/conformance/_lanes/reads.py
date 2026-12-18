@@ -316,17 +316,26 @@ def run_graphs_case(
     lifecycle: LifecycleRun | None = None,
     *,
     sharing_scope: SharingScope = "root",
-) -> tuple[list[Emission], list[dict[str, object]], int, bool | None]:
+) -> tuple[
+    list[Emission],
+    list[dict[str, object]],
+    int,
+    list[dict[str, object]] | None,
+    bool | None,
+]:
     """Run a milestone-set (`history` / `asOfRange`) read as the case delivers
     it, reporting production's per-milestone roots as the wire `then.graphs`
     shape — an array of `{pin, graph}` entries, each pin keyed by declared as-of
-    dimension spelling — and a page's own ``has_next``.
+    dimension spelling — the records its invalid roots published, and a page's
+    own ``has_next``.
 
     Every form publishes one root per milestone at its own retained milestone
     pin, so the entries are recovered from those pins rather than from a second
     read per milestone: partitioned in result order for a whole result
     (:func:`_milestone_partition`), and grouped by milestone rank for a stream or
     a page, which arrive in the Continuation Order (:func:`_milestone_groups`).
+    The records keep the delivery's own order and ordinals, whatever grouping
+    the entries undergo.
     """
     model = load_case_metamodel(case)
     query = _read_query(case, model)
@@ -351,6 +360,7 @@ def run_graphs_case(
         _read_emissions(delivered.observed),
         graphs_wire,
         delivered.observed.database_calls,
+        _stored_data_records(delivered.roots, model),
         delivered.has_next,
     )
 
