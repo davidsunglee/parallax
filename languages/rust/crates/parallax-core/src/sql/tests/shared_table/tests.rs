@@ -7,8 +7,9 @@ use crate::form_model;
 use crate::inheritance::SubtypeSelection;
 use crate::model::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Inheritance, InheritanceStrategy, PrimaryKeyGeneration,
-    RelationshipDeclaration,
+    EntityReference, Inheritance, InheritanceStrategy, Multiplicity, PrimaryKeyGeneration,
+    RelationshipDeclaration, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
+    ValueObjectOccurrence, ValueObjectSource,
 };
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
@@ -585,6 +586,54 @@ fn a_relationship_reaching_a_dormant_position_keeps_its_absent_candidate_answers
              and the next operation binds its own: {skipped:?} {text_of}"
         );
     }
+}
+
+#[test]
+fn a_value_object_a_dormant_position_declares_resolves_without_a_mapping() {
+    let mut declarations = kennel_declarations();
+    let plumage = ValueObjectDeclaration::new(
+        [ValueObjectAttributeDeclaration::new(
+            "color",
+            NeutralType::String,
+            true,
+            Multiplicity::One,
+        )],
+        [],
+    );
+    let bird = declarations
+        .pop()
+        .unwrap()
+        .value_objects([ValueObjectOccurrence::new(
+            "plumage",
+            None,
+            Multiplicity::One,
+            true,
+            ValueObjectSource::Inline(Box::new(plumage)),
+        )]);
+    declarations.push(bird);
+    let model = form_model(declarations).unwrap();
+    let color = |subject| Predicate::Compare {
+        operator: Comparison::Eq,
+        subject: path(subject),
+        operand: Operand::Managed(Value::String("red".to_owned())),
+    };
+    let dormant = ReadPlan::new(
+        model.entity(&BIRD).unwrap(),
+        ObjectQuery::filtered(color("Bird.plumage.color")),
+    )
+    .unwrap();
+    assert!(!dormant.reads_roots());
+    let through = ReadPlan::new(
+        model.entity(&OWNER).unwrap(),
+        ObjectQuery::filtered(color("Owner.favoriteBird.plumage.color")),
+    )
+    .unwrap();
+    let (sql, binds) = rendered(&model, &through);
+    assert_eq!(
+        sql.split_once(" from ").unwrap().1,
+        "px.owner t0 where cast(null as text) = ?",
+    );
+    assert_eq!(binds, vec![text("red")]);
 }
 
 #[test]

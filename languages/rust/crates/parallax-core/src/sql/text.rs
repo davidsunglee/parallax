@@ -673,20 +673,18 @@ impl<'t> Text<'t> {
     }
 }
 
+/// Whether a column of its own holds the value `term` orders by, where an
+/// index over it can serve a range.
+pub(super) fn direct(model: &DomainModel, term: &FieldSortKey) -> bool {
+    !model
+        .entity_by_id(term.entity)
+        .document_resident(term.field)
+}
+
 /// Whether the ordering a read emits places the nulls of `term` last: its
 /// authored placement for a nullable field, whose term states it where it
 /// differs from the dialect's, and the dialect's own for any other field,
 /// whose term states none whatever the storage holds.
-/// Whether a column of its own holds the value `term` orders by, where an
-/// index over it can serve a range.
-pub(super) fn direct(model: &DomainModel, term: &FieldSortKey) -> bool {
-    model
-        .entity_by_id(term.entity)
-        .concretes()
-        .filter_map(|concrete| concrete.mapping())
-        .all(|mapping| mapping.resident(term.field).is_none())
-}
-
 pub(super) fn nulls_last(model: &DomainModel, term: &FieldSortKey, dialect: &Dialect) -> bool {
     if model.entity_by_id(term.entity).field(term.field).nullable() {
         return term.nulls == NullPlacement::NullsLast;

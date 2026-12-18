@@ -9,8 +9,8 @@ use std::sync::Arc;
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::{Narrowing, SubtypeSelection, covering, resolve};
 use crate::model::{
-    DocumentShape, EntityId, EntityMetadata, FieldForm, FieldPosition, FieldShape, Multiplicity,
-    RelationshipMetadata, Spelled,
+    DocumentShape, EntityId, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
+    Multiplicity, RelationshipMetadata, Spelled,
 };
 use crate::neutral_type::NeutralType;
 use crate::relationship::RelationshipNavigation;
@@ -369,13 +369,15 @@ impl Path {
             return Err(self.unknown(entity, name, at == 0));
         };
         walked.field = Some(field);
-        Ok(match entity.attribute_at(field) {
-            Some(attribute) => Ending::Scalar {
+        Ok(match entity.field_at(field) {
+            FieldMetadata::Attribute(attribute) => Ending::Scalar {
                 neutral_type: attribute.neutral_type(),
                 nullable: attribute.nullable(),
                 many: attribute.multiplicity() == Multiplicity::Many,
             },
-            None => Ending::of(field_shape(entity, field)),
+            FieldMetadata::ValueObject(value_object) => {
+                Ending::of(entity.value_object_shape(value_object))
+            }
         })
     }
 
@@ -685,16 +687,6 @@ impl Walked<'_> {
             path: self.path.into(),
         }
     }
-}
-
-/// The shape of `entity`'s `field`, as a concrete at or below it stores it.
-fn field_shape(entity: EntityMetadata<'_>, field: FieldPosition) -> &FieldShape {
-    let name = entity.field_at(field).name();
-    let shape = entity.concretes().find_map(|concrete| {
-        let mapping = concrete.mapping()?;
-        Some(mapping.shape(concrete.any_field_named(name)?))
-    });
-    shape.unwrap_or_else(|| unreachable!("a formed model maps every concrete's value objects"))
 }
 
 /// The scalar an operation reads, and the declared type it reads it in.
@@ -1033,10 +1025,7 @@ impl Place {
         match &self.source {
             _ if !self.path.is_empty() => true,
             Source::Element => true,
-            Source::Field(field) => entity(field.owner)
-                .concretes()
-                .filter_map(|concrete| concrete.mapping())
-                .any(|mapping| mapping.resident(field.position).is_some()),
+            Source::Field(field) => entity(field.owner).document_resident(field.position),
         }
     }
 }

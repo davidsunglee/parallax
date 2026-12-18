@@ -6,8 +6,8 @@ use crate::dialect::Dialect;
 use crate::form_model;
 use crate::model::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Inheritance, InheritanceStrategy, NullPlacement, PrimaryKeyGeneration,
-    RelationshipDeclaration, SortDirection,
+    EntityReference, Inheritance, InheritanceStrategy, Multiplicity, NullPlacement,
+    PrimaryKeyGeneration, RelationshipDeclaration, SortDirection,
 };
 use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
@@ -28,8 +28,8 @@ const FOLDER: EntityIdentity = EntityIdentity::new(Some("docs"), "Folder");
 
 /// Documents in tables of their own: invoices and receipts under the
 /// abstract financial document, and memos directly under the root, each
-/// folder holding its documents and one for its cover, and each invoice's
-/// folder its binder.
+/// folder holding its documents, one for its cover and its labels, and
+/// each invoice's folder its binder.
 fn documents() -> DomainModel {
     let text = |name, length| {
         AttributeDeclaration::new(name, NeutralType::String, None).max_length(Some(length))
@@ -80,6 +80,8 @@ fn documents() -> DomainModel {
                 AttributeDeclaration::new("id", NeutralType::Int64, None)
                     .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned)),
                 AttributeDeclaration::new("coverId", NeutralType::Int64, None).nullable(true),
+                AttributeDeclaration::new("labels", NeutralType::String, None)
+                    .multiplicity(Multiplicity::Many),
             ])
             .relationships([
                 RelationshipDeclaration::defining(
@@ -284,13 +286,43 @@ fn a_join_through_a_relationship_one_concrete_declares_is_read_in_that_concrete_
     .unwrap();
     assert_eq!(
         sql(&model, &plan),
-        "select t0.id, t0.cover_id from px.folder t0 where not (exists (select 1 from \
+        "select t0.id, t0.cover_id, t0.labels from px.folder t0 where not (exists (select 1 from \
          px.invoice t1 left join px.folder t2 on t2.id = t1.folder_id where t1.folder_id = t0.id \
          and not (not 1 = 1 or t2.cover_id = ?) is true) or exists (select 1 from px.memo t3 \
          where t3.folder_id = t0.id and not (not 1 = 0 or 1 = 0) is true) or exists (select 1 \
          from px.receipt t4 where t4.folder_id = t0.id and not (not 1 = 0 or 1 = 0) is true))",
         "each candidate's branch joins through the relationships its own concrete declares"
     );
+}
+
+#[test]
+fn a_join_s_owner_results_are_read_in_the_branch_that_reads_the_join_alone() {
+    let (model, plan) = documents_read(
+        &DOCUMENT,
+        ObjectQuery::filtered(narrowed(
+            &["docs.Invoice"],
+            Predicate::Quantified {
+                quantifier: Quantifier::Any,
+                path: Path::through(["binder", "labels"]),
+                condition: Some(Box::new(Predicate::Compare {
+                    operator: Comparison::Eq,
+                    subject: Path::element(),
+                    operand: Operand::Managed(Value::String("tax".to_owned())),
+                })),
+            },
+        )),
+    );
+    let (text_of, bound) = rendered(&model, &plan);
+    assert!(
+        text_of.contains(
+            "from px.invoice t0 left join px.folder t1 on t1.id = t0.folder_id left join (select \
+             t2.id, t2.labels @> cast(? as jsonb) q0 from px.folder t2) r0 on r0.id = t1.id where \
+             coalesce(r0.q0, false)"
+        ) && text_of.contains("from px.memo t0 where 1 = 0")
+            && text_of.contains("from px.receipt t0 where 1 = 0"),
+        "{text_of}"
+    );
+    assert_eq!(bound.len(), 1, "the selected branch alone binds: {bound:?}");
 }
 
 #[test]
