@@ -464,26 +464,32 @@ const ROLLED_BACK: &str = "the step rolls its attempt back";
 /// a transaction's future is `Send` only for a closure whose own future is:
 /// it runs each step it is sent against what the group's finds and inserts
 /// have answered, and ends the transaction after the last, abandoning it
-/// when the case states the group a plain rollback. The last step answers
-/// once the transaction has ended, so the commit's Flush is its own. A
-/// replay the retry policy runs performs every step the group has run
-/// again, at the group's same instant, and answers none of them twice
-/// (`m-case-format` *Unit fates*).
+/// when the case states the group a plain rollback. A replay the retry
+/// policy runs performs every step the group has run again, at the group's
+/// same instant, and answers none of them twice (`m-case-format` *Unit
+/// fates*). The last step answers once the transaction has ended, and a
+/// find whose Flush failed once a replay runs it through or the
+/// transaction ends, each with what its latest attempt published: the
+/// commit's Flush is the last step's own, and no later step runs while the
+/// group retries.
 fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
     let (requests, receiver) = mpsc::unbounded_channel::<Request>();
     let receiver = Arc::new(Mutex::new(receiver));
     let fate = tokio::task::spawn_local(async move {
         let evidence: Mutex<Evidence> = Mutex::new(Evidence::new(model.clone()));
-        let last: Mutex<Option<(Reply, Answer)>> = Mutex::new(None);
+        let waiting: Mutex<Option<Waiting>> = Mutex::new(None);
         let performed: Mutex<Vec<(usize, Command)>> = Mutex::new(Vec::new());
         let finished = Cell::new(false);
         let ended = scoped
             .transact(async |tx| -> Result<(), Unfinished> {
                 let replayed = performed.lock().await.clone();
                 for (step, command) in replayed {
-                    match perform(tx, step, command, &evidence).await {
-                        Ok(_) => {}
+                    let outcome = perform(tx, step, command, &evidence).await;
+                    let mut waiting = waiting.lock().await;
+                    match outcome {
+                        Ok(answer) => Waiting::replace(&mut waiting, step, answer),
                         Err(Halt::Flush(error)) => {
+                            Waiting::replace(&mut waiting, step, Waiting::unpublished());
                             return Err(Unfinished::Failed {
                                 at: Some(step),
                                 error,
@@ -499,6 +505,9 @@ fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
                         Ok(())
                     };
                 }
+                if let Some(waiting) = waiting.lock().await.take() {
+                    waiting.answer();
+                }
                 loop {
                     let Some(request) = receiver.lock().await.recv().await else {
                         return Ok(());
@@ -506,37 +515,40 @@ fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
                     let step = request.step;
                     performed.lock().await.push((step, request.command.clone()));
                     finished.set(request.last);
-                    let outcome = match perform(tx, step, request.command, &evidence).await {
-                        Ok(answer) => answer,
-                        Err(Halt::Flush(error)) => {
-                            // A find whose Flush failed published no root, and
-                            // still owns its `stepRows` entry.
-                            let _ = request.reply.send(Ok(Some(Vec::new()).into()));
-                            return Err(Unfinished::Failed {
+                    let (answer, halted) = match perform(tx, step, request.command, &evidence).await
+                    {
+                        Ok(answer) => (answer, None),
+                        Err(Halt::Flush(error)) => (
+                            Waiting::unpublished(),
+                            Some(Unfinished::Failed {
                                 at: Some(step),
                                 error,
-                            });
-                        }
+                            }),
+                        ),
                         Err(Halt::Broken(message)) => {
                             let _ = request.reply.send(Err(message));
                             return Err(Unfinished::Broken);
                         }
                     };
-                    if !request.last {
-                        let _ = request.reply.send(Ok(outcome));
+                    if !request.last && halted.is_none() {
+                        let _ = request.reply.send(Ok(answer));
                         continue;
                     }
-                    *last.lock().await = Some((request.reply, outcome));
-                    return if abandons {
-                        Err(Unfinished::Abandoned)
-                    } else {
-                        Ok(())
+                    *waiting.lock().await = Some(Waiting {
+                        step,
+                        reply: request.reply,
+                        answer,
+                    });
+                    return match halted {
+                        Some(halted) => Err(halted),
+                        None if abandons => Err(Unfinished::Abandoned),
+                        None => Ok(()),
                     };
                 }
             })
             .await;
-        if let Some((reply, outcome)) = last.lock().await.take() {
-            let _ = reply.send(Ok(outcome));
+        if let Some(waiting) = waiting.lock().await.take() {
+            waiting.answer();
         }
         let outcome = |outcome: &str| ("outcome", JsonValue::String(outcome.to_owned()));
         match ended {
@@ -550,6 +562,34 @@ fn held(scoped: ScopedDatabase, model: DomainModel, abandons: bool) -> Group {
         }
     });
     Group { requests, fate }
+}
+
+/// A group's step whose answer waits on its attempt's fate, and what its
+/// latest attempt answered.
+struct Waiting {
+    step: usize,
+    reply: Reply,
+    answer: Answer,
+}
+
+impl Waiting {
+    /// What a find whose Flush failed answers: no root, though it still
+    /// owns its `stepRows` entry.
+    fn unpublished() -> Answer {
+        Some(Vec::new()).into()
+    }
+
+    /// Takes `answer` as what step `step` answers, where it is the waiting
+    /// step.
+    fn replace(waiting: &mut Option<Self>, step: usize, answer: Answer) {
+        if let Some(waiting) = waiting.as_mut().filter(|waiting| waiting.step == step) {
+            waiting.answer = answer;
+        }
+    }
+
+    fn answer(self) {
+        let _ = self.reply.send(Ok(self.answer));
+    }
 }
 
 /// Why a group's step ended its unit.
@@ -609,6 +649,12 @@ fn flush_failure(
     ]))
 }
 
+/// Whether `error` is a failure a Flush reports: one with a write effect,
+/// or a Temporal Conflict, which carries none.
+fn flush_failed(error: &parallax::Error) -> bool {
+    error.as_write_effect().is_some() || error.as_temporal_conflict().is_some()
+}
+
 /// Runs a group's step `step` in its transaction: a read, whose roots later
 /// writes may settle against, or writes against what the group holds.
 async fn perform(
@@ -621,7 +667,7 @@ async fn perform(
         Command::Find(target, query, delivery) => {
             let roots = match delivery.read(tx, *query).await.and_then(Delivered::nodes) {
                 Ok(roots) => roots,
-                Err(error) if error.as_write_effect().is_some() => return Err(Halt::Flush(error)),
+                Err(error) if flush_failed(&error) => return Err(Halt::Flush(error)),
                 Err(error) => return Err(Halt::Broken(format!("{error} ({})", error.code()))),
             };
             evidence.lock().await.read(step, &target, &roots)?;
@@ -658,7 +704,8 @@ fn act(
     };
     match action {
         JsonValue::String(action) if action == "mutate" => {
-            mutate(fields, read(source, published), context.offline())?;
+            let query = source.and_then(|source| member(&steps[source], "objectQuery"));
+            mutate(context, fields, query.map(target), read(source, published))?;
             Ok(None)
         }
         JsonValue::String(action) if action == "access" => {
@@ -771,20 +818,22 @@ fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]>
         .and_then(Option::as_deref)
 }
 
-/// A `mutate` action: an edit of the row `source` published, which changes
-/// no published value and reaches no database. A `mutate` naming an
-/// earlier one edits that one's source, since an edit holds its source
-/// rather than being a row to edit again; one setting nothing is an edit
-/// with no assignment.
+/// A `mutate` action: an edit of the row `source` published, a `target`
+/// read's, assigning each member its `set` states as the write lane reads
+/// a submitted row's, which changes no published value and reaches no
+/// database. A `mutate` naming an earlier one edits that one's source,
+/// since an edit holds its source rather than being a row to edit again;
+/// one setting nothing is an edit with no assignment.
 fn mutate(
+    context: &Context<'_>,
     fields: &parallax_yaml_json::Mapping,
+    target: Option<&str>,
     source: Option<&[Node<Wire>]>,
-    offline: bool,
 ) -> Result<(), Unassembled> {
     let Some(node) = source.and_then(<[Node<Wire>]>::first) else {
         // The stand-in answers a find with no rows, so a compile has no row
         // to edit, and an edit emits nothing either way.
-        return if offline {
+        return if context.offline() {
             Ok(())
         } else {
             Err("a mutate names no published row".to_owned())
@@ -796,14 +845,21 @@ fn mutate(
         Some(_) => return Err("a mutate's set is not a mapping".to_owned()),
     };
     let before = node.to_wire();
+    let JsonValue::Mapping(row) = to_value(&before).map_err(|error| error.to_string())? else {
+        return Err("a published row is no mapping".to_owned());
+    };
+    let concrete = concrete_of(context.entity(target.unwrap_or_default())?, &row)?;
+    let assigned = set
+        .into_iter()
+        .flat_map(parallax_yaml_json::Mapping::iter)
+        .map(|(name, literal)| {
+            writes::assignment(concrete, name, literal).map(|input| (name, input))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let _edit = node.edit(|draft| {
-        set.into_iter()
-            .flat_map(parallax_yaml_json::Mapping::iter)
-            .filter_map(|(name, literal)| match literal {
-                JsonValue::String(text) => Some((name, Value::String(text.clone()))),
-                _ => None,
-            })
-            .for_each(|(name, value)| draft.set(name, value));
+        for (name, input) in assigned {
+            draft.set(name, input);
+        }
     });
     (node.to_wire() == before)
         .then_some(())
