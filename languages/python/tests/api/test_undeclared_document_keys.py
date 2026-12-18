@@ -7,7 +7,8 @@ Each row's address holds an undeclared key at its top, inside its nested
 amendment of another member splits the row's range, reaches a rectangle the
 caller never read, writes two rows in one statement, and writes one row twice
 in one transaction; every successor keeps the stored address. Assigning the
-address whole replaces it with what the caller stated.
+address whole replaces it with what the caller stated, including in a row a
+source later splits from the revised one without reading it again.
 """
 
 from __future__ import annotations
@@ -241,9 +242,13 @@ def test_assigning_the_occurrence_whole_drops_its_undeclared_keys(
     ]
 
 
-def test_a_range_after_an_assignment_stores_the_assigned_occurrence_and_keeps_the_others_keys(
-    profile_run: Any,
-) -> None:
+_REPLACED = Address(street="2 Pier", phones=())
+_STORED_REPLACED: dict[str, object] = {"street": "2 Pier", "phones": []}
+
+
+def _seeded_depot(profile_run: Any) -> ScopedDatabase:
+    """Depot 1 open from January at amount 100, its stored address and billing
+    each holding undeclared keys."""
     profile_run.reset(model_of(_MODEL), {}, TEST_BINDING)
     db = own_root(
         connect(
@@ -261,27 +266,64 @@ def test_a_range_after_an_assignment_stores_the_assigned_occurrence_and_keeps_th
         "update px.und_columns_depot set address = cast(? as jsonb), billing = cast(? as jsonb)",
         [stored, stored],
     )
-    replaced = Address(street="2 Pier", phones=())
+    return db
 
-    db.transact(lambda tx: tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=125)))
 
-    def assign_then_amend_a_range(tx: TxnContext) -> None:
-        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=150))
-        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(address=replaced))
-        tx.amend(_find(tx, ColumnsDepot, 1, _FEB).edit(amount=175), until=_APR)
-
-    db.transact(assign_then_amend_a_range)
+def _current_depot(profile_run: Any) -> list[tuple[object, ...]]:
+    """Each current row's valid-time start, amount, and stored address and billing."""
     rows = profile_run.port.execute(
         "select from_z, amount, address, billing from px.und_columns_depot "
         "where out_z = 'infinity' order by from_z",
         [],
     )
-    stored_assigned: dict[str, object] = {"street": "2 Pier", "phones": []}
-    assert [(row[0], int(row[1]), row[2], row[3]) for row in rows] == [
+    return [(row[0], int(row[1]), row[2], row[3]) for row in rows]
+
+
+def test_a_range_after_an_assignment_stores_the_assigned_occurrence_and_keeps_the_others_keys(
+    profile_run: Any,
+) -> None:
+    db = _seeded_depot(profile_run)
+
+    db.transact(lambda tx: tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=125)))
+
+    def assign_then_amend_a_range(tx: TxnContext) -> None:
+        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(amount=150))
+        tx.amend(_find(tx, ColumnsDepot, 1, _MAR).edit(address=_REPLACED))
+        tx.amend(_find(tx, ColumnsDepot, 1, _FEB).edit(amount=175), until=_APR)
+
+    db.transact(assign_then_amend_a_range)
+    assert _current_depot(profile_run) == [
         (_JAN, 100, _STORED, _STORED),
         (_FEB, 175, _STORED, _STORED),
-        (_MAR, 175, stored_assigned, _STORED),
-        (_APR, 150, stored_assigned, _STORED),
+        (_MAR, 175, _STORED_REPLACED, _STORED),
+        (_APR, 150, _STORED_REPLACED, _STORED),
+    ]
+
+
+def test_a_source_continuing_past_its_assignment_stores_the_assigned_occurrence(
+    profile_run: Any,
+) -> None:
+    # The source reaches the row its assignment revised without reading it
+    # again, so splitting that row stores what the assignment stated, while
+    # billing keeps its undeclared keys.
+    db = _seeded_depot(profile_run)
+
+    def flush(tx: TxnContext) -> None:
+        tx.find(ColumnsDepot.where(ColumnsDepot.id == 2).as_of(valid_time=_JAN))
+
+    def assign_then_amend_a_range(tx: TxnContext) -> None:
+        source = _find(tx, ColumnsDepot, 1, _MAR)
+        tx.amend(source.edit(amount=150))
+        flush(tx)
+        tx.amend(source.edit(address=_REPLACED))
+        flush(tx)
+        tx.amend(source.edit(amount=175), until=_APR)
+
+    db.transact(assign_then_amend_a_range)
+    assert _current_depot(profile_run) == [
+        (_JAN, 100, _STORED, _STORED),
+        (_MAR, 175, _STORED_REPLACED, _STORED),
+        (_APR, 150, _STORED_REPLACED, _STORED),
     ]
 
 
