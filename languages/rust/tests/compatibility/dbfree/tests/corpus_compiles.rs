@@ -7,21 +7,35 @@
 
 #[path = "../../claim.rs"]
 mod claim;
+#[expect(dead_code, reason = "the compile sweep grades no refusal")]
+#[path = "../../comparison.rs"]
+mod comparison;
 #[path = "../../goldens.rs"]
 mod goldens;
 
 use std::fs;
 
-use goldens::{emitted, get, root, stated, text};
+use comparison::canonical;
+use goldens::{Read, emitted, get, root, stated, text};
 use parallax_conformance::Adapter;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
+
+/// `statements` with each one's binds as a comparison reads them, a
+/// document-valued bind by its members and a float by its number
+/// (`m-case-format`).
+fn compared(statements: Vec<Read>) -> Vec<Read> {
+    statements
+        .into_iter()
+        .map(|(pointer, purpose, sql, binds)| (pointer, purpose, sql, canonical(&binds)))
+        .collect()
+}
 
 fn disagreement(case: &JsonValue, envelope: &JsonValue) -> Option<String> {
     let then = get(case, "then")
         .cloned()
         .unwrap_or(JsonValue::Mapping(Mapping::default()));
-    let emitted = emitted(envelope);
-    let stated = stated(case, &then);
+    let emitted = compared(emitted(envelope));
+    let stated = compared(stated(case, &then));
     let calls = JsonValue::Integer(Integer::from(i64::try_from(emitted.len()).unwrap()));
     if emitted != stated {
         Some(format!("emitted {emitted:?}, stated {stated:?}"))

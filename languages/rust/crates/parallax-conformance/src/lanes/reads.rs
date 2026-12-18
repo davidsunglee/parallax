@@ -159,13 +159,13 @@ impl Context<'_> {
     }
 
     /// The rows of the roots `roots` of `query`, a read of `target`, each
-    /// node's Wire value keyed by its concrete entity's attribute columns,
-    /// and a family participant's by `_type` besides, the shape a case
-    /// states rows in. A row carries null in each column another concrete
-    /// the query selects stores, and what a root's included relationships
-    /// reach is no part of its row. Where `value_objects` is false, a row
-    /// states no value object, and an invalid root states the columns of
-    /// the Object Key its issues name.
+    /// node's Wire value keyed by its concrete entity's attribute and
+    /// value-object columns, and a family participant's by `_type` besides,
+    /// the shape a case states rows in. A row carries null in each column
+    /// another concrete the query selects stores, and what a root's
+    /// included relationships reach is no part of its row. Where
+    /// `value_objects` is false, a row states no value object, and an
+    /// invalid root states the columns of the Object Key its issues name.
     pub(super) fn rows(
         &self,
         target: &str,
@@ -177,7 +177,16 @@ impl Context<'_> {
         let columns: BTreeSet<&str> = self
             .selected(entity, query)?
             .into_iter()
-            .flat_map(|concrete| concrete.attributes().map(|attribute| attribute.column()))
+            .flat_map(|concrete| {
+                let value_objects = concrete
+                    .value_objects()
+                    .filter(|_| value_objects)
+                    .map(|occurrence| occurrence.column());
+                concrete
+                    .attributes()
+                    .map(|attribute| attribute.column())
+                    .chain(value_objects)
+            })
             .collect();
         let rows = roots
             .map(|root| {
@@ -204,10 +213,14 @@ impl Context<'_> {
                         }
                         concrete
                             .attribute(name)
-                            .map(|attribute| (attribute.column().to_owned(), literal.clone()))
-                            .ok_or_else(|| {
-                                format!("{} has no attribute {name}", concrete.identity())
+                            .map(|attribute| attribute.column())
+                            .or_else(|| {
+                                concrete
+                                    .value_object(name)
+                                    .map(|occurrence| occurrence.column())
                             })
+                            .map(|column| (column.to_owned(), literal.clone()))
+                            .ok_or_else(|| format!("{} has no field {name}", concrete.identity()))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let stated: BTreeSet<String> =

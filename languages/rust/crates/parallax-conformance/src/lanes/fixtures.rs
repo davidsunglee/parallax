@@ -3,13 +3,14 @@
 //! then each `given.corrupt` entry over them.
 
 use parallax::{
-    ColumnTier, ColumnType, DomainModel, EntityMetadata, FieldPlacement, FieldPosition,
+    Column, ColumnTier, ColumnType, DomainModel, EntityMetadata, FieldPlacement, FieldPosition,
     InheritanceMetadata, Table, Temporality, Value,
 };
-use parallax_core::{FieldForm, FieldShape, ResolvedBinding};
+use parallax_core::{DocumentShape, FieldForm, FieldShape, ResolvedBinding};
 use parallax_fixture_db::TestDatabase;
 use parallax_yaml_json::{JsonValue, Mapping, parse_json, to_json};
 
+use super::standin::Row;
 use super::{object, writes};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
@@ -40,14 +41,14 @@ pub(super) async fn seed(
             let JsonValue::Mapping(row) = row else {
                 return Err(format!("a fixture row of {name} is not a mapping"));
             };
-            let (columns, values): (Vec<String>, Vec<String>) =
+            let (names, literals): (Vec<String>, Vec<String>) =
                 row_cells(entity, row)?.into_iter().unzip();
             database
                 .query(&format!(
                     "insert into {} ({}) values ({})",
                     table.sql_reference(),
-                    columns.join(", "),
-                    values.join(", ")
+                    names.join(", "),
+                    literals.join(", ")
                 ))
                 .await;
         }
@@ -56,17 +57,25 @@ pub(super) async fn seed(
 }
 
 /// The quoted column and SQL literal of each cell a fixture row of
-/// `entity` fills, in table order: each field the row names that has a
-/// column of its own, a shared table's tag, and the shared document, which
-/// every row of a document table carries.
+/// `entity` fills, in table order.
 fn row_cells(
     entity: EntityMetadata<'_>,
-    row: &Mapping,
+    authored: &Mapping,
 ) -> Result<Vec<(String, String)>, Unassembled> {
-    #[expect(clippy::expect_used, reason = "only a row-owning entity loads rows")]
-    let mapping = entity.mapping().expect("a fixture entity owns rows");
-    let table = mapping.table();
-    let named = row
+    columns(entity, &row(entity, authored)?)
+        .into_iter()
+        .map(|(column, cell)| Ok((quote(column.name()), sql_literal(&cell)?)))
+        .collect()
+}
+
+/// The cells of each field an authored row of `entity` names, by name: a
+/// scalar's value or axis end, and the raw stored data of a value object
+/// or a collection, null where it states none.
+pub(super) fn row(entity: EntityMetadata<'_>, authored: &Mapping) -> Result<Row, Unassembled> {
+    let mapping = entity
+        .mapping()
+        .ok_or_else(|| format!("{} stores no rows", entity.identity()))?;
+    authored
         .iter()
         .map(|(name, literal)| {
             let field = entity
@@ -74,22 +83,41 @@ fn row_cells(
                 .position(|field| field.name() == name)
                 .map(FieldPosition::new)
                 .ok_or_else(|| format!("{} has no field {name}", entity.identity()))?;
-            Ok((field, literal))
+            let shape = mapping.shape(field);
+            let cell = match (shape.form(), entity.attribute_at(field), literal) {
+                (FieldForm::Scalar(_), Some(attribute), literal) => {
+                    wire::cell(entity, attribute, literal)
+                        .ok_or_else(|| format!("{name} = {literal:?} is not its declared type"))?
+                }
+                (_, _, JsonValue::Null) => wire::Cell::Value(Value::Null),
+                (_, _, literal) => wire::Cell::Document(stored(shape, literal)?),
+            };
+            Ok((name.to_owned(), cell))
         })
-        .collect::<Result<Vec<_>, Unassembled>>()?;
-    let own = named
-        .iter()
-        .filter_map(|&(field, literal)| match mapping.placement(field) {
-            FieldPlacement::Column(column) => Some(own_cell(entity, field, literal).map(|cell| {
-                (
-                    table_position(table, column.name()),
-                    quote(column.name()),
-                    cell,
-                )
-            })),
-            FieldPlacement::DocumentKey { .. } => None,
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// The cell of each column a stored row of `entity` holding `row` fills,
+/// in table order: each field `row` names that has a column of its own, a
+/// shared table's tag, and the shared document, which every row of a
+/// document table carries, holding each resident field `row` names and a
+/// collection always, empty where `row` names none.
+pub(super) fn columns<'m>(entity: EntityMetadata<'m>, row: &Row) -> Vec<(&'m Column, wire::Cell)> {
+    #[expect(clippy::expect_used, reason = "only a row-owning entity holds rows")]
+    let mapping = entity.mapping().expect("a stored row's entity owns rows");
+    let table = mapping.table();
+    let named = |name: &str| {
+        row.iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, cell)| cell)
+    };
+    let fields = || (0..entity.fields().count()).map(FieldPosition::new);
+    let own = fields().filter_map(|field| match mapping.placement(field) {
+        FieldPlacement::Column(column) => {
+            named(mapping.shape(field).name()).map(|cell| (column, cell.clone()))
+        }
+        FieldPlacement::DocumentKey { .. } => None,
+    });
     let tag = match entity.inheritance() {
         Some(InheritanceMetadata::ConcreteSubtype {
             tag_value: Some(tag),
@@ -97,36 +125,36 @@ fn row_cells(
         }) => table
             .columns()
             .iter()
-            .position(|column| column.tier() == ColumnTier::Discriminator)
-            .map(|position| {
-                let literal = sql_literal(&wire::Cell::Value(Value::from(tag)));
-                (position, quote(table.columns()[position].name()), literal)
-            }),
+            .find(|column| column.tier() == ColumnTier::Discriminator)
+            .map(|column| (column, wire::Cell::Value(Value::from(tag)))),
         _ => None,
     };
-    let shared = table
-        .document_root()
-        .map(|root| {
-            let resident = (0..entity.fields().count())
-                .map(FieldPosition::new)
-                .filter(|&field| {
-                    matches!(mapping.placement(field), FieldPlacement::DocumentKey { .. })
-                })
-                .map(|field| mapping.shape(field));
-            let document = stored_object(resident, row, false)?;
-            Ok::<_, Unassembled>((
-                root.index(),
-                quote(table.column(root).name()),
-                json(&document)?,
-            ))
-        })
-        .transpose()?;
-    let mut cells: Vec<_> = own.into_iter().chain(tag).chain(shared).collect();
-    cells.sort_by_key(|&(position, ..)| position);
-    Ok(cells
-        .into_iter()
-        .map(|(_, column, literal)| (column, literal))
-        .collect())
+    let shared = table.document_root().map(|root| {
+        let resident = fields()
+            .filter(|&field| matches!(mapping.placement(field), FieldPlacement::DocumentKey { .. }))
+            .map(|field| mapping.shape(field))
+            .filter_map(|shape| {
+                let collection = matches!(
+                    shape.form(),
+                    FieldForm::Scalars(_) | FieldForm::Documents(_)
+                );
+                let stored = match (named(shape.name()), shape.form()) {
+                    (None | Some(wire::Cell::Value(Value::Null)), _) if collection => {
+                        JsonValue::Sequence(Vec::new())
+                    }
+                    (None, _) => return None,
+                    (Some(wire::Cell::Value(value)), FieldForm::Scalar(declared)) => {
+                        wire::literal(&value.clone().canonical(*declared))
+                    }
+                    (Some(cell), _) => cell.literal(),
+                };
+                Some((shape.name().to_owned(), stored))
+            });
+        (table.column(root), wire::Cell::Document(object(resident)))
+    });
+    let mut cells: Vec<_> = own.chain(tag).chain(shared).collect();
+    cells.sort_by_key(|(column, _)| table_position(table, column.name()));
+    cells
 }
 
 /// The place in `table`'s order of the column named `name`.
@@ -136,33 +164,6 @@ fn table_position(table: &Table, name: &str) -> usize {
         .iter()
         .position(|column| column.name() == name)
         .unwrap_or_else(|| unreachable!("a placement names a column of its table"))
-}
-
-/// The SQL literal of `field`'s own column for the authored `literal`: a
-/// scalar's value or axis end, or the raw stored data of a document.
-fn own_cell(
-    entity: EntityMetadata<'_>,
-    field: FieldPosition,
-    literal: &JsonValue,
-) -> Result<String, Unassembled> {
-    #[expect(clippy::expect_used, reason = "only a row-owning entity loads rows")]
-    let shape = entity
-        .mapping()
-        .expect("a fixture entity owns rows")
-        .shape(field);
-    match (shape.form(), literal) {
-        (FieldForm::Scalar(_), literal) => {
-            let attribute = entity
-                .attributes()
-                .find(|attribute| attribute.name() == shape.name())
-                .unwrap_or_else(|| unreachable!("a scalar field is an attribute"));
-            wire::cell(entity, attribute, literal)
-                .map(|cell| sql_literal(&cell))
-                .ok_or_else(|| format!("{} = {literal:?} is not its declared type", shape.name()))
-        }
-        (_, JsonValue::Null) => Ok("null".to_owned()),
-        (_, literal) => json(&stored(shape, literal)?),
-    }
 }
 
 /// The stored data a fixture authors for a field of `shape` as `raw`: each
@@ -185,12 +186,12 @@ fn stored(shape: &FieldShape, raw: &JsonValue) -> Result<JsonValue, Unassembled>
             .collect::<Result<_, _>>()
             .map(JsonValue::Sequence),
         (FieldForm::Document(document), JsonValue::Mapping(fields)) => {
-            stored_object(document.fields().iter(), fields, true)
+            stored_object(document, fields)
         }
         (FieldForm::Documents(document), JsonValue::Sequence(items)) => items
             .iter()
             .map(|item| match item {
-                JsonValue::Mapping(fields) => stored_object(document.fields().iter(), fields, true),
+                JsonValue::Mapping(fields) => stored_object(document, fields),
                 _ => Err(format!(
                     "{}: every element of a list of value objects is a mapping",
                     shape.name()
@@ -202,16 +203,11 @@ fn stored(shape: &FieldShape, raw: &JsonValue) -> Result<JsonValue, Unassembled>
     }
 }
 
-/// The object holding each of `fields` that `authored` names under its
-/// name, a collection always and empty where it names none, then, where
-/// `undeclared`, each key `authored` names that no field declares, as
-/// authored.
-fn stored_object<'s>(
-    fields: impl Iterator<Item = &'s FieldShape>,
-    authored: &Mapping,
-    undeclared: bool,
-) -> Result<JsonValue, Unassembled> {
-    let fields: Vec<&FieldShape> = fields.collect();
+/// The object holding each field of `document` that `authored` names
+/// under its name, a collection always and empty where it names none,
+/// then each key `authored` names that no field declares, as authored.
+fn stored_object(document: &DocumentShape, authored: &Mapping) -> Result<JsonValue, Unassembled> {
+    let fields = document.fields();
     let entries = fields
         .iter()
         .filter_map(|field| {
@@ -229,7 +225,7 @@ fn stored_object<'s>(
         .collect::<Result<Vec<_>, _>>()?;
     let kept = authored
         .iter()
-        .filter(|&(name, _)| undeclared && fields.iter().all(|field| field.name() != name))
+        .filter(|&(name, _)| fields.iter().all(|field| field.name() != name))
         .map(|(name, value)| (name.to_owned(), value.clone()));
     Ok(object(entries.into_iter().chain(kept)))
 }
@@ -250,19 +246,19 @@ fn quote(identifier: &str) -> String {
 }
 
 /// `cell` as a SQL literal the server reads into the column it is
-/// inserted into, an open axis end as `'infinity'`.
-pub(super) fn sql_literal(cell: &wire::Cell) -> String {
-    match cell.literal() {
-        JsonValue::Null => "null".to_owned(),
-        JsonValue::Bool(boolean) => boolean.to_string(),
-        JsonValue::Integer(integer) => integer.to_string(),
-        JsonValue::Float(float) => float.to_string(),
-        JsonValue::String(text) => match cell {
-            wire::Cell::Value(Value::Bytes(_)) => format!("'\\x{text}'"),
-            _ => format!("'{}'", text.replace('\'', "''")),
-        },
-        JsonValue::Sequence(_) | JsonValue::Mapping(_) => unreachable!(),
-    }
+/// inserted into, an open axis end as `'infinity'` and stored data as its
+/// JSON text.
+fn sql_literal(cell: &wire::Cell) -> Result<String, Unassembled> {
+    Ok(match (cell, cell.literal()) {
+        (wire::Cell::Document(document), _) => json(document)?,
+        (_, JsonValue::Null) => "null".to_owned(),
+        (_, JsonValue::Bool(boolean)) => boolean.to_string(),
+        (_, JsonValue::Integer(integer)) => integer.to_string(),
+        (_, JsonValue::Float(float)) => float.to_string(),
+        (wire::Cell::Value(Value::Bytes(_)), JsonValue::String(text)) => format!("'\\x{text}'"),
+        (_, JsonValue::String(text)) => format!("'{}'", text.replace('\'', "''")),
+        (_, literal) => json(&literal)?,
+    })
 }
 
 /// One `given.corrupt` entry: the row of `entity` its key addresses, the
@@ -444,7 +440,7 @@ fn row_key<'c>(corruption: &'c Corruption<'_>) -> Result<(&'c str, String), Unas
             corruption.key
         )
     })?;
-    Ok((key.column(), sql_literal(&cell)))
+    Ok((key.column(), sql_literal(&cell)?))
 }
 
 /// `document` with `value` stored at `path`, walking the containers the

@@ -1,4 +1,4 @@
-use parallax_yaml_json::JsonValue;
+use parallax_yaml_json::{JsonValue, to_json};
 
 use super::{Context, Failure, Store};
 use crate::corpus::Unassembled;
@@ -66,14 +66,20 @@ fn inlined(sql: &str, binds: &[JsonValue]) -> Result<String, Unassembled> {
     Ok(inlined)
 }
 
+/// The untyped literal of `bind`: a scalar's, or a mapping's JSON text, the
+/// whole document a structured column stores.
 fn literal(bind: &JsonValue) -> Result<String, Unassembled> {
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', "''"));
     Ok(match bind {
         JsonValue::Null => "null".to_owned(),
         JsonValue::Bool(boolean) => boolean.to_string(),
         JsonValue::Integer(integer) => integer.to_string(),
         JsonValue::Float(float) => float.to_string(),
-        JsonValue::String(text) => format!("'{}'", text.replace('\'', "''")),
-        JsonValue::Sequence(_) | JsonValue::Mapping(_) => {
+        JsonValue::String(text) => quoted(text),
+        JsonValue::Mapping(_) => {
+            quoted(to_json(bind).map_err(|error| error.to_string())?.trim_end())
+        }
+        JsonValue::Sequence(_) => {
             return Err(format!("the given.apply bind {bind:?} is no scalar"));
         }
     })

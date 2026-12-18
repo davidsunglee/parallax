@@ -66,10 +66,40 @@ pub(crate) fn entity<'m>(
         .ok_or_else(|| format!("the model declares no entity {name}"))
 }
 
+/// The issue code of a binding document carrying a key its position does
+/// not define (`m-database-binding` *Definition diagnostics*).
+pub(crate) const BINDING_FIELD_UNKNOWN: &str = "binding-field-unknown";
+
+/// Why a binding document builds no typed binding.
+#[derive(Debug)]
+pub(crate) enum Unread {
+    /// An object carries a key its position does not define, which the
+    /// closed binding format refuses before the binding is resolved.
+    FieldUnknown(String),
+    /// The document has a shape the adapter does not translate.
+    Untranslated(Unassembled),
+}
+
+impl From<Unassembled> for Unread {
+    fn from(reason: Unassembled) -> Self {
+        Self::Untranslated(reason)
+    }
+}
+
+impl From<Unread> for Unassembled {
+    fn from(unread: Unread) -> Self {
+        match unread {
+            Unread::FieldUnknown(reason) | Unread::Untranslated(reason) => reason,
+        }
+    }
+}
+
 /// The typed binding a Postgres binding document spells, built through the
-/// calls an application makes. A document refused for its shape alone is not
-/// translated: its walk is a document reader's, which this adapter is not.
-pub(crate) fn binding(document: &JsonValue) -> Result<PostgresBinding, Unassembled> {
+/// calls an application makes. Every object is closed: a key its position
+/// does not define refuses the document, as the binding format does. Any
+/// other document refused for its shape alone is not translated: its walk
+/// is a document reader's, which this adapter is not.
+pub(crate) fn binding(document: &JsonValue) -> Result<PostgresBinding, Unread> {
     let document = mapping(document, "the binding document")?;
     known(
         document,
@@ -170,13 +200,13 @@ fn mapping<'d>(value: &'d JsonValue, at: &str) -> Result<&'d Mapping, Unassemble
     }
 }
 
-fn known(mapping: &Mapping, keys: &[&str], at: &str) -> Result<(), Unassembled> {
+fn known(mapping: &Mapping, keys: &[&str], at: &str) -> Result<(), Unread> {
     mapping
         .iter()
         .find(|(key, _)| !keys.contains(key))
         .map_or(Ok(()), |(key, _)| {
-            Err(format!(
-                "{at} carries the key {key}, which the adapter does not translate"
-            ))
+            Err(Unread::FieldUnknown(format!(
+                "{at} carries the key {key}, which its position does not define"
+            )))
         })
 }
