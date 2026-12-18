@@ -12,8 +12,8 @@ use crate::dialect::Dialect;
 use crate::model::{
     DomainModel, EntityId, EntityIdentity, EntityMetadata, KeySequence, TemporalDimension,
 };
-use crate::neutral_type::NeutralType;
 use crate::storage_layout::{AxisColumns, ColumnPosition, Table, TemporalConstraints};
+use crate::value::NeutralType;
 
 /// A location's qualifier: the components that place a table or a sequence,
 /// in the backend's order, each a raw identifier.

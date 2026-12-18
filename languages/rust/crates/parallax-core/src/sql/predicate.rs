@@ -7,12 +7,11 @@ use super::text::{Alias, FamilyTags, Read, Row, Text, key_columns, shares_table,
 use super::{Placeholder, ReadInput};
 use crate::document_codec::extracted_type;
 use crate::model::{EntityId, EntityMetadata};
-use crate::neutral_type::NeutralType;
 use crate::predicate::{
     Comparison, JoinedPredicate, Place, PredicateShape, Quantifier, Reach, Source, Subject,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 use crate::wire::orders_as_text;
 
 /// What a navigation reaching no row answers.

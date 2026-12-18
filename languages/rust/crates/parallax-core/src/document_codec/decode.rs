@@ -6,10 +6,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::{Finding, FindingKind, PathStep, Rejected};
+use super::{Document, FieldValue, Finding, FindingKind, PathStep, Rejected, UndeclaredKeys};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
-use crate::neutral_type::NeutralType;
-use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
+use crate::value::{NeutralType, Value};
 use crate::wire::{Literal, LiteralNumber, same_number, write_float};
 
 /// The value a field holding `text`, its JSON text or none for no value,

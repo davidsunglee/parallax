@@ -4,9 +4,8 @@
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::neutral_type::NeutralType;
-use crate::value::Value;
-use crate::value_types::{Date, Refusal, Time, Timestamp};
+use crate::value::NeutralType;
+use crate::value::{Date, Refusal, Time, Timestamp, Value};
 
 mod number;
 
@@ -66,8 +65,8 @@ macro_rules! wire_inputs_from {
 }
 
 wire_inputs_from! {
-    bool, i32, i64, f32, f64, crate::value_types::Numeric, String, &str, &[u8],
-    Date, Time, Timestamp, crate::value_types::Uuid,
+    bool, i32, i64, f32, f64, crate::value::Numeric, String, &str, &[u8],
+    Date, Time, Timestamp, crate::value::Uuid,
 }
 
 impl<T: Into<WireInput>> From<Vec<T>> for WireInput {

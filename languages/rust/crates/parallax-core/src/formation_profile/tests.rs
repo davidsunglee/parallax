@@ -11,10 +11,10 @@ use crate::model::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityReference, Issue,
     ModelLocation, PrimaryKeyGeneration, RelationshipDeclaration,
 };
-use crate::neutral_type::NeutralType;
 use crate::pk_gen::PkGenCode;
 use crate::relationship::RelationshipCode;
 use crate::storage_layout::StorageLayoutCode;
+use crate::value::NeutralType;
 use crate::value_object::ValueObjectCode;
 
 /// Each manifest row's owner, rule-set cell and owned codes, in table order.

@@ -12,9 +12,8 @@ use crate::model::{
     DocumentShape, EntityId, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
     Multiplicity, RelationshipMetadata, Spelled,
 };
-use crate::neutral_type::NeutralType;
 use crate::relationship::RelationshipNavigation;
-use crate::value::{Inadmissible, Value};
+use crate::value::{Inadmissible, NeutralType, Value};
 use crate::wire::{Literal, orders_as_text};
 
 /// Which objects a query selects, as the canonical document's nodes state it.

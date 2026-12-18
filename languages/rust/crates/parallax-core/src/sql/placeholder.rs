@@ -4,13 +4,13 @@
 
 use crate::document_codec::{candidate, extracted};
 use crate::model::{FieldPosition, TemporalDimension};
-use crate::neutral_type::NeutralType;
 use crate::object_query::TemporalSelection;
 use crate::port::{Bind, NativeCell};
 use crate::predicate::OperandValue;
 use crate::read_planning::ReadPlan;
+use crate::row::FetchedCell;
 use crate::temporal_read::TemporalBound;
-use crate::value::{FetchedCell, Value};
+use crate::value::{NeutralType, Value};
 
 /// What one `?` binds.
 #[derive(Debug, Clone, PartialEq)]

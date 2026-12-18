@@ -7,10 +7,9 @@ use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, EntityMetadata,
     PrimaryKeyGeneration, Temporality,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::{TemporalSelection, TemporalSelections};
 use crate::predicate::Operand;
-use crate::value_types::Timestamp;
+use crate::value::{NeutralType, Timestamp};
 use crate::wire::Literal;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");

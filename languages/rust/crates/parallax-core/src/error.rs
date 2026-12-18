@@ -8,8 +8,7 @@ use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
 use crate::read_delivery::InvalidRoot;
-use crate::value::Value;
-use crate::value_types::Timestamp;
+use crate::value::{Timestamp, Value};
 
 /// What a failure asks of its caller. A kind exists only where handling
 /// differs; [`Error::code`] tells failures of one kind apart.

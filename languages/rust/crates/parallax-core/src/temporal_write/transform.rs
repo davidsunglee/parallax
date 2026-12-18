@@ -3,9 +3,9 @@
 //! transform leaves of a milestone it reaches.
 
 use crate::model::FieldPosition;
+use crate::row::EntityRow;
 use crate::temporal_read::{TemporalBound, TemporalInterval, uncovered};
-use crate::value::EntityRow;
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 
 /// One object's composed temporal writes: ordered, disjoint Coverage
 /// Segments, each assigning fields over its extent or destroying the

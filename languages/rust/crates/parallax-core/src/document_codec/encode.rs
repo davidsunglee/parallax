@@ -5,8 +5,9 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use super::{Document, FieldValue, UndeclaredKeys};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
-use crate::value::{Document, FieldValue, UndeclaredKeys, Value};
+use crate::value::Value;
 use crate::wire::{hex, write_float};
 
 /// The JSON text a structured column holding `value` of the field `shape`

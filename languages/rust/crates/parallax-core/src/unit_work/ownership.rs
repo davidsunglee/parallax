@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
+use crate::object_key::ModelObjectKey;
 use crate::planned_step::{MilestoneTarget, ObjectStateKey, PlannedStep, WriteEffects};
 use crate::provenance::Stamp;
+use crate::row::EntityRow;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals};
-use crate::value::{EntityRow, ModelObjectKey};
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 use crate::version::Version;
 
 /// The one record of what an attempt's completed writes did: the version

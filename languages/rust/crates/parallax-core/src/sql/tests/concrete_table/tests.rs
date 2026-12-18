@@ -9,17 +9,17 @@ use crate::model::{
     EntityReference, Inheritance, InheritanceStrategy, Multiplicity, NullPlacement,
     PrimaryKeyGeneration, RelationshipDeclaration, SortDirection,
 };
-use crate::neutral_type::NeutralType;
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
 use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier, StringMatch};
 use crate::read_planning::{Continuation, ReadPlan};
+use crate::row::FetchedCell;
 use crate::sql::tests::{
     PAYMENT, billing, locked, narrowed, path, quantified, rendered, selecting, sort, sql, text,
     text_eq,
 };
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape};
-use crate::value::{FetchedCell, Value};
+use crate::value::{NeutralType, Value};
 
 const DOCUMENT: EntityIdentity = EntityIdentity::new(Some("docs"), "Document");
 const FINANCIAL: EntityIdentity = EntityIdentity::new(Some("docs"), "FinancialDocument");

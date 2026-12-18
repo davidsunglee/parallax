@@ -10,7 +10,7 @@ use super::identity::Name;
 use super::metadata::{
     AttributeMetadata, NestedValueObjectMetadata, ValueObjectAttributeMetadata, ValueObjectMetadata,
 };
-use crate::neutral_type::NeutralType;
+use crate::value::NeutralType;
 
 /// A document's shape: a value object's fields, its scalar attributes first
 /// and its nested value objects after them, each kind in declaration order,

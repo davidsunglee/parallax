@@ -8,10 +8,9 @@ use crate::model::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, KeySequence,
     PrimaryKeyGeneration,
 };
-use crate::neutral_type::NeutralType;
 use crate::port::{Bind, CellError, NativeCell, PortError, ResultSet, ResultSetRow};
 use crate::temporal_read::TemporalBound;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 const BADGE: EntityIdentity = EntityIdentity::new(Some("gate"), "Badge");
 const PASS: EntityIdentity = EntityIdentity::new(Some("gate"), "Pass");

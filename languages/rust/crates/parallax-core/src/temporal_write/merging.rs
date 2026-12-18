@@ -1,9 +1,10 @@
 //! Merging: the rows one write produces for one object joined where they
 //! continue one another, before any of them is given an address.
 
+use crate::document_codec::FieldValue;
 use crate::model::{EntityMetadata, FieldPosition};
+use crate::row::EntityRow;
 use crate::temporal_read::{TemporalInterval, TemporalIntervals, is_endpoint};
-use crate::value::{EntityRow, FieldValue};
 
 /// One row a write produces for its object, complete and stamped: a piece
 /// of the predecessor at `reached` among the write's reached predecessors,

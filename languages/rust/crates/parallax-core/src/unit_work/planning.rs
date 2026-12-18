@@ -11,10 +11,11 @@ use crate::planned_step::{
     EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
 };
 use crate::temporal_write::opening;
-use crate::value_types::Timestamp;
+use crate::value::Timestamp;
 use crate::version::Version;
 
 use super::acquisition::{AcquisitionSpan, DeferredWrite};
+use super::family_key::FamilyKey;
 use super::ownership::{FlushContinuation, WriteOwnership, narrowed};
 use super::write_order::{FlushStage, Placing, WriteBatch, placed};
 use super::{Held, PendingWrite, UnitOfWork, WriteAuthority, WriteKind};
@@ -50,7 +51,7 @@ impl UnitOfWork {
                 let placing = Placing {
                     entity: write.key.entity(),
                     kind: write.kind,
-                    family: write.key.family(entity),
+                    family: FamilyKey::of(&write.key, entity),
                     actions: self.rules.actions(write),
                 };
                 (slot, placing)
@@ -148,7 +149,7 @@ fn continue_from(
     };
     if let Some(change) = &mut write.temporal {
         let since = continuation.since();
-        let current = |row: &crate::value::EntityRow| {
+        let current = |row: &crate::row::EntityRow| {
             let intervals = row.intervals().unwrap_or_else(|| unreachable!());
             ownership.continued(&ObjectStateKey::milestone(key.clone(), intervals), since)
         };

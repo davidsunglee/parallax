@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use super::declaration::AttributeDeclaration;
-use crate::NeutralType;
+use crate::value::NeutralType;
 
 /// An entity family's temporal profile: which As-Of Axes it has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

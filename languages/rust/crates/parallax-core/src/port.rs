@@ -10,9 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::dialect::Dialect;
-use crate::neutral_type::NeutralType;
 use crate::temporal_read::TemporalBound;
-use crate::value::Value;
+use crate::value::{NeutralType, Value};
 
 pub use error::{
     AcquisitionError, AcquisitionReason, CellError, ConfigurationError, PortError, StartupError,

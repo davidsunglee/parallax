@@ -5,9 +5,9 @@ use crate::concurrency::{Concurrency, VersionSource};
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::judge_write;
 use crate::model::{EntityMetadata, FieldPosition, PersistenceMode, Temporality};
+use crate::object_key::ModelObjectKey;
 use crate::temporal_read::{TemporalCoordinate, TemporalInterval, TemporalPin};
 use crate::temporal_write::SegmentEffect;
-use crate::value::ModelObjectKey;
 
 use super::preparation::{address, assignments, replacement};
 use super::{AuthoredFields, StatedKey, StatedRevision, WriteIntent, WriteKind};

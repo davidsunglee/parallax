@@ -49,7 +49,7 @@ fn conflicts(candidate: &CandidateDomainModel) -> Vec<Issue<PkGenCode>> {
 fn allocator_terms(
     attribute: AttributeMetadata<'_>,
     sequence: &KeySequence,
-) -> (i64, i64, i64, crate::NeutralType) {
+) -> (i64, i64, i64, crate::value::NeutralType) {
     (
         sequence.batch_size(),
         sequence.initial_value(),

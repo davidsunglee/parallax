@@ -10,16 +10,16 @@ use super::{Address, Assigned, Placeholder, Rows, StatementTemplate, WriteInput}
 use crate::database_binding::ResolvedBinding;
 use crate::dialect::Dialect;
 use crate::model::{DomainModel, EntityMetadata, FieldPosition, FieldShape, TemporalDimension};
-use crate::neutral_type::NeutralType;
+use crate::row::FieldSet;
 use crate::storage_layout::ColumnType;
 use crate::temporal_read::{axis_fields, is_endpoint};
-use crate::value::{FieldMask, Value};
+use crate::value::{NeutralType, Value};
 
 /// The kind of write a statement makes, the fields it writes, and the rows
 /// it opens or addresses.
 #[derive(Clone, Copy)]
 pub(super) enum Write<'s> {
-    Insert(&'s FieldMask, Rows),
+    Insert(&'s FieldSet, Rows),
     Update(&'s Assigned, Address),
     Delete(Address),
 }

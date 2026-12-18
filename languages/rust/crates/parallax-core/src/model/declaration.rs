@@ -9,7 +9,7 @@ use super::identity::{EntityIdentity, Name, default_column};
 use super::relationship::RelationshipDeclaration;
 use super::temporal::Temporality;
 use super::value_object::ValueObjectOccurrence;
-use crate::NeutralType;
+use crate::value::NeutralType;
 
 /// Whether an entity's rows may be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

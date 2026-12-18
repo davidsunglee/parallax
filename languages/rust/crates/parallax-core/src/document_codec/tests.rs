@@ -1,5 +1,7 @@
-use super::{Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected, same_json};
-use crate::value::{Document, FieldValue, Inadmissible, Value};
+use super::{
+    Document, FieldValue, Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected, same_json,
+};
+use crate::value::{Inadmissible, Value};
 use crate::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
     FieldShape, Multiplicity, NestedValueObjectOccurrence, NeutralType, Numeric,

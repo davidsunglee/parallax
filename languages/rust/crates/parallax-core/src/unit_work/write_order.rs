@@ -7,11 +7,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::document_codec::FieldValue;
 use crate::model::{DomainModel, EntityId, EntityMetadata, FieldPosition, Temporality};
+use crate::row::EntityRow;
 use crate::temporal_write::SegmentEffect;
-use crate::value::{EntityRow, FamilyKey, FieldValue, Value};
+use crate::value::Value;
 
-use super::{PendingWrite, WriteKind};
+use super::{FamilyKey, PendingWrite, WriteKind};
 
 /// Something a write does that a later write may have to follow. That two
 /// writes write one object is the remaining reason, which their family key

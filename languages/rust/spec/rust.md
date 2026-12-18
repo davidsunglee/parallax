@@ -9,7 +9,7 @@ slice, including unclaimed features. For available signatures see the
 {
   "slice": "slice-snapshot-1",
   "unclaimed": [
-    "m-api-conformance", "m-case-format", "m-conformance-adapter", "m-core",
+    "m-api-conformance", "m-case-format", "m-conformance-adapter",
     "m-execution-authority", "m-execution-lifecycle", "m-model-evolution",
     "m-predicate-write", "m-schema-delta", "m-wire"
   ]
@@ -150,7 +150,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-case-format` | `parallax_conformance` |
 | `m-concurrency` | `parallax_core::concurrency` |
 | `m-conformance-adapter` | `parallax_conformance` |
-| `m-core` | `parallax_core` |
+| `m-core` | `parallax_core::value` |
 | `m-database-binding` | `parallax_core::database_binding` |
 | `m-db-error` | `parallax_core::db_error` |
 | `m-db-port` | `parallax_core` |
@@ -205,31 +205,32 @@ declares.
 | `parallax_core` | (none) |
 | `parallax_core::auto_retry` | `parallax_core`, `parallax_core::dialect` |
 | `parallax_core::concurrency` | (none) |
-| `parallax_core::database_binding` | `parallax_core` |
+| `parallax_core::database_binding` | `parallax_core::value` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
 | `parallax_core::document_codec` | (none) |
 | `parallax_core::edit` | `parallax_core` |
-| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read` |
+| `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
 | `parallax_core::formation` | (none) |
-| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value_object` |
-| `parallax_core::inheritance` | `parallax_core` |
-| `parallax_core::model` | (none) |
+| `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value`, `parallax_core::value_object` |
+| `parallax_core::inheritance` | `parallax_core`, `parallax_core::value` |
+| `parallax_core::model` | `parallax_core` |
 | `parallax_core::navigate` | `parallax_core::model`, `parallax_core::object_query` |
 | `parallax_core::object_query` | (none) |
-| `parallax_core::pk_gen` | `parallax_core` |
-| `parallax_core::planned_step` | (none) |
-| `parallax_core::predicate` | (none) |
-| `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model` |
-| `parallax_core::read_planning` | `parallax_core::model`, `parallax_core::temporal_read` |
+| `parallax_core::pk_gen` | `parallax_core::value` |
+| `parallax_core::planned_step` | `parallax_core` |
+| `parallax_core::predicate` | `parallax_core::value` |
+| `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model`, `parallax_core::value` |
+| `parallax_core::read_planning` | `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
 | `parallax_core::relationship` | (none) |
-| `parallax_core::sql` | `parallax_core::temporal_read` |
-| `parallax_core::storage_layout` | `parallax_core` |
-| `parallax_core::temporal_read` | `parallax_core` |
+| `parallax_core::sql` | `parallax_core::temporal_read`, `parallax_core::value` |
+| `parallax_core::storage_layout` | `parallax_core::value` |
+| `parallax_core::temporal_read` | `parallax_core`, `parallax_core::value` |
 | `parallax_core::temporal_write` | `parallax_core` |
-| `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model` |
+| `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::value` |
+| `parallax_core::value` | (none) |
 | `parallax_core::value_object` | `parallax_core` |
-| `parallax_core::write_payload` | `parallax_core::temporal_read` |
+| `parallax_core::write_payload` | `parallax_core`, `parallax_core::temporal_read` |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
@@ -246,7 +247,8 @@ declares.
 The rows of `parallax_core`'s child scopes grant only what core's graph
 already implies: a scope its module reaches through another module's edge,
 which a direct-only allowance would otherwise refuse, or the crate root,
-where `Value` and the port's types live.
+where the error, the port's types, rows, object keys and an accepted model's
+facets live.
 
 The third table names the database driver by its import name; its Cargo package
 is `tokio-postgres`. A grant names a crate, the grain at which a manifest
@@ -299,6 +301,7 @@ crate of its own.
 | `parallax_core::temporal_read` | `parallax_core` | ordinary |
 | `parallax_core::temporal_write` | `parallax_core` | ordinary |
 | `parallax_core::unit_work` | `parallax_core` | ordinary |
+| `parallax_core::value` | `parallax_core` | ordinary |
 | `parallax_core::value_object` | `parallax_core` | ordinary |
 | `parallax_core::write_payload` | `parallax_core` | ordinary |
 

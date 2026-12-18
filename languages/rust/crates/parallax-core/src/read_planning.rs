@@ -13,6 +13,7 @@ use crate::model::{
     Spelled, TemporalDimension, Temporality,
 };
 use crate::navigate::navigated;
+use crate::object_key::ModelObjectKey;
 use crate::object_query::{
     FieldSortKey, IncludePath, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
 };
@@ -21,12 +22,12 @@ use crate::predicate::{
     PredicateShape, Resolution,
 };
 use crate::relationship::RelationshipNavigation;
+use crate::row::FetchedCell;
 use crate::temporal_read::{
     self, CoverageTerm, TemporalInterval, TemporalIntervals, TemporalPin, TemporalStance,
     axis_fields,
 };
-use crate::value::{FetchedCell, ModelObjectKey, Value};
-use crate::value_types::Timestamp;
+use crate::value::{Timestamp, Value};
 
 /// An object query over one entity, resolved: its include tree, the
 /// fetches that fill it, and the values its root statement binds apart from
