@@ -21,7 +21,7 @@ from parallax.core.internal.dialect import POSTGRES, Dialect
 from parallax.core.internal.metamodel import EntityIdentity
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Hashable
 
     import yaml
 
@@ -256,7 +256,16 @@ def _yaml_loader() -> type[yaml.SafeLoader]:
     import yaml
 
     class _CoreLoader(yaml.SafeLoader):
-        pass
+        def construct_mapping(
+            self, node: yaml.MappingNode, deep: bool = False
+        ) -> dict[Hashable, object]:
+            mapping = super().construct_mapping(node, deep=deep)
+            for key in mapping:
+                if not isinstance(key, str):
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"the mapping key {key!r} is not a string", node.start_mark
+                    )
+            return mapping
 
     resolvers: dict[str, list[tuple[str, re.Pattern[str]]]] = {}
     for tag, pattern, first_characters in _CORE_SCHEMA:

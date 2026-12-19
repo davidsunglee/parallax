@@ -87,13 +87,26 @@ class BindingRejection(Exception):
 
 
 def parse_binding_text(text: str, fmt: str) -> Any:
-    """Decode binding text; a malformed document is a ``binding-syntax-invalid`` rejection."""
+    """Decode binding text; a malformed document, or one with a mapping key
+    that is not a string, is a ``binding-syntax-invalid`` rejection."""
+    malformed = BindingRejection({BindingIssue((), "binding-syntax-invalid")})
     try:
-        return json.loads(text) if fmt == "json" else load_corpus_yaml(text)
+        document = json.loads(text) if fmt == "json" else load_corpus_yaml(text)
     # PyYAML's scalar constructors raise these, not a YAMLError, for a scalar its
     # tag cannot convert, such as `!!int invalid`.
     except (ValueError, LookupError, AttributeError, yaml.YAMLError) as exc:
-        raise BindingRejection({BindingIssue((), "binding-syntax-invalid")}) from exc
+        raise malformed from exc
+    if not _string_keyed(document):
+        raise malformed
+    return document
+
+
+def _string_keyed(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _string_keyed(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_string_keyed(item) for item in value)
+    return True
 
 
 def _entity_order(key: str) -> tuple[str, str]:
