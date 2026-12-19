@@ -2,7 +2,7 @@ mod common;
 
 use common::{Wallet, failure, model};
 use parallax::prelude::*;
-use parallax::{BindingPhase, Database, Error, ErrorKind};
+use parallax::{BindingDocument, BindingPhase, Database, Error, ErrorKind};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresSequence, PostgresTable};
 
@@ -236,4 +236,40 @@ async fn a_failure_to_open_reaches_the_caller_once_the_binding_holds() {
     let error = refusal(common::binding()).await;
     assert_eq!(error.kind(), ErrorKind::Unavailable);
     assert!(failure(Err::<(), _>(error)).1.contains("database"));
+}
+
+/// The Postgres binding the JSON text `document` spells.
+fn read(document: &str) -> PostgresBinding {
+    PostgresBinding::try_from(serde_json::from_str::<BindingDocument>(document).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_read_from_a_document_connects() {
+    let database = common::database().await;
+    let binding =
+        read(r#"{"format_version": 1, "backend": "postgres", "default": {"schema": "px"}}"#);
+    let db = Database::connect(common::adapter(&database), model(), binding)
+        .await
+        .unwrap()
+        .using_database_login();
+    let wallets = db.find(Wallet::all()).await.unwrap();
+    assert_eq!(wallets.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_read_from_a_document_and_edited_is_judged_again() {
+    let binding =
+        read(r#"{"format_version": 1, "backend": "postgres", "default": {"schema": "px"}}"#)
+            .entity(Wallet::IDENTITY, PostgresTable::default().name(""));
+    let error = refusal(binding).await;
+    assert_eq!(
+        issues(&error),
+        (
+            BindingPhase::Definition,
+            vec![(
+                "binding-identifier-invalid",
+                path(&["entities", "Wallet", "table"])
+            )]
+        )
+    );
 }

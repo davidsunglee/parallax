@@ -15,6 +15,10 @@ use crate::model::{
 use crate::storage_layout::{AxisColumns, ColumnPosition, Table, TemporalConstraints};
 use crate::value::NeutralType;
 
+mod document;
+
+pub use document::BindingDocument;
+
 /// A location's qualifier: the components that place a table or a sequence,
 /// in the backend's order, each a raw identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -55,8 +59,9 @@ impl SequenceOverride {
     }
 }
 
-/// A binding for one backend, normalized: each map in canonical order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A binding for one backend, normalized: each map in canonical order. Two
+/// bindings are equal when their normalized contents are.
+#[derive(Debug, Clone)]
 pub struct Binding {
     backend: &'static Dialect,
     /// The name of the location's one component in the binding document.
@@ -65,6 +70,9 @@ pub struct Binding {
     namespaces: BTreeMap<String, Location>,
     entities: BTreeMap<EntityIdentity, TableOverride>,
     sequences: BTreeMap<String, SequenceOverride>,
+    /// Whether the definition rules are known to hold: a document's walk
+    /// judged them, and nothing has changed the binding since.
+    defined: bool,
 }
 
 impl Binding {
@@ -86,9 +94,66 @@ impl Binding {
             namespaces: namespaces.into_iter().collect(),
             entities: entities.into_iter().collect(),
             sequences: sequences.into_iter().collect(),
+            defined: false,
+        }
+    }
+
+    /// This binding with `location` as its default.
+    #[must_use]
+    pub fn with_default(self, location: Location) -> Self {
+        Self {
+            default: Some(location),
+            defined: false,
+            ..self
+        }
+    }
+
+    /// This binding placing the exact Entity Namespace `namespace` at
+    /// `location`, in place of any earlier location for it.
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: String, location: Location) -> Self {
+        self.namespaces.insert(namespace, location);
+        Self {
+            defined: false,
+            ..self
+        }
+    }
+
+    /// This binding overriding the mapping owner `entity` with `table`, in
+    /// place of any earlier override of it.
+    #[must_use]
+    pub fn with_entity(mut self, entity: EntityIdentity, table: TableOverride) -> Self {
+        self.entities.insert(entity, table);
+        Self {
+            defined: false,
+            ..self
+        }
+    }
+
+    /// This binding overriding the logical allocator keyed `allocator` with
+    /// `sequence`, in place of any earlier override of it.
+    #[must_use]
+    pub fn with_sequence(mut self, allocator: String, sequence: SequenceOverride) -> Self {
+        self.sequences.insert(allocator, sequence);
+        Self {
+            defined: false,
+            ..self
         }
     }
 }
+
+impl PartialEq for Binding {
+    fn eq(&self, other: &Self) -> bool {
+        self.backend == other.backend
+            && self.component == other.component
+            && self.default == other.default
+            && self.namespaces == other.namespaces
+            && self.entities == other.entities
+            && self.sequences == other.sequences
+    }
+}
+
+impl Eq for Binding {}
 
 /// Which stage refused a binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -466,78 +531,76 @@ impl Binding {
 
     /// The issues of the binding's own shape.
     fn definition(&self) -> Result<(), BindingRefusal> {
-        let empty_locations = self
-            .locations()
-            .filter(|(_, location)| location.0.iter().any(String::is_empty))
-            .map(|(path, _)| BindingIssue::new("binding-identifier-invalid", path));
-        let empty_tables = self.entities.iter().filter_map(|(identity, entry)| {
-            entry
-                .table
-                .as_ref()
-                .filter(|table| table.is_empty())
-                .map(|_| {
-                    BindingIssue::new(
-                        "binding-identifier-invalid",
-                        path(&["entities", &identity.to_string(), "table"]),
-                    )
-                })
+        let locations = self.locations().filter_map(|(path, location)| {
+            location
+                .0
+                .iter()
+                .find_map(|component| empty_identifier(component, path.clone()))
         });
-        let empty_sequences = self.sequences.iter().filter_map(|(allocator, entry)| {
-            entry
-                .sequence
-                .as_ref()
-                .filter(|sequence| sequence.is_empty())
-                .map(|_| {
-                    BindingIssue::new(
-                        "binding-identifier-invalid",
-                        path(&["sequences", allocator, "sequence"]),
-                    )
-                })
-        });
-        let sequence_keys = self
-            .sequences
-            .keys()
-            .filter(|allocator| allocator.is_empty())
-            .map(|allocator| {
-                BindingIssue::new(
-                    "binding-sequence-key-invalid",
-                    path(&["sequences", allocator]),
-                )
-            });
-        let namespace_keys = self
-            .namespaces
-            .keys()
-            .filter(|namespace| {
-                !EntityIdentity::from_strings(Some((*namespace).clone()), "E".to_owned())
-                    .is_canonical()
+        let tables = self.entities.iter().filter_map(|(identity, entry)| {
+            entry.table.as_ref().and_then(|table| {
+                empty_identifier(table, path(&["entities", &identity.to_string(), "table"]))
             })
-            .map(|namespace| {
-                BindingIssue::new(
-                    "binding-namespace-key-invalid",
-                    path(&["namespaces", namespace]),
-                )
-            });
-        let entity_keys = self
-            .entities
-            .keys()
-            .filter(|identity| !identity.is_canonical())
-            .map(|identity| {
-                BindingIssue::new(
-                    "binding-entity-key-invalid",
-                    path(&["entities", &identity.to_string()]),
-                )
-            });
+        });
+        let sequence_names = self.sequences.iter().filter_map(|(allocator, entry)| {
+            entry.sequence.as_ref().and_then(|sequence| {
+                empty_identifier(sequence, path(&["sequences", allocator, "sequence"]))
+            })
+        });
+        let namespace_keys = self.namespaces.keys().filter_map(|key| namespace_key(key));
+        let entity_keys = self.entities.keys().filter_map(entity_key);
+        let sequence_keys = self.sequences.keys().filter_map(|key| sequence_key(key));
         refused(
             BindingPhase::Definition,
-            empty_locations
-                .chain(empty_tables)
-                .chain(empty_sequences)
+            locations
+                .chain(tables)
+                .chain(sequence_names)
                 .chain(namespace_keys)
                 .chain(entity_keys)
                 .chain(sequence_keys)
                 .collect(),
         )
     }
+}
+
+/// The issue of a physical identifier component that is empty, at `at`.
+fn empty_identifier(component: &str, at: Vec<String>) -> Option<BindingIssue> {
+    component
+        .is_empty()
+        .then(|| BindingIssue::new("binding-identifier-invalid", at))
+}
+
+/// The issue of a `namespaces` key that is not an Entity Namespace.
+fn namespace_key(namespace: &str) -> Option<BindingIssue> {
+    (!EntityIdentity::from_strings(Some(namespace.to_owned()), "E".to_owned()).is_canonical()).then(
+        || {
+            BindingIssue::new(
+                "binding-namespace-key-invalid",
+                path(&["namespaces", namespace]),
+            )
+        },
+    )
+}
+
+/// The issue of an `entities` key that is not an exact canonical Entity
+/// identity.
+fn entity_key(identity: &EntityIdentity) -> Option<BindingIssue> {
+    (!identity.is_canonical()).then(|| {
+        BindingIssue::new(
+            "binding-entity-key-invalid",
+            path(&["entities", &identity.to_string()]),
+        )
+    })
+}
+
+/// The issue of a `sequences` key that is not a nonempty allocator key.
+fn sequence_key(allocator: &str) -> Option<BindingIssue> {
+    allocator.is_empty().then(|| {
+        BindingIssue::new(
+            "binding-sequence-key-invalid",
+            path(&["sequences", allocator]),
+        )
+    })
 }
 
 /// Places every mapping owner and every logical allocator of `model` as
@@ -548,7 +611,9 @@ impl Binding {
 /// [`BindingRefusal`] holds every issue of the binding's own shape, or else
 /// every issue of placing the model.
 pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding, BindingRefusal> {
-    binding.definition()?;
+    if !binding.defined {
+        binding.definition()?;
+    }
     let owners: Vec<EntityMetadata<'_>> = model
         .entities()
         .filter(EntityMetadata::owns_table)

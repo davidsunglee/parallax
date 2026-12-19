@@ -492,6 +492,7 @@ dependencies = [
  "jiff",
  "parallax",
  "parallax-descriptor",
+ "parallax-postgres",
  "rust_decimal",
  "serde_json",
  "trybuild",
@@ -516,7 +517,9 @@ name = "parallax-test-compatibility-dbfree"
 version = "0.0.0"
 dependencies = [
  "parallax-conformance",
+ "parallax-core",
  "parallax-descriptor",
+ "parallax-postgres",
  "parallax-yaml-json",
 ]
 

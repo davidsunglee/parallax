@@ -35,7 +35,7 @@ impl core::marker::Unpin for parallax_postgres::PostgresAdapterBuilder
 impl core::marker::UnsafeUnpin for parallax_postgres::PostgresAdapterBuilder
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresAdapterBuilder
 impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresAdapterBuilder
-pub struct parallax_postgres::PostgresBinding
+pub struct parallax_postgres::PostgresBinding(_)
 impl parallax_postgres::PostgresBinding
 pub fn parallax_postgres::PostgresBinding::default_schema(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn parallax_postgres::PostgresBinding::entity(self, parallax_core::model::identity::EntityIdentity, parallax_postgres::PostgresTable) -> Self
@@ -48,6 +48,9 @@ impl core::cmp::PartialEq for parallax_postgres::PostgresBinding
 pub fn parallax_postgres::PostgresBinding::eq(&self, &Self) -> bool
 impl core::convert::From<parallax_postgres::PostgresBinding> for parallax_core::database_binding::Binding
 pub fn parallax_core::database_binding::Binding::from(parallax_postgres::PostgresBinding) -> Self
+impl core::convert::TryFrom<parallax_core::database_binding::document::BindingDocument> for parallax_postgres::PostgresBinding
+pub type parallax_postgres::PostgresBinding::Error = parallax_core::database_binding::BindingRefusal
+pub fn parallax_postgres::PostgresBinding::try_from(parallax_core::database_binding::document::BindingDocument) -> core::result::Result<Self, parallax_core::database_binding::BindingRefusal>
 impl core::default::Default for parallax_postgres::PostgresBinding
 pub fn parallax_postgres::PostgresBinding::default() -> Self
 impl core::fmt::Debug for parallax_postgres::PostgresBinding

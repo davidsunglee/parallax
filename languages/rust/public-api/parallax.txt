@@ -3,6 +3,7 @@ pub use parallax::AdaptiveBackoff
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
 pub use parallax::Binding
+pub use parallax::BindingDocument
 pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
