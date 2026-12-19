@@ -265,8 +265,8 @@ impl<'w> core::marker::Send for parallax::WireField<'w>
 impl<'w> core::marker::Sync for parallax::WireField<'w>
 impl<'w> core::marker::Unpin for parallax::WireField<'w>
 impl<'w> core::marker::UnsafeUnpin for parallax::WireField<'w>
-impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireField<'w>
-impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireField<'w>
+impl<'w> !core::panic::unwind_safe::RefUnwindSafe for parallax::WireField<'w>
+impl<'w> !core::panic::unwind_safe::UnwindSafe for parallax::WireField<'w>
 pub struct parallax::Amend<'t, R: parallax::Representation, S>
 impl parallax::Amend<'_, parallax::Wire>
 pub fn parallax::Amend<'_, parallax::Wire>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
@@ -1392,8 +1392,8 @@ impl core::marker::Send for parallax::WireObject
 impl core::marker::Sync for parallax::WireObject
 impl core::marker::Unpin for parallax::WireObject
 impl core::marker::UnsafeUnpin for parallax::WireObject
-impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireObject
-impl core::panic::unwind_safe::UnwindSafe for parallax::WireObject
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax::WireObject
+impl !core::panic::unwind_safe::UnwindSafe for parallax::WireObject
 pub struct parallax::WireObjectInput
 impl parallax::WireObjectInput
 pub fn parallax::WireObjectInput::set(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireFieldInput>) -> Self

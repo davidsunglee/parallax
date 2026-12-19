@@ -7,8 +7,8 @@ mod common;
 use common::{adapter, binding};
 use parallax::prelude::*;
 use parallax::{
-    Database, ScopedDatabase, Snapshot, Value, Wire, WireField, WireInputs, WireObjectInput,
-    WireQuery,
+    Database, Representation, ScopedDatabase, Snapshot, Value, Wire, WireField, WireInputs,
+    WireObject, WireObjectInput, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use serde_json::json;
@@ -174,14 +174,8 @@ fn by_key(entity: &str, id: i64, lines: bool) -> WireQuery {
     .unwrap()
 }
 
-/// Inserts `entity`'s order, then reads it, replaces it from its editable
-/// inputs with another status and inserts a copy of it under another key,
-/// answering the replaced order and its copy.
-async fn round_trip(
-    db: &ScopedDatabase,
-    entity: &str,
-    lines: bool,
-) -> (Snapshot<Wire>, Snapshot<Wire>) {
+/// Inserts `entity`'s order of key 1, and where `lines`, a line of it.
+async fn insert_order(db: &ScopedDatabase, entity: &str, lines: bool) {
     db.transact(async |tx| tx.insert(order(entity)).await.map(drop))
         .await
         .unwrap();
@@ -194,6 +188,17 @@ async fn round_trip(
         .await
         .unwrap();
     }
+}
+
+/// Inserts `entity`'s order, then reads it, replaces it from its editable
+/// inputs with another status and inserts a copy of it under another key,
+/// answering the replaced order and its copy.
+async fn round_trip(
+    db: &ScopedDatabase,
+    entity: &str,
+    lines: bool,
+) -> (Snapshot<Wire>, Snapshot<Wire>) {
+    insert_order(db, entity, lines).await;
     db.transact(async |tx| {
         let order = tx.find(by_key(entity, 1, lines)).one().await?;
         let read = order.to_wire();
@@ -262,6 +267,60 @@ async fn a_reads_editable_inputs_replace_its_object_and_insert_a_copy_under_a_do
     let (_database, db) = root().await;
     let (replaced, copy) = round_trip(&db, "Booking", false).await;
     assert_round_tripped(&replaced, &copy);
+}
+
+/// The Wire value of `snapshot`'s first root, which outlives the snapshot
+/// and every node of it.
+fn projected<R: Representation>(snapshot: Snapshot<R>) -> WireObject {
+    let projection = snapshot.iter().next().unwrap().to_wire();
+    drop(snapshot);
+    projection
+}
+
+/// Asserts that `typed`, a Typed read's Wire value of `entity`'s order,
+/// and a Wire read's are alike in value, serialized form, included lines
+/// and editable inputs once their reads are gone.
+async fn assert_projected_alike(
+    db: &ScopedDatabase,
+    typed: &WireObject,
+    entity: &str,
+    lines: bool,
+) {
+    let wire = projected(db.find(by_key(entity, 1, lines)).await.unwrap());
+    assert_eq!(*typed, wire);
+    assert_eq!(
+        serde_json::to_value(typed).unwrap(),
+        serde_json::to_value(&wire).unwrap()
+    );
+    for read in [typed, &wire] {
+        assert_eq!(read.editable_inputs(), editable());
+        let held = match read.field("lines") {
+            Some(WireField::ToMany(held)) => Some(held.len()),
+            _ => None,
+        };
+        assert_eq!(held, lines.then_some(1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_and_wire_reads_project_alike_after_their_reads_are_dropped_under_columns() {
+    let (_database, db) = root().await;
+    insert_order(&db, "Order", true).await;
+    let typed = projected(
+        db.find(Order::filter(|o| o.id.eq(1)).include(OrderFields::lines))
+            .await
+            .unwrap(),
+    );
+    assert_projected_alike(&db, &typed, "Order", true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_and_wire_reads_project_alike_after_their_reads_are_dropped_under_a_document_layout()
+{
+    let (_database, db) = root().await;
+    insert_order(&db, "Booking", false).await;
+    let typed = projected(db.find(Booking::filter(|b| b.id.eq(1))).await.unwrap());
+    assert_projected_alike(&db, &typed, "Booking", false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

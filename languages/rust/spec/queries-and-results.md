@@ -359,7 +359,10 @@ string, `Wire::query("sales.Order").eq("id", 42_i64)`. `TypedQuery<T>` and
 `WireQuery` are the two forms of the trait `parallax::Query`, which every read
 takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
-([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
+([Declarations](declarations.md#json)), which a `WireObject` holds. A
+`Node<Wire>`'s `WireObject` shares its read's rows rather than copying them,
+so it stays usable after the snapshot and its nodes are dropped and keeps the
+read's objects in memory while it lives. A `WireObject`'s `get`
 reads an attribute, and `field` and `iter` also reach the included
 relationships, as `WireField::Scalar`, `ToOne` or `ToMany`. A scalar
 collection is a `WireField::Scalars` slice, and a value object a
