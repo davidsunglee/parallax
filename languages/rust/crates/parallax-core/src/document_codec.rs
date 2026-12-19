@@ -216,8 +216,20 @@ impl FieldShape {
         }
     }
 
-    /// What this field stores where a write omits it: no value, or an
-    /// empty collection.
+    /// What this field holds with no value: none, or an empty collection.
+    /// None where the field requires a value, which each caller reports in
+    /// its own words.
+    pub(crate) fn when_absent(&self) -> Option<FieldValue> {
+        match self.form() {
+            FieldForm::Scalars(_) => Some(FieldValue::Scalars(Box::new([]))),
+            FieldForm::Documents(_) => Some(FieldValue::Documents(Box::new([]))),
+            FieldForm::Scalar(_) => self.nullable().then_some(FieldValue::Scalar(Value::Null)),
+            FieldForm::Document(_) => self.nullable().then_some(FieldValue::Document(None)),
+        }
+    }
+
+    /// What this field stores where a write omits it, as
+    /// [`when_absent`](Self::when_absent) answers.
     ///
     /// # Errors
     ///
@@ -229,15 +241,16 @@ impl FieldShape {
     }
 
     /// `input` with every name it states for a value object's fields, at
-    /// any depth, resolved to the field the shape declares under it.
+    /// any depth, resolved to the position of the field the shape declares
+    /// under it.
     ///
     /// # Errors
     ///
     /// The first undeclared name, in the order `input` states them.
-    pub(crate) fn names(&self, input: WireFieldInput) -> Result<PlacedInput, Refusal> {
+    pub(crate) fn positioned(&self, input: WireFieldInput) -> Result<PositionedInput, Refusal> {
         let mut judge = Judge::default();
-        let placed = judge.placed(self, input);
-        placed.ok_or_else(|| judge.refusal())
+        let positioned = judge.positioned(self, input);
+        positioned.ok_or_else(|| judge.refusal())
     }
 
     /// The value Wire input, its names resolved, states for this field, as
@@ -247,32 +260,32 @@ impl FieldShape {
     ///
     /// The first position, in shape order, whose input the shape does not
     /// admit.
-    pub(crate) fn authored(&self, input: PlacedInput) -> Result<FieldValue, Refusal> {
+    pub(crate) fn authored(&self, input: PositionedInput) -> Result<FieldValue, Refusal> {
         let mut judge = Judge::default();
         let authored = judge.authored(self, input);
         authored.ok_or_else(|| judge.refusal())
     }
 }
 
-/// Wire input whose names [`FieldShape::names`] resolved, which
+/// Wire input whose names [`FieldShape::positioned`] resolved, which
 /// [`FieldShape::authored`] judges the values of.
-#[derive(Debug, Clone)]
-pub(crate) enum PlacedInput {
+#[derive(Debug)]
+pub(crate) enum PositionedInput {
     Value(Value),
-    List(Vec<PlacedInput>),
+    List(Vec<PositionedInput>),
     /// A value object's input for each field its shape declares, in shape
     /// order, none for a field it omits; no field at all where the shape
     /// declares no value object.
-    ValueObject(Box<[Option<PlacedInput>]>),
+    ValueObject(Box<[Option<PositionedInput>]>),
 }
 
-impl PlacedInput {
-    /// `input` where no shape places its names.
-    fn unplaced(input: WireFieldInput) -> Self {
+impl PositionedInput {
+    /// `input` where no shape declares the names it states.
+    fn unpositioned(input: WireFieldInput) -> Self {
         match input {
             WireFieldInput::Scalar(value) => Self::Value(value),
             WireFieldInput::List(inputs) => {
-                Self::List(inputs.into_iter().map(Self::unplaced).collect())
+                Self::List(inputs.into_iter().map(Self::unpositioned).collect())
             }
             WireFieldInput::ValueObject(_) => Self::ValueObject(Box::new([])),
         }
@@ -440,21 +453,21 @@ impl Judge {
             .map(Document::new)
     }
 
-    fn authored(&mut self, shape: &FieldShape, input: PlacedInput) -> Option<FieldValue> {
+    fn authored(&mut self, shape: &FieldShape, input: PositionedInput) -> Option<FieldValue> {
         match (shape.form(), input) {
-            (FieldForm::Scalar(neutral_type), PlacedInput::Value(value)) => self
+            (FieldForm::Scalar(neutral_type), PositionedInput::Value(value)) => self
                 .nullable_leaf(shape, *neutral_type, value)
                 .map(FieldValue::Scalar),
-            (FieldForm::Scalars(_), PlacedInput::Value(Value::Null)) => {
+            (FieldForm::Scalars(_), PositionedInput::Value(Value::Null)) => {
                 self.refuse(RefusalKind::RequiredAttributeMissing)
             }
-            (FieldForm::Scalars(neutral_type), PlacedInput::List(inputs)) => inputs
+            (FieldForm::Scalars(neutral_type), PositionedInput::List(inputs)) => inputs
                 .into_iter()
                 .enumerate()
                 .map(|(index, input)| {
                     self.at(PathStep::Index(index), |judge| match input {
-                        PlacedInput::Value(value) => judge.element(*neutral_type, value),
-                        PlacedInput::List(_) | PlacedInput::ValueObject(_) => judge.refuse(
+                        PositionedInput::Value(value) => judge.element(*neutral_type, value),
+                        PositionedInput::List(_) | PositionedInput::ValueObject(_) => judge.refuse(
                             RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
                         ),
                     })
@@ -464,24 +477,25 @@ impl Judge {
             (FieldForm::Scalar(neutral_type) | FieldForm::Scalars(neutral_type), _) => self.refuse(
                 RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
             ),
-            (FieldForm::Document(_), PlacedInput::Value(Value::Null)) if shape.nullable() => {
+            (FieldForm::Document(_), PositionedInput::Value(Value::Null)) if shape.nullable() => {
                 Some(FieldValue::Document(None))
             }
-            (FieldForm::Document(_) | FieldForm::Documents(_), PlacedInput::Value(Value::Null)) => {
-                self.refuse(RefusalKind::RequiredValueObjectMissing)
-            }
-            (FieldForm::Document(document), PlacedInput::ValueObject(fields)) => self
+            (
+                FieldForm::Document(_) | FieldForm::Documents(_),
+                PositionedInput::Value(Value::Null),
+            ) => self.refuse(RefusalKind::RequiredValueObjectMissing),
+            (FieldForm::Document(document), PositionedInput::ValueObject(fields)) => self
                 .authored_document(document, fields)
                 .map(|object| FieldValue::Document(Some(object))),
-            (FieldForm::Documents(document), PlacedInput::List(inputs)) => inputs
+            (FieldForm::Documents(document), PositionedInput::List(inputs)) => inputs
                 .into_iter()
                 .enumerate()
                 .map(|(index, input)| {
                     self.at(PathStep::Index(index), |judge| match input {
-                        PlacedInput::ValueObject(fields) => {
+                        PositionedInput::ValueObject(fields) => {
                             judge.authored_document(document, fields)
                         }
-                        PlacedInput::Value(_) | PlacedInput::List(_) => {
+                        PositionedInput::Value(_) | PositionedInput::List(_) => {
                             judge.refuse(RefusalKind::ValueTypeMismatch)
                         }
                     })
@@ -494,12 +508,12 @@ impl Judge {
         }
     }
 
-    /// `input` with each value object's names placed at the fields `shape`
-    /// declares, a collection's elements among them.
-    fn placed(&mut self, shape: &FieldShape, input: WireFieldInput) -> Option<PlacedInput> {
+    /// `input` with each value object's names resolved to the positions of
+    /// the fields `shape` declares, a collection's elements among them.
+    fn positioned(&mut self, shape: &FieldShape, input: WireFieldInput) -> Option<PositionedInput> {
         match (shape.form(), input) {
             (FieldForm::Document(document), WireFieldInput::ValueObject(fields)) => {
-                self.placed_document(document, fields)
+                self.positioned_document(document, fields)
             }
             (FieldForm::Documents(document), WireFieldInput::List(inputs)) => inputs
                 .into_iter()
@@ -507,35 +521,36 @@ impl Judge {
                 .map(|(index, input)| match input {
                     WireFieldInput::ValueObject(fields) => self
                         .at(PathStep::Index(index), |judge| {
-                            judge.placed_document(document, fields)
+                            judge.positioned_document(document, fields)
                         }),
-                    input => Some(PlacedInput::unplaced(input)),
+                    input => Some(PositionedInput::unpositioned(input)),
                 })
-                .collect::<Option<Vec<PlacedInput>>>()
-                .map(PlacedInput::List),
-            (_, input) => Some(PlacedInput::unplaced(input)),
+                .collect::<Option<Vec<PositionedInput>>>()
+                .map(PositionedInput::List),
+            (_, input) => Some(PositionedInput::unpositioned(input)),
         }
     }
 
-    /// The value object `fields` state, each at the field `shape` declares
-    /// under its name, in the order they are stated.
-    fn placed_document(
+    /// The value object `fields` state, each at the position of the field
+    /// `shape` declares under its name, resolved in the order they are
+    /// stated.
+    fn positioned_document(
         &mut self,
         shape: &DocumentShape,
         fields: WireInputs,
-    ) -> Option<PlacedInput> {
+    ) -> Option<PositionedInput> {
         let declared = shape.fields();
-        let mut placed: Vec<Option<PlacedInput>> = declared.iter().map(|_| None).collect();
+        let mut positioned: Vec<Option<PositionedInput>> = declared.iter().map(|_| None).collect();
         for (name, input) in fields.into_fields() {
-            let Some(index) = declared.iter().position(|field| field.name() == name) else {
+            let Some(index) = shape.position(&name) else {
                 return self.refuse(RefusalKind::NameUndeclared(name.into()));
             };
             let field = &declared[index];
-            placed[index] = Some(self.at(PathStep::Field(field.name().into()), |judge| {
-                judge.placed(field, input)
+            positioned[index] = Some(self.at(PathStep::Field(field.name().into()), |judge| {
+                judge.positioned(field, input)
             })?);
         }
-        Some(PlacedInput::ValueObject(placed.into()))
+        Some(PositionedInput::ValueObject(positioned.into()))
     }
 
     /// The value object whose fields' input `fields` holds in shape order,
@@ -543,7 +558,7 @@ impl Judge {
     fn authored_document(
         &mut self,
         shape: &DocumentShape,
-        fields: Box<[Option<PlacedInput>]>,
+        fields: Box<[Option<PositionedInput>]>,
     ) -> Option<Document> {
         shape
             .fields()
@@ -559,16 +574,16 @@ impl Judge {
             .map(Document::new)
     }
 
-    /// What a value object field its author omits holds.
+    /// What a field its author omits holds.
     fn omitted(&mut self, shape: &FieldShape) -> Option<FieldValue> {
-        match shape.form() {
-            FieldForm::Scalars(_) => Some(FieldValue::Scalars(Box::new([]))),
-            FieldForm::Documents(_) => Some(FieldValue::Documents(Box::new([]))),
-            FieldForm::Scalar(_) if shape.nullable() => Some(FieldValue::Scalar(Value::Null)),
-            FieldForm::Document(_) if shape.nullable() => Some(FieldValue::Document(None)),
-            FieldForm::Scalar(_) => self.refuse(RefusalKind::RequiredAttributeMissing),
-            FieldForm::Document(_) => self.refuse(RefusalKind::RequiredValueObjectMissing),
-        }
+        shape.when_absent().or_else(|| match shape.form() {
+            FieldForm::Document(_) | FieldForm::Documents(_) => {
+                self.refuse(RefusalKind::RequiredValueObjectMissing)
+            }
+            FieldForm::Scalar(_) | FieldForm::Scalars(_) => {
+                self.refuse(RefusalKind::RequiredAttributeMissing)
+            }
+        })
     }
 }
 

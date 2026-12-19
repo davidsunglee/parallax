@@ -28,7 +28,7 @@ use crate::row::EntityRow;
 use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
-    AcquisitionSpan, AuthoredFields, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
+    AcquisitionSpan, AuthoredPayload, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
     WriteEvidence, WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
 };
 use crate::value::{NeutralType, Timestamp, Value};
@@ -523,7 +523,7 @@ impl TxnAttempt {
         &self,
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
-        payload: impl FnOnce() -> AuthoredFields,
+        payload: impl FnOnce() -> AuthoredPayload,
     ) -> Result<Opening, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);

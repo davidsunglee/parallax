@@ -10,7 +10,7 @@ use crate::temporal_read::{TemporalCoordinate, TemporalInterval, TemporalPin};
 use crate::temporal_write::SegmentEffect;
 
 use super::preparation::{address, assignments, replacement};
-use super::{AuthoredFields, StatedKey, StatedRevision, WriteIntent, WriteKind};
+use super::{AuthoredPayload, StatedKey, StatedRevision, WriteIntent, WriteKind};
 
 /// The field a write of an existing row of `entity` gates on under
 /// `preference`, where its strategy gates: the version field, or a
@@ -189,16 +189,16 @@ pub(super) fn writable(entity: EntityMetadata<'_>) -> Result<(), Error> {
 /// with `key` beside them where the write states its key apart from them.
 pub(super) fn family_judged(
     entity: EntityMetadata<'_>,
-    fields: Option<&AuthoredFields>,
+    fields: Option<&AuthoredPayload>,
     key: Option<&str>,
 ) -> Result<(), Error> {
     let names: Option<Vec<&str>> = fields.map(|fields| {
         let authored: Vec<&str> = match fields {
-            AuthoredFields::ByPosition(fields) => fields
+            AuthoredPayload::Typed(fields) => fields
                 .iter()
                 .map(|&(field, _)| entity.field_at(field).name())
                 .collect(),
-            AuthoredFields::ByName(fields) => fields.names().collect(),
+            AuthoredPayload::Wire(fields) => fields.names().collect(),
         };
         authored.into_iter().chain(key).collect()
     });

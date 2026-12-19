@@ -88,14 +88,15 @@ impl<'s> Source<'s> {
 }
 
 /// The fields a write states, each with its value, in the order their
-/// author stated them: by position from a struct or draft, or by name from
-/// Wire input. A positioned field carries why Parallax cannot store the
+/// author stated them: positioned and converted from a struct or draft, or
+/// by name from Wire input, whose names preparation resolves before it
+/// judges any value. A Typed field carries why Parallax cannot store the
 /// value it was given in place of the value, which preparation refuses
 /// where it judges that field.
-#[derive(Debug, Clone)]
-pub enum AuthoredFields {
-    ByPosition(Vec<(FieldPosition, Result<FieldValue, ConversionError>)>),
-    ByName(WireInputs),
+#[derive(Debug)]
+pub enum AuthoredPayload {
+    Typed(Vec<(FieldPosition, Result<FieldValue, ConversionError>)>),
+    Wire(WireInputs),
 }
 
 /// What a write of an existing object presents as its license.
@@ -208,7 +209,7 @@ impl WriteIntent<'_> {
 }
 
 pub type DeferredPayload<'p> =
-    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredFields, Error> + Send + 'p>;
+    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredPayload, Error> + Send + 'p>;
 
 /// What licenses a buffered write, with the version a versioned object's
 /// write starts from.
@@ -487,7 +488,7 @@ impl UnitOfWork {
     pub(crate) fn open(
         entity: EntityMetadata<'_>,
         (valid_from, until): (Option<Timestamp>, Option<Timestamp>),
-        payload: impl FnOnce() -> AuthoredFields,
+        payload: impl FnOnce() -> AuthoredPayload,
     ) -> Result<Opening, Error> {
         writable(entity)?;
         let lineage = lineage(entity, valid_from, until)?;

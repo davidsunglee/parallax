@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 
 use parallax_core::{
-    AuthoredFields, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
+    AuthoredPayload, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ObjectQuery, Operand, Origin,
     Path, ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections,
     Timestamp, Value,
@@ -270,13 +270,13 @@ impl<'m> FieldWriter<'m> {
     }
 
     /// Each field written, in the order its author stated it.
-    pub(crate) fn stated(self) -> AuthoredFields {
+    pub(crate) fn stated(self) -> AuthoredPayload {
         let mut stated: Vec<_> = self
             .into_fields()
             .filter_map(|(field, value)| value.map(|(stated, value)| (stated, field, value)))
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        AuthoredFields::ByPosition(
+        AuthoredPayload::Typed(
             stated
                 .into_iter()
                 .map(|(_, field, value)| (field, value))
