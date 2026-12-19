@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use super::{Document, FieldValue, Finding, FindingKind, PathStep, Rejected, UndeclaredKeys};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::{NeutralType, Value};
-use crate::wire::{Literal, LiteralNumber, same_number, write_float};
+use crate::wire::{Literal, LiteralNumber, ScalarInput, same_number, write_float};
 
 /// The value a field holding `text`, its JSON text or none for no value,
 /// holds as `shape` reads it, or every finding of a stored value that
@@ -326,9 +326,7 @@ fn leaf(neutral_type: NeutralType, scanner: &mut Scanner<'_>) -> Result<Value, R
 /// integer's exact value, the canonical float's exact number, and the
 /// canonical text's characters however they are escaped.
 fn canonical(neutral_type: NeutralType, literal: Literal, stored: &str) -> Option<Value> {
-    let value = literal
-        .decode(neutral_type)
-        .ok()?
+    let value = ScalarInput::Literal(literal)
         .admitted_as(neutral_type)
         .ok()?;
     let spelled = match &value {

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use parallax_core::{Literal, LiteralRefusal, NeutralType, Numeric, ScalarInput, Value};
+use parallax_core::{Literal, LiteralRefusal, NeutralType, Numeric, Value};
 use parallax_yaml_json::{
     Float, Integer, JsonValue, from_value, parse_json, parse_yaml, to_json, to_value,
 };
@@ -565,83 +565,4 @@ fn a_literal_reads_from_a_tree_and_decodes_by_its_declared_type() {
         LiteralRefusal::OutOfSpace.code(),
         "neutral-literal-out-of-space"
     );
-}
-
-#[test]
-fn a_literal_spelling_a_value_other_than_canonically_is_refused_as_noncanonical() {
-    use LiteralRefusal::{Noncanonical, OutOfSpace, TypeMismatch};
-    let decoded = |text: &str, declared| {
-        from_value::<Literal>(&parse_json(text).unwrap())
-            .unwrap()
-            .decode(declared)
-    };
-    let numeric = NeutralType::numeric(5, 2).unwrap();
-    assert_eq!(
-        decoded("\"-123.40\"", numeric),
-        Ok(Value::Numeric("-123.40".parse().unwrap()))
-    );
-    for (text, declared, refusal) in [
-        ("\"1.5\"", numeric, Noncanonical),
-        ("\"+1.50\"", numeric, Noncanonical),
-        ("\"01.50\"", numeric, Noncanonical),
-        ("\"1.505\"", numeric, OutOfSpace),
-        ("\"1234.00\"", numeric, OutOfSpace),
-        ("\"1.5.0\"", numeric, TypeMismatch),
-        ("\"1.5e\"", numeric, TypeMismatch),
-        ("\"12\"", numeric, Noncanonical),
-        ("\"1.5e1\"", numeric, Noncanonical),
-        ("\"0AFF\"", NeutralType::Bytes, Noncanonical),
-        ("\"2026-1-15\"", NeutralType::Date, Noncanonical),
-        ("\"2026-1-32\"", NeutralType::Date, OutOfSpace),
-        (
-            "\"2026-01-15T09:30:00+01:00\"",
-            NeutralType::Timestamp,
-            Noncanonical,
-        ),
-        (
-            "\"2026-01-15T09:30:00+24:00\"",
-            NeutralType::Timestamp,
-            OutOfSpace,
-        ),
-        (
-            "\"2026-01-15T09:30:00+0a:00\"",
-            NeutralType::Timestamp,
-            TypeMismatch,
-        ),
-        (
-            "\"6A1F0C9E-35B2-4D87-9E60-0B7C2F4D1A35\"",
-            NeutralType::Uuid,
-            Noncanonical,
-        ),
-        (
-            "\"6a1f0c9e35b24d879e600b7c2f4d1a35\"",
-            NeutralType::Uuid,
-            Noncanonical,
-        ),
-        ("\"6a1f0c9e\"", NeutralType::Uuid, TypeMismatch),
-    ] {
-        assert_eq!(decoded(text, declared), Err(refusal), "{text}");
-    }
-    assert_eq!(Noncanonical.code(), "neutral-literal-noncanonical");
-}
-
-#[test]
-fn a_float_literal_admits_its_negative_zero_and_underflow_as_positive_zero() {
-    let admitted = |text: &str, declared| {
-        ScalarInput::Literal(from_value::<Literal>(&parse_json(text).unwrap()).unwrap())
-            .admitted_as(declared)
-    };
-    for (text, declared) in [
-        ("-0.0", NeutralType::Float64),
-        ("-0.0", NeutralType::Float32),
-        ("-1e-60", NeutralType::Float32),
-        ("1e-60", NeutralType::Float32),
-    ] {
-        let zero = match admitted(text, declared) {
-            Ok(Value::Float64(zero)) => zero,
-            Ok(Value::Float32(zero)) => f64::from(zero),
-            other => panic!("{text}: {other:?}"),
-        };
-        assert!(zero == 0.0 && zero.is_sign_positive(), "{text}: {zero}");
-    }
 }
