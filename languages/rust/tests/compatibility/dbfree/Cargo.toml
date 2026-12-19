@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dev-dependencies]
 parallax-conformance.workspace = true
+parallax-core = { workspace = true, features = ["serde"] }
 parallax-descriptor.workspace = true
+parallax-postgres.workspace = true
 parallax-yaml-json.workspace = true
 
 [lints]

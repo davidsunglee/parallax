@@ -28,6 +28,22 @@ let database = Database::connect(adapter, model, binding).await?;
   `.statement_cache_capacity(n).connect().await?`. The capacity (default
   1024) bounds rendered statements per root and prepared statements per
   connection.
+- A [binding document](../../../core/spec/m-database-binding.md#the-binding-document)
+  deserializes into a `BindingDocument` behind the `serde` feature, from any
+  serde format, and the adapter's binding reads it:
+
+  ```rust
+  let document: BindingDocument = serde_json::from_str(text)?;
+  let binding = PostgresBinding::try_from(document)?;
+  ```
+
+  `try_from` refuses a document with a `BindingRefusal` carrying every
+  [definition](../../../core/spec/m-database-binding.md#definition-diagnostics)
+  issue at its path. Text that is not well-formed, and a key repeated in one
+  object, fail as the deserializer's own error, so Rust raises no
+  `binding-syntax-invalid`. A binding read from a document is a
+  `PostgresBinding` like a built one, which its methods adjust further, and
+  two bindings are equal when they place alike, however each was written.
 - The [Transaction Instant](../../../core/spec/m-unit-work.md#the-transaction-instant)
   comes from the root's `Clock`, `Timestamp::now` unless the builder's
   `.clock(clock)` replaces it. A closure returning a `Timestamp` is a

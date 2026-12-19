@@ -287,15 +287,13 @@ impl Adapter {
             Some(document) => document.clone(),
             None => corpus::default_binding(&self.root)?,
         };
-        let binding = corpus::binding(&document)?;
-        resolution_rule(binding, &model)
+        refusal_rule(corpus::binding(&document), &model)
             .map(envelope::rule_field)
             .map_err(|reason| format!("no rule refuses the model: {reason}"))
     }
 
     /// The rule that refuses the binding `document` presents for the case's
-    /// model: a key the closed binding format does not define, or the code
-    /// of the one issue resolving it reports.
+    /// model: the code of the one issue reading or resolving it reports.
     fn binding_rule(&self, case: &Case, document: &JsonValue) -> Result<&'static str, String> {
         let JsonValue::Mapping(documents) = document else {
             return Err("the rejected binding is not keyed by dialect".to_owned());
@@ -308,11 +306,7 @@ impl Adapter {
             case.model()
                 .ok_or_else(|| "the case names no model".to_owned())?,
         )?;
-        match corpus::binding(document) {
-            Ok(binding) => resolution_rule(binding, &model),
-            Err(corpus::Unread::FieldUnknown(_)) => Ok(corpus::BINDING_FIELD_UNKNOWN),
-            Err(corpus::Unread::Untranslated(reason)) => Err(reason),
-        }
+        refusal_rule(corpus::binding(document), &model)
     }
 
     /// The first claim filter the case command fails, in the contract's
@@ -401,11 +395,19 @@ fn diagnosed(
     }
 }
 
-/// The code of the one issue resolving `binding` against `model` reports.
-fn resolution_rule(binding: PostgresBinding, model: &DomainModel) -> Result<&'static str, String> {
-    match parallax_core::resolve(&Binding::from(binding), model) {
+/// The code of the one issue that reading a binding, `binding`, or resolving
+/// it against `model` reports.
+fn refusal_rule(
+    binding: Result<PostgresBinding, corpus::Unread>,
+    model: &DomainModel,
+) -> Result<&'static str, String> {
+    let resolved = binding.and_then(|binding| {
+        parallax_core::resolve(&Binding::from(binding), model).map_err(corpus::Unread::Refused)
+    });
+    match resolved {
         Ok(_) => Err("the binding places the whole model".to_owned()),
-        Err(refusal) => match refusal.issues() {
+        Err(corpus::Unread::Unreadable(reason)) => Err(reason),
+        Err(corpus::Unread::Refused(refusal)) => match refusal.issues() {
             [issue] => Ok(issue.code()),
             issues => Err(format!(
                 "the binding is refused with {} issues",

@@ -45,9 +45,9 @@ pub use auto_retry::{AdaptiveBackoff, RetryPolicy};
 pub use cache::LruCache;
 pub use concurrency::Concurrency;
 pub use database_binding::{
-    Binding, BindingIssue, BindingPhase, BindingRefusal, Location, ResolvedBinding,
-    ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride, TemporalConstraintNames,
-    derived_name, resolve,
+    Binding, BindingDocument, BindingIssue, BindingPhase, BindingRefusal, Location,
+    ResolvedBinding, ResolvedSequence, ResolvedTable, SequenceOverride, TableOverride,
+    TemporalConstraintNames, derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, TemporalConflict, WriteEffect};
 pub use execution::{Clock, Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
