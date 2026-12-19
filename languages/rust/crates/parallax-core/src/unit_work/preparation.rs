@@ -13,7 +13,7 @@ use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::is_endpoint;
 use crate::value::{ConversionError, Inadmissible, Value};
 use crate::version::Version;
-use crate::wire::WireInput;
+use crate::wire::WireInputs;
 
 use super::{AuthoredFields, StatedKey};
 
@@ -248,11 +248,11 @@ fn stated(
 /// the framework supplies, then what `assignable` refuses.
 fn named(
     entity: EntityMetadata<'_>,
-    fields: Vec<(String, WireInput)>,
+    fields: WireInputs,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
 ) -> Result<Vec<(FieldPosition, Stated)>, Error> {
     fields
-        .into_iter()
+        .into_fields()
         .map(|(name, value)| {
             let position = entity.any_field_named(&name).ok_or_else(|| {
                 Error::new(

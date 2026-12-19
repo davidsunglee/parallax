@@ -198,9 +198,7 @@ pub(super) fn family_judged(
                 .iter()
                 .map(|&(field, _)| entity.field_at(field).name())
                 .collect(),
-            AuthoredFields::ByName(fields) => {
-                fields.iter().map(|(name, _)| name.as_str()).collect()
-            }
+            AuthoredFields::ByName(fields) => fields.names().collect(),
         };
         authored.into_iter().chain(key).collect()
     });

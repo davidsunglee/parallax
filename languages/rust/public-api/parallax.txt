@@ -79,7 +79,9 @@ pub use parallax::ValueObject
 pub use parallax::ValueObjectAttributeMetadata
 pub use parallax::ValueObjectMetadata
 pub use parallax::Version
-pub use parallax::WireInput
+pub use parallax::WireFieldInput
+pub use parallax::WireInputs
+pub use parallax::WireValueObjectInput
 pub use parallax::WriteEffect
 pub mod parallax::prelude
 pub use parallax::prelude::Entity
@@ -205,10 +207,10 @@ impl parallax::Wire
 pub fn parallax::Wire::if_tx_start(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::StatedTarget<parallax::Wire>
 pub fn parallax::Wire::if_version(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax::WireKey>, parallax_core::version::Version) -> parallax::StatedTarget<parallax::Wire>
 impl parallax::Wire
-pub fn parallax::Wire::query(impl core::convert::Into<alloc::string::String>) -> parallax::WireQuery
+pub fn parallax::Wire::object(impl core::convert::Into<alloc::string::String>) -> parallax::WireObjectInput
+pub fn parallax::Wire::value_object() -> parallax_core::wire::WireValueObjectInput
 impl parallax::Wire
-pub fn parallax::Wire::row(impl core::convert::Into<alloc::string::String>) -> parallax::WireRow
-pub fn parallax::Wire::value_object() -> parallax::WireValueObjectInput
+pub fn parallax::Wire::query(impl core::convert::Into<alloc::string::String>) -> parallax::WireQuery
 impl core::clone::Clone for parallax::Wire
 pub fn parallax::Wire::clone(&self) -> Self
 impl core::fmt::Debug for parallax::Wire
@@ -227,12 +229,12 @@ impl core::marker::UnsafeUnpin for parallax::Wire
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Wire
 impl core::panic::unwind_safe::UnwindSafe for parallax::Wire
 pub enum parallax::WireField<'w>
+pub parallax::WireField::Scalar(&'w parallax_core::value::Value)
 pub parallax::WireField::Scalars(&'w [parallax_core::value::Value])
 pub parallax::WireField::TemporalBound(parallax_core::temporal_read::TemporalBound)
 pub parallax::WireField::ToMany(&'w [parallax::WireObject])
 pub parallax::WireField::ToOne(core::option::Option<&'w parallax::WireObject>)
-pub parallax::WireField::Value(&'w parallax_core::value::Value)
-pub parallax::WireField::ValueObject(parallax::WireValueObject<'w>)
+pub parallax::WireField::ValueObject(core::option::Option<parallax::WireValueObject<'w>>)
 pub parallax::WireField::ValueObjects(parallax::WireValueObjects<'w>)
 impl serde_core::ser::Serialize for parallax::WireField<'_>
 pub fn parallax::WireField<'_>::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
@@ -661,9 +663,9 @@ impl core::marker::UnsafeUnpin for parallax::Inner
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Inner
 impl core::panic::unwind_safe::UnwindSafe for parallax::Inner
 pub struct parallax::Insert<'t, P, S>
-impl parallax::Insert<'_, parallax::WireRow, parallax::Ready>
-pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
-pub fn parallax::Insert<'_, parallax::WireRow, parallax::Ready>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+impl parallax::Insert<'_, parallax::WireObjectInput, parallax::Ready>
+pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::Ready>::until(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
+pub fn parallax::Insert<'_, parallax::WireObjectInput, parallax::Ready>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> Self
 impl<'t, T: parallax::ConcreteEntity> parallax::Insert<'t, T, parallax::NeedsValidFrom> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
 pub fn parallax::Insert<'t, T, parallax::NeedsValidFrom>::valid_from(self, parallax_core::value::scalar::timestamp::Timestamp) -> parallax::Insert<'t, T, parallax::Ready>
 impl<T: parallax::ConcreteEntity> parallax::Insert<'_, T, parallax::Ready> where <T as parallax::Entity>::FrameworkOwned: Bitemporal
@@ -1284,7 +1286,8 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::ValidTimeUnselected
 impl core::panic::unwind_safe::UnwindSafe for parallax::ValidTimeUnselected
 pub struct parallax::WireDraft(_)
 impl parallax::WireDraft
-pub fn parallax::WireDraft::set(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireInput>)
+pub fn parallax::WireDraft::set(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireFieldInput>)
+pub fn parallax::WireDraft::set_all(&mut self, parallax_core::wire::WireInputs)
 impl core::default::Default for parallax::WireDraft
 pub fn parallax::WireDraft::default() -> Self
 impl core::fmt::Debug for parallax::WireDraft
@@ -1337,6 +1340,26 @@ impl core::marker::Unpin for parallax::WireObject
 impl core::marker::UnsafeUnpin for parallax::WireObject
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireObject
 impl core::panic::unwind_safe::UnwindSafe for parallax::WireObject
+pub struct parallax::WireObjectInput
+impl parallax::WireObjectInput
+pub fn parallax::WireObjectInput::set(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireFieldInput>) -> Self
+pub fn parallax::WireObjectInput::set_all(self, parallax_core::wire::WireInputs) -> Self
+impl core::clone::Clone for parallax::WireObjectInput
+pub fn parallax::WireObjectInput::clone(&self) -> Self
+impl core::fmt::Debug for parallax::WireObjectInput
+pub fn parallax::WireObjectInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax::InsertPayload for parallax::WireObjectInput
+pub type parallax::WireObjectInput::Start = parallax::Ready
+pub type parallax::WireObjectInput::Target = parallax::Wire
+impl core::marker::Forget for parallax::WireObjectInput
+impl core::marker::Freeze for parallax::WireObjectInput
+impl core::marker::Move for parallax::WireObjectInput
+impl core::marker::Send for parallax::WireObjectInput
+impl core::marker::Sync for parallax::WireObjectInput
+impl core::marker::Unpin for parallax::WireObjectInput
+impl core::marker::UnsafeUnpin for parallax::WireObjectInput
+impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireObjectInput
+impl core::panic::unwind_safe::UnwindSafe for parallax::WireObjectInput
 pub struct parallax::WireQuery
 impl parallax::WireQuery
 pub fn parallax::WireQuery::at_pin(self, parallax_core::temporal_read::TemporalPin) -> Self
@@ -1361,25 +1384,6 @@ impl core::marker::Unpin for parallax::WireQuery
 impl core::marker::UnsafeUnpin for parallax::WireQuery
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireQuery
 impl core::panic::unwind_safe::UnwindSafe for parallax::WireQuery
-pub struct parallax::WireRow
-impl parallax::WireRow
-pub fn parallax::WireRow::set(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireInput>) -> Self
-impl core::clone::Clone for parallax::WireRow
-pub fn parallax::WireRow::clone(&self) -> Self
-impl core::fmt::Debug for parallax::WireRow
-pub fn parallax::WireRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl parallax::InsertPayload for parallax::WireRow
-pub type parallax::WireRow::Start = parallax::Ready
-pub type parallax::WireRow::Target = parallax::Wire
-impl core::marker::Forget for parallax::WireRow
-impl core::marker::Freeze for parallax::WireRow
-impl core::marker::Move for parallax::WireRow
-impl core::marker::Send for parallax::WireRow
-impl core::marker::Sync for parallax::WireRow
-impl core::marker::Unpin for parallax::WireRow
-impl core::marker::UnsafeUnpin for parallax::WireRow
-impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireRow
-impl core::panic::unwind_safe::UnwindSafe for parallax::WireRow
 pub struct parallax::WireValueObject<'w>
 impl<'w> parallax::WireValueObject<'w>
 pub fn parallax::WireValueObject<'w>::field(&self, &str) -> core::option::Option<parallax::WireField<'w>>
@@ -1403,26 +1407,6 @@ impl<'w> core::marker::Unpin for parallax::WireValueObject<'w>
 impl<'w> core::marker::UnsafeUnpin for parallax::WireValueObject<'w>
 impl<'w> core::panic::unwind_safe::RefUnwindSafe for parallax::WireValueObject<'w>
 impl<'w> core::panic::unwind_safe::UnwindSafe for parallax::WireValueObject<'w>
-pub struct parallax::WireValueObjectInput(_)
-impl parallax::WireValueObjectInput
-pub fn parallax::WireValueObjectInput::set(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireInput>) -> Self
-impl core::clone::Clone for parallax::WireValueObjectInput
-pub fn parallax::WireValueObjectInput::clone(&self) -> Self
-impl core::convert::From<parallax::WireValueObjectInput> for parallax_core::wire::WireInput
-pub fn parallax_core::wire::WireInput::from(parallax::WireValueObjectInput) -> Self
-impl core::default::Default for parallax::WireValueObjectInput
-pub fn parallax::WireValueObjectInput::default() -> Self
-impl core::fmt::Debug for parallax::WireValueObjectInput
-pub fn parallax::WireValueObjectInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax::WireValueObjectInput
-impl core::marker::Freeze for parallax::WireValueObjectInput
-impl core::marker::Move for parallax::WireValueObjectInput
-impl core::marker::Send for parallax::WireValueObjectInput
-impl core::marker::Sync for parallax::WireValueObjectInput
-impl core::marker::Unpin for parallax::WireValueObjectInput
-impl core::marker::UnsafeUnpin for parallax::WireValueObjectInput
-impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireValueObjectInput
-impl core::panic::unwind_safe::UnwindSafe for parallax::WireValueObjectInput
 pub struct parallax::WireValueObjects<'w>
 impl<'w> parallax::WireValueObjects<'w>
 pub fn parallax::WireValueObjects<'w>::get(&self, usize) -> core::option::Option<parallax::WireValueObject<'w>>
@@ -1525,9 +1509,9 @@ pub type F::Path = P
 pub trait parallax::InsertPayload: parallax::write::sealed::InsertPayload + core::marker::Send
 pub type parallax::InsertPayload::Start
 pub type parallax::InsertPayload::Target: parallax::Representation
-impl parallax::InsertPayload for parallax::WireRow
-pub type parallax::WireRow::Start = parallax::Ready
-pub type parallax::WireRow::Target = parallax::Wire
+impl parallax::InsertPayload for parallax::WireObjectInput
+pub type parallax::WireObjectInput::Start = parallax::Ready
+pub type parallax::WireObjectInput::Target = parallax::Wire
 impl<T: parallax::ConcreteEntity> parallax::InsertPayload for T
 pub type T::Start = <<T as parallax::Entity>::FrameworkOwned as FrameworkOwned>::ValidFromState
 pub type T::Target = T

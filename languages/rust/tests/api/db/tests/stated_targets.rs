@@ -170,7 +170,7 @@ async fn optimistic_stated_targets_gate_on_their_caller_s_version_and_read_nothi
             let scanned = scans(tx).await? - before;
             tx.replace(
                 Wire::if_version("Purchase", 2_i64, version(1))
-                    .with(Wire::row("Purchase").set("status", "closed")),
+                    .with(Wire::object("Purchase").set("status", "closed")),
             )
             .await?;
             tx.delete(Purchase::if_version(1, version(2))).await?;
@@ -655,30 +655,34 @@ async fn a_replacement_states_the_whole_writable_state_whatever_licenses_it() {
         .transact(async |tx| {
             let stated = || Wire::if_version("Purchase", 1_i64, version(2));
             let refusals = [
-                tx.replace(stated().with(Wire::row("Purchase").set("note", "rush")))
+                tx.replace(stated().with(Wire::object("Purchase").set("note", "rush")))
                     .await,
                 tx.replace(
-                    stated().with(Wire::row("Purchase").set("id", 2_i64).set("status", "held")),
+                    stated().with(
+                        Wire::object("Purchase")
+                            .set("id", 2_i64)
+                            .set("status", "held"),
+                    ),
                 )
                 .await,
                 tx.replace(
                     stated().with(
-                        Wire::row("Purchase")
+                        Wire::object("Purchase")
                             .set("status", "held")
                             .set("openedBy", "mallory"),
                     ),
                 )
                 .await,
-                tx.replace(stated().with(Wire::row("Wallet").set("owner", "ada")))
+                tx.replace(stated().with(Wire::object("Wallet").set("owner", "ada")))
                     .await,
                 tx.replace(
                     Wire::if_version("Purchase", Value::Null, version(2))
-                        .with(Wire::row("Wallet").set("owner", "ada")),
+                        .with(Wire::object("Wallet").set("owner", "ada")),
                 )
                 .await,
                 tx.replace(
                     Wire::if_version("Scans", 1_i64, version(1))
-                        .with(Wire::row("Purchase").set("status", "held")),
+                        .with(Wire::object("Purchase").set("status", "held")),
                 )
                 .await,
             ];

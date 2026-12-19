@@ -8,7 +8,7 @@ use parallax_core::{
     EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy, Multiplicity,
     NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
     ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
-    ValueObjectSource, WireInput, WriteIntent, form_model, judge_keyed,
+    ValueObjectSource, WireInputs, WriteIntent, form_model, judge_keyed,
 };
 
 const PAYMENT: EntityIdentity = EntityIdentity::new(Some("billing"), "Payment");
@@ -51,10 +51,11 @@ fn billing() -> DomainModel {
 }
 
 fn amending(fields: &[(&str, Value)]) -> WriteIntent<'static> {
-    let fields: Vec<(String, WireInput)> = fields
+    let fields = fields
         .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone().into()))
-        .collect();
+        .fold(WireInputs::default(), |inputs, (name, value)| {
+            inputs.set(*name, value.clone())
+        });
     WriteIntent::Amend(Box::new(move |_| Ok(AuthoredFields::ByName(fields))))
 }
 

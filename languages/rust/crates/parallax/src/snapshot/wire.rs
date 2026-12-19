@@ -80,11 +80,11 @@ enum Related {
 /// reaches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WireField<'w> {
-    Value(&'w Value),
+    Scalar(&'w Value),
     /// A scalar collection's values, in stored order.
     Scalars(&'w [Value]),
-    /// A value object, which a row holds as null where it holds none.
-    ValueObject(WireValueObject<'w>),
+    /// A value object, or `None` where a nullable one holds none.
+    ValueObject(Option<WireValueObject<'w>>),
     /// A collection of value objects, in stored order.
     ValueObjects(WireValueObjects<'w>),
     /// An As-Of Axis's endpoint: a start as an instant, an end as an
@@ -116,20 +116,23 @@ pub(super) fn fields<'r>(
         });
         (
             shape.name(),
-            value.unwrap_or(WireField::Value(&Value::Null)),
+            value.unwrap_or(WireField::Scalar(&Value::Null)),
         )
     })
 }
 
 /// The Wire field of `value`, which a field of `shape` holds: none for a
-/// value object with no value, or a value of another form than the
-/// shape's.
+/// value of another form than the shape's.
 fn wire_field<'w>(shape: &'w FieldShape, value: &'w FieldValue) -> Option<WireField<'w>> {
     match (shape.form(), value) {
-        (_, FieldValue::Scalar(value)) => Some(WireField::Value(value)),
+        (_, FieldValue::Scalar(value)) => Some(WireField::Scalar(value)),
         (_, FieldValue::Scalars(values)) => Some(WireField::Scalars(values)),
-        (FieldForm::Document(shape), FieldValue::Document(Some(document))) => {
-            Some(WireField::ValueObject(WireValueObject { shape, document }))
+        (FieldForm::Document(shape), FieldValue::Document(document)) => {
+            Some(WireField::ValueObject(
+                document
+                    .as_ref()
+                    .map(|document| WireValueObject { shape, document }),
+            ))
         }
         (FieldForm::Documents(shape), FieldValue::Documents(documents)) => {
             Some(WireField::ValueObjects(WireValueObjects {
@@ -156,7 +159,7 @@ impl<'w> WireValueObject<'w> {
     #[must_use]
     pub fn get(&self, field: &str) -> Option<&'w Value> {
         match self.field(field)? {
-            WireField::Value(value) => Some(value),
+            WireField::Scalar(value) => Some(value),
             _ => None,
         }
     }
@@ -174,9 +177,15 @@ impl<'w> WireValueObject<'w> {
             .fields()
             .iter()
             .zip(self.document.fields())
-            .filter_map(|(shape, value)| match value {
-                FieldValue::Scalar(Value::Null) => None,
-                value => wire_field(shape, value).map(|field| (shape.name(), field)),
+            .filter_map(|(shape, value)| {
+                wire_field(shape, value)
+                    .filter(|field| {
+                        !matches!(
+                            field,
+                            WireField::Scalar(Value::Null) | WireField::ValueObject(None)
+                        )
+                    })
+                    .map(|field| (shape.name(), field))
             })
     }
 }
@@ -249,7 +258,7 @@ impl WireObject {
     #[must_use]
     pub fn get(&self, attribute: &str) -> Option<&Value> {
         match self.field(attribute)? {
-            WireField::Value(value) => Some(value),
+            WireField::Scalar(value) => Some(value),
             _ => None,
         }
     }
@@ -279,7 +288,7 @@ impl WireObject {
         let entity = self.model.entity_by_id(self.entity);
         let wire_type = entity
             .wire_type()
-            .map(|wire_type| (WIRE_TYPE_KEY, WireField::Value(wire_type)));
+            .map(|wire_type| (WIRE_TYPE_KEY, WireField::Scalar(wire_type)));
         let related = self.related.iter().map(|(name, related)| {
             let field = match related {
                 Related::One(target) => WireField::ToOne(target.as_deref()),
@@ -314,7 +323,7 @@ impl serde::Serialize for WireObject {
 impl serde::Serialize for WireField<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Value(value) => value.serialize(serializer),
+            Self::Scalar(value) => value.serialize(serializer),
             Self::Scalars(values) => serializer.collect_seq(values.iter()),
             Self::ValueObject(value_object) => value_object.serialize(serializer),
             Self::ValueObjects(value_objects) => value_objects.serialize(serializer),

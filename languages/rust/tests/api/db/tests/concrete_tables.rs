@@ -266,7 +266,7 @@ async fn an_abstract_position_reads_each_concrete_table_as_nodes_of_its_variants
                 "family_variant",
             ]
             .map(|name| match wire.field(name) {
-                Some(WireField::Value(value)) => format!("{value:?}"),
+                Some(WireField::Scalar(value)) => format!("{value:?}"),
                 _ => "absent".to_owned(),
             })
         })
@@ -667,7 +667,7 @@ async fn a_locking_result_narrowed_to_one_concrete_reads_its_table_alone_and_two
         snapshot
             .iter()
             .map(|node| match node.to_wire().field("title") {
-                Some(WireField::Value(value)) => format!("{value:?}"),
+                Some(WireField::Scalar(value)) => format!("{value:?}"),
                 other => format!("{other:?}"),
             })
             .collect()

@@ -12,11 +12,11 @@
 use parallax::{
     AsOf, AttributeMetadata, DomainModel, EntityMetadata, FieldPosition, InheritanceMetadata,
     Inserted, Latest, NeutralType, Node, Readable, TemporalCoordinate, TemporalDimension,
-    Timestamp, TxnContext, Value, Version, Wire, WireDraft, WireQuery, WireRow,
+    Timestamp, TxnContext, Value, Version, Wire, WireDraft, WireObjectInput, WireQuery,
 };
 use parallax_core::{
-    AuthoredFields, DeferredPayload, DocumentShape, FieldForm, FieldShape, StatedKey, WireInput,
-    WriteIntent, judge_keyed,
+    AuthoredFields, DeferredPayload, DocumentShape, FieldForm, FieldShape, StatedKey,
+    WireFieldInput, WireInputs, WriteIntent, judge_keyed,
 };
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
 
@@ -57,7 +57,9 @@ pub(super) struct Write {
     /// The entity's single key attribute, which addresses the object.
     pub(super) key: String,
     /// Each named field's Wire input, the key's included.
-    pub(super) row: Vec<(String, WireInput)>,
+    pub(super) row: Vec<(String, WireFieldInput)>,
+    /// Each named field's literal as the case authors it.
+    pub(super) authored: Mapping,
     /// The caller's revision a target write states.
     pub(super) condition: Option<Condition>,
     /// The version a source-backed write's resolving read is declared to
@@ -167,12 +169,13 @@ impl Write {
         }
         rows.into_iter()
             .map(|row| {
-                let (row, observed) = submitted(entity, row)?;
+                let (row, authored, observed) = submitted(entity, row)?;
                 Ok(Self {
                     mutation,
                     entity: name.clone(),
                     key: key.clone(),
                     row,
+                    authored,
                     condition,
                     observed,
                     on: on.clone(),
@@ -199,12 +202,13 @@ impl Write {
             _ => None,
         }
         .ok_or_else(|| "the model names no default write root".to_owned())?;
-        let (row, observed) = submitted(entity, row)?;
+        let (row, authored, observed) = submitted(entity, row)?;
         Ok(Self {
             mutation: Mutation::Insert,
             entity: entity.identity().to_string(),
             key: key(entity)?.name().to_owned(),
             row,
+            authored,
             condition: None,
             observed,
             on: None,
@@ -220,8 +224,8 @@ impl Write {
             .iter()
             .find(|(name, _)| *name == self.key)
             .and_then(|(_, input)| match input {
-                WireInput::Value(value) => Some(value),
-                WireInput::List(_) | WireInput::ValueObject(_) => None,
+                WireFieldInput::Scalar(value) => Some(value),
+                WireFieldInput::List(_) | WireFieldInput::ValueObject(_) => None,
             })
     }
 
@@ -232,7 +236,7 @@ impl Write {
     }
 
     /// The write's insertion in `tx`, over the Valid-Time window it states.
-    fn insert<'t>(&self, tx: &'t TxnContext) -> parallax::Insert<'t, WireRow> {
+    fn insert<'t>(&self, tx: &'t TxnContext) -> parallax::Insert<'t, WireObjectInput> {
         let insert = tx.insert(self.payload());
         let insert = match self.valid_from {
             Some(start) => insert.valid_from(start),
@@ -245,12 +249,11 @@ impl Write {
     }
 
     /// The write's row as an insertion or replacement payload.
-    fn payload(&self) -> WireRow {
-        self.row
-            .iter()
-            .fold(Wire::row(self.entity.clone()), |payload, (name, value)| {
-                payload.set(name.clone(), value.clone())
-            })
+    fn payload(&self) -> WireObjectInput {
+        self.row.iter().fold(
+            Wire::object(self.entity.clone()),
+            |payload, (name, value)| payload.set(name.clone(), value.clone()),
+        )
     }
 
     /// Assigns the row's every field but its key.
@@ -290,30 +293,33 @@ pub(super) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> 
     Ok((verb, bounded))
 }
 
-/// A submitted row's fields, and the version it declares observed.
-type Submitted = (Vec<(String, WireInput)>, Option<Value>);
+/// A submitted row's fields, their literals as authored, and the version
+/// it declares observed.
+type Submitted = (Vec<(String, WireFieldInput)>, Mapping, Option<Value>);
 
-/// A submitted row's fields and the version it declares observed. Each
+/// A submitted row's fields, their literals as authored, and the version
+/// it declares observed. Each
 /// value is read as its field's shape declares, a value object's fields
 /// and a list's elements by theirs; a literal that spells no such value,
 /// and a field the entity does not declare, reach the verb as they are
-/// written, so the shipped API refuses them as it refuses any Wire row.
+/// written, so the shipped API refuses them as it refuses any Wire object.
 fn submitted(entity: EntityMetadata<'_>, row: &Mapping) -> Result<Submitted, Unassembled> {
     let mut observed = None;
     let mut fields = Vec::new();
+    let mut authored = Vec::new();
     for (name, literal) in row.iter() {
         let declared = declared(entity, name);
-        match (name == OBSERVED_VERSION, declared) {
-            (true, Declared::None) => {
-                observed = Some(
-                    raw_value(literal)
-                        .ok_or_else(|| format!("{name} = {literal:?} is no version"))?,
-                );
-            }
-            _ => fields.push((name.to_owned(), declared.input(literal)?)),
+        if name == OBSERVED_VERSION && matches!(declared, Declared::None) {
+            observed = Some(
+                raw_value(literal).ok_or_else(|| format!("{name} = {literal:?} is no version"))?,
+            );
+        } else {
+            fields.push((name.to_owned(), declared.input(literal)?));
+            authored.push((name.to_owned(), literal.clone()));
         }
     }
-    Ok((fields, observed))
+    let authored = Mapping::from_entries(authored).map_err(|repeated| repeated.to_string())?;
+    Ok((fields, authored, observed))
 }
 
 /// The Wire input `literal` states for `entity`'s field `name`, as a
@@ -322,7 +328,7 @@ pub(super) fn assignment(
     entity: EntityMetadata<'_>,
     name: &str,
     literal: &JsonValue,
-) -> Result<WireInput, Unassembled> {
+) -> Result<WireFieldInput, Unassembled> {
     declared(entity, name).input(literal)
 }
 
@@ -355,10 +361,10 @@ fn declared<'m>(entity: EntityMetadata<'m>, name: &str) -> Declared<'m> {
 
 impl Declared<'_> {
     /// The Wire input `literal` states for the field.
-    fn input(self, literal: &JsonValue) -> Result<WireInput, Unassembled> {
+    fn input(self, literal: &JsonValue) -> Result<WireFieldInput, Unassembled> {
         let typed = match (self, literal) {
             (Self::Attribute(declared), literal) => {
-                wire::value(declared, literal).map(WireInput::Value)
+                wire::value(declared, literal).map(WireFieldInput::Scalar)
             }
             (Self::Shaped(shape), literal) => shaped(shape.form(), literal)?,
             (Self::None, _) => None,
@@ -369,36 +375,35 @@ impl Declared<'_> {
 
 /// The Wire input `literal` states for a field of `form`, each leaf read as
 /// its declared type; none where the literal contradicts the form.
-fn shaped(form: &FieldForm, literal: &JsonValue) -> Result<Option<WireInput>, Unassembled> {
+fn shaped(form: &FieldForm, literal: &JsonValue) -> Result<Option<WireFieldInput>, Unassembled> {
     let leaf = |declared, literal: &JsonValue| {
         wire::value(declared, literal).map_or_else(|| raw(literal), |value| Ok(value.into()))
     };
     let object = |document: &DocumentShape, fields: &Mapping| {
         fields
             .iter()
-            .map(|(name, literal)| {
+            .try_fold(WireInputs::default(), |inputs, (name, literal)| {
                 let field = document.fields().iter().find(|field| field.name() == name);
                 field
                     .map_or(Declared::None, Declared::Shaped)
                     .input(literal)
-                    .map(|input| (name.to_owned(), input))
+                    .map(|input| inputs.set(name, input))
             })
-            .collect::<Result<_, _>>()
-            .map(WireInput::ValueObject)
+            .map(WireFieldInput::ValueObject)
     };
     Ok(Some(match (form, literal) {
-        (_, JsonValue::Null) => WireInput::Value(Value::Null),
+        (_, JsonValue::Null) => WireFieldInput::Scalar(Value::Null),
         (FieldForm::Scalar(declared), literal) => {
-            return Ok(wire::value(*declared, literal).map(WireInput::Value));
+            return Ok(wire::value(*declared, literal).map(WireFieldInput::Scalar));
         }
-        (FieldForm::Scalars(declared), JsonValue::Sequence(items)) => WireInput::List(
+        (FieldForm::Scalars(declared), JsonValue::Sequence(items)) => WireFieldInput::List(
             items
                 .iter()
                 .map(|item| leaf(*declared, item))
                 .collect::<Result<_, _>>()?,
         ),
         (FieldForm::Document(document), JsonValue::Mapping(fields)) => object(document, fields)?,
-        (FieldForm::Documents(document), JsonValue::Sequence(items)) => WireInput::List(
+        (FieldForm::Documents(document), JsonValue::Sequence(items)) => WireFieldInput::List(
             items
                 .iter()
                 .map(|item| match item {
@@ -413,20 +418,21 @@ fn shaped(form: &FieldForm, literal: &JsonValue) -> Result<Option<WireInput>, Un
 
 /// The Wire input a literal spells by its own carriers, read as no field
 /// declares it.
-fn raw(literal: &JsonValue) -> Result<WireInput, Unassembled> {
+fn raw(literal: &JsonValue) -> Result<WireFieldInput, Unassembled> {
     Ok(match literal {
         JsonValue::Sequence(items) => {
-            WireInput::List(items.iter().map(raw).collect::<Result<_, _>>()?)
+            WireFieldInput::List(items.iter().map(raw).collect::<Result<_, _>>()?)
         }
-        JsonValue::Mapping(fields) => WireInput::ValueObject(
+        JsonValue::Mapping(fields) => WireFieldInput::ValueObject(
             fields
                 .iter()
-                .map(|(name, literal)| raw(literal).map(|input| (name.to_owned(), input)))
-                .collect::<Result<_, _>>()?,
+                .try_fold(WireInputs::default(), |inputs, (name, literal)| {
+                    raw(literal).map(|input| inputs.set(name, input))
+                })?,
         ),
-        scalar => {
-            WireInput::Value(raw_value(scalar).ok_or_else(|| format!("{scalar:?} is no value"))?)
-        }
+        scalar => WireFieldInput::Scalar(
+            raw_value(scalar).ok_or_else(|| format!("{scalar:?} is no value"))?,
+        ),
     })
 }
 
@@ -527,12 +533,13 @@ impl Write {
     fn judged(&self, context: &Context<'_>) -> Result<(), Failure> {
         let entity = context.entity(&self.entity)?;
         let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
-        let assigned: Vec<(String, WireInput)> = self
+        let assigned = self
             .row
             .iter()
             .filter(|(name, _)| *name != self.key)
-            .cloned()
-            .collect();
+            .fold(WireInputs::default(), |inputs, (name, input)| {
+                inputs.set(name.clone(), input.clone())
+            });
         let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredFields::ByName(assigned)));
         let intent = match self.mutation {
             Mutation::Amend => WriteIntent::Amend(payload),

@@ -49,7 +49,7 @@ impl core::marker::UnsafeUnpin for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionReason
 pub enum parallax_core::AuthoredFields
-pub parallax_core::AuthoredFields::ByName(alloc::vec::Vec<(alloc::string::String, parallax_core::WireInput)>)
+pub parallax_core::AuthoredFields::ByName(parallax_core::WireInputs)
 pub parallax_core::AuthoredFields::ByPosition(alloc::vec::Vec<(parallax_core::FieldPosition, core::result::Result<parallax_core::FieldValue, parallax_core::ConversionError>)>)
 impl core::clone::Clone for parallax_core::AuthoredFields
 pub fn parallax_core::AuthoredFields::clone(&self) -> Self
@@ -1365,8 +1365,8 @@ impl core::convert::From<parallax_core::Uuid> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Uuid) -> Self
 impl core::convert::From<parallax_core::Value> for parallax_core::FieldValue
 pub fn parallax_core::FieldValue::from(parallax_core::Value) -> Self
-impl core::convert::From<parallax_core::Value> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Value) -> Self
+impl core::convert::From<parallax_core::Value> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Value) -> Self
 impl core::fmt::Debug for parallax_core::Value
 pub fn parallax_core::Value::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_core::Value
@@ -1381,60 +1381,62 @@ impl core::marker::Unpin for parallax_core::Value
 impl core::marker::UnsafeUnpin for parallax_core::Value
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Value
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Value
-pub enum parallax_core::WireInput
-pub parallax_core::WireInput::List(alloc::vec::Vec<parallax_core::WireInput>)
-pub parallax_core::WireInput::Value(parallax_core::Value)
-pub parallax_core::WireInput::ValueObject(alloc::vec::Vec<(alloc::string::String, parallax_core::WireInput)>)
-impl core::clone::Clone for parallax_core::WireInput
-pub fn parallax_core::WireInput::clone(&self) -> Self
-impl core::cmp::PartialEq for parallax_core::WireInput
-pub fn parallax_core::WireInput::eq(&self, &Self) -> bool
-impl core::convert::From<&[u8]> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(&[u8]) -> Self
-impl core::convert::From<&str> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(&str) -> Self
-impl core::convert::From<alloc::string::String> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(alloc::string::String) -> Self
-impl core::convert::From<bool> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(bool) -> Self
-impl core::convert::From<f32> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(f32) -> Self
-impl core::convert::From<f64> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(f64) -> Self
-impl core::convert::From<i32> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(i32) -> Self
-impl core::convert::From<i64> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(i64) -> Self
-impl core::convert::From<parallax_core::Date> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Date) -> Self
-impl core::convert::From<parallax_core::Numeric> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Numeric) -> Self
-impl core::convert::From<parallax_core::Time> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Time) -> Self
-impl core::convert::From<parallax_core::Timestamp> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Timestamp) -> Self
-impl core::convert::From<parallax_core::Uuid> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Uuid) -> Self
-impl core::convert::From<parallax_core::Value> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Value) -> Self
-impl core::fmt::Debug for parallax_core::WireInput
-pub fn parallax_core::WireInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::WireInput
-impl<T: core::convert::Into<parallax_core::WireInput>, const N: usize> core::convert::From<[T; N]> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from([T; N]) -> Self
-impl<T: core::convert::Into<parallax_core::WireInput>> core::convert::From<alloc::vec::Vec<T>> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(alloc::vec::Vec<T>) -> Self
-impl<T: core::convert::Into<parallax_core::WireInput>> core::convert::From<core::option::Option<T>> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(core::option::Option<T>) -> Self
-impl core::marker::Forget for parallax_core::WireInput
-impl core::marker::Freeze for parallax_core::WireInput
-impl core::marker::Move for parallax_core::WireInput
-impl core::marker::Send for parallax_core::WireInput
-impl core::marker::Sync for parallax_core::WireInput
-impl core::marker::Unpin for parallax_core::WireInput
-impl core::marker::UnsafeUnpin for parallax_core::WireInput
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WireInput
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::WireInput
+pub enum parallax_core::WireFieldInput
+pub parallax_core::WireFieldInput::List(alloc::vec::Vec<parallax_core::WireFieldInput>)
+pub parallax_core::WireFieldInput::Scalar(parallax_core::Value)
+pub parallax_core::WireFieldInput::ValueObject(parallax_core::WireInputs)
+impl core::clone::Clone for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::eq(&self, &Self) -> bool
+impl core::convert::From<&[u8]> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(&[u8]) -> Self
+impl core::convert::From<&str> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(&str) -> Self
+impl core::convert::From<alloc::string::String> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(alloc::string::String) -> Self
+impl core::convert::From<bool> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(bool) -> Self
+impl core::convert::From<f32> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(f32) -> Self
+impl core::convert::From<f64> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(f64) -> Self
+impl core::convert::From<i32> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(i32) -> Self
+impl core::convert::From<i64> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(i64) -> Self
+impl core::convert::From<parallax_core::Date> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Date) -> Self
+impl core::convert::From<parallax_core::Numeric> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Numeric) -> Self
+impl core::convert::From<parallax_core::Time> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Time) -> Self
+impl core::convert::From<parallax_core::Timestamp> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Timestamp) -> Self
+impl core::convert::From<parallax_core::Uuid> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Uuid) -> Self
+impl core::convert::From<parallax_core::Value> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Value) -> Self
+impl core::convert::From<parallax_core::WireInputs> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::WireInputs) -> Self
+impl core::fmt::Debug for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::WireFieldInput
+impl<T: core::convert::Into<parallax_core::WireFieldInput>, const N: usize> core::convert::From<[T; N]> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from([T; N]) -> Self
+impl<T: core::convert::Into<parallax_core::WireFieldInput>> core::convert::From<alloc::vec::Vec<T>> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(alloc::vec::Vec<T>) -> Self
+impl<T: core::convert::Into<parallax_core::WireFieldInput>> core::convert::From<core::option::Option<T>> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(core::option::Option<T>) -> Self
+impl core::marker::Forget for parallax_core::WireFieldInput
+impl core::marker::Freeze for parallax_core::WireFieldInput
+impl core::marker::Move for parallax_core::WireFieldInput
+impl core::marker::Send for parallax_core::WireFieldInput
+impl core::marker::Sync for parallax_core::WireFieldInput
+impl core::marker::Unpin for parallax_core::WireFieldInput
+impl core::marker::UnsafeUnpin for parallax_core::WireFieldInput
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WireFieldInput
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::WireFieldInput
 pub enum parallax_core::WriteEvidence<'e>
 pub parallax_core::WriteEvidence::Source(parallax_core::Source<'e>)
 pub parallax_core::WriteEvidence::Stated
@@ -1903,8 +1905,8 @@ impl core::convert::From<parallax_core::Date> for jiff::civil::date::Date
 pub fn jiff::civil::date::Date::from(parallax_core::Date) -> Self
 impl core::convert::From<parallax_core::Date> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Date) -> Self
-impl core::convert::From<parallax_core::Date> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Date) -> Self
+impl core::convert::From<parallax_core::Date> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Date) -> Self
 impl core::convert::TryFrom<jiff::civil::date::Date> for parallax_core::Date
 pub type parallax_core::Date::Error = parallax_core::ConversionError
 pub fn parallax_core::Date::try_from(jiff::civil::date::Date) -> core::result::Result<Self, Self::Error>
@@ -2778,8 +2780,8 @@ impl core::convert::From<i64> for parallax_core::Numeric
 pub fn parallax_core::Numeric::from(i64) -> Self
 impl core::convert::From<parallax_core::Numeric> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Numeric) -> Self
-impl core::convert::From<parallax_core::Numeric> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Numeric) -> Self
+impl core::convert::From<parallax_core::Numeric> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Numeric) -> Self
 impl core::convert::From<rust_decimal::decimal::Decimal> for parallax_core::Numeric
 pub fn parallax_core::Numeric::from(rust_decimal::decimal::Decimal) -> Self
 impl core::convert::TryFrom<parallax_core::Numeric> for rust_decimal::decimal::Decimal
@@ -3664,8 +3666,8 @@ impl core::convert::From<parallax_core::Time> for jiff::civil::time::Time
 pub fn jiff::civil::time::Time::from(parallax_core::Time) -> Self
 impl core::convert::From<parallax_core::Time> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Time) -> Self
-impl core::convert::From<parallax_core::Time> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Time) -> Self
+impl core::convert::From<parallax_core::Time> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Time) -> Self
 impl core::convert::TryFrom<jiff::civil::time::Time> for parallax_core::Time
 pub type parallax_core::Time::Error = parallax_core::ConversionError
 pub fn parallax_core::Time::try_from(jiff::civil::time::Time) -> core::result::Result<Self, Self::Error>
@@ -3711,8 +3713,8 @@ impl core::cmp::PartialOrd for parallax_core::Timestamp
 pub fn parallax_core::Timestamp::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::convert::From<parallax_core::Timestamp> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Timestamp) -> Self
-impl core::convert::From<parallax_core::Timestamp> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Timestamp) -> Self
+impl core::convert::From<parallax_core::Timestamp> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Timestamp) -> Self
 impl core::convert::TryFrom<jiff::timestamp::Timestamp> for parallax_core::Timestamp
 pub type parallax_core::Timestamp::Error = parallax_core::ConversionError
 pub fn parallax_core::Timestamp::try_from(jiff::timestamp::Timestamp) -> core::result::Result<Self, Self::Error>
@@ -3842,8 +3844,8 @@ impl core::cmp::PartialOrd for parallax_core::Uuid
 pub fn parallax_core::Uuid::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
 impl core::convert::From<parallax_core::Uuid> for parallax_core::Value
 pub fn parallax_core::Value::from(parallax_core::Uuid) -> Self
-impl core::convert::From<parallax_core::Uuid> for parallax_core::WireInput
-pub fn parallax_core::WireInput::from(parallax_core::Uuid) -> Self
+impl core::convert::From<parallax_core::Uuid> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::Uuid) -> Self
 impl core::convert::From<parallax_core::Uuid> for uuid::Uuid
 pub fn uuid::Uuid::from(parallax_core::Uuid) -> Self
 impl core::convert::From<uuid::Uuid> for parallax_core::Uuid
@@ -3955,6 +3957,30 @@ impl core::marker::Unpin for parallax_core::Version
 impl core::marker::UnsafeUnpin for parallax_core::Version
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Version
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Version
+pub struct parallax_core::WireInputs(_)
+impl parallax_core::WireInputs
+pub fn parallax_core::WireInputs::set(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::WireFieldInput>) -> Self
+pub fn parallax_core::WireInputs::set_all(self, parallax_core::WireInputs) -> Self
+impl core::clone::Clone for parallax_core::WireInputs
+pub fn parallax_core::WireInputs::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::WireInputs
+pub fn parallax_core::WireInputs::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::WireInputs> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::WireInputs) -> Self
+impl core::default::Default for parallax_core::WireInputs
+pub fn parallax_core::WireInputs::default() -> Self
+impl core::fmt::Debug for parallax_core::WireInputs
+pub fn parallax_core::WireInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::WireInputs
+impl core::marker::Forget for parallax_core::WireInputs
+impl core::marker::Freeze for parallax_core::WireInputs
+impl core::marker::Move for parallax_core::WireInputs
+impl core::marker::Send for parallax_core::WireInputs
+impl core::marker::Sync for parallax_core::WireInputs
+impl core::marker::Unpin for parallax_core::WireInputs
+impl core::marker::UnsafeUnpin for parallax_core::WireInputs
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::WireInputs
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::WireInputs
 pub struct parallax_core::WriteEffect
 impl parallax_core::WriteEffect
 pub fn parallax_core::WriteEffect::affected_rows(&self) -> u64
@@ -4021,3 +4047,4 @@ pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_co
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
 pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredFields, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>
+pub type parallax_core::WireValueObjectInput = parallax_core::WireInputs

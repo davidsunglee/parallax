@@ -243,23 +243,28 @@ source is never changed. `order.edit(..)` is the input of `amend` and
 
 ### Wire
 
-A Wire write uses the same verbs. A Wire insert takes a row built from the
-entity's name, and a Wire node's edit assigns fields by name on a
+A Wire write uses the same verbs. A Wire insert takes an object input built
+from the entity's name, and a Wire node's edit assigns fields by name on a
 `WireDraft`:
 
 ```rust
-let row = Wire::row("sales.Product").set("id", 42_i64).set("sku", "A");
-let product = tx.insert(row).await?; // Inserted<Wire>
+let product = Wire::object("sales.Product").set("id", 42_i64).set("sku", "A");
+let product = tx.insert(product).await?; // Inserted<Wire>
 tx.amend(product.edit(|p| p.set("sku", "B"))).await?;
 tx.delete(&product).await?;
 ```
 
-- `set` takes a `WireInput`, which a `Value` and each Rust carrier of one
-  convert into: a `Vec` or array of them states a scalar collection,
+- `set` takes a `WireFieldInput`, which a `Value` and each Rust carrier of
+  one convert into: a `Vec` or array of them states a scalar collection,
   `Wire::value_object().set("city", "Oslo")` a value object, and a `Vec` of
-  those many. A value object's field omitted there has no value.
-- A nullable field an inserted row omits is inserted null, an omitted
-  collection empty, and a field stated twice keeps its last value.
+  those many. A value object's field omitted there has no value, and
+  `None::<WireValueObjectInput>` states a nullable value object with none.
+- `WireInputs` holds the fields one write states, by name.
+  `WireValueObjectInput` is the same type, and `set_all` on an object input,
+  a draft or a value object states each of its fields as `set` does.
+- A nullable field an inserted object omits is inserted null, an omitted
+  collection empty, and a field stated twice keeps its last value in the
+  place it was first stated.
 - A value is judged against its field's Neutral Type when the write is
   awaited, and its carrier is never converted. It is refused as core refuses a
   [serialized value](../../../core/spec/m-unit-work.md#serialized-write-elaboration):

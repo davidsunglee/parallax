@@ -72,8 +72,8 @@ from ancestors.
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
 | `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
-| An insert of a read or inserted object, whichever database read it | `insert`, which takes a struct or a Wire row and no `Node` or `Inserted`. |
-| An amendment of a struct or Wire row that no read or insertion answered | `edit(..)`, which only `Node<T>`, `Inserted<T>` and a stated target offer, and `amend`, which takes only the `Edit` it returns. |
+| An insert of a read or inserted object, whichever database read it | `insert`, which takes a struct or a Wire object input and no `Node` or `Inserted`. |
+| An amendment of a struct or Wire object input that no read or insertion answered | `edit(..)`, which only `Node<T>`, `Inserted<T>` and a stated target offer, and `amend`, which takes only the `Edit` it returns. |
 | An assignment of a key or read-only field | The generated draft, which has no field for either. |
 | A version read from a node of an entity without an explicit version | `Node<T>::version()`, which only an entity whose header declares `optimistic_locking(..)` satisfies. A Wire node reads its version as a field, by the name its entity declares. |
 | A version or a milestone read from an inserted object | `Inserted<T>`, which `insert` returns, has no `version()` and no milestone accessor. A call of such a name reaches only a method the application wrote on its struct. |

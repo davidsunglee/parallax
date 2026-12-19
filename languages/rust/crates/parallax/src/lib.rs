@@ -43,7 +43,8 @@ pub use parallax_core::{
     Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_core::{
-    Document, DocumentShape, FieldForm, FieldShape, FieldValue, PathStep, RejectedValue, WireInput,
+    Document, DocumentShape, FieldForm, FieldShape, FieldValue, PathStep, RejectedValue,
+    WireFieldInput, WireInputs, WireValueObjectInput,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use read::{
@@ -63,7 +64,7 @@ pub use value_object::ValueObject;
 pub use write::{
     Amend, Assignable, Assignment, Delete, Edit, Insert, InsertPayload, Inserted, IntoWriteLicense,
     NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, Terminate, WireDraft,
-    WireKey, WireRow, WireValueObjectInput,
+    WireKey, WireObjectInput,
 };
 
 /// What a call site needs, less every name another crate a Parallax

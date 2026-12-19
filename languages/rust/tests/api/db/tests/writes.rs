@@ -4,7 +4,7 @@ use common::{
     AppError, Reading, TestDatabase, Wallet, ada, adapter, app_failure, binding, failure, grace,
 };
 use parallax::prelude::*;
-use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Value, Wire};
+use parallax::{Concurrency, Database, ErrorKind, ScopedDatabase, Value, Wire, WireInputs};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
 /// An entity keyed by text, with a field the application states once.
@@ -150,18 +150,26 @@ async fn a_wire_lifecycle_commits_what_it_inserted_amended_and_deleted() {
         .transact(async |tx| {
             let inserted = tx
                 .insert(
-                    Wire::row("Wallet")
+                    Wire::object("Wallet")
                         .set("id", 3_i64)
-                        .set("owner", "lin")
                         .set("balance", 1_i64)
-                        .set("balance", 5_i64),
+                        .set_all(
+                            WireInputs::default()
+                                .set("owner", "lin")
+                                .set("balance", 5_i64),
+                        ),
                 )
                 .await?;
             let ada = tx.find(Wire::query("Wallet").eq("id", 1_i64)).one().await?;
             tx.amend(ada.edit(|row| {
                 row.set("note", "gift");
                 row.set("balance", 0_i64);
-                row.set("balance", 150_i64);
+                row.set_all(
+                    WireInputs::default()
+                        .set("balance", 1_i64)
+                        .set("owner", "ada")
+                        .set("balance", 150_i64),
+                );
             }))
             .await?;
             let grace = tx.find(Wire::query("Wallet").eq("id", 2_i64)).one().await?;
@@ -182,7 +190,7 @@ async fn an_inserted_wire_row_holds_the_row_it_opened() {
     db.transact(async |tx| {
         let inserted = tx
             .insert(
-                Wire::row("Wallet")
+                Wire::object("Wallet")
                     .set("id", 3_i64)
                     .set("owner", "lin")
                     .set("balance", 5_i64),
@@ -611,7 +619,7 @@ async fn a_read_only_entity_admits_no_write() {
             refused
         );
         assert_eq!(
-            failure(tx.insert(Wire::row("Rate").set("nothing", 1_i64)).await),
+            failure(tx.insert(Wire::object("Rate").set("nothing", 1_i64)).await),
             refused
         );
         Ok::<_, AppError>(())
@@ -629,9 +637,9 @@ async fn a_payload_is_judged_names_first_then_values() {
         let missing = (USAGE, "write-required-attribute-missing");
         let mismatched = (USAGE, "neutral-literal-type-mismatch");
         let unassignable = (USAGE, "write-attribute-not-assignable");
-        let row = || Wire::row("Wallet").set("id", 3_i64).set("owner", "lin");
+        let row = || Wire::object("Wallet").set("id", 3_i64).set("owner", "lin");
         assert_eq!(
-            failure(tx.insert(Wire::row("Purse")).await),
+            failure(tx.insert(Wire::object("Purse")).await),
             (USAGE, "entity-not-in-model")
         );
         assert_eq!(
@@ -740,7 +748,7 @@ async fn a_key_is_required_even_when_its_field_is_optional() {
     let db = scope(&database).await;
     db.transact(async |tx| {
         let missing = (USAGE, "write-required-attribute-missing");
-        let unnamed = || Wire::row("Badge").set("name", "gold");
+        let unnamed = || Wire::object("Badge").set("name", "gold");
         assert_eq!(
             failure(
                 tx.insert(Badge {
@@ -814,7 +822,7 @@ async fn a_refused_write_leaves_the_attempt_free_to_commit() {
         let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
         tx.amend(ada.edit(|w| w.balance.set(1))).await?;
         assert_eq!(
-            failure(tx.insert(Wire::row("Wallet").set("id", 3_i64)).await).0,
+            failure(tx.insert(Wire::object("Wallet").set("id", 3_i64)).await).0,
             USAGE
         );
         tx.insert(lin()).await?;

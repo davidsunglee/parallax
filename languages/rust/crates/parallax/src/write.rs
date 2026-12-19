@@ -4,13 +4,15 @@
 use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
+use std::mem;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
     AuthoredFields, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, StatedRevision,
-    Timestamp, Value, Version, WireInput, WriteEvidence, WriteIntent,
+    Timestamp, Value, Version, WireFieldInput, WireInputs, WireValueObjectInput, WriteEvidence,
+    WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
@@ -103,96 +105,88 @@ impl Assignable<Option<String>> for &str {
     }
 }
 
-/// The fields an edit of a Wire row assigns, by canonical name.
+/// The fields an edit of a Wire node assigns, by canonical name.
 #[derive(Debug, Default)]
-pub struct WireDraft(Vec<(String, WireInput)>);
+pub struct WireDraft(WireInputs);
 
 impl WireDraft {
     /// Assigns `value` to the field named `field`, a value object's whole,
     /// which replaces every key its stored document holds. A later `set` of
-    /// the same field replaces its value.
-    pub fn set(&mut self, field: impl Into<String>, value: impl Into<WireInput>) {
-        set(&mut self.0, field.into(), value.into());
+    /// the same field replaces its value and keeps the place it was first
+    /// assigned.
+    pub fn set(&mut self, field: impl Into<String>, value: impl Into<WireFieldInput>) {
+        self.0 = mem::take(&mut self.0).set(field, value);
     }
 
-    pub(crate) fn into_fields(self) -> Vec<(String, WireInput)> {
+    /// Assigns each field of `fields` as [`set`](Self::set) does, in the
+    /// order `fields` holds them.
+    pub fn set_all(&mut self, fields: WireInputs) {
+        self.0 = mem::take(&mut self.0).set_all(fields);
+    }
+
+    pub(crate) fn into_fields(self) -> WireInputs {
         self.0
     }
 }
 
-/// A value object's fields as Wire input states them, by canonical name,
-/// which [`Wire::value_object`] starts. A nullable field it omits holds no
-/// value, and a collection it omits is empty.
-#[derive(Debug, Clone, Default)]
-pub struct WireValueObjectInput(Vec<(String, WireInput)>);
-
-impl WireValueObjectInput {
-    /// This value object with `value` stated for the field named `field`.
-    #[must_use]
-    pub fn set(mut self, field: impl Into<String>, value: impl Into<WireInput>) -> Self {
-        set(&mut self.0, field.into(), value.into());
-        self
-    }
-}
-
-impl From<WireValueObjectInput> for WireInput {
-    fn from(value_object: WireValueObjectInput) -> Self {
-        Self::ValueObject(value_object.0)
-    }
-}
-
-/// States `value` for `field`, in the place the field was first stated.
-fn set(fields: &mut Vec<(String, WireInput)>, field: String, value: WireInput) {
-    match fields.iter_mut().find(|(name, _)| *name == field) {
-        Some((_, stated)) => *stated = value,
-        None => fields.push((field, value)),
-    }
-}
-
-/// A Wire row an insertion takes: the entity's canonical name and each
-/// field's name and value. A nullable field it omits is inserted null.
+/// A whole object an insertion or a replacement takes: its entity's
+/// canonical name and each field's name and value. A nullable field it
+/// omits is written null.
 #[derive(Debug, Clone)]
-pub struct WireRow {
+pub struct WireObjectInput {
     entity: String,
-    fields: Vec<(String, WireInput)>,
+    fields: WireInputs,
 }
 
-impl WireRow {
-    /// This row with `value` stated for the field named `field`.
+impl WireObjectInput {
+    /// This object with `value` stated for the field named `field`, as
+    /// [`WireInputs::set`] states it.
     #[must_use]
-    pub fn set(mut self, field: impl Into<String>, value: impl Into<WireInput>) -> Self {
-        set(&mut self.fields, field.into(), value.into());
-        self
+    pub fn set(self, field: impl Into<String>, value: impl Into<WireFieldInput>) -> Self {
+        Self {
+            fields: self.fields.set(field, value),
+            ..self
+        }
+    }
+
+    /// This object with each field of `fields` stated as
+    /// [`set`](Self::set) states it.
+    #[must_use]
+    pub fn set_all(self, fields: WireInputs) -> Self {
+        Self {
+            fields: self.fields.set_all(fields),
+            ..self
+        }
     }
 }
 
 impl Wire {
-    /// A row of the entity of the canonical name `entity`, stating no field
-    /// yet.
+    /// An object of the entity of the canonical name `entity`, stating no
+    /// field yet.
     #[must_use]
-    pub fn row(entity: impl Into<String>) -> WireRow {
-        WireRow {
+    pub fn object(entity: impl Into<String>) -> WireObjectInput {
+        WireObjectInput {
             entity: entity.into(),
-            fields: Vec::new(),
+            fields: WireInputs::default(),
         }
     }
 
-    /// A value object's fields, stating none yet, which a row or another
-    /// value object states for a field of its own.
+    /// A value object's fields, stating none yet, which an object or
+    /// another value object states for a field of its own.
     #[must_use]
     pub fn value_object() -> WireValueObjectInput {
         WireValueObjectInput::default()
     }
 }
 
-/// What `insert` takes: a struct, or a [`WireRow`].
+/// What `insert` takes: a struct, or a [`WireObjectInput`].
 pub trait InsertPayload: sealed::InsertPayload + Send {
     /// The representation of the object the insertion answers.
     type Target: Representation;
 
     /// The state the insertion starts in: [`NeedsValidFrom`] for a struct
     /// of a bitemporal entity, and [`Ready`] for any other struct and for a
-    /// Wire row, whose window is judged when it is awaited.
+    /// Wire object input, whose window is judged when it is awaited.
     type Start;
 
     #[doc(hidden)]
@@ -240,9 +234,9 @@ impl<T: ConcreteEntity> InsertPayload for T {
     }
 }
 
-impl sealed::InsertPayload for WireRow {}
+impl sealed::InsertPayload for WireObjectInput {}
 
-impl InsertPayload for WireRow {
+impl InsertPayload for WireObjectInput {
     type Target = Wire;
     type Start = Ready;
 
@@ -409,8 +403,8 @@ impl<R: Representation, S> StatedTarget<R, S> {
         Edit::new(self.license(), assign)
     }
 
-    /// A replacement of the object by `row`, a struct or a [`WireRow`] of
-    /// its entity, which states its whole writable state.
+    /// A replacement of the object by `row`, a struct or a
+    /// [`WireObjectInput`] of its entity, which states its whole writable state.
     pub fn with<P: InsertPayload<Target = R> + 'static>(self, row: P) -> Replacement<R, S> {
         Replacement {
             license: self.license(),
@@ -647,7 +641,7 @@ where
     }
 }
 
-impl Insert<'_, WireRow, Ready> {
+impl Insert<'_, WireObjectInput, Ready> {
     /// The insertion opening the object's Valid Time at `instant`, which
     /// its entity must declare.
     pub fn valid_from(self, instant: Timestamp) -> Self {
@@ -833,7 +827,7 @@ pub struct NextKey<'t, T> {
 }
 
 impl TxnContext {
-    /// Inserts `payload`, a struct or a [`WireRow`], answering the inserted
+    /// Inserts `payload`, a struct or a [`WireObjectInput`], answering the inserted
     /// object. A bitemporal entity's struct is inserted once its Valid-Time
     /// start is given.
     pub fn insert<P: InsertPayload>(&self, payload: P) -> Insert<'_, P, P::Start> {

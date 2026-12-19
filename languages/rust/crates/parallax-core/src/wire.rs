@@ -36,55 +36,105 @@ pub enum Literal {
     String(String),
 }
 
-/// A value Wire input states for a field: a scalar, a list of values for
-/// a collection, or a value object's fields by name. The field the value
-/// is stated for judges it when the write is awaited.
+/// One field's value as a Wire write states it: a scalar, a list of values
+/// for a collection, or a value object's fields by name. The field the
+/// value is stated for judges it when the write is awaited.
 #[derive(Debug, Clone, PartialEq)]
-pub enum WireInput {
-    Value(Value),
-    List(Vec<WireInput>),
-    ValueObject(Vec<(String, WireInput)>),
+pub enum WireFieldInput {
+    Scalar(Value),
+    List(Vec<WireFieldInput>),
+    ValueObject(WireInputs),
 }
 
-impl From<Value> for WireInput {
-    fn from(value: Value) -> Self {
-        Self::Value(value)
+/// The fields one Wire write states, each by name with its value, in the
+/// order they were first stated and each name once.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WireInputs(Vec<(String, WireFieldInput)>);
+
+/// A value object's fields as a Wire write states them. A nullable field
+/// it omits holds no value, and a collection it omits is empty.
+pub type WireValueObjectInput = WireInputs;
+
+impl WireInputs {
+    /// These inputs with `value` stated for the field named `field`. A
+    /// field stated again keeps the place it was first stated and takes the
+    /// later value.
+    #[must_use]
+    pub fn set(mut self, field: impl Into<String>, value: impl Into<WireFieldInput>) -> Self {
+        let (field, value) = (field.into(), value.into());
+        match self.0.iter_mut().find(|(name, _)| *name == field) {
+            Some((_, stated)) => *stated = value,
+            None => self.0.push((field, value)),
+        }
+        self
+    }
+
+    /// These inputs with each field of `inputs` stated as [`set`](Self::set)
+    /// states it, in the order `inputs` holds them.
+    #[must_use]
+    pub fn set_all(self, inputs: WireInputs) -> Self {
+        inputs
+            .0
+            .into_iter()
+            .fold(self, |merged, (field, value)| merged.set(field, value))
+    }
+
+    /// Each stated field's name, in stated order.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// Each stated field's name and value, in stated order.
+    pub(crate) fn into_fields(self) -> impl Iterator<Item = (String, WireFieldInput)> {
+        self.0.into_iter()
     }
 }
 
-macro_rules! wire_inputs_from {
+impl From<WireInputs> for WireFieldInput {
+    fn from(value_object: WireInputs) -> Self {
+        Self::ValueObject(value_object)
+    }
+}
+
+impl From<Value> for WireFieldInput {
+    fn from(value: Value) -> Self {
+        Self::Scalar(value)
+    }
+}
+
+macro_rules! wire_field_inputs_from {
     ($($from:ty),* $(,)?) => {
         $(
-            impl From<$from> for WireInput {
+            impl From<$from> for WireFieldInput {
                 fn from(value: $from) -> Self {
-                    Self::Value(value.into())
+                    Self::Scalar(value.into())
                 }
             }
         )*
     };
 }
 
-wire_inputs_from! {
+wire_field_inputs_from! {
     bool, i32, i64, f32, f64, crate::value::Numeric, String, &str, &[u8],
     Date, Time, Timestamp, crate::value::Uuid,
 }
 
-impl<T: Into<WireInput>> From<Vec<T>> for WireInput {
+impl<T: Into<WireFieldInput>> From<Vec<T>> for WireFieldInput {
     fn from(values: Vec<T>) -> Self {
         Self::List(values.into_iter().map(Into::into).collect())
     }
 }
 
-impl<T: Into<WireInput>, const N: usize> From<[T; N]> for WireInput {
+impl<T: Into<WireFieldInput>, const N: usize> From<[T; N]> for WireFieldInput {
     fn from(values: [T; N]) -> Self {
         Self::List(values.into_iter().map(Into::into).collect())
     }
 }
 
 /// `None` states no value, as [`Value::Null`] does.
-impl<T: Into<WireInput>> From<Option<T>> for WireInput {
+impl<T: Into<WireFieldInput>> From<Option<T>> for WireFieldInput {
     fn from(value: Option<T>) -> Self {
-        value.map_or(Self::Value(Value::Null), Into::into)
+        value.map_or(Self::Scalar(Value::Null), Into::into)
     }
 }
 

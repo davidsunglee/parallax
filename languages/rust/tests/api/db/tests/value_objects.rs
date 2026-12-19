@@ -197,7 +197,7 @@ async fn a_typed_struct_round_trips_its_value_objects_and_collections() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn wire_reads_a_value_object_field_with_no_value_as_absent_and_a_list_as_present() {
+async fn wire_reads_a_value_object_with_no_value_as_none_and_omits_its_fields_with_no_value() {
     let database = database().await;
     let db = scope(&database).await;
     db.transact(async |tx| tx.insert(ada()).await.map(drop))
@@ -215,9 +215,10 @@ async fn wire_reads_a_value_object_field_with_no_value_as_absent_and_a_list_as_p
         .await
         .unwrap();
     let wire = node.to_wire();
-    let Some(WireField::ValueObject(billing)) = wire.field("billing") else {
+    let Some(WireField::ValueObject(Some(billing))) = wire.field("billing") else {
         panic!("{wire:?}")
     };
+    assert_eq!(wire.get("billing"), None);
     assert_eq!(billing.get("city"), Some(&Value::from("Oslo")));
     assert_eq!(
         billing.get("fee"),
@@ -244,10 +245,17 @@ async fn wire_reads_a_value_object_field_with_no_value_as_absent_and_a_list_as_p
         (
             2,
             false,
-            r#"[{"kind": Value(String("home")), "number": Value(String("555-0100"))}, {"number": Value(String("555-0101"))}]"#.to_owned()
+            r#"[{"kind": Scalar(String("home")), "number": Scalar(String("555-0100"))}, {"number": Scalar(String("555-0101"))}]"#.to_owned()
         )
     );
-    assert_eq!(wire.get("shipping"), Some(&Value::Null));
+    assert_eq!(
+        (wire.field("shipping"), wire.get("shipping")),
+        (Some(WireField::ValueObject(None)), None)
+    );
+    let Some(WireField::ValueObjects(previous)) = wire.field("previous") else {
+        panic!("{wire:?}")
+    };
+    assert_eq!(previous.get(0).unwrap().field("geo"), None);
     assert_eq!(
         wire.field("tags"),
         Some(WireField::Scalars(&[
@@ -305,7 +313,7 @@ async fn wire_input_states_value_objects_by_name_and_omits_what_holds_no_value()
     let phone = |number: &str| Wire::value_object().set("number", number);
     db.transact(async |tx| {
         tx.insert(
-            Wire::row("Customer")
+            Wire::object("Customer")
                 .set("id", 2_i64)
                 .set("name", "Grace")
                 .set("tags", ["navy"])
@@ -345,7 +353,11 @@ async fn malformed_wire_input_is_refused_before_any_statement() {
     let database = database().await;
     log_writes(&database, "px.customers").await;
     let db = scope(&database).await;
-    let row = || Wire::row("Customer").set("id", 3_i64).set("name", "Linus");
+    let row = || {
+        Wire::object("Customer")
+            .set("id", 3_i64)
+            .set("name", "Linus")
+    };
     let billing = || Wire::value_object().set("street", "s").set("city", "c");
     let refusals = [
         (

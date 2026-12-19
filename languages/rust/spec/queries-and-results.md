@@ -361,13 +361,15 @@ takes. A query document's `includes` plan what a Typed query's `.include(..)`
 plans. A Typed node projects to its Wire value with `to_wire()`
 ([Declarations](declarations.md#json)), which a `WireObject` holds: `get`
 reads an attribute, and `field` and `iter` also reach the included
-relationships, as `WireField::Value`, `ToOne` or `ToMany`. A scalar
+relationships, as `WireField::Scalar`, `ToOne` or `ToMany`. A scalar
 collection is a `WireField::Scalars` slice, and a value object a
 `WireField::ValueObject` or, for many, `ValueObjects`: views borrowing the
 node, whose `get`, `field` and `iter` read the value object's fields as a
 `WireObject`'s do and agree with its serialized form, so a field with no
-value and a name the shape lacks both answer `None`. A nullable value object
-with no value is `WireField::Value(&Value::Null)`. An As-Of Axis's
+value and a name the shape lacks both answer `None`. A value object field is
+`WireField::ValueObject(None)` where a nullable one holds none, which `get`
+answers `None` for as it does for one with a value, and which serializes as
+null. An As-Of Axis's
 endpoint is a `WireField::TemporalBound`, a start always `At(instant)`, which
 `temporal_bound` reads and `get` does not; it serializes as its instant or
 `infinity`. A `Node<Wire>`'s `temporal_pin()` answers an `Option`, none for a

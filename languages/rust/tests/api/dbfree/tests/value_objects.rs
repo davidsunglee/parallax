@@ -3,7 +3,10 @@
 #![recursion_limit = "256"]
 
 use parallax::prelude::*;
-use parallax::{BuildError, DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType};
+use parallax::{
+    BuildError, DomainModel, EntityIdentity, ModelIssues, Multiplicity, NeutralType, Value, Wire,
+    WireValueObjectInput,
+};
 use parallax_descriptor::{
     DriftError, LoadError, check_drift, from_json, from_yaml, to_json, to_yaml,
 };
@@ -671,5 +674,32 @@ fn formation_reports_a_cycle_longer_than_the_depth_limit() {
                 (0..40).map(at).collect()
             ),
         ]
+    );
+}
+
+#[test]
+fn wire_inputs_keep_a_field_s_first_place_and_its_last_value() {
+    let stated = Wire::value_object()
+        .set("street", "s")
+        .set("city", "a")
+        .set_all(
+            Wire::value_object()
+                .set("phones", vec![Wire::value_object().set("number", "1")])
+                .set("street", "t"),
+        )
+        .set("city", None::<WireValueObjectInput>);
+    assert_eq!(
+        stated,
+        Wire::value_object()
+            .set("street", "t")
+            .set("city", Value::Null)
+            .set("phones", [Wire::value_object().set("number", "1")])
+    );
+    assert_ne!(
+        stated,
+        Wire::value_object()
+            .set("city", Value::Null)
+            .set("street", "t")
+            .set("phones", [Wire::value_object().set("number", "1")])
     );
 }

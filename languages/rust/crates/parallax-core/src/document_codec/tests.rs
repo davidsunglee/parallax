@@ -6,7 +6,7 @@ use crate::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
     FieldShape, Multiplicity, NestedValueObjectOccurrence, NeutralType, Numeric,
     PrimaryKeyGeneration, ValueObjectAttributeDeclaration, ValueObjectDeclaration,
-    ValueObjectOccurrence, ValueObjectSource, WireInput, form_model,
+    ValueObjectOccurrence, ValueObjectSource, WireFieldInput, WireInputs, form_model,
 };
 
 fn leaf(
@@ -361,19 +361,20 @@ fn refused(path: &[PathStep], kind: RefusalKind) -> Refusal {
 }
 
 /// Wire input as preparation judges it: its names, then its values.
-fn wire(shape: &FieldShape, input: WireInput) -> Result<FieldValue, Refusal> {
+fn wire(shape: &FieldShape, input: WireFieldInput) -> Result<FieldValue, Refusal> {
     shape.names(input).and_then(|placed| shape.authored(placed))
 }
 
 #[test]
 fn wire_input_is_judged_against_the_shape_names_before_values() {
     let model = model();
-    let address = |fields: Vec<(&str, WireInput)>| {
-        WireInput::ValueObject(
+    let address = |fields: Vec<(&str, WireFieldInput)>| {
+        WireFieldInput::ValueObject(
             fields
                 .into_iter()
-                .map(|(name, input)| (name.to_owned(), input))
-                .collect(),
+                .fold(WireInputs::default(), |inputs, (name, input)| {
+                    inputs.set(name, input)
+                }),
         )
     };
     assert_eq!(
@@ -422,7 +423,7 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
     assert_eq!(
         wire(
             shape(&model, TAGS),
-            vec![WireInput::from(1), Value::Null.into()].into()
+            vec![WireFieldInput::from(1), Value::Null.into()].into()
         ),
         Err(refused(
             &[PathStep::Index(1)],

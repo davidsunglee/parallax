@@ -7,8 +7,8 @@ error[E0599]: no method named `edit` found for struct `Wallet` in the current sc
 14 |         tx.amend(Wallet { id: 1, balance: 0 }.edit(|w| w.balance.set(5)))
    |                                               ^^^^ method not found in `Wallet`
 
-error[E0599]: no method named `edit` found for struct `WireRow` in the current scope
-  --> ui/an_amendment_takes_no_struct_or_row_no_read_produced.rs:16:55
+error[E0599]: no method named `edit` found for struct `WireObjectInput` in the current scope
+  --> ui/an_amendment_takes_no_struct_or_row_no_read_produced.rs:16:58
    |
-16 |         tx.amend(Wire::row("Wallet").set("id", 1_i64).edit(|row| row.set("balance", 5_i64)))
-   |                                                       ^^^^ method not found in `WireRow`
+16 |         tx.amend(Wire::object("Wallet").set("id", 1_i64).edit(|row| row.set("balance", 5_i64)))
+   |                                                          ^^^^ method not found in `WireObjectInput`
