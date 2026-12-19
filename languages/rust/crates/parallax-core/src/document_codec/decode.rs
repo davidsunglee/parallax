@@ -342,7 +342,8 @@ fn canonical(neutral_type: NeutralType, literal: Literal, stored: &str) -> Optio
         | Value::Date(_)
         | Value::Time(_)
         | Value::Timestamp(_)
-        | Value::Uuid(_) => super::encode::text(&value)
+        | Value::Uuid(_) => value
+            .wire_text()
             .is_some_and(|text| characters(stored).is_some_and(|stored| stored == text)),
     };
     spelled.then_some(value)

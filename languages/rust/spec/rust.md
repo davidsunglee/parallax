@@ -11,7 +11,7 @@ slice, including unclaimed features. For available signatures see the
   "unclaimed": [
     "m-api-conformance", "m-case-format", "m-conformance-adapter",
     "m-execution-authority", "m-execution-lifecycle", "m-model-evolution",
-    "m-predicate-write", "m-schema-delta", "m-wire"
+    "m-predicate-write", "m-schema-delta"
   ]
 }
 ```
@@ -183,7 +183,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-temporal-write` | `parallax_core::temporal_write` |
 | `m-unit-work` | `parallax_core::unit_work` |
 | `m-value-object` | `parallax_core::value_object` |
-| `m-wire` | `parallax_core` |
+| `m-wire` | `parallax_core::wire` |
 | `m-write-payload` | `parallax_core::write_payload` |
 
 The second table declares only the edges no module tag carries. A scope the
@@ -209,7 +209,7 @@ declares.
 | `parallax_core::database_binding` | `parallax_core::value` |
 | `parallax_core::db_error` | (none) |
 | `parallax_core::dialect` | (none) |
-| `parallax_core::document_codec` | (none) |
+| `parallax_core::document_codec` | `parallax_core` |
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
 | `parallax_core::formation` | (none) |
@@ -217,20 +217,21 @@ declares.
 | `parallax_core::inheritance` | `parallax_core`, `parallax_core::value` |
 | `parallax_core::model` | `parallax_core` |
 | `parallax_core::navigate` | `parallax_core::model`, `parallax_core::object_query` |
-| `parallax_core::object_query` | (none) |
+| `parallax_core::object_query` | `parallax_core` |
 | `parallax_core::pk_gen` | `parallax_core::value` |
 | `parallax_core::planned_step` | `parallax_core` |
-| `parallax_core::predicate` | `parallax_core::value` |
+| `parallax_core::predicate` | `parallax_core`, `parallax_core::value` |
 | `parallax_core::read_delivery` | `parallax_core::database_binding`, `parallax_core::model`, `parallax_core::value` |
-| `parallax_core::read_planning` | `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
+| `parallax_core::read_planning` | `parallax_core`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
 | `parallax_core::relationship` | (none) |
-| `parallax_core::sql` | `parallax_core::temporal_read`, `parallax_core::value` |
+| `parallax_core::sql` | `parallax_core`, `parallax_core::temporal_read`, `parallax_core::value` |
 | `parallax_core::storage_layout` | `parallax_core::value` |
-| `parallax_core::temporal_read` | `parallax_core`, `parallax_core::value` |
+| `parallax_core::temporal_read` | `parallax_core`, `parallax_core::value`, `parallax_core::wire` |
 | `parallax_core::temporal_write` | `parallax_core` |
 | `parallax_core::unit_work` | `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::value` |
 | `parallax_core::value` | (none) |
 | `parallax_core::value_object` | `parallax_core` |
+| `parallax_core::wire` | (none) |
 | `parallax_core::write_payload` | `parallax_core`, `parallax_core::temporal_read` |
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
@@ -304,6 +305,7 @@ crate of its own.
 | `parallax_core::unit_work` | `parallax_core` | ordinary |
 | `parallax_core::value` | `parallax_core` | ordinary |
 | `parallax_core::value_object` | `parallax_core` | ordinary |
+| `parallax_core::wire` | `parallax_core` | ordinary |
 | `parallax_core::write_payload` | `parallax_core` | ordinary |
 
 - **Dependency-analysis tool.** Cargo. A scope declares its dependencies in its

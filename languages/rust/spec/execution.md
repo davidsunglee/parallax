@@ -308,9 +308,33 @@ tx.delete(&product).await?;
   `set("customerId", 5)` states an `i32`, which an `Int64` field refuses as
   `neutral-literal-type-mismatch`, and `f64::NAN`, or a numeric its
   declaration cannot hold, is `neutral-literal-out-of-space`. A `Value` holds
-  a value rather than a spelling, so no Wire value is
+  a value rather than a spelling, so no `Value` is
   `neutral-literal-noncanonical`, and a numeric stated at a smaller scale is
   the same value at its declared one.
+- A change document, the object of field names and values a serving request
+  writes, deserializes into `WireInputs` behind the `serde` feature, from any
+  serde format, and `set_all` states it:
+
+  ```rust
+  let fields: WireInputs = serde_json::from_str(text)?;
+  let product = tx.insert(Wire::object("sales.Product").set_all(fields)).await?;
+  ```
+
+  A document that is not an object, or that names a field twice in one
+  object at any depth, fails as the deserializer's own error, with no
+  Parallax code. A null states no value, as `Value::Null` does, and an
+  omitted name states nothing. Arrays and objects are lists and value
+  objects as the builders state them. A string, number or boolean is kept
+  as written, a number as precisely as the format hands it over, as a
+  [query document's](declarations.md#json) is, and an object
+  stating a number by the marker reads as that number, as a binding
+  document's does. The field it is stated for decodes it when the write is
+  awaited, as core [decodes Wire](../../../core/spec/m-wire.md#operations-and-failures):
+  a literal its type cannot denote is `neutral-literal-type-mismatch`, one
+  denoting no value of it `neutral-literal-out-of-space`, and one spelling a
+  value other than canonically, such as `"1.5"` at a `numeric(10,2)` field
+  or an uppercase uuid, `neutral-literal-noncanonical`. A query document's
+  literals are refused alike when the query is read.
 - A field the entity lacks is refused as `write-name-undeclared`, an
   amendment of a key or read-only field as `write-attribute-not-assignable`,
   and a required field omitted or set to `Value::Null` as

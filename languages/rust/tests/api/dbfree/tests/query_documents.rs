@@ -308,7 +308,7 @@ fn a_narrowing_and_a_temporal_selection_read_into_the_query() {
     for (document, selections) in [
         (
             r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOfRange": { "start": "2024-01-01T00:00:00Z", "end": "2025-01-01T00:00:00Z" } } } }"#,
-            r#"temporal: TemporalSelections { valid: Some(Range(Serialized(String("2024-01-01T00:00:00Z")), Serialized(String("2025-01-01T00:00:00Z")))), tx: None }"#,
+            r#"temporal: TemporalSelections { valid: Some(Range(Literal(String("2024-01-01T00:00:00Z")), Literal(String("2025-01-01T00:00:00Z")))), tx: None }"#,
         ),
         (
             r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "valid-time": { "asOf": "latest" }, "transaction-time": { "history": {} } }, "narrowTo": ["Price"] }"#,
@@ -316,7 +316,7 @@ fn a_narrowing_and_a_temporal_selection_read_into_the_query() {
         ),
         (
             r#"{ "target": "Price", "predicate": { "true": {} }, "temporal": { "transaction-time": { "asOf": "2024-06-01T00:00:00Z" } } }"#,
-            r#"temporal: TemporalSelections { valid: None, tx: Some(AsOf(Serialized(String("2024-06-01T00:00:00Z")))) }"#,
+            r#"temporal: TemporalSelections { valid: None, tx: Some(AsOf(Literal(String("2024-06-01T00:00:00Z")))) }"#,
         ),
     ] {
         let query = read(document).unwrap_or_else(|error| panic!("{document}: {error}"));

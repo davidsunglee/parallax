@@ -527,6 +527,7 @@ impl core::marker::UnsafeUnpin for parallax_core::Literal
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Literal
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Literal
 pub enum parallax_core::LiteralRefusal
+pub parallax_core::LiteralRefusal::Noncanonical
 pub parallax_core::LiteralRefusal::OutOfSpace
 pub parallax_core::LiteralRefusal::TypeMismatch
 impl parallax_core::LiteralRefusal
@@ -725,25 +726,6 @@ impl core::marker::Unpin for parallax_core::NullPlacement
 impl core::marker::UnsafeUnpin for parallax_core::NullPlacement
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NullPlacement
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NullPlacement
-pub enum parallax_core::Operand
-pub parallax_core::Operand::Managed(parallax_core::Value)
-pub parallax_core::Operand::Serialized(parallax_core::Literal)
-impl core::clone::Clone for parallax_core::Operand
-pub fn parallax_core::Operand::clone(&self) -> Self
-impl core::cmp::PartialEq for parallax_core::Operand
-pub fn parallax_core::Operand::eq(&self, &Self) -> bool
-impl core::fmt::Debug for parallax_core::Operand
-pub fn parallax_core::Operand::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for parallax_core::Operand
-impl core::marker::Forget for parallax_core::Operand
-impl core::marker::Freeze for parallax_core::Operand
-impl core::marker::Move for parallax_core::Operand
-impl core::marker::Send for parallax_core::Operand
-impl core::marker::Sync for parallax_core::Operand
-impl core::marker::Unpin for parallax_core::Operand
-impl core::marker::UnsafeUnpin for parallax_core::Operand
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Operand
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::Operand
 pub enum parallax_core::Origin
 pub parallax_core::Origin::Inserted(parallax_core::InsertionAuthority)
 pub parallax_core::Origin::ReadOnlyTxn
@@ -844,11 +826,11 @@ impl !core::panic::unwind_safe::UnwindSafe for parallax_core::PortError
 pub enum parallax_core::Predicate
 pub parallax_core::Predicate::And(alloc::vec::Vec<parallax_core::Predicate>)
 pub parallax_core::Predicate::Between
-pub parallax_core::Predicate::Between::lower: parallax_core::Operand
+pub parallax_core::Predicate::Between::lower: parallax_core::ScalarInput
 pub parallax_core::Predicate::Between::subject: parallax_core::Path
-pub parallax_core::Predicate::Between::upper: parallax_core::Operand
+pub parallax_core::Predicate::Between::upper: parallax_core::ScalarInput
 pub parallax_core::Predicate::Compare
-pub parallax_core::Predicate::Compare::operand: parallax_core::Operand
+pub parallax_core::Predicate::Compare::operand: parallax_core::ScalarInput
 pub parallax_core::Predicate::Compare::operator: parallax_core::Comparison
 pub parallax_core::Predicate::Compare::subject: parallax_core::Path
 pub parallax_core::Predicate::Constant(bool)
@@ -860,7 +842,7 @@ pub parallax_core::Predicate::Match::pattern: alloc::string::String
 pub parallax_core::Predicate::Match::subject: parallax_core::Path
 pub parallax_core::Predicate::Membership
 pub parallax_core::Predicate::Membership::negated: bool
-pub parallax_core::Predicate::Membership::operands: alloc::vec::Vec<parallax_core::Operand>
+pub parallax_core::Predicate::Membership::operands: alloc::vec::Vec<parallax_core::ScalarInput>
 pub parallax_core::Predicate::Membership::subject: parallax_core::Path
 pub parallax_core::Predicate::Narrow
 pub parallax_core::Predicate::Narrow::operand: alloc::boxed::Box<parallax_core::Predicate>
@@ -1026,6 +1008,29 @@ impl<'r> core::marker::Unpin for parallax_core::RowValue<'r>
 impl<'r> core::marker::UnsafeUnpin for parallax_core::RowValue<'r>
 impl<'r> core::panic::unwind_safe::RefUnwindSafe for parallax_core::RowValue<'r>
 impl<'r> core::panic::unwind_safe::UnwindSafe for parallax_core::RowValue<'r>
+pub enum parallax_core::ScalarInput
+pub parallax_core::ScalarInput::Literal(parallax_core::Literal)
+pub parallax_core::ScalarInput::Value(parallax_core::Value)
+impl parallax_core::ScalarInput
+pub fn parallax_core::ScalarInput::admitted_as(self, parallax_core::NeutralType) -> core::result::Result<parallax_core::Value, parallax_core::LiteralRefusal>
+impl core::clone::Clone for parallax_core::ScalarInput
+pub fn parallax_core::ScalarInput::clone(&self) -> Self
+impl core::cmp::PartialEq for parallax_core::ScalarInput
+pub fn parallax_core::ScalarInput::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_core::ScalarInput> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::ScalarInput) -> Self
+impl core::fmt::Debug for parallax_core::ScalarInput
+pub fn parallax_core::ScalarInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_core::ScalarInput
+impl core::marker::Forget for parallax_core::ScalarInput
+impl core::marker::Freeze for parallax_core::ScalarInput
+impl core::marker::Move for parallax_core::ScalarInput
+impl core::marker::Send for parallax_core::ScalarInput
+impl core::marker::Sync for parallax_core::ScalarInput
+impl core::marker::Unpin for parallax_core::ScalarInput
+impl core::marker::UnsafeUnpin for parallax_core::ScalarInput
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::ScalarInput
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::ScalarInput
 pub enum parallax_core::SortDirection
 pub parallax_core::SortDirection::Ascending
 pub parallax_core::SortDirection::Descending
@@ -1404,7 +1409,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::Value
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::Value
 pub enum parallax_core::WireFieldInput
 pub parallax_core::WireFieldInput::List(alloc::vec::Vec<parallax_core::WireFieldInput>)
-pub parallax_core::WireFieldInput::Scalar(parallax_core::Value)
+pub parallax_core::WireFieldInput::Scalar(parallax_core::ScalarInput)
 pub parallax_core::WireFieldInput::ValueObject(parallax_core::WireInputs)
 impl core::clone::Clone for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::clone(&self) -> Self
@@ -1430,6 +1435,8 @@ impl core::convert::From<parallax_core::Date> for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::from(parallax_core::Date) -> Self
 impl core::convert::From<parallax_core::Numeric> for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::from(parallax_core::Numeric) -> Self
+impl core::convert::From<parallax_core::ScalarInput> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::from(parallax_core::ScalarInput) -> Self
 impl core::convert::From<parallax_core::Time> for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::from(parallax_core::Time) -> Self
 impl core::convert::From<parallax_core::Timestamp> for parallax_core::WireFieldInput
@@ -1443,6 +1450,8 @@ pub fn parallax_core::WireFieldInput::from(parallax_core::WireInputs) -> Self
 impl core::fmt::Debug for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_core::WireFieldInput
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::WireFieldInput
+pub fn parallax_core::WireFieldInput::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl<T: core::convert::Into<parallax_core::WireFieldInput>, const N: usize> core::convert::From<[T; N]> for parallax_core::WireFieldInput
 pub fn parallax_core::WireFieldInput::from([T; N]) -> Self
 impl<T: core::convert::Into<parallax_core::WireFieldInput>> core::convert::From<alloc::vec::Vec<T>> for parallax_core::WireFieldInput
@@ -2994,7 +3003,7 @@ pub parallax_core::ObjectQuery::limit: core::option::Option<u64>
 pub parallax_core::ObjectQuery::narrow_to: core::option::Option<parallax_core::SubtypeSelection>
 pub parallax_core::ObjectQuery::order_by: alloc::vec::Vec<parallax_core::SortKey>
 pub parallax_core::ObjectQuery::predicate: parallax_core::Predicate
-pub parallax_core::ObjectQuery::temporal: parallax_core::TemporalSelections<parallax_core::Operand>
+pub parallax_core::ObjectQuery::temporal: parallax_core::TemporalSelections<parallax_core::ScalarInput>
 impl parallax_core::ObjectQuery
 pub fn parallax_core::ObjectQuery::filtered(parallax_core::Predicate) -> Self
 impl core::clone::Clone for parallax_core::ObjectQuery
@@ -4169,6 +4178,8 @@ pub fn parallax_core::WireInputs::default() -> Self
 impl core::fmt::Debug for parallax_core::WireInputs
 pub fn parallax_core::WireInputs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for parallax_core::WireInputs
+impl<'de> serde_core::de::Deserialize<'de> for parallax_core::WireInputs
+pub fn parallax_core::WireInputs::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for parallax_core::WireInputs
 impl core::marker::Freeze for parallax_core::WireInputs
 impl core::marker::Move for parallax_core::WireInputs

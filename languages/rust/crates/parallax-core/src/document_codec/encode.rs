@@ -2,13 +2,12 @@
 //! undeclared keys after its fields, and every leaf in its canonical Wire
 //! spelling.
 
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use super::{Document, FieldValue, UndeclaredKeys};
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::Value;
-use crate::wire::{hex, write_float};
+use crate::wire::write_float;
 
 /// The JSON text a structured column holding `value` of the field `shape`
 /// describes stores, or none for SQL NULL, which a field with no value
@@ -114,7 +113,7 @@ fn write_object<'v>(
 /// A leaf's canonical Wire spelling: a string for a type spelled as one,
 /// else a JSON boolean or number, or a null for no value.
 fn write_leaf(value: &Value, text: &mut String) {
-    match self::text(value) {
+    match value.wire_text() {
         Some(spelled) => write_string(&spelled, text),
         None => write_unquoted(value, text),
     }
@@ -134,26 +133,6 @@ fn write_unquoted(value: &Value, text: &mut String) {
 
 fn write_display(value: &impl std::fmt::Display, text: &mut String) {
     let _ = write!(text, "{value}");
-}
-
-/// The canonical Wire text of a value its type spells as a string, which
-/// a stored leaf is compared with; none for a type spelled otherwise.
-pub(super) fn text(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::String(string) => Some(Cow::Borrowed(string)),
-        Value::Numeric(numeric) => Some(Cow::Owned(numeric.to_string())),
-        Value::Bytes(bytes) => Some(Cow::Owned(hex(bytes))),
-        Value::Date(date) => Some(Cow::Owned(date.to_string())),
-        Value::Time(time) => Some(Cow::Owned(time.to_string())),
-        Value::Timestamp(timestamp) => Some(Cow::Owned(timestamp.to_string())),
-        Value::Uuid(uuid) => Some(Cow::Owned(uuid.to_string())),
-        Value::Null
-        | Value::Boolean(_)
-        | Value::Int32(_)
-        | Value::Int64(_)
-        | Value::Float32(_)
-        | Value::Float64(_) => None,
-    }
 }
 
 /// `string` as a JSON string, escaping what JSON requires.

@@ -18,8 +18,8 @@ use crate::object_query::{
     FieldSortKey, IncludePath, ObjectQuery, TemporalSelection, TemporalSelections, cap, ordering,
 };
 use crate::predicate::{
-    Comparison, JoinedPredicate, Operand, OperandValue, Path, Predicate, PredicateScope,
-    PredicateShape, Resolution,
+    Comparison, JoinedPredicate, OperandValue, Path, Predicate, PredicateScope, PredicateShape,
+    Resolution,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::row::FetchedCell;
@@ -28,6 +28,7 @@ use crate::temporal_read::{
     axis_fields,
 };
 use crate::value::{Timestamp, Value};
+use crate::wire::ScalarInput;
 
 /// An object query over one entity, resolved: its include tree, the
 /// fetches that fill it, and the values its root statement binds apart from
@@ -280,12 +281,12 @@ impl ReadPlan {
             .map(|(field, value)| Predicate::Compare {
                 operator: Comparison::Eq,
                 subject: Path::named(entity.field(field).name()),
-                operand: Operand::Managed(value.clone()),
+                operand: ScalarInput::Value(value.clone()),
             })
             .collect();
         let temporal = TemporalSelections {
             valid: valid_from.map(|instant| {
-                TemporalSelection::AsOf(Operand::Managed(Value::Timestamp(instant)))
+                TemporalSelection::AsOf(ScalarInput::Value(Value::Timestamp(instant)))
             }),
             tx: (entity.temporality() != Temporality::Nontemporal)
                 .then_some(TemporalSelection::Latest),
@@ -320,13 +321,13 @@ impl ReadPlan {
         let compared = |operator, field, value: Value| Predicate::Compare {
             operator,
             subject: path(field),
-            operand: Operand::Managed(value),
+            operand: ScalarInput::Value(value),
         };
         let key_path = || Path::named(entity.primary_key().name());
         let keyed = |key: &ModelObjectKey| Predicate::Compare {
             operator: Comparison::Eq,
             subject: key_path(),
-            operand: Operand::Managed(key.values()[0].clone()),
+            operand: ScalarInput::Value(key.values()[0].clone()),
         };
         let valid = axis_fields(entity).find(|axis| axis.dimension == TemporalDimension::ValidTime);
         // Each alternative a junction parenthesized, as only a group renders.
@@ -359,7 +360,7 @@ impl ReadPlan {
                     subject: key_path(),
                     operands: terms
                         .iter()
-                        .map(|term| Operand::Managed(term.key.values()[0].clone()))
+                        .map(|term| ScalarInput::Value(term.key.values()[0].clone()))
                         .collect(),
                     negated: false,
                 },

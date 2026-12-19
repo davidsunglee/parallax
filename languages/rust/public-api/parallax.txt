@@ -42,6 +42,9 @@ pub use parallax::InvalidRoot
 pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
+pub use parallax::Literal
+pub use parallax::LiteralNumber
+pub use parallax::LiteralRefusal
 pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
@@ -63,6 +66,7 @@ pub use parallax::RelationshipOrderMetadata
 pub use parallax::ResolvedSequence
 pub use parallax::ResolvedTable
 pub use parallax::RetryPolicy
+pub use parallax::ScalarInput
 pub use parallax::SequenceRelocated
 pub use parallax::SortDirection
 pub use parallax::StorageLayout

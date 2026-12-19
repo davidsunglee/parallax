@@ -1,7 +1,8 @@
 use super::{
     Document, FieldValue, Finding, FindingKind, PathStep, Refusal, RefusalKind, Rejected, same_json,
 };
-use crate::value::{Inadmissible, Value};
+use crate::value::Value;
+use crate::wire::LiteralRefusal;
 use crate::{
     AttributeDeclaration, DomainModel, EntityDeclaration, EntityIdentity, FieldPosition,
     FieldShape, Multiplicity, NestedValueObjectOccurrence, NeutralType, Numeric,
@@ -439,7 +440,7 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
         ),
         Err(refused(
             &[field("floor")],
-            RefusalKind::Inadmissible(NeutralType::Int32, Inadmissible::TypeMismatch)
+            RefusalKind::Inadmissible(NeutralType::Int32, LiteralRefusal::TypeMismatch)
         ))
     );
     assert_eq!(
@@ -449,7 +450,7 @@ fn wire_input_is_judged_against_the_shape_names_before_values() {
         ),
         Err(refused(
             &[field("floor")],
-            RefusalKind::Inadmissible(NeutralType::Int32, Inadmissible::TypeMismatch)
+            RefusalKind::Inadmissible(NeutralType::Int32, LiteralRefusal::TypeMismatch)
         ))
     );
 }
@@ -482,7 +483,7 @@ fn a_typed_value_is_admitted_leaf_by_leaf() {
         shape(&model, ADDRESS).admitted(tags(f64::NAN)),
         Err(refused(
             &[field("geo"), field("lat")],
-            RefusalKind::Inadmissible(NeutralType::Float64, Inadmissible::OutOfSpace)
+            RefusalKind::Inadmissible(NeutralType::Float64, LiteralRefusal::OutOfSpace)
         ))
     );
 }

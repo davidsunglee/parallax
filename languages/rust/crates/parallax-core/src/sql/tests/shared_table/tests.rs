@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, Path, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::sql::tests::{
     IN_STORE, ONLINE, PAYMENT, billing, narrowed, path, presence, quantified, rendered, selecting,
@@ -21,6 +21,7 @@ use crate::sql::tests::{
 };
 use crate::sql::{ReadLock, StatementCache, StatementShape};
 use crate::value::{NeutralType, Value};
+use crate::wire::ScalarInput;
 
 fn family_read(entity: &EntityIdentity) -> (String, Vec<Bind>) {
     let model = billing();
@@ -306,7 +307,7 @@ fn a_quantifier_over_a_shared_table_binds_each_narrowing_s_operand_before_its_ta
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
         subject: Path::field("bark"),
-        operand: Operand::Managed(Value::Int32(3)),
+        operand: ScalarInput::Value(Value::Int32(3)),
     };
     assert_eq!(
         render(quantified(
@@ -471,7 +472,7 @@ fn an_attribute_a_narrowing_does_not_cover_is_outside_its_scope_however_it_is_sp
     let barks = |subject| Predicate::Compare {
         operator: Comparison::GreaterThan,
         subject,
-        operand: Operand::Managed(Value::Int32(3)),
+        operand: ScalarInput::Value(Value::Int32(3)),
     };
     assert_eq!(
         refusal(&model, &ANIMAL, cats_where(barks(path("Dog.bark")))),
@@ -522,7 +523,7 @@ fn a_relationship_reaching_a_dormant_position_keeps_its_absent_candidate_answers
     let bird_id = |subject| Predicate::Compare {
         operator: Comparison::Eq,
         subject: path(subject),
-        operand: Operand::Managed(Value::Int64(1)),
+        operand: ScalarInput::Value(Value::Int64(1)),
     };
     let cases = [
         (quantified(Quantifier::Any, "Owner.birds", None), "1 = 0"),
@@ -561,7 +562,7 @@ fn a_relationship_reaching_a_dormant_position_keeps_its_absent_candidate_answers
     let owner_id = |value| Predicate::Compare {
         operator: Comparison::Eq,
         subject: path("Owner.id"),
-        operand: Operand::Managed(Value::Int64(value)),
+        operand: ScalarInput::Value(Value::Int64(value)),
     };
     for skipped in [
         quantified(
@@ -614,7 +615,7 @@ fn a_value_object_a_dormant_position_declares_resolves_without_a_mapping() {
     let color = |subject| Predicate::Compare {
         operator: Comparison::Eq,
         subject: path(subject),
-        operand: Operand::Managed(Value::String("red".to_owned())),
+        operand: ScalarInput::Value(Value::String("red".to_owned())),
     };
     let dormant = ReadPlan::new(
         model.entity(&BIRD).unwrap(),
@@ -645,7 +646,7 @@ fn a_narrowed_to_one_target_is_tested_at_its_join_or_inside_its_scalar_subquery(
     let bark = || Predicate::Compare {
         operator: Comparison::GreaterThan,
         subject: Path::field("bark"),
-        operand: Operand::Managed(Value::Int32(3)),
+        operand: ScalarInput::Value(Value::Int32(3)),
     };
     assert_eq!(
         kennel_condition(
@@ -730,7 +731,7 @@ fn a_presence_whose_condition_only_narrows_reads_the_related_row_s_tag() {
     let favorite_id = Predicate::Compare {
         operator: Comparison::Eq,
         subject: path("Owner.favorite.id"),
-        operand: Operand::Managed(Value::Int64(1)),
+        operand: ScalarInput::Value(Value::Int64(1)),
     };
     assert_eq!(
         kennel_condition(
@@ -758,6 +759,6 @@ fn bark_of(subject: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::GreaterThan,
         subject: path(subject),
-        operand: Operand::Managed(Value::Int32(3)),
+        operand: ScalarInput::Value(Value::Int32(3)),
     }
 }

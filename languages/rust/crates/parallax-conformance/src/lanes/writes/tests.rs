@@ -1,5 +1,5 @@
-use parallax::{DomainModel, Value, Version};
-use parallax_yaml_json::{JsonValue, parse_yaml};
+use parallax::{DomainModel, Value, Version, WireInputs};
+use parallax_yaml_json::{Integer, JsonValue, from_value, parse_yaml};
 
 use super::{Condition, Mutation, Write};
 
@@ -8,6 +8,11 @@ fn model() -> DomainModel {
         "entity:\n  name: Account\n  namespace: parallax.compatibility\n  table: account\n  attributes:\n    - { name: id, type: int64, primaryKey: true }\n    - { name: balance, type: 'numeric(18,2)' }\n    - { name: version, type: int32, optimisticLocking: true }\n",
     )
     .unwrap()
+}
+
+/// The change document `document` spells.
+fn document(document: &str) -> WireInputs {
+    from_value(&parse_yaml(document).unwrap()).unwrap()
 }
 
 fn parse(fields: &str) -> Result<Vec<Write>, String> {
@@ -42,16 +47,15 @@ fn an_observed_version_is_context_beside_the_row_and_no_field() {
     .unwrap();
 
     let observed: Vec<_> = writes.iter().map(|write| write.observed.clone()).collect();
-    assert_eq!(observed, [Some(Value::Int64(1)), Some(Value::Int64(4))]);
-    assert!(
-        writes
-            .iter()
-            .all(|write| write.row.len() == 1 && write.owes_a_read())
-    );
+    let version = |version: i64| Some(JsonValue::Integer(Integer::from(version)));
+    assert_eq!(observed, [version(1), version(4)]);
+    assert!(writes.iter().all(Write::owes_a_read));
+    assert_eq!(writes[0].fields, document("{ id: 1 }"));
+    assert_eq!(writes[0].assigned, WireInputs::default());
 }
 
 #[test]
-fn a_literal_no_field_holds_reaches_the_verb_as_written() {
+fn a_literal_reaches_the_verb_as_written() {
     let [write] = <[Write; 1]>::try_from(
         parse("{ mutation: amend, entity: parallax.compatibility.Account, row: { id: bad-key, owner: Ada }, ifVersion: 1 }")
             .unwrap(),
@@ -62,10 +66,8 @@ fn a_literal_no_field_holds_reaches_the_verb_as_written() {
         write.key_value(),
         Some(&Value::String("bad-key".to_owned()))
     );
-    assert_eq!(
-        write.row.last(),
-        Some(&("owner".to_owned(), Value::String("Ada".to_owned()).into()))
-    );
+    assert_eq!(write.fields, document("{ id: bad-key, owner: Ada }"));
+    assert_eq!(write.assigned, document("{ owner: Ada }"));
 }
 
 #[test]
@@ -75,7 +77,11 @@ fn a_row_naming_neither_mutation_nor_entity_opens_the_default_write_root() {
 
     assert_eq!(write.mutation, Mutation::Insert);
     assert_eq!(write.entity, "parallax.compatibility.Account");
-    assert_eq!(write.row.len(), 3);
+    assert_eq!(
+        write.fields,
+        document("{ id: 7, balance: '5.00', version: 1 }")
+    );
+    assert_eq!(write.key_value(), Some(&Value::Int64(7)));
 }
 
 #[test]

@@ -12,8 +12,8 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    IncludePath, IncludeSegment, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery,
-    Operand, Path, Predicate, Quantifier, SortDirection, SortKey, SubtypeSelection,
+    IncludePath, IncludeSegment, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Path,
+    Predicate, Quantifier, ScalarInput, SortDirection, SortKey, SubtypeSelection,
     TemporalSelections, Value, is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
@@ -158,7 +158,7 @@ impl<'de> Deserialize<'de> for Selection {
 
 /// A `temporal` clause: one Temporal Selection for each dimension it names,
 /// of which it names at least one.
-struct Temporal(TemporalSelections<Operand>);
+struct Temporal(TemporalSelections<ScalarInput>);
 
 impl<'de> Deserialize<'de> for Temporal {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -190,7 +190,7 @@ struct Dimensions {
 /// One dimension's Temporal Selection: a mapping of one key, `asOf`,
 /// `asOfRange` or `history`, to its body. Its instants stay literals, which
 /// the read decodes as Timestamps.
-struct TemporalSelection(parallax_core::TemporalSelection<Operand>);
+struct TemporalSelection(parallax_core::TemporalSelection<ScalarInput>);
 
 impl<'de> Deserialize<'de> for TemporalSelection {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -201,8 +201,8 @@ impl<'de> Deserialize<'de> for TemporalSelection {
 struct TemporalSelectionVisitor;
 
 /// An instant a selection names, as the document spells it.
-fn instant(spelled: String) -> Operand {
-    Operand::Serialized(Literal::String(spelled))
+fn instant(spelled: String) -> ScalarInput {
+    ScalarInput::Literal(Literal::String(spelled))
 }
 
 impl<'de> Visitor<'de> for TemporalSelectionVisitor {
@@ -372,15 +372,15 @@ impl<'de> Visitor<'de> for NodeVisitor {
                 Node(Predicate::Compare {
                     operator,
                     subject: subject(path),
-                    operand: Operand::Serialized(value),
+                    operand: ScalarInput::Literal(value),
                 })
             }
             NodeKind::Between => {
                 let Object(Range { path, lower, upper }) = node.next_value()?;
                 Node(Predicate::Between {
                     subject: subject(path),
-                    lower: Operand::Serialized(lower),
-                    upper: Operand::Serialized(upper),
+                    lower: ScalarInput::Literal(lower),
+                    upper: ScalarInput::Literal(upper),
                 })
             }
             NodeKind::NullCheck { is_null } => {
@@ -474,7 +474,7 @@ fn presence(negated: bool, Object(Related { path, condition }): Object<Related>)
 fn membership(negated: bool, Object(Membership { path, values }): Object<Membership>) -> Predicate {
     Predicate::Membership {
         subject: subject(path),
-        operands: values.into_iter().map(Operand::Serialized).collect(),
+        operands: values.into_iter().map(ScalarInput::Literal).collect(),
         negated,
     }
 }

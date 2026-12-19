@@ -5,10 +5,11 @@ use crate::model::{
 };
 use crate::object_query::ObjectQuery;
 use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Predicate, Quantifier};
+use crate::predicate::{Comparison, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::sql::tests::{binds, path, presence, quantified, sql, text};
 use crate::value::{NeutralType, Value};
+use crate::wire::ScalarInput;
 
 const CUSTOMER: EntityIdentity = EntityIdentity::new(Some("sales"), "Customer");
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -115,7 +116,7 @@ fn text_is(subject: &str, value: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
         subject: path(subject),
-        operand: Operand::Managed(Value::String(value.to_owned())),
+        operand: ScalarInput::Value(Value::String(value.to_owned())),
     }
 }
 
@@ -368,7 +369,7 @@ fn compared(operator: Comparison, subject: &str, value: Value) -> Predicate {
     Predicate::Compare {
         operator,
         subject: path(subject),
-        operand: Operand::Managed(value),
+        operand: ScalarInput::Value(value),
     }
 }
 
@@ -376,12 +377,12 @@ fn compared(operator: Comparison, subject: &str, value: Value) -> Predicate {
 fn every_operation_reads_its_field_through_the_hops_its_path_names() {
     let between = |subject: &str| Predicate::Between {
         subject: path(subject),
-        lower: Operand::Managed(Value::Int64(1)),
-        upper: Operand::Managed(Value::Int64(9)),
+        lower: ScalarInput::Value(Value::Int64(1)),
+        upper: ScalarInput::Value(Value::Int64(9)),
     };
     let named = |subject: &str| Predicate::Membership {
         subject: path(subject),
-        operands: vec![Operand::Managed(Value::String("Ada".to_owned()))],
+        operands: vec![ScalarInput::Value(Value::String("Ada".to_owned()))],
         negated: false,
     };
     let like = |subject: &str| Predicate::Match {

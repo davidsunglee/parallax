@@ -11,9 +11,9 @@ use crate::model::{
 use crate::object_key::ModelObjectKey;
 use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::is_endpoint;
-use crate::value::{ConversionError, Inadmissible, Value};
+use crate::value::{ConversionError, Value};
 use crate::version::Version;
-use crate::wire::{WireFieldInput, WireInputs};
+use crate::wire::{LiteralRefusal, ScalarInput, WireFieldInput, WireInputs};
 
 use super::{AuthoredPayload, StatedKey};
 
@@ -131,14 +131,15 @@ pub(super) fn assignments(
 /// states for the entity's one key field, judged as that field's value, so
 /// that a null key or one of another type names no object.
 pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<ModelObjectKey, Error> {
-    let (ingress, value) = match key {
-        StatedKey::Typed(value) => (Ingress::Typed, value),
-        StatedKey::Wire(value) => (Ingress::Wire, Ok(value)),
-    };
-    let mut value = Some(value);
+    let mut stated = Some(match key {
+        StatedKey::Typed(value) => StatedScalar::Typed(value),
+        StatedKey::Wire(value) => StatedScalar::Wire(ScalarInput::Value(value)),
+    });
     ModelObjectKey::read(entity, |field| {
-        let stated = value.take().unwrap_or(Ok(Value::Null));
-        judged_scalar(entity, ingress, entity.field(field), stated)
+        let stated = stated
+            .take()
+            .unwrap_or(StatedScalar::Wire(ScalarInput::Value(Value::Null)));
+        judged_scalar(entity, entity.field(field), stated)
     })
 }
 
@@ -315,15 +316,15 @@ fn judged(
     if let (Some(attribute), FieldForm::Scalar(neutral_type)) =
         (entity.attribute_at(field), shape.form())
     {
-        let (ingress, value) = match input {
-            None => (Ingress::Wire, Ok(Value::Null)),
+        let stated = match input {
+            None => StatedScalar::Wire(ScalarInput::Value(Value::Null)),
             Some(AuthoredInput::Typed(Ok(FieldValue::Scalar(value)))) => {
-                (Ingress::Typed, Ok(value))
+                StatedScalar::Typed(Ok(value))
             }
-            Some(AuthoredInput::Typed(Err(conversion))) => (Ingress::Typed, Err(conversion)),
-            Some(AuthoredInput::Wire(PositionedInput::Value(value))) => (Ingress::Wire, Ok(value)),
+            Some(AuthoredInput::Typed(Err(conversion))) => StatedScalar::Typed(Err(conversion)),
+            Some(AuthoredInput::Wire(PositionedInput::Scalar(input))) => StatedScalar::Wire(input),
             Some(other) => {
-                let kind = RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch);
+                let kind = RefusalKind::Inadmissible(*neutral_type, LiteralRefusal::TypeMismatch);
                 return Err(refused(
                     entity,
                     field,
@@ -332,7 +333,7 @@ fn judged(
                 ));
             }
         };
-        return judged_scalar(entity, ingress, attribute, value).map(FieldValue::Scalar);
+        return judged_scalar(entity, attribute, stated).map(FieldValue::Scalar);
     }
     let (ingress, judged) = match input {
         None => (Ingress::Wire, shape.omitted()),
@@ -385,8 +386,8 @@ fn refused(
             "write-name-undeclared",
             format!("the value object {place} of {entity} has no field {name}"),
         ),
-        RefusalKind::Inadmissible(neutral_type, inadmissible) => {
-            let (code, stated) = inadmissible_value(ingress, *inadmissible);
+        RefusalKind::Inadmissible(neutral_type, refusal) => {
+            let (code, stated) = inadmissible_value(ingress, *refusal);
             (
                 code,
                 format!(
@@ -399,33 +400,36 @@ fn refused(
     Error::new(ErrorKind::Usage, code, message)
 }
 
-/// The code of a value no type of its field admits, by the surface it
+/// The code of a value its field's type does not admit, by the surface it
 /// arrived through, and what the value stated is.
-fn inadmissible_value(
-    ingress: Ingress,
-    inadmissible: Inadmissible,
-) -> (&'static str, &'static str) {
-    match (ingress, inadmissible) {
-        (Ingress::Typed, _) => ("field-value-unstorable", "not one"),
-        (Ingress::Wire, Inadmissible::TypeMismatch) => {
-            ("neutral-literal-type-mismatch", "of another type")
-        }
-        (Ingress::Wire, Inadmissible::OutOfSpace) => (
-            "neutral-literal-out-of-space",
-            "outside that type's value space",
-        ),
+fn inadmissible_value(ingress: Ingress, refusal: LiteralRefusal) -> (&'static str, &'static str) {
+    let stated = match refusal {
+        LiteralRefusal::TypeMismatch => "of another type",
+        LiteralRefusal::OutOfSpace => "outside that type's value space",
+        LiteralRefusal::Noncanonical => "a noncanonical spelling of one",
+    };
+    match ingress {
+        Ingress::Typed => ("field-value-unstorable", "not one"),
+        Ingress::Wire => (refusal.code(), stated),
     }
 }
 
-/// The managed value a scalar field stores for `value`: null only where
-/// the field is nullable and not a key, which addresses its object
-/// whatever its declared nullability, otherwise a member of its type's
-/// value space, a float's zero positive.
+/// A scalar field's value as its author stated it: a Typed field's, or why
+/// Parallax cannot store the value it was given, or Wire input, which the
+/// field judges as core judges a serialized value.
+enum StatedScalar {
+    Typed(Result<Value, ConversionError>),
+    Wire(ScalarInput),
+}
+
+/// The managed value a scalar field stores for what its author stated:
+/// null only where the field is nullable and not a key, which addresses
+/// its object whatever its declared nullability, otherwise a member of its
+/// type's value space, a float's zero positive.
 fn judged_scalar(
     entity: EntityMetadata<'_>,
-    ingress: Ingress,
     attribute: AttributeMetadata<'_>,
-    value: Result<Value, ConversionError>,
+    stated: StatedScalar,
 ) -> Result<Value, Error> {
     let refused = |code, why: &dyn std::fmt::Display| {
         Error::new(
@@ -438,13 +442,19 @@ fn judged_scalar(
             ),
         )
     };
-    let value = value.map_err(|conversion| {
-        refused(
-            "field-value-unstorable",
-            &format_args!("is given a value Parallax cannot store: {conversion}"),
-        )
-    })?;
-    if value == Value::Null {
+    let (ingress, input) = match stated {
+        StatedScalar::Typed(value) => (
+            Ingress::Typed,
+            ScalarInput::Value(value.map_err(|conversion| {
+                refused(
+                    "field-value-unstorable",
+                    &format_args!("is given a value Parallax cannot store: {conversion}"),
+                )
+            })?),
+        ),
+        StatedScalar::Wire(input) => (Ingress::Wire, input),
+    };
+    if matches!(input, ScalarInput::Value(Value::Null)) {
         let admits_null = attribute.nullable() && !attribute.is_primary_key();
         return admits_null.then_some(Value::Null).ok_or_else(|| {
             refused(
@@ -454,8 +464,8 @@ fn judged_scalar(
         });
     }
     let neutral_type = attribute.neutral_type();
-    value.admitted_as(neutral_type).map_err(|inadmissible| {
-        let (code, stated) = inadmissible_value(ingress, inadmissible);
+    input.admitted_as(neutral_type).map_err(|refusal| {
+        let (code, stated) = inadmissible_value(ingress, refusal);
         refused(
             code,
             &format_args!("holds {neutral_type:?} values, and the value stated for it is {stated}"),

@@ -606,8 +606,8 @@ fn a_mapped_module_core_does_not_name_or_reach_fails() {
     );
     replace_once(
         &mut repository.page,
-        "| `m-wire` | `parallax_core` |",
-        "| `m-wire` | `parallax_core` |\n| `m-renamed` | `parallax_core` |",
+        "| `m-db-port` | `parallax_core` |",
+        "| `m-db-port` | `parallax_core` |\n| `m-renamed` | `parallax_core` |",
     );
 
     assert_eq!(

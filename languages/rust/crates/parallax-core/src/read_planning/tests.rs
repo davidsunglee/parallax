@@ -1,9 +1,10 @@
 use super::{Continuation, ReadPlan};
 use crate::error::Error;
 use crate::object_query::{IncludePath, ObjectQuery, SortKey};
-use crate::predicate::{Comparison, Operand, OperandValue, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, OperandValue, Path, Predicate, Quantifier};
 use crate::row::FetchedCell;
 use crate::value::{NeutralType, Value};
+use crate::wire::ScalarInput;
 use crate::wire::{Literal, LiteralNumber};
 use crate::{
     AttributeDeclaration, Cardinality, DomainModel, EntityDeclaration, EntityIdentity,
@@ -40,7 +41,7 @@ fn planned(model: &DomainModel, query: ObjectQuery) -> Result<ReadPlan, Error> {
     ReadPlan::new(model.entity(&SALES).unwrap(), query)
 }
 
-fn compare(operator: Comparison, subject: Path, operand: Operand) -> Predicate {
+fn compare(operator: Comparison, subject: Path, operand: ScalarInput) -> Predicate {
     Predicate::Compare {
         operator,
         subject,
@@ -58,15 +59,15 @@ fn every_surface_reaches_one_shape_and_binds_its_operand_apart_from_it() {
         )
         .unwrap()
     };
-    let typed = plan(Path::field("id"), Operand::Managed(Value::Int64(1)));
-    let built = plan(Path::named("id"), Operand::Managed(Value::Int64(2)));
+    let typed = plan(Path::field("id"), ScalarInput::Value(Value::Int64(1)));
+    let built = plan(Path::named("id"), ScalarInput::Value(Value::Int64(2)));
     let documented = plan(
         Path::parse("Wallet.id").unwrap(),
-        Operand::Serialized(Literal::Number(LiteralNumber::integer(2))),
+        ScalarInput::Literal(Literal::Number(LiteralNumber::integer(2))),
     );
     let canonical = plan(
         Path::parse("sales.Wallet.id").unwrap(),
-        Operand::Serialized(Literal::Number(LiteralNumber::binary64(2.0))),
+        ScalarInput::Literal(Literal::Number(LiteralNumber::binary64(2.0))),
     );
     assert_eq!(typed.root_fetch(), built.root_fetch());
     assert_eq!(
@@ -272,7 +273,7 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
     let eq = compare(
         Comparison::Eq,
         tags(),
-        Operand::Serialized(Literal::String("urgent".to_owned())),
+        ScalarInput::Literal(Literal::String("urgent".to_owned())),
     );
     assert_eq!(
         code(ObjectQuery::filtered(eq)),
@@ -289,7 +290,7 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
         code(ObjectQuery::filtered(compare(
             Comparison::Eq,
             Path::element(),
-            Operand::Serialized(Literal::String("urgent".to_owned())),
+            ScalarInput::Literal(Literal::String("urgent".to_owned())),
         ))),
         "predicate-subject-outside-scope"
     );
@@ -366,8 +367,8 @@ fn a_range_is_refused_when_its_lower_bound_exceeds_its_upper() {
             &model,
             ObjectQuery::filtered(Predicate::Between {
                 subject: Path::field("id"),
-                lower: Operand::Managed(Value::Int64(lower)),
-                upper: Operand::Managed(Value::Int64(upper)),
+                lower: ScalarInput::Value(Value::Int64(lower)),
+                upper: ScalarInput::Value(Value::Int64(upper)),
             }),
         )
     };
