@@ -1,7 +1,8 @@
 use std::fmt::{Display, LowerExp};
 use std::str::FromStr;
 
-use super::LiteralRefusal::{self, OutOfSpace, TypeMismatch};
+use super::LiteralRefusal::{self, Noncanonical, OutOfSpace, TypeMismatch};
+use crate::value::{Numeric, NumericParameters};
 
 /// A literal's number, as precisely as its deserializer handed it over.
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +207,63 @@ impl Exact {
             }
         }
     }
+}
+
+/// The Numeric of `declared` that decimal text writes: a type mismatch for
+/// text that is no decimal number, out of space where `declared` holds the
+/// number only by rounding or beyond its precision, and noncanonical for
+/// any spelling but the plain one at the declared scale.
+pub(super) fn fixed_point(
+    text: &str,
+    declared: NumericParameters,
+) -> Result<Numeric, LiteralRefusal> {
+    if !is_decimal(text) {
+        return Err(TypeMismatch);
+    }
+    let Exact {
+        negative,
+        significant,
+        scale,
+    } = Exact::of(text.strip_prefix('+').unwrap_or(text)).map_err(|_| OutOfSpace)?;
+    let count = i64::try_from(significant.len()).unwrap_or(i64::MAX);
+    let zeros = scale.saturating_add(i64::from(declared.scale()));
+    let fits = zeros >= 0 && count.saturating_add(zeros) <= i64::from(declared.precision());
+    let zeros = usize::try_from(zeros)
+        .ok()
+        .filter(|_| fits)
+        .ok_or(OutOfSpace)?;
+    let digits: Vec<u8> = significant
+        .bytes()
+        .map(|digit| digit - b'0')
+        .chain(std::iter::repeat_n(0, zeros))
+        .collect();
+    let numeric = Numeric::from_digits(negative, &digits, declared.scale()).ok_or(TypeMismatch)?;
+    if numeric.to_string() == text {
+        Ok(numeric)
+    } else {
+        Err(Noncanonical)
+    }
+}
+
+/// `[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?`
+fn is_decimal(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (mantissa, exponent) = unsigned
+        .split_once(['e', 'E'])
+        .map_or((unsigned, None), |(mantissa, exponent)| {
+            (mantissa, Some(exponent))
+        });
+    let well_formed = match mantissa.split_once('.') {
+        Some((whole, fraction)) => {
+            (digits(whole) && (fraction.is_empty() || digits(fraction)))
+                || (whole.is_empty() && digits(fraction))
+        }
+        None => digits(mantissa),
+    };
+    well_formed
+        && exponent
+            .is_none_or(|exponent| digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent)))
 }
 
 /// Whether two JSON number texts write one number, a zero's sign included.

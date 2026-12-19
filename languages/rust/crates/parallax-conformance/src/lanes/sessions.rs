@@ -9,7 +9,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use parallax::NeutralType;
+use parallax::{NeutralType, Value};
 use parallax_core::{
     AccessMode, Bind, Category, DatabaseAdapter, DatabaseError, DatabasePort, IsolationLevel,
     PortConnection, PortError, ResultSet, Statement, TransactionEnd, TxnMode,
@@ -136,7 +136,7 @@ fn bind(declared: Option<Parameter>, literal: &JsonValue) -> Option<Bind> {
         {
             wire::end(literal).map(Bind::TemporalBound)
         }
-        (Parameter::Scalar(declared), literal) => wire::value(declared, literal).map(Bind::Scalar),
+        (Parameter::Scalar(declared), literal) => parameter(declared, literal).map(Bind::Scalar),
         (Parameter::Array(NeutralType::Timestamp), JsonValue::Sequence(literals))
             if !literals
                 .iter()
@@ -150,10 +150,20 @@ fn bind(declared: Option<Parameter>, literal: &JsonValue) -> Option<Bind> {
         }
         (Parameter::Array(element), JsonValue::Sequence(literals)) => literals
             .iter()
-            .map(|literal| wire::value(element, literal))
+            .map(|literal| parameter(element, literal))
             .collect::<Option<_>>()
             .map(|values| Bind::Array(element, values)),
         (Parameter::Array(_), _) => None,
+    }
+}
+
+/// The value `literal` spells for a parameter of type `declared`. A
+/// server's numeric parameter declares no scale, so a numeric is read at
+/// the scale its literal writes.
+fn parameter(declared: NeutralType, literal: &JsonValue) -> Option<Value> {
+    match (declared, literal) {
+        (NeutralType::Numeric(_), JsonValue::String(text)) => text.parse().ok().map(Value::Numeric),
+        (declared, literal) => wire::value(declared, literal),
     }
 }
 

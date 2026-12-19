@@ -14,9 +14,10 @@ use crate::model::{
 };
 use crate::object_query::{ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, Path, Predicate, Quantifier};
 use crate::read_planning::ReadPlan;
 use crate::value::{NeutralType, Value};
+use crate::wire::ScalarInput;
 
 const SALES: EntityIdentity = EntityIdentity::new(Some("sales"), "Wallet");
 
@@ -41,7 +42,7 @@ fn id_is(value: i64) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::field("id"),
-        operand: Operand::Managed(Value::Int64(value)),
+        operand: ScalarInput::Value(Value::Int64(value)),
     }
 }
 
@@ -139,7 +140,7 @@ fn a_contained_element_binds_its_candidate_as_one_document_and_no_value() {
     let equals = |path, value| Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::parse(path).unwrap(),
-        operand: Operand::Managed(value),
+        operand: ScalarInput::Value(value),
     };
     let plan = planned(
         &model,
@@ -301,7 +302,7 @@ fn text_eq(field: &'static str, value: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::field(field),
-        operand: Operand::Managed(Value::String(value.to_owned())),
+        operand: ScalarInput::Value(Value::String(value.to_owned())),
     }
 }
 

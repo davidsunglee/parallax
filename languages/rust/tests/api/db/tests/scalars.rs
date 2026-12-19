@@ -6,6 +6,7 @@ use common::{
 use parallax::prelude::*;
 use parallax::{
     Database, Date, ErrorKind, Numeric, ScopedDatabase, Time, Timestamp, Uuid, Value, Wire,
+    WireInputs, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
@@ -358,6 +359,158 @@ async fn a_wire_value_serializes_each_scalar_in_its_canonical_spelling() {
     assert_eq!(full["at"], "23:59:59.999999");
     assert_eq!(full["until"], "00:00:00");
     assert_eq!(full["stamp"], "9999-12-31T23:59:59.999999Z");
+}
+
+/// The change document `text` writes.
+fn change(text: &str) -> WireInputs {
+    serde_json::from_str(text).unwrap()
+}
+
+/// The query document selecting each sample whose `field` equals `literal`.
+fn equal(field: &str, literal: &serde_json::Value) -> WireQuery {
+    serde_json::from_value(serde_json::json!({
+        "target": "Sample",
+        "predicate": { "eq": { "path": format!("Sample.{field}"), "value": literal } }
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_document_writes_each_scalar_from_its_canonical_literal() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let written = r#"{
+        "id": "00000000-0000-0000-0000-000000000000",
+        "amount": "-0.00000000000000000001",
+        "rate": null,
+        "payload": "",
+        "day": "2024-02-29",
+        "at": "12:00:00.000001",
+        "stamp": "1969-12-31T23:59:59.999999Z",
+        "ratio": -0.0,
+        "measure": { "$serde_json::private::Number": "-1e-400" }
+    }"#;
+    db.transact(async |tx| {
+        let inserted = tx
+            .insert(Wire::object("Sample").set_all(change(written)))
+            .await?;
+        tx.amend(
+            inserted
+                .edit(|s| s.set_all(change(r#"{ "rate": "-123456.789", "digest": "00ff10" }"#))),
+        )
+        .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let read = db.find(Sample::all()).one().await.unwrap();
+
+    assert_eq!(
+        *read,
+        Sample {
+            rate: Some(numeric("-123456.789")),
+            digest: Some(vec![0, 0xff, 0x10]),
+            measure: Some(0.0),
+            ..sparse()
+        }
+    );
+    assert!(read.ratio.is_sign_positive() && read.measure.is_some_and(f64::is_sign_positive));
+    let selected = db
+        .find(equal("measure", &serde_json::json!(0)))
+        .await
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_literal_its_field_refuses_fails_the_query_and_the_write_alike() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| tx.insert(sparse()).await.map(drop))
+        .await
+        .unwrap();
+    let (mismatched, noncanonical, out_of_space) = (
+        "neutral-literal-type-mismatch",
+        "neutral-literal-noncanonical",
+        "neutral-literal-out-of-space",
+    );
+    let refused = [
+        ("rate", serde_json::json!(1.5), mismatched),
+        ("rate", serde_json::json!("1.5"), noncanonical),
+        ("rate", serde_json::json!("+1.500"), noncanonical),
+        ("rate", serde_json::json!("1234567.000"), out_of_space),
+        ("rate", serde_json::json!("1.2345"), out_of_space),
+        ("payload", serde_json::json!("abc"), mismatched),
+        ("payload", serde_json::json!("00FF"), noncanonical),
+        ("other", serde_json::json!("zz"), mismatched),
+        (
+            "other",
+            serde_json::json!("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"),
+            noncanonical,
+        ),
+        (
+            "other",
+            serde_json::json!("ffffffffffffffffffffffffffffffff"),
+            noncanonical,
+        ),
+        ("day", serde_json::json!("June"), mismatched),
+        ("day", serde_json::json!("2024-2-29"), noncanonical),
+        ("day", serde_json::json!("2023-02-29"), out_of_space),
+        (
+            "stamp",
+            serde_json::json!("2024-01-01T01:00:00+01:00"),
+            noncanonical,
+        ),
+        (
+            "stamp",
+            serde_json::json!("2024-02-30T00:00:00Z"),
+            out_of_space,
+        ),
+        ("ratio", serde_json::json!("0.5"), mismatched),
+        ("ratio", serde_json::json!(1e39), out_of_space),
+    ];
+    for (field, literal, code) in &refused {
+        assert_eq!(
+            failure(db.find(equal(field, literal)).await),
+            (ErrorKind::Usage, *code),
+            "{field} = {literal}"
+        );
+    }
+    db.transact(async |tx| {
+        let sample = tx.find(Wire::query("Sample")).one().await?;
+        for (field, literal, code) in &refused {
+            let assigned = serde_json::json!({ field.to_owned(): literal }).to_string();
+            assert_eq!(
+                failure(
+                    tx.amend(sample.edit(|s| s.set_all(change(&assigned))))
+                        .await
+                ),
+                (ErrorKind::Usage, *code),
+                "{field} = {literal}"
+            );
+            let inserted = Wire::object("Sample")
+                .set_all(change(
+                    r#"{ "id": "00000000-0000-0000-0000-000000000009",
+                    "amount": "1.00000000000000000000", "payload": "", "day": "2024-01-01",
+                    "at": "00:00:00", "stamp": "2024-01-01T00:00:00Z", "ratio": 1 }"#,
+                ))
+                .set_all(change(&assigned));
+            assert_eq!(
+                failure(tx.insert(inserted).await),
+                (ErrorKind::Usage, *code),
+                "{field} = {literal}"
+            );
+        }
+        let undeclared = change(r#"{ "rate": "1.5", "colour": "red" }"#);
+        assert_eq!(
+            failure(tx.amend(sample.edit(|s| s.set_all(undeclared))).await),
+            (ErrorKind::Usage, "write-name-undeclared")
+        );
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(*db.find(Sample::all()).one().await.unwrap(), sparse());
 }
 
 #[tokio::test(flavor = "multi_thread")]

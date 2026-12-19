@@ -46,8 +46,9 @@ pub use parallax_core::{
     ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_core::{
-    Document, DocumentShape, FieldForm, FieldShape, FieldValue, PathStep, RejectedValue,
-    WireFieldInput, WireInputs, WireValueObjectInput,
+    Document, DocumentShape, FieldForm, FieldShape, FieldValue, Literal, LiteralNumber,
+    LiteralRefusal, PathStep, RejectedValue, ScalarInput, WireFieldInput, WireInputs,
+    WireValueObjectInput,
 };
 pub use parallax_macros::{Entity, ValueObject};
 pub use publication::{ModelSelection, ServingModel, prepare_model};

@@ -3,9 +3,9 @@
 //! managed instant that is no Timestamp.
 
 use parallax_core::{
-    AttributeDeclaration, EntityDeclaration, EntityIdentity, NeutralType, ObjectQuery, Operand,
-    Predicate, PrimaryKeyGeneration, ReadPlan, TemporalSelection, TemporalSelections, Temporality,
-    Value, form_model,
+    AttributeDeclaration, EntityDeclaration, EntityIdentity, NeutralType, ObjectQuery, Predicate,
+    PrimaryKeyGeneration, ReadPlan, ScalarInput, TemporalSelection, TemporalSelections,
+    Temporality, Value, form_model,
 };
 
 #[test]
@@ -41,7 +41,7 @@ fn a_managed_instant_that_is_no_timestamp_is_refused() {
     let query = ObjectQuery {
         temporal: TemporalSelections {
             valid: None,
-            tx: Some(TemporalSelection::AsOf(Operand::Managed(Value::Int64(1)))),
+            tx: Some(TemporalSelection::AsOf(ScalarInput::Value(Value::Int64(1)))),
         },
         ..ObjectQuery::filtered(Predicate::Constant(true))
     };

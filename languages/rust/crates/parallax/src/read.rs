@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use parallax_core::{
     AuthoredPayload, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
     FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection, ObjectQuery,
-    Operand, Origin, Path, ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin,
+    Origin, Path, ReadPlan, ScalarInput, SubtypeSelection, TemporalIntervals, TemporalPin,
     TemporalSelections, Timestamp, Value,
 };
 
@@ -686,14 +686,17 @@ impl WireQuery {
     fn selecting(
         self,
         selection: impl TemporalSelection,
-        set: impl FnOnce(&mut TemporalSelections<Operand>, parallax_core::TemporalSelection<Operand>),
+        set: impl FnOnce(
+            &mut TemporalSelections<ScalarInput>,
+            parallax_core::TemporalSelection<ScalarInput>,
+        ),
     ) -> Self {
         let mut temporal = self.query.temporal.clone();
         set(
             &mut temporal,
             selection
                 .selection()
-                .map(|instant| Operand::Managed(Value::Timestamp(instant))),
+                .map(|instant| ScalarInput::Value(Value::Timestamp(instant))),
         );
         Self {
             query: ObjectQuery {
@@ -727,7 +730,7 @@ impl WireQuery {
         self.filtered(parallax_core::Predicate::Compare {
             operator: Comparison::Eq,
             subject: Path::named(field),
-            operand: Operand::Managed(value.into()),
+            operand: ScalarInput::Value(value.into()),
         })
     }
 
@@ -743,7 +746,7 @@ impl WireQuery {
             subject: Path::named(field),
             operands: values
                 .into_iter()
-                .map(|value| Operand::Managed(value.into()))
+                .map(|value| ScalarInput::Value(value.into()))
                 .collect(),
             negated: false,
         })
@@ -850,7 +853,7 @@ pub trait Query: sealed::IntoReadPlan + Send {
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
     fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
         let entity = EntityReference::of::<T>().resolve(selection)?;
-        let managed = |instant| Operand::Managed(Value::Timestamp(instant));
+        let managed = |instant| ScalarInput::Value(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity));
         let temporal = self.temporal.fluent(entity, pinned).map(managed);
         let query = ObjectQuery {
@@ -872,7 +875,7 @@ impl<T: Entity> Query for TypedQuery<T> {
 impl sealed::IntoReadPlan for WireQuery {
     fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
         let entity = EntityReference::Named(self.entity).resolve(selection)?;
-        let managed = |instant| Operand::Managed(Value::Timestamp(instant));
+        let managed = |instant| ScalarInput::Value(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
         let temporal = if self.fluent || pinned.is_some() {
             self.query.temporal.fluent(entity, pinned)

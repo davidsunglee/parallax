@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use parallax_core::{
     Cardinality, Comparison, ConversionError, EntityDeclaration, EntityIdentity, EntityReference,
-    Error, IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Operand, Path,
-    Quantifier, RelationshipDeclaration, SortDirection, StorageLayout, StringMatch,
+    Error, IncludeSegment, Inheritance, InheritanceStrategy, NullPlacement, Path, Quantifier,
+    RelationshipDeclaration, ScalarInput, SortDirection, StorageLayout, StringMatch,
     SubtypeSelection,
 };
 
@@ -537,8 +537,8 @@ impl<S, T: FieldType, R> Field<S, T, R> {
             bounds.map(|(low, high)| {
                 self.lowered(|subject| parallax_core::Predicate::Between {
                     subject,
-                    lower: Operand::Managed(low),
-                    upper: Operand::Managed(high),
+                    lower: ScalarInput::Value(low),
+                    upper: ScalarInput::Value(high),
                 })
             }),
         )
@@ -670,7 +670,7 @@ impl<S, T: FieldType, R> Field<S, T, R> {
                 self.lowered(|subject| parallax_core::Predicate::Compare {
                     operator,
                     subject,
-                    operand: Operand::Managed(value),
+                    operand: ScalarInput::Value(value),
                 })
             }),
         )
@@ -684,9 +684,9 @@ impl<S, T: FieldType, R> Field<S, T, R> {
     where
         T: Comparable,
     {
-        let operands: Result<Vec<Operand>, ConversionError> = values
+        let operands: Result<Vec<ScalarInput>, ConversionError> = values
             .into_iter()
-            .map(|value| value.into().managed().map(Operand::Managed))
+            .map(|value| value.into().managed().map(ScalarInput::Value))
             .collect();
         Predicate::operation(
             self.subject(),

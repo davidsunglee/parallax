@@ -1,14 +1,15 @@
 //! A Serving Model of descriptor-only editions, published from descriptor
-//! text while its root serves, answering Wire reads and writes alike with a
-//! Typed model of the same descriptor, under each Storage Layout.
+//! text while its root serves, answering Wire reads and writes, built or
+//! read from documents, alike with a Typed model of the same descriptor,
+//! under each Storage Layout.
 
 mod common;
 
 use common::adapter;
 use parallax::prelude::*;
 use parallax::{
-    Database, DomainModel, Edition, ScopedDatabase, ServingModel, Snapshot, Wire, WireObjectInput,
-    WireQuery, prepare_model,
+    Database, DomainModel, Edition, ScopedDatabase, ServingModel, Snapshot, Wire, WireInputs,
+    WireObjectInput, WireQuery, prepare_model,
 };
 use parallax_descriptor::{check_drift, from_yaml};
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
@@ -235,6 +236,17 @@ fn boston() -> Address {
     }
 }
 
+fn pier() -> Address {
+    Address {
+        street: "3 Pier".to_owned(),
+        city: "Arlington".to_owned(),
+        phones: vec![Phone {
+            kind: None,
+            number: "555-0197".to_owned(),
+        }],
+    }
+}
+
 fn ada_address() -> Address {
     Address {
         street: "Karl Johans gate 1".to_owned(),
@@ -257,6 +269,30 @@ fn graph(shape: &Shape) -> WireQuery {
     .unwrap()
 }
 
+/// The query document selecting `shape`'s root named `name`.
+fn named(shape: &Shape, name: &str) -> WireQuery {
+    serde_json::from_value(json!({
+        "target": shape.root,
+        "predicate": { "eq": { "path": format!("{}.name", shape.root), "value": name } }
+    }))
+    .unwrap()
+}
+
+/// The change document renaming Grace, keeping one of her tags and giving
+/// her a shipping address, its phone's nullable kind stated null.
+fn renamed() -> WireInputs {
+    serde_json::from_value(json!({
+        "name": "Grace Hopper",
+        "tags": ["navy"],
+        "shipping": {
+            "street": "3 Pier",
+            "city": "Arlington",
+            "phones": [{ "number": "555-0197", "kind": null }]
+        }
+    }))
+    .unwrap()
+}
+
 /// What `snapshot` serializes to, root by root.
 fn serialized(snapshot: &Snapshot<Wire>) -> Vec<serde_json::Value> {
     snapshot
@@ -266,8 +302,9 @@ fn serialized(snapshot: &Snapshot<Wire>) -> Vec<serde_json::Value> {
 }
 
 /// Publishes `shape`'s second edition, which adds its relationship and the
-/// entity it reaches, writes a visit to Grace through Wire under it, and
-/// answers the graph each root reads, after asserting they are alike.
+/// entity it reaches, writes a visit to Grace through Wire under it and
+/// amends her from a change document she is found by a query document for,
+/// and answers the graph each root reads, after asserting they are alike.
 async fn publish_and_read_alike(
     shape: &Shape,
     typed: &TypedModel,
@@ -302,11 +339,20 @@ async fn publish_and_read_alike(
                     .set("id", 20_i64)
                     .set(shape.key, 2_i64),
             )
-            .await
-            .map(drop)
+            .await?;
+            let grace = tx.find(named(shape, "Grace")).one().await?;
+            tx.amend(grace.edit(|row| row.set_all(renamed()))).await
         })
         .await
         .unwrap();
+    assert_eq!(
+        descriptor_root
+            .find(named(shape, "Grace Hopper"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let published = descriptor_root.find(graph(shape)).await.unwrap();
     let compiled = typed_root.find(graph(shape)).await.unwrap();
     assert_eq!(published.edition(), "b");
@@ -366,10 +412,10 @@ async fn a_published_descriptor_under_columns_reads_and_writes_wire_as_its_typed
         *written,
         Customer {
             id: 2,
-            name: "Grace".to_owned(),
+            name: "Grace Hopper".to_owned(),
             billing: grace_address(),
-            shipping: None,
-            tags: vec!["navy".to_owned(), "rush".to_owned()],
+            shipping: Some(pier()),
+            tags: vec!["navy".to_owned()],
             previous: vec![boston()],
         }
     );
@@ -417,10 +463,10 @@ async fn a_published_descriptor_under_a_document_reads_and_writes_wire_as_its_ty
         *written,
         Patron {
             id: 2,
-            name: "Grace".to_owned(),
+            name: "Grace Hopper".to_owned(),
             billing: grace_address(),
-            shipping: None,
-            tags: vec!["navy".to_owned(), "rush".to_owned()],
+            shipping: Some(pier()),
+            tags: vec!["navy".to_owned()],
             previous: vec![boston()],
         }
     );

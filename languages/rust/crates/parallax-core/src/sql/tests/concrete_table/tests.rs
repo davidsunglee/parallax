@@ -11,7 +11,7 @@ use crate::model::{
 };
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery, SortKey};
 use crate::port::Bind;
-use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier, StringMatch};
+use crate::predicate::{Comparison, Path, Predicate, Quantifier, StringMatch};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::tests::{
@@ -20,6 +20,7 @@ use crate::sql::tests::{
 };
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape};
 use crate::value::{NeutralType, Value};
+use crate::wire::ScalarInput;
 
 const DOCUMENT: EntityIdentity = EntityIdentity::new(Some("docs"), "Document");
 const FINANCIAL: EntityIdentity = EntityIdentity::new(Some("docs"), "FinancialDocument");
@@ -142,7 +143,7 @@ fn a_read_of_concretes_in_tables_of_their_own_unions_one_padded_branch_per_table
         ObjectQuery::filtered(Predicate::Compare {
             operator: Comparison::Eq,
             subject: Path::field("currency"),
-            operand: Operand::Managed(Value::String("EUR".into())),
+            operand: ScalarInput::Value(Value::String("EUR".into())),
         }),
     );
     assert_eq!(
@@ -216,7 +217,7 @@ fn a_narrowing_over_tables_of_their_own_reads_only_the_selected_concretes_tables
 
 #[test]
 fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
-    let title = |value: &str| Operand::Managed(Value::String(value.to_owned()));
+    let title = |value: &str| ScalarInput::Value(Value::String(value.to_owned()));
     let (model, plan) = documents_read(
         &DOCUMENT,
         ObjectQuery::filtered(narrowed(
@@ -252,7 +253,7 @@ fn a_join_through_a_relationship_one_concrete_declares_is_read_in_that_concrete_
     let binder_cover = || Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::through(["binder", "coverId"]),
-        operand: Operand::Managed(Value::Int64(5)),
+        operand: ScalarInput::Value(Value::Int64(5)),
     };
     let (model, plan) = documents_read(
         &DOCUMENT,
@@ -307,7 +308,7 @@ fn a_join_s_owner_results_are_read_in_the_branch_that_reads_the_join_alone() {
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::Eq,
                     subject: Path::element(),
-                    operand: Operand::Managed(Value::String("tax".to_owned())),
+                    operand: ScalarInput::Value(Value::String("tax".to_owned())),
                 })),
             },
         )),
@@ -356,7 +357,7 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
         condition(Predicate::Compare {
             operator: Comparison::GreaterThan,
             subject: Path::field("currency"),
-            operand: Operand::Managed(Value::String("EUR".to_owned())),
+            operand: ScalarInput::Value(Value::String("EUR".to_owned())),
         }),
         (
             "(coalesce((select array [ t1.currency > ? ] from px.invoice t1 where t1.id = \
@@ -739,7 +740,7 @@ fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() 
     let (model, below) = vessels_read(ObjectQuery::filtered(Predicate::Compare {
         operator: Comparison::LessThan,
         subject: Path::field("id"),
-        operand: Operand::Managed(Value::Int64(3)),
+        operand: ScalarInput::Value(Value::Int64(3)),
     }));
     let enclosed = format!(
         "select * from ({} px.vessel_barge t0 where t0.id < ? for share of t0) p1 union all \

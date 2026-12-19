@@ -15,10 +15,10 @@ use std::sync::Arc;
 
 use parallax::{
     DomainModel, EntityMetadata, Node, ScopedDatabase, Timestamp, TxnContext, Value, Wire,
-    WireQuery,
+    WireInputs, WireQuery,
 };
 use parallax_core::FieldMetadata;
-use parallax_yaml_json::{JsonValue, Mapping, to_value};
+use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::fixtures;
@@ -704,8 +704,7 @@ fn act(
     };
     match action {
         JsonValue::String(action) if action == "mutate" => {
-            let query = source.and_then(|source| member(&steps[source], "objectQuery"));
-            mutate(context, fields, query.map(target), read(source, published))?;
+            mutate(context, fields, read(source, published))?;
             Ok(None)
         }
         JsonValue::String(action) if action == "access" => {
@@ -818,16 +817,15 @@ fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]>
         .and_then(Option::as_deref)
 }
 
-/// A `mutate` action: an edit of the row `source` published, a `target`
-/// read's, assigning each member its `set` states as the write lane reads
-/// a submitted row's, which changes no published value and reaches no
-/// database. A `mutate` naming an earlier one edits that one's source,
-/// since an edit holds its source rather than being a row to edit again;
-/// one setting nothing is an edit with no assignment.
+/// A `mutate` action: an edit of the row `source` published, assigning
+/// each member its `set` states, read as a change document, which changes
+/// no published value and reaches no database. A `mutate` naming an
+/// earlier one edits that one's source, since an edit holds its source
+/// rather than being a row to edit again; one setting nothing is an edit
+/// with no assignment.
 fn mutate(
     context: &Context<'_>,
     fields: &parallax_yaml_json::Mapping,
-    target: Option<&str>,
     source: Option<&[Node<Wire>]>,
 ) -> Result<(), Unassembled> {
     let Some(node) = source.and_then(<[Node<Wire>]>::first) else {
@@ -839,28 +837,14 @@ fn mutate(
             Err("a mutate names no published row".to_owned())
         };
     };
-    let set = match fields.get("set") {
-        None => None,
-        Some(JsonValue::Mapping(set)) => Some(set),
+    let assigned = match fields.get("set") {
+        None => WireInputs::default(),
+        Some(set @ JsonValue::Mapping(_)) => from_value::<WireInputs>(set)
+            .map_err(|error| format!("a mutate's set is no change document: {error}"))?,
         Some(_) => return Err("a mutate's set is not a mapping".to_owned()),
     };
     let before = node.to_wire();
-    let JsonValue::Mapping(row) = to_value(&before).map_err(|error| error.to_string())? else {
-        return Err("a published row is no mapping".to_owned());
-    };
-    let concrete = concrete_of(context.entity(target.unwrap_or_default())?, &row)?;
-    let assigned = set
-        .into_iter()
-        .flat_map(parallax_yaml_json::Mapping::iter)
-        .map(|(name, literal)| {
-            writes::assignment(concrete, name, literal).map(|input| (name, input))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let _edit = node.edit(|draft| {
-        for (name, input) in assigned {
-            draft.set(name, input);
-        }
-    });
+    let _edit = node.edit(|draft| draft.set_all(assigned));
     (node.to_wire() == before)
         .then_some(())
         .ok_or_else(|| "an edit changed the row it edits".to_owned())

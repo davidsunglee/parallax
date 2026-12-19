@@ -60,7 +60,7 @@ pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
 };
 pub use predicate::{
-    Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
+    Comparison, NodeKind, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
 pub use provenance::{AttemptId, Edition, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
@@ -111,5 +111,6 @@ pub use value::{
 };
 pub use version::Version;
 pub use wire::{
-    Literal, LiteralNumber, LiteralRefusal, WireFieldInput, WireInputs, WireValueObjectInput,
+    Literal, LiteralNumber, LiteralRefusal, ScalarInput, WireFieldInput, WireInputs,
+    WireValueObjectInput,
 };

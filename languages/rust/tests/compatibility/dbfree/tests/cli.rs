@@ -124,6 +124,7 @@ fn describe_reports_the_effective_claim() {
             "m-temporal-write",
             "m-unit-work",
             "m-value-object",
+            "m-wire",
             "m-write-payload",
             "m-planned-step",
         ]

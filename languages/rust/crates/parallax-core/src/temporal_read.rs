@@ -8,8 +8,8 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{EntityId, EntityMetadata, FieldPosition, TemporalDimension, Temporality};
 use crate::object_key::ModelObjectKey;
 use crate::object_query::{TemporalSelection, TemporalSelections};
-use crate::predicate::Operand;
 use crate::value::{NeutralType, Timestamp};
+use crate::wire::ScalarInput;
 
 /// An interval's endpoint: an instant, or the open end of a milestone that
 /// is still current, which no value space holds.
@@ -437,7 +437,7 @@ impl<At> TemporalSelections<At> {
 /// not before its end.
 pub(crate) fn complete(
     entity: EntityMetadata<'_>,
-    authored: TemporalSelections<Operand>,
+    authored: TemporalSelections<ScalarInput>,
 ) -> Result<TemporalSelections<Timestamp>, Error> {
     let declared = entity.temporality().dimensions();
     if !authored.dimensions().eq(declared.iter().copied()) {
@@ -454,7 +454,7 @@ pub(crate) fn complete(
         ));
     }
     let decoded = |dimension: TemporalDimension| {
-        move |selection: TemporalSelection<Operand>| {
+        move |selection: TemporalSelection<ScalarInput>| {
             let decoded = selection.try_map(|operand| instant(entity, dimension, operand))?;
             match decoded.range().filter(|(start, end)| start >= end) {
                 Some((start, end)) => Err(Error::new(
@@ -489,7 +489,7 @@ pub(crate) fn complete(
 fn instant(
     entity: EntityMetadata<'_>,
     dimension: TemporalDimension,
-    operand: Operand,
+    operand: ScalarInput,
 ) -> Result<Timestamp, Error> {
     let refusal = |code: &'static str, why: &dyn fmt::Display| {
         Error::new(
@@ -503,11 +503,11 @@ fn instant(
         )
     };
     let value = match operand {
-        Operand::Managed(value) => value,
-        Operand::Serialized(literal) => {
+        ScalarInput::Value(value) => value,
+        ScalarInput::Literal(literal) => {
             let spelled = format!("{literal:?}");
-            literal
-                .decode(NeutralType::Timestamp)
+            ScalarInput::Literal(literal)
+                .admitted_as(NeutralType::Timestamp)
                 .map_err(|refused| refusal(refused.code(), &format_args!("{spelled}: {refused}")))?
         }
     };

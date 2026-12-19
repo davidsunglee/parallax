@@ -13,9 +13,9 @@ pub(crate) use field_value::UndeclaredKeys;
 pub use field_value::{Document, FieldValue};
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
-use crate::value::{Inadmissible, NeutralType, Value};
+use crate::value::{NeutralType, Value};
 use crate::wire::orders_as_text;
-use crate::wire::{WireFieldInput, WireInputs};
+use crate::wire::{LiteralRefusal, ScalarInput, WireFieldInput, WireInputs};
 
 /// One position of a stored document that contradicts its shape: what it
 /// was found to be, its path below the field the document fills, and the
@@ -62,7 +62,8 @@ pub(crate) fn extracted(value: &Value) -> Value {
     match value {
         Value::Int32(value) => Value::Int64(i64::from(*value)),
         Value::Numeric(_) => value.clone(),
-        value => encode::text(value)
+        value => value
+            .wire_text()
             .map_or_else(|| value.clone(), |text| Value::String(text.into_owned())),
     }
 }
@@ -150,8 +151,8 @@ pub(crate) enum RefusalKind {
     ValueTypeMismatch,
     /// A value object's field the shape does not declare, by its name.
     NameUndeclared(Box<str>),
-    /// A leaf that is no member of its type's value space.
-    Inadmissible(NeutralType, Inadmissible),
+    /// A leaf that gives no member of its type's value space, and why.
+    Inadmissible(NeutralType, LiteralRefusal),
 }
 
 impl Refusal {
@@ -281,7 +282,7 @@ impl FieldShape {
 /// [`FieldShape::authored`] judges the values of.
 #[derive(Debug)]
 pub(crate) enum PositionedInput {
-    Value(Value),
+    Scalar(ScalarInput),
     List(Vec<PositionedInput>),
     /// A value object's input for each field its shape declares, in shape
     /// order, none for a field it omits; no field at all where the shape
@@ -293,7 +294,7 @@ impl PositionedInput {
     /// `input` where no shape declares the names it states.
     fn unpositioned(input: WireFieldInput) -> Self {
         match input {
-            WireFieldInput::Scalar(value) => Self::Value(value),
+            WireFieldInput::Scalar(input) => Self::Scalar(input),
             WireFieldInput::List(inputs) => {
                 Self::List(inputs.into_iter().map(Self::unpositioned).collect())
             }
@@ -377,18 +378,18 @@ impl Judge {
         Some(judged)
     }
 
-    fn leaf(&mut self, neutral_type: NeutralType, value: Value) -> Option<Value> {
-        match value.admitted_as(neutral_type) {
+    fn leaf(&mut self, neutral_type: NeutralType, input: ScalarInput) -> Option<Value> {
+        match input.admitted_as(neutral_type) {
             Ok(value) => Some(value),
-            Err(inadmissible) => self.refuse(RefusalKind::Inadmissible(neutral_type, inadmissible)),
+            Err(refused) => self.refuse(RefusalKind::Inadmissible(neutral_type, refused)),
         }
     }
 
     /// A scalar collection's element, which is never null.
-    fn element(&mut self, neutral_type: NeutralType, value: Value) -> Option<Value> {
-        match value {
-            Value::Null => self.refuse(RefusalKind::RequiredAttributeMissing),
-            value => self.leaf(neutral_type, value),
+    fn element(&mut self, neutral_type: NeutralType, input: ScalarInput) -> Option<Value> {
+        match input {
+            ScalarInput::Value(Value::Null) => self.refuse(RefusalKind::RequiredAttributeMissing),
+            input => self.leaf(neutral_type, input),
         }
     }
 
@@ -396,19 +397,19 @@ impl Judge {
         &mut self,
         shape: &FieldShape,
         neutral_type: NeutralType,
-        value: Value,
+        input: ScalarInput,
     ) -> Option<Value> {
-        match value {
-            Value::Null if shape.nullable() => Some(Value::Null),
-            Value::Null => self.refuse(RefusalKind::RequiredAttributeMissing),
-            value => self.leaf(neutral_type, value),
+        match input {
+            ScalarInput::Value(Value::Null) if shape.nullable() => Some(Value::Null),
+            ScalarInput::Value(Value::Null) => self.refuse(RefusalKind::RequiredAttributeMissing),
+            input => self.leaf(neutral_type, input),
         }
     }
 
     fn admitted(&mut self, shape: &FieldShape, value: FieldValue) -> Option<FieldValue> {
         match (shape.form(), value) {
             (FieldForm::Scalar(neutral_type), FieldValue::Scalar(value)) => self
-                .nullable_leaf(shape, *neutral_type, value)
+                .nullable_leaf(shape, *neutral_type, ScalarInput::Value(value))
                 .map(FieldValue::Scalar),
             (FieldForm::Scalars(neutral_type), FieldValue::Scalars(values)) => values
                 .into_vec()
@@ -416,7 +417,7 @@ impl Judge {
                 .enumerate()
                 .map(|(index, value)| {
                     self.at(PathStep::Index(index), |judge| {
-                        judge.element(*neutral_type, value)
+                        judge.element(*neutral_type, ScalarInput::Value(value))
                     })
                 })
                 .collect::<Option<Box<[Value]>>>()
@@ -465,10 +466,10 @@ impl Judge {
 
     fn authored(&mut self, shape: &FieldShape, input: PositionedInput) -> Option<FieldValue> {
         match (shape.form(), input) {
-            (FieldForm::Scalar(neutral_type), PositionedInput::Value(value)) => self
-                .nullable_leaf(shape, *neutral_type, value)
+            (FieldForm::Scalar(neutral_type), PositionedInput::Scalar(input)) => self
+                .nullable_leaf(shape, *neutral_type, input)
                 .map(FieldValue::Scalar),
-            (FieldForm::Scalars(_), PositionedInput::Value(Value::Null)) => {
+            (FieldForm::Scalars(_), PositionedInput::Scalar(ScalarInput::Value(Value::Null))) => {
                 self.refuse(RefusalKind::RequiredAttributeMissing)
             }
             (FieldForm::Scalars(neutral_type), PositionedInput::List(inputs)) => inputs
@@ -476,23 +477,25 @@ impl Judge {
                 .enumerate()
                 .map(|(index, input)| {
                     self.at(PathStep::Index(index), |judge| match input {
-                        PositionedInput::Value(value) => judge.element(*neutral_type, value),
+                        PositionedInput::Scalar(input) => judge.element(*neutral_type, input),
                         PositionedInput::List(_) | PositionedInput::ValueObject(_) => judge.refuse(
-                            RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
+                            RefusalKind::Inadmissible(*neutral_type, LiteralRefusal::TypeMismatch),
                         ),
                     })
                 })
                 .collect::<Option<Box<[Value]>>>()
                 .map(FieldValue::Scalars),
             (FieldForm::Scalar(neutral_type) | FieldForm::Scalars(neutral_type), _) => self.refuse(
-                RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch),
+                RefusalKind::Inadmissible(*neutral_type, LiteralRefusal::TypeMismatch),
             ),
-            (FieldForm::Document(_), PositionedInput::Value(Value::Null)) if shape.nullable() => {
+            (FieldForm::Document(_), PositionedInput::Scalar(ScalarInput::Value(Value::Null)))
+                if shape.nullable() =>
+            {
                 Some(FieldValue::Document(None))
             }
             (
                 FieldForm::Document(_) | FieldForm::Documents(_),
-                PositionedInput::Value(Value::Null),
+                PositionedInput::Scalar(ScalarInput::Value(Value::Null)),
             ) => self.refuse(RefusalKind::RequiredValueObjectMissing),
             (FieldForm::Document(document), PositionedInput::ValueObject(fields)) => self
                 .authored_document(document, fields)
@@ -505,7 +508,7 @@ impl Judge {
                         PositionedInput::ValueObject(fields) => {
                             judge.authored_document(document, fields)
                         }
-                        PositionedInput::Value(_) | PositionedInput::List(_) => {
+                        PositionedInput::Scalar(_) | PositionedInput::List(_) => {
                             judge.refuse(RefusalKind::ValueTypeMismatch)
                         }
                     })

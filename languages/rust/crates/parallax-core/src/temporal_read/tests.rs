@@ -8,9 +8,9 @@ use crate::model::{
     PrimaryKeyGeneration, Temporality,
 };
 use crate::object_query::{TemporalSelection, TemporalSelections};
-use crate::predicate::Operand;
 use crate::value::{NeutralType, Timestamp};
 use crate::wire::Literal;
+use crate::wire::ScalarInput;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
 
@@ -29,9 +29,9 @@ fn instant(spelled: &str) -> Timestamp {
 }
 
 fn selections(
-    valid: Option<TemporalSelection<Operand>>,
-    tx: Option<TemporalSelection<Operand>>,
-) -> TemporalSelections<Operand> {
+    valid: Option<TemporalSelection<ScalarInput>>,
+    tx: Option<TemporalSelection<ScalarInput>>,
+) -> TemporalSelections<ScalarInput> {
     TemporalSelections { valid, tx }
 }
 
@@ -43,7 +43,7 @@ fn entity<'m>(model: &'m DomainModel, identity: &EntityIdentity) -> EntityMetada
 fn a_scan_decodes_each_instant_it_holds_and_completes_as_authored() {
     let model = model();
     let balance = entity(&model, &BALANCE);
-    let literal = |text: &str| Operand::Serialized(Literal::String(text.to_owned()));
+    let literal = |text: &str| ScalarInput::Literal(Literal::String(text.to_owned()));
     let range = |start, end| TemporalSelection::Range(literal(start), literal(end));
     assert_eq!(
         complete(

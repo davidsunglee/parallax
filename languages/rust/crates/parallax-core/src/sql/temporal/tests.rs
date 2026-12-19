@@ -15,12 +15,13 @@ use crate::object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
 };
 use crate::port::{Bind, NativeCell};
-use crate::predicate::{Comparison, Operand, Path, Predicate, Quantifier};
+use crate::predicate::{Comparison, Path, Predicate, Quantifier};
 use crate::read_planning::{Continuation, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::{ReadInputs, ReadLock, StatementCache, StatementShape, Window};
 use crate::temporal_read::{CoverageTerm, TemporalBound, TemporalCoordinate, TemporalInterval};
 use crate::value::{NeutralType, Timestamp, Value};
+use crate::wire::ScalarInput;
 
 const BALANCE: EntityIdentity = EntityIdentity::new(None, "Balance");
 const PRICE: EntityIdentity = EntityIdentity::new(None, "Price");
@@ -47,14 +48,14 @@ fn instant(spelled: &str) -> Timestamp {
     spelled.parse().unwrap()
 }
 
-fn at(spelled: &str) -> TemporalSelection<Operand> {
-    TemporalSelection::AsOf(Operand::Managed(Value::Timestamp(instant(spelled))))
+fn at(spelled: &str) -> TemporalSelection<ScalarInput> {
+    TemporalSelection::AsOf(ScalarInput::Value(Value::Timestamp(instant(spelled))))
 }
 
 fn query(
     predicate: Predicate,
-    valid: Option<TemporalSelection<Operand>>,
-    tx: TemporalSelection<Operand>,
+    valid: Option<TemporalSelection<ScalarInput>>,
+    tx: TemporalSelection<ScalarInput>,
 ) -> ObjectQuery {
     ObjectQuery {
         temporal: TemporalSelections {
@@ -69,7 +70,7 @@ fn label_is(label: &str) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::field("label"),
-        operand: Operand::Managed(Value::String(label.into())),
+        operand: ScalarInput::Value(Value::String(label.into())),
     }
 }
 
@@ -193,8 +194,8 @@ fn a_history_leaves_its_dimension_unconditioned_and_orders_by_key_then_every_sta
 fn a_range_overlaps_its_window_binding_the_end_first_and_pages_in_continuation_order() {
     let model = model();
     let range = TemporalSelection::Range(
-        Operand::Managed(Value::Timestamp(instant("2024-03-01T00:00:00Z"))),
-        Operand::Managed(Value::Timestamp(instant("2024-07-01T00:00:00Z"))),
+        ScalarInput::Value(Value::Timestamp(instant("2024-03-01T00:00:00Z"))),
+        ScalarInput::Value(Value::Timestamp(instant("2024-07-01T00:00:00Z"))),
     );
     let page = planned(
         &model,
@@ -731,7 +732,7 @@ fn compared(subject: &str, value: Value) -> Predicate {
     Predicate::Compare {
         operator: Comparison::Eq,
         subject: Path::parse(subject).unwrap(),
-        operand: Operand::Managed(value),
+        operand: ScalarInput::Value(value),
     }
 }
 
@@ -784,7 +785,7 @@ fn a_relationship_test_reads_its_target_at_the_root_s_coordinates_after_its_cond
                 condition: Some(Box::new(Predicate::Compare {
                     operator: Comparison::GreaterThanEquals,
                     subject: Path::field("amount"),
-                    operand: Operand::Managed(Value::Int64(600)),
+                    operand: ScalarInput::Value(Value::Int64(600)),
                 })),
             },
             Some(TemporalSelection::Latest),

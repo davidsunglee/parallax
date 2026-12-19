@@ -13,8 +13,8 @@ use crate::model::{
     Multiplicity, RelationshipMetadata, Spelled,
 };
 use crate::relationship::RelationshipNavigation;
-use crate::value::{Inadmissible, NeutralType, Value};
-use crate::wire::{Literal, orders_as_text};
+use crate::value::{NeutralType, Value};
+use crate::wire::{LiteralRefusal, ScalarInput, orders_as_text};
 
 /// Which objects a query selects, as the canonical document's nodes state it.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,13 +24,13 @@ pub enum Predicate {
     Compare {
         operator: Comparison,
         subject: Path,
-        operand: Operand,
+        operand: ScalarInput,
     },
     /// `between`: the subject lies in the inclusive range.
     Between {
         subject: Path,
-        lower: Operand,
-        upper: Operand,
+        lower: ScalarInput,
+        upper: ScalarInput,
     },
     /// `isNull`, or `isNotNull` where `is_null` is false.
     NullCheck {
@@ -49,7 +49,7 @@ pub enum Predicate {
     /// operands.
     Membership {
         subject: Path,
-        operands: Vec<Operand>,
+        operands: Vec<ScalarInput>,
         negated: bool,
     },
     And(Vec<Predicate>),
@@ -863,58 +863,43 @@ fn is_identifier(segment: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
-/// What a subject is compared with.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Operand {
-    /// A Typed token's or a Wire builder's value, judged against the
-    /// field's type.
-    Managed(Value),
-    /// A document's literal, decoded by the field's type.
-    Serialized(Literal),
-}
-
-impl Operand {
-    /// The value the operand gives a field of `declared` type, which
-    /// `subject` names.
-    fn value(self, declared: NeutralType, subject: &Path) -> Result<Value, Error> {
-        match self {
-            Self::Managed(value) => {
-                let float = matches!(value, Value::Float32(_) | Value::Float64(_));
-                value.admitted_as(declared).map_err(|refused| {
+/// The value `operand` gives a field of `declared` type, which `subject`
+/// names: a value stated from Rust is refused as `operand-invalid`, and a
+/// document's literal as core refuses a serialized one.
+fn compared(operand: ScalarInput, declared: NeutralType, subject: &Path) -> Result<Value, Error> {
+    let refusal = |code: &'static str, why: &dyn fmt::Display| {
+        Error::new(
+            ErrorKind::Usage,
+            code,
+            format!("{subject} is compared with {why}"),
+        )
+    };
+    match operand {
+        ScalarInput::Value(value) => {
+            let float = matches!(value, Value::Float32(_) | Value::Float64(_));
+            ScalarInput::Value(value)
+                .admitted_as(declared)
+                .map_err(|refused| {
                     let why = match refused {
-                        Inadmissible::TypeMismatch => "a value of another type",
-                        Inadmissible::OutOfSpace if float => "a float that is not finite",
-                        Inadmissible::OutOfSpace => "a value outside its declared type",
+                        LiteralRefusal::OutOfSpace if float => "a float that is not finite",
+                        LiteralRefusal::OutOfSpace => "a value outside its declared type",
+                        LiteralRefusal::TypeMismatch | LiteralRefusal::Noncanonical => {
+                            "a value of another type"
+                        }
                     };
-                    Error::new(
-                        ErrorKind::Usage,
-                        "operand-invalid",
-                        format!("{subject} is compared with {why}"),
+                    refusal("operand-invalid", &why)
+                })
+        }
+        ScalarInput::Literal(literal) => {
+            let spelled = format!("{literal:?}");
+            ScalarInput::Literal(literal)
+                .admitted_as(declared)
+                .map_err(|refused| {
+                    refusal(
+                        refused.code(),
+                        &format_args!("a literal {spelled}: {refused}"),
                     )
                 })
-            }
-            Self::Serialized(literal) => {
-                let refusal = |code: &'static str, why: &dyn fmt::Display| {
-                    Error::new(
-                        ErrorKind::Usage,
-                        code,
-                        format!("{subject} is compared with a literal {why}"),
-                    )
-                };
-                let spelled = format!("{literal:?}");
-                literal
-                    .decode(declared)
-                    .map_err(|refused| {
-                        refusal(refused.code(), &format_args!("{spelled}: {refused}"))
-                    })?
-                    .admitted_as(declared)
-                    .map_err(|_| {
-                        refusal(
-                            "neutral-literal-out-of-space",
-                            &format_args!("{spelled} outside its declared type"),
-                        )
-                    })
-            }
         }
     }
 }
@@ -1243,7 +1228,7 @@ impl Predicate {
                 operand,
             } => {
                 let addressed = subject.subject_at(position, Reading::Value)?;
-                let value = operand.value(addressed.neutral_type, &subject)?;
+                let value = compared(operand, addressed.neutral_type, &subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
                 PredicateShape::Compare(operator, addressed.subject())
             }
@@ -1253,8 +1238,8 @@ impl Predicate {
                 upper,
             } => {
                 let addressed = subject.subject_at(position, Reading::Value)?;
-                let lower = lower.value(addressed.neutral_type, &subject)?;
-                let upper = upper.value(addressed.neutral_type, &subject)?;
+                let lower = compared(lower, addressed.neutral_type, &subject)?;
+                let upper = compared(upper, addressed.neutral_type, &subject)?;
                 if lower.ordering(&upper) == Some(Ordering::Greater) {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -1514,7 +1499,7 @@ fn related(
 /// array of the field's type unless it is empty.
 fn membership(
     subject: &Path,
-    operands: Vec<Operand>,
+    operands: Vec<ScalarInput>,
     negated: bool,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
@@ -1528,7 +1513,7 @@ fn membership(
     }
     let values = operands
         .into_iter()
-        .map(|operand| operand.value(addressed.neutral_type, subject))
+        .map(|operand| compared(operand, addressed.neutral_type, subject))
         .collect::<Result<_, _>>()?;
     resolution.binds.push(OperandValue::Array(values));
     Ok(PredicateShape::Membership {

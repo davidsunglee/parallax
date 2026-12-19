@@ -109,7 +109,7 @@ fn a_columns_row_stores_each_document_in_its_own_column() {
         cells(
             &model,
             "parallax.compatibility.Shipment",
-            "{ id: 1, codes: [a, b], origin: { port: Oslo, fee: '7' } }"
+            "{ id: 1, codes: [a, b], origin: { port: Oslo, fee: '7.00' } }"
         )
         .unwrap(),
         [

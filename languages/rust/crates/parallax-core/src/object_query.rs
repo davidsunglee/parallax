@@ -6,7 +6,8 @@ use crate::inheritance::SubtypeSelection;
 use crate::model::{
     EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection, TemporalDimension,
 };
-use crate::predicate::{Operand, Path, Predicate, PredicateScope, Reading};
+use crate::predicate::{Path, Predicate, PredicateScope, Reading};
+use crate::wire::ScalarInput;
 
 /// The query a reader states, clause by clause, before it is resolved
 /// against a model.
@@ -26,7 +27,7 @@ pub struct ObjectQuery {
     pub includes: Vec<IncludePath>,
     /// The Temporal Selection of each dimension the query names, an instant
     /// as its author gave it.
-    pub temporal: TemporalSelections<Operand>,
+    pub temporal: TemporalSelections<ScalarInput>,
 }
 
 /// What a read selects on one As-Of Axis, each instant an `At`.

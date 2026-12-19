@@ -1,11 +1,11 @@
 //! The Neutral Wire Codec: a serialized literal decoded by the Neutral Type a
 //! field declares, and every managed value's one canonical spelling.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Write as _;
 
-use crate::value::NeutralType;
-use crate::value::{Date, Refusal, Time, Timestamp, Value};
+use crate::value::{Date, Inadmissible, NeutralType, Refusal, Time, Timestamp, Uuid, Value};
 
 mod number;
 
@@ -36,12 +36,46 @@ pub enum Literal {
     String(String),
 }
 
+/// A scalar as a query compares with it or a write states it, before the
+/// field it is stated for judges it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScalarInput {
+    /// A value stated from Rust, by a Typed token or a Wire builder.
+    Value(Value),
+    /// A document's literal, as written.
+    Literal(Literal),
+}
+
+impl ScalarInput {
+    /// The value this input gives a field declared `declared`: a literal
+    /// decoded by `declared` first, and either then admitted as a member of
+    /// its value space, with a float's zero positive and a numeric at its
+    /// declared scale.
+    ///
+    /// # Errors
+    ///
+    /// The [`LiteralRefusal`] that says why it gives none. Only a literal
+    /// is refused as noncanonical, since a value holds no spelling.
+    pub fn admitted_as(self, declared: NeutralType) -> Result<Value, LiteralRefusal> {
+        let value = match self {
+            Self::Value(value) => value,
+            Self::Literal(literal) => literal.decode(declared)?,
+        };
+        value
+            .admitted_as(declared)
+            .map_err(|inadmissible| match inadmissible {
+                Inadmissible::TypeMismatch => LiteralRefusal::TypeMismatch,
+                Inadmissible::OutOfSpace => LiteralRefusal::OutOfSpace,
+            })
+    }
+}
+
 /// One field's value as a Wire write states it: a scalar, a list of values
 /// for a collection, or a value object's fields by name. The field the
 /// value is stated for judges it when the write is awaited.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WireFieldInput {
-    Scalar(Value),
+    Scalar(ScalarInput),
     List(Vec<WireFieldInput>),
     ValueObject(WireInputs),
 }
@@ -96,9 +130,15 @@ impl From<WireInputs> for WireFieldInput {
     }
 }
 
+impl From<ScalarInput> for WireFieldInput {
+    fn from(input: ScalarInput) -> Self {
+        Self::Scalar(input)
+    }
+}
+
 impl From<Value> for WireFieldInput {
     fn from(value: Value) -> Self {
-        Self::Scalar(value)
+        Self::Scalar(ScalarInput::Value(value))
     }
 }
 
@@ -107,7 +147,7 @@ macro_rules! wire_field_inputs_from {
         $(
             impl From<$from> for WireFieldInput {
                 fn from(value: $from) -> Self {
-                    Self::Scalar(value.into())
+                    Self::Scalar(ScalarInput::Value(value.into()))
                 }
             }
         )*
@@ -116,7 +156,7 @@ macro_rules! wire_field_inputs_from {
 
 wire_field_inputs_from! {
     bool, i32, i64, f32, f64, crate::value::Numeric, String, &str, &[u8],
-    Date, Time, Timestamp, crate::value::Uuid,
+    Date, Time, Timestamp, Uuid,
 }
 
 impl<T: Into<WireFieldInput>> From<Vec<T>> for WireFieldInput {
@@ -134,7 +174,7 @@ impl<T: Into<WireFieldInput>, const N: usize> From<[T; N]> for WireFieldInput {
 /// `None` states no value, as [`Value::Null`] does.
 impl<T: Into<WireFieldInput>> From<Option<T>> for WireFieldInput {
     fn from(value: Option<T>) -> Self {
-        value.map_or(Self::Scalar(Value::Null), Into::into)
+        value.map_or(Self::Scalar(ScalarInput::Value(Value::Null)), Into::into)
     }
 }
 
@@ -145,6 +185,9 @@ pub enum LiteralRefusal {
     TypeMismatch,
     /// The literal has the type's shape and denotes no value of it.
     OutOfSpace,
+    /// The literal denotes a value of the type in a spelling other than the
+    /// canonical one, which Wire admits no alternative to.
+    Noncanonical,
 }
 
 impl LiteralRefusal {
@@ -154,6 +197,7 @@ impl LiteralRefusal {
         match self {
             Self::TypeMismatch => "neutral-literal-type-mismatch",
             Self::OutOfSpace => "neutral-literal-out-of-space",
+            Self::Noncanonical => "neutral-literal-noncanonical",
         }
     }
 }
@@ -163,6 +207,7 @@ impl fmt::Display for LiteralRefusal {
         formatter.write_str(match self {
             Self::TypeMismatch => "it cannot denote a value of the declared type",
             Self::OutOfSpace => "it denotes no value of the declared type",
+            Self::Noncanonical => "it spells a value of the declared type noncanonically",
         })
     }
 }
@@ -175,42 +220,26 @@ impl Literal {
     ///
     /// The [`LiteralRefusal`] that says why it denotes none.
     pub fn decode(self, declared: NeutralType) -> Result<Value, LiteralRefusal> {
-        use LiteralRefusal::TypeMismatch;
-        let text = |parse: fn(&str) -> Option<Value>, literal: Self| match literal {
-            Self::String(text) => parse(&text).ok_or(TypeMismatch),
-            _ => Err(TypeMismatch),
-        };
         match declared {
             NeutralType::Boolean => match self {
                 Self::Boolean(boolean) => Ok(Value::Boolean(boolean)),
-                _ => Err(TypeMismatch),
+                _ => Err(LiteralRefusal::TypeMismatch),
             },
             NeutralType::Int32 => self.number()?.exact_integer().map(Value::Int32),
             NeutralType::Int64 => self.number()?.exact_integer().map(Value::Int64),
             NeutralType::Float32 => self.number()?.nearest_f32().map(Value::Float32),
             NeutralType::Float64 => self.number()?.nearest_f64().map(Value::Float64),
-            NeutralType::String => match self {
-                Self::String(text) => Ok(Value::String(text)),
-                _ => Err(TypeMismatch),
-            },
-            NeutralType::Numeric(_) => text(|text| text.parse().ok().map(Value::Numeric), self),
-            NeutralType::Bytes => text(|text| bytes(text).map(Value::Bytes), self),
-            NeutralType::Date => self.spelled(Date::parse).map(Value::Date),
-            NeutralType::Time => self.spelled(Time::parse).map(Value::Time),
-            NeutralType::Timestamp => self.spelled(Timestamp::parse).map(Value::Timestamp),
-            NeutralType::Uuid => text(|text| text.parse().ok().map(Value::Uuid), self),
-        }
-    }
-
-    /// The value a string spells in a grammar whose impossible spellings
-    /// denote no value, as `2026-02-30` does.
-    fn spelled<T>(self, parse: fn(&[u8]) -> Result<T, Refusal>) -> Result<T, LiteralRefusal> {
-        match self {
-            Self::String(text) => parse(text.as_bytes()).map_err(|refusal| match refusal {
-                Refusal::Malformed => LiteralRefusal::TypeMismatch,
-                Refusal::Impossible => LiteralRefusal::OutOfSpace,
-            }),
-            _ => Err(LiteralRefusal::TypeMismatch),
+            NeutralType::String => self.text().map(Value::String),
+            NeutralType::Numeric(parameters) => {
+                number::fixed_point(&self.text()?, parameters).map(Value::Numeric)
+            }
+            NeutralType::Bytes => bytes(&self.text()?).map(Value::Bytes),
+            NeutralType::Date => date(&self.text()?).map(Value::Date),
+            NeutralType::Time => Time::parse(self.text()?.as_bytes())
+                .map(Value::Time)
+                .map_err(refused),
+            NeutralType::Timestamp => timestamp(&self.text()?).map(Value::Timestamp),
+            NeutralType::Uuid => uuid(&self.text()?).map(Value::Uuid),
         }
     }
 
@@ -220,23 +249,142 @@ impl Literal {
             _ => Err(LiteralRefusal::TypeMismatch),
         }
     }
+
+    fn text(self) -> Result<String, LiteralRefusal> {
+        match self {
+            Self::String(text) => Ok(text),
+            _ => Err(LiteralRefusal::TypeMismatch),
+        }
+    }
+}
+
+/// The refusal of text a type's grammar rejects, or whose spelling names
+/// no value, as `2026-02-30` does.
+fn refused(refusal: Refusal) -> LiteralRefusal {
+    match refusal {
+        Refusal::Malformed => LiteralRefusal::TypeMismatch,
+        Refusal::Impossible => LiteralRefusal::OutOfSpace,
+    }
 }
 
 /// Bytes as `m-wire` spells them: two lowercase hexadecimal digits each.
-fn bytes(text: &str) -> Option<Vec<u8>> {
-    text.len()
-        .is_multiple_of(2)
-        .then(|| {
-            (0..text.len())
-                .step_by(2)
-                .map(|start| u8::from_str_radix(text.get(start..start + 2)?, 16).ok())
-                .collect()
-        })
-        .flatten()
+/// Uppercase digits spell the same octets noncanonically.
+fn bytes(text: &str) -> Result<Vec<u8>, LiteralRefusal> {
+    let digits = text.as_bytes();
+    if !digits.len().is_multiple_of(2) || !digits.iter().all(u8::is_ascii_hexdigit) {
+        return Err(LiteralRefusal::TypeMismatch);
+    }
+    if digits.iter().any(u8::is_ascii_uppercase) {
+        return Err(LiteralRefusal::Noncanonical);
+    }
+    let nibble = |digit: u8| match digit {
+        b'0'..=b'9' => digit - b'0',
+        _ => digit - b'a' + 10,
+    };
+    let (pairs, _) = digits.as_chunks::<2>();
+    Ok(pairs
+        .iter()
+        .map(|&[high, low]| nibble(high) << 4 | nibble(low))
+        .collect())
+}
+
+/// A date as `YYYY-MM-DD`. One written with fewer digits in a field, as
+/// `2026-1-1`, spells it noncanonically.
+fn date(text: &str) -> Result<Date, LiteralRefusal> {
+    Date::parse(text.as_bytes()).map_err(|refusal| {
+        let fields: Vec<&str> = text.split('-').collect();
+        let loose = fields.len() == 3
+            && fields.iter().zip([4, 2, 2]).all(|(field, width)| {
+                (1..=width).contains(&field.len())
+                    && field.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        if refusal == Refusal::Impossible || !loose {
+            return refused(refusal);
+        }
+        named_date(&fields).map_or(LiteralRefusal::OutOfSpace, |_| LiteralRefusal::Noncanonical)
+    })
+}
+
+/// The date a year, a month and a day field name.
+fn named_date(fields: &[&str]) -> Option<Date> {
+    Date::from_ymd(
+        fields[0].parse().ok()?,
+        fields[1].parse().ok()?,
+        fields[2].parse().ok()?,
+    )
+}
+
+/// An instant as UTC text ending in `Z`. A numeric offset, `+00:00`
+/// included, spells an instant noncanonically.
+fn timestamp(text: &str) -> Result<Timestamp, LiteralRefusal> {
+    const MICROSECONDS_PER_MINUTE: i64 = 60_000_000;
+    let split = text
+        .len()
+        .checked_sub(6)
+        .and_then(|at| text.split_at_checked(at));
+    let Some((local, offset)) = split else {
+        return Timestamp::parse(text.as_bytes()).map_err(refused);
+    };
+    let &[sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] = offset.as_bytes() else {
+        return Timestamp::parse(text.as_bytes()).map_err(refused);
+    };
+    let digits = [h1, h2, m1, m2];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return Err(LiteralRefusal::TypeMismatch);
+    }
+    let local = Timestamp::parse(format!("{local}Z").as_bytes()).map_err(refused)?;
+    let [h1, h2, m1, m2] = digits.map(|digit| i64::from(digit - b'0'));
+    let minutes = (h1 * 10 + h2) * 60 + m1 * 10 + m2;
+    let east = if sign == b'-' { -minutes } else { minutes };
+    let instant = (minutes < 24 * 60)
+        .then(|| local.unix_microseconds() - east * MICROSECONDS_PER_MINUTE)
+        .and_then(Timestamp::from_unix_microseconds);
+    Err(instant.map_or(LiteralRefusal::OutOfSpace, |_| LiteralRefusal::Noncanonical))
+}
+
+/// A UUID as lowercase hyphenated text. Uppercase digits, or 32 digits
+/// with no hyphen, spell one noncanonically.
+fn uuid(text: &str) -> Result<Uuid, LiteralRefusal> {
+    text.parse().map_err(|_| {
+        let hyphenated = text.split('-').map(str::len).eq([8, 4, 4, 4, 12]);
+        let bare = text.len() == 32 && !text.contains('-');
+        let spelled = (hyphenated || bare)
+            && text
+                .bytes()
+                .all(|byte| byte == b'-' || byte.is_ascii_hexdigit());
+        if spelled {
+            LiteralRefusal::Noncanonical
+        } else {
+            LiteralRefusal::TypeMismatch
+        }
+    })
+}
+
+impl Value {
+    /// The canonical Wire text of a value its type spells as a JSON string,
+    /// which stored documents and Wire results both write; none for a type
+    /// spelled otherwise, and for no value.
+    pub(crate) fn wire_text(&self) -> Option<Cow<'_, str>> {
+        match self {
+            Self::String(string) => Some(Cow::Borrowed(string)),
+            Self::Numeric(numeric) => Some(Cow::Owned(numeric.to_string())),
+            Self::Bytes(bytes) => Some(Cow::Owned(hex(bytes))),
+            Self::Date(date) => Some(Cow::Owned(date.to_string())),
+            Self::Time(time) => Some(Cow::Owned(time.to_string())),
+            Self::Timestamp(timestamp) => Some(Cow::Owned(timestamp.to_string())),
+            Self::Uuid(uuid) => Some(Cow::Owned(uuid.to_string())),
+            Self::Null
+            | Self::Boolean(_)
+            | Self::Int32(_)
+            | Self::Int64(_)
+            | Self::Float32(_)
+            | Self::Float64(_) => None,
+        }
+    }
 }
 
 /// Bytes as `m-wire` spells them: two lowercase hexadecimal digits each.
-pub(crate) fn hex(bytes: &[u8]) -> String {
+fn hex(bytes: &[u8]) -> String {
     bytes
         .iter()
         .fold(String::with_capacity(bytes.len() * 2), |mut text, byte| {
@@ -247,13 +395,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 #[cfg(feature = "serde")]
 mod serde_impls {
+    use std::collections::HashSet;
     use std::fmt;
 
-    use serde::de::{self, IgnoredAny, MapAccess, Visitor};
+    use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
     use serde::ser;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::{Literal, LiteralNumber, hex};
+    use super::{Literal, LiteralNumber, ScalarInput, WireFieldInput, WireInputs};
     use crate::value::Value;
 
     /// A managed value in its canonical Wire spelling: a number for the
@@ -272,13 +421,13 @@ mod serde_impls {
                 Self::Float32(_) | Self::Float64(_) => Err(ser::Error::custom(format_args!(
                     "{self:?} has no Wire spelling, which holds finite numbers alone"
                 ))),
-                Self::String(value) => serializer.serialize_str(value),
-                Self::Numeric(value) => value.serialize(serializer),
-                Self::Bytes(value) => serializer.serialize_str(&hex(value)),
-                Self::Date(value) => value.serialize(serializer),
-                Self::Time(value) => value.serialize(serializer),
-                Self::Timestamp(value) => value.serialize(serializer),
-                Self::Uuid(value) => value.serialize(serializer),
+                Self::String(_)
+                | Self::Numeric(_)
+                | Self::Bytes(_)
+                | Self::Date(_)
+                | Self::Time(_)
+                | Self::Timestamp(_)
+                | Self::Uuid(_) => serializer.serialize_str(&self.wire_text().unwrap_or_default()),
             }
         }
     }
@@ -352,15 +501,161 @@ mod serde_impls {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Literal, A::Error> {
-            let refused = || de::Error::invalid_type(de::Unexpected::Map, &self);
             if map.next_key::<String>()?.as_deref() != Some(NUMBER_TOKEN) {
-                return Err(refused());
+                return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
             }
-            let digits = map.next_value::<String>()?;
-            match (LiteralNumber::digits(digits), map.next_key::<IgnoredAny>()?) {
-                (Some(number), None) => Ok(Literal::Number(number)),
-                _ => Err(refused()),
+            digits(map, &self).map(Literal::Number)
+        }
+    }
+
+    /// The number a mapping keyed by [`NUMBER_TOKEN`] hands over, once that
+    /// key is read: its one value, which is JSON number text.
+    fn digits<'de, A: MapAccess<'de>>(
+        mut map: A,
+        expected: &dyn de::Expected,
+    ) -> Result<LiteralNumber, A::Error> {
+        let digits = map.next_value::<String>()?;
+        match (LiteralNumber::digits(digits), map.next_key::<IgnoredAny>()?) {
+            (Some(number), None) => Ok(number),
+            _ => Err(de::Error::invalid_type(de::Unexpected::Map, expected)),
+        }
+    }
+
+    /// Reads a change document: an object naming each field once, with
+    /// each field's input. Shape alone is read here; the write's entity
+    /// judges each name and value when the write is awaited.
+    impl<'de> Deserialize<'de> for WireInputs {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(InputsVisitor)
+        }
+    }
+
+    /// Reads one field's input: a null as no value, a string, number or
+    /// boolean as the literal written, which the field decodes, an array as
+    /// a list and an object as a value object's fields. A number arrives as
+    /// precisely as [`Literal`] reads one.
+    impl<'de> Deserialize<'de> for WireFieldInput {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_newtype_struct(DIGITS, FieldInputVisitor)
+        }
+    }
+
+    struct InputsVisitor;
+
+    impl<'de> Visitor<'de> for InputsVisitor {
+        type Value = WireInputs;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an object of field names and their values")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireInputs, A::Error> {
+            match fields(map)? {
+                Fields::Stated(inputs) => Ok(inputs),
+                Fields::Number(_) => Err(de::Error::invalid_type(
+                    de::Unexpected::Other("a number"),
+                    &self,
+                )),
             }
+        }
+    }
+
+    struct FieldInputVisitor;
+
+    impl FieldInputVisitor {
+        fn literal(literal: Literal) -> WireFieldInput {
+            WireFieldInput::Scalar(ScalarInput::Literal(literal))
+        }
+    }
+
+    impl<'de> Visitor<'de> for FieldInputVisitor {
+        type Value = WireFieldInput;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a null, a string, number or boolean, a list or an object")
+        }
+
+        fn visit_newtype_struct<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<WireFieldInput, D::Error> {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<WireFieldInput, E> {
+            Ok(WireFieldInput::Scalar(ScalarInput::Value(Value::Null)))
+        }
+
+        fn visit_bool<E: de::Error>(self, value: bool) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_bool(value).map(Self::literal)
+        }
+
+        fn visit_i64<E: de::Error>(self, value: i64) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_i64(value).map(Self::literal)
+        }
+
+        fn visit_u64<E: de::Error>(self, value: u64) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_u64(value).map(Self::literal)
+        }
+
+        fn visit_i128<E: de::Error>(self, value: i128) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_i128(value).map(Self::literal)
+        }
+
+        fn visit_u128<E: de::Error>(self, value: u128) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_u128(value).map(Self::literal)
+        }
+
+        fn visit_f64<E: de::Error>(self, value: f64) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_f64(value).map(Self::literal)
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_str(value).map(Self::literal)
+        }
+
+        fn visit_string<E: de::Error>(self, value: String) -> Result<WireFieldInput, E> {
+            LiteralVisitor.visit_string(value).map(Self::literal)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<WireFieldInput, A::Error> {
+            let mut list = Vec::with_capacity(items.size_hint().unwrap_or(0));
+            while let Some(item) = items.next_element::<WireFieldInput>()? {
+                list.push(item);
+            }
+            Ok(WireFieldInput::List(list))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireFieldInput, A::Error> {
+            Ok(match fields(map)? {
+                Fields::Stated(inputs) => WireFieldInput::ValueObject(inputs),
+                Fields::Number(number) => Self::literal(Literal::Number(number)),
+            })
+        }
+    }
+
+    /// What an object states: fields by name, or, where its one key is
+    /// [`NUMBER_TOKEN`], a number by its digits.
+    enum Fields {
+        Stated(WireInputs),
+        Number(LiteralNumber),
+    }
+
+    /// The fields `map` states, in its order, refusing a name it repeats.
+    fn fields<'de, A: MapAccess<'de>>(mut map: A) -> Result<Fields, A::Error> {
+        let mut fields = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        while let Some(name) = map.next_key::<String>()? {
+            if fields.is_empty() && name == NUMBER_TOKEN {
+                return digits(map, &FieldInputVisitor).map(Fields::Number);
+            }
+            fields.push((name, map.next_value::<WireFieldInput>()?));
+        }
+        let mut seen = HashSet::with_capacity(fields.len());
+        match fields.iter().find(|(name, _)| !seen.insert(name.as_str())) {
+            Some((name, _)) => Err(de::Error::custom(format_args!(
+                "the field `{name}` is stated twice in one object"
+            ))),
+            None => Ok(Fields::Stated(WireInputs(fields))),
         }
     }
 }
