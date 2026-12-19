@@ -635,27 +635,35 @@ mod serde_impls {
     }
 
     /// What an object states: fields by name, or, where its one key is
-    /// [`NUMBER_TOKEN`], a number by its digits.
+    /// [`NUMBER_TOKEN`] and that key's value a string, a number by its
+    /// digits.
     enum Fields {
         Stated(WireInputs),
         Number(LiteralNumber),
     }
 
-    /// The fields `map` states, in its order, refusing a name it repeats.
+    /// What `map` states, its fields in its order, refusing a name it
+    /// repeats and a number whose digits are not JSON number text.
     fn fields<'de, A: MapAccess<'de>>(mut map: A) -> Result<Fields, A::Error> {
         let mut fields = Vec::with_capacity(map.size_hint().unwrap_or(0));
         while let Some(name) = map.next_key::<String>()? {
-            if fields.is_empty() && name == NUMBER_TOKEN {
-                return digits(map, &FieldInputVisitor).map(Fields::Number);
-            }
             fields.push((name, map.next_value::<WireFieldInput>()?));
         }
         let mut seen = HashSet::with_capacity(fields.len());
-        match fields.iter().find(|(name, _)| !seen.insert(name.as_str())) {
-            Some((name, _)) => Err(de::Error::custom(format_args!(
+        if let Some((name, _)) = fields.iter().find(|(name, _)| !seen.insert(name.as_str())) {
+            return Err(de::Error::custom(format_args!(
                 "the field `{name}` is stated twice in one object"
-            ))),
-            None => Ok(Fields::Stated(WireInputs(fields))),
+            )));
+        }
+        match fields.as_mut_slice() {
+            [(name, WireFieldInput::Scalar(ScalarInput::Literal(Literal::String(digits))))]
+                if name == NUMBER_TOKEN =>
+            {
+                LiteralNumber::digits(std::mem::take(digits))
+                    .map(Fields::Number)
+                    .ok_or_else(|| de::Error::invalid_type(de::Unexpected::Map, &FieldInputVisitor))
+            }
+            _ => Ok(Fields::Stated(WireInputs(fields))),
         }
     }
 }

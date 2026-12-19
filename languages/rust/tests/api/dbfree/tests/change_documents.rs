@@ -90,7 +90,7 @@ fn a_name_stated_twice_in_one_object_fails_at_every_depth() {
 }
 
 #[test]
-fn an_object_whose_one_key_is_the_number_marker_states_that_number() {
+fn an_object_whose_one_key_is_the_number_marker_with_a_string_states_that_number() {
     const MARKED: &str = r#"{ "$serde_json::private::Number": "12.50" }"#;
 
     assert_eq!(
@@ -99,12 +99,41 @@ fn an_object_whose_one_key_is_the_number_marker_states_that_number() {
     );
     refused(MARKED, "a number");
     refused(
-        r#"{ "fee": { "$serde_json::private::Number": "12.50", "currency": "NOK" } }"#,
+        r#"{ "fee": { "$serde_json::private::Number": "twelve" } }"#,
         "invalid type: map",
     );
     refused(
-        r#"{ "fee": { "$serde_json::private::Number": "twelve" } }"#,
-        "invalid type: map",
+        r#"{ "fee": { "$serde_json::private::Number": "1", "$serde_json::private::Number": "2" } }"#,
+        "is stated twice in one object",
+    );
+}
+
+#[test]
+fn the_number_marker_is_an_ordinary_name_in_any_other_object() {
+    const MARKER: &str = "$serde_json::private::Number";
+    let (marked, currency) = (literal(r#""12.50""#), literal(r#""NOK""#));
+
+    assert_eq!(
+        read(r#"{ "fee": { "$serde_json::private::Number": "12.50", "currency": "NOK" } }"#),
+        Ok(WireInputs::default().set(
+            "fee",
+            WireInputs::default()
+                .set(MARKER, marked.clone())
+                .set("currency", currency.clone())
+        ))
+    );
+    assert_eq!(
+        read(r#"{ "fee": { "currency": "NOK", "$serde_json::private::Number": "12.50" } }"#),
+        Ok(WireInputs::default().set(
+            "fee",
+            WireInputs::default()
+                .set("currency", currency)
+                .set(MARKER, marked)
+        ))
+    );
+    assert_eq!(
+        read(r#"{ "$serde_json::private::Number": 12 }"#),
+        Ok(WireInputs::default().set(MARKER, literal("12")))
     );
 }
 

@@ -422,22 +422,22 @@ async fn a_change_document_writes_each_scalar_from_its_canonical_literal() {
     assert_eq!(selected.len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_literal_its_field_refuses_fails_the_query_and_the_write_alike() {
-    let database = database().await;
-    let db = scope(&database).await;
-    db.transact(async |tx| tx.insert(sparse()).await.map(drop))
-        .await
-        .unwrap();
+/// Each field, a literal its type refuses, and the code it is refused under.
+fn refused_literals() -> Vec<(&'static str, serde_json::Value, &'static str)> {
     let (mismatched, noncanonical, out_of_space) = (
         "neutral-literal-type-mismatch",
         "neutral-literal-noncanonical",
         "neutral-literal-out-of-space",
     );
-    let refused = [
+    vec![
         ("rate", serde_json::json!(1.5), mismatched),
         ("rate", serde_json::json!("1.5"), noncanonical),
         ("rate", serde_json::json!("+1.500"), noncanonical),
+        ("rate", serde_json::json!("01.500"), noncanonical),
+        ("rate", serde_json::json!("12"), noncanonical),
+        ("rate", serde_json::json!("1.5e1"), noncanonical),
+        ("rate", serde_json::json!("1.5.0"), mismatched),
+        ("rate", serde_json::json!("1.5e"), mismatched),
         ("rate", serde_json::json!("1234567.000"), out_of_space),
         ("rate", serde_json::json!("1.2345"), out_of_space),
         ("payload", serde_json::json!("abc"), mismatched),
@@ -456,10 +456,21 @@ async fn a_literal_its_field_refuses_fails_the_query_and_the_write_alike() {
         ("day", serde_json::json!("June"), mismatched),
         ("day", serde_json::json!("2024-2-29"), noncanonical),
         ("day", serde_json::json!("2023-02-29"), out_of_space),
+        ("day", serde_json::json!("2024-1-32"), out_of_space),
         (
             "stamp",
             serde_json::json!("2024-01-01T01:00:00+01:00"),
             noncanonical,
+        ),
+        (
+            "stamp",
+            serde_json::json!("2024-01-01T01:00:00+24:00"),
+            out_of_space,
+        ),
+        (
+            "stamp",
+            serde_json::json!("2024-01-01T01:00:00+0a:00"),
+            mismatched,
         ),
         (
             "stamp",
@@ -468,7 +479,17 @@ async fn a_literal_its_field_refuses_fails_the_query_and_the_write_alike() {
         ),
         ("ratio", serde_json::json!("0.5"), mismatched),
         ("ratio", serde_json::json!(1e39), out_of_space),
-    ];
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_literal_its_field_refuses_fails_the_query_and_the_write_alike() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| tx.insert(sparse()).await.map(drop))
+        .await
+        .unwrap();
+    let refused = refused_literals();
     for (field, literal, code) in &refused {
         assert_eq!(
             failure(db.find(equal(field, literal)).await),
