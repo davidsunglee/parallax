@@ -287,7 +287,7 @@ mod serde_impls {
     use std::collections::BTreeMap;
     use std::fmt;
 
-    use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    use serde::de::{self, MapAccess, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer};
 
     use super::{BindingDocument, BindingNode};
@@ -366,7 +366,7 @@ mod serde_impls {
         }
 
         fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<BindingNode, A::Error> {
-            while items.next_element::<IgnoredAny>()?.is_some() {}
+            while items.next_element::<BindingNode>()?.is_some() {}
             Ok(BindingNode::Other)
         }
 

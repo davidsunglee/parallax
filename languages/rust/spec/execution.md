@@ -41,7 +41,11 @@ let database = Database::connect(adapter, model, binding).await?;
   [definition](../../../core/spec/m-database-binding.md#definition-diagnostics)
   issue at its path. Text that is not well-formed, and a key repeated in one
   object, fail as the deserializer's own error, so Rust raises no
-  `binding-syntax-invalid`. A binding read from a document is a
+  `binding-syntax-invalid`. A format that hands a number over by its digits,
+  as `serde_json` does under `arbitrary_precision`, hands it as an object
+  whose one key is `$serde_json::private::Number` and whose value is a
+  string. Such an object written out reads alike, so it is judged as that
+  number. A binding read from a document is a
   `PostgresBinding` like a built one, which its methods adjust further, and
   two bindings are equal when they place alike, however each was written.
 - The [Transaction Instant](../../../core/spec/m-unit-work.md#the-transaction-instant)
