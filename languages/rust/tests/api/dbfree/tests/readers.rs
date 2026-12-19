@@ -107,6 +107,8 @@ fn every_reader_shares_one_read_path_and_its_futures_are_send() {
     share::<NodeIter<Wire>>();
     share::<Snapshot<Wire>>();
     share::<SnapshotPage<Wallet>>();
+    share::<parallax::ServingModel<TypedModel>>();
+    share::<parallax::ModelSelection<parallax::DomainModel>>();
     let _ = spawnable;
     let _ = spawnable_page;
     let _ = spawnable_stream;

@@ -198,6 +198,37 @@ whole models, either compiled types or runtime descriptor text. A serving
 process can deserialize query and change documents and serialize Wire
 results. Parallax supplies no server.
 
+```rust
+let a = prepare_model(typed_a, binding_a, "2026-12-a")?;
+let serving_model: ServingModel<TypedModel> = ServingModel::new(a.clone());
+let database = Database::connect_serving_model(adapter, &serving_model).await?;
+let b = prepare_model(typed_b, binding_b, "2026-12-b")?;
+serving_model.publish(b, &a)?;
+```
+
+`prepare_model(model, binding, edition)` returns a `ModelSelection<M>` of a
+`TypedModel` or a `DomainModel`, named by the edition its publisher
+chose. It resolves the binding and reaches no database, and refuses an
+empty edition as `Usage` with code `model-edition-empty`. A clone of a
+selection is the same selection, and two selections prepared alike under
+one edition are still two. `ServingModel<M>` holds selections of one kind of
+model, so a publication from Typed to descriptor-only does not compile. A
+process that will serve descriptors starts as `ServingModel<DomainModel>`,
+from `typed.domain_model()` where it has structs, and reads through Wire. A
+Typed edition can serve a struct the binary has that an earlier edition did
+not register. Holding a `Database` gives no power to publish.
+
+`serving_model.publish(candidate, &expected)` swaps in the candidate or
+refuses and changes nothing. In order, it refuses a candidate prepared for
+another backend than `expected` (`publication-backend-mismatch`, `Usage`),
+one under which a table or sequence `expected` also places moves or an
+allocator both declare changes its batch size, increment size or key range
+(`publication-breaking-change-refused`, `Usage`, carrying each
+[breaking change](../../../core/spec/m-database-binding.md#breaking-changes-between-two-resolved-bindings)),
+and one whose `expected` is not the very selection held now, whatever its
+edition (`publication-conflict`, `Conflict`). `current()` answers the
+selection held, which the publisher expects after a stale refusal.
+
 ### Issue Codes Rust never raises
 
 Rust's code set for each formation owner is its manifest row less these codes,

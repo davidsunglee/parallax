@@ -1,5 +1,6 @@
 pub mod parallax
 pub use parallax::AdaptiveBackoff
+pub use parallax::AllocatorSettingsChanged
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
 pub use parallax::Binding
@@ -7,6 +8,7 @@ pub use parallax::BindingDocument
 pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
+pub use parallax::BreakingChange
 pub use parallax::Cardinality
 pub use parallax::Clock
 pub use parallax::Column
@@ -53,15 +55,20 @@ pub use parallax::ObjectKey
 pub use parallax::PathStep
 pub use parallax::PersistenceMode
 pub use parallax::PrimaryKeyGeneration
+pub use parallax::PublicationConflict
 pub use parallax::RejectedValue
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
+pub use parallax::ResolvedSequence
+pub use parallax::ResolvedTable
 pub use parallax::RetryPolicy
+pub use parallax::SequenceRelocated
 pub use parallax::SortDirection
 pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
 pub use parallax::Table
+pub use parallax::TableRelocated
 pub use parallax::TemporalBound
 pub use parallax::TemporalConflict
 pub use parallax::TemporalCoordinate
@@ -432,6 +439,7 @@ impl<A, M> !core::panic::unwind_safe::UnwindSafe for parallax::Connect<A, M>
 pub struct parallax::Database(_)
 impl parallax::Database
 pub fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::Connect<A, M>
+pub fn parallax::Database::connect_serving_model<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, &parallax::ServingModel<M>) -> parallax::Connect<A, M>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
 pub fn parallax::Database::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
 pub fn parallax::Database::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
@@ -730,6 +738,22 @@ impl core::marker::Unpin for parallax::Latest
 impl core::marker::UnsafeUnpin for parallax::Latest
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::Latest
 impl core::panic::unwind_safe::UnwindSafe for parallax::Latest
+pub struct parallax::ModelSelection<M>
+impl<M> parallax::ModelSelection<M>
+pub fn parallax::ModelSelection<M>::edition(&self) -> &parallax_core::provenance::Edition
+impl<M> core::clone::Clone for parallax::ModelSelection<M>
+pub fn parallax::ModelSelection<M>::clone(&self) -> Self
+impl<M> core::fmt::Debug for parallax::ModelSelection<M>
+pub fn parallax::ModelSelection<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for parallax::ModelSelection<M>
+impl<M> core::marker::Freeze for parallax::ModelSelection<M>
+impl<M> core::marker::Move for parallax::ModelSelection<M>
+impl<M> core::marker::Send for parallax::ModelSelection<M>
+impl<M> core::marker::Sync for parallax::ModelSelection<M>
+impl<M> core::marker::Unpin for parallax::ModelSelection<M>
+impl<M> core::marker::UnsafeUnpin for parallax::ModelSelection<M>
+impl<M> core::panic::unwind_safe::RefUnwindSafe for parallax::ModelSelection<M>
+impl<M> core::panic::unwind_safe::UnwindSafe for parallax::ModelSelection<M>
 pub struct parallax::NextKey<'t, T>
 impl<'t, T: parallax::Entity> core::future::into_future::IntoFuture for parallax::NextKey<'t, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
 pub type parallax::NextKey<'t, T>::IntoFuture = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<<<T as parallax::Entity>::KeyGeneration as Sequenced>::Key, parallax_core::error::Error>> + core::marker::Send + 't)>>
@@ -1005,6 +1029,24 @@ impl core::marker::Unpin for parallax::ScopedDatabase
 impl core::marker::UnsafeUnpin for parallax::ScopedDatabase
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax::ScopedDatabase
 impl !core::panic::unwind_safe::UnwindSafe for parallax::ScopedDatabase
+pub struct parallax::ServingModel<M>
+impl<M> parallax::ServingModel<M>
+pub fn parallax::ServingModel<M>::current(&self) -> parallax::ModelSelection<M>
+pub fn parallax::ServingModel<M>::new(parallax::ModelSelection<M>) -> Self
+pub fn parallax::ServingModel<M>::publish(&self, parallax::ModelSelection<M>, &parallax::ModelSelection<M>) -> core::result::Result<(), parallax_core::error::Error>
+impl<M> core::clone::Clone for parallax::ServingModel<M>
+pub fn parallax::ServingModel<M>::clone(&self) -> Self
+impl<M> core::fmt::Debug for parallax::ServingModel<M>
+pub fn parallax::ServingModel<M>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<M> core::marker::Forget for parallax::ServingModel<M>
+impl<M> core::marker::Freeze for parallax::ServingModel<M>
+impl<M> core::marker::Move for parallax::ServingModel<M>
+impl<M> core::marker::Send for parallax::ServingModel<M>
+impl<M> core::marker::Sync for parallax::ServingModel<M>
+impl<M> core::marker::Unpin for parallax::ServingModel<M>
+impl<M> core::marker::UnsafeUnpin for parallax::ServingModel<M>
+impl<M> core::panic::unwind_safe::RefUnwindSafe for parallax::ServingModel<M>
+impl<M> core::panic::unwind_safe::UnwindSafe for parallax::ServingModel<M>
 pub struct parallax::Snapshot<R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::Snapshot<R>
 pub fn parallax::Snapshot<R>::edition(&self) -> &parallax_core::provenance::Edition
@@ -1583,3 +1625,4 @@ impl parallax::TemporalSelection for parallax::History
 impl parallax::TemporalSelection for parallax::Latest
 pub trait parallax::ValueObject: core::marker::Sized + 'static
 pub type parallax::ValueObject::Fields<S>: Tokens
+pub fn parallax::prepare_model<M: parallax::RootModel>(M, impl core::convert::Into<parallax_core::database_binding::Binding>, &str) -> core::result::Result<parallax::ModelSelection<M>, parallax_core::error::Error>

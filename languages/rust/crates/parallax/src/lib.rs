@@ -8,6 +8,7 @@ mod family;
 mod field_type;
 mod framework_owned;
 mod key_generation;
+mod publication;
 #[cfg(feature = "serde")]
 mod query_document;
 mod read;
@@ -29,25 +30,27 @@ pub use entity::{
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AdaptiveBackoff, AsOfAxisMetadata, AttributeMetadata, Binding, BindingDocument, BindingIssue,
-    BindingPhase, BindingRefusal, Cardinality, Clock, Column, ColumnPosition, ColumnTier,
-    ColumnType, Concurrency, ConversionError, DatabaseError, Date, DomainModel, Edition,
-    EntityIdentity, EntityMapping, EntityMetadata, EntityRow, Error, ErrorKind, FieldPlacement,
-    FieldPosition, IndexMetadata, InheritanceMetadata, InheritanceStrategy, InvalidRoot,
-    IsolationLevel, JoinMetadata, KeySequence, ModelIssue, ModelIssues, ModelLocation,
-    Multiplicity, NestedValueObjectMetadata, NeutralType, NullPlacement, Numeric,
-    NumericParameters, ObjectKey, PersistenceMode, PrimaryKeyGeneration, RelationshipKind,
-    RelationshipMetadata, RelationshipOrderMetadata, RetryPolicy, SortDirection, StorageLayout,
-    StoredDataIssue, Table, TemporalBound, TemporalConflict, TemporalCoordinate, TemporalDimension,
-    TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time, Timestamp,
-    TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata, ValueObjectMetadata,
-    Version, WriteEffect,
+    AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata, Binding,
+    BindingDocument, BindingIssue, BindingPhase, BindingRefusal, BreakingChange, Cardinality,
+    Clock, Column, ColumnPosition, ColumnTier, ColumnType, Concurrency, ConversionError,
+    DatabaseError, Date, DomainModel, Edition, EntityIdentity, EntityMapping, EntityMetadata,
+    EntityRow, Error, ErrorKind, FieldPlacement, FieldPosition, IndexMetadata, InheritanceMetadata,
+    InheritanceStrategy, InvalidRoot, IsolationLevel, JoinMetadata, KeySequence, ModelIssue,
+    ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
+    NullPlacement, Numeric, NumericParameters, ObjectKey, PersistenceMode, PrimaryKeyGeneration,
+    PublicationConflict, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
+    ResolvedSequence, ResolvedTable, RetryPolicy, SequenceRelocated, SortDirection, StorageLayout,
+    StoredDataIssue, Table, TableRelocated, TemporalBound, TemporalConflict, TemporalCoordinate,
+    TemporalDimension, TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time,
+    Timestamp, TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata,
+    ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_core::{
     Document, DocumentShape, FieldForm, FieldShape, FieldValue, PathStep, RejectedValue,
     WireFieldInput, WireInputs, WireValueObjectInput,
 };
 pub use parallax_macros::{Entity, ValueObject};
+pub use publication::{ModelSelection, ServingModel, prepare_model};
 pub use read::{
     AsOf, Find, FindChecked, FindOne, FindOptional, History, IncludePathFrom, Latest, Page,
     PageChecked, Predicate, Query, Readable, TemporalSelection, TypedQuery, ValidTimeSelected,

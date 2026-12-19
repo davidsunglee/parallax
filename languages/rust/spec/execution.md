@@ -34,6 +34,15 @@ let database = Database::connect(adapter, model, binding).await?;
   `.statement_cache_capacity(n)` before `.await`. The capacity (default 1024)
   bounds rendered statements per adopted selection and prepared statements
   per connection.
+- `Database::connect_serving_model(adapter, &serving_model)` returns the same
+  request for a root that serves whichever selection a
+  [Serving Model](declarations.md#composition-and-publication) holds, each
+  with its own binding, so it takes none. Awaiting it refuses as `connect`
+  does, the backend judged from the selection held then. Each read, stream
+  and transaction attempt adopts the selection held as it starts and keeps
+  it to its end, a retry adopts afresh, and the root's key reservations
+  survive every publication. A root renders statements anew after each
+  publication.
 - A [binding document](../../../core/spec/m-database-binding.md#the-binding-document)
   deserializes into a `BindingDocument` behind the `serde` feature, from any
   serde format, and the adapter's binding reads it:
@@ -485,6 +494,15 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   the binding names on the written table refusing an overlapping milestone.
   It stays the `Database` failure `database-statement-failed`, not
   transient, and the exclusion switch replays it.
+- `as_breaking_changes()` gives each `BreakingChange` a refused
+  publication would have made, in core's order, on
+  `publication-breaking-change-refused`: a `TableRelocated` with its owner
+  and the earlier and later `ResolvedTable`, or a `SequenceRelocated` or
+  `AllocatorSettingsChanged` with its allocator and the earlier and later
+  `ResolvedSequence`. `as_publication_conflict()` gives a
+  `PublicationConflict`'s `expected()` and `held()` editions on
+  `publication-conflict`; the held selection itself is the Serving Model's
+  `current()`.
 - `edition()` gives the
   [Model Edition](../../../core/spec/m-execution.md#model-editions) of the
   selection the failing operation adopted: a read's, a stream's, or a

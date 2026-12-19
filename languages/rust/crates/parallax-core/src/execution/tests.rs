@@ -125,22 +125,7 @@ impl DatabaseAdapter for Recorded {
 /// What opening a root on `adapter` with `capacity` statements answers at
 /// its first poll, serving a model placed for Postgres.
 fn opened(adapter: &Recorded, capacity: usize) -> Result<Runtime<()>, Error> {
-    let model = form_model(vec![
-        EntityDeclaration::new(EntityIdentity::new(None, "Wallet"))
-            .table(Some("wallet"))
-            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
-                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
-    ])
-    .unwrap();
-    let binding = Binding::new(
-        &Dialect::POSTGRES,
-        "schema",
-        Some(Location::new(vec!["px".to_owned()])),
-        [],
-        [],
-        [],
-    );
-    let selection = ModelSelection::prepare(model, &binding, "a", ()).unwrap();
+    let selection = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
     let opening = Runtime::open(
         adapter,
         Arc::new(ServingModel::new(selection)),
@@ -189,4 +174,52 @@ fn a_statement_cache_of_no_statements_is_refused_before_the_backend_and_the_adap
         "connection-unavailable"
     );
     assert!(speaking.opened.load(Ordering::SeqCst));
+}
+
+/// A selection named `edition` of a model holding `Wallet` at the table
+/// `table`, placed for `dialect` in the schema `px`.
+fn wallet_selection(dialect: &'static Dialect, table: &str, edition: &str) -> ModelSelection<()> {
+    let model = form_model(vec![
+        EntityDeclaration::new(EntityIdentity::new(None, "Wallet"))
+            .table(Some(table.to_owned()))
+            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
+    ])
+    .unwrap();
+    let binding = Binding::new(
+        dialect,
+        "schema",
+        Some(Location::new(vec!["px".to_owned()])),
+        [],
+        [],
+        [],
+    );
+    ModelSelection::prepare(model, &binding, edition, ()).unwrap()
+}
+
+#[test]
+fn a_candidate_for_another_backend_is_refused_before_its_breaking_changes_and_staleness() {
+    let a = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
+    let serving = ServingModel::new(a.clone());
+    let b = wallet_selection(&Dialect::POSTGRES, "wallet", "b");
+    serving.publish(b, &a).unwrap();
+    let elsewhere = wallet_selection(&Dialect::UNSPOKEN, "purse", "c");
+    let refused = serving.publish(elsewhere, &a).unwrap_err();
+    assert_eq!(
+        (
+            refused.kind(),
+            refused.code(),
+            refused.as_breaking_changes(),
+            refused.as_publication_conflict(),
+            refused.edition()
+        ),
+        (
+            crate::error::ErrorKind::Usage,
+            "publication-backend-mismatch",
+            None,
+            None,
+            None
+        )
+    );
+    assert_eq!(serving.current().edition(), "b");
 }

@@ -190,17 +190,19 @@ impl<X> Runtime<X> {
     }
 
     /// The selection the Serving Model holds now, with the statements this
-    /// root rendered for it: the pair the root last adopted where that is
-    /// still the current selection, and otherwise the current selection
-    /// with an empty cache, which the root keeps for the operations after.
-    /// The Serving Model is read under the root's lock, so an operation
-    /// adopting late never puts back a selection another already replaced.
+    /// root rendered for it: the pair the root last adopted where that
+    /// selection's publication is still current, and otherwise the current
+    /// selection with an empty cache, which the root keeps for the
+    /// operations after. Every successful publication starts the root cold,
+    /// one that puts back a selection it served before included. The
+    /// Serving Model is read under the root's lock, so an operation adopting
+    /// late never puts back a pair another already replaced.
     #[must_use]
     pub fn adopt(&self) -> Arc<AdoptedSelection<X>> {
         let mut adopted = self.adopted.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = self.serving_model.current();
+        let current = self.serving_model.publication();
         match &*adopted {
-            Some(held) if held.selection().is(&current) => Arc::clone(held),
+            Some(held) if held.adopted_from(&current) => Arc::clone(held),
             _ => {
                 let fresh = Arc::new(AdoptedSelection::new(
                     current,
