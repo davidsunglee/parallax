@@ -146,10 +146,11 @@ pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<Mode
 /// The complete writable state a replacement of the object `key` addresses
 /// states, judged in field order once the payload's names are: every
 /// writable field it omits is completed, a nullable one as null and a
-/// required one refused. A framework-owned or read-only field is no part of
-/// that state: a struct carries one, which is passed over, while Wire input
-/// that names one is refused. A key field the payload states must be the
-/// one the write addresses.
+/// required one refused. A framework-owned field, or a read-only one other
+/// than the primary key, is no part of that state: a struct carries one,
+/// which is passed over, while Wire input that names one is refused. A key
+/// field the payload states, read-only or not, must be the one the write
+/// addresses.
 pub(super) fn replacement(
     entity: EntityMetadata<'_>,
     key: &ModelObjectKey,
