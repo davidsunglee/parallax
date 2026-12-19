@@ -383,3 +383,18 @@ node's generated accessor does: `node.one("customer")` answers an
 answers for what the node's read included at the path that reached the node,
 and returns `Err(Unloaded)` naming the relationship where the read included
 no relationship of that name and cardinality there.
+
+A read object becomes a Wire write's input through `editable_inputs()`, which
+answers the `WireInputs` of the object's key and of each field its
+[completed writable state](../../../core/spec/m-unit-work.md#source-authorized-replacement)
+holds, in field order: every attribute neither read-only nor framework-owned,
+and every value object, its fields as the serialized form holds them. A
+nullable value object holding none is stated null. The inputs hold no
+version, interval endpoint, `_type` or relationship, and carry no authority:
+an edit of the node writes them to its object, and an insert under another
+key writes a copy.
+
+```rust
+let fields = order.to_wire().editable_inputs().set("status", "approved");
+tx.replace(order.edit(|draft| draft.set_all(fields))).await?;
+```

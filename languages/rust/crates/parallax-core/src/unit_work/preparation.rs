@@ -181,11 +181,10 @@ pub(super) fn replacement(
         .zip(inputs)
         .enumerate()
         .filter(|(_, (field, _))| {
-            field.attribute().is_none_or(|attribute| {
-                !(attribute.is_primary_key()
-                    || attribute.read_only()
-                    || attribute.framework_owned())
-            })
+            field.in_writable_state()
+                && field
+                    .attribute()
+                    .is_none_or(|attribute| !attribute.is_primary_key())
         })
         .map(|(position, (_, input))| {
             let position = FieldPosition::new(position);

@@ -345,6 +345,7 @@ pub parallax_core::FieldMetadata::Attribute(parallax_core::AttributeMetadata<'m>
 pub parallax_core::FieldMetadata::ValueObject(parallax_core::ValueObjectMetadata<'m>)
 impl<'m> parallax_core::FieldMetadata<'m>
 pub fn parallax_core::FieldMetadata<'m>::attribute(&self) -> core::option::Option<parallax_core::AttributeMetadata<'m>>
+pub fn parallax_core::FieldMetadata<'m>::in_writable_state(&self) -> bool
 pub fn parallax_core::FieldMetadata<'m>::name(&self) -> &'m str
 impl<'m> core::clone::Clone for parallax_core::FieldMetadata<'m>
 pub fn parallax_core::FieldMetadata<'m>::clone(&self) -> Self
@@ -2238,6 +2239,7 @@ pub struct parallax_core::EntityMetadata<'m, S: parallax_core::model::metadata::
 impl parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>
 pub fn parallax_core::EntityMetadata<'_, parallax_core::model::metadata::stage::Accepted>::version_field(&self) -> core::option::Option<parallax_core::FieldPosition>
 impl<'m, S: parallax_core::model::metadata::stage::Stage> parallax_core::EntityMetadata<'m, S>
+pub fn parallax_core::EntityMetadata<'m, S>::any_field_named(&self, &str) -> core::option::Option<parallax_core::FieldPosition>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axes(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::AsOfAxisMetadata<'m>> + use<'m, S>
 pub fn parallax_core::EntityMetadata<'m, S>::as_of_axis(&self, parallax_core::TemporalDimension) -> core::option::Option<parallax_core::AsOfAxisMetadata<'m>>
 pub fn parallax_core::EntityMetadata<'m, S>::attribute(&self, &str) -> core::option::Option<parallax_core::AttributeMetadata<'m>>
