@@ -4,9 +4,9 @@
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, AuthoredFields, Document, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy, Multiplicity,
-    NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
+    AttributeDeclaration, AuthoredPayload, Document, DomainModel, EntityDeclaration,
+    EntityIdentity, EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy,
+    Multiplicity, NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
     ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
     ValueObjectSource, WireInputs, WriteIntent, form_model, judge_keyed,
 };
@@ -56,7 +56,7 @@ fn amending(fields: &[(&str, Value)]) -> WriteIntent<'static> {
         .fold(WireInputs::default(), |inputs, (name, value)| {
             inputs.set(*name, value.clone())
         });
-    WriteIntent::Amend(Box::new(move |_| Ok(AuthoredFields::ByName(fields))))
+    WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(fields))))
 }
 
 fn refusal(entity: &EntityIdentity, key: Value, intent: WriteIntent<'_>) -> &'static str {
@@ -151,7 +151,7 @@ fn shoppers() -> DomainModel {
 fn typed_refusal(field: usize, value: FieldValue) -> &'static str {
     let model = shoppers();
     let intent = WriteIntent::Amend(Box::new(move |_| {
-        Ok(AuthoredFields::ByPosition(vec![(
+        Ok(AuthoredPayload::Typed(vec![(
             FieldPosition::new(field),
             Ok(value),
         )]))

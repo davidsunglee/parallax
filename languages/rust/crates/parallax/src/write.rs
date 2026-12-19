@@ -10,9 +10,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredFields, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey, StatedRevision,
-    Timestamp, Value, Version, WireFieldInput, WireInputs, WireValueObjectInput, WriteEvidence,
-    WriteIntent,
+    AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey,
+    StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs, WireValueObjectInput,
+    WriteEvidence, WriteIntent,
 };
 
 use crate::database::{EntityReference, Root, TxnContext};
@@ -192,8 +192,10 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     #[doc(hidden)]
     fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
 
+    /// The fields the insertion states, which a Wire object input hands
+    /// over.
     #[doc(hidden)]
-    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredFields;
+    fn payload(&mut self, entity: EntityMetadata<'_>) -> AuthoredPayload;
 
     /// What the inserted object holds, given the row the insertion opened.
     #[doc(hidden)]
@@ -214,7 +216,7 @@ impl<T: ConcreteEntity> InsertPayload for T {
         EntityReference::of::<T>().resolve(root)
     }
 
-    fn payload(&self, entity: EntityMetadata<'_>) -> AuthoredFields {
+    fn payload(&mut self, entity: EntityMetadata<'_>) -> AuthoredPayload {
         let mut writer = FieldWriter::all(entity);
         self.encode(&mut writer);
         writer.stated()
@@ -244,8 +246,8 @@ impl InsertPayload for WireObjectInput {
         EntityReference::Named(self.entity.clone()).resolve(root)
     }
 
-    fn payload(&self, _: EntityMetadata<'_>) -> AuthoredFields {
-        AuthoredFields::ByName(self.fields.clone())
+    fn payload(&mut self, _: EntityMetadata<'_>) -> AuthoredPayload {
+        AuthoredPayload::Wire(std::mem::take(&mut self.fields))
     }
 
     fn inserted(self, _: EntityMetadata<'_>, opened: EntityRow) -> Result<EntityRow, Error> {
@@ -405,7 +407,7 @@ impl<R: Representation, S> StatedTarget<R, S> {
 
     /// A replacement of the object by `row`, a struct or a
     /// [`WireObjectInput`] of its entity, which states its whole writable state.
-    pub fn with<P: InsertPayload<Target = R> + 'static>(self, row: P) -> Replacement<R, S> {
+    pub fn with<P: InsertPayload<Target = R> + 'static>(self, mut row: P) -> Replacement<R, S> {
         Replacement {
             license: self.license(),
             row: Box::new(move |root, entity| {
@@ -554,7 +556,7 @@ pub struct Replacement<R: Representation, S = Ready> {
 }
 
 type ReplacementRow =
-    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredFields, Error> + Send + 'static;
+    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredPayload, Error> + Send + 'static;
 
 /// An edit replaces with what its draft assigns, and resets every writable
 /// field the draft leaves unassigned.
@@ -914,7 +916,7 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
         Box::pin(async move {
             let Self {
                 context,
-                payload,
+                mut payload,
                 window,
                 ..
             } = self;

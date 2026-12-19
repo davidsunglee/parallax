@@ -48,22 +48,20 @@ impl core::marker::Unpin for parallax_core::AcquisitionReason
 impl core::marker::UnsafeUnpin for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AcquisitionReason
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::AcquisitionReason
-pub enum parallax_core::AuthoredFields
-pub parallax_core::AuthoredFields::ByName(parallax_core::WireInputs)
-pub parallax_core::AuthoredFields::ByPosition(alloc::vec::Vec<(parallax_core::FieldPosition, core::result::Result<parallax_core::FieldValue, parallax_core::ConversionError>)>)
-impl core::clone::Clone for parallax_core::AuthoredFields
-pub fn parallax_core::AuthoredFields::clone(&self) -> Self
-impl core::fmt::Debug for parallax_core::AuthoredFields
-pub fn parallax_core::AuthoredFields::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Forget for parallax_core::AuthoredFields
-impl core::marker::Freeze for parallax_core::AuthoredFields
-impl core::marker::Move for parallax_core::AuthoredFields
-impl core::marker::Send for parallax_core::AuthoredFields
-impl core::marker::Sync for parallax_core::AuthoredFields
-impl core::marker::Unpin for parallax_core::AuthoredFields
-impl core::marker::UnsafeUnpin for parallax_core::AuthoredFields
-impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AuthoredFields
-impl core::panic::unwind_safe::UnwindSafe for parallax_core::AuthoredFields
+pub enum parallax_core::AuthoredPayload
+pub parallax_core::AuthoredPayload::Typed(alloc::vec::Vec<(parallax_core::FieldPosition, core::result::Result<parallax_core::FieldValue, parallax_core::ConversionError>)>)
+pub parallax_core::AuthoredPayload::Wire(parallax_core::WireInputs)
+impl core::fmt::Debug for parallax_core::AuthoredPayload
+pub fn parallax_core::AuthoredPayload::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::AuthoredPayload
+impl core::marker::Freeze for parallax_core::AuthoredPayload
+impl core::marker::Move for parallax_core::AuthoredPayload
+impl core::marker::Send for parallax_core::AuthoredPayload
+impl core::marker::Sync for parallax_core::AuthoredPayload
+impl core::marker::Unpin for parallax_core::AuthoredPayload
+impl core::marker::UnsafeUnpin for parallax_core::AuthoredPayload
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::AuthoredPayload
+impl core::panic::unwind_safe::UnwindSafe for parallax_core::AuthoredPayload
 pub enum parallax_core::Bind
 pub parallax_core::Bind::Array(parallax_core::NeutralType, alloc::vec::Vec<parallax_core::Value>)
 pub parallax_core::Bind::Json(core::option::Option<alloc::string::String>)
@@ -1982,6 +1980,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::Document
 pub struct parallax_core::DocumentShape
 impl parallax_core::DocumentShape
 pub fn parallax_core::DocumentShape::fields(&self) -> &[parallax_core::FieldShape]
+pub fn parallax_core::DocumentShape::position(&self, &str) -> core::option::Option<usize>
 impl core::cmp::Eq for parallax_core::DocumentShape
 impl core::cmp::PartialEq for parallax_core::DocumentShape
 pub fn parallax_core::DocumentShape::eq(&self, &Self) -> bool
@@ -3767,7 +3766,7 @@ pub struct parallax_core::TxnAttempt
 impl parallax_core::TxnAttempt
 pub async fn parallax_core::TxnAttempt::insert(&self, &parallax_core::Runtime, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::next_key(&self, &parallax_core::Runtime, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
-pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredFields) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
+pub fn parallax_core::TxnAttempt::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt::read(&self, &parallax_core::Runtime, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::TxnAttempt::write(&self, &parallax_core::Runtime, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
@@ -4045,6 +4044,6 @@ pub fn parallax_core::entity_named<'m>(&'m parallax_core::DomainModel, &str) -> 
 pub fn parallax_core::is_entity_spelling(&str) -> bool
 pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_core::StatedKey, parallax_core::WriteIntent<'_>) -> core::result::Result<core::option::Option<parallax_core::KeyedChange>, parallax_core::Error>
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
-pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredFields, parallax_core::Error> + core::marker::Send + 'p)>
+pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredPayload, parallax_core::Error> + core::marker::Send + 'p)>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>
 pub type parallax_core::WireValueObjectInput = parallax_core::WireInputs

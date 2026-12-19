@@ -324,7 +324,9 @@ impl Path {
                     if matches!(walked.ending, Ending::Documents(_)) {
                         return Err(self.crosses_many(&walked.path));
                     }
-                    let Some(field) = document.fields().iter().find(|field| field.name() == name)
+                    let Some(field) = document
+                        .position(name)
+                        .map(|index| &document.fields()[index])
                     else {
                         return Err(self.unknown_in_document(name));
                     };

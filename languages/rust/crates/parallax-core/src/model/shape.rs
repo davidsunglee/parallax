@@ -52,6 +52,12 @@ impl DocumentShape {
     pub fn fields(&self) -> &[FieldShape] {
         &self.fields
     }
+
+    /// The position in [`fields`](Self::fields) of the field named `name`.
+    #[must_use]
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.fields.iter().position(|field| field.name() == name)
+    }
 }
 
 impl FieldShape {

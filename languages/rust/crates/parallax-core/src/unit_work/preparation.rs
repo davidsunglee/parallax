@@ -1,8 +1,8 @@
-//! Preparation: judging the fields a write states into the managed row it
-//! carries, names before values.
+//! Preparation: positioning the fields a write states by resolving their
+//! names, then judging their values into the managed row it carries.
 
 use crate::document_codec::FieldValue;
-use crate::document_codec::{PlacedInput, Refusal, RefusalKind, place};
+use crate::document_codec::{PositionedInput, Refusal, RefusalKind, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{
     AttributeMetadata, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
@@ -13,21 +13,21 @@ use crate::row::{EntityRow, FieldSet};
 use crate::temporal_read::is_endpoint;
 use crate::value::{ConversionError, Inadmissible, Value};
 use crate::version::Version;
-use crate::wire::WireInputs;
+use crate::wire::{WireFieldInput, WireInputs};
 
-use super::{AuthoredFields, StatedKey};
+use super::{AuthoredPayload, StatedKey};
 
-/// A field's stated value, as it arrived: a Typed field's value, or why
-/// Parallax cannot store the value it was given, or Wire input with its
+/// One positioned field's input, not yet judged: a Typed field's value, or
+/// why Parallax cannot store the value it was given, or Wire input with its
 /// names resolved, which the field judges as core judges a serialized
 /// value.
-#[derive(Debug, Clone)]
-enum Stated {
+#[derive(Debug)]
+enum AuthoredInput {
     Typed(Result<FieldValue, ConversionError>),
-    Wire(PlacedInput),
+    Wire(PositionedInput),
 }
 
-impl Stated {
+impl AuthoredInput {
     fn ingress(&self) -> Ingress {
         match self {
             Self::Typed(_) => Ingress::Typed,
@@ -57,12 +57,12 @@ enum Ingress {
 /// milestone the insertion opens holds it once planning stamps it.
 pub(super) fn opening(
     entity: EntityMetadata<'_>,
-    payload: AuthoredFields,
+    payload: AuthoredPayload,
 ) -> Result<(EntityRow, FieldSet), Error> {
-    let stated = by_field(entity, stated(entity, payload, |_| Ok(()))?);
+    let inputs = complete_inputs(entity, payload, |_| Ok(()))?;
     let opened = entity
         .fields()
-        .zip(stated)
+        .zip(inputs)
         .enumerate()
         .map(|(position, (field, value))| (FieldPosition::new(position), field, value))
         .filter(|(position, field, value)| match field {
@@ -76,7 +76,7 @@ pub(super) fn opening(
             let value = match field {
                 FieldMetadata::Attribute(attribute) if attribute.optimistic_locking() => {
                     let initial = Version::INITIAL.value(attribute.neutral_type());
-                    initial.map(|version| Stated::Typed(Ok(FieldValue::Scalar(version))))
+                    initial.map(|version| AuthoredInput::Typed(Ok(FieldValue::Scalar(version))))
                 }
                 _ => value,
             };
@@ -111,9 +111,9 @@ pub(super) fn opening(
 /// stated it, with every other field absent.
 pub(super) fn assignments(
     entity: EntityMetadata<'_>,
-    payload: AuthoredFields,
+    payload: AuthoredPayload,
 ) -> Result<EntityRow, Error> {
-    stated(entity, payload, |attribute| {
+    partial_inputs(entity, payload, |attribute| {
         if attribute.is_primary_key() {
             Err(not_assignable(entity, attribute, "its key"))
         } else if attribute.read_only() {
@@ -123,7 +123,7 @@ pub(super) fn assignments(
         }
     })?
     .into_iter()
-    .map(|(field, value)| judged(entity, field, Some(value)).map(|value| (field, value)))
+    .map(|(field, input)| judged(entity, field, Some(input)).map(|value| (field, value)))
     .collect()
 }
 
@@ -152,26 +152,23 @@ pub(super) fn address(entity: EntityMetadata<'_>, key: StatedKey) -> Result<Mode
 pub(super) fn replacement(
     entity: EntityMetadata<'_>,
     key: &ModelObjectKey,
-    payload: AuthoredFields,
+    payload: AuthoredPayload,
 ) -> Result<EntityRow, Error> {
-    let stated = by_field(
-        entity,
-        stated(entity, payload, |attribute| {
-            if attribute.read_only() && !attribute.is_primary_key() {
-                Err(not_assignable(entity, attribute, "read-only"))
-            } else {
-                Ok(())
-            }
-        })?,
-    );
+    let mut inputs = complete_inputs(entity, payload, |attribute| {
+        if attribute.read_only() && !attribute.is_primary_key() {
+            Err(not_assignable(entity, attribute, "read-only"))
+        } else {
+            Ok(())
+        }
+    })?;
     entity
         .key_fields()
         .zip(key.values())
         .try_for_each(|(field, addressed)| {
-            let Some(value) = stated[field.index()].clone() else {
+            let Some(input) = inputs[field.index()].take() else {
                 return Ok(());
             };
-            let restated = judged(entity, field, Some(value))?;
+            let restated = judged(entity, field, Some(input))?;
             (restated.scalar() == Some(addressed))
                 .then_some(())
                 .ok_or_else(|| {
@@ -180,7 +177,7 @@ pub(super) fn replacement(
         })?;
     entity
         .fields()
-        .zip(stated)
+        .zip(inputs)
         .enumerate()
         .filter(|(_, (field, _))| {
             field.attribute().is_none_or(|attribute| {
@@ -189,26 +186,38 @@ pub(super) fn replacement(
                     || attribute.framework_owned())
             })
         })
-        .map(|(position, (_, value))| {
+        .map(|(position, (_, input))| {
             let position = FieldPosition::new(position);
-            Ok((position, judged(entity, position, value)?))
+            Ok((position, judged(entity, position, input)?))
         })
         .collect()
 }
 
-/// The fields `stated` gives, each at its field's position, a field
-/// stated twice holding its later value.
-fn by_field(
+/// One slot for each field `entity` declares, in field order, holding what
+/// `payload` states for it, or none where the payload omits it.
+fn complete_inputs(
     entity: EntityMetadata<'_>,
-    stated: Vec<(FieldPosition, Stated)>,
-) -> Vec<Option<Stated>> {
-    stated.into_iter().fold(
+    payload: AuthoredPayload,
+    assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
+) -> Result<Vec<Option<AuthoredInput>>, Error> {
+    positioned(entity, payload, assignable).try_fold(
         (0..entity.field_count()).map(|_| None).collect(),
-        |mut row, (field, value)| {
-            row[field.index()] = Some(value);
-            row
+        |mut slots: Vec<Option<AuthoredInput>>, positioned| {
+            let (field, input) = positioned?;
+            slots[field.index()] = Some(input);
+            Ok(slots)
         },
     )
+}
+
+/// The fields `payload` states, each at its position, in the order its
+/// author stated them.
+fn partial_inputs(
+    entity: EntityMetadata<'_>,
+    payload: AuthoredPayload,
+    assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
+) -> Result<Vec<(FieldPosition, AuthoredInput)>, Error> {
+    positioned(entity, payload, assignable).collect()
 }
 
 fn not_assignable(
@@ -227,60 +236,63 @@ fn not_assignable(
     )
 }
 
-/// The fields `payload` states, by position, in the order its author
-/// stated them; a named payload's names are resolved by [`named`].
-fn stated(
+/// The fields `payload` states, each at its position, in the order its
+/// author stated them, which a collector gathers before any value is
+/// judged: a Typed payload's fields are positioned already, and a Wire
+/// payload's names resolve as [`named`] resolves them.
+fn positioned(
     entity: EntityMetadata<'_>,
-    payload: AuthoredFields,
+    payload: AuthoredPayload,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
-) -> Result<Vec<(FieldPosition, Stated)>, Error> {
-    match payload {
-        AuthoredFields::ByPosition(fields) => Ok(fields
-            .into_iter()
-            .map(|(field, value)| (field, Stated::Typed(value)))
-            .collect()),
-        AuthoredFields::ByName(fields) => named(entity, fields, assignable),
-    }
+) -> impl Iterator<Item = Result<(FieldPosition, AuthoredInput), Error>> {
+    let (typed, wire) = match payload {
+        AuthoredPayload::Typed(fields) => (fields, WireInputs::default()),
+        AuthoredPayload::Wire(fields) => (Vec::new(), fields),
+    };
+    let typed = typed
+        .into_iter()
+        .map(|(field, value)| Ok((field, AuthoredInput::Typed(value))));
+    let wire = wire.into_fields().map(move |(name, input)| {
+        named(entity, &name, input, &assignable)
+            .map(|(field, input)| (field, AuthoredInput::Wire(input)))
+    });
+    typed.chain(wire)
 }
 
-/// Resolves each authored name to its field, judging every name before
-/// any value: an undeclared field, a value object's among them, then one
-/// the framework supplies, then what `assignable` refuses.
+/// The field an authored name resolves to, with its input's nested names
+/// resolved, refusing an undeclared field, a value object's among them,
+/// then one the framework supplies, then what `assignable` refuses.
 fn named(
     entity: EntityMetadata<'_>,
-    fields: WireInputs,
+    name: &str,
+    input: WireFieldInput,
     assignable: impl Fn(AttributeMetadata<'_>) -> Result<(), Error>,
-) -> Result<Vec<(FieldPosition, Stated)>, Error> {
-    fields
-        .into_fields()
-        .map(|(name, value)| {
-            let position = entity.any_field_named(&name).ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Usage,
-                    "write-name-undeclared",
-                    format!("{} has no field {name}", entity.identity()),
-                )
-            })?;
-            let placed = shape(entity, position)
-                .names(value)
-                .map_err(|refusal| refused(entity, position, Ingress::Wire, &refusal))?;
-            let Some(attribute) = entity.attribute_at(position) else {
-                return Ok((position, Stated::Wire(placed)));
-            };
-            if attribute.framework_owned() {
-                return Err(Error::new(
-                    ErrorKind::Usage,
-                    "framework-owned-member-assigned",
-                    format!(
-                        "the field {name} of {} is supplied by the framework, so no write states it",
-                        entity.identity()
-                    ),
-                ));
-            }
-            assignable(attribute)?;
-            Ok((position, Stated::Wire(placed)))
-        })
-        .collect()
+) -> Result<(FieldPosition, PositionedInput), Error> {
+    let position = entity.any_field_named(name).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Usage,
+            "write-name-undeclared",
+            format!("{} has no field {name}", entity.identity()),
+        )
+    })?;
+    let positioned = shape(entity, position)
+        .positioned(input)
+        .map_err(|refusal| refused(entity, position, Ingress::Wire, &refusal))?;
+    let Some(attribute) = entity.attribute_at(position) else {
+        return Ok((position, positioned));
+    };
+    if attribute.framework_owned() {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "framework-owned-member-assigned",
+            format!(
+                "the field {name} of {} is supplied by the framework, so no write states it",
+                entity.identity()
+            ),
+        ));
+    }
+    assignable(attribute)?;
+    Ok((position, positioned))
 }
 
 fn shape(entity: EntityMetadata<'_>, field: FieldPosition) -> &FieldShape {
@@ -297,17 +309,19 @@ fn shape(entity: EntityMetadata<'_>, field: FieldPosition) -> &FieldShape {
 fn judged(
     entity: EntityMetadata<'_>,
     field: FieldPosition,
-    stated: Option<Stated>,
+    input: Option<AuthoredInput>,
 ) -> Result<FieldValue, Error> {
     let shape = shape(entity, field);
     if let (Some(attribute), FieldForm::Scalar(neutral_type)) =
         (entity.attribute_at(field), shape.form())
     {
-        let (ingress, value) = match stated {
+        let (ingress, value) = match input {
             None => (Ingress::Wire, Ok(Value::Null)),
-            Some(Stated::Typed(Ok(FieldValue::Scalar(value)))) => (Ingress::Typed, Ok(value)),
-            Some(Stated::Typed(Err(conversion))) => (Ingress::Typed, Err(conversion)),
-            Some(Stated::Wire(PlacedInput::Value(value))) => (Ingress::Wire, Ok(value)),
+            Some(AuthoredInput::Typed(Ok(FieldValue::Scalar(value)))) => {
+                (Ingress::Typed, Ok(value))
+            }
+            Some(AuthoredInput::Typed(Err(conversion))) => (Ingress::Typed, Err(conversion)),
+            Some(AuthoredInput::Wire(PositionedInput::Value(value))) => (Ingress::Wire, Ok(value)),
             Some(other) => {
                 let kind = RefusalKind::Inadmissible(*neutral_type, Inadmissible::TypeMismatch);
                 return Err(refused(
@@ -320,11 +334,11 @@ fn judged(
         };
         return judged_scalar(entity, ingress, attribute, value).map(FieldValue::Scalar);
     }
-    let (ingress, judged) = match stated {
+    let (ingress, judged) = match input {
         None => (Ingress::Wire, shape.omitted()),
-        Some(Stated::Wire(input)) => (Ingress::Wire, shape.authored(input)),
-        Some(Stated::Typed(Ok(value))) => (Ingress::Typed, shape.admitted(value)),
-        Some(Stated::Typed(Err(conversion))) => {
+        Some(AuthoredInput::Wire(input)) => (Ingress::Wire, shape.authored(input)),
+        Some(AuthoredInput::Typed(Ok(value))) => (Ingress::Typed, shape.admitted(value)),
+        Some(AuthoredInput::Typed(Err(conversion))) => {
             return Err(Error::new(
                 ErrorKind::Usage,
                 "field-value-unstorable",

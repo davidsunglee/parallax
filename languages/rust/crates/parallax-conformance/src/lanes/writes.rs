@@ -15,7 +15,7 @@ use parallax::{
     Timestamp, TxnContext, Value, Version, Wire, WireDraft, WireObjectInput, WireQuery,
 };
 use parallax_core::{
-    AuthoredFields, DeferredPayload, DocumentShape, FieldForm, FieldShape, StatedKey,
+    AuthoredPayload, DeferredPayload, DocumentShape, FieldForm, FieldShape, StatedKey,
     WireFieldInput, WireInputs, WriteIntent, judge_keyed,
 };
 use parallax_yaml_json::{JsonValue, Mapping, to_value};
@@ -540,7 +540,7 @@ impl Write {
             .fold(WireInputs::default(), |inputs, (name, input)| {
                 inputs.set(name.clone(), input.clone())
             });
-        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredFields::ByName(assigned)));
+        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredPayload::Wire(assigned)));
         let intent = match self.mutation {
             Mutation::Amend => WriteIntent::Amend(payload),
             Mutation::Replace => WriteIntent::Replace(payload),

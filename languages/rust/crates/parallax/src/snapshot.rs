@@ -16,7 +16,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use parallax_core::{
-    AuthoredFields, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
+    AuthoredPayload, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
     Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ObjectLocation,
     Origin, RootId, RootOutcomes, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin,
     Temporality, Timestamp, TreePositionEntries, Version,
@@ -88,7 +88,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     ) -> Cow<'r, EntityRow>;
 
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredFields;
+    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredPayload;
 }
 
 /// What a snapshot holds for one struct: the struct, the framework-owned
@@ -163,7 +163,7 @@ impl<T: Entity> Representation for T {
         Cow::Owned(row.retaining(object.retained.as_deref()))
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredFields {
+    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredPayload {
         let mut writer = FieldWriter::all(entity);
         T::encode_draft(&draft, &mut writer);
         writer.stated()
@@ -203,8 +203,8 @@ impl Representation for Wire {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredFields {
-        AuthoredFields::ByName(draft.into_fields())
+    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredPayload {
+        AuthoredPayload::Wire(draft.into_fields())
     }
 }
 

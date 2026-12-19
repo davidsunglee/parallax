@@ -72,7 +72,7 @@ pub(super) fn members<'t>(shape: &DocumentShape, text: &'t str) -> Option<Box<[O
     let mut scanner = Scanner::new(text);
     let walked = scanner.members(|name, scanner| {
         let value = scanner.skip_value();
-        if let Some(index) = fields.iter().position(|field| field.name() == name) {
+        if let Some(index) = shape.position(name) {
             found[index] = Some(value);
         }
     });
@@ -123,25 +123,19 @@ impl<'s> Decoder<'s> {
         self.missing(shape, FindingKind::RequiredMemberAbsent, Rejected::Missing)
     }
 
+    /// What a field with no value holds, or for a required field the
+    /// finding `kind`, beside a placeholder no decoding with a finding
+    /// answers.
     fn missing(
         &mut self,
         shape: &'s FieldShape,
         kind: FindingKind,
         rejected: Rejected,
     ) -> FieldValue {
-        match shape.form() {
-            FieldForm::Scalars(_) => FieldValue::Scalars(Box::new([])),
-            FieldForm::Documents(_) => FieldValue::Documents(Box::new([])),
-            FieldForm::Scalar(_) | FieldForm::Document(_) => {
-                if !shape.nullable() {
-                    self.finding(kind, rejected);
-                }
-                match shape.form() {
-                    FieldForm::Scalar(_) => FieldValue::Scalar(Value::Null),
-                    _ => FieldValue::Document(None),
-                }
-            }
-        }
+        shape.when_absent().unwrap_or_else(|| {
+            self.finding(kind, rejected);
+            FieldValue::Scalar(Value::Null)
+        })
     }
 
     /// The value of the field `shape` describes, whose stored value starts
@@ -252,7 +246,7 @@ impl<'s> Decoder<'s> {
         // The field each finding since `mark` is about, by its index.
         let mut owners = Vec::new();
         scanner.members(|key, scanner| {
-            if let Some(index) = fields.iter().position(|field| field.name() == key) {
+            if let Some(index) = shape.position(key) {
                 let found = self.findings.len();
                 let field = &fields[index];
                 self.path.push(Step::Field(field.name()));

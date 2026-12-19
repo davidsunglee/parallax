@@ -362,7 +362,9 @@ fn refused(path: &[PathStep], kind: RefusalKind) -> Refusal {
 
 /// Wire input as preparation judges it: its names, then its values.
 fn wire(shape: &FieldShape, input: WireFieldInput) -> Result<FieldValue, Refusal> {
-    shape.names(input).and_then(|placed| shape.authored(placed))
+    shape
+        .positioned(input)
+        .and_then(|positioned| shape.authored(positioned))
 }
 
 #[test]
