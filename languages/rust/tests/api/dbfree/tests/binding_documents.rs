@@ -140,7 +140,7 @@ fn a_boolean_format_version_is_unsupported() {
 }
 
 #[test]
-fn serde_jsons_number_marker_authored_as_a_key_is_an_ordinary_key() {
+fn serde_jsons_number_marker_is_an_ordinary_key_unless_an_object_holds_it_alone_with_a_string() {
     const MARKER: &str = "$serde_json::private::Number";
     let allocator = json(
         r#"{
@@ -166,6 +166,13 @@ fn serde_jsons_number_marker_authored_as_a_key_is_an_ordinary_key() {
             [("binding-field-unknown", path(&["default", MARKER]))]
         );
     }
+    let number = json(
+        r#"{"format_version": 1, "backend": "postgres", "default": {"$serde_json::private::Number": "1.5"}}"#,
+    );
+    assert_eq!(
+        issues(number),
+        [("binding-value-invalid", path(&["default"]))]
+    );
 }
 
 #[test]

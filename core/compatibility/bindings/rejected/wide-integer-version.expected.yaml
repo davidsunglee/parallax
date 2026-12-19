@@ -1,0 +1,4 @@
+reader: postgres
+issues:
+  - { code: binding-field-unknown, path: [extra] }
+  - { code: binding-version-unsupported, path: [format_version] }

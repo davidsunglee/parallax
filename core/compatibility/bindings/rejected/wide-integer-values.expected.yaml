@@ -1,0 +1,6 @@
+reader: postgres
+issues:
+  - { code: binding-value-invalid, path: [default, schema] }
+  - { code: binding-value-invalid, path: [entities, commerce.Customer, table] }
+  - { code: binding-field-unknown, path: [extra] }
+  - { code: binding-value-invalid, path: [sequences, documentNumbers, sequence] }
