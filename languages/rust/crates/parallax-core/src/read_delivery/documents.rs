@@ -257,10 +257,7 @@ impl<'f> FetchedRow<'f> {
     ) -> (FieldPosition, StoredDataIssue) {
         // A shared document's finding is below one of its fields.
         let (first, below) = finding.path.split_first().unwrap_or_else(|| unreachable!());
-        let index = shape
-            .fields()
-            .iter()
-            .position(|field| matches!(first, PathStep::Field(name) if **name == *field.name()));
+        let index = first.field().and_then(|name| shape.position(name));
         let index = index.unwrap_or_else(|| unreachable!("a declared name"));
         let field = fields[index];
         let finding = Finding {

@@ -45,6 +45,16 @@ pub enum PathStep {
     Index(usize),
 }
 
+impl PathStep {
+    /// The field the step names; none for a collection element.
+    pub(crate) fn field(&self) -> Option<&str> {
+        match self {
+            Self::Field(name) => Some(name),
+            Self::Index(_) => None,
+        }
+    }
+}
+
 /// `value` as an operation comparing a stored leaf of its type compares
 /// it: as the leaf's canonical text for a type compared as text, widened to
 /// the type the leaf's text is cast to for `Int32`, and otherwise itself.

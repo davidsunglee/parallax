@@ -317,10 +317,7 @@ impl StoredDataIssue {
                 .collect();
         let field = path
             .iter()
-            .filter_map(|step| match step {
-                PathStep::Field(name) => Some(&**name),
-                PathStep::Index(_) => None,
-            })
+            .filter_map(PathStep::field)
             .collect::<Vec<_>>()
             .join(".");
         Self {
