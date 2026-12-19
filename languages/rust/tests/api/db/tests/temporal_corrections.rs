@@ -462,7 +462,7 @@ async fn edits_leaving_equal_neighbours_open_one_row_where_the_insertion_left_a_
     let clock = Stepping::default();
     let db = connect(&database, &clock).await;
     let price = |id: i64| {
-        Wire::row("Price")
+        Wire::object("Price")
             .set("id", id)
             .set("amount", 1_i64)
             .set("currency", "EUR")

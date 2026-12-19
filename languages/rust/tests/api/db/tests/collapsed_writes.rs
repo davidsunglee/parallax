@@ -48,7 +48,7 @@ async fn like_wire_inserts_open_their_rows_in_one_statement_in_admission_order()
             (11, "omar", 20),
         ] {
             tx.insert(
-                Wire::row("Wallet")
+                Wire::object("Wallet")
                     .set("id", id)
                     .set("owner", owner)
                     .set("balance", balance),
@@ -84,7 +84,7 @@ async fn a_wire_insert_lists_only_the_fields_it_states() {
     let db = scope(&database).await;
     db.transact(async |tx| {
         let row = |id: i64| {
-            Wire::row("Wallet")
+            Wire::object("Wallet")
                 .set("id", id)
                 .set("owner", "lin")
                 .set("balance", 5_i64)

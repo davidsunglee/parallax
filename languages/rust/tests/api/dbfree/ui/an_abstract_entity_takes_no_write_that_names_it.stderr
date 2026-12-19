@@ -10,11 +10,11 @@ help: the trait `ConcreteEntity` is not implemented for `Payment`
  7 | pub struct Payment {
    | ^^^^^^^^^^^^^^^^^^
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
-help: the trait `InsertPayload` is implemented for `WireRow`
+help: the trait `InsertPayload` is implemented for `WireObjectInput`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
-   | impl InsertPayload for WireRow {
-   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | impl InsertPayload for WireObjectInput {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: required for `Payment` to implement `InsertPayload`
 
 error[E0277]: `Insert<'_, Payment>` is not a future

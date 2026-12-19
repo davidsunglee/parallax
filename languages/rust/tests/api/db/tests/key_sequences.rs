@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::{AppError, TestDatabase, app_failure};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, ScopedDatabase, Value, Wire, WireRow};
+use parallax::{Database, ErrorKind, ScopedDatabase, Value, Wire, WireObjectInput};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint};
 use tokio::sync::Barrier;
@@ -118,13 +118,13 @@ async fn scope(database: &TestDatabase) -> ScopedDatabase {
     scope_on(database.endpoint()).await
 }
 
-fn keyless(holder: &str) -> WireRow {
-    Wire::row("Badge").set("holder", holder.to_owned())
+fn keyless(holder: &str) -> WireObjectInput {
+    Wire::object("Badge").set("holder", holder.to_owned())
 }
 
 /// Inserts `row` in a transaction of its own, answering the key it was
 /// stored under.
-async fn insert(db: &ScopedDatabase, row: WireRow) -> Result<Value, parallax::Error> {
+async fn insert(db: &ScopedDatabase, row: WireObjectInput) -> Result<Value, parallax::Error> {
     db.transact(async |tx| {
         let inserted = tx.insert(row.clone()).await?;
         Ok::<_, parallax::Error>(inserted.to_wire().get("id").cloned().unwrap())
@@ -166,7 +166,7 @@ async fn keyless_wire_inserts_take_keys_from_blocks_the_root_shares() {
 async fn a_supplied_key_zero_included_reserves_nothing() {
     let database = database().await;
     let db = scope(&database).await;
-    let supplied = Wire::row("Badge")
+    let supplied = Wire::object("Badge")
         .set("id", 0_i64)
         .set("holder", "Al".to_owned());
     assert_eq!(insert(&db, supplied).await.unwrap(), Value::Int64(0));
@@ -257,7 +257,7 @@ async fn attempts_needing_a_refill_at_once_share_the_block_one_of_them_reserved(
 async fn an_exhausted_sequence_is_refused_and_the_attempt_carries_on() {
     let database = database().await;
     let db = scope(&database).await;
-    let band = |gate: &str| Wire::row("Band").set("gate", gate.to_owned());
+    let band = |gate: &str| Wire::object("Band").set("gate", gate.to_owned());
     assert_eq!(
         insert(&db, band("east")).await.unwrap(),
         Value::Int32(2_147_483_646)

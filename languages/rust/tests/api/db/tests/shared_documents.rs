@@ -11,7 +11,7 @@ use common::{
 use parallax::prelude::*;
 use parallax::{
     Concurrency, Database, ErrorKind, InvalidRoot, Numeric, PathStep, RejectedValue,
-    ScopedDatabase, TypedQuery, Value, Version, Wire, WireField,
+    ScopedDatabase, TypedQuery, Value, Version, Wire, WireField, WireValueObjectInput,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::PostgresBinding;
@@ -294,9 +294,38 @@ async fn a_document_entity_inserts_and_reads_its_fields_through_one_shared_docum
     assert_eq!(
         (wire.field("displayName"), wire.field("score")),
         (
-            Some(WireField::Value(&Value::String("Dagny".to_owned()))),
-            Some(WireField::Value(&Value::Null))
+            Some(WireField::Scalar(&Value::String("Dagny".to_owned()))),
+            Some(WireField::Scalar(&Value::Null))
         )
+    );
+    let Some(WireField::ValueObject(Some(address))) = wire.field("address") else {
+        panic!("{wire:?}")
+    };
+    assert_eq!(
+        (
+            wire.get("address"),
+            address.get("street"),
+            address.field("city")
+        ),
+        (None, Some(&Value::from("Storgata 1")), None)
+    );
+    db.transact(async |tx| {
+        let traveler = tx.find(Wire::query("Traveler")).one().await?;
+        tx.amend(traveler.edit(|t| t.set("address", None::<WireValueObjectInput>)))
+            .await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let node = db.find(Wire::query("Traveler")).one().await.unwrap();
+    let wire = node.to_wire();
+    assert_eq!(
+        (wire.field("address"), wire.get("address")),
+        (Some(WireField::ValueObject(None)), None)
+    );
+    assert_eq!(
+        serde_json::to_value(&wire).unwrap()["address"],
+        serde_json::Value::Null
     );
 }
 

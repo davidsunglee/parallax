@@ -374,7 +374,7 @@ async fn a_wire_write_naming_the_version_is_refused_before_its_value_is_judged()
     let insert = db
         .transact(async |tx| {
             tx.insert(
-                Wire::row("Account")
+                Wire::object("Account")
                     .set("id", 3_i64)
                     .set("owner", "lin")
                     .set("balance", Numeric::from(5))
@@ -412,7 +412,7 @@ async fn a_wire_insert_opens_the_version_its_node_then_carries() {
     db.transact(async |tx| {
         let inserted = tx
             .insert(
-                Wire::row("Account")
+                Wire::object("Account")
                     .set("id", 3_i64)
                     .set("owner", "lin")
                     .set("balance", money("5.2")),

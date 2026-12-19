@@ -14,8 +14,8 @@ pub use field_value::{Document, FieldValue};
 
 use crate::model::{DocumentShape, FieldForm, FieldShape};
 use crate::value::{Inadmissible, NeutralType, Value};
-use crate::wire::WireInput;
 use crate::wire::orders_as_text;
+use crate::wire::{WireFieldInput, WireInputs};
 
 /// One position of a stored document that contradicts its shape: what it
 /// was found to be, its path below the field the document fills, and the
@@ -234,7 +234,7 @@ impl FieldShape {
     /// # Errors
     ///
     /// The first undeclared name, in the order `input` states them.
-    pub(crate) fn names(&self, input: WireInput) -> Result<PlacedInput, Refusal> {
+    pub(crate) fn names(&self, input: WireFieldInput) -> Result<PlacedInput, Refusal> {
         let mut judge = Judge::default();
         let placed = judge.placed(self, input);
         placed.ok_or_else(|| judge.refusal())
@@ -268,11 +268,13 @@ pub(crate) enum PlacedInput {
 
 impl PlacedInput {
     /// `input` where no shape places its names.
-    fn unplaced(input: WireInput) -> Self {
+    fn unplaced(input: WireFieldInput) -> Self {
         match input {
-            WireInput::Value(value) => Self::Value(value),
-            WireInput::List(inputs) => Self::List(inputs.into_iter().map(Self::unplaced).collect()),
-            WireInput::ValueObject(_) => Self::ValueObject(Box::new([])),
+            WireFieldInput::Scalar(value) => Self::Value(value),
+            WireFieldInput::List(inputs) => {
+                Self::List(inputs.into_iter().map(Self::unplaced).collect())
+            }
+            WireFieldInput::ValueObject(_) => Self::ValueObject(Box::new([])),
         }
     }
 }
@@ -494,18 +496,19 @@ impl Judge {
 
     /// `input` with each value object's names placed at the fields `shape`
     /// declares, a collection's elements among them.
-    fn placed(&mut self, shape: &FieldShape, input: WireInput) -> Option<PlacedInput> {
+    fn placed(&mut self, shape: &FieldShape, input: WireFieldInput) -> Option<PlacedInput> {
         match (shape.form(), input) {
-            (FieldForm::Document(document), WireInput::ValueObject(fields)) => {
+            (FieldForm::Document(document), WireFieldInput::ValueObject(fields)) => {
                 self.placed_document(document, fields)
             }
-            (FieldForm::Documents(document), WireInput::List(inputs)) => inputs
+            (FieldForm::Documents(document), WireFieldInput::List(inputs)) => inputs
                 .into_iter()
                 .enumerate()
                 .map(|(index, input)| match input {
-                    WireInput::ValueObject(fields) => self.at(PathStep::Index(index), |judge| {
-                        judge.placed_document(document, fields)
-                    }),
+                    WireFieldInput::ValueObject(fields) => self
+                        .at(PathStep::Index(index), |judge| {
+                            judge.placed_document(document, fields)
+                        }),
                     input => Some(PlacedInput::unplaced(input)),
                 })
                 .collect::<Option<Vec<PlacedInput>>>()
@@ -519,11 +522,11 @@ impl Judge {
     fn placed_document(
         &mut self,
         shape: &DocumentShape,
-        fields: Vec<(String, WireInput)>,
+        fields: WireInputs,
     ) -> Option<PlacedInput> {
         let declared = shape.fields();
         let mut placed: Vec<Option<PlacedInput>> = declared.iter().map(|_| None).collect();
-        for (name, input) in fields {
+        for (name, input) in fields.into_fields() {
             let Some(index) = declared.iter().position(|field| field.name() == name) else {
                 return self.refuse(RefusalKind::NameUndeclared(name.into()));
             };

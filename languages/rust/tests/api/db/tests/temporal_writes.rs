@@ -239,7 +239,7 @@ async fn plain_and_read_only_work_never_reads_the_clock() {
     .await
     .unwrap();
     db.transact(async |tx| {
-        let refused = tx.insert(Wire::row("Price").set("id", 3_i64).set("amount", 1_i64));
+        let refused = tx.insert(Wire::object("Price").set("id", 3_i64).set("amount", 1_i64));
         assert_eq!(
             failure(refused.await),
             (ErrorKind::Usage, "write-instruction-invalid")
@@ -375,7 +375,7 @@ async fn a_sequenced_key_opens_its_milestone_under_the_allocated_key() {
                     seat: "1A".to_owned(),
                 })
                 .await?;
-            let wire = tx.insert(Wire::row("Ticket").set("seat", "1B")).await?;
+            let wire = tx.insert(Wire::object("Ticket").set("seat", "1B")).await?;
             Ok::<_, parallax::Error>((typed.id, wire.to_wire().get("id").cloned()))
         })
         .await
@@ -403,9 +403,9 @@ async fn an_insert_states_only_the_window_its_entity_declares_in_order() {
     let clock = Stepping::from(at("2025-01-01T00:00:00Z"));
     let db = connect(&database, &clock).await;
     let invalid = (ErrorKind::Usage, "write-instruction-invalid");
-    let price = || Wire::row("Price").set("id", 3_i64).set("amount", 30_i64);
+    let price = || Wire::object("Price").set("id", 3_i64).set("amount", 30_i64);
     let balance = || {
-        Wire::row("Balance")
+        Wire::object("Balance")
             .set("id", 3_i64)
             .set("account", "C")
             .set("amount", 30_i64)
@@ -438,7 +438,7 @@ async fn an_insert_states_only_the_window_its_entity_declares_in_order() {
         assert_eq!(failure(tx.insert(balance()).until(month(6)).await), invalid);
         assert_eq!(
             failure(
-                tx.insert(Wire::row("Holder").set("name", "ada"))
+                tx.insert(Wire::object("Holder").set("name", "ada"))
                     .valid_from(month(6))
                     .await
             ),

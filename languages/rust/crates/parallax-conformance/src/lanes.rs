@@ -187,14 +187,7 @@ impl Context<'_> {
     /// fixture would state it.
     fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
         if let Store::Offline(standin) = &self.store {
-            let authored = Mapping::from_entries(
-                write
-                    .row
-                    .iter()
-                    .map(|(name, input)| (name.clone(), wire::input_literal(input))),
-            )
-            .map_err(|repeated| repeated.to_string())?;
-            let row = fixtures::row(self.entity(&write.entity)?, &authored)?;
+            let row = fixtures::row(self.entity(&write.entity)?, &write.authored)?;
             let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
             match write.mutation {
                 writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),

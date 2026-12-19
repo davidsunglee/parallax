@@ -263,7 +263,7 @@ async fn a_snapshot_a_list_and_their_iterators_index_print_and_clone() {
     let wire = order.to_wire();
     let printed = format!("{wire:?}");
     assert!(
-        printed.contains("\"status\": Value(String(\"open\"))"),
+        printed.contains("\"status\": Scalar(String(\"open\"))"),
         "{printed}"
     );
     assert!(printed.contains("\"customer\": ToOne(Some("), "{printed}");

@@ -26,7 +26,7 @@ error[E0599]: no method named `until` found for struct `Insert<'_, Price, NeedsV
    |
    = note: the method was found for
            - `Insert<'_, T>`
-           - `Insert<'_, WireRow>`
+           - `Insert<'_, WireObjectInput>`
 
 error[E0599]: no method named `valid_from` found for struct `Insert<'_, Balance>` in the current scope
   --> ui/an_insert_states_only_the_valid_time_its_entity_declares.rs:28:42
@@ -35,7 +35,7 @@ error[E0599]: no method named `valid_from` found for struct `Insert<'_, Balance>
    |                                          ^^^^^^^^^^ method not found in `Insert<'_, Balance>`
    |
    = note: the method was found for
-           - `Insert<'_, WireRow>`
+           - `Insert<'_, WireObjectInput>`
            - `Insert<'t, T, NeedsValidFrom>`
 
 error[E0599]: the method `until` exists for struct `Insert<'_, Wallet>`, but its trait bounds were not satisfied
@@ -59,7 +59,7 @@ error[E0599]: no method named `valid_from` found for struct `Insert<'_, Price>` 
    |                                                         ^^^^^^^^^^ method not found in `Insert<'_, Price>`
    |
    = note: the method was found for
-           - `Insert<'_, WireRow>`
+           - `Insert<'_, WireObjectInput>`
            - `Insert<'t, T, NeedsValidFrom>`
 
 error[E0599]: no method named `tx_start` found for reference `&Inserted<Balance>` in the current scope

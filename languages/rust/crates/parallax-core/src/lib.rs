@@ -106,4 +106,6 @@ pub use value::{
     ConversionError, Date, NeutralType, Numeric, NumericParameters, Time, Timestamp, Uuid, Value,
 };
 pub use version::Version;
-pub use wire::{Literal, LiteralNumber, LiteralRefusal, WireInput};
+pub use wire::{
+    Literal, LiteralNumber, LiteralRefusal, WireFieldInput, WireInputs, WireValueObjectInput,
+};

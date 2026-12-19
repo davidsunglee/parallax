@@ -29,7 +29,7 @@ use crate::temporal_read::{
 use crate::temporal_write::{CoverageTransform, NewLineage, SegmentEffect, lineage, window};
 use crate::value::{ConversionError, Timestamp, Value};
 use crate::version::Version;
-use crate::wire::WireInput;
+use crate::wire::WireInputs;
 
 pub(crate) use crate::temporal_write::TEMPORAL_CONFLICT;
 pub(crate) use acquisition::AcquisitionSpan;
@@ -95,7 +95,7 @@ impl<'s> Source<'s> {
 #[derive(Debug, Clone)]
 pub enum AuthoredFields {
     ByPosition(Vec<(FieldPosition, Result<FieldValue, ConversionError>)>),
-    ByName(Vec<(String, WireInput)>),
+    ByName(WireInputs),
 }
 
 /// What a write of an existing object presents as its license.
