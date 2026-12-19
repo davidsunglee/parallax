@@ -1372,6 +1372,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for parallax::WireKey
 impl core::panic::unwind_safe::UnwindSafe for parallax::WireKey
 pub struct parallax::WireObject
 impl parallax::WireObject
+pub fn parallax::WireObject::editable_inputs(&self) -> parallax_core::wire::WireInputs
 pub fn parallax::WireObject::field(&self, &str) -> core::option::Option<parallax::WireField<'_>>
 pub fn parallax::WireObject::get(&self, &str) -> core::option::Option<&parallax_core::value::Value>
 pub fn parallax::WireObject::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&str, parallax::WireField<'_>)>

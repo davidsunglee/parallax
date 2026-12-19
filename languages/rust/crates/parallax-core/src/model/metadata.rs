@@ -199,6 +199,16 @@ impl<'m> FieldMetadata<'m> {
             Self::ValueObject(_) => None,
         }
     }
+
+    /// Whether the field belongs to the completed writable state a
+    /// replacement states: a value object occurrence, the primary key, or an
+    /// attribute that is neither read-only nor framework-owned.
+    #[must_use]
+    pub fn in_writable_state(&self) -> bool {
+        self.attribute().is_none_or(|attribute| {
+            attribute.is_primary_key() || !(attribute.read_only() || attribute.framework_owned())
+        })
+    }
 }
 
 /// An As-Of Axis of an entity.
@@ -627,13 +637,16 @@ impl<'m, S: Stage> EntityMetadata<'m, S> {
 
     /// The position of the field of this name the entity has, its own or
     /// inherited: an attribute's, or a value object occurrence's.
-    pub(crate) fn any_field_named(&self, name: &str) -> Option<FieldPosition> {
+    #[must_use]
+    pub fn any_field_named(&self, name: &str) -> Option<FieldPosition> {
         self.field_named(name).or_else(|| {
-            self.data()
-                .value_objects
-                .iter()
-                .position(|&id| self.model.value_object(id).name == name)
-                .map(|index| FieldPosition::new(self.data().attributes.len() + index))
+            let id = *self.data().value_object_by_name.get(name)?;
+            let declaring = self.model.entity(id.entity);
+            let occurrence = declaring.value_objects.len() - declaring.declared_value_objects.len()
+                + id.position;
+            Some(FieldPosition::new(
+                self.data().attributes.len() + occurrence,
+            ))
         })
     }
 

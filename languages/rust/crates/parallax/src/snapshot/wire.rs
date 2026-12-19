@@ -6,8 +6,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use parallax_core::{
-    Document, DocumentShape, DomainModel, EntityId, EntityMetadata, EntityRow, FieldForm,
-    FieldPosition, FieldShape, FieldValue, RowValue, TemporalBound, Value, WIRE_TYPE_KEY,
+    Document, DocumentShape, DomainModel, EntityId, EntityMapping, EntityMetadata, EntityRow,
+    FieldForm, FieldPosition, FieldShape, FieldValue, RowValue, TemporalBound, Value,
+    WIRE_TYPE_KEY, WireFieldInput, WireInputs,
 };
 
 use super::SnapshotGraph;
@@ -74,6 +75,15 @@ enum Related {
     Many(Vec<WireObject>),
 }
 
+impl Related {
+    fn field(&self) -> WireField<'_> {
+        match self {
+            Self::One(target) => WireField::ToOne(target.as_deref()),
+            Self::Many(targets) => WireField::ToMany(targets),
+        }
+    }
+}
+
 /// One field of a [`WireObject`] or a [`WireValueObject`]: a scalar's
 /// value, a scalar collection's, a value object's or a collection of them,
 /// an endpoint of a milestone's interval, or what an included relationship
@@ -102,23 +112,71 @@ pub(super) fn fields<'r>(
     entity: EntityMetadata<'r>,
     row: &'r EntityRow,
 ) -> impl Iterator<Item = (&'r str, WireField<'r>)> {
+    let mapping = mapping(entity);
+    (0..entity.field_count())
+        .map(move |position| field(mapping, entity, row, FieldPosition::new(position)))
+}
+
+fn mapping(entity: EntityMetadata<'_>) -> EntityMapping<'_> {
     #[expect(
         clippy::expect_used,
         reason = "a Wire object is of a row-owning entity"
     )]
-    let mapping = entity.mapping().expect("a Wire object's entity owns rows");
-    (0..entity.field_count()).map(move |position| {
-        let field = FieldPosition::new(position);
-        let shape = mapping.shape(field);
-        let value = row.row_value(entity, field).and_then(|held| match held {
-            RowValue::Field(value) => wire_field(shape, value),
-            RowValue::TemporalBound(bound) => Some(WireField::TemporalBound(bound)),
-        });
-        (
-            shape.name(),
-            value.unwrap_or(WireField::Scalar(&Value::Null)),
-        )
-    })
+    entity.mapping().expect("a Wire object's entity owns rows")
+}
+
+/// The name of the field at `position` with what `row` holds for it: an
+/// absent field's value as null.
+fn field<'r>(
+    mapping: EntityMapping<'r>,
+    entity: EntityMetadata<'r>,
+    row: &'r EntityRow,
+    position: FieldPosition,
+) -> (&'r str, WireField<'r>) {
+    let shape = mapping.shape(position);
+    let value = row.row_value(entity, position).and_then(|held| match held {
+        RowValue::Field(value) => wire_field(shape, value),
+        RowValue::TemporalBound(bound) => Some(WireField::TemporalBound(bound)),
+    });
+    (
+        shape.name(),
+        value.unwrap_or(WireField::Scalar(&Value::Null)),
+    )
+}
+
+/// What a write states for `value`, which a field of `shape` holds: a
+/// value object as each of its fields that holds a value, and a nullable
+/// one holding none as null.
+fn input(shape: &FieldShape, value: &FieldValue) -> WireFieldInput {
+    match (shape.form(), value) {
+        (FieldForm::Document(shape), FieldValue::Document(Some(document))) => {
+            inputs(shape, document).into()
+        }
+        (FieldForm::Documents(shape), FieldValue::Documents(documents)) => WireFieldInput::List(
+            documents
+                .iter()
+                .map(|document| inputs(shape, document).into())
+                .collect(),
+        ),
+        (_, FieldValue::Scalars(values)) => {
+            WireFieldInput::List(values.iter().cloned().map(Into::into).collect())
+        }
+        (_, FieldValue::Scalar(value)) => value.clone().into(),
+        _ => Value::Null.into(),
+    }
+}
+
+/// The fields of `document`, a value object of `shape`, that hold a value,
+/// as a write states them.
+fn inputs(shape: &DocumentShape, document: &Document) -> WireInputs {
+    shape
+        .fields()
+        .iter()
+        .zip(document.fields())
+        .filter(|(shape, value)| held(shape, value).is_some())
+        .fold(WireInputs::default(), |inputs, (shape, value)| {
+            inputs.set(shape.name(), input(shape, value))
+        })
 }
 
 /// The Wire field of `value`, which a field of `shape` holds: none for a
@@ -167,8 +225,11 @@ impl<'w> WireValueObject<'w> {
     /// The field named `name`, where it holds a value.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<WireField<'w>> {
-        self.iter()
-            .find_map(|(field, value)| (field == name).then_some(value))
+        let position = self.shape.position(name)?;
+        held(
+            &self.shape.fields()[position],
+            &self.document.fields()[position],
+        )
     }
 
     /// Each field that holds a value, with its name, in declaration order.
@@ -177,17 +238,19 @@ impl<'w> WireValueObject<'w> {
             .fields()
             .iter()
             .zip(self.document.fields())
-            .filter_map(|(shape, value)| {
-                wire_field(shape, value)
-                    .filter(|field| {
-                        !matches!(
-                            field,
-                            WireField::Scalar(Value::Null) | WireField::ValueObject(None)
-                        )
-                    })
-                    .map(|field| (shape.name(), field))
-            })
+            .filter_map(|(shape, value)| held(shape, value).map(|field| (shape.name(), field)))
     }
+}
+
+/// The Wire field of `value`, which a value object's field of `shape`
+/// holds: none where it holds no value.
+fn held<'w>(shape: &'w FieldShape, value: &'w FieldValue) -> Option<WireField<'w>> {
+    wire_field(shape, value).filter(|field| {
+        !matches!(
+            field,
+            WireField::Scalar(Value::Null) | WireField::ValueObject(None)
+        )
+    })
 }
 
 impl PartialEq for WireValueObject<'_> {
@@ -273,12 +336,47 @@ impl WireObject {
         }
     }
 
-    /// The field named `name`: an attribute, a value object, or a
-    /// relationship the read included.
+    /// The field named `name`: an attribute, a value object, `_type` on a
+    /// node of an inheritance family, or a relationship the read included.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<WireField<'_>> {
-        self.iter()
-            .find_map(|(field, value)| (field == name).then_some(value))
+        let entity = self.model.entity_by_id(self.entity);
+        if let Some(position) = entity.any_field_named(name) {
+            return Some(field(mapping(entity), entity, &self.row, position).1);
+        }
+        if name == WIRE_TYPE_KEY {
+            return entity.wire_type().map(WireField::Scalar);
+        }
+        self.related
+            .iter()
+            .find(|(related, _)| **related == *name)
+            .map(|(_, related)| related.field())
+    }
+
+    /// The key and every field a write states, as this object holds them,
+    /// in field order: each attribute neither read-only nor supplied by the
+    /// framework, and each value object, a nullable one holding none stated
+    /// as null. The interval's endpoints, `_type` and the included
+    /// relationships take no part. The inputs carry no authority: an edit
+    /// of the node this object projects writes them to its object, and with
+    /// another key an insert writes them as a new one.
+    #[must_use]
+    pub fn editable_inputs(&self) -> WireInputs {
+        let entity = self.model.entity_by_id(self.entity);
+        let mapping = mapping(entity);
+        entity
+            .fields()
+            .enumerate()
+            .filter(|(_, field)| field.in_writable_state())
+            .map(|(position, _)| FieldPosition::new(position))
+            .fold(WireInputs::default(), |inputs, position| {
+                let shape = mapping.shape(position);
+                let input = self
+                    .row
+                    .get(position)
+                    .map_or_else(|| Value::Null.into(), |value| input(shape, value));
+                inputs.set(shape.name(), input)
+            })
     }
 
     /// Each field's name and value: the fields in field order, then
@@ -289,13 +387,10 @@ impl WireObject {
         let wire_type = entity
             .wire_type()
             .map(|wire_type| (WIRE_TYPE_KEY, WireField::Scalar(wire_type)));
-        let related = self.related.iter().map(|(name, related)| {
-            let field = match related {
-                Related::One(target) => WireField::ToOne(target.as_deref()),
-                Related::Many(targets) => WireField::ToMany(targets),
-            };
-            (&**name, field)
-        });
+        let related = self
+            .related
+            .iter()
+            .map(|(name, related)| (&**name, related.field()));
         fields(entity, &self.row).chain(wire_type).chain(related)
     }
 }
