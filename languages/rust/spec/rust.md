@@ -34,7 +34,7 @@ asynchronous only, runs on tokio and shares the descriptor with Python
 
 | Promise | Statement |
 |---|---|
-| Shareable handles | `Database`, `ScopedDatabase`, `Node<T>` and `NodeList<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
+| Shareable handles | `Database`, `ScopedDatabase`, `ServingModel<M>`, `ModelSelection<M>`, `Node<T>` and `NodeList<T>` are cheap to clone, safe to share between tasks (`Clone + Send + Sync`), and print for debugging (`Debug`). A database and a scope can be stored in axum state. |
 | Futures | Standalone operations are `Send`. See [transactions](execution.md#transactions) for the closure bounds and [dropping and deadlines](execution.md#dropping-and-deadlines) for cancellation. |
 | Errors | `parallax::Error`, `Unloaded` and `InvalidRoot` are standard errors (`std::error::Error + Send + Sync + 'static`), and `Unloaded` and `InvalidRoot` convert into `Error`. The driver's own error is not reachable; database detail comes through Parallax's accessors. `ErrorKind` may gain kinds without a breaking release. |
 | Small types | Parallax's own value types, such as `Timestamp`, `Numeric` and `Version`, compare, order, hash, print and parse, and serialize behind a `serde` feature. |
@@ -57,6 +57,7 @@ from ancestors.
 | Does not compile | Boundary |
 |---|---|
 | A read or write on `Database` | The root has no modeled verb. `using_principal` and `using_database_login` return the `ScopedDatabase` that has them. |
+| A publication of another kind of model than its Serving Model holds, or a binding beside a Serving Model | `ServingModel<M>::publish` takes a `ModelSelection<M>` of its own `M`. `Database::connect_serving_model` takes no binding, since each selection carries its own ([Declarations](declarations.md#composition-and-publication)). |
 | A transaction closure returning an error that implements only `From<parallax::Error>` | [Transactions](execution.md#transactions) require `parallax::TransactionError`. |
 | A write in a read-only transaction | `ReadOnlyTxnContext` has no write verb. |
 | A stream that outlives its transaction | `tx.stream(..)` borrows the context it was called on. |

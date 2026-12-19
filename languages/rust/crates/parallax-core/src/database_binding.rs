@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use sha2::{Digest, Sha256};
 
@@ -15,8 +16,13 @@ use crate::model::{
 use crate::storage_layout::{AxisColumns, ColumnPosition, Table, TemporalConstraints};
 use crate::value::NeutralType;
 
+mod breaking_changes;
 mod document;
 
+pub(crate) use breaking_changes::breaking_changes;
+pub use breaking_changes::{
+    AllocatorSettingsChanged, BreakingChange, SequenceRelocated, TableRelocated,
+};
 pub use document::BindingDocument;
 
 /// A location's qualifier: the components that place a table or a sequence,
@@ -338,15 +344,59 @@ impl TemporalConstraintNames {
 }
 
 /// One logical allocator's physical sequence: its qualifier, its local
-/// name, and its reference in SQL, each component quoted alone.
+/// name, and its reference in SQL, each component quoted alone, with the
+/// model's declaration of the allocator, the type of the keys it hands out
+/// and its key range: the key type's values the backend's sequences hold.
+/// Allocation and the comparison of two bindings read its allocation
+/// settings from this one view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSequence {
     qualifier: Vec<String>,
     name: String,
     reference: String,
+    declared: KeySequence,
+    key_type: NeutralType,
+    key_range: RangeInclusive<i64>,
+}
+
+/// What a sequence's blocks depend on: its batch size, its increment size
+/// and its key range. The initial value only places a new sequence and is
+/// no part of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AllocationSettings {
+    batch_size: i64,
+    increment_size: i64,
+    key_range: (i64, i64),
 }
 
 impl ResolvedSequence {
+    /// The model's declaration of the allocator placed here.
+    #[must_use]
+    pub fn declared(&self) -> &KeySequence {
+        &self.declared
+    }
+
+    /// The type of the keys the allocator hands out.
+    #[must_use]
+    pub fn key_type(&self) -> NeutralType {
+        self.key_type
+    }
+
+    /// The keys the allocator may hand out: the key type's values that the
+    /// backend's sequences hold.
+    #[must_use]
+    pub fn key_range(&self) -> RangeInclusive<i64> {
+        self.key_range.clone()
+    }
+
+    pub(crate) fn allocation_settings(&self) -> AllocationSettings {
+        AllocationSettings {
+            batch_size: self.declared.batch_size(),
+            increment_size: self.declared.increment_size(),
+            key_range: (*self.key_range.start(), *self.key_range.end()),
+        }
+    }
+
     #[must_use]
     pub fn qualifier(&self) -> &[String] {
         &self.qualifier
@@ -689,14 +739,17 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
         sequences: sequences
             .placed
             .into_iter()
-            .map(|(allocator, relation)| {
+            .map(|(declared, key_type, relation)| {
                 let reference = relation.reference(binding.backend);
                 (
-                    allocator.to_owned(),
+                    declared.name().to_owned(),
                     ResolvedSequence {
                         qualifier: relation.qualifier,
                         name: relation.name,
                         reference,
+                        declared: declared.clone(),
+                        key_type,
+                        key_range: binding.backend.key_range(key_type),
                     },
                 )
             })
@@ -707,7 +760,7 @@ pub fn resolve(binding: &Binding, model: &DomainModel) -> Result<ResolvedBinding
 /// A model's logical allocators placed, and the issues of placing them, by
 /// the position each group takes among resolution's issues.
 struct SequenceIssues<'m> {
-    placed: Vec<(&'m str, Relation)>,
+    placed: Vec<(&'m KeySequence, NeutralType, Relation)>,
     unknown: Vec<BindingIssue>,
     unplaced: Vec<BindingIssue>,
     collisions: Vec<BindingIssue>,
@@ -798,7 +851,14 @@ fn sequence_issues<'m>(
         unknown: unknown_sequences.collect(),
         unplaced: unplaced_sequences,
         collisions,
-        placed: sequences.into_iter().flatten().collect(),
+        placed: sequences
+            .into_iter()
+            .flatten()
+            .map(|(allocator, relation)| {
+                let (declared, key_type) = allocators[allocator];
+                (declared, key_type, relation)
+            })
+            .collect(),
     }
 }
 

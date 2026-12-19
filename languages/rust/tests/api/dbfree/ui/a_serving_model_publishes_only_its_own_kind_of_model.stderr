@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> ui/a_serving_model_publishes_only_its_own_kind_of_model.rs:8:21
+  |
+8 |     serving.publish(descriptor, expected)
+  |             ------- ^^^^^^^^^^ expected `ModelSelection<TypedModel>`, found `ModelSelection<DomainModel>`
+  |             |
+  |             arguments to this method are incorrect
+  |
+  = note: expected struct `ModelSelection<TypedModel>`
+             found struct `ModelSelection<DomainModel>`
+note: method defined here
+ --> $WORKSPACE/crates/parallax/src/publication.rs
+  |
+  |     pub fn publish(
+  |            ^^^^^^^

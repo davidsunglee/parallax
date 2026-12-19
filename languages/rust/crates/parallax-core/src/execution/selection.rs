@@ -4,6 +4,7 @@
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use super::serving_model::Publication;
 use crate::database_binding::{Binding, ResolvedBinding, resolve};
 use crate::error::{Error, ErrorKind};
 use crate::model::DomainModel;
@@ -126,35 +127,42 @@ impl<X> std::fmt::Debug for ModelSelection<X> {
 }
 
 /// The selection an operation adopted, and the statements its root renders
-/// for that selection: an operation's SQL is always its selection's. The
-/// statements live as long as some operation, or the root, holds the pair.
+/// for that selection's publication: an operation's SQL is always its
+/// selection's. The statements live as long as some operation, or the
+/// root, holds the pair.
 pub struct AdoptedSelection<X> {
-    selection: ModelSelection<X>,
+    publication: Arc<Publication<X>>,
     statements: StatementCache,
 }
 
 impl<X> AdoptedSelection<X> {
-    /// `selection` with an empty cache of `capacity` statements.
-    pub(crate) fn new(selection: ModelSelection<X>, capacity: NonZeroUsize) -> Self {
+    /// The selection `publication` holds, with an empty cache of `capacity`
+    /// statements.
+    pub(super) fn new(publication: Arc<Publication<X>>, capacity: NonZeroUsize) -> Self {
         Self {
-            selection,
+            publication,
             statements: StatementCache::new(capacity),
         }
     }
 
+    /// Whether the pair was adopted from `publication` itself.
+    pub(super) fn adopted_from(&self, publication: &Arc<Publication<X>>) -> bool {
+        Arc::ptr_eq(&self.publication, publication)
+    }
+
     #[must_use]
     pub fn selection(&self) -> &ModelSelection<X> {
-        &self.selection
+        self.publication.selection()
     }
 
     #[must_use]
     pub fn model(&self) -> &DomainModel {
-        self.selection.model()
+        self.selection().model()
     }
 
     #[must_use]
     pub fn edition(&self) -> &Edition {
-        self.selection.edition()
+        self.selection().edition()
     }
 
     /// `failure` reporting this selection's edition, unless it already
@@ -165,7 +173,7 @@ impl<X> AdoptedSelection<X> {
     }
 
     pub(crate) fn binding(&self) -> &ResolvedBinding {
-        self.selection.binding()
+        self.selection().binding()
     }
 
     pub(crate) fn statements(&self) -> &StatementCache {

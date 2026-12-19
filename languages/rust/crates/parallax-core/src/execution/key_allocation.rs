@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{Mutex, PoisonError};
 
-use crate::database_binding::{ResolvedBinding, ResolvedSequence};
+use crate::database_binding::{AllocationSettings, ResolvedBinding, ResolvedSequence};
 use crate::dialect::Dialect;
 use crate::error::{Error, ErrorKind};
 use crate::model::{KeySequence, SequencedKey};
@@ -14,29 +14,23 @@ use crate::port::{Bind, ResultSet, Statement};
 use crate::value::{NeutralType, Value};
 
 /// What one key is allocated from: a logical allocator's physical sequence,
-/// under the declaration's batch size and increment size, for a key of one
-/// type and the keys its range holds.
+/// whose allocation settings the binding resolved with it.
 pub(super) struct Allocation<'a> {
-    declared: &'a KeySequence,
     sequence: &'a ResolvedSequence,
-    key_type: NeutralType,
-    key_range: RangeInclusive<i64>,
 }
 
 impl<'a> Allocation<'a> {
     /// The allocation of `key`, whose declaration names the allocator
-    /// `binding` placed, in the range of keys its dialect's sequences hold.
-    pub(super) fn of<'m: 'a>(key: SequencedKey<'m>, binding: &'a ResolvedBinding) -> Self {
-        let declared = key.declared();
-        let placed = binding.sequence(declared.name());
-        let sequence = placed.unwrap_or_else(|| unreachable!());
-        let key_type = key.attribute().neutral_type();
+    /// `binding` placed.
+    pub(super) fn of(key: SequencedKey<'_>, binding: &'a ResolvedBinding) -> Self {
+        let placed = binding.sequence(key.declared().name());
         Self {
-            declared,
-            sequence,
-            key_type,
-            key_range: binding.dialect().key_range(key_type),
+            sequence: placed.unwrap_or_else(|| unreachable!()),
         }
+    }
+
+    fn declared(&self) -> &'a KeySequence {
+        self.sequence.declared()
     }
 
     /// The statement that reserves the next block, in `dialect`.
@@ -101,8 +95,9 @@ impl<'a> Allocation<'a> {
                 ),
             ));
         };
-        let span = self.declared.step();
-        let (low, high) = (*self.key_range.start(), *self.key_range.end());
+        let span = self.declared().step();
+        let key_range = self.sequence.key_range();
+        let (low, high) = (*key_range.start(), *key_range.end());
         let problems: Vec<String> = [
             (i128::from(increment) != span).then(|| format!("it steps by {increment}, not {span}")),
             cycles.then(|| "it cycles".to_owned()),
@@ -121,15 +116,15 @@ impl<'a> Allocation<'a> {
                 &format!(
                     "cannot serve it with batch size {} and increment size {}: {}; the block \
                      it reserved is abandoned",
-                    self.declared.batch_size(),
-                    self.declared.increment_size(),
+                    self.declared().batch_size(),
+                    self.declared().increment_size(),
                     problems.join("; ")
                 ),
             ));
         }
         let last = (i128::from(first)
-            + i128::from(self.declared.batch_size() - 1)
-                * i128::from(self.declared.increment_size()))
+            + i128::from(self.declared().batch_size() - 1)
+                * i128::from(self.declared().increment_size()))
         .min(i128::from(high));
         Ok(first..=i64::try_from(last).unwrap_or_else(|_| unreachable!()))
     }
@@ -143,7 +138,8 @@ impl<'a> Allocation<'a> {
             .and_then(|database| database.native_code())
             .is_some_and(|code| dialect.reports_sequence_exhaustion(code));
         if exhausted {
-            let (low, high) = (self.key_range.start(), self.key_range.end());
+            let key_range = self.sequence.key_range();
+            let (low, high) = (key_range.start(), key_range.end());
             self.refused(
                 "key-sequence-exhausted",
                 &format!("has reserved every key the allocator may hand out in [{low}, {high}]"),
@@ -160,14 +156,14 @@ impl<'a> Allocation<'a> {
             format!(
                 "the sequence {} of allocator {:?} {why}",
                 self.sequence.sql_reference(),
-                self.declared.name()
+                self.declared().name()
             ),
         )
     }
 
     /// `key` as a value of the key's type, which the key range holds.
     fn key(&self, key: i64) -> Value {
-        match self.key_type {
+        match self.sequence.key_type() {
             NeutralType::Int32 => {
                 Value::Int32(i32::try_from(key).unwrap_or_else(|_| unreachable!()))
             }
@@ -179,24 +175,20 @@ impl<'a> Allocation<'a> {
         ReservationKey {
             qualifier: self.sequence.qualifier().to_vec(),
             name: self.sequence.name().to_owned(),
-            batch_size: self.declared.batch_size(),
-            increment_size: self.declared.increment_size(),
-            key_range: (*self.key_range.start(), *self.key_range.end()),
+            settings: self.sequence.allocation_settings(),
         }
     }
 }
 
 /// What a reservation is held under: the physical sequence and the
-/// settings its blocks depend on, so that every allocator placed at one
-/// sequence under the same settings shares one block. The initial value only
-/// places a new sequence and is no part of them.
+/// allocation settings its blocks depend on, so that every allocator placed
+/// at one sequence under the same settings shares one block, whichever
+/// selection placed it.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ReservationKey {
     qualifier: Vec<String>,
     name: String,
-    batch_size: i64,
-    increment_size: i64,
-    key_range: (i64, i64),
+    settings: AllocationSettings,
 }
 
 /// The keys a root still holds of one block: the next to hand out, none once
@@ -226,7 +218,7 @@ impl KeyAllocator {
         let key = reservation
             .next_key
             .filter(|key| *key <= reservation.last_key)?;
-        reservation.next_key = key.checked_add(allocation.declared.increment_size());
+        reservation.next_key = key.checked_add(allocation.declared().increment_size());
         Some(allocation.key(key))
     }
 
@@ -240,7 +232,7 @@ impl KeyAllocator {
             .insert(
                 allocation.reservation(),
                 KeyReservation {
-                    next_key: first.checked_add(allocation.declared.increment_size()),
+                    next_key: first.checked_add(allocation.declared().increment_size()),
                     last_key,
                 },
             );

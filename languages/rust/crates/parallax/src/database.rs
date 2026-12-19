@@ -11,12 +11,13 @@ use std::sync::Arc;
 use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel,
     Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, ModelSelection,
-    Origin, ReadPlan, RetryPolicy, Runtime, ServingModel, TaskId, Timestamp, TransactionError,
-    TxnAttempt, TxnOptions, entity_named,
+    Origin, ReadPlan, RetryPolicy, Runtime, TaskId, Timestamp, TransactionError, TxnAttempt,
+    TxnOptions, entity_named,
 };
 
 use crate::Pending;
 use crate::entity::Entity;
+use crate::publication::ServingModel;
 use crate::read::Query;
 use crate::read::sealed::{PendingFetch, ReadSource};
 use crate::stream::{SnapshotStream, Source};
@@ -123,10 +124,17 @@ pub struct Database(Handle);
 #[must_use = "a root opens only when the request is awaited"]
 pub struct Connect<A, M> {
     adapter: A,
-    model: M,
-    binding: Binding,
+    served: Served<M>,
     statement_cache_capacity: usize,
     clock: Box<dyn Clock>,
+}
+
+/// What a root opened by [`Connect`] serves.
+enum Served<M> {
+    /// A model and its binding, prepared when the request is awaited.
+    Static { model: M, binding: Binding },
+    /// The Serving Model a publisher holds.
+    Published(Arc<parallax_core::ServingModel<StructIndex>>),
 }
 
 impl Database {
@@ -146,8 +154,32 @@ impl Database {
     ) -> Connect<A, M> {
         Connect {
             adapter,
-            model,
-            binding: binding.into(),
+            served: Served::Static {
+                model,
+                binding: binding.into(),
+            },
+            statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
+            clock: Box::new(Timestamp::now),
+        }
+    }
+
+    /// The request opening a root on `adapter` that serves whichever
+    /// selection `serving_model` holds, each with the binding it was
+    /// prepared under: each read, stream and transaction attempt adopts the
+    /// selection held as it starts.
+    ///
+    /// Awaiting it fails, before anything is acquired, with a
+    /// [`ErrorKind::Usage`] error for a statement cache capacity of zero,
+    /// and coded `connect-backend-mismatch` when the selection held is
+    /// prepared for another backend than the adapter's; and with the
+    /// adapter's failure to open.
+    pub fn connect_serving_model<A: DatabaseAdapter, M: RootModel>(
+        adapter: A,
+        serving_model: &ServingModel<M>,
+    ) -> Connect<A, M> {
+        Connect {
+            adapter,
+            served: Served::Published(serving_model.held()),
             statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
             clock: Box::new(Timestamp::now),
         }
@@ -213,11 +245,18 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            let (model, structs) = self.model.into_parts();
-            let selection = ModelSelection::prepare_static(model, &self.binding, structs)?;
+            let serving_model = match self.served {
+                Served::Static { model, binding } => {
+                    let (model, structs) = model.into_parts();
+                    Arc::new(parallax_core::ServingModel::new(
+                        ModelSelection::prepare_static(model, &binding, structs)?,
+                    ))
+                }
+                Served::Published(serving_model) => serving_model,
+            };
             let runtime = Runtime::open(
                 &self.adapter,
-                Arc::new(ServingModel::new(selection)),
+                serving_model,
                 self.statement_cache_capacity,
                 self.clock,
             )

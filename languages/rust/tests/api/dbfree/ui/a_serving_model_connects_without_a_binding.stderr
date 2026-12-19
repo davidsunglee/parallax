@@ -1,0 +1,16 @@
+error[E0061]: this function takes 2 arguments but 3 arguments were supplied
+ --> ui/a_serving_model_connects_without_a_binding.rs:5:13
+  |
+5 |     let _ = Database::connect_serving_model(adapter, serving, PostgresBinding::default());
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^                   -------------------------- unexpected argument #3 of type `PostgresBinding`
+  |
+note: associated function defined here
+ --> $WORKSPACE/crates/parallax/src/database.rs
+  |
+  |     pub fn connect_serving_model<A: DatabaseAdapter, M: RootModel>(
+  |            ^^^^^^^^^^^^^^^^^^^^^
+help: remove the extra argument
+  |
+5 -     let _ = Database::connect_serving_model(adapter, serving, PostgresBinding::default());
+5 +     let _ = Database::connect_serving_model(adapter, serving);
+  |

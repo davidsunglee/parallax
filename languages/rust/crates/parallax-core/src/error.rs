@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::database_binding::{BindingPhase, BindingRefusal};
+use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
@@ -51,6 +51,8 @@ struct Detail {
     temporal_conflict: Option<TemporalConflict>,
     temporal_overlap: bool,
     invalid_root: Option<InvalidRoot>,
+    breaking_changes: Vec<BreakingChange>,
+    publication_conflict: Option<PublicationConflict>,
     edition: Option<Edition>,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
@@ -70,6 +72,8 @@ impl Error {
             temporal_conflict: None,
             temporal_overlap: false,
             invalid_root: None,
+            breaking_changes: Vec::new(),
+            publication_conflict: None,
             edition: None,
             source: None,
         }))
@@ -102,6 +106,16 @@ impl Error {
 
     pub(crate) fn with_invalid_root(mut self, root: InvalidRoot) -> Self {
         Arc::make_mut(&mut self.0).invalid_root = Some(root);
+        self
+    }
+
+    pub(crate) fn with_breaking_changes(mut self, changes: Vec<BreakingChange>) -> Self {
+        Arc::make_mut(&mut self.0).breaking_changes = changes;
+        self
+    }
+
+    pub(crate) fn with_publication_conflict(mut self, conflict: PublicationConflict) -> Self {
+        Arc::make_mut(&mut self.0).publication_conflict = Some(conflict);
         self
     }
 
@@ -181,6 +195,22 @@ impl Error {
         self.0.invalid_root.as_ref()
     }
 
+    /// Each change a refused publication would have made to a table or a
+    /// sequence the serving selection also places, in the comparison's
+    /// order, on a `publication-breaking-change-refused` failure.
+    #[must_use]
+    pub fn as_breaking_changes(&self) -> Option<&[BreakingChange]> {
+        let changes = &self.0.breaking_changes;
+        (!changes.is_empty()).then_some(changes.as_slice())
+    }
+
+    /// The editions a stale publication expected and found held, on a
+    /// `publication-conflict` failure.
+    #[must_use]
+    pub fn as_publication_conflict(&self) -> Option<&PublicationConflict> {
+        self.0.publication_conflict.as_ref()
+    }
+
     /// The edition of the model the failed operation was served under: the
     /// selection a read, a stream or a transaction attempt adopted. None for
     /// a failure before any adoption, such as a refused connect or a nested
@@ -197,6 +227,32 @@ impl Error {
     #[must_use]
     pub fn is_temporal_overlap(&self) -> bool {
         self.0.temporal_overlap
+    }
+}
+
+/// A publication refused as stale: the edition of the selection its
+/// publisher expected the Serving Model to hold, and of the one it held.
+/// The two editions may be equal, since a Serving Model compares
+/// selections by identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationConflict {
+    expected: Edition,
+    held: Edition,
+}
+
+impl PublicationConflict {
+    pub(crate) fn new(expected: Edition, held: Edition) -> Self {
+        Self { expected, held }
+    }
+
+    #[must_use]
+    pub fn expected(&self) -> &Edition {
+        &self.expected
+    }
+
+    #[must_use]
+    pub fn held(&self) -> &Edition {
+        &self.held
     }
 }
 
