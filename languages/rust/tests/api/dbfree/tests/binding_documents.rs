@@ -1,9 +1,29 @@
 //! A binding document read from text: it reads as the binding the builder
-//! spells for the same placement, and a key repeated in one object fails as
-//! the deserializer's error.
+//! spells for the same placement, every scalar a format hands over reads
+//! where the walk can judge it, and a key repeated in one object or a value
+//! no document holds fails as the deserializer's error.
 
-use parallax::{BindingDocument, EntityIdentity};
+use parallax::{BindingDocument, BindingRefusal, EntityIdentity};
 use parallax_postgres::{PostgresBinding, PostgresSequence, PostgresTable};
+use serde::Deserialize;
+use serde::de::value::{BytesDeserializer, Error, I128Deserializer, U128Deserializer};
+
+fn json(text: &str) -> Result<PostgresBinding, BindingRefusal> {
+    PostgresBinding::try_from(serde_json::from_str::<BindingDocument>(text).unwrap())
+}
+
+fn issues(refused: Result<PostgresBinding, BindingRefusal>) -> Vec<(&'static str, Vec<String>)> {
+    refused
+        .unwrap_err()
+        .issues()
+        .iter()
+        .map(|issue| (issue.code(), issue.path().to_vec()))
+        .collect()
+}
+
+fn path(segments: &[&str]) -> Vec<String> {
+    segments.iter().map(|&segment| segment.to_owned()).collect()
+}
 
 #[test]
 fn a_document_reads_as_the_binding_its_builder_spells() {
@@ -45,18 +65,114 @@ fn a_key_repeated_in_one_object_is_the_deserializers_error() {
 
 #[test]
 fn a_fraction_where_a_location_belongs_is_a_value_of_the_wrong_shape() {
-    let document = serde_json::from_str::<BindingDocument>(
-        r#"{"format_version": 1, "backend": "postgres", "default": 1.5}"#,
-    )
-    .unwrap();
-    let refusal = PostgresBinding::try_from(document).unwrap_err();
-    let issues: Vec<(&str, &[String])> = refusal
-        .issues()
-        .iter()
-        .map(|issue| (issue.code(), issue.path()))
-        .collect();
     assert_eq!(
-        issues,
-        [("binding-value-invalid", ["default".to_owned()].as_slice())]
+        issues(json(
+            r#"{"format_version": 1, "backend": "postgres", "default": 1.5}"#
+        )),
+        [("binding-value-invalid", path(&["default"]))]
+    );
+}
+
+#[test]
+fn an_empty_section_is_omitted_and_an_empty_entry_is_kept() {
+    let read = json(
+        r#"{
+            "format_version": 1,
+            "backend": "postgres",
+            "namespaces": {},
+            "entities": {"commerce.Order": {}},
+            "sequences": {}
+        }"#,
+    );
+    let built = PostgresBinding::default().entity(
+        EntityIdentity::new(Some("commerce"), "Order"),
+        PostgresTable::default(),
+    );
+    assert_ne!(built, PostgresBinding::default());
+    assert_eq!(read, Ok(built));
+}
+
+#[test]
+fn a_boolean_or_an_integer_beyond_64_bits_is_a_value_of_the_wrong_shape() {
+    let read = json(
+        r#"{
+            "format_version": 1,
+            "backend": "postgres",
+            "default": {"schema": true},
+            "entities": {
+                "a.Above": {"table": 9223372036854775808},
+                "a.Below": {"table": -99999999999999999999}
+            }
+        }"#,
+    );
+    assert_eq!(
+        issues(read),
+        [
+            ("binding-value-invalid", path(&["default", "schema"])),
+            (
+                "binding-value-invalid",
+                path(&["entities", "a.Above", "table"])
+            ),
+            (
+                "binding-value-invalid",
+                path(&["entities", "a.Below", "table"])
+            ),
+        ]
+    );
+    let widest = [
+        BindingDocument::deserialize(I128Deserializer::<Error>::new(i128::MIN)),
+        BindingDocument::deserialize(U128Deserializer::<Error>::new(u128::MAX)),
+    ];
+    for document in widest {
+        assert_eq!(
+            issues(PostgresBinding::try_from(document.unwrap())),
+            [("binding-value-invalid", Vec::new())]
+        );
+    }
+}
+
+#[test]
+fn a_boolean_format_version_is_unsupported() {
+    assert_eq!(
+        issues(json(r#"{"format_version": true, "backend": "postgres"}"#)),
+        [("binding-version-unsupported", path(&["format_version"]))]
+    );
+}
+
+#[test]
+fn serde_jsons_number_marker_authored_as_a_key_is_an_ordinary_key() {
+    const MARKER: &str = "$serde_json::private::Number";
+    let allocator = json(
+        r#"{
+            "format_version": 1,
+            "backend": "postgres",
+            "sequences": {"$serde_json::private::Number": {"schema": "app", "sequence": "ids"}}
+        }"#,
+    );
+    let built = PostgresBinding::default().sequence(
+        MARKER,
+        PostgresSequence::default().schema("app").name("ids"),
+    );
+    assert_eq!(allocator, Ok(built));
+    for location in [
+        r#"{"$serde_json::private::Number": "1.5", "schema": "px"}"#,
+        r#"{"schema": "px", "$serde_json::private::Number": "1.5"}"#,
+    ] {
+        let read = json(&format!(
+            r#"{{"format_version": 1, "backend": "postgres", "default": {location}}}"#
+        ));
+        assert_eq!(
+            issues(read),
+            [("binding-field-unknown", path(&["default", MARKER]))]
+        );
+    }
+}
+
+#[test]
+fn a_value_no_document_holds_is_the_deserializers_error() {
+    let error = BindingDocument::deserialize(BytesDeserializer::<Error>::new(b"px")).unwrap_err();
+    assert!(
+        error.to_string().contains("a binding document value"),
+        "{error}"
     );
 }

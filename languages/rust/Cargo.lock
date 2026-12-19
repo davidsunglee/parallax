@@ -494,6 +494,7 @@ dependencies = [
  "parallax-descriptor",
  "parallax-postgres",
  "rust_decimal",
+ "serde",
  "serde_json",
  "trybuild",
  "uuid",

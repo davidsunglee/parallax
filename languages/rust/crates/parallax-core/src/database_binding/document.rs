@@ -298,16 +298,23 @@ mod serde_impls {
         }
     }
 
+    /// Asks by `DIGITS`, so `parallax_yaml_json::from_value` hands over an
+    /// integer of any size, as `serde_json` does under `arbitrary_precision`.
     impl<'de> Deserialize<'de> for BindingNode {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_any(NodeVisitor)
+            deserializer.deserialize_newtype_struct(DIGITS, NodeVisitor)
         }
     }
 
-    /// The key `serde_json` names a number by under `arbitrary_precision`: a
-    /// mapping of this one key to the number's digits. It hands over every
-    /// integer within 64 bits as an integer, so a number arriving this way is
-    /// no format version.
+    /// The newtype name `parallax_yaml_json::from_value` hands numbers over
+    /// by their digits to, and every other value as it is.
+    const DIGITS: &str = "$parallax::private::Digits";
+
+    /// The key a number is named by when it arrives by its digits: a mapping
+    /// of this one key to the digits as a string. Every integer within 64 bits
+    /// arrives as an integer instead, so a number arriving this way is no
+    /// format version. An authored object of that one key and a string reads
+    /// as such a number too, as `serde_json`'s own value reads it.
     const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
     struct NodeVisitor;
@@ -317,6 +324,13 @@ mod serde_impls {
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a binding document value")
+        }
+
+        fn visit_newtype_struct<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<BindingNode, D::Error> {
+            deserializer.deserialize_any(self)
         }
 
         fn visit_bool<E: de::Error>(self, _: bool) -> Result<BindingNode, E> {
@@ -359,13 +373,6 @@ mod serde_impls {
         fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<BindingNode, A::Error> {
             let mut fields = BTreeMap::new();
             while let Some(key) = entries.next_key::<String>()? {
-                if fields.is_empty() && key == NUMBER_TOKEN {
-                    entries.next_value::<IgnoredAny>()?;
-                    return match entries.next_key::<IgnoredAny>()? {
-                        None => Ok(BindingNode::Other),
-                        Some(_) => Err(de::Error::custom("a number holds its digits alone")),
-                    };
-                }
                 if fields.contains_key(&key) {
                     return Err(de::Error::custom(format_args!(
                         "the key {key:?} is repeated in one object"
@@ -373,6 +380,9 @@ mod serde_impls {
                 }
                 let value = entries.next_value::<BindingNode>()?;
                 fields.insert(key, value);
+            }
+            if fields.len() == 1 && matches!(fields.get(NUMBER_TOKEN), Some(BindingNode::Text(_))) {
+                return Ok(BindingNode::Other);
             }
             Ok(BindingNode::Object(fields))
         }
