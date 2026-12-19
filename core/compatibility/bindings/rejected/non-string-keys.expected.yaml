@@ -1,0 +1,5 @@
+# Under the YAML 1.2 core schema `7` is an integer, and a mapping key that is
+# not a string makes binding text malformed, so nothing beside it is judged.
+reader: postgres
+issues:
+  - { code: binding-syntax-invalid, path: [] }

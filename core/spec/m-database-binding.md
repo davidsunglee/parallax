@@ -107,7 +107,7 @@ reported.
 
 | Code | Meaning |
 |---|---|
-| `binding-syntax-invalid` | the text is not well-formed in its declared format; path `()` |
+| `binding-syntax-invalid` | the text is not well-formed in its declared format, or a mapping in it has a key that is not a string; path `()` |
 | `binding-value-invalid` | a value has the wrong shape, such as a non-object document or section, a non-object location or entry, or a non-string identifier |
 | `binding-field-unknown` | an object carries a key its position does not define |
 | `binding-field-missing` | a required key is absent: `format_version`, `backend`, or a location's component |
