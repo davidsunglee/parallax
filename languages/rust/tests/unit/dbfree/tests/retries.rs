@@ -13,10 +13,11 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
-    DatabaseAdapter, DatabaseError, DatabasePort, Dialect, EntityDeclaration, EntityIdentity,
-    Error, ErrorKind, Location, NativeFailure, NeutralType, ObjectQuery, PortConnection, PortError,
-    PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, Release, ResultSet, RetryPolicy,
-    Runtime, Statement, TaskId, TransactionEnd, TxnAttempt, TxnMode, TxnOptions, form_model,
+    DatabaseAdapter, DatabaseError, DatabasePort, Dialect, Edition, EntityDeclaration,
+    EntityIdentity, Error, ErrorKind, Location, ModelSelection, NativeFailure, NeutralType,
+    ObjectQuery, PortConnection, PortError, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan,
+    Release, ResultSet, RetryPolicy, Runtime, ServingModel, Statement, TaskId, TransactionEnd,
+    TransactionError, TxnAttempt, TxnMode, TxnOptions, form_model,
 };
 
 /// A failure a scripted step answers with.
@@ -223,7 +224,7 @@ fn run<F: Future>(future: F) -> F::Output {
 
 const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
 
-fn runtime(script: &Arc<Script>) -> Runtime {
+fn runtime(script: &Arc<Script>) -> Runtime<()> {
     let model = form_model(vec![
         EntityDeclaration::new(WALLET)
             .table(Some("wallet"))
@@ -239,10 +240,10 @@ fn runtime(script: &Arc<Script>) -> Runtime {
         [],
         [],
     );
+    let selection = ModelSelection::prepare(model, &binding, "scripted", ()).unwrap();
     run(Runtime::open(
         &Scripted(Arc::clone(script)),
-        model,
-        &binding,
+        Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
     ))
@@ -256,22 +257,38 @@ fn retrying(max_retries: u32) -> TxnOptions {
 /// Runs a transaction whose closure returns `Ok`, answering how many times
 /// it ran and what the transaction returned.
 fn committing(
-    runtime: &Runtime,
+    runtime: &Runtime<()>,
     access: AccessMode,
     options: &TxnOptions,
 ) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.run_txn(access, options, |attempt: TxnAttempt| {
+    let outcome = run(runtime.run_txn(access, options, |attempt: TxnAttempt<()>| {
         runs.fetch_add(1, Ordering::SeqCst);
         async move { (attempt, Ok::<_, Error>(())) }
     }));
     (runs.into_inner(), outcome)
 }
 
+/// The edition `error` reports, which a scripted root serves as `scripted`.
+fn edition(error: &Error) -> Option<&str> {
+    error.edition().map(Edition::as_str)
+}
+
 fn deadlock_category(error: &Error) -> bool {
     error
         .as_database_error()
         .is_some_and(|database| database.category() == Some(Category::Deadlock))
+}
+
+#[test]
+fn operations_on_one_selection_share_the_statements_the_root_renders_for_it() {
+    let runtime = runtime(&Arc::new(Script::default()));
+    let (first, second) = (runtime.adopt(), runtime.adopt());
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(*first.edition(), "scripted");
+    assert_eq!(first.selection().edition(), first.edition());
+    assert!(format!("{first:?}").contains(r#"AdoptedSelection { edition: Edition("scripted")"#));
+    assert!(format!("{runtime:?}").contains(r#"serving: Edition("scripted")"#));
 }
 
 #[test]
@@ -344,7 +361,11 @@ fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure
     let starved = Arc::new(Script::default());
     starved.acquire.lock().unwrap().push_back(Fault::Starved);
     let (runs, outcome) = committing(&runtime(&starved), AccessMode::ReadWrite, &retrying(3));
-    assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Unavailable);
+    let failure = outcome.unwrap_err();
+    assert_eq!(
+        (failure.kind(), edition(&failure)),
+        (ErrorKind::Unavailable, Some("scripted"))
+    );
     assert_eq!((runs, starved.log()), (0, vec!["acquire".to_owned()]));
 
     let refused = Arc::new(Script::default());
@@ -354,7 +375,9 @@ fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure
         .unwrap()
         .push_back(Some(Fault::Sqlstate("40001")));
     let (runs, outcome) = committing(&runtime(&refused), AccessMode::ReadWrite, &retrying(3));
-    assert!(deadlock_category(&outcome.unwrap_err()));
+    let failure = outcome.unwrap_err();
+    assert!(deadlock_category(&failure));
+    assert_eq!(edition(&failure), Some("scripted"));
     assert_eq!(
         (runs, refused.log()),
         (0, vec!["acquire".to_owned(), "begin".to_owned()])
@@ -376,22 +399,23 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
         .push_back(Some(Fault::Sqlstate("08006")));
     let runtime = runtime(&script);
     let plan = ReadPlan::new(
-        runtime.model().entity(&WALLET).unwrap(),
+        runtime.adopt().model().entity(&WALLET).unwrap(),
         ObjectQuery::filtered(Predicate::Constant(true)),
     )
     .unwrap();
     let runs = AtomicUsize::new(0);
     let (runtime, plan) = (&runtime, &plan);
-    let outcome =
-        run(
-            runtime.run_txn(AccessMode::ReadOnly, &retrying(3), |attempt: TxnAttempt| {
-                runs.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    let read = attempt.read(runtime, plan).await.map(drop);
-                    (attempt, read)
-                }
-            }),
-        );
+    let outcome = run(runtime.run_txn(
+        AccessMode::ReadOnly,
+        &retrying(3),
+        |attempt: TxnAttempt<()>| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let read = attempt.read(runtime, plan).await.map(drop);
+                (attempt, read)
+            }
+        },
+    ));
     assert!(deadlock_category(&outcome.unwrap_err()));
     assert_eq!(runs.into_inner(), 1);
     assert_eq!(
@@ -438,7 +462,7 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
         .extend([Fault::Sqlstate("40001"), Fault::Sqlstate("25P02")]);
     let runtime = runtime(&script);
     let plan = ReadPlan::new(
-        runtime.model().entity(&WALLET).unwrap(),
+        runtime.adopt().model().entity(&WALLET).unwrap(),
         ObjectQuery::filtered(Predicate::Constant(true)),
     )
     .unwrap();
@@ -447,7 +471,7 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
     let outcome = run(runtime.run_txn(
         AccessMode::ReadWrite,
         &retrying(3),
-        |attempt: TxnAttempt| {
+        |attempt: TxnAttempt<()>| {
             runs.fetch_add(1, Ordering::SeqCst);
             async move {
                 let (first, second) =
@@ -457,12 +481,74 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
             }
         },
     ));
-    assert_eq!(outcome.unwrap_err().kind(), ErrorKind::Database);
+    let failure = outcome.unwrap_err();
+    assert_eq!(
+        (failure.kind(), edition(&failure)),
+        (ErrorKind::Database, Some("scripted"))
+    );
     assert_eq!(
         runs.into_inner(),
         2,
         "the serialization failure reruns the closure although the read beside it then \
          failed for a reason that would not"
+    );
+}
+
+/// A caller's error that propagates the Parallax failure it wraps.
+#[derive(Debug)]
+struct Wrapped(Error);
+
+impl From<Error> for Wrapped {
+    fn from(failure: Error) -> Self {
+        Self(failure)
+    }
+}
+
+impl TransactionError for Wrapped {
+    fn parallax_error(&self) -> Option<&Error> {
+        Some(&self.0)
+    }
+}
+
+#[test]
+fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() {
+    let script = Arc::new(Script::default());
+    script
+        .rows
+        .lock()
+        .unwrap()
+        .push_back(Fault::Sqlstate("40001"));
+    let runtime = runtime(&script);
+    let plan = ReadPlan::new(
+        runtime.adopt().model().entity(&WALLET).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    let editions = Mutex::new(Vec::new());
+    let (runtime, plan) = (&runtime, &plan);
+    let outcome = run(runtime.run_txn(
+        AccessMode::ReadOnly,
+        &retrying(3),
+        |attempt: TxnAttempt<()>| async {
+            let read = attempt.read(runtime, plan).await.map(drop).map_err(Wrapped);
+            if let Err(Wrapped(failure)) = &read {
+                editions
+                    .lock()
+                    .unwrap()
+                    .push(edition(failure).map(str::to_owned));
+            }
+            (attempt, read)
+        },
+    ));
+    let Wrapped(last) = outcome.unwrap_err();
+    assert_eq!(
+        last.as_database_error().unwrap().native_code(),
+        Some("XX000")
+    );
+    assert_eq!(
+        editions.into_inner().unwrap(),
+        [Some("scripted".to_owned()), Some("scripted".to_owned())],
+        "the serialization failure, wrapped once the attempt reported it, runs the closure again"
     );
 }
 

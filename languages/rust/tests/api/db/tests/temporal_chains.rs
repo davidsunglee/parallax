@@ -132,14 +132,13 @@ async fn database() -> TestDatabase {
 async fn connect(database: &TestDatabase, clock: &Counted) -> ScopedDatabase {
     let counted = clock.clone();
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(move || {
             let mut calls = counted.0.lock().unwrap();
             let step = i64::try_from(*calls).unwrap() * 1_000_000;
             *calls += 1;
             Timestamp::from_unix_microseconds(now().unix_microseconds() + step).unwrap()
         })
-        .connect()
         .await
         .unwrap()
         .using_database_login()

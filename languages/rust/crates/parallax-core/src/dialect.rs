@@ -100,6 +100,14 @@ impl Dialect {
         exclusion_violated: "23P01",
     };
 
+    /// A dialect of a backend no adapter speaks, which a test of a
+    /// mismatched backend declares.
+    #[cfg(test)]
+    pub(crate) const UNSPOKEN: Self = Self {
+        name: "unspoken",
+        ..Self::POSTGRES
+    };
+
     /// The stable identifier a case keys its per-dialect statements by.
     #[must_use]
     pub const fn name(&self) -> &'static str {

@@ -50,7 +50,10 @@ pub use database_binding::{
     TemporalConstraintNames, derived_name, resolve,
 };
 pub use error::{Error, ErrorKind, TemporalConflict, WriteEffect};
-pub use execution::{Clock, Edition, Runtime, TransactionError, TxnAttempt, TxnOptions};
+pub use execution::{
+    AdoptedSelection, Clock, ModelSelection, Runtime, ServingModel, TransactionError, TxnAttempt,
+    TxnOptions,
+};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
@@ -58,7 +61,7 @@ pub use object_query::{
 pub use predicate::{
     Comparison, NodeKind, Operand, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
 };
-pub use provenance::{AttemptId, InsertionAuthority, Origin, ReadEvidence, RootId};
+pub use provenance::{AttemptId, Edition, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{
     ClassifiedRoot, FetchedConcreteRows, FetchedGraph, FetchedRow, InvalidRoot, ObjectKey,
     ObjectLocation, RejectedValue, RelatedEntries, RootOutcomes, StoredDataIssue, StreamAfterPage,

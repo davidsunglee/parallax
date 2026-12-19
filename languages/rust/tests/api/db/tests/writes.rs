@@ -959,7 +959,14 @@ async fn a_failed_commit_withholds_the_closure_value() {
     let Err(AppError::Parallax(error)) = outcome else {
         panic!("expected the commit to fail, got {outcome:?}");
     };
-    assert_eq!(error.kind(), ErrorKind::Database);
+    assert_eq!(
+        (error.kind(), error.edition()),
+        (
+            ErrorKind::Database,
+            Some(db.find(Wallet::all()).await.unwrap().edition())
+        ),
+        "the commit fails under the edition its attempt adopted"
+    );
     assert_eq!(
         error.as_database_error().unwrap().constraint(),
         Some("wallet_owner")

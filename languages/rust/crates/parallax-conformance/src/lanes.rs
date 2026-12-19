@@ -15,7 +15,7 @@ mod sessions;
 mod standin;
 mod writes;
 
-use std::future::Future;
+use std::future::{Future, IntoFuture};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -622,11 +622,9 @@ async fn connect<A: DatabaseAdapter + 'static>(
     let read = clock.clone();
     let connector: Connector = Box::new(move || {
         let read = read.clone();
-        Box::pin(
-            Database::builder(recording.clone(), connected.clone(), binding.clone())
-                .clock(move || read.now())
-                .connect(),
-        )
+        Database::connect(recording.clone(), connected.clone(), binding.clone())
+            .clock(move || read.now())
+            .into_future()
     });
     let scoped = options.scope(connector().await?);
     Ok(Context {

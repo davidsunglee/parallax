@@ -19,7 +19,7 @@ impl SnapshotGraph {
     pub(super) fn wire(&self, tree_position: u32, entry: u32) -> WireObject {
         let location = self.location(tree_position, entry);
         let arena = self.arena(location);
-        let entity = self.model.entity_by_id(arena.entity);
+        let entity = self.model().entity_by_id(arena.entity);
         let row = arena.objects.wire(location.object, entity);
         let entries = &self.position_entries[tree_position as usize];
         let related = self
@@ -48,7 +48,7 @@ impl SnapshotGraph {
             })
             .collect();
         WireObject {
-            model: self.model.clone(),
+            model: self.model().clone(),
             entity: entity.id(),
             row,
             related,

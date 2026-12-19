@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use parallax_core::{ClassifiedRoot, Edition, Error, FetchedGraph, InvalidRoot, Origin};
 
-use crate::database::Root;
-use crate::snapshot::{Node, Representation, Snapshot};
+use crate::snapshot::{Node, Publisher, Representation, Snapshot};
 
 /// Every root one checked read selected, in result order: a frozen value,
 /// as a [`Snapshot`] is.
@@ -22,22 +21,22 @@ pub struct CheckedSnapshot<R: Representation> {
 impl<R: Representation> CheckedSnapshot<R> {
     /// Every root `fetched` holds, refused whole where one fails.
     pub(crate) fn publish(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let (roots, failure) = Self::prefix(root, fetched, origin);
+        let (roots, failure) = Self::prefix(publisher, fetched, origin);
         failure.map_or(Ok(roots), Err)
     }
 
     /// The roots `fetched` holds before the first that fails, and that
     /// root's failure.
     pub(crate) fn prefix(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> (Self, Option<Error>) {
-        let (nodes, outcomes) = Snapshot::classified(root, fetched, origin);
+        let (nodes, outcomes) = Snapshot::classified(publisher, fetched, origin);
         let roots = Self {
             nodes,
             invalid: outcomes.classified.into(),
@@ -58,7 +57,7 @@ impl<R: Representation> CheckedSnapshot<R> {
 
     /// The edition of the model the read was served under.
     #[must_use]
-    pub fn edition(&self) -> Edition {
+    pub fn edition(&self) -> &Edition {
         self.nodes.edition()
     }
 
@@ -126,13 +125,13 @@ pub struct CheckedSnapshotPage<R: Representation> {
 
 impl<R: Representation> CheckedSnapshotPage<R> {
     pub(crate) fn publish(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
         let has_next = fetched.has_next();
         Ok(Self {
-            roots: CheckedSnapshot::publish(root, fetched, origin)?,
+            roots: CheckedSnapshot::publish(publisher, fetched, origin)?,
             has_next,
         })
     }
@@ -155,7 +154,7 @@ impl<R: Representation> CheckedSnapshotPage<R> {
 
     /// The edition of the model the page was served under.
     #[must_use]
-    pub fn edition(&self) -> Edition {
+    pub fn edition(&self) -> &Edition {
         self.roots.edition()
     }
 

@@ -533,7 +533,7 @@ async fn a_stream_ends_at_a_root_whose_tag_names_no_concrete_and_a_checked_one_c
     let mut checked = db.stream(Vehicle::all()).page_size(2).checked();
     assert_eq!(
         format!("{checked:?}"),
-        "CheckedSnapshotStream { page_size: 2, state: \"unread\" }"
+        "CheckedSnapshotStream { page_size: 2, edition: None, state: \"unread\" }"
     );
     let (roots, ended) = drained_checked(&mut checked).await;
     assert!(ended.is_none());

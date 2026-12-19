@@ -93,9 +93,8 @@ async fn connect(
     let scripted = clock.clone();
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
     let backoff = AdaptiveBackoff::new(Duration::from_millis(1), Duration::from_millis(2)).unwrap();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(move || scripted.now())
-        .connect()
         .await
         .unwrap()
         .using_database_login()

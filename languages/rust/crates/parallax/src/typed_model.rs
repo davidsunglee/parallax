@@ -16,12 +16,28 @@ use crate::snapshot::{AnyObjectArena, PartialArena};
 pub(crate) type Decoder = fn(FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena>;
 
 /// The entity each derived struct declares, and how a read decodes each
-/// entity's rows into its struct. Public only so that a root model's
-/// hidden item can name it; the module is private.
+/// entity's rows into its struct: what a Model Selection of this extension
+/// carries beside its model. Public only so that a root model's hidden item
+/// can name it; the module is private.
 #[derive(Debug, Clone, Default)]
-pub struct Types {
-    pub(crate) entities: HashMap<TypeId, EntityId>,
-    pub(crate) decoders: HashMap<EntityId, Decoder>,
+pub struct StructIndex {
+    entities: HashMap<TypeId, EntityId>,
+    decoders: HashMap<EntityId, Decoder>,
+}
+
+impl StructIndex {
+    /// The entity the struct of type `struct_type` declares, where the
+    /// model serves it through that struct.
+    pub(crate) fn entity(&self, struct_type: TypeId) -> Option<EntityId> {
+        self.entities.get(&struct_type).copied()
+    }
+
+    /// What decodes `entity`'s rows into the struct the model serves it
+    /// through. Only a Typed model reads into structs, and its model holds
+    /// only entities a registered struct declares.
+    pub(crate) fn decoder(&self, entity: EntityId) -> Decoder {
+        self.decoders[&entity]
+    }
 }
 
 /// A model composed of derived structs.
@@ -46,7 +62,7 @@ pub struct Types {
 #[derive(Debug, Clone)]
 pub struct TypedModel {
     model: DomainModel,
-    types: Arc<Types>,
+    types: Arc<StructIndex>,
 }
 
 /// Composes a [`TypedModel`] from its entities. `build()` exists once an
@@ -110,7 +126,7 @@ impl TypedModel {
         &self.model
     }
 
-    pub(crate) fn into_parts(self) -> (DomainModel, Types) {
+    pub(crate) fn into_parts(self) -> (DomainModel, StructIndex) {
         let types = Arc::unwrap_or_clone(self.types);
         (self.model, types)
     }
@@ -179,7 +195,7 @@ impl TypedModelBuilder<Composed> {
         if !issues.is_empty() {
             return Err(BuildError::Registration(issues));
         }
-        let types = Types {
+        let types = StructIndex {
             entities: registered
                 .iter()
                 .map(|&(registration, entity)| (registration.struct_type.id, entity))

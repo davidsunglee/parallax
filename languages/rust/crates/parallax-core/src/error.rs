@@ -7,6 +7,7 @@ use crate::database_binding::{BindingPhase, BindingRefusal};
 use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
 use crate::port::{AcquisitionReason, PortError};
+use crate::provenance::Edition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
 
@@ -50,6 +51,7 @@ struct Detail {
     temporal_conflict: Option<TemporalConflict>,
     temporal_overlap: bool,
     invalid_root: Option<InvalidRoot>,
+    edition: Option<Edition>,
     source: Option<Arc<dyn std::error::Error + Send + Sync>>,
 }
 
@@ -68,6 +70,7 @@ impl Error {
             temporal_conflict: None,
             temporal_overlap: false,
             invalid_root: None,
+            edition: None,
             source: None,
         }))
     }
@@ -99,6 +102,18 @@ impl Error {
 
     pub(crate) fn with_invalid_root(mut self, root: InvalidRoot) -> Self {
         Arc::make_mut(&mut self.0).invalid_root = Some(root);
+        self
+    }
+
+    /// This failure reporting `edition`, the edition of the selection the
+    /// operation it ended adopted, unless it already reports one. A failure
+    /// that reports one is returned unchanged, so it stays the same failure.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_edition(mut self, edition: &Edition) -> Self {
+        if self.0.edition.is_none() {
+            Arc::make_mut(&mut self.0).edition = Some(edition.clone());
+        }
         self
     }
 
@@ -164,6 +179,15 @@ impl Error {
     #[must_use]
     pub fn as_invalid_root(&self) -> Option<&InvalidRoot> {
         self.0.invalid_root.as_ref()
+    }
+
+    /// The edition of the model the failed operation was served under: the
+    /// selection a read, a stream or a transaction attempt adopted. None for
+    /// a failure before any adoption, such as a refused connect or a nested
+    /// transaction.
+    #[must_use]
+    pub fn edition(&self) -> Option<&Edition> {
+        self.0.edition.as_ref()
     }
 
     /// Whether the failure is the database refusing a write because it

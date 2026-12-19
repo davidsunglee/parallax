@@ -156,13 +156,53 @@ async fn opening_a_stream_reaches_nothing_and_a_page_failure_follows_the_roots_b
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_reports_its_edition_from_its_first_page_on_and_its_failures_under_it() {
+    let database = order_database().await;
+    let db = order_scope(&database, 2).await;
+    let edition = db.find(Order::all()).await.unwrap().edition().clone();
+    let mut orders = db.stream(Order::all()).page_size(2);
+    assert_eq!(
+        orders.edition(),
+        None,
+        "a stream adopts nothing before it is polled"
+    );
+    orders.try_next().await.unwrap();
+    assert_eq!(orders.edition(), Some(&edition));
+    assert!(drained(&mut orders).await.1.is_none());
+    assert_eq!(
+        orders.edition(),
+        Some(&edition),
+        "an ended stream keeps its edition"
+    );
+
+    let mut checked = db.stream(Order::all()).page_size(0).checked();
+    assert_eq!(checked.edition(), None);
+    let refused = checked.try_next().await.unwrap_err();
+    assert_eq!(
+        (refused.code(), refused.edition()),
+        ("query-clause-invalid", Some(&edition))
+    );
+    assert_eq!(checked.edition(), Some(&edition));
+
+    let mut failing = db.stream(Order::all()).page_size(2);
+    failing.try_next().await.unwrap();
+    database.query("drop table px.orders cascade").await;
+    let (_, ended) = drained(&mut failing).await;
+    let ended = ended.unwrap();
+    assert_eq!(
+        (ended.kind(), ended.edition()),
+        (ErrorKind::Database, Some(&edition))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stream_shows_its_progress_and_refuses_a_root_whose_sort_key_it_cannot_read() {
     let database = order_database().await;
     let db = order_scope(&database, 2).await;
     let mut orders = db.stream(Order::all()).page_size(9);
     assert_eq!(
         format!("{orders:?}"),
-        "SnapshotStream { page_size: 9, state: \"unread\" }"
+        "SnapshotStream { page_size: 9, edition: None, state: \"unread\" }"
     );
     orders.try_next().await.unwrap();
     assert!(format!("{orders:?}").contains("\"ready\""));

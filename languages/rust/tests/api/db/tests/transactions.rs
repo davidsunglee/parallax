@@ -166,6 +166,45 @@ async fn the_closure_error_rolls_back_and_comes_back_unchanged() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn each_attempt_reports_the_edition_of_its_root_and_a_refusal_before_adoption_none() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let edition = db.find(Wallet::all()).await.unwrap().edition().clone();
+    assert!(edition.as_str().starts_with("static-"), "{edition}");
+    let (writable, read) = db
+        .transact(async |tx| {
+            let read = tx.find(Wallet::all()).await?;
+            Ok::<_, AppError>((tx.edition().clone(), read.edition().clone()))
+        })
+        .await
+        .unwrap();
+    let read_only = db
+        .read_only(async |tx| Ok::<_, AppError>(tx.edition().clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        [writable, read, read_only],
+        [edition.clone(), edition.clone(), edition.clone()]
+    );
+    let other = scope(&database).await;
+    assert_ne!(
+        other.find(Wallet::all()).await.unwrap().edition(),
+        &edition,
+        "each root prepares its own selection"
+    );
+    let nested = db
+        .transact(async |_| db.read_only(async |_| Ok::<_, AppError>(())).await)
+        .await;
+    let Err(AppError::Parallax(refused)) = nested else {
+        panic!("expected the nested transaction to be refused, got {nested:?}");
+    };
+    assert_eq!(
+        (refused.code(), refused.edition()),
+        ("transaction-nested", None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_nested_on_the_same_task_is_refused() {
     let database = database().await;
     let db = scope(&database).await;

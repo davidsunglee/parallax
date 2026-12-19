@@ -17,16 +17,16 @@ use std::sync::Arc;
 
 use parallax_core::{
     AuthoredPayload, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
-    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ObjectLocation,
-    Origin, RootId, RootOutcomes, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin,
-    Temporality, Timestamp, TreePositionEntries, Version,
+    Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelSelection,
+    ObjectLocation, Origin, RootId, RootOutcomes, TemporalBound, TemporalInterval,
+    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
 };
 
-use crate::database::Root;
 use crate::entity::{Accessed, Entity, Tokens};
 use crate::family::AbstractEntity;
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
 use crate::read::{FieldReader, FieldWriter};
+use crate::typed_model::StructIndex;
 use crate::write::{Edit, WireDraft, WriteLicense};
 use arena::ObjectArena;
 
@@ -65,7 +65,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     /// as the representation reads its entity, or where a row does not
     /// decode, the arena of each row that does.
     #[doc(hidden)]
-    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena>;
+    fn arena(
+        selection: &ModelSelection<StructIndex>,
+        rows: FetchedConcreteRows<'_>,
+    ) -> Result<AnyObjectArena, PartialArena>;
 
     /// The object's row as the type `row` reads it, where the object's
     /// entity is that type's or one of its subtypes, and the object's
@@ -132,8 +135,11 @@ impl<T: Entity> Representation for T {
 
     /// A Typed read decodes every entity it reaches with the struct its
     /// model registers for it.
-    fn arena(root: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena> {
-        root.decoder(rows.entity())(rows)
+    fn arena(
+        selection: &ModelSelection<StructIndex>,
+        rows: FetchedConcreteRows<'_>,
+    ) -> Result<AnyObjectArena, PartialArena> {
+        selection.extension().decoder(rows.entity())(rows)
     }
 
     fn object_as(object: &Self::SnapshotObject, row: TypeId) -> Option<(&dyn Any, &dyn Any)> {
@@ -187,7 +193,10 @@ impl Representation for Wire {
         row.entity_row()
     }
 
-    fn arena(_: &Root, rows: FetchedConcreteRows<'_>) -> Result<AnyObjectArena, PartialArena> {
+    fn arena(
+        _: &ModelSelection<StructIndex>,
+        rows: FetchedConcreteRows<'_>,
+    ) -> Result<AnyObjectArena, PartialArena> {
         AnyObjectArena::decoded::<Self>(rows)
     }
 
@@ -208,21 +217,30 @@ impl Representation for Wire {
     }
 }
 
+/// What publishes a read's or an insertion's objects: the root it ran on,
+/// and the selection its operation adopted.
+#[derive(Clone, Copy)]
+pub(crate) struct Publisher<'a> {
+    pub(crate) root: RootId,
+    pub(crate) selection: &'a ModelSelection<StructIndex>,
+}
+
 /// Every object one read published, each in its concrete entity's arena,
-/// and the entries of each tree position, which locate them.
+/// and the entries of each tree position, which locate them. It keeps the
+/// selection its read adopted, and with it the model and edition, but none
+/// of the statements rendered for that selection.
 struct SnapshotGraph {
     includes: Arc<IncludeTree>,
     arenas: Box<[AnyObjectArena]>,
     position_entries: Box<[TreePositionEntries]>,
-    model: DomainModel,
+    selection: ModelSelection<StructIndex>,
     root: RootId,
     origin: Origin,
-    edition: Edition,
 }
 
 impl SnapshotGraph {
     fn new(
-        root: &Root,
+        publisher: Publisher<'_>,
         includes: Arc<IncludeTree>,
         (arenas, position_entries): (Box<[AnyObjectArena]>, Box<[TreePositionEntries]>),
         origin: Origin,
@@ -231,24 +249,31 @@ impl SnapshotGraph {
             includes,
             arenas,
             position_entries,
-            model: root.model().clone(),
-            root: root.id(),
+            selection: publisher.selection.clone(),
+            root: publisher.root,
             origin,
-            edition: root.edition(),
         }
+    }
+
+    fn model(&self) -> &DomainModel {
+        self.selection.model()
+    }
+
+    fn edition(&self) -> &Edition {
+        self.selection.edition()
     }
 
     /// The graph `fetched` publishes, and what its roots come to: core
     /// resolves each root against the objects whose rows did not decode.
     fn publish<R: Representation>(
-        root: &Root,
+        publisher: Publisher<'_>,
         mut fetched: FetchedGraph,
         origin: Origin,
     ) -> (Self, RootOutcomes) {
         let (arenas, undecoded): (Vec<_>, Vec<_>) = fetched
             .concrete_rows()
             .enumerate()
-            .map(|(arena, rows)| match R::arena(root, rows) {
+            .map(|(arena, rows)| match R::arena(publisher.selection, rows) {
                 Ok(decoded) => (decoded, Vec::new()),
                 Err(PartialArena {
                     arena: partial,
@@ -266,7 +291,12 @@ impl SnapshotGraph {
         let outcomes = fetched.resolve_roots(undecoded.into_iter().flatten().collect());
         let includes = Arc::clone(fetched.includes());
         let position_entries = fetched.into_position_entries();
-        let graph = Self::new(root, includes, (arenas.into(), position_entries), origin);
+        let graph = Self::new(
+            publisher,
+            includes,
+            (arenas.into(), position_entries),
+            origin,
+        );
         (graph, outcomes)
     }
 
@@ -281,7 +311,8 @@ impl SnapshotGraph {
 
     /// The entity whose objects the tree position holds entries for.
     fn position_entity(&self, tree_position: u32) -> EntityMetadata<'_> {
-        self.model.entity_by_id(self.includes.entity(tree_position))
+        self.model()
+            .entity_by_id(self.includes.entity(tree_position))
     }
 
     /// The tree position's entry at `entry`'s object as the type `row`
@@ -355,11 +386,11 @@ impl<R: Representation> Snapshot<R> {
     /// Every root `fetched` holds, refused whole at the first root that
     /// fails or that its stored data classifies.
     pub(crate) fn publish(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
-        let (snapshot, outcomes) = Self::classified(root, fetched, origin);
+        let (snapshot, outcomes) = Self::classified(publisher, fetched, origin);
         match (outcomes.classified.first(), outcomes.failure) {
             (Some(classified), _) => Err(classified.root.clone().into()),
             (None, Some(failure)) => Err(failure),
@@ -371,11 +402,11 @@ impl<R: Representation> Snapshot<R> {
     /// what the other roots come to: the classification of each before it,
     /// in result order, and its failure.
     pub(crate) fn classified(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> (Self, RootOutcomes) {
-        let (graph, outcomes) = SnapshotGraph::publish::<R>(root, fetched, origin);
+        let (graph, outcomes) = SnapshotGraph::publish::<R>(publisher, fetched, origin);
         let end = graph.position_entries[0].len();
         let snapshot = Self(NodeList::new(TreePositionEntrySpan {
             snapshot: Arc::new(graph),
@@ -399,8 +430,8 @@ impl<R: Representation> Snapshot<R> {
 
     /// The edition of the model the read was served under.
     #[must_use]
-    pub fn edition(&self) -> Edition {
-        self.0.span.snapshot.edition
+    pub fn edition(&self) -> &Edition {
+        self.0.span.snapshot.edition()
     }
 
     #[must_use]
@@ -434,7 +465,7 @@ impl<R: Representation> fmt::Debug for Snapshot<R> {
             .field("entity", snapshot.position_entity(0).identity())
             .field("len", &self.len())
             .field("origin", &snapshot.origin)
-            .field("edition", &snapshot.edition)
+            .field("edition", snapshot.edition())
             .finish()
     }
 }
@@ -457,13 +488,13 @@ pub struct SnapshotPage<R: Representation> {
 
 impl<R: Representation> SnapshotPage<R> {
     pub(crate) fn publish(
-        root: &Root,
+        publisher: Publisher<'_>,
         fetched: FetchedGraph,
         origin: Origin,
     ) -> Result<Self, Error> {
         let has_next = fetched.has_next();
         Ok(Self {
-            roots: Snapshot::publish(root, fetched, origin)?,
+            roots: Snapshot::publish(publisher, fetched, origin)?,
             has_next,
         })
     }
@@ -486,7 +517,7 @@ impl<R: Representation> SnapshotPage<R> {
 
     /// The edition of the model the page was served under.
     #[must_use]
-    pub fn edition(&self) -> Edition {
+    pub fn edition(&self) -> &Edition {
         self.roots.edition()
     }
 
@@ -525,7 +556,7 @@ impl<R: Representation> fmt::Debug for SnapshotPage<R> {
             .field("len", &self.len())
             .field("has_next", &self.has_next)
             .field("origin", &snapshot.origin)
-            .field("edition", &snapshot.edition)
+            .field("edition", snapshot.edition())
             .finish()
     }
 }
@@ -711,15 +742,16 @@ impl<R: Representation> Node<R> {
 
     /// A node of its own, holding the one object `origin` published.
     pub(crate) fn alone(
-        root: &Root,
+        publisher: Publisher<'_>,
         entity: EntityId,
         object: R::SnapshotObject,
         origin: Origin,
     ) -> Self {
         let arenas = Box::new([AnyObjectArena::of::<R>(entity, vec![object])]);
         let position_entries = Box::new([TreePositionEntries::flat(1)]);
-        let includes = Arc::new(IncludeTree::flat(root.model().entity_by_id(entity)));
-        let snapshot = SnapshotGraph::new(root, includes, (arenas, position_entries), origin);
+        let model = publisher.selection.model();
+        let includes = Arc::new(IncludeTree::flat(model.entity_by_id(entity)));
+        let snapshot = SnapshotGraph::new(publisher, includes, (arenas, position_entries), origin);
         Self {
             snapshot: Arc::new(snapshot),
             tree_position: 0,
@@ -729,11 +761,11 @@ impl<R: Representation> Node<R> {
     }
 
     /// The concrete entity the node's object is of, in the model of the
-    /// root that published it.
+    /// selection its read or insertion adopted.
     pub(crate) fn entity(&self) -> EntityMetadata<'_> {
         let location = self.snapshot.location(self.tree_position, self.entry);
         self.snapshot
-            .model
+            .model()
             .entity_by_id(self.snapshot.arena(location).entity)
     }
 
@@ -897,7 +929,7 @@ impl<R: Representation> Node<R> {
             None => None,
             Some(view) => Some(
                 snapshot
-                    .model
+                    .model()
                     .entity(view)?
                     .concretes()
                     .map(|c| c.id())

@@ -177,6 +177,12 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
         "`?` keeps the root it converts"
     );
     assert_eq!(converted.to_string(), unchecked.to_string());
+    let edition = checked.edition();
+    assert_eq!(
+        (converted.edition(), unchecked.edition()),
+        (Some(edition), Some(edition)),
+        "a root refused after its read reports the edition the read was served under"
+    );
     assert!(
         db.find(Item::filter(|i| i.id.eq(99)))
             .one()
@@ -201,6 +207,7 @@ async fn a_root_holding_a_required_null_is_classified_between_valid_roots_in_eve
         let (roots, ended) = drained(&mut db.stream(items()).page_size(size)).await;
         let stopped = ended.as_ref().and_then(Error::as_invalid_root).map(located);
         assert_eq!(stopped, Some(item_20()), "pages of {size}");
+        assert_eq!(ended.as_ref().and_then(Error::edition), Some(edition));
         let ended = ended.map(|error| (error.kind(), error.code()));
         let ids: Vec<i64> = roots.iter().map(typed_id).collect();
         assert_eq!((ids, ended), (vec![10, 11], refused), "pages of {size}");

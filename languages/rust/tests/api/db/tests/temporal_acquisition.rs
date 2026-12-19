@@ -143,9 +143,8 @@ async fn connected(
     clock: impl Fn() -> Timestamp + Send + Sync + 'static,
 ) -> ScopedDatabase {
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(clock)
-        .connect()
         .await
         .unwrap()
         .using_database_login()

@@ -258,7 +258,7 @@ has begun. See [pages](../tests/api/db/tests/pages.rs),
 | `find(q).one()` / `.optional()` | `Node<T>` / `Option<Node<T>>` | One result |
 | A to-many accessor, or `many(name)` of a `Node<Wire>` | `NodeList<T>` | One node's targets. Iterates as `Node<T>`; `len()`, `first()`, `get(i)` |
 | `page(q, n)` | `SnapshotPage<T>` | One page. Iterates as `Node<T>`; `len()`, `first()`, `get(i)`, `edition()`, `has_next()` |
-| `stream(q)` | `SnapshotStream<T>` | Results, page by page |
+| `stream(q)` | `SnapshotStream<T>` | Results, page by page; `edition()`, none before the first poll and kept once the stream ends |
 | `find(q).checked()`, `page(q, n).checked()`, `stream(q).checked()` | `CheckedSnapshot<T>`, `CheckedSnapshotPage<T>`, `CheckedSnapshotStream<T>` | The same, each root a `Result<Node<T>, InvalidRoot>` |
 
 Snapshots and pages are immutable. Even an empty snapshot carries its
