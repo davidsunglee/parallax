@@ -7,7 +7,7 @@ mod common;
 use std::sync::Mutex;
 
 use common::{
-    AppError, Order, Reading, Wallet, adapter, binding, database, order_database, order_model,
+    AppError, Item, Order, Reading, Wallet, adapter, binding, database, order_database, order_model,
 };
 use parallax::prelude::*;
 use parallax::{Database, Edition, ErrorKind, Node, ServingModel, prepare_model};
@@ -112,9 +112,56 @@ async fn an_attempt_keeps_the_selection_it_adopted_and_its_retry_adopts_the_one_
     );
 }
 
+/// Shaped as `Order` is, so that a page of orders read under a selection
+/// that holds it reads its rows instead.
+#[derive(Entity, Debug)]
+#[parallax(table = "ledger", optimistic_locking(version: i32))]
+pub struct Ledger {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub region: Option<String>,
+}
+
+fn ledger_model() -> TypedModel {
+    TypedModel::builder().entity::<Ledger>().build().unwrap()
+}
+
+fn orders_and_ledger() -> TypedModel {
+    TypedModel::builder()
+        .entity::<Order>()
+        .entity::<Ledger>()
+        .entity::<Item>()
+        .build()
+        .unwrap()
+}
+
+fn rows(orders: impl IntoIterator<Item = Node<Order>>) -> Vec<(i64, Option<String>)> {
+    orders
+        .into_iter()
+        .map(|order| (order.id, order.region.clone()))
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_keeps_the_selection_its_first_page_adopted_and_an_unpolled_one_adopts_later() {
     let database = order_database().await;
+    database
+        .create_tables(ledger_model().domain_model(), binding())
+        .await;
+    database
+        .query(
+            "insert into px.ledger (id, region, version) values \
+             (1, 'ledger', 1), (2, 'ledger', 1), (3, 'ledger', 1), (4, 'ledger', 1), \
+             (5, 'ledger', 1)",
+        )
+        .await;
+    let orders = vec![
+        (1, Some("east".to_owned())),
+        (2, None),
+        (3, Some("west".to_owned())),
+        (4, None),
+        (5, Some("east".to_owned())),
+    ];
     let a = prepare_model(order_model(), binding(), "a").unwrap();
     let serving = ServingModel::new(a.clone());
     let db = serving_root(&database, &serving).await;
@@ -122,21 +169,26 @@ async fn a_stream_keeps_the_selection_its_first_page_adopted_and_an_unpolled_one
     let mut unpolled = db.stream(Order::all()).page_size(2);
     let first = running.try_next().await.unwrap().unwrap();
     serving
-        .publish(prepare_model(order_model(), binding(), "b").unwrap(), &a)
+        .publish(
+            prepare_model(orders_and_ledger(), binding(), "b").unwrap(),
+            &a,
+        )
         .unwrap();
     let (rest, ended) = common::drained(&mut running).await;
     assert!(ended.is_none());
+    assert_eq!(running.edition().map(Edition::as_str), Some("a"));
     assert_eq!(
-        (
-            running.edition().map(Edition::as_str),
-            1 + rest.len(),
-            first.id
-        ),
-        (Some("a"), 5, 1),
-        "every page of the running stream is read under the selection its first page adopted"
+        rows(std::iter::once(first).chain(rest)),
+        orders,
+        "Ledger holds the entity position Order held under a, so a later page read \
+         under b would read the ledger"
     );
-    unpolled.try_next().await.unwrap();
-    assert_eq!(unpolled.edition().map(Edition::as_str), Some("b"));
+    let (read, ended) = common::drained(&mut unpolled).await;
+    assert!(ended.is_none());
+    assert_eq!(
+        (unpolled.edition().map(Edition::as_str), rows(read)),
+        (Some("b"), orders)
+    );
     assert_eq!(db.find(Order::all()).await.unwrap().edition(), "b");
 }
 
