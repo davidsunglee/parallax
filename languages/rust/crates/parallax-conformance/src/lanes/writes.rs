@@ -383,9 +383,11 @@ fn shaped(form: &FieldForm, literal: &JsonValue) -> Result<Option<WireFieldInput
         fields
             .iter()
             .try_fold(WireInputs::default(), |inputs, (name, literal)| {
-                let field = document.fields().iter().find(|field| field.name() == name);
-                field
-                    .map_or(Declared::None, Declared::Shaped)
+                document
+                    .position(name)
+                    .map_or(Declared::None, |index| {
+                        Declared::Shaped(&document.fields()[index])
+                    })
                     .input(literal)
                     .map(|input| inputs.set(name, input))
             })

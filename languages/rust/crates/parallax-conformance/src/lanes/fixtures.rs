@@ -225,7 +225,7 @@ fn stored_object(document: &DocumentShape, authored: &Mapping) -> Result<JsonVal
         .collect::<Result<Vec<_>, _>>()?;
     let kept = authored
         .iter()
-        .filter(|&(name, _)| fields.iter().all(|field| field.name() != name))
+        .filter(|&(name, _)| document.position(name).is_none())
         .map(|(name, value)| (name.to_owned(), value.clone()));
     Ok(object(entries.into_iter().chain(kept)))
 }
