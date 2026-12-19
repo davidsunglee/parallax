@@ -22,12 +22,18 @@ let database = Database::connect(adapter, model, binding).await?;
 - The pool stays private. Set `max_size`, `min_size`, `max_waiting`,
   `max_lifetime` and `idle_timeout` on the endpoint, `acquire_timeout` on
   the adapter builder.
-- `connect` reports all [binding](../../../core/spec/m-database-binding.md)
-  problems at their document paths before acquisition. For a nondefault
-  statement cache use `Database::builder(adapter, model, binding)` with
-  `.statement_cache_capacity(n).connect().await?`. The capacity (default
-  1024) bounds rendered statements per root and prepared statements per
-  connection.
+- `Database::connect` returns an inert `Connect` request that does nothing
+  until awaited. Awaiting it prepares the root's
+  [Model Selection](../../../core/spec/m-execution.md#model-editions) under a
+  new edition `static-<n>`, reporting every
+  [binding](../../../core/spec/m-database-binding.md) problem at its document
+  path. It then refuses a statement cache capacity of zero
+  (`statement-cache-capacity-invalid`) and a binding for another backend than
+  the adapter's (`connect-backend-mismatch`), both `Usage`, before the adapter
+  opens. For a nondefault statement cache, chain
+  `.statement_cache_capacity(n)` before `.await`. The capacity (default 1024)
+  bounds rendered statements per adopted selection and prepared statements
+  per connection.
 - A [binding document](../../../core/spec/m-database-binding.md#the-binding-document)
   deserializes into a `BindingDocument` behind the `serde` feature, from any
   serde format, and the adapter's binding reads it:
@@ -49,14 +55,14 @@ let database = Database::connect(adapter, model, binding).await?;
   `PostgresBinding` like a built one, which its methods adjust further, and
   two bindings are equal when they place alike, however each was written.
 - The [Transaction Instant](../../../core/spec/m-unit-work.md#the-transaction-instant)
-  comes from the root's `Clock`, `Timestamp::now` unless the builder's
+  comes from the root's `Clock`, `Timestamp::now` unless the request's
   `.clock(clock)` replaces it. A closure returning a `Timestamp` is a
   clock, so a test steps one:
 
   ```rust
   let next = Arc::new(AtomicI64::new(start_micros));
   let clock = move || Timestamp::from_unix_microseconds(next.fetch_add(1, Relaxed)).unwrap();
-  let database = Database::builder(adapter, model, binding).clock(clock).connect().await?;
+  let database = Database::connect(adapter, model, binding).clock(clock).await?;
   ```
 
   An attempt calls it at most once, when the first temporal write that
@@ -92,7 +98,9 @@ the corresponding method is `with_read_policy`.
 `Concurrency` names `Locking` and `Optimistic`, a [preference per transaction](../../../core/spec/m-concurrency.md#strategy-derivation).
 `tx.options()` exposes the [resolved](../../../core/spec/m-execution.md#option-resolution)
 `&TxnOptions` (including `concurrency_preference()`) or `ReadOnlyTxnOptions`
-(isolation and retry policy only).
+(isolation and retry policy only). `tx.edition()` names the edition of the selection the
+attempt adopted, which every read and write in it uses; a retried attempt
+adopts afresh.
 
 `RetryPolicy::new(max_retries)` takes a `u32`. Set an individual
 [conflict switch](../../../core/spec/m-auto-retry.md#the-retry-policy)
@@ -477,6 +485,13 @@ detail accessors. A kind exists only where handling differs: `Usage`,
   the binding names on the written table refusing an overlapping milestone.
   It stays the `Database` failure `database-statement-failed`, not
   transient, and the exclusion switch replays it.
+- `edition()` gives the
+  [Model Edition](../../../core/spec/m-execution.md#model-editions) of the
+  selection the failing operation adopted: a read's, a stream's, or a
+  transaction attempt's, including an invalid root's refused after its read.
+  A refusal made before any adoption, such as a refused `connect` or
+  `transaction-nested`, reports none. A closure's own error is returned
+  unchanged.
 - `NoResult` and `TooManyResults` come only from a read that asked for a
   fixed number ([Queries and results](queries-and-results.md#delivery)). No
   kind says "not found" for a write: where

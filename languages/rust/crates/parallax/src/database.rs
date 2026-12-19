@@ -4,23 +4,23 @@
 use std::any::TypeId;
 use std::cell::Cell;
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::{Future, IntoFuture, poll_fn};
 use std::pin::pin;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel, Edition, EntityId,
-    EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, Origin, ReadPlan,
-    RetryPolicy, RootId, Runtime, TaskId, Timestamp, TransactionError, TxnAttempt, TxnOptions,
-    entity_named,
+    AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel,
+    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, ModelSelection,
+    Origin, ReadPlan, RetryPolicy, Runtime, ServingModel, TaskId, Timestamp, TransactionError,
+    TxnAttempt, TxnOptions, entity_named,
 };
 
+use crate::Pending;
 use crate::entity::Entity;
-
 use crate::read::Query;
-use crate::read::sealed::{Fetching, ReadSource};
+use crate::read::sealed::{PendingFetch, ReadSource};
 use crate::stream::{SnapshotStream, Source};
-use crate::typed_model::{Decoder, TypedModel, Types};
+use crate::typed_model::{StructIndex, TypedModel};
 
 /// The entity a request names: the one a derived struct declares, which the
 /// model must serve through that struct, or the one a canonical name spells.
@@ -35,14 +35,16 @@ impl EntityReference {
         Self::Typed(TypeId::of::<T>(), T::IDENTITY)
     }
 
-    /// The entity of `root`'s model the reference names.
-    pub(crate) fn resolve(self, root: &Root) -> Result<EntityMetadata<'_>, Error> {
+    /// The entity of `selection`'s model the reference names.
+    pub(crate) fn resolve(
+        self,
+        selection: &ModelSelection<StructIndex>,
+    ) -> Result<EntityMetadata<'_>, Error> {
         match self {
-            Self::Typed(type_id, identity) => root
-                .types
-                .entities
-                .get(&type_id)
-                .map(|&entity| root.model().entity_by_id(entity))
+            Self::Typed(type_id, identity) => selection
+                .extension()
+                .entity(type_id)
+                .map(|entity| selection.model().entity_by_id(entity))
                 .ok_or_else(|| {
                     Error::new(
                         ErrorKind::Usage,
@@ -52,46 +54,13 @@ impl EntityReference {
                         ),
                     )
                 }),
-            Self::Named(name) => entity_named(root.model(), &name),
+            Self::Named(name) => entity_named(selection.model(), &name),
         }
     }
 }
 
-/// The statement cache's capacity when the builder sets none.
+/// The statement cache's capacity when the request sets none.
 const STATEMENT_CACHE_CAPACITY: usize = 1024;
-
-/// What a root owns: its runtime, and the entity each derived struct of a
-/// Typed model declares. Public only so that the read and write traits'
-/// hidden items can name it; the module is private.
-pub struct Root {
-    runtime: Runtime,
-    types: Types,
-}
-
-impl Root {
-    pub(crate) fn runtime(&self) -> &Runtime {
-        &self.runtime
-    }
-
-    pub(crate) fn id(&self) -> RootId {
-        self.runtime.id()
-    }
-
-    pub(crate) fn model(&self) -> &DomainModel {
-        self.runtime.model()
-    }
-
-    pub(crate) fn edition(&self) -> Edition {
-        self.runtime.edition()
-    }
-
-    /// What decodes `entity`'s rows into the struct the model serves it
-    /// through. Only a typed root reads into structs, and its model holds
-    /// only entities a registered struct declares.
-    pub(crate) fn decoder(&self, entity: EntityId) -> Decoder {
-        self.types.decoders[&entity]
-    }
-}
 
 mod sealed {
     pub trait Sealed {}
@@ -101,36 +70,36 @@ mod sealed {
 /// Wire access, or a descriptor's [`DomainModel`], which offers Wire access.
 pub trait RootModel: sealed::Sealed {
     #[doc(hidden)]
-    fn into_parts(self) -> (DomainModel, Types);
+    fn into_parts(self) -> (DomainModel, StructIndex);
 }
 
 impl sealed::Sealed for TypedModel {}
 impl sealed::Sealed for DomainModel {}
 
 impl RootModel for TypedModel {
-    fn into_parts(self) -> (DomainModel, Types) {
+    fn into_parts(self) -> (DomainModel, StructIndex) {
         self.into_parts()
     }
 }
 
 impl RootModel for DomainModel {
-    fn into_parts(self) -> (DomainModel, Types) {
-        (self, Types::default())
+    fn into_parts(self) -> (DomainModel, StructIndex) {
+        (self, StructIndex::default())
     }
 }
 
-/// What the root and each scope hold: the root, and the options their
-/// transactions resolve.
+/// What the root and each scope hold: the root's runtime, and the options
+/// their transactions resolve.
 #[derive(Clone)]
 struct Handle {
-    root: Arc<Root>,
+    runtime: Arc<Runtime<StructIndex>>,
     options: TxnOptions,
 }
 
 impl Handle {
     fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
         Self {
-            root: Arc::clone(&self.root),
+            runtime: Arc::clone(&self.runtime),
             options: change(self.options.clone()),
         }
     }
@@ -138,20 +107,21 @@ impl Handle {
     fn debug(&self, name: &str, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct(name)
-            .field("runtime", &self.root.runtime)
+            .field("runtime", &self.runtime)
             .field("options", &self.options)
             .finish()
     }
 }
 
-/// The database root: one open adapter serving one model edition through
-/// one binding. It cannot read or write until work is given an identity.
+/// The database root: one open adapter serving the model selection of its
+/// Serving Model. It cannot read or write until work is given an identity.
 #[derive(Clone)]
 pub struct Database(Handle);
 
-/// Connects a [`Database`] with options beyond the defaults.
-#[must_use = "a builder connects nothing until `connect` is awaited"]
-pub struct DatabaseBuilder<A, M> {
+/// A root not yet opened, which awaiting opens. Its settings chain on it
+/// before the await, and nothing runs and nothing is refused before then.
+#[must_use = "a root opens only when the request is awaited"]
+pub struct Connect<A, M> {
     adapter: A,
     model: M,
     binding: Binding,
@@ -160,27 +130,21 @@ pub struct DatabaseBuilder<A, M> {
 }
 
 impl Database {
-    /// Places the model's tables through `binding`, then opens `adapter`.
+    /// The request opening a root that serves `model`, placed through
+    /// `binding`, on `adapter`. Awaiting it prepares the model under a new
+    /// edition `static-<n>`, then opens the adapter.
     ///
-    /// # Errors
-    ///
-    /// A [`ErrorKind::Usage`] error when the binding does not place the
-    /// whole model, before anything is acquired, and the adapter's failure
-    /// to open.
-    pub async fn connect<A: DatabaseAdapter, M: RootModel>(
+    /// Awaiting it fails, before anything is acquired, with a
+    /// [`ErrorKind::Usage`] error when the binding does not place the whole
+    /// model, for a statement cache capacity of zero, and coded
+    /// `connect-backend-mismatch` when the binding is for another backend
+    /// than the adapter's; and with the adapter's failure to open.
+    pub fn connect<A: DatabaseAdapter, M: RootModel>(
         adapter: A,
         model: M,
         binding: impl Into<Binding>,
-    ) -> Result<Self, Error> {
-        Self::builder(adapter, model, binding).connect().await
-    }
-
-    pub fn builder<A: DatabaseAdapter, M: RootModel>(
-        adapter: A,
-        model: M,
-        binding: impl Into<Binding>,
-    ) -> DatabaseBuilder<A, M> {
-        DatabaseBuilder {
+    ) -> Connect<A, M> {
+        Connect {
             adapter,
             model,
             binding: binding.into(),
@@ -222,9 +186,10 @@ impl Database {
     }
 }
 
-impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
-    /// How many rendered statements the root keeps, and how many prepared
-    /// statements each connection keeps; 1024 by default.
+impl<A, M> Connect<A, M> {
+    /// How many rendered statements the root keeps for each model selection
+    /// its operations adopt, and how many prepared statements each
+    /// connection keeps; 1024 by default.
     pub fn statement_cache_capacity(self, capacity: usize) -> Self {
         Self {
             statement_cache_capacity: capacity,
@@ -240,27 +205,28 @@ impl<A: DatabaseAdapter, M: RootModel> DatabaseBuilder<A, M> {
             ..self
         }
     }
+}
 
-    /// Places the model's tables, then opens the adapter.
-    ///
-    /// # Errors
-    ///
-    /// As [`Database::connect`], and a [`ErrorKind::Usage`] error for a
-    /// capacity of zero.
-    pub async fn connect(self) -> Result<Database, Error> {
-        let (model, types) = self.model.into_parts();
-        let runtime = Runtime::open(
-            &self.adapter,
-            model,
-            &self.binding,
-            self.statement_cache_capacity,
-            self.clock,
-        )
-        .await?;
-        Ok(Database(Handle {
-            root: Arc::new(Root { runtime, types }),
-            options: TxnOptions::default(),
-        }))
+impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for Connect<A, M> {
+    type Output = Result<Database, Error>;
+    type IntoFuture = Pending<'static, Database>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let (model, structs) = self.model.into_parts();
+            let selection = ModelSelection::prepare_static(model, &self.binding, structs)?;
+            let runtime = Runtime::open(
+                &self.adapter,
+                Arc::new(ServingModel::new(selection)),
+                self.statement_cache_capacity,
+                self.clock,
+            )
+            .await?;
+            Ok(Database(Handle {
+                runtime: Arc::new(runtime),
+                options: TxnOptions::default(),
+            }))
+        })
     }
 }
 
@@ -281,15 +247,24 @@ impl fmt::Debug for ScopedDatabase {
 }
 
 impl ReadSource for ScopedDatabase {
-    fn root(&self) -> &Root {
-        &self.0.root
+    fn runtime(&self) -> &Runtime<StructIndex> {
+        &self.0.runtime
     }
 
-    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+    /// The selection the root serves now.
+    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
+        self.0.runtime.adopt()
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        plan: &'a ReadPlan,
+        adopted: &'a AdoptedSelection<StructIndex>,
+    ) -> PendingFetch<'a> {
         Box::pin(async move {
-            let runtime = &self.0.root.runtime;
+            let runtime = &self.0.runtime;
             let connection = runtime.acquire().await?;
-            let fetched = runtime.read(&*connection, plan, None).await;
+            let fetched = runtime.read(&*connection, plan, None, adopted).await;
             connection.release();
             fetched.map(|fetched| (fetched, Origin::Standalone))
         })
@@ -300,15 +275,24 @@ impl ReadSource for ScopedDatabase {
     }
 }
 
-/// What each transaction context holds: its root, and the attempt it is.
+/// What each transaction context holds: its root's runtime, and the
+/// attempt it is.
 struct Txn {
-    root: Arc<Root>,
-    attempt: TxnAttempt,
+    runtime: Arc<Runtime<StructIndex>>,
+    attempt: TxnAttempt<StructIndex>,
 }
 
 impl Txn {
-    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
-        Box::pin(self.attempt.read(&self.root.runtime, plan))
+    /// The selection the attempt adopted, which every read of the attempt
+    /// runs under.
+    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
+        Arc::clone(self.attempt.adopted())
+    }
+
+    /// Runs `plan` on the attempt, under the selection it adopted, which is
+    /// the one [`Self::adopt`] hands out.
+    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> PendingFetch<'a> {
+        Box::pin(self.attempt.read(&self.runtime, plan))
     }
 }
 
@@ -378,8 +362,26 @@ impl TxnContext {
         self.0.attempt.options()
     }
 
-    pub(crate) fn attempt(&self) -> &TxnAttempt {
+    /// The edition of the model selection this attempt adopted, which
+    /// every read and write of the attempt runs under and each failure it
+    /// hands out reports.
+    #[must_use]
+    pub fn edition(&self) -> &Edition {
+        self.0.attempt.edition()
+    }
+
+    pub(crate) fn attempt(&self) -> &TxnAttempt<StructIndex> {
         &self.0.attempt
+    }
+
+    pub(crate) fn runtime(&self) -> &Runtime<StructIndex> {
+        &self.0.runtime
+    }
+
+    /// `failure` reporting this attempt's edition, unless it already
+    /// reports one.
+    pub(crate) fn stamped(&self, failure: Error) -> Error {
+        self.0.attempt.adopted().stamped(failure)
     }
 }
 
@@ -390,24 +392,47 @@ impl ReadOnlyTxnContext {
     pub fn options(&self) -> ReadOnlyTxnOptions<'_> {
         ReadOnlyTxnOptions(self.0.attempt.options())
     }
+
+    /// The edition of the model selection this attempt adopted, as
+    /// [`TxnContext::edition`] reports it.
+    #[must_use]
+    pub fn edition(&self) -> &Edition {
+        self.0.attempt.edition()
+    }
 }
 
 impl ReadSource for TxnContext {
-    fn root(&self) -> &Root {
-        &self.0.root
+    fn runtime(&self) -> &Runtime<StructIndex> {
+        &self.0.runtime
     }
 
-    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
+        self.0.adopt()
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        plan: &'a ReadPlan,
+        _: &'a AdoptedSelection<StructIndex>,
+    ) -> PendingFetch<'a> {
         self.0.fetch(plan)
     }
 }
 
 impl ReadSource for ReadOnlyTxnContext {
-    fn root(&self) -> &Root {
-        &self.0.root
+    fn runtime(&self) -> &Runtime<StructIndex> {
+        &self.0.runtime
     }
 
-    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a> {
+    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
+        self.0.adopt()
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        plan: &'a ReadPlan,
+        _: &'a AdoptedSelection<StructIndex>,
+    ) -> PendingFetch<'a> {
         self.0.fetch(plan)
     }
 }
@@ -446,7 +471,7 @@ impl Drop for Polling {
 /// its own. Each poll names its task afresh, since a `Send` transaction may
 /// move to another task between polls.
 async fn exclusive<T, E: TransactionError>(
-    runtime: &Runtime,
+    runtime: &Runtime<StructIndex>,
     transaction: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     let poller = || {
@@ -524,7 +549,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.root.runtime, self.run_txn(work)).await
+        exclusive(&self.0.runtime, self.run_txn(work)).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -539,7 +564,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.root.runtime, self.run_txn(work)).await
+        exclusive(&self.0.runtime, self.run_txn(work)).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at
@@ -548,11 +573,11 @@ impl ScopedDatabase {
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (root, work) = (&self.0.root, &work);
-        root.runtime
+        let (runtime, work) = (&self.0.runtime, &work);
+        runtime
             .run_txn(C::ACCESS, &self.0.options, |attempt| async move {
                 let context = C::new(Txn {
-                    root: Arc::clone(root),
+                    runtime: Arc::clone(runtime),
                     attempt,
                 });
                 let returned = work(&context).await;

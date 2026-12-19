@@ -84,13 +84,12 @@ async fn database() -> TestDatabase {
 async fn connect(database: &TestDatabase, preference: Concurrency) -> ScopedDatabase {
     let calls = AtomicUsize::new(0);
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(move || {
             let step = i64::try_from(calls.fetch_add(1, Ordering::SeqCst)).unwrap() * 1_000_000;
             Timestamp::from_unix_microseconds(at("2025-01-01T00:00:00Z").unix_microseconds() + step)
                 .unwrap()
         })
-        .connect()
         .await
         .unwrap()
         .using_database_login()

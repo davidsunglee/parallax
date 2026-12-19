@@ -1,5 +1,19 @@
-use super::ordinal_counts;
-use crate::port::{CellError, NativeCell, ResultSet, ResultSetRow};
+use std::num::NonZeroUsize;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use super::{ModelSelection, Runtime, ServingModel, ordinal_counts};
+use crate::database_binding::{Binding, Location};
+use crate::dialect::Dialect;
+use crate::error::Error;
+use crate::form_model;
+use crate::model::{AttributeDeclaration, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration};
+use crate::port::{
+    AcquisitionError, AcquisitionReason, CellError, DatabaseAdapter, DatabasePort, NativeCell,
+    PortError, PortFuture, ResultSet, ResultSetRow,
+};
 use crate::temporal_read::TemporalBound;
 use crate::value::{NeutralType, Value};
 
@@ -83,4 +97,96 @@ fn a_result_naming_no_presented_effect_or_not_one_integer_is_a_broken_adapter_co
             )
         );
     }
+}
+
+/// An adapter speaking `dialect` that records whether it was opened, and
+/// opens nothing.
+struct Recorded {
+    dialect: &'static Dialect,
+    opened: AtomicBool,
+}
+
+impl DatabaseAdapter for Recorded {
+    fn dialect(&self) -> &'static Dialect {
+        self.dialect
+    }
+
+    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        self.opened.store(true, Ordering::SeqCst);
+        Box::pin(async {
+            Err(PortError::Acquisition(AcquisitionError::new(
+                AcquisitionReason::Closed,
+                None,
+            )))
+        })
+    }
+}
+
+/// What opening a root on `adapter` with `capacity` statements answers at
+/// its first poll, serving a model placed for Postgres.
+fn opened(adapter: &Recorded, capacity: usize) -> Result<Runtime<()>, Error> {
+    let model = form_model(vec![
+        EntityDeclaration::new(EntityIdentity::new(None, "Wallet"))
+            .table(Some("wallet"))
+            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
+                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
+    ])
+    .unwrap();
+    let binding = Binding::new(
+        &Dialect::POSTGRES,
+        "schema",
+        Some(Location::new(vec!["px".to_owned()])),
+        [],
+        [],
+        [],
+    );
+    let selection = ModelSelection::prepare(model, &binding, "a", ()).unwrap();
+    let opening = Runtime::open(
+        adapter,
+        Arc::new(ServingModel::new(selection)),
+        capacity,
+        Box::new(crate::value::Timestamp::now),
+    );
+    match pin!(opening).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(opened) => opened,
+        Poll::Pending => unreachable!("the recorded adapter answers at once"),
+    }
+}
+
+#[test]
+fn a_binding_for_another_backend_is_refused_before_the_adapter_opens() {
+    let adapter = Recorded {
+        dialect: &Dialect::UNSPOKEN,
+        opened: AtomicBool::new(false),
+    };
+    let refused = opened(&adapter, 1).unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.code(), refused.edition()),
+        (
+            crate::error::ErrorKind::Usage,
+            "connect-backend-mismatch",
+            None
+        )
+    );
+    assert!(!adapter.opened.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_statement_cache_of_no_statements_is_refused_before_the_backend_and_the_adapter() {
+    let adapter = Recorded {
+        dialect: &Dialect::UNSPOKEN,
+        opened: AtomicBool::new(false),
+    };
+    let refused = opened(&adapter, 0).unwrap_err();
+    assert_eq!(refused.code(), "statement-cache-capacity-invalid");
+    assert!(!adapter.opened.load(Ordering::SeqCst));
+    let speaking = Recorded {
+        dialect: &Dialect::POSTGRES,
+        opened: AtomicBool::new(false),
+    };
+    assert_eq!(
+        opened(&speaking, 1).unwrap_err().code(),
+        "connection-unavailable"
+    );
+    assert!(speaking.opened.load(Ordering::SeqCst));
 }

@@ -1,25 +1,26 @@
 //! What a reader asks for, and the one read path every reader shares.
 
-use std::future::{Future, IntoFuture};
+use std::future::IntoFuture;
 use std::marker::PhantomData;
-use std::pin::Pin;
 
 use parallax_core::{
     AuthoredPayload, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ObjectQuery, Operand, Origin,
-    Path, ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections,
-    Timestamp, Value,
+    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection, ObjectQuery,
+    Operand, Origin, Path, ReadPlan, SubtypeSelection, TemporalIntervals, TemporalPin,
+    TemporalSelections, Timestamp, Value,
 };
 
+use crate::Pending;
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
-use crate::database::{EntityReference, Root};
+use crate::database::EntityReference;
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
 use crate::field_type::{FieldKind, FieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal};
-use crate::snapshot::{Node, Representation, Snapshot, SnapshotPage, Wire};
+use crate::snapshot::{Node, Publisher, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::SnapshotStream;
+use crate::typed_model::StructIndex;
 use crate::write::Assignment;
 
 /// One fetched row's fields, which a derived struct reads in declaration
@@ -787,24 +788,40 @@ impl WireQuery {
 }
 
 pub(crate) mod sealed {
-    use super::{Error, FetchedGraph, Origin, ReadPlan, Root};
+    use std::sync::Arc;
+
+    use parallax_core::{AdoptedSelection, Runtime};
+
+    use super::{FetchedGraph, ModelSelection, Origin, ReadPlan, StructIndex};
+    use crate::Pending;
     use crate::stream::Source;
 
-    /// A query resolved against the model its root serves.
+    /// A query resolved against the model of the selection its read adopted.
     pub trait IntoReadPlan {
-        fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error>;
+        fn into_read_plan(
+            self,
+            selection: &ModelSelection<StructIndex>,
+        ) -> Result<ReadPlan, parallax_core::Error>;
     }
 
     /// The rows a read fetched, and the origin they carry.
-    pub type Fetching<'a> =
-        std::pin::Pin<Box<dyn Future<Output = Result<(FetchedGraph, Origin), Error>> + Send + 'a>>;
+    pub type PendingFetch<'a> = Pending<'a, (FetchedGraph, Origin)>;
 
-    /// A reader's connection.
+    /// A reader's connection, and the selection its reads run under.
     pub trait ReadSource: Sync {
-        fn root(&self) -> &Root;
+        fn runtime(&self) -> &Runtime<StructIndex>;
 
-        /// Runs `plan` on the reader's connection.
-        fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> Fetching<'a>;
+        /// The selection a read adopts: a scope's root's current one, and
+        /// a transaction context's attempt's own.
+        fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>>;
+
+        /// Runs `plan` on the reader's connection under `adopted`, the
+        /// selection [`Self::adopt`] handed out.
+        fn fetch<'a>(
+            &'a self,
+            plan: &'a ReadPlan,
+            adopted: &'a AdoptedSelection<StructIndex>,
+        ) -> PendingFetch<'a>;
 
         /// What a stream the reader opens reads its pages through: by
         /// default the reader itself, borrowed.
@@ -831,8 +848,8 @@ pub trait Query: sealed::IntoReadPlan + Send {
 }
 
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
-    fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
-        let entity = EntityReference::of::<T>().resolve(root)?;
+    fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
+        let entity = EntityReference::of::<T>().resolve(selection)?;
         let managed = |instant| Operand::Managed(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity));
         let temporal = self.temporal.fluent(entity, pinned).map(managed);
@@ -853,8 +870,8 @@ impl<T: Entity> Query for TypedQuery<T> {
 }
 
 impl sealed::IntoReadPlan for WireQuery {
-    fn into_read_plan(self, root: &Root) -> Result<ReadPlan, Error> {
-        let entity = EntityReference::Named(self.entity).resolve(root)?;
+    fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
+        let entity = EntityReference::Named(self.entity).resolve(selection)?;
         let managed = |instant| Operand::Managed(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
         let temporal = if self.fluent || pinned.is_some() {
@@ -924,20 +941,29 @@ pub trait Readable: sealed::ReadSource {
 
 impl<S: sealed::ReadSource> Readable for S {}
 
-/// Runs `query` on `reader`'s connection, its plan delivered as `delivery`
-/// says, and publishes what it fetched as `published` does.
+/// Runs `query` on `reader`'s connection under the one selection it adopts
+/// first, its plan delivered as `delivery` says, and publishes what it
+/// fetched as `publish` does. Its failure reports that selection's
+/// edition.
 async fn read<S: sealed::ReadSource, Q: Query, T>(
     reader: &S,
     query: Q,
     delivery: impl FnOnce(ReadPlan) -> Result<ReadPlan, Error>,
-    published: impl FnOnce(&Root, FetchedGraph, Origin) -> Result<T, Error>,
+    publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let plan = delivery(query.into_read_plan(reader.root())?)?;
-    let (fetched, origin) = reader.fetch(&plan).await?;
-    published(reader.root(), fetched, origin)
+    let adopted = reader.adopt();
+    let selection = adopted.selection();
+    let read = async {
+        let plan = delivery(query.into_read_plan(selection)?)?;
+        let (fetched, origin) = reader.fetch(&plan, &adopted).await?;
+        let publisher = Publisher {
+            root: reader.runtime().id(),
+            selection,
+        };
+        publish(publisher, fetched, origin)
+    };
+    read.await.map_err(|failure| adopted.stamped(failure))
 }
-
-type Pending<'r, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 'r>>;
 
 /// A read not yet sent, which awaiting runs.
 #[must_use = "a read runs only when it is awaited"]
@@ -974,12 +1000,11 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
         read(self.reader, self.query, Ok, Snapshot::publish).await
     }
 
-    /// The one root the query selects, if any: the read refuses several
-    /// before it fetches anything the roots include.
-    async fn at_most_one(self) -> Result<Option<Node<Q::Target>>, Error> {
+    /// The snapshot of the one root the query selects, if any: the read
+    /// refuses several before it fetches anything the roots include.
+    async fn at_most_one(self) -> Result<Snapshot<Q::Target>, Error> {
         let delivery = |plan: ReadPlan| Ok(plan.at_most_one());
-        let snapshot = read(self.reader, self.query, delivery, Snapshot::publish).await?;
-        Ok(snapshot.first())
+        read(self.reader, self.query, delivery, Snapshot::publish).await
     }
 }
 
@@ -1016,12 +1041,14 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOne<'r, S, Q> 
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move {
-            self.0.at_most_one().await?.ok_or_else(|| {
+            let snapshot = self.0.at_most_one().await?;
+            snapshot.first().ok_or_else(|| {
                 Error::new(
                     ErrorKind::NoResult,
                     "no-result-found",
                     "the query selected no row where it asked for one",
                 )
+                .with_edition(snapshot.edition())
             })
         })
     }
@@ -1036,7 +1063,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOptional<'r, S
     type IntoFuture = Pending<'r, Option<Node<Q::Target>>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.0.at_most_one())
+        Box::pin(async move { Ok(self.0.at_most_one().await?.first()) })
     }
 }
 
@@ -1068,10 +1095,10 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Page<'r, S, Q> {
         PageChecked(self)
     }
 
-    /// The page read, published as `published` does.
+    /// The page read, published as `publish` does.
     fn read<T: 'r>(
         self,
-        published: impl FnOnce(&Root, FetchedGraph, Origin) -> Result<T, Error> + Send + 'r,
+        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error> + Send + 'r,
     ) -> Pending<'r, T> {
         let Self {
             reader,
@@ -1081,7 +1108,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Page<'r, S, Q> {
         } = self;
         let count = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         let delivery = move |plan: ReadPlan| plan.paged(count(size), count(offset));
-        Box::pin(read(reader, query, delivery, published))
+        Box::pin(read(reader, query, delivery, publish))
     }
 }
 

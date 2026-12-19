@@ -1,10 +1,13 @@
-//! Execution: the runtime a database root owns, the attempts a transaction
-//! runs in, and one attempt's connection, from its begin to its end.
+//! Execution: the runtime a database root owns, the selection each of its
+//! operations adopts, the attempts a transaction runs in, and one attempt's
+//! connection, from its begin to its end.
 
 mod key_allocation;
+mod selection;
+mod serving_model;
 
 use std::future::{Future, poll_fn};
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
@@ -12,33 +15,31 @@ use std::time::Duration;
 
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
-use crate::database_binding::{Binding, ResolvedBinding, TemporalConstraintNames, resolve};
+use crate::database_binding::TemporalConstraintNames;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
-use crate::model::{DomainModel, EntityMetadata, SequencedKey, Temporality};
+use crate::model::{EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::PlannedStep;
 use crate::port::{
     AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, NativeCell, PortConnection,
     ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
 };
-use crate::provenance::{AttemptId, Origin, ReadEvidence, RootId};
+use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::row::EntityRow;
-use crate::sql::{InputSupplier, StatementCache, StatementShape, WriteInput, binds};
+use crate::sql::{InputSupplier, StatementShape, WriteInput, binds};
 use crate::temporal_read::TemporalBound;
 use crate::unit_work::{
     AcquisitionSpan, AuthoredPayload, Buffered, Opening, PlanEntry, StoredRow, UnitOfWork,
-    WriteEvidence, WriteGroup, WriteIntent, WriteOrderRules, WritePlan, enforce,
+    WriteEvidence, WriteGroup, WriteIntent, WritePlan, enforce,
 };
 use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
-/// The edition of the model a root serves, which every snapshot it delivers
-/// carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Edition(NonZeroU64);
+pub use selection::{AdoptedSelection, ModelSelection};
+pub use serving_model::ServingModel;
 
 /// The clock a database root reads Transaction Instants from.
 ///
@@ -77,36 +78,35 @@ impl<F: Fn() -> Timestamp + Send + Sync + 'static> Clock for F {
     }
 }
 
-/// What a database root owns: the open port, the model it serves, the
-/// binding placed over that model, the statements rendered for it, the
-/// keys it reserved from its key sequences, and the clock its attempts
-/// read their Transaction Instants from.
-pub struct Runtime {
+/// What a database root owns: the open port, the Serving Model whose
+/// current selection it serves, the selection its operations last adopted
+/// with the statements rendered for it, the keys it reserved from its key
+/// sequences, and the clock its attempts read their Transaction Instants
+/// from. `X` is what the lifecycle extension attaches to each selection.
+pub struct Runtime<X> {
     id: RootId,
     port: Box<dyn DatabasePort>,
-    model: DomainModel,
-    write_order: Arc<WriteOrderRules>,
-    binding: ResolvedBinding,
-    statements: StatementCache,
+    serving_model: Arc<ServingModel<X>>,
+    statement_cache_capacity: NonZeroUsize,
+    adopted: Mutex<Option<Arc<AdoptedSelection<X>>>>,
     keys: KeyAllocator,
-    edition: Edition,
     clock: Box<dyn Clock>,
 }
 
-impl std::fmt::Debug for Runtime {
+impl<X> std::fmt::Debug for Runtime<X> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Runtime")
             .field("dialect", &self.port.dialect().name())
-            .field("edition", &self.edition)
+            .field("serving", self.serving_model.current().edition())
             .finish_non_exhaustive()
     }
 }
 
-impl Runtime {
-    /// Runs `plan` on `connection`, each fetch locking where its entity's
-    /// strategy under `preference` is Locking. Only a writable attempt's
-    /// read carries a preference.
+impl<X> Runtime<X> {
+    /// Runs `plan` on `connection` under `adopted`, each fetch locking where
+    /// its entity's strategy under `preference` is Locking. Only a writable
+    /// attempt's read carries a preference.
     ///
     /// # Errors
     ///
@@ -116,28 +116,37 @@ impl Runtime {
         connection: &dyn PortConnection,
         plan: &ReadPlan,
         preference: Option<Concurrency>,
+        adopted: &AdoptedSelection<X>,
     ) -> Result<FetchedGraph, Error> {
         read_delivery::read(
             connection,
             plan,
             preference,
-            (self.model(), self.statements(), self.binding()),
+            (
+                adopted.model(),
+                adopted.statements(),
+                adopted.binding(),
+                adopted.edition(),
+            ),
         )
         .await
     }
 
-    /// Places `model` as `binding` says, then opens `adapter`, reading
-    /// Transaction Instants from `clock`. Nothing is acquired unless the
-    /// binding places the whole model.
+    /// Opens `adapter` to serve the selections `serving_model` holds,
+    /// reading Transaction Instants from `clock`. Each selection an
+    /// operation adopts keeps at most `statement_cache_capacity` rendered
+    /// statements. Nothing is opened for a capacity of zero or where the
+    /// current selection's binding is for another backend than the
+    /// adapter's.
     ///
     /// # Errors
     ///
-    /// A [`ErrorKind::Usage`] error for a zero capacity or a binding that
-    /// does not place the model, and the adapter's failure to open.
+    /// A [`ErrorKind::Usage`] error coded `statement-cache-capacity-invalid`
+    /// for a zero capacity, then `connect-backend-mismatch` for a binding of
+    /// another backend, and the adapter's failure to open.
     pub async fn open(
         adapter: &dyn DatabaseAdapter,
-        model: DomainModel,
-        binding: &Binding,
+        serving_model: Arc<ServingModel<X>>,
         statement_cache_capacity: usize,
         clock: Box<dyn Clock>,
     ) -> Result<Self, Error> {
@@ -148,17 +157,27 @@ impl Runtime {
                 "the statement cache holds at least one statement",
             )
         })?;
-        let binding = resolve(binding, &model)?;
+        let current = serving_model.current();
+        let (backend, dialect) = (current.binding().dialect(), adapter.dialect());
+        if backend.name() != dialect.name() {
+            return Err(Error::new(
+                ErrorKind::Usage,
+                "connect-backend-mismatch",
+                format!(
+                    "the binding places the model for {}, and the adapter speaks {}",
+                    backend.name(),
+                    dialect.name()
+                ),
+            ));
+        }
         let port = adapter.open(capacity).await?;
         Ok(Self {
             id: RootId::next(),
             port,
-            write_order: Arc::new(WriteOrderRules::of(&model)),
-            model,
-            binding,
-            statements: StatementCache::new(capacity),
+            serving_model,
+            statement_cache_capacity: capacity,
+            adopted: Mutex::new(None),
             keys: KeyAllocator::default(),
-            edition: Edition(NonZeroU64::MIN),
             clock,
         })
     }
@@ -170,22 +189,27 @@ impl Runtime {
         self.id
     }
 
+    /// The selection the Serving Model holds now, with the statements this
+    /// root rendered for it: the pair the root last adopted where that is
+    /// still the current selection, and otherwise the current selection
+    /// with an empty cache, which the root keeps for the operations after.
+    /// The Serving Model is read under the root's lock, so an operation
+    /// adopting late never puts back a selection another already replaced.
     #[must_use]
-    pub fn model(&self) -> &DomainModel {
-        &self.model
-    }
-
-    #[must_use]
-    pub fn edition(&self) -> Edition {
-        self.edition
-    }
-
-    pub(crate) fn binding(&self) -> &ResolvedBinding {
-        &self.binding
-    }
-
-    pub(crate) fn statements(&self) -> &StatementCache {
-        &self.statements
+    pub fn adopt(&self) -> Arc<AdoptedSelection<X>> {
+        let mut adopted = self.adopted.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = self.serving_model.current();
+        match &*adopted {
+            Some(held) if held.selection().is(&current) => Arc::clone(held),
+            _ => {
+                let fresh = Arc::new(AdoptedSelection::new(
+                    current,
+                    self.statement_cache_capacity,
+                ));
+                *adopted = Some(Arc::clone(&fresh));
+                fresh
+            }
+        }
     }
 
     /// A lease on a connection.
@@ -208,28 +232,30 @@ impl Runtime {
     }
 
     /// Runs `body` in attempts of a transaction in `access` mode at
-    /// `options`, each on a fresh connection and transaction, until one
-    /// finishes or the retry policy's bound is spent. `body` takes the
-    /// attempt, runs the application's closure over it and hands it back
-    /// with what the closure returned. An attempt commits when the closure
-    /// returns `Ok` and nothing doomed it, and rolls back otherwise. An
-    /// eligible conflict can replay the closure after rollback and release
-    /// unless the closure returned a different error (see [`TransactionError`]).
+    /// `options`, each adopting the current selection and running on a
+    /// fresh connection and transaction, until one finishes or the retry
+    /// policy's bound is spent. `body` takes the attempt, runs the
+    /// application's closure over it and hands it back with what the
+    /// closure returned. An attempt commits when the closure returns `Ok`
+    /// and nothing doomed it, and rolls back otherwise. An eligible conflict
+    /// can replay the closure after rollback and release unless the closure
+    /// returned a different error (see [`TransactionError`]).
     ///
     /// # Errors
     ///
     /// The last attempt's failure: the closure's own error when it returned
     /// one, and otherwise the failure that ended the attempt, a failure to
-    /// acquire a connection or begin included. A spent bound's failure of
-    /// Parallax's own notes how many attempts ran.
+    /// acquire a connection or begin included, reporting the edition the
+    /// attempt adopted. A spent bound's failure of Parallax's own notes how
+    /// many attempts ran.
     pub async fn run_txn<T, E: TransactionError, B>(
         &self,
         access: AccessMode,
         options: &TxnOptions,
-        body: impl Fn(TxnAttempt) -> B,
+        body: impl Fn(TxnAttempt<X>) -> B,
     ) -> Result<T, E>
     where
-        B: Future<Output = (TxnAttempt, Result<T, E>)>,
+        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
         run_with_retry(
             &options.retry_policy,
@@ -239,18 +265,18 @@ impl Runtime {
         .await
     }
 
-    /// One attempt, from its acquisition to its end: the one place an
+    /// One attempt, from its adoption to its end: the one place an
     /// attempt's outcome is made.
     async fn run_attempt<T, E: TransactionError, B>(
         &self,
         access: AccessMode,
         options: &TxnOptions,
-        body: &impl Fn(TxnAttempt) -> B,
+        body: &impl Fn(TxnAttempt<X>) -> B,
     ) -> Attempted<T, E>
     where
-        B: Future<Output = (TxnAttempt, Result<T, E>)>,
+        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
-        let attempt = match TxnAttempt::begin(self, access, options).await {
+        let attempt = match TxnAttempt::begin(self, self.adopt(), access, options).await {
             Err(failure) => return Attempted::Finished(Err(failure.into())),
             Ok(attempt) => attempt,
         };
@@ -338,11 +364,15 @@ impl TxnOptions {
     }
 }
 
-/// One attempt: a connection inside a transaction it began, the options it
-/// began with, its Transaction Instant once a flush read it, and what doomed
-/// the attempt, if anything has. Dropping it before it ends rolls the
+/// One attempt: the selection it adopted, with its statements, a
+/// connection inside a transaction it began, the options it began with, its
+/// Transaction Instant once a flush read it, and what doomed the attempt, if
+/// anything has. Everything the attempt reads, plans, locks, allocates or
+/// writes runs under that one selection, and every failure it hands out
+/// reports the selection's edition. Dropping it before it ends rolls the
 /// transaction back in the background.
-pub struct TxnAttempt {
+pub struct TxnAttempt<X> {
+    adopted: Arc<AdoptedSelection<X>>,
     connection: Option<Box<dyn PortConnection>>,
     access: Access,
     options: TxnOptions,
@@ -365,36 +395,44 @@ fn abandoned() -> Error {
     )
 }
 
-impl TxnAttempt {
+impl<X> TxnAttempt<X> {
     /// Acquires a connection and begins a transaction on it in `access`
-    /// mode, at the isolation level of `options`.
+    /// mode, at the isolation level of `options`, under `adopted`.
     ///
     /// # Errors
     ///
     /// When no connection could be acquired or the transaction could not
-    /// begin; the connection is released.
+    /// begin, reporting `adopted`'s edition; the connection is released.
     async fn begin(
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
+        adopted: Arc<AdoptedSelection<X>>,
         access: AccessMode,
         options: &TxnOptions,
     ) -> Result<Self, Error> {
-        let connection = runtime.acquire().await?;
-        connection
-            .begin(TxnMode {
-                access,
-                isolation: options.isolation(),
-            })
-            .await?;
+        let begun = async {
+            let connection = runtime.acquire().await?;
+            connection
+                .begin(TxnMode {
+                    access,
+                    isolation: options.isolation(),
+                })
+                .await?;
+            Ok(connection)
+        };
+        let connection = begun.await.map_err(|failure| adopted.stamped(failure))?;
+        let access = match access {
+            AccessMode::ReadOnly => Access::ReadOnly,
+            AccessMode::ReadWrite => {
+                let attempt = AttemptId::next();
+                let write_order = Arc::clone(adopted.selection().write_order());
+                let unit = UnitOfWork::new(attempt, write_order);
+                Access::ReadWrite(attempt, Box::new(Mutex::new(unit)))
+            }
+        };
         Ok(Self {
+            adopted,
             connection: Some(connection),
-            access: match access {
-                AccessMode::ReadOnly => Access::ReadOnly,
-                AccessMode::ReadWrite => {
-                    let attempt = AttemptId::next();
-                    let unit = UnitOfWork::new(attempt, Arc::clone(&runtime.write_order));
-                    Access::ReadWrite(attempt, Box::new(Mutex::new(unit)))
-                }
-            },
+            access,
             options: options.clone(),
             instant: OnceLock::new(),
             doomed: Mutex::new(None),
@@ -405,6 +443,25 @@ impl TxnAttempt {
     #[must_use]
     pub fn options(&self) -> &TxnOptions {
         &self.options
+    }
+
+    /// The selection the attempt adopted, with its statements.
+    #[must_use]
+    pub fn adopted(&self) -> &Arc<AdoptedSelection<X>> {
+        &self.adopted
+    }
+
+    /// The edition of the selection the attempt adopted.
+    #[must_use]
+    pub fn edition(&self) -> &Edition {
+        self.adopted.edition()
+    }
+
+    /// `failure` reporting the attempt's edition, unless it already reports
+    /// one. A failure is stamped before the attempt keeps it as what doomed
+    /// it, so the failure a closure propagates stays the one that doomed.
+    fn stamped(&self, failure: Error) -> Error {
+        self.adopted.stamped(failure)
     }
 
     /// The concurrency preference the attempt's reads and writes take,
@@ -422,7 +479,7 @@ impl TxnAttempt {
 
     /// Keep the first failure and wake any writes waiting on the flush.
     fn doom(&self, failure: Error) {
-        self.state().get_or_insert(failure);
+        self.state().get_or_insert(self.stamped(failure));
         if let Some(mut unit) = self.unit_of_work() {
             unit.wake();
         }
@@ -443,7 +500,7 @@ impl TxnAttempt {
             attempt: self,
             armed: true,
         };
-        let outcome = operation.await;
+        let outcome = operation.await.map_err(|failure| self.stamped(failure));
         guard.completed();
         if let Err(failure) = &outcome
             && dooms(failure)
@@ -489,7 +546,7 @@ impl TxnAttempt {
     /// The flush's or the read's failure, or why the attempt is doomed.
     pub async fn read(
         &self,
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
         self.flush(runtime).await?;
@@ -499,7 +556,7 @@ impl TxnAttempt {
         };
         let fetched = self
             .in_flight(
-                runtime.read(self.connection(), plan, self.preference()),
+                runtime.read(self.connection(), plan, self.preference(), &self.adopted),
                 |failure| failure.kind() == ErrorKind::Database,
             )
             .await?;
@@ -529,6 +586,7 @@ impl TxnAttempt {
             return Err(doomed);
         }
         UnitOfWork::open(entity, (valid_from, until), payload)
+            .map_err(|failure| self.stamped(failure))
     }
 
     /// Buffers the insertion `opening` judged, answering the row it opens
@@ -542,7 +600,7 @@ impl TxnAttempt {
     /// inserted, the allocation's failure, or why the attempt is doomed.
     pub async fn insert(
         &self,
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,
         opening: Opening,
     ) -> Result<(EntityRow, Origin), Error> {
@@ -556,6 +614,7 @@ impl TxnAttempt {
         self.healthy_unit_of_work()?
             .insert(entity, opening)
             .map(|(row, authority)| (row, Origin::Inserted(authority)))
+            .map_err(|failure| self.stamped(failure))
     }
 
     /// A value for `key` from the sequence it declares, handed out ahead of
@@ -565,7 +624,11 @@ impl TxnAttempt {
     /// # Errors
     ///
     /// As an insert's allocation, or why the attempt is doomed.
-    pub async fn next_key(&self, runtime: &Runtime, key: SequencedKey<'_>) -> Result<Value, Error> {
+    pub async fn next_key(
+        &self,
+        runtime: &Runtime<X>,
+        key: SequencedKey<'_>,
+    ) -> Result<Value, Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
@@ -585,8 +648,8 @@ impl TxnAttempt {
     /// `key-sequence-missing`, `key-sequence-mismatch` or
     /// `key-sequence-exhausted`, or the reservation's own failure. None hands
     /// out a key, and none dooms the attempt.
-    async fn allocate(&self, runtime: &Runtime, key: SequencedKey<'_>) -> Result<Value, Error> {
-        let allocation = Allocation::of(key, runtime.binding());
+    async fn allocate(&self, runtime: &Runtime<X>, key: SequencedKey<'_>) -> Result<Value, Error> {
+        let allocation = Allocation::of(key, self.adopted.binding());
         let refill = async {
             if let Some(key) = runtime.keys.take(&allocation) {
                 return Ok(key);
@@ -631,7 +694,20 @@ impl TxnAttempt {
     /// failure, or why the attempt is doomed.
     pub async fn write(
         &self,
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
+        evidence: WriteEvidence<'_>,
+        window: (Option<Timestamp>, Option<Timestamp>),
+        intent: WriteIntent<'_>,
+    ) -> Result<(), Error> {
+        self.admitted(runtime, evidence, window, intent)
+            .await
+            .map_err(|failure| self.stamped(failure))
+    }
+
+    /// Admits and buffers the write [`Self::write`] describes.
+    async fn admitted(
+        &self,
+        runtime: &Runtime<X>,
         evidence: WriteEvidence<'_>,
         window: (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
@@ -684,7 +760,7 @@ impl TxnAttempt {
     /// it reuses the row.
     async fn acquire(
         &self,
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,
         key: &[Value],
         valid_from: Option<Timestamp>,
@@ -692,7 +768,7 @@ impl TxnAttempt {
         let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let fetched = self
             .in_flight(
-                runtime.read(self.connection(), &plan, self.preference()),
+                runtime.read(self.connection(), &plan, self.preference(), &self.adopted),
                 |failure| failure.kind() == ErrorKind::Database,
             )
             .await?;
@@ -735,35 +811,37 @@ impl TxnAttempt {
     /// failure planning or running a stage dooms the attempt, and so does
     /// abandoned execution, a coverage read's and a deferred write's binding
     /// included.
-    async fn flush(&self, runtime: &Runtime) -> Result<(), Error> {
+    async fn flush(&self, runtime: &Runtime<X>) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
         let planned = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(runtime.model(), instant),
+            Some(mut unit) if !unit.is_empty() => unit.plan(self.adopted.model(), instant),
             _ => return Ok(()),
         };
-        let plan = planned.inspect_err(|refused| self.doom(refused.clone()))?;
+        let plan = planned
+            .map_err(|refused| self.stamped(refused))
+            .inspect_err(|refused| self.doom(refused.clone()))?;
         self.in_flight(self.staged(runtime, plan), |_| true).await
     }
 
     /// Runs `first`, the flush's first stage, then settles and runs each
     /// later stage once every earlier one completed.
-    async fn staged(&self, runtime: &Runtime, first: WritePlan) -> Result<(), Error> {
+    async fn staged(&self, runtime: &Runtime<X>, first: WritePlan) -> Result<(), Error> {
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
         let mut plan = Some(first);
         while let Some(stage) = plan {
             self.run(runtime, stage).await?;
-            plan = self.written().next_stage(runtime.model(), &instant)?;
+            plan = self.written().next_stage(self.adopted.model(), &instant)?;
         }
         Ok(())
     }
 
-    async fn run(&self, runtime: &Runtime, plan: WritePlan) -> Result<(), Error> {
+    async fn run(&self, runtime: &Runtime<X>, plan: WritePlan) -> Result<(), Error> {
         for entry in plan.into_entries() {
             match entry {
-                PlanEntry::Group(group) => self.execute(runtime, &group).await?,
+                PlanEntry::Group(group) => self.execute(&group).await?,
                 PlanEntry::Span(span) => self.cover(runtime, span).await?,
             }
         }
@@ -771,10 +849,9 @@ impl TxnAttempt {
     }
 
     /// Submits every span of `group` and completes its writes.
-    async fn execute(&self, runtime: &Runtime, group: &WriteGroup) -> Result<(), Error> {
+    async fn execute(&self, group: &WriteGroup) -> Result<(), Error> {
         for span in group.spans() {
-            self.submit(runtime, group.steps(span), span.is_collapsed())
-                .await?;
+            self.submit(group.steps(span), span.is_collapsed()).await?;
         }
         self.written().completed(group);
         Ok(())
@@ -785,14 +862,14 @@ impl TxnAttempt {
     /// unit's ownership as it then stands, which runs and completes before
     /// the next coverage read, each read with every part its statement
     /// names. The unit's lock is never held across a statement.
-    async fn cover(&self, runtime: &Runtime, span: AcquisitionSpan) -> Result<(), Error> {
-        let model = runtime.model();
+    async fn cover(&self, runtime: &Runtime<X>, span: AcquisitionSpan) -> Result<(), Error> {
+        let model = self.adopted.model();
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
         let mut acquiring = self.written().begin(span)?;
         loop {
             let ready = self.written().bound(model, &mut acquiring, &instant)?;
             if let Some(group) = ready {
-                self.execute(runtime, &group).await?;
+                self.execute(&group).await?;
                 continue;
             }
             let Some((read, terms)) = acquiring.next_read() else {
@@ -806,7 +883,7 @@ impl TxnAttempt {
                 Concurrency::Optimistic
             };
             let fetched = runtime
-                .read(self.connection(), &plan, Some(concurrency))
+                .read(self.connection(), &plan, Some(concurrency), &self.adopted)
                 .await?;
             let rows = fetched
                 .concrete_rows()
@@ -824,25 +901,21 @@ impl TxnAttempt {
     /// `collapsed` unit. A grouped effect answers the source ordinal of each row
     /// it changed or removed, and each step's count is how often its own
     /// ordinal came back.
-    async fn submit(
-        &self,
-        runtime: &Runtime,
-        steps: &[PlannedStep],
-        collapsed: bool,
-    ) -> Result<(), Error> {
-        let model = runtime.model();
+    async fn submit(&self, steps: &[PlannedStep], collapsed: bool) -> Result<(), Error> {
+        let adopted = &self.adopted;
+        let model = adopted.model();
         let entity = model.entity_by_id(steps[0].entity());
         let shape = StatementShape::of(steps, collapsed);
-        let template = runtime
+        let template = adopted
             .statements()
-            .template(&shape, model, runtime.binding());
+            .template(&shape, model, adopted.binding());
         let inputs = StepInputs { entity, steps };
         let statement = Statement::new(
             Arc::clone(template.sql()),
             binds(template.write_placeholders(), &inputs),
         );
         let statements = [statement];
-        let overlap = |failure| recognized(failure, runtime, entity);
+        let overlap = |failure| recognized(failure, adopted, entity);
         if !shape.returns_ordinals() {
             let affected: Vec<u64> = call(self.connection(), &statements, Pace::InOrder)
                 .await
@@ -862,7 +935,7 @@ impl TxnAttempt {
     /// Once commit starts it runs to completion even if this future is dropped.
     async fn end<T, E: TransactionError>(
         mut self,
-        runtime: &Runtime,
+        runtime: &Runtime<X>,
         returned: Result<T, E>,
     ) -> Attempted<T, E> {
         let failure = match returned {
@@ -872,7 +945,7 @@ impl TxnAttempt {
                 Ok(()) => {
                     return match self.finish(TransactionEnd::Commit).await {
                         Ok(()) => Attempted::Finished(returned),
-                        Err(error) => self.failed(Failure::Ended(error), true),
+                        Err(error) => self.failed(Failure::Ended(self.stamped(error)), true),
                     };
                 }
             },
@@ -918,11 +991,15 @@ impl TxnAttempt {
 /// temporal overlap where the database reports it as the dialect's
 /// exclusion violation of the exclusion the binding names on the very
 /// table the statement wrote, and unchanged otherwise.
-fn recognized(failure: Error, runtime: &Runtime, entity: EntityMetadata<'_>) -> Error {
-    let binding = runtime.binding();
+fn recognized<X>(
+    failure: Error,
+    adopted: &AdoptedSelection<X>,
+    entity: EntityMetadata<'_>,
+) -> Error {
+    let binding = adopted.binding();
     let table = entity.mapping().and_then(|mapping| {
         binding.table(
-            runtime
+            adopted
                 .model()
                 .entity_by_id(mapping.table().mapping_owner()),
         )
@@ -1004,7 +1081,7 @@ fn integrity(problem: &str) -> Error {
     )
 }
 
-impl Drop for TxnAttempt {
+impl<X> Drop for TxnAttempt<X> {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.take() {
             drop(connection.finish(TransactionEnd::Rollback));
@@ -1014,19 +1091,19 @@ impl Drop for TxnAttempt {
 
 /// An operation in flight, which dooms its attempt if dropped before it
 /// completes.
-struct InFlight<'a> {
-    attempt: &'a TxnAttempt,
+struct InFlight<'a, X> {
+    attempt: &'a TxnAttempt<X>,
     /// Whether the operation is still to complete.
     armed: bool,
 }
 
-impl InFlight<'_> {
+impl<X> InFlight<'_, X> {
     fn completed(mut self) {
         self.armed = false;
     }
 }
 
-impl Drop for InFlight<'_> {
+impl<X> Drop for InFlight<'_, X> {
     fn drop(&mut self) {
         if self.armed {
             self.attempt.doom(abandoned());

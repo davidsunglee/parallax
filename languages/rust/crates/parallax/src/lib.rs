@@ -19,7 +19,7 @@ mod write;
 
 pub use checked::{CheckedIter, CheckedSnapshot, CheckedSnapshotPage};
 pub use database::{
-    Database, DatabaseBuilder, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
+    Connect, Database, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
     TxnContext,
 };
 pub use entity::{
@@ -67,6 +67,11 @@ pub use write::{
     NeedsValidFrom, NextKey, Ready, Replace, Replacement, StatedTarget, Terminate, WireDraft,
     WireKey, WireObjectInput,
 };
+
+/// A request in flight: what awaiting a read, a write or a connect runs.
+type Pending<'a, T> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<T, parallax_core::Error>> + Send + 'a>,
+>;
 
 /// What a call site needs, less every name another crate a Parallax
 /// application uses also exports.

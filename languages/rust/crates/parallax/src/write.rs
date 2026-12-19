@@ -6,24 +6,24 @@ use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::Deref;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, Source, StatedKey,
-    StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs, WireValueObjectInput,
-    WriteEvidence, WriteIntent,
+    AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, ModelSelection, Source,
+    StatedKey, StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs,
+    WireValueObjectInput, WriteEvidence, WriteIntent,
 };
 
-use crate::database::{EntityReference, Root, TxnContext};
+use crate::Pending;
+use crate::database::{EntityReference, TxnContext};
 use crate::entity::Entity;
 use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
 use crate::read::FieldWriter;
-use crate::read::sealed::ReadSource;
-use crate::snapshot::{Node, Representation, TypedObject, Wire, WireObject};
+use crate::snapshot::{Node, Publisher, Representation, TypedObject, Wire, WireObject};
+use crate::typed_model::StructIndex;
 
 /// One editable field of a draft: unassigned until `set`, which records
 /// the value it is handed, null included, and when the field was first
@@ -190,7 +190,10 @@ pub trait InsertPayload: sealed::InsertPayload + Send {
     type Start;
 
     #[doc(hidden)]
-    fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error>;
+    fn entity<'s>(
+        &self,
+        selection: &'s ModelSelection<StructIndex>,
+    ) -> Result<EntityMetadata<'s>, Error>;
 
     /// The fields the insertion states, which a Wire object input hands
     /// over.
@@ -212,8 +215,11 @@ impl<T: ConcreteEntity> InsertPayload for T {
     type Target = T;
     type Start = <T::FrameworkOwned as FrameworkOwned>::ValidFromState;
 
-    fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
-        EntityReference::of::<T>().resolve(root)
+    fn entity<'s>(
+        &self,
+        selection: &'s ModelSelection<StructIndex>,
+    ) -> Result<EntityMetadata<'s>, Error> {
+        EntityReference::of::<T>().resolve(selection)
     }
 
     fn payload(&mut self, entity: EntityMetadata<'_>) -> AuthoredPayload {
@@ -242,8 +248,11 @@ impl InsertPayload for WireObjectInput {
     type Target = Wire;
     type Start = Ready;
 
-    fn entity<'r>(&self, root: &'r Root) -> Result<EntityMetadata<'r>, Error> {
-        EntityReference::Named(self.entity.clone()).resolve(root)
+    fn entity<'s>(
+        &self,
+        selection: &'s ModelSelection<StructIndex>,
+    ) -> Result<EntityMetadata<'s>, Error> {
+        EntityReference::Named(self.entity.clone()).resolve(selection)
     }
 
     fn payload(&mut self, _: EntityMetadata<'_>) -> AuthoredPayload {
@@ -324,7 +333,7 @@ impl<R: Representation> WriteLicense<R> {
         window: Window,
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
-        let root = context.root();
+        let runtime = context.runtime();
         match self {
             Self::SourceBacked(node) => {
                 let carried = node.source();
@@ -332,12 +341,7 @@ impl<R: Representation> WriteLicense<R> {
                 let source = Source::new(node.root(), node.origin(), node.entity(), &carried, pin);
                 context
                     .attempt()
-                    .write(
-                        root.runtime(),
-                        WriteEvidence::Source(source),
-                        window,
-                        intent,
-                    )
+                    .write(runtime, WriteEvidence::Source(source), window, intent)
                     .await
             }
             Self::CallerConditioned(StatedTarget {
@@ -346,7 +350,7 @@ impl<R: Representation> WriteLicense<R> {
                 revision,
                 ..
             }) => {
-                let entity = entity.resolve(root)?;
+                let entity = entity.resolve(context.attempt().adopted().selection())?;
                 let evidence = WriteEvidence::Stated {
                     entity,
                     key,
@@ -354,7 +358,7 @@ impl<R: Representation> WriteLicense<R> {
                 };
                 context
                     .attempt()
-                    .write(root.runtime(), evidence, window, intent)
+                    .write(runtime, evidence, window, intent)
                     .await
             }
         }
@@ -410,8 +414,8 @@ impl<R: Representation, S> StatedTarget<R, S> {
     pub fn with<P: InsertPayload<Target = R> + 'static>(self, mut row: P) -> Replacement<R, S> {
         Replacement {
             license: self.license(),
-            row: Box::new(move |root, entity| {
-                let stated = row.entity(root)?;
+            row: Box::new(move |selection, entity| {
+                let stated = row.entity(selection)?;
                 if stated.identity() != entity.identity() {
                     return Err(Error::new(
                         ErrorKind::Usage,
@@ -555,8 +559,9 @@ pub struct Replacement<R: Representation, S = Ready> {
     state: PhantomData<fn() -> S>,
 }
 
-type ReplacementRow =
-    dyn FnOnce(&Root, EntityMetadata<'_>) -> Result<AuthoredPayload, Error> + Send + 'static;
+type ReplacementRow = dyn FnOnce(&ModelSelection<StructIndex>, EntityMetadata<'_>) -> Result<AuthoredPayload, Error>
+    + Send
+    + 'static;
 
 /// An edit replaces with what its draft assigns, and resets every writable
 /// field the draft leaves unassigned.
@@ -581,8 +586,6 @@ impl<R: Representation, S> Replacement<R, S> {
         }
     }
 }
-
-type Pending<'t, T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send + 't>>;
 
 /// The Valid-Time start and end a request states.
 type Window = (Option<Timestamp>, Option<Timestamp>);
@@ -913,24 +916,29 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
     type IntoFuture = Pending<'t, Inserted<P::Target>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let Self {
-                context,
-                mut payload,
-                window,
-                ..
-            } = self;
-            let root = context.root();
-            let entity = payload.entity(root)?;
-            let opening = context
-                .attempt()
-                .open(entity, window, || payload.payload(entity))?;
-            let (opened, origin) = context
-                .attempt()
-                .insert(root.runtime(), entity, opening)
-                .await?;
+        let Self {
+            context,
+            mut payload,
+            window,
+            ..
+        } = self;
+        stamped(context, async move {
+            let attempt = context.attempt();
+            let selection = attempt.adopted().selection();
+            let entity = payload.entity(selection)?;
+            let opening = attempt.open(entity, window, || payload.payload(entity))?;
+            let (opened, origin) = attempt.insert(context.runtime(), entity, opening).await?;
             let object = payload.inserted(entity, opened)?;
-            Ok(Inserted(Node::alone(root, entity.id(), object, origin)))
+            let publisher = Publisher {
+                root: context.runtime().id(),
+                selection,
+            };
+            Ok(Inserted(Node::alone(
+                publisher,
+                entity.id(),
+                object,
+                origin,
+            )))
         })
     }
 }
@@ -943,9 +951,10 @@ where
     type IntoFuture = Pending<'t, SequenceKey<T>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let root = self.context.root();
-            let entity = EntityReference::of::<T>().resolve(root)?;
+        let context = self.context;
+        stamped(context, async move {
+            let attempt = context.attempt();
+            let entity = EntityReference::of::<T>().resolve(attempt.adopted().selection())?;
             #[expect(
                 clippy::expect_used,
                 reason = "`T::KeyGeneration: Sequenced` holds only for a key that declares a key sequence"
@@ -953,11 +962,7 @@ where
             let sequenced = entity
                 .sequenced_key()
                 .expect("a `Sequenced` entity's key declares a key sequence");
-            let key = self
-                .context
-                .attempt()
-                .next_key(root.runtime(), sequenced)
-                .await?;
+            let key = attempt.next_key(context.runtime(), sequenced).await?;
             let codec = SequenceKey::<T>::CODEC;
             Ok(codec.decode_scalar(key).unwrap_or_else(|_| unreachable!()))
         })
@@ -972,12 +977,12 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let Edit { license, draft, .. } = self.edit;
-            let intent =
-                WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
-            license.write(self.context, self.window, intent).await
-        })
+        let Edit { license, draft, .. } = self.edit;
+        let intent = WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
+        stamped(
+            self.context,
+            license.write(self.context, self.window, intent),
+        )
     }
 }
 
@@ -986,12 +991,13 @@ impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let Replacement { license, row, .. } = self.replacement;
-            let root = self.context.root();
-            let intent = WriteIntent::Replace(Box::new(move |entity| row(root, entity)));
-            license.write(self.context, self.window, intent).await
-        })
+        let Replacement { license, row, .. } = self.replacement;
+        let selection = self.context.attempt().adopted().selection();
+        let intent = WriteIntent::Replace(Box::new(move |entity| row(selection, entity)));
+        stamped(
+            self.context,
+            license.write(self.context, self.window, intent),
+        )
     }
 }
 
@@ -1000,11 +1006,10 @@ impl<'t, R: Representation> IntoFuture for Delete<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            self.license
-                .write(self.context, (None, None), WriteIntent::Delete)
-                .await
-        })
+        let write = self
+            .license
+            .write(self.context, (None, None), WriteIntent::Delete);
+        stamped(self.context, write)
     }
 }
 
@@ -1013,10 +1018,18 @@ impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            self.license
-                .write(self.context, self.window, WriteIntent::Terminate)
-                .await
-        })
+        let write = self
+            .license
+            .write(self.context, self.window, WriteIntent::Terminate);
+        stamped(self.context, write)
     }
+}
+
+/// The request `write` runs on `context`'s attempt, its failure reporting
+/// the attempt's edition.
+fn stamped<'t, T>(
+    context: &'t TxnContext,
+    write: impl Future<Output = Result<T, Error>> + Send + 't,
+) -> Pending<'t, T> {
+    Box::pin(async move { write.await.map_err(|failure| context.stamped(failure)) })
 }

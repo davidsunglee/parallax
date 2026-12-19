@@ -71,9 +71,8 @@ async fn database() -> TestDatabase {
 
 async fn connect(database: &TestDatabase) -> parallax::ScopedDatabase {
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(1)).build();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(|| at("2026-01-01T00:00:00Z"))
-        .connect()
         .await
         .unwrap()
         .using_database_login()

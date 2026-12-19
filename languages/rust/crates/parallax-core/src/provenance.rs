@@ -1,6 +1,9 @@
 //! Provenance: which root and which read or insertion published a value, and
-//! so which writes it may back.
+//! so which writes it may back, and the edition of the model it was served
+//! under.
 
+use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// One process-wide sequence, so every root, attempt, read and insertion
@@ -9,6 +12,47 @@ static STAMPS: AtomicU64 = AtomicU64::new(1);
 
 fn stamp() -> u64 {
     STAMPS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The edition of a Model Selection: the name its publisher chose, compared
+/// only for equality, which every result and failure of an operation that
+/// adopted the selection reports.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Edition(Arc<str>);
+
+impl Edition {
+    /// The edition named `name`, which is not empty.
+    pub(crate) fn named(name: &str) -> Self {
+        Self(name.into())
+    }
+
+    /// A new edition `static-<n>`, for a selection no publisher named.
+    pub(crate) fn next_static() -> Self {
+        Self(format!("static-{}", stamp()).into())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Edition {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for Edition {
+    fn eq(&self, other: &str) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<&str> for Edition {
+    fn eq(&self, other: &&str) -> bool {
+        *self.0 == **other
+    }
 }
 
 /// One database root: a managed source, whose published values only its own

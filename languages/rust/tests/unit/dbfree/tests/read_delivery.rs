@@ -13,11 +13,11 @@ use std::time::Duration;
 use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
     Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
-    FetchedGraph, IncludePath, Location, NativeCell, NeutralType, ObjectLocation, ObjectQuery,
-    Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan,
-    RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime, Statement,
-    StoredDataIssue, TaskId, TemporalBound, TransactionEnd, TreePositionEntries, TxnMode, Value,
-    form_model,
+    FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType, ObjectLocation,
+    ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan,
+    RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime, ServingModel,
+    Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd, TreePositionEntries,
+    TxnMode, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -329,15 +329,15 @@ fn fetched(
         [],
         [],
     );
+    let selection = ModelSelection::prepare(model.clone(), &binding, "scripted", ()).unwrap();
     let runtime = ready(Runtime::open(
         &Unconnected,
-        model.clone(),
-        &binding,
+        std::sync::Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
     ))
     .unwrap();
-    ready(runtime.read(connection, plan, None))
+    ready(runtime.read(connection, plan, None, &runtime.adopt()))
 }
 
 fn ids(values: &[i64]) -> Vec<Vec<Value>> {

@@ -23,6 +23,7 @@ use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::object_key::KeyValue;
 use crate::port::{Bind, CellError, PortConnection, ResultSet, Statement};
+use crate::provenance::Edition;
 use crate::read_planning::{Continuation, IncludeTree, ReadPlan};
 use crate::row::FetchedCell;
 use crate::sql::{
@@ -42,6 +43,8 @@ pub use rows::{FetchedConcreteRows, FetchedRow};
 /// tree position.
 pub struct FetchedGraph {
     model: DomainModel,
+    /// The edition of the selection the read ran under.
+    edition: Edition,
     includes: Arc<IncludeTree>,
     /// Each fetch's rows, by fetch.
     fetch_rows: Vec<FetchRows>,
@@ -746,8 +749,8 @@ impl EntrySources {
     }
 }
 
-/// Runs `plan` on `connection` with the statements `statements` renders
-/// for `model` placed by `binding`, each fetch locking where its entity's
+/// Runs `plan` on `connection` under the selection of `edition`, with the
+/// statements `statements` renders for `model` placed by `binding`, each fetch locking where its entity's
 /// strategy under `preference`, which only a writable attempt's read
 /// carries, is Locking: the root's fetch, then the included fetches one
 /// depth at a time, the fetches of one depth polled together. An included
@@ -761,7 +764,12 @@ pub(crate) async fn read(
     connection: &dyn PortConnection,
     plan: &ReadPlan,
     preference: Option<Concurrency>,
-    (model, statements, binding): (&DomainModel, &StatementCache, &ResolvedBinding),
+    (model, statements, binding, edition): (
+        &DomainModel,
+        &StatementCache,
+        &ResolvedBinding,
+        &Edition,
+    ),
 ) -> Result<FetchedGraph, Error> {
     let mut reading = Reading {
         connection,
@@ -810,8 +818,8 @@ pub(crate) async fn read(
             root: InvalidRoot::new(
                 vec![issue],
                 preceding.saturating_add(u64::from(row)),
-                None,
-                root.unresolved_row(model, row as usize).revision(),
+                (None, root.unresolved_row(model, row as usize).revision()),
+                edition.clone(),
             ),
         })
         .collect();
@@ -829,7 +837,11 @@ pub(crate) async fn read(
     for depth in plan.fetch_depths() {
         builder.fetch_depth(&mut reading, depth).await?;
     }
-    builder.finish(has_next, after_page, (classified_roots, preceding))
+    builder.finish(
+        (has_next, after_page),
+        (classified_roots, preceding),
+        edition.clone(),
+    )
 }
 
 /// How many of the roots a stream page's statement returned, `root`, the
@@ -1112,12 +1124,13 @@ impl FetchedGraphBuilder<'_> {
     /// root an included row's family tag classifies; `has_next` says
     /// whether a root follows its page, `after_page` what a stream does
     /// after it, `classified_roots` which of its roots no entry stands for,
-    /// and `preceding` how many roots its delivery handed out before them.
+    /// `preceding` how many roots its delivery handed out before them, and
+    /// `edition` the selection it ran under.
     fn finish(
         mut self,
-        has_next: bool,
-        after_page: StreamAfterPage<Continuation>,
+        (has_next, after_page): (bool, StreamAfterPage<Continuation>),
         (classified_roots, preceding): (Box<[ClassifiedRoot]>, u64),
+        edition: Edition,
     ) -> Result<FetchedGraph, Error> {
         self.invalidated.sort_by_key(|(root, _)| *root);
         let tagged_entries: Vec<(u32, Vec<StoredDataIssue>)> =
@@ -1165,6 +1178,7 @@ impl FetchedGraphBuilder<'_> {
         let position_entries = merged(self.plan, &below, &concrete_rows, &fetch_entries);
         let mut graph = FetchedGraph {
             model: self.model.clone(),
+            edition,
             includes: Arc::clone(self.plan.includes()),
             fetch_rows: self.fetch_rows,
             concrete_rows,

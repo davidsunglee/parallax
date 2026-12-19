@@ -9,6 +9,7 @@ use crate::document_codec::{Finding, FindingKind, PathStep, place};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::port::CellError;
+use crate::provenance::Edition;
 use crate::sql::StatementTemplate;
 use crate::temporal_read::TemporalPin;
 use crate::value::Value;
@@ -47,7 +48,8 @@ pub(super) struct UnresolvedFamilyRow {
 
 /// A root of a checked read whose stored data contradicts the model, in
 /// place of the node it could not be: what its stored data was found to be,
-/// where it stands in its delivery, and each locator its own row decoded.
+/// where it stands in its delivery, each locator its own row decoded, and
+/// the edition its read was served under.
 /// It publishes none of the root's data and grants no write. It converts
 /// into the [`ErrorKind::InvalidData`] error the read fails with unchecked,
 /// coded as its first issue is, which
@@ -60,6 +62,7 @@ struct Located {
     ordinal: u64,
     object_key: Option<ObjectKey>,
     revision: Option<Revision>,
+    edition: Edition,
 }
 
 /// Which revision of its object a root's row holds: an explicitly
@@ -72,18 +75,19 @@ pub(super) enum Revision {
 
 impl InvalidRoot {
     /// The invalid root of the root at `ordinal` in its delivery, whose row
-    /// decoded `object_key` and `revision`.
+    /// decoded `object_key` and `revision`, read under `edition`.
     pub(super) fn new(
         issues: Vec<StoredDataIssue>,
         ordinal: u64,
-        object_key: Option<ObjectKey>,
-        revision: Option<Revision>,
+        (object_key, revision): (Option<ObjectKey>, Option<Revision>),
+        edition: Edition,
     ) -> Self {
         Self(Arc::new(Located {
             issues: issues.into(),
             ordinal,
             object_key,
             revision,
+            edition,
         }))
     }
 
@@ -152,6 +156,7 @@ impl std::fmt::Debug for InvalidRoot {
             .field("object_key", &self.0.object_key)
             .field("revision", &self.0.revision)
             .field("issues", &self.0.issues)
+            .field("edition", &self.0.edition)
             .finish()
     }
 }
@@ -160,11 +165,13 @@ impl std::error::Error for InvalidRoot {}
 
 impl From<InvalidRoot> for Error {
     fn from(invalid: InvalidRoot) -> Self {
+        let edition = invalid.0.edition.clone();
         Self::new(
             ErrorKind::InvalidData,
             invalid.issues()[0].code(),
             invalid.to_string(),
         )
+        .with_edition(&edition)
         .with_invalid_root(invalid)
     }
 }
@@ -632,8 +639,8 @@ impl FetchedGraph {
                     root: InvalidRoot::new(
                         issues,
                         self.preceding.saturating_add(u64::from(index)),
-                        row.object_key(),
-                        row.revision(),
+                        (row.object_key(), row.revision()),
+                        self.edition.clone(),
                     ),
                 }
             })

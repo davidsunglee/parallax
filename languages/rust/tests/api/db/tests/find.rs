@@ -1,11 +1,12 @@
 mod common;
 
 use common::{
-    AppError, Reading, Wallet, ada, connect, database, failure, grace, retype_column, scope,
-    store_literal, store_null,
+    AppError, Reading, TestDatabase, Wallet, ada, connect, database, failure, grace, retype_column,
+    scope, store_literal, store_null,
 };
 use parallax::prelude::*;
 use parallax::{ErrorKind, FieldValue, Node, Value, Wire};
+use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use serde_json::json;
 
 fn wire_values(node: &Node<Wire>) -> Vec<Option<Value>> {
@@ -149,9 +150,14 @@ async fn an_empty_result_is_an_empty_snapshot_under_the_edition() {
             .unwrap()
             .is_none()
     );
+    let missing = db
+        .find(Wallet::filter(|w| w.id.eq(99)))
+        .one()
+        .await
+        .unwrap_err();
     assert_eq!(
-        failure(db.find(Wallet::filter(|w| w.id.eq(99))).one().await),
-        (ErrorKind::NoResult, "no-result-found")
+        (missing.kind(), missing.code(), missing.edition()),
+        (ErrorKind::NoResult, "no-result-found", Some(some.edition()))
     );
 }
 
@@ -331,13 +337,12 @@ async fn a_struct_the_model_does_not_serve_is_refused_even_under_the_same_identi
 #[tokio::test(flavor = "multi_thread")]
 async fn a_root_reads_correctly_through_a_cache_of_one_statement() {
     let database = database().await;
-    let db = parallax::Database::builder(
+    let db = parallax::Database::connect(
         common::adapter(&database),
         common::model(),
         common::binding(),
     )
     .statement_cache_capacity(1)
-    .connect()
     .await
     .unwrap()
     .using_database_login();
@@ -354,20 +359,47 @@ async fn a_root_reads_correctly_through_a_cache_of_one_statement() {
     assert_eq!(read, [(1, 2), (2, 2), (1, 2)]);
 }
 
+/// A root on a database the server does not hold.
+fn missing_root(
+    database: &TestDatabase,
+    binding: PostgresBinding,
+) -> parallax::Connect<PostgresAdapter, parallax::TypedModel> {
+    let adapter = PostgresAdapter::builder(database.missing_database_endpoint()).build();
+    parallax::Database::connect(adapter, common::model(), binding)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_statement_cache_of_no_statements_is_refused() {
+async fn a_connect_request_refuses_nothing_until_it_is_awaited() {
     let database = database().await;
-    let refused = parallax::Database::builder(
-        common::adapter(&database),
-        common::model(),
-        common::binding(),
-    )
-    .statement_cache_capacity(0)
-    .connect()
-    .await;
+    drop(missing_root(&database, PostgresBinding::default()).statement_cache_capacity(0));
+    let refused = missing_root(&database, PostgresBinding::default())
+        .statement_cache_capacity(0)
+        .await
+        .unwrap_err();
     assert_eq!(
-        failure(refused),
-        (ErrorKind::Usage, "statement-cache-capacity-invalid")
+        (refused.kind(), refused.code(), refused.edition()),
+        (ErrorKind::Usage, "binding-resolution-rejected", None),
+        "preparing the selection refuses first, before the root's own options"
+    );
+    let unreachable = missing_root(&database, common::binding())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (unreachable.kind(), unreachable.edition()),
+        (ErrorKind::Unavailable, None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_cache_of_no_statements_is_refused_before_the_database_is_reached() {
+    let database = database().await;
+    let refused = missing_root(&database, common::binding())
+        .statement_cache_capacity(0)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.kind(), refused.code(), refused.edition()),
+        (ErrorKind::Usage, "statement-cache-capacity-invalid", None)
     );
 }
 

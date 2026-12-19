@@ -119,9 +119,8 @@ async fn database() -> TestDatabase {
 async fn connect(database: &TestDatabase, clock: &Stepping) -> ScopedDatabase {
     let stepping = clock.clone();
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
-    Database::builder(adapter, model(), binding())
+    Database::connect(adapter, model(), binding())
         .clock(move || stepping.instant(stepping.calls.fetch_add(1, Ordering::SeqCst)))
-        .connect()
         .await
         .unwrap()
         .using_database_login()
