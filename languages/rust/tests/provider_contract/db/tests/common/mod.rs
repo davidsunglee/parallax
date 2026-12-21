@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use parallax_core::NeutralType;
 use parallax_core::{
-    AcquisitionReason, Bind, ConnectionSource, CredentialSource, DatabaseAdapter, DatabasePort,
-    FailedAcquisition, FallbackReason, Password, PortConnection, PortError, PortFuture, ReadPolicy,
-    ReleaseOutcome, Route, RouteSelection, RoutedConnection, Statement, TxnMode, Value,
+    AcquisitionReason, Bind, ConfigurationError, ConnectionSource, CredentialSource,
+    DatabaseAdapter, DatabasePort, FailedAcquisition, FallbackReason, Password, PortConnection,
+    PortError, PortFuture, ReadPolicy, ReleaseOutcome, Route, RouteSelection, RoutedConnection,
+    Statement, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -213,6 +214,13 @@ pub fn told(error: &(dyn Error + 'static)) -> String {
 pub fn acquisition_reason(error: &PortError) -> Option<AcquisitionReason> {
     match error {
         PortError::Acquisition(error) => Some(error.reason()),
+        _ => None,
+    }
+}
+
+pub fn configuration(error: Option<&PortError>) -> Option<ConfigurationError> {
+    match error {
+        Some(PortError::Configuration(error)) => Some(*error),
         _ => None,
     }
 }

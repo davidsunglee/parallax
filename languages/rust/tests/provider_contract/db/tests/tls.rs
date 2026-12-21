@@ -7,19 +7,32 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use common::{
-    Counted, ON_THE_READER, WriterLeases, acquisition_reason, column, database, ended,
-    ended_on_the_reader, eventually, lease_on, open, open_deferring, open_routes, served,
+    Counted, ON_THE_READER, WriterLeases, acquisition_reason, column, configuration, database,
+    ended, ended_on_the_reader, eventually, lease_on, open, open_deferring, open_routes, served,
     statement, told,
 };
 use parallax_core::{
-    AcquisitionReason, Invalidation, NeutralType, PortConnection, PortError, ReadPolicy,
-    ReleaseOutcome, Route, StartupPhase, Value,
+    AcquisitionReason, ConfigurationError, ErrorKind, Invalidation, NeutralType, PortConnection,
+    PortError, ReadPolicy, ReleaseOutcome, Route, StartupPhase, Value,
 };
 use parallax_fixture_db::{
     CertificateAuthorities, Opening, PINNED_POSTGRES, SERVER_NAME, TestDatabase, provisioner,
 };
 use parallax_postgres::{PostgresEndpoint, RootCertificates};
 use tokio::time::timeout;
+
+const KEY: &str = "\
+-----BEGIN PRIVATE KEY-----
+AAAA
+-----END PRIVATE KEY-----
+";
+
+/// How a client's request for TLS begins, which a relay stalls at to leave the
+/// dial unanswered.
+const TLS_REQUESTED: &str = "\0\0\0\u{8}";
+
+/// A name the server's certificate is not for.
+const OTHER_NAME: &str = "other.parallax.test";
 
 async fn authorities() -> CertificateAuthorities {
     provisioner()
@@ -88,18 +101,96 @@ async fn each_endpoint_s_own_certificates_put_its_connections_on_tls() {
 #[tokio::test(flavor = "multi_thread")]
 async fn any_certificate_of_a_bundle_may_have_signed_the_server_s() {
     let (database, authorities) = (database().await, authorities().await);
-    let bundle = format!("{}\n{}\n", authorities.unrelated, authorities.server);
-    let endpoint = named(&database, Route::Writer).root_certificates(trust(&bundle));
+    let bundle = format!(
+        "The roots of two regions\n{}{KEY}\nand another\n{}",
+        authorities.unrelated, authorities.server
+    );
+    let trusted = trust(&bundle);
+    assert_eq!(format!("{trusted:?}"), "RootCertificates(..)");
+    let endpoint = named(&database, Route::Writer).root_certificates(trusted);
     let runtime = open(endpoint).await.unwrap();
     let lease = lease_on(runtime.as_ref(), Route::Writer).await.unwrap();
     assert!(encrypted(lease.as_ref()).await);
+}
+
+/// How `pem` is refused: as an error of a kind, by its code, in a text.
+fn unread(pem: &str) -> (ErrorKind, &'static str, String) {
+    let refused = RootCertificates::from_pem(pem.as_bytes()).unwrap_err();
+    (refused.kind(), refused.code(), refused.to_string())
+}
+
+#[test]
+fn a_bundle_without_a_certificate_is_refused() {
+    for pem in ["", "roots.pem", KEY] {
+        let (kind, code, text) = unread(pem);
+        assert_eq!(
+            (kind, code),
+            (ErrorKind::Usage, "database-configuration-invalid")
+        );
+        assert!(text.contains("hold no certificate"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_with_one_certificate_that_cannot_be_read_is_refused_whole() {
+    let root = authorities().await.server;
+    let cut_short = root
+        .trim_end()
+        .trim_end_matches("-----END CERTIFICATE-----");
+    let no_certificate = KEY.replace("PRIVATE KEY", "CERTIFICATE");
+    let not_base64 = no_certificate.replace("AAAA", "****");
+    for malformed in [cut_short, &no_certificate, &not_base64] {
+        let (kind, code, text) = unread(&format!("{root}\n{malformed}"));
+        assert_eq!(
+            (kind, code),
+            (ErrorKind::Usage, "database-configuration-invalid")
+        );
+        assert!(text.contains("cannot be read"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_sslmode_that_contradicts_the_root_certificates_is_refused() {
+    let (database, authorities) = (database().await, authorities().await);
+    let trusted = trust(&authorities.server);
+    let [disabling, requiring] = [
+        "sslmode=disable refuses the TLS that the endpoint's root_certificates require",
+        "TLS needs the endpoint's root_certificates, which verify its server",
+    ]
+    .map(|reason| Err(Some(ConfigurationError::new(reason))));
+    for (sslmode, with_roots, without) in [
+        ("", Ok(true), Ok(false)),
+        ("sslmode=prefer", Ok(true), Ok(false)),
+        ("sslmode=require", Ok(true), requiring),
+        ("sslmode=disable", disabling, Ok(false)),
+    ] {
+        let endpoint = database.endpoint_stating(sslmode);
+        for (endpoint, expected) in [
+            (
+                endpoint.clone().root_certificates(trusted.clone()),
+                with_roots,
+            ),
+            (endpoint, without),
+        ] {
+            let opened = match open(endpoint).await {
+                Ok(runtime) => {
+                    let lease = lease_on(runtime.as_ref(), Route::Writer).await.unwrap();
+                    Ok(encrypted(lease.as_ref()).await)
+                }
+                Err(refused) => Err(configuration(Some(&refused))),
+            };
+            assert_eq!(opened, expected, "{sslmode}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_endpoint_that_opens_its_connections_with_tls_is_verified_alike() {
     let (database, authorities) = (database().await, authorities().await);
     let direct = |pem| {
-        let endpoint = database.direct_tls_endpoint().min_size(0);
+        let endpoint = database
+            .endpoint_stating("sslnegotiation=direct")
+            .min_size(0);
         open(endpoint.root_certificates(trust(pem)))
     };
     let runtime = direct(&authorities.server).await.unwrap();
@@ -118,7 +209,7 @@ async fn a_server_no_root_vouches_for_under_its_host_name_is_refused() {
     for (endpoint, authority, refusal) in [
         (called(SERVER_NAME), &authorities.unrelated, "UnknownIssuer"),
         (
-            called("other.parallax.test"),
+            called(OTHER_NAME),
             &authorities.server,
             "not valid for name",
         ),
@@ -172,45 +263,70 @@ async fn a_reader_that_cannot_be_verified_fails_the_open_even_deferred() {
 async fn a_reader_that_can_no_longer_be_verified_does_not_send_its_reads_to_the_writer() {
     let (database, authorities) = (database().await, authorities().await);
     let relay = database.relay().await;
-    let reader = database.named_endpoint(
-        Route::Reader,
-        &[(SERVER_NAME, Some(&relay)), ("other.parallax.test", None)],
-        database.password(),
-    );
-    let runtime = open_routes(
-        database.endpoint(),
-        reader
-            .min_size(0)
-            .root_certificates(trust(&authorities.server)),
-    )
-    .await
-    .unwrap();
-    let source = runtime.login_source();
-    let held = source.acquire(ReadPolicy::ReaderPreferred, None).await;
-    let held = held.unwrap();
-    assert_eq!(held.selection, ON_THE_READER);
-
-    relay.refuse();
-    let preferred = source.acquire(ReadPolicy::ReaderPreferred, None).await;
-    assert_eq!(
-        ended_on_the_reader(preferred),
-        Some(AcquisitionReason::PreparationFailed)
-    );
-    let only = source.acquire(ReadPolicy::ReaderOnly, None).await;
-    let refused = only.err().unwrap();
-    assert_eq!(
-        ended(&refused),
-        (
-            Route::Reader,
-            Some(AcquisitionReason::PreparationFailed),
-            None
+    let (verified, unverified) = ((SERVER_NAME, Some(&relay)), (OTHER_NAME, None));
+    for servers in [[verified, unverified], [unverified, verified]] {
+        let reader = database.named_endpoint(Route::Reader, &servers, database.password());
+        let runtime = open_routes(
+            database.endpoint(),
+            reader
+                .min_size(0)
+                .root_certificates(trust(&authorities.server)),
         )
-    );
-    assert!(told(&refused).contains("not valid for name"));
+        .await
+        .unwrap();
+        let source = runtime.login_source();
+        let held = source.acquire(ReadPolicy::ReaderPreferred, None).await;
+        let held = held.unwrap();
+        assert_eq!(held.selection, ON_THE_READER);
 
+        relay.refuse();
+        let preferred = source.acquire(ReadPolicy::ReaderPreferred, None).await;
+        assert_eq!(
+            ended_on_the_reader(preferred),
+            Some(AcquisitionReason::PreparationFailed)
+        );
+        let only = source.acquire(ReadPolicy::ReaderOnly, None).await;
+        let refused = only.err().unwrap();
+        assert_eq!(
+            ended(&refused),
+            (
+                Route::Reader,
+                Some(AcquisitionReason::PreparationFailed),
+                None
+            )
+        );
+        assert!(told(&refused).contains("not valid for name"));
+
+        relay.resume();
+        let (selection, _) = served(source.acquire(ReadPolicy::ReaderPreferred, None).await).await;
+        assert_eq!(selection, ON_THE_READER);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_refused_at_one_address_is_not_deferred_for_an_outage_at_the_next() {
+    let (database, authorities) = (database().await, authorities().await);
+    let relay = database.relay().await;
+    let refused = async || {
+        let servers = [(OTHER_NAME, None), (SERVER_NAME, Some(&relay))];
+        let reader = database
+            .named_endpoint(Route::Reader, &servers, database.password())
+            .min_size(0)
+            .root_certificates(trust(&authorities.server));
+        let opened = open_deferring(database.endpoint(), reader, Duration::from_secs(2)).await;
+        let (route, reason, told) = unready(opened.err().as_ref());
+        assert_eq!(
+            (route, reason),
+            (Route::Reader, Some(AcquisitionReason::PreparationFailed))
+        );
+        assert!(told.contains("not valid for name"), "{told}");
+    };
+    relay.refuse();
+    refused().await;
     relay.resume();
-    let (selection, _) = served(source.acquire(ReadPolicy::ReaderPreferred, None).await).await;
-    assert_eq!(selection, ON_THE_READER);
+    relay.stall_at(TLS_REQUESTED);
+    refused().await;
+    relay.stalled().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

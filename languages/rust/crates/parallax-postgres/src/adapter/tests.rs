@@ -9,8 +9,22 @@ use parallax_core::{
 };
 
 use super::PostgresAdapter;
-use crate::tls::tests::ROOT;
 use crate::{PostgresEndpoint, RootCertificates};
+
+/// A root certificate, whose key was never kept.
+const ROOT: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBjjCCATWgAwIBAgIUG87XG9FDG8iNLhzfiDPo7GtgJRwwCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSUGFyYWxsYXggdGVzdCByb290MB4XDTI2MTIyMTA3NTY0MVoX
+DTM2MTIxODA3NTY0MVowHTEbMBkGA1UEAwwSUGFyYWxsYXggdGVzdCByb290MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA7mFQ1R+iB3m6lRsy0FhgMvMjRNaNioQ
+tAG6RBiU4M84w/jhcH13tBxjKY0TsG7ZkqQM1cfDr+IK8Dj+sHKDg6NTMFEwHQYD
+VR0OBBYEFOByakvZd+SA4BfK4LBUH3NCDI+hMB8GA1UdIwQYMBaAFOByakvZd+SA
+4BfK4LBUH3NCDI+hMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDRwAwRAIg
+Yx40T9bia5JBvYv5+WIGaayCM3w/SsGxdt7bR3nFg6MCIE2Ami6FYpm4XhkKCqmi
+VzcApG6X8HCGE4w3sICOAYo3
+-----END CERTIFICATE-----
+";
 
 fn endpoint(conninfo: &str) -> PostgresEndpoint {
     PostgresEndpoint::new(conninfo, Password::new("secret"))
@@ -59,31 +73,6 @@ async fn open_refuses_an_unreadable_connection_string() {
 
 fn trusting(conninfo: &str) -> PostgresEndpoint {
     endpoint(conninfo).root_certificates(RootCertificates::from_pem(ROOT.as_bytes()).unwrap())
-}
-
-#[tokio::test]
-async fn open_refuses_an_sslmode_that_contradicts_the_root_certificates() {
-    let [disabling, requiring] = [
-        "sslmode=disable refuses the TLS that the endpoint's root_certificates require",
-        "TLS needs the endpoint's root_certificates, which verify its server",
-    ]
-    .map(ConfigurationError::new);
-    for (sslmode, trusted, untrusted) in [
-        ("", None, None),
-        ("sslmode=prefer", None, None),
-        ("sslmode=require", None, Some(requiring)),
-        ("sslmode=disable", Some(disabling), None),
-    ] {
-        let conninfo = format!("host=127.0.0.1 port=1 user=nobody dbname=nothing {sslmode}");
-        for (endpoint, expected) in [
-            (trusting(&conninfo), trusted),
-            (endpoint(&conninfo), untrusted),
-        ] {
-            let refused = refusal(endpoint).await;
-            assert_eq!(configuration(refused.as_ref()), expected, "{sslmode}");
-            assert_eq!(unready(refused.as_ref()).is_some(), expected.is_none());
-        }
-    }
 }
 
 /// The address of a server that agrees to TLS on its one connection, says

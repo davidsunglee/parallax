@@ -2,16 +2,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{WriterLeases, database, open, open_adapter, open_within};
-use parallax_core::{ConfigurationError, DatabaseAdapter, Password, PortError};
+use common::{WriterLeases, configuration, database, open, open_adapter, open_within};
+use parallax_core::{ConfigurationError, DatabaseAdapter, Password};
 use parallax_postgres::{PostgresAdapter, ReaderStartup};
-
-fn configuration(error: Option<&PortError>) -> Option<ConfigurationError> {
-    match error {
-        Some(PortError::Configuration(error)) => Some(*error),
-        _ => None,
-    }
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn open_refuses_inconsistent_pool_options() {
