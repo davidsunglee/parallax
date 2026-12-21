@@ -6,12 +6,14 @@
 //! application does.
 
 mod relay;
+mod replication;
 mod roles;
 mod server;
 mod tables;
 
 pub use parallax_core::Route;
 pub use relay::TcpRelay;
+pub use replication::{PausedReplay, ReplicationPair};
 pub use roles::{APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE};
 pub use tables::provisioning_statements;
 
@@ -65,9 +67,17 @@ impl Provisioner {
     pub async fn provision(&self, server: &TestServer) -> TestDatabase {
         TestDatabase::create(server::address(server).await).await
     }
+
+    /// A clean database on a primary and its synchronous standby, both of
+    /// `server`'s image, found or started as [`Provisioner::provision`]'s
+    /// server is. One test on the host has the pair at a time: this waits
+    /// until whoever has it drops it.
+    pub async fn replicate(&self, server: &TestServer) -> ReplicationPair {
+        ReplicationPair::provision(server).await
+    }
 }
 
-/// One test's database on the shared server, reached through a writer's
+/// One test's database on a server other tests share, reached through a writer's
 /// endpoints and a reader's. One server answers both routes, and each session
 /// carries its route's [`TestDatabase::application_name`].
 #[derive(Debug)]
@@ -494,15 +504,8 @@ impl Drop for TestDatabase {
     fn drop(&mut self) {
         let address = self.address;
         let name = std::mem::take(&mut self.name);
-        let dropped = std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map(|runtime| runtime.block_on(server::drop_database(address, &name)))
-        })
-        .join();
-        if !matches!(dropped, Ok(Ok(()))) {
-            eprintln!("parallax-fixture-db: a test database could not be dropped");
-        }
+        server::finish_on_drop("a test database could not be dropped", async move {
+            server::drop_database(address, &name).await;
+        });
     }
 }

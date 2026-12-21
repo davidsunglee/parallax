@@ -94,6 +94,14 @@ for a database of its own, which is dropped when the value is, and takes its
 endpoint from that database rather than spelling one, as
 `just rust-check-database-access` holds.
 
+A proof that needs physical replication asks for a pair instead: a primary and
+the standby that streams from it, on two more servers found or started the same
+way. The primary's commits wait until the standby has applied them. A test may
+pause the standby's replay, which would hold up or mislead any other test on
+the pair, so one test on the host has it at a time and nextest schedules no
+second one meanwhile. Its test binaries are named `replication`, which is what
+that scheduling selects.
+
 ## Entrypoints
 
 - `just rust-test-<surface>` runs one surface; the provider surface is

@@ -1,5 +1,12 @@
+[test-groups]
+replication = { max-threads = 1 }
+
 [profile.dbfree]
 default-filter = 'not package(/^parallax-(fixture|test-.+)-db$/)'
 
 [profile.db]
 default-filter = 'package(/^parallax-(fixture|test-.+)-db$/)'
+
+[[profile.db.overrides]]
+filter = 'binary(replication)'
+test-group = 'replication'
