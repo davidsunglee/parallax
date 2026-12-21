@@ -3,10 +3,13 @@
 
 mod error;
 
+use std::any::Any;
+use std::fmt;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::dialect::Dialect;
@@ -14,8 +17,8 @@ use crate::temporal_read::TemporalBound;
 use crate::value::{NeutralType, Value};
 
 pub use error::{
-    AcquisitionError, AcquisitionReason, CellError, ConfigurationError, PortError, StartupError,
-    StartupPhase,
+    AcquisitionError, AcquisitionReason, AuthorizationError, CellError, ConfigurationError,
+    PortError, StartupError, StartupPhase,
 };
 
 /// The future of a port call.
@@ -48,6 +51,18 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// [`DatabasePort::login_identity`]. Binding it performs no I/O.
     fn login_source(&self) -> Arc<dyn ConnectionSource>;
 
+    /// The source of connections for work running under `authorization`.
+    /// Binding it performs no I/O.
+    ///
+    /// # Errors
+    ///
+    /// [`PortError::Authorization`] for an authorization this adapter did not
+    /// define.
+    fn principal_source(
+        &self,
+        authorization: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError>;
+
     /// One single-use lease on the connection key reservations run on: one
     /// at a time, opened when first needed, apart from the connections a
     /// [`ConnectionSource`] leases, and under the deployment's login.
@@ -71,6 +86,35 @@ pub trait DatabasePort: Send + Sync + 'static {
     fn close(&self);
 }
 
+/// What a principal may do at the database, in the terms of the adapter that
+/// defines it. Nothing else reads it, and it never prints its content.
+pub struct DatabaseAuthorization(Box<dyn Any + Send + Sync>);
+
+impl DatabaseAuthorization {
+    #[must_use]
+    pub fn new<T: Any + Send + Sync>(authorization: T) -> Self {
+        Self(Box::new(authorization))
+    }
+
+    /// The adapter's own value.
+    ///
+    /// # Errors
+    ///
+    /// The authorization unchanged, where it holds no `T`.
+    pub fn downcast<T: Any>(self) -> Result<T, Self> {
+        self.0
+            .downcast()
+            .map(|authorization| *authorization)
+            .map_err(Self)
+    }
+}
+
+impl fmt::Debug for DatabaseAuthorization {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("DatabaseAuthorization(..)")
+    }
+}
+
 /// The connections of one runtime, bound to the authority they run under. It
 /// holds no connection, and acquires none once its runtime has closed.
 pub trait ConnectionSource: Send + Sync {
@@ -79,9 +123,14 @@ pub trait ConnectionSource: Send + Sync {
     /// asked for, which only [`PortConnection::finish`] ends. Applying the
     /// mode acquires no snapshot.
     ///
-    /// The adapter's one acquisition budget bounds the wait, the connection
-    /// and the transaction's opening. An acquisition that fails, or whose
-    /// future is dropped, leaves nothing leased and no transaction open.
+    /// The source's authority holds from before the transaction opens until
+    /// the lease is released. An acquisition under an authorization the server
+    /// refuses fails as [`AcquisitionReason::AuthorizationFailed`].
+    ///
+    /// The adapter's one acquisition budget bounds the wait, the connection,
+    /// the authority's establishment and the transaction's opening. An
+    /// acquisition that fails, or whose future is dropped, leaves nothing
+    /// leased, no transaction open and no authority behind.
     fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>>;
 }
 
@@ -98,18 +147,21 @@ pub trait PortConnection: Send + Sync {
     /// Runs `statement`, whose answer is the affected-row count.
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64>;
 
-    /// Inspects the connection, disposes of it unless it can be reused, and
-    /// hands it back, reporting what that established. A transaction still
-    /// open leaves the connection suspect.
-    fn release(self: Box<Self>) -> Release;
+    /// Inspects the connection, withdraws a principal's authorization while
+    /// the connection can still be reused, disposes of it where it cannot or
+    /// where the withdrawal fails, and hands it back. A transaction still open
+    /// leaves the connection suspect. The work starts before this returns and
+    /// runs to its end whether or not the report is awaited.
+    fn release(self: Box<Self>) -> PendingRelease;
 
-    /// Ends the open transaction as `end` asks, then releases the connection.
-    /// The work starts before this returns and runs to completion whether or
-    /// not the future is polled, and the future completes only once the
-    /// connection is released. A connection with an abandoned statement is
-    /// disposed of without a transaction command, and its commit fails. A
-    /// failed transaction command disposes of the connection.
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release>;
+    /// Ends the open transaction as `end` asks, then releases the connection
+    /// as [`PortConnection::release`] does. The work starts before this
+    /// returns and runs to completion whether or not the future is polled. The
+    /// future answers once the transaction has ended and its release has
+    /// started, with that release's report. A connection with an abandoned
+    /// statement is disposed of without a transaction command, and its commit
+    /// fails. A failed transaction command disposes of the connection.
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease>;
 }
 
 /// A task of an adapter's async runtime, distinct from every other task that
@@ -285,14 +337,56 @@ pub enum Bind {
     JsonArray(Vec<Option<String>>),
 }
 
+/// The report of a release under way, which awaiting it answers. Dropping it
+/// discards the report and leaves the release running.
+pub struct PendingRelease(ReleaseProgress);
+
+enum ReleaseProgress {
+    Settled(ReleaseOutcome),
+    Running(Pin<Box<dyn Future<Output = ReleaseOutcome> + Send>>),
+}
+
+impl PendingRelease {
+    /// The report of a release already complete.
+    #[must_use]
+    pub fn settled(outcome: ReleaseOutcome) -> Self {
+        Self(ReleaseProgress::Settled(outcome))
+    }
+
+    /// The report `report` answers of a release that runs without it.
+    pub fn running(report: impl Future<Output = ReleaseOutcome> + Send + 'static) -> Self {
+        Self(ReleaseProgress::Running(Box::pin(report)))
+    }
+}
+
+impl Future for PendingRelease {
+    type Output = ReleaseOutcome;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<ReleaseOutcome> {
+        match &mut self.get_mut().0 {
+            ReleaseProgress::Settled(outcome) => Poll::Ready(*outcome),
+            ReleaseProgress::Running(report) => report.as_mut().poll(context),
+        }
+    }
+}
+
+impl fmt::Debug for PendingRelease {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PendingRelease(..)")
+    }
+}
+
 /// What releasing a connection established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Release {
+pub enum ReleaseOutcome {
     /// The handoff completed. Whether the pool keeps the connection is its
     /// own concern.
     Returned,
     /// The connection was disposed of before it was handed back.
     Invalidated(Invalidation),
+    /// Whether the connection was disposed of, or its place in the pool given
+    /// back, is not known.
+    ReleaseUnconfirmed,
 }
 
 /// Why a released connection could not be reused.
@@ -303,4 +397,6 @@ pub enum Invalidation {
     /// Execution left it in a state nothing may reuse, such as a statement
     /// abandoned while it ran.
     Suspect,
+    /// The principal's authorization could not be withdrawn from it.
+    AuthorizationRestoreFailed,
 }

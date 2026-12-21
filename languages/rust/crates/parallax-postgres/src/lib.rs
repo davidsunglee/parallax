@@ -7,12 +7,14 @@ mod codec;
 mod connection_source;
 mod endpoint;
 mod pool;
+mod role;
 
 use parallax_core::Dialect;
 
 pub use adapter::{PostgresAdapter, PostgresAdapterBuilder};
 pub use binding::{PostgresBinding, PostgresSequence, PostgresTable};
 pub use endpoint::PostgresEndpoint;
+pub use role::PostgresRole;
 
 /// The dialect this adapter's statements are spelled in, declared without a
 /// connection.

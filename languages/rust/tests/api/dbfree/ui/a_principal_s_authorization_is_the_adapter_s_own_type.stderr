@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `parallax_core::port::DatabaseAuthorization: From<&str>` is not satisfied
+ --> ui/a_principal_s_authorization_is_the_adapter_s_own_type.rs:9:37
+  |
+9 |     database.using_principal("ada", "reporting")
+  |              ---------------        ^^^^^^^^^^^ the trait `From<&str>` is not implemented for `parallax_core::port::DatabaseAuthorization`
+  |              |
+  |              required by a bound introduced by this call
+  |
+help: the trait `From<&str>` is not implemented for `parallax_core::port::DatabaseAuthorization`
+      but trait `From<PostgresRole>` is implemented for it
+ --> $WORKSPACE/crates/parallax-postgres/src/role.rs
+  |
+  | impl From<PostgresRole> for DatabaseAuthorization {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `PostgresRole`, found `&str`
+  = note: required for `&str` to implement `Into<parallax_core::port::DatabaseAuthorization>`
+note: required by a bound in `parallax::Database::using_principal`
+ --> $WORKSPACE/crates/parallax/src/database.rs
+  |
+  | impl Database {
+...
+  |     pub fn using_principal(
+...
+  |         authorization: impl Into<DatabaseAuthorization>,
+  |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Database::using_principal`

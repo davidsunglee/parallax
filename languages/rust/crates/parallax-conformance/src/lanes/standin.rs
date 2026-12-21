@@ -24,9 +24,9 @@ use parallax_yaml_json::to_json;
 use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
-    Bind, CellError, ConnectionSource, DatabaseAdapter, DatabasePort, Dialect, NativeCell,
-    PortConnection, PortError, PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId,
-    TemporalBound, TransactionEnd, TxnMode,
+    Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
+    Dialect, NativeCell, PendingRelease, PortConnection, PortError, PortFuture, ReleaseOutcome,
+    ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -189,6 +189,13 @@ impl DatabasePort for StandinPort {
         Arc::new(StandinSource(Arc::clone(&self.0)))
     }
 
+    fn principal_source(
+        &self,
+        _: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        Ok(self.login_source())
+    }
+
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async { Ok(StandinConnection::over(&self.0)) })
     }
@@ -246,12 +253,12 @@ impl PortConnection for StandinConnection {
         Box::pin(async move { Ok(u64::try_from(carried).unwrap_or(u64::MAX)) })
     }
 
-    fn release(self: Box<Self>) -> Release {
-        Release::Returned
+    fn release(self: Box<Self>) -> PendingRelease {
+        PendingRelease::settled(ReleaseOutcome::Returned)
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, Release> {
-        Box::pin(async { Ok(Release::Returned) })
+    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+        Box::pin(async { Ok(self.release()) })
     }
 }
 
@@ -379,6 +386,13 @@ impl DatabasePort for RefusingPort {
         Arc::new(RefusingSource)
     }
 
+    fn principal_source(
+        &self,
+        _: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        Ok(self.login_source())
+    }
+
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
     }
@@ -423,11 +437,11 @@ impl PortConnection for RefusingConnection {
         Box::pin(async { Err(Self::refused()) })
     }
 
-    fn release(self: Box<Self>) -> Release {
-        Release::Returned
+    fn release(self: Box<Self>) -> PendingRelease {
+        PendingRelease::settled(ReleaseOutcome::Returned)
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, Release> {
-        Box::pin(async { Ok(Release::Returned) })
+    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+        Box::pin(async { Ok(self.release()) })
     }
 }

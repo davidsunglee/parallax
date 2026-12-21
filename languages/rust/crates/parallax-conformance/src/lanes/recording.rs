@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    ConnectionSource, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release,
-    ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, Dialect,
+    PendingRelease, PortConnection, PortError, PortFuture, ResultSet, Statement, TaskId,
+    TransactionEnd, TxnMode,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -138,6 +139,15 @@ struct RecordingPort {
     ledger: Arc<Ledger>,
 }
 
+impl RecordingPort {
+    fn recorded(&self, source: Arc<dyn ConnectionSource>) -> Arc<dyn ConnectionSource> {
+        Arc::new(RecordingSource {
+            source,
+            ledger: Arc::clone(&self.ledger),
+        })
+    }
+}
+
 impl DatabasePort for RecordingPort {
     fn dialect(&self) -> &'static Dialect {
         self.port.dialect()
@@ -148,10 +158,16 @@ impl DatabasePort for RecordingPort {
     }
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        Arc::new(RecordingSource {
-            source: self.port.login_source(),
-            ledger: Arc::clone(&self.ledger),
-        })
+        self.recorded(self.port.login_source())
+    }
+
+    fn principal_source(
+        &self,
+        authorization: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        self.port
+            .principal_source(authorization)
+            .map(|source| self.recorded(source))
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
@@ -229,11 +245,11 @@ impl PortConnection for RecordingConnection {
         })
     }
 
-    fn release(self: Box<Self>) -> Release {
+    fn release(self: Box<Self>) -> PendingRelease {
         self.connection.release()
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release> {
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
         self.connection.finish(end)
     }
 }

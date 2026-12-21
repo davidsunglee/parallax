@@ -21,7 +21,9 @@ let database = Database::connect(adapter, model, binding).await?;
   root certificates.
 - The pool stays private. Set `max_size`, `min_size`, `max_waiting`,
   `max_lifetime` and `idle_timeout` on the endpoint, `acquire_timeout` on
-  the adapter builder.
+  the adapter builder. That one budget bounds an acquisition's wait,
+  connection, role and `BEGIN`, and then, measured afresh as the connection is
+  released, the reset of its [role](#identity-and-options).
 - `Database::connect` returns an inert `Connect` request that does nothing
   until awaited. Awaiting it prepares the root's
   [Model Selection](../../../core/spec/m-execution.md#model-editions) under a
@@ -98,7 +100,21 @@ db.with_isolation(IsolationLevel::Serializable)
 [Execution Scope](../../../core/spec/m-execution-authority.md#scope-creation-and-use).
 The root requires an explicit identity before reading or writing. The principal
 spelling is `database.using_principal(&user.id, PostgresRole::new(&user.db_role)?)?`,
-taking a subject and a role without an application trait.
+taking a subject and a role without an application trait. A
+[subject](../../../core/spec/m-execution-authority.md#principal-contract) that
+is empty or starts `db-login:`, a role name that is empty, `none` or longer
+than Postgres keeps whole, and another adapter's authorization are refused as
+`principal-invalid`, of kind `Usage`. A plain string as the role does not
+compile.
+
+Each transaction attempt and standalone read takes the role on the connection
+it leases, before `BEGIN`, and the connection resets it before other work has
+it. A result, a commit's included, is answered without waiting on the reset,
+which holds the connection's place in the pool until it ends. A connection
+whose reset fails or outlasts its bound is discarded. A role the server does
+not grant the login fails the work that would run as it with the kind
+`Unavailable` and the code `authorization-failed`, not transient, in a text
+that names no role. A key reservation always runs as the login.
 
 Both handles derive reusable values with `with_isolation`,
 `with_concurrency_preference` and `with_retry_policy`. For read routing

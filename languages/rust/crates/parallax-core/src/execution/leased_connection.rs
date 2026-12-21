@@ -15,14 +15,16 @@ impl LeasedConnection {
         self.0.as_ref()
     }
 
-    /// Hands the connection back. What its release established concerns the
+    /// Hands the connection back. What its release establishes concerns the
     /// pool alone, and no caller waits on it.
     pub(super) fn release(self) {
-        self.0.release();
+        drop(self.0.release());
     }
 
     /// Ends the open transaction as `end` asks and releases the connection,
     /// which starts now and completes whether or not the future is polled.
+    /// The future answers how the transaction ended, without waiting on the
+    /// release.
     pub(super) fn finish(
         self,
         end: TransactionEnd,

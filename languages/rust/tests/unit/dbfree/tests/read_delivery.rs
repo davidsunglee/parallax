@@ -12,12 +12,13 @@ use std::time::Duration;
 
 use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, CellError, ConnectionSource, DatabaseAdapter,
-    DatabasePort, Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error,
-    ErrorKind, FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType,
-    ObjectLocation, ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration,
-    ReadPlan, RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime,
-    ServingModel, StandaloneRead, Statement, StoredDataIssue, TaskId, TemporalBound,
-    TransactionEnd, TreePositionEntries, TxnMode, Value, form_model,
+    DatabaseAuthorization, DatabasePort, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
+    EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location, ModelSelection,
+    NativeCell, NeutralType, ObjectLocation, ObjectQuery, Path, PendingRelease, PortConnection,
+    PortError, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
+    ReleaseOutcome, ResultSet, ResultSetRow, RootOutcomes, Runtime, ServingModel, StandaloneRead,
+    Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd, TreePositionEntries,
+    TxnMode, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -237,11 +238,11 @@ impl PortConnection for Scripted {
         unreachable!("a read counts no rows")
     }
 
-    fn release(self: Box<Self>) -> Release {
-        Release::Returned
+    fn release(self: Box<Self>) -> PendingRelease {
+        PendingRelease::settled(ReleaseOutcome::Returned)
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, Release> {
+    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
         unreachable!("a read finishes no transaction")
     }
 }
@@ -291,6 +292,13 @@ impl DatabasePort for Scripted {
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
         Arc::new(self.clone())
+    }
+
+    fn principal_source(
+        &self,
+        _: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        unreachable!("these reads run under the login")
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {

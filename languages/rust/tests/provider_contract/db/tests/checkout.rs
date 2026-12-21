@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::{acquisition_reason, backend, database, open, open_within};
-use parallax_core::{AcquisitionReason, Release};
+use parallax_core::{AcquisitionReason, ReleaseOutcome};
 use tokio::time::{sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -12,7 +12,7 @@ async fn a_returned_connection_serves_the_next_lease() {
     let runtime = open(database.endpoint()).await.unwrap();
     let first = runtime.login_source().acquire(None).await.unwrap();
     let session = backend(first.as_ref()).await;
-    assert_eq!(first.release(), Release::Returned);
+    assert_eq!(first.release().await, ReleaseOutcome::Returned);
     let second = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(backend(second.as_ref()).await, session);
 }
@@ -30,10 +30,10 @@ async fn a_caller_beyond_capacity_waits_for_a_returned_lease() {
     };
     let returning = async {
         sleep(Duration::from_millis(200)).await;
-        first.release()
+        first.release().await
     };
     let (third, released) = tokio::join!(waiting, returning);
-    assert_eq!((released, third), (Release::Returned, held));
+    assert_eq!((released, third), (ReleaseOutcome::Returned, held));
     drop(second);
 }
 
@@ -105,7 +105,7 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
     let session = backend(held.as_ref()).await;
     let returning = async {
         sleep(Duration::from_millis(100)).await;
-        let released = held.release();
+        let released = held.release().await;
         // Blocks the one runtime thread, so the waiter is next polled with
         // its capacity granted and its budget spent.
         std::thread::sleep(Duration::from_millis(400));
@@ -115,7 +115,7 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
     let (late, released) = tokio::join!(source.acquire(None), returning);
     assert_eq!(
         (late.err().as_ref().and_then(acquisition_reason), released),
-        (Some(AcquisitionReason::Timeout), Release::Returned)
+        (Some(AcquisitionReason::Timeout), ReleaseOutcome::Returned)
     );
     let next = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(backend(next.as_ref()).await, session);
@@ -132,12 +132,12 @@ async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
         (
             refused.as_ref().and_then(acquisition_reason),
             refused.as_ref().map(ToString::to_string),
-            held.release()
+            held.release().await
         ),
         (
             Some(AcquisitionReason::Closed),
             Some("no connection was acquired: the runtime is closed".to_owned()),
-            Release::Returned
+            ReleaseOutcome::Returned
         )
     );
     common::eventually("every session closing", || async {

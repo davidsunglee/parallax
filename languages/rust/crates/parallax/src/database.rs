@@ -9,10 +9,11 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel,
-    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, ExecutionAuthority, FetchedGraph,
-    IsolationLevel, ModelSelection, Origin, ReadPlan, RetryPolicy, Runtime, StandaloneRead, TaskId,
-    Timestamp, TransactionError, TxnAttempt, TxnOptions, entity_named,
+    AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
+    DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
+    ExecutionAuthority, FetchedGraph, IsolationLevel, ModelSelection, Origin, ReadPlan,
+    RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt,
+    TxnOptions, entity_named,
 };
 
 use crate::Pending;
@@ -203,6 +204,33 @@ impl Database {
             root: self.0.clone(),
             authority: self.0.runtime.database_login_authority(),
         })
+    }
+
+    /// A scope whose work runs for `subject` as `authorization`, the role the
+    /// adapter's own type names, starting from this root's options. Every
+    /// transaction attempt and standalone read takes the role on the
+    /// connection it leases, and the connection gives it up before other work
+    /// has it. Deriving the scope acquires no connection.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error coded `principal-invalid` for an empty
+    /// subject, one that starts `db-login:`, and another adapter's
+    /// authorization. Work the server refuses the role for fails as
+    /// [`ErrorKind::Unavailable`], coded `authorization-failed`.
+    pub fn using_principal(
+        &self,
+        subject: &str,
+        authorization: impl Into<DatabaseAuthorization>,
+    ) -> Result<ScopedDatabase, Error> {
+        let authority = self
+            .0
+            .runtime
+            .principal_authority(subject, authorization.into())?;
+        Ok(ScopedDatabase(ExecutionScope {
+            root: self.0.clone(),
+            authority,
+        }))
     }
 
     /// This root with the isolation level its scopes' transactions begin at.

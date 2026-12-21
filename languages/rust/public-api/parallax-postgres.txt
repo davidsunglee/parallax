@@ -86,6 +86,28 @@ impl core::marker::Unpin for parallax_postgres::PostgresEndpoint
 impl core::marker::UnsafeUnpin for parallax_postgres::PostgresEndpoint
 impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresEndpoint
 impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresEndpoint
+pub struct parallax_postgres::PostgresRole(_)
+impl parallax_postgres::PostgresRole
+pub fn parallax_postgres::PostgresRole::new(&str) -> core::result::Result<Self, parallax_core::error::Error>
+impl core::clone::Clone for parallax_postgres::PostgresRole
+pub fn parallax_postgres::PostgresRole::clone(&self) -> Self
+impl core::cmp::Eq for parallax_postgres::PostgresRole
+impl core::cmp::PartialEq for parallax_postgres::PostgresRole
+pub fn parallax_postgres::PostgresRole::eq(&self, &Self) -> bool
+impl core::convert::From<parallax_postgres::PostgresRole> for parallax_core::port::DatabaseAuthorization
+pub fn parallax_core::port::DatabaseAuthorization::from(parallax_postgres::PostgresRole) -> Self
+impl core::fmt::Debug for parallax_postgres::PostgresRole
+pub fn parallax_postgres::PostgresRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for parallax_postgres::PostgresRole
+impl core::marker::Forget for parallax_postgres::PostgresRole
+impl core::marker::Freeze for parallax_postgres::PostgresRole
+impl core::marker::Move for parallax_postgres::PostgresRole
+impl core::marker::Send for parallax_postgres::PostgresRole
+impl core::marker::Sync for parallax_postgres::PostgresRole
+impl core::marker::Unpin for parallax_postgres::PostgresRole
+impl core::marker::UnsafeUnpin for parallax_postgres::PostgresRole
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresRole
+impl core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresRole
 pub struct parallax_postgres::PostgresSequence
 impl parallax_postgres::PostgresSequence
 pub fn parallax_postgres::PostgresSequence::name(self, impl core::convert::Into<alloc::string::String>) -> Self

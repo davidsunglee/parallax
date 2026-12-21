@@ -25,8 +25,8 @@ use crate::execution_authority::ExecutionAuthority;
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabasePort, IsolationLevel, NativeCell, PortConnection,
-    ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
+    AccessMode, DatabaseAdapter, DatabaseAuthorization, DatabasePort, IsolationLevel, NativeCell,
+    PortConnection, ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
@@ -222,6 +222,22 @@ impl<X> Runtime<X> {
     #[must_use]
     pub fn database_login_authority(&self) -> ExecutionAuthority {
         ExecutionAuthority::for_database_login(self.port.as_ref())
+    }
+
+    /// The authority of work that runs for `subject` under `authorization`,
+    /// captured without acquiring a connection.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error coded `principal-invalid` for an empty
+    /// subject, one that starts `db-login:`, and an authorization the adapter
+    /// did not define.
+    pub fn principal_authority(
+        &self,
+        subject: &str,
+        authorization: DatabaseAuthorization,
+    ) -> Result<ExecutionAuthority, Error> {
+        ExecutionAuthority::for_principal(self.port.as_ref(), subject, authorization)
     }
 
     /// The connection key reservations run on, under the deployment's login

@@ -206,7 +206,7 @@ pub(crate) enum Attempted<T, E> {
     /// What the invocation returns, as the attempt left it.
     Finished(Result<T, E>),
     /// A failure eligible to run again, once its attempt has rolled back and
-    /// released its connection.
+    /// started its connection's release.
     RetryCandidate(Failure<E>),
 }
 

@@ -9,7 +9,7 @@ use common::{
 };
 use parallax_core::{
     AccessMode, AcquisitionReason, Category, DatabasePort, Invalidation, IsolationLevel,
-    NeutralType, PortConnection, PortError, Release, TransactionEnd, TxnMode, Value,
+    NeutralType, PortConnection, PortError, ReleaseOutcome, TransactionEnd, TxnMode, Value,
 };
 use tokio::time::{sleep, timeout};
 
@@ -119,7 +119,7 @@ async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_r
     let source = runtime.login_source();
     let warm = source.acquire(None).await.unwrap();
     let session = backend(warm.as_ref()).await;
-    assert_eq!(warm.release(), Release::Returned);
+    assert_eq!(warm.release().await, ReleaseOutcome::Returned);
     let mut acquiring = source.acquire(Some(WRITABLE));
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the transaction's opening awaits the server");
@@ -175,8 +175,8 @@ async fn a_statement_in_a_transaction_may_outlast_the_acquisition_budget() {
     .await;
     assert_eq!(slept.unwrap(), [Value::String(String::new())]);
     assert_eq!(
-        lease.finish(TransactionEnd::Commit).await.unwrap(),
-        Release::Returned
+        lease.finish(TransactionEnd::Commit).await.unwrap().await,
+        ReleaseOutcome::Returned
     );
 }
 
@@ -186,8 +186,8 @@ async fn a_committed_transaction_persists_its_writes() {
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = transaction_with_note(runtime.as_ref()).await;
     assert_eq!(
-        lease.finish(TransactionEnd::Commit).await.unwrap(),
-        Release::Returned
+        lease.finish(TransactionEnd::Commit).await.unwrap().await,
+        ReleaseOutcome::Returned
     );
     assert_eq!(counted(&database, "select count(*) from notes").await, "1");
 }
@@ -198,8 +198,8 @@ async fn a_rolled_back_transaction_discards_its_writes() {
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = transaction_with_note(runtime.as_ref()).await;
     assert_eq!(
-        lease.finish(TransactionEnd::Rollback).await.unwrap(),
-        Release::Returned
+        lease.finish(TransactionEnd::Rollback).await.unwrap().await,
+        ReleaseOutcome::Returned
     );
     assert_eq!(counted(&database, "select count(*) from notes").await, "0");
 }
@@ -234,8 +234,8 @@ async fn a_read_only_transaction_refuses_a_write() {
         .unwrap_err();
     assert!(refused.to_string().contains("read-only"), "{refused}");
     assert_eq!(
-        lease.finish(TransactionEnd::Rollback).await.unwrap(),
-        Release::Returned
+        lease.finish(TransactionEnd::Rollback).await.unwrap().await,
+        ReleaseOutcome::Returned
     );
 }
 
@@ -307,8 +307,8 @@ async fn rolling_back_after_an_abandoned_statement_discards_the_connection() {
     .await;
     assert!(abandoned.is_err());
     assert_eq!(
-        lease.finish(TransactionEnd::Rollback).await.unwrap(),
-        Release::Invalidated(Invalidation::Suspect)
+        lease.finish(TransactionEnd::Rollback).await.unwrap().await,
+        ReleaseOutcome::Invalidated(Invalidation::Suspect)
     );
 }
 
@@ -321,7 +321,10 @@ async fn a_lease_released_inside_its_transaction_is_discarded() {
         .acquire(Some(WRITABLE))
         .await
         .unwrap();
-    assert_eq!(lease.release(), Release::Invalidated(Invalidation::Suspect));
+    assert_eq!(
+        lease.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Suspect)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -445,6 +445,7 @@ impl parallax::Database
 pub fn parallax::Database::connect<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, M, impl core::convert::Into<parallax_core::database_binding::Binding>) -> parallax::Connect<A, M>
 pub fn parallax::Database::connect_serving_model<A: parallax_core::port::DatabaseAdapter, M: parallax::RootModel>(A, &parallax::ServingModel<M>) -> parallax::Connect<A, M>
 pub fn parallax::Database::using_database_login(&self) -> parallax::ScopedDatabase
+pub fn parallax::Database::using_principal(&self, &str, impl core::convert::Into<parallax_core::port::DatabaseAuthorization>) -> core::result::Result<parallax::ScopedDatabase, parallax_core::error::Error>
 pub fn parallax::Database::with_concurrency_preference(&self, parallax_core::concurrency::Concurrency) -> Self
 pub fn parallax::Database::with_isolation(&self, parallax_core::port::IsolationLevel) -> Self
 pub fn parallax::Database::with_retry_policy(&self, parallax_core::auto_retry::RetryPolicy) -> Self

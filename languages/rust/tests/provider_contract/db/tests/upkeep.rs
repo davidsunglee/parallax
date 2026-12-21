@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Counted, acquisition_reason, backend, database, eventually, open};
-use parallax_core::{AcquisitionReason, Release};
+use parallax_core::{AcquisitionReason, ReleaseOutcome};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn upkeep_opens_the_minimum() {
@@ -75,7 +75,7 @@ async fn a_session_ended_while_idle_is_replaced_at_acquisition() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let replacement = runtime.login_source().acquire(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, ended);
-    assert_eq!(replacement.release(), Release::Returned);
+    assert_eq!(replacement.release().await, ReleaseOutcome::Returned);
 }
 
 #[tokio::test(flavor = "multi_thread")]
