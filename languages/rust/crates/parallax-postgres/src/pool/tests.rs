@@ -3,6 +3,7 @@ use std::iter;
 use parallax_core::AcquisitionReason;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 use tokio_postgres::config::SslMode;
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, Config, NoTls};
 
 use super::{ends_session, refusal_reason};
@@ -18,11 +19,27 @@ pub(super) fn ready() -> Vec<u8> {
     message(b'Z', b"I")
 }
 
+/// The server's answer to a preparation of a statement with one `parameter`.
+pub(super) fn prepared(parameter: &Type) -> Vec<u8> {
+    let described = [&1_u16.to_be_bytes()[..], &parameter.oid().to_be_bytes()].concat();
+    [
+        message(b'1', &[]),
+        message(b't', &described),
+        message(b'n', &[]),
+        ready(),
+    ]
+    .concat()
+}
+
 /// The server's report of a failure whose severity reads `localized` in its
 /// own language and `severity` in every one.
 pub(super) fn failure(localized: &str, severity: &str) -> Vec<u8> {
-    let fields = format!("S{localized}\0V{severity}\0CXX000\0Mscripted\0\0");
-    message(b'E', fields.as_bytes())
+    reported(&format!("S{localized}\0V{severity}\0CXX000\0"))
+}
+
+/// The server's report of a failure with these fields.
+pub(super) fn reported(fields: &str) -> Vec<u8> {
+    message(b'E', format!("{fields}Mscripted\0\0").as_bytes())
 }
 
 /// A client of a server that answers each request with the next of `answers`,

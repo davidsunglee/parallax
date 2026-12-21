@@ -1,6 +1,7 @@
 //! The one path every prepared statement takes to the server, alone or in a
 //! pipeline.
 
+use std::collections::{HashMap, HashSet};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::slice;
@@ -11,7 +12,7 @@ use parallax_core::{PortError, ResultSet, Statement};
 use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
 
-use super::PostgresConnection;
+use super::{PostgresConnection, ends_session};
 use crate::codec::{Parameter, Rows, driver_sql, refuses_bind};
 
 /// What a prepared statement answers: its rows, or the count of rows it
@@ -46,7 +47,7 @@ impl Answer for u64 {
 }
 
 /// What became of the work at one position of a pipeline.
-enum Pipelined<T> {
+pub(super) enum Pipelined<T> {
     /// The work ended in any other way. A failure without the server's report
     /// leaves open what the server did of it.
     Answered(Result<T, tokio_postgres::Error>),
@@ -62,6 +63,15 @@ impl<T> Pipelined<T> {
         }
     }
 
+    /// Whether nothing after this position may start where order matters: its
+    /// bind was refused, or it found the session over.
+    fn stops_an_order(&self) -> bool {
+        match self {
+            Self::Answered(outcome) => outcome.as_ref().is_err_and(ends_session),
+            Self::FailedAtStart(_) => true,
+        }
+    }
+
     fn outcome(self) -> Result<T, tokio_postgres::Error> {
         match self {
             Self::Answered(outcome) => outcome,
@@ -70,11 +80,23 @@ impl<T> Pipelined<T> {
     }
 }
 
+/// Which positions of a pipeline start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Schedule {
+    /// Every one, whatever another met.
+    Independent,
+    /// Each until one is known, as it starts, to stop those after it.
+    Ordered,
+}
+
 /// What becomes of each of `work`, all polled in order at every poll until the
-/// last has ended, whatever another met. The driver sends a request as it is
-/// first polled, so those that need no answer first go out together and in
-/// order.
-async fn pipelined<T, F>(work: impl IntoIterator<Item = F>) -> Vec<Pipelined<T>>
+/// last that `schedule` started has ended, and `None` of any it did not start.
+/// The driver sends a request as it is first polled, so those that need no
+/// answer first go out together and in order.
+pub(super) async fn pipelined<T, F>(
+    schedule: Schedule,
+    work: impl IntoIterator<Item = F>,
+) -> Vec<Option<Pipelined<T>>>
 where
     F: Future<Output = Result<T, tokio_postgres::Error>>,
 {
@@ -83,15 +105,23 @@ where
         .map(|future| Some(Box::pin(future)))
         .collect();
     let mut ended: Vec<Option<Pipelined<T>>> = pending.iter().map(|_| None).collect();
+    // The first poll starts every position that ever starts.
+    let mut starting = true;
     poll_fn(|context| {
+        let mut stopped = false;
         for (slot, end) in pending.iter_mut().zip(&mut ended) {
-            if let Some(future) = slot
+            if stopped {
+                *slot = None;
+            } else if let Some(future) = slot
                 && let Poll::Ready(outcome) = future.as_mut().poll(context)
             {
-                *end = Some(Pipelined::of(outcome));
+                let outcome = Pipelined::of(outcome);
+                stopped = starting && schedule == Schedule::Ordered && outcome.stops_an_order();
+                *end = Some(outcome);
                 *slot = None;
             }
         }
+        starting = false;
         if pending.iter().all(Option::is_none) {
             Poll::Ready(())
         } else {
@@ -100,9 +130,6 @@ where
     })
     .await;
     ended
-        .into_iter()
-        .map(|end| end.unwrap_or_else(|| unreachable!()))
-        .collect()
 }
 
 /// A statement's binds in the driver's form.
@@ -136,13 +163,37 @@ impl PostgresConnection {
         Ok(prepared.insert(Arc::clone(sql), statement))
     }
 
+    /// What `statement` answers, executed as `prepared`.
+    async fn executed<A: Answer>(
+        &self,
+        prepared: &tokio_postgres::Statement,
+        statement: &Statement,
+    ) -> Result<A, tokio_postgres::Error> {
+        let parameters = Parameters::of(statement);
+        A::of(self.client(), prepared, &parameters.as_driver()).await
+    }
+
     async fn prepared_and_executed<A: Answer>(
         &self,
         statement: &Statement,
     ) -> Result<A, tokio_postgres::Error> {
         let prepared = self.prepared(statement.sql()).await?;
-        let parameters = Parameters::of(statement);
-        A::of(self.client(), &prepared, &parameters.as_driver()).await
+        self.executed(&prepared, statement).await
+    }
+
+    /// What each of `positions`, which all started, answered.
+    ///
+    /// # Errors
+    ///
+    /// The first failure in their order, once every one is reported, because a
+    /// later one may have ended the session.
+    fn answers<T>(&self, positions: Vec<Option<Pipelined<T>>>) -> Result<Vec<T>, PortError> {
+        let answers: Vec<_> = positions
+            .into_iter()
+            .map(|position| position.unwrap_or_else(|| unreachable!()))
+            .map(|position| self.reported(position.outcome()))
+            .collect();
+        answers.into_iter().collect()
     }
 
     /// What each of `statements` answers, in order, each prepared and executed
@@ -158,14 +209,39 @@ impl PostgresConnection {
         let work = statements
             .iter()
             .map(|statement| self.prepared_and_executed(statement));
-        let positions = self.in_flight(pipelined(work)).await;
-        // Each is reported before the first failure is taken, because a later
-        // one may have ended the session.
-        let answers: Vec<_> = positions
-            .into_iter()
-            .map(|position| self.reported(position.outcome()))
-            .collect();
-        answers.into_iter().collect()
+        let positions = self.in_flight(pipelined(Schedule::Independent, work)).await;
+        self.answers(positions)
+    }
+
+    /// What became of each of `statements`, executed in the order given, and
+    /// `None` of any that never started. Each distinct text is prepared before
+    /// the first executes, so no statement already prepared overtakes one that
+    /// was not, and stays prepared until the last has ended, however few the
+    /// connection keeps.
+    ///
+    /// # Errors
+    ///
+    /// The first preparation to fail, in which case none was executed.
+    pub(super) async fn execute_in_order<A: Answer>(
+        &self,
+        statements: &[Statement],
+    ) -> Result<Vec<Option<Pipelined<A>>>, PortError> {
+        self.in_flight(async {
+            let mut met = HashSet::new();
+            let distinct: Vec<&Arc<str>> = statements
+                .iter()
+                .map(Statement::sql)
+                .filter(|sql| met.insert(*sql))
+                .collect();
+            let preparing = distinct.iter().map(|sql| self.prepared(sql));
+            let handles = self.answers(pipelined(Schedule::Independent, preparing).await)?;
+            let prepared: HashMap<_, _> = distinct.into_iter().zip(handles).collect();
+            let executing = statements
+                .iter()
+                .map(|statement| self.executed(&prepared[statement.sql()], statement));
+            Ok(pipelined(Schedule::Ordered, executing).await)
+        })
+        .await
     }
 
     /// What `statement` answers alone.
