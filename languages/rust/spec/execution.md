@@ -90,6 +90,13 @@ let database = Database::connect(adapter, model, binding).await?;
   another login, fails it as a writer that is not ready does, with the kind
   `Unavailable` and the code `database-not-ready`, in a text that names the
   route. A scope's [`ReadPolicy`](#identity-and-options) picks the route.
+  The reader's share of a
+  [preferred acquisition](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
+  is the first half of `acquire_timeout`, and the writer has what remains of
+  the whole. A dial left unanswered spends that half and fails the acquisition
+  as a timeout. A `connect_timeout` in the reader's connection string, shorter
+  than the half, has an address that accepts no connection count as
+  unavailable instead.
 - While a route is proved, an endpoint whose `min_size` is above zero retries
   a refused credential or a connection the server would not prepare until the
   budget is spent, and then reports the last refusal. An endpoint with
@@ -135,8 +142,8 @@ a policy that requests a reader the adapter does not have is refused as
 `read-route-undeclared`. `ReadPolicy` names `WriterOnly`, `ReaderOnly` and
 `ReaderPreferred`. `read_only` under `ReaderOnly` at an isolation level the
 reader cannot begin, `Serializable` on Postgres, is refused as
-`reader-isolation-unsupported` before a connection is taken. Both are of kind
-`Usage`.
+`reader-isolation-unsupported` before a connection is taken, and under
+`ReaderPreferred` runs on the writer. Both refusals are of kind `Usage`.
 `IsolationLevel` names `ReadCommitted`, `RepeatableRead` and `Serializable`.
 `Concurrency` names `Locking` and `Optimistic`, a [preference per transaction](../../../core/spec/m-concurrency.md#strategy-derivation).
 `tx.options()` exposes the [resolved](../../../core/spec/m-execution.md#option-resolution)

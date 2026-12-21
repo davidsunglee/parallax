@@ -19,7 +19,7 @@ use parallax_core::{
     TxnMode,
 };
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout_at};
 use tokio_postgres::tls::NoTlsStream;
@@ -126,10 +126,12 @@ impl DialFailure {
     }
 
     /// The driver's refusal, with the reason its SQLSTATE gives, or, where
-    /// the server sent none, whether a socket was reached.
+    /// the server sent none, whether a server was reached. An address that
+    /// accepts a connection and closes it unanswered has no server behind it.
     fn refused(error: &tokio_postgres::Error) -> Self {
         let sqlstate = error.as_db_error().map(|db| db.code().code());
-        let unreached = error.source().is_some_and(<dyn Error>::is::<io::Error>);
+        let unreached =
+            error.is_closed() || error.source().is_some_and(<dyn Error>::is::<io::Error>);
         Self {
             reason: refusal_reason(sqlstate, unreached),
             cause: Arc::new(DriverReport::of(error)),
@@ -180,7 +182,8 @@ struct State {
     idle: Vec<Idle>,
     /// Every connection the pool holds, leased, idle or being established.
     managed: usize,
-    /// The latest establishment failure, cleared by the next success.
+    /// The latest establishment failure, cleared by the next connection
+    /// handed over.
     last_dial: Option<DialFailure>,
     closed: bool,
 }
@@ -197,11 +200,17 @@ pub(crate) struct Pool {
     /// One permit per connection a caller may hold or establish.
     permits: Arc<Semaphore>,
     waiting: AtomicUsize,
+    /// The one place to try the pool in an outage while others move on.
+    probing: Semaphore,
     state: Mutex<State>,
 }
 
 fn closed() -> AcquisitionError {
     AcquisitionError::new(AcquisitionReason::Closed, None)
+}
+
+fn timed_out() -> AcquisitionError {
+    AcquisitionError::new(AcquisitionReason::Timeout, None)
 }
 
 /// The pause after the first refused connection while a pool is proved.
@@ -237,12 +246,17 @@ impl Pool {
             prepared_statements,
             permits: Arc::new(Semaphore::new(options.max_size)),
             waiting: AtomicUsize::new(0),
+            probing: Semaphore::new(1),
             state: Mutex::default(),
         }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    pub(crate) fn acquire_timeout(&self) -> Duration {
+        self.acquire_timeout
     }
 
     pub(crate) fn deadline(&self) -> Instant {
@@ -295,14 +309,42 @@ impl Pool {
         Ok(lease)
     }
 
-    /// Refuses a lease whose setup ran after its admission where the pool
-    /// closed meanwhile.
-    fn require_open(&self) -> Result<(), PortError> {
+    /// Whether a connection in hand may serve: not once the pool has closed,
+    /// nor past `deadline`, whatever the pool's latest dial met.
+    fn admission(&self, deadline: Instant) -> Result<(), AcquisitionError> {
         if self.state().closed {
-            Err(PortError::Acquisition(closed()))
+            Err(closed())
+        } else if Instant::now() >= deadline {
+            Err(timed_out())
         } else {
             Ok(())
         }
+    }
+
+    /// Leave to try a pool whose latest dial reached no server and that holds
+    /// no idle connection to serve with regardless: a permit for one caller at
+    /// a time, and that outage for every other. A pool in no such outage asks
+    /// for no permit.
+    pub(crate) fn probe_outage(&self) -> Result<Option<SemaphorePermit<'_>>, AcquisitionError> {
+        self.outage()
+            .map(|outage| self.probing.try_acquire().map_err(|_| outage.into()))
+            .transpose()
+    }
+
+    fn outage(&self) -> Option<DialFailure> {
+        let state = self.state();
+        let max_lifetime = self.options.max_lifetime;
+        state
+            .last_dial
+            .as_ref()
+            .filter(|failure| failure.reason == AcquisitionReason::Unavailable)
+            .filter(|_| {
+                !state
+                    .idle
+                    .iter()
+                    .any(|idle| idle.physical.reusable(max_lifetime))
+            })
+            .cloned()
     }
 
     /// A lease set up by `deadline`, which bounds no statement after: under
@@ -316,15 +358,15 @@ impl Pool {
         transaction: Option<TxnMode>,
     ) -> Result<Lease, RouteFailure> {
         let mut lease = self.acquire_until(deadline).await?;
-        match lease.set_up(set_role, transaction).await {
+        match lease.set_up(deadline, set_role, transaction).await {
             Ok(()) => {
                 lease.deadline = None;
                 Ok(lease)
             }
-            Err(error) => {
-                let release = Some(lease.abandon_setup());
-                Err(RouteFailure { error, release })
-            }
+            Err(failure) => Err(RouteFailure {
+                release: Some(lease.abandon_setup()),
+                ..failure
+            }),
         }
     }
 
@@ -346,7 +388,7 @@ impl Pool {
         lease
             .command(&format!("set statement_timeout = {milliseconds}"))
             .await?;
-        self.require_open()?;
+        self.admission(deadline).map_err(PortError::Acquisition)?;
         Ok(lease)
     }
 
@@ -370,18 +412,13 @@ impl Pool {
         permit: OwnedSemaphorePermit,
         deadline: Instant,
     ) -> Result<Lease, RouteFailure> {
-        let refusal = if self.state().closed {
-            Some(closed())
-        } else {
-            (Instant::now() >= deadline).then(|| self.expired())
-        };
-        match refusal {
-            None => Ok(Lease::new(Checkout {
+        match self.admission(deadline) {
+            Ok(()) => Ok(Lease::new(Checkout {
                 pool: Arc::clone(self),
                 physical: Some(physical),
                 _permit: permit,
             })),
-            Some(refusal) => {
+            Err(refusal) => {
                 self.give_back(physical);
                 Err(RouteFailure {
                     release: Some(ReleaseOutcome::Returned),
@@ -408,16 +445,17 @@ impl Pool {
     /// A spent budget reports the latest establishment failure still on
     /// record, and a timeout when there is none.
     fn expired(&self) -> AcquisitionError {
-        self.state().last_dial.clone().map_or_else(
-            || AcquisitionError::new(AcquisitionReason::Timeout, None),
-            AcquisitionError::from,
-        )
+        self.state()
+            .last_dial
+            .clone()
+            .map_or_else(timed_out, AcquisitionError::from)
     }
 
     /// The most recently returned idle connection that can still be reused,
     /// closing the newer ones that cannot, or, when there is none, a
     /// reservation for a new one, counted under the same lock so that upkeep
-    /// cannot count the same room.
+    /// cannot count the same room. One that can be reused takes the latest
+    /// dial failure off the record.
     fn take_idle_or_reserve(&self) -> Result<Physical, Reservation<'_>> {
         let mut state = self.state();
         let max_lifetime = self.options.max_lifetime;
@@ -427,16 +465,16 @@ impl Pool {
             .rposition(|idle| idle.physical.reusable(max_lifetime));
         let discarded = state.idle.split_off(reusable.map_or(0, |index| index + 1));
         state.managed -= discarded.len();
-        reusable
-            .and(state.idle.pop())
-            .map(|idle| idle.physical)
-            .ok_or_else(|| {
-                state.managed += 1;
-                Reservation {
-                    pool: self,
-                    kept: false,
-                }
+        if let Some(idle) = reusable.and(state.idle.pop()) {
+            state.last_dial = None;
+            Ok(idle.physical)
+        } else {
+            state.managed += 1;
+            Err(Reservation {
+                pool: self,
+                kept: false,
             })
+        }
     }
 
     async fn establish(
@@ -823,6 +861,20 @@ impl Drop for Stopping {
     }
 }
 
+/// A set-up command that failed with `error`, which is the `first` the lease
+/// sent or a later one.
+fn failed_command(error: PortError, first: bool) -> RouteFailure {
+    let lost = matches!(
+        &error,
+        PortError::Acquisition(refused) if refused.reason() == AcquisitionReason::Unavailable
+    );
+    RouteFailure {
+        error,
+        release: None,
+        lost_unused: first && lost,
+    }
+}
+
 /// A failure the server did not report: the port's own refusal, classified
 /// like any message without a code.
 fn unreported(message: &str) -> PortError {
@@ -892,19 +944,24 @@ impl Lease {
 
     /// Puts the session under the role `set_role` takes, where it is given,
     /// then inside a transaction in `transaction`'s mode, where one is asked
-    /// for, refusing one whose pool closed meanwhile.
+    /// for, refusing one whose pool closed or whose `deadline` passed
+    /// meanwhile. The failure states no release, since the lease still holds
+    /// its connection.
     async fn set_up(
         &mut self,
+        deadline: Instant,
         set_role: Option<&str>,
         transaction: Option<TxnMode>,
-    ) -> Result<(), PortError> {
+    ) -> Result<(), RouteFailure> {
         if let Some(set_role) = set_role {
-            self.set_role(set_role).await?;
+            let taken = self.set_role(set_role).await;
+            taken.map_err(|error| failed_command(error, true))?;
         }
         if let Some(mode) = transaction {
-            self.begin(mode).await?;
+            let opened = self.begin(mode).await;
+            opened.map_err(|error| failed_command(error, set_role.is_none()))?;
         }
-        self.checkout().pool.require_open()
+        Ok(self.checkout().pool.admission(deadline)?)
     }
 
     /// Releases a lease whose setup failed, completing before this returns. A
@@ -941,7 +998,8 @@ impl Lease {
     }
 
     /// Opens a transaction in `mode`. One the server opened is on record even
-    /// where its answer came past the lease's deadline.
+    /// where its answer came past the lease's deadline. A session lost instead
+    /// leaves the acquisition without a connection.
     async fn begin(&self, mode: TxnMode) -> Result<(), PortError> {
         let isolation = match mode.isolation {
             IsolationLevel::ReadCommitted => "read committed",
@@ -959,6 +1017,13 @@ impl Lease {
             Ok(())
         })
         .await
+        .map_err(|error| match error {
+            PortError::Database(lost) if self.ended.load(Ordering::SeqCst) => {
+                let reason = AcquisitionReason::Unavailable;
+                PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(lost))))
+            }
+            refused => refused,
+        })
     }
 
     /// What `execution` answers, which on a bounded lease must answer by
@@ -975,12 +1040,7 @@ impl Lease {
         };
         let answered = answered_by(deadline, execution);
         let answered = self.checkout().pool.on_runtime(answered).await;
-        answered.unwrap_or_else(|| {
-            Err(PortError::Acquisition(AcquisitionError::new(
-                AcquisitionReason::Timeout,
-                None,
-            )))
-        })
+        answered.unwrap_or_else(|| Err(PortError::Acquisition(timed_out())))
     }
 
     /// Ends the open transaction as `end` asks and starts the connection's

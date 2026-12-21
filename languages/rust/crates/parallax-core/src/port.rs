@@ -22,8 +22,8 @@ pub use error::{
     PortError, RouteFailure, StartupError, StartupPhase,
 };
 pub use route_selection::{
-    DeclaredRoutes, FailedAcquisition, ReadPolicy, Route, RouteCapabilities, RouteSelection,
-    RoutedConnection, acquire_routed,
+    DeclaredRoutes, FailedAcquisition, FallbackReason, ReadPolicy, Route, RouteCapabilities,
+    RouteSelection, RouteStep, RoutedConnection, acquire_routed,
 };
 
 /// The future of a port call.
@@ -132,18 +132,21 @@ impl fmt::Debug for DatabaseAuthorization {
 /// The connections of one runtime, bound to the authority they run under. It
 /// holds no connection, and acquires none once its runtime has closed.
 pub trait ConnectionSource: Send + Sync {
-    /// One single-use lease on a connection of the route `policy` requests,
-    /// which the runtime declares, with a transaction open on it in
+    /// One single-use lease on a connection of a route `policy` requests,
+    /// each of which the runtime declares, with a transaction open on it in
     /// `transaction`'s access mode and at its isolation level where one is
     /// asked for, which only [`PortConnection::finish`] ends. Applying the
-    /// mode acquires no snapshot.
+    /// mode acquires no snapshot. [`acquire_routed`] says which route serves
+    /// it.
     ///
     /// The source's authority holds from before the transaction opens until
     /// the lease is released. An acquisition under an authorization the server
     /// refuses fails as [`AcquisitionReason::AuthorizationFailed`].
     ///
     /// The adapter's one acquisition budget bounds the wait, the connection,
-    /// the authority's establishment and the transaction's opening. An
+    /// the authority's establishment and the transaction's opening, on every
+    /// route tried. While a preferred reader is known to be unavailable, one
+    /// acquisition at a time tries it and the others move on at once. An
     /// acquisition that fails, or whose future is dropped, leaves nothing
     /// leased, no transaction open and no authority behind; a failure reports
     /// its route and what releasing the connection it had taken established.

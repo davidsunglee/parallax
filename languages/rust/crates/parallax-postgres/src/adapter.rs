@@ -63,8 +63,11 @@ impl PostgresAdapterBuilder {
     /// The one budget an acquisition spends on waiting, on the credential, on
     /// connecting, on taking its principal's role and on beginning its
     /// transaction, and that readiness spends when the adapter opens; 15
-    /// seconds by default. It bounds the reset of that role too, measured
-    /// afresh as the connection is released, which no result waits on.
+    /// seconds by default. Under
+    /// [`ReaderPreferred`](parallax_core::ReadPolicy::ReaderPreferred) the
+    /// reader has its first half. It bounds the reset of that role too,
+    /// measured afresh as the connection is released, which no result waits
+    /// on.
     #[must_use]
     pub fn acquire_timeout(self, acquire_timeout: Duration) -> Self {
         Self {
@@ -150,7 +153,14 @@ async fn readiness(
             _ => Ok(login),
         });
     let release = Some(Box::new(lease).release().await);
-    proved.map_err(|error| (StartupPhase::Probe, RouteFailure { error, release }))
+    proved.map_err(|error| {
+        let failure = RouteFailure {
+            error,
+            release,
+            lost_unused: false,
+        };
+        (StartupPhase::Probe, failure)
+    })
 }
 
 /// What a hot standby begins; it refuses Serializable.
@@ -230,6 +240,11 @@ impl Pools {
             .into_iter()
             .chain(&self.reader)
             .for_each(act);
+    }
+
+    /// The budget of one acquisition, which every pool shares.
+    pub(crate) fn acquire_timeout(&self) -> Duration {
+        self.writer.acquire_timeout()
     }
 
     /// The pool that serves `route`, which the runtime declares.

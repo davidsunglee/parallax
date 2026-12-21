@@ -60,6 +60,7 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         RouteFailure {
             error: cause,
             release: Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
+            lost_unused: false,
         },
     );
     let error = PortError::Startup(startup.clone());

@@ -188,6 +188,19 @@ impl TestDatabase {
         self.application_endpoint_at(relay.address, Route::Writer)
     }
 
+    /// The reader's endpoint for [`APPLICATION_LOGIN`], reached through
+    /// `relay` and authenticating with `credentials`.
+    #[must_use]
+    pub fn application_reader_endpoint_through(
+        &self,
+        relay: &TcpRelay,
+        credentials: impl Into<Credentials>,
+    ) -> PostgresEndpoint {
+        let conninfo =
+            self.conninfo_at(relay.address, Route::Reader, APPLICATION_LOGIN, &self.name);
+        PostgresEndpoint::new(conninfo, credentials)
+    }
+
     fn application_endpoint_at(&self, address: SocketAddr, route: Route) -> PostgresEndpoint {
         PostgresEndpoint::new(
             self.conninfo_at(address, route, APPLICATION_LOGIN, &self.name),

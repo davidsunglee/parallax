@@ -18,8 +18,8 @@ use parallax_core::{
     ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelSelection, NativeFailure,
     NeutralType, ObjectQuery, PendingRelease, PortConnection, PortError, PortFuture, Predicate,
     PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReleaseOutcome, ResultSet, RetryPolicy, Route,
-    RouteCapabilities, RouteFailure, Runtime, ServingModel, Statement, TaskId, TransactionEnd,
-    TransactionError, TxnAttempt, TxnMode, TxnOptions, acquire_routed, form_model,
+    RouteCapabilities, RouteFailure, Runtime, ServingModel, StandaloneRead, Statement, TaskId,
+    TransactionEnd, TransactionError, TxnAttempt, TxnMode, TxnOptions, acquire_routed, form_model,
 };
 
 /// A failure a scripted step answers with.
@@ -29,6 +29,8 @@ enum Fault {
     Sqlstate(&'static str),
     /// No connection could be had in time.
     Starved,
+    /// No server answered.
+    Unreached,
 }
 
 impl Fault {
@@ -46,6 +48,9 @@ impl Fault {
             )),
             Self::Starved => {
                 PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Timeout, None))
+            }
+            Self::Unreached => {
+                PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
             }
         }
     }
@@ -183,13 +188,18 @@ impl ScriptedSource {
 
 impl ConnectionSource for ScriptedSource {
     fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, async move |route| {
-            self.acquired(route, transaction)
-                .map_err(|error| RouteFailure {
-                    error,
-                    release: None,
-                })
-        }))
+        Box::pin(acquire_routed(
+            policy,
+            Duration::MAX,
+            move |step| async move {
+                self.acquired(step.route, transaction)
+                    .map_err(|error| RouteFailure {
+                        error,
+                        release: None,
+                        lost_unused: false,
+                    })
+            },
+        ))
     }
 }
 
@@ -310,14 +320,24 @@ fn retrying(max_retries: u32) -> TxnOptions {
     TxnOptions::default().with_retry_policy(RetryPolicy::new(max_retries))
 }
 
-/// Runs a transaction whose closure returns `Ok`, answering how many times
-/// it ran and what the transaction returned.
+/// Runs a transaction whose closure returns `Ok` under the root's default
+/// policy, answering how many times it ran and what the transaction returned.
 fn committing(
     runtime: &Runtime<()>,
     access: AccessMode,
     options: &TxnOptions,
 ) -> (usize, Result<(), Error>) {
     let policy = runtime.declared_routes().default_read_policy();
+    committing_under(policy, runtime, access, options)
+}
+
+/// As [`committing`], under `policy`.
+fn committing_under(
+    policy: ReadPolicy,
+    runtime: &Runtime<()>,
+    access: AccessMode,
+    options: &TxnOptions,
+) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
     let outcome = run(runtime.run_txn(
         &runtime.database_login_authority(),
@@ -479,13 +499,88 @@ fn every_attempt_of_a_transaction_acquires_from_the_route_its_access_mode_reques
         let (runs, outcome) = committing(&runtime(&script), access, &retrying(3));
         outcome.unwrap();
         assert_eq!(runs, 2);
-        let acquisitions: Vec<_> = script
-            .log()
-            .into_iter()
-            .filter(|event| event.starts_with("acquire"))
-            .collect();
-        assert_eq!(acquisitions, [acquired; 2], "{access:?}");
+        assert_eq!(acquisitions(&script), [acquired; 2], "{access:?}");
     }
+}
+
+/// The acquisitions `script` saw, in order.
+fn acquisitions(script: &Script) -> Vec<String> {
+    let mut log = script.log();
+    log.retain(|event| event.starts_with("acquire"));
+    log
+}
+
+#[test]
+fn a_transaction_that_moved_to_the_writer_retries_there() {
+    let script = Arc::new(reading_at(&[IsolationLevel::ReadCommitted]));
+    script.acquire.lock().unwrap().push_back(Fault::Unreached);
+    script.finish.lock().unwrap().extend([
+        Some(Fault::Sqlstate("40001")),
+        Some(Fault::Sqlstate("40001")),
+    ]);
+    let runtime = runtime(&script);
+    let preferred = ReadPolicy::ReaderPreferred;
+    let (runs, outcome) = committing_under(preferred, &runtime, AccessMode::ReadOnly, &retrying(3));
+    outcome.unwrap();
+    assert_eq!(runs, 3);
+    assert_eq!(
+        acquisitions(&script),
+        ["acquire from the reader", "acquire", "acquire", "acquire"]
+    );
+    let (_, next) = committing_under(preferred, &runtime, AccessMode::ReadOnly, &retrying(3));
+    next.unwrap();
+    assert_eq!(
+        acquisitions(&script).last().unwrap(),
+        "acquire from the reader",
+        "another transaction asks the reader again"
+    );
+}
+
+#[test]
+fn a_read_that_moved_to_a_writer_that_failed_it_asks_no_reader_again() {
+    let script = Arc::new(reading_at(&[IsolationLevel::ReadCommitted]));
+    script
+        .acquire
+        .lock()
+        .unwrap()
+        .extend([Fault::Unreached, Fault::Starved, Fault::Starved]);
+    let runtime = Arc::new(runtime(&script));
+    let plan = ReadPlan::new(
+        runtime.adopt().model().entity(&WALLET).unwrap(),
+        ObjectQuery::filtered(Predicate::Constant(true)),
+    )
+    .unwrap();
+    let authority = runtime.database_login_authority();
+    let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::ReaderPreferred);
+    for _ in 0..2 {
+        let failure = run(read.read(&plan)).map(drop).unwrap_err();
+        assert_eq!(failed_on(&failure), Some(Route::Writer));
+    }
+    assert_eq!(
+        acquisitions(&script),
+        ["acquire from the reader", "acquire", "acquire"]
+    );
+}
+
+#[test]
+fn a_level_a_preferred_reader_begins_nothing_at_runs_on_the_writer() {
+    let script = Arc::new(reading_at(&[IsolationLevel::RepeatableRead]));
+    let runtime = runtime(&script);
+    for (isolation, acquired) in [
+        (IsolationLevel::Serializable, "acquire"),
+        (IsolationLevel::RepeatableRead, "acquire from the reader"),
+    ] {
+        let options = retrying(3).with_isolation(isolation);
+        let (_, outcome) = committing_under(
+            ReadPolicy::ReaderPreferred,
+            &runtime,
+            AccessMode::ReadOnly,
+            &options,
+        );
+        outcome.unwrap();
+        assert_eq!(acquisitions(&script).last().unwrap(), acquired);
+    }
+    assert_eq!(acquisitions(&script).len(), 2, "neither moved from a route");
 }
 
 #[test]

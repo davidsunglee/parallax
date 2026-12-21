@@ -4,13 +4,12 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use common::{
-    Counted, Delayed, acquisition_reason, database, eventually, lease_on, only, open, open_routes,
-    open_routes_within, statement, told,
+    Counted, Delayed, acquisition_reason, database, ended, eventually, lease_on, only, open,
+    open_routes, open_routes_within, session, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, FailedAcquisition, Invalidation, IsolationLevel, NeutralType,
-    Password, PortConnection, PortError, ReadPolicy, ReleaseOutcome, Route, StartupError,
-    StartupPhase, TransactionEnd, TxnMode, Value,
+    AccessMode, AcquisitionReason, Invalidation, IsolationLevel, Password, PortError, ReadPolicy,
+    ReleaseOutcome, Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{REFUSED_ROLE, TENANT_ROLE, TestDatabase};
 use parallax_postgres::PostgresRole;
@@ -21,17 +20,6 @@ const READING: TxnMode = TxnMode {
     access: AccessMode::ReadOnly,
     isolation: IsolationLevel::ReadCommitted,
 };
-
-/// What `lease`'s session names itself, and the role it runs as.
-async fn session(lease: &dyn PortConnection) -> (String, String) {
-    let identity = "select current_setting('application_name'), cast(current_user as text)";
-    let rows = lease.execute_rows(&statement(identity, [])).await.unwrap();
-    let text = |cell| match rows.row(0).value(cell, NeutralType::String) {
-        Ok(Value::String(text)) => text,
-        other => panic!("a session's name is text, not {other:?}"),
-    };
-    (text(0), text(1))
-}
 
 /// Waits until neither route holds a session.
 async fn no_session_open(database: &TestDatabase) {
@@ -267,15 +255,6 @@ async fn a_reader_s_unusable_options_are_refused_before_anything_connects() {
     .await;
     assert!(matches!(refused.err(), Some(PortError::Configuration(_))));
     assert_eq!(writing.asked(), 0);
-}
-
-/// Where an acquisition failed, why, and what became of its connection.
-fn ended(failed: &FailedAcquisition) -> (Route, Option<AcquisitionReason>, Option<ReleaseOutcome>) {
-    (
-        failed.selection.route,
-        acquisition_reason(&failed.failure.error),
-        failed.failure.release,
-    )
 }
 
 #[tokio::test(flavor = "multi_thread")]

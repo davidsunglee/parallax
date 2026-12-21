@@ -416,7 +416,7 @@ impl<R: parallax::Representation> futures_core::stream::Stream for parallax::Che
 pub type parallax::CheckedSnapshotStream<'_, R>::Item = core::result::Result<core::result::Result<parallax::Node<R>, parallax_core::read_delivery::classification::InvalidRoot>, parallax_core::error::Error>
 pub fn parallax::CheckedSnapshotStream<'_, R>::poll_next(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::option::Option<Self::Item>>
 impl<'r, R> core::marker::Forget for parallax::CheckedSnapshotStream<'r, R>
-impl<'r, R> core::marker::Freeze for parallax::CheckedSnapshotStream<'r, R>
+impl<'r, R> !core::marker::Freeze for parallax::CheckedSnapshotStream<'r, R>
 impl<'r, R> core::marker::Move for parallax::CheckedSnapshotStream<'r, R>
 impl<'r, R> core::marker::Send for parallax::CheckedSnapshotStream<'r, R>
 impl<'r, R> !core::marker::Sync for parallax::CheckedSnapshotStream<'r, R>
@@ -1120,7 +1120,7 @@ impl<R: parallax::Representation> futures_core::stream::Stream for parallax::Sna
 pub type parallax::SnapshotStream<'_, R>::Item = core::result::Result<parallax::Node<R>, parallax_core::error::Error>
 pub fn parallax::SnapshotStream<'_, R>::poll_next(core::pin::Pin<&mut Self>, &mut core::task::wake::Context<'_>) -> core::task::poll::Poll<core::option::Option<Self::Item>>
 impl<'r, R> core::marker::Forget for parallax::SnapshotStream<'r, R>
-impl<'r, R> core::marker::Freeze for parallax::SnapshotStream<'r, R>
+impl<'r, R> !core::marker::Freeze for parallax::SnapshotStream<'r, R>
 impl<'r, R> core::marker::Move for parallax::SnapshotStream<'r, R>
 impl<'r, R> core::marker::Send for parallax::SnapshotStream<'r, R>
 impl<'r, R> !core::marker::Sync for parallax::SnapshotStream<'r, R>

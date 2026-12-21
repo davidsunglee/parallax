@@ -323,7 +323,7 @@ impl DatabasePort for Scripted {
 
 impl ConnectionSource for Scripted {
     fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, async |_| {
+        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
             Ok(Box::new(self.clone()) as Box<dyn PortConnection>)
         }))
     }
