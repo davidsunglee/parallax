@@ -7,11 +7,12 @@ mod codec;
 mod connection_source;
 mod endpoint;
 mod pool;
+mod readiness;
 mod role;
 
 use parallax_core::Dialect;
 
-pub use adapter::{PostgresAdapter, PostgresAdapterBuilder};
+pub use adapter::{PostgresAdapter, PostgresAdapterBuilder, ReaderStartup};
 pub use binding::{PostgresBinding, PostgresSequence, PostgresTable};
 pub use endpoint::PostgresEndpoint;
 pub use role::PostgresRole;

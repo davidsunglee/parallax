@@ -57,11 +57,20 @@ pub(crate) fn own_login(name: &str) -> String {
     format!("{name}_login")
 }
 
+/// The name [`own_login`] has while a test renames it.
+pub(crate) fn renamed_login(name: &str) -> String {
+    format!("{name}_renamed")
+}
+
 pub(crate) async fn drop_database(address: SocketAddr, name: &str) {
     let control = control(address, MAINTENANCE_DATABASE).await;
     for dropping in [
         format!("drop database if exists {name} with (force)"),
-        format!("drop role if exists {}", own_login(name)),
+        format!(
+            "drop role if exists {}, {}",
+            own_login(name),
+            renamed_login(name)
+        ),
     ] {
         control
             .batch_execute(&dropping)

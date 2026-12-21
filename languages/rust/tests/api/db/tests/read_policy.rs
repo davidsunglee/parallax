@@ -9,7 +9,7 @@ use parallax::{Database, ErrorKind, IsolationLevel, ReadPolicy, ScopedDatabase};
 use parallax_fixture_db::{
     DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, TcpRelay, provisioner,
 };
-use parallax_postgres::{PostgresAdapter, PostgresRole};
+use parallax_postgres::{PostgresAdapter, PostgresRole, ReaderStartup};
 
 /// An object of a view that answers what each session reading it is.
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -286,4 +286,34 @@ async fn a_root_whose_reader_cannot_be_reached_does_not_open() {
         (ErrorKind::Unavailable, "database-not-ready")
     );
     assert!(error.to_string().contains("reader"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_opened_without_its_reader_reads_there_once_it_can_be_reached() {
+    let database = database().await;
+    let [writer, reader] =
+        [Route::Writer, Route::Reader].map(|route| database.application_name(route));
+    let relay = database.relay().await;
+    relay.refuse();
+    let endpoint = database.application_reader_endpoint_through(&relay, database.password());
+    let adapter = PostgresAdapter::builder(database.application_endpoint())
+        .reader(endpoint.min_size(0))
+        .reader_startup(ReaderStartup::Deferrable)
+        .build();
+    let strict = Database::connect(adapter, model(), binding())
+        .await
+        .unwrap()
+        .using_database_login();
+    let preferred = strict
+        .with_read_policy(ReadPolicy::ReaderPreferred)
+        .unwrap();
+    assert_eq!(
+        failure(strict.find(Witness::all()).await),
+        (ErrorKind::Unavailable, "connection-unavailable")
+    );
+    assert_eq!(reading_sessions(&preferred).await, [writer.as_str()]);
+    assert_eq!(writing_session(&strict).await, writer);
+    relay.resume();
+    assert_eq!(reading_sessions(&preferred).await, [reader.as_str()]);
+    assert_eq!(reading_sessions(&strict).await, [reader.as_str()]);
 }

@@ -104,7 +104,8 @@ pub enum AcquisitionReason {
     /// No server answered, it was not accepting connections, or the
     /// connection was lost while the lease was set up.
     Unavailable,
-    /// The server refused the connection for another reason.
+    /// The server refused the connection for another reason, or its route's
+    /// readiness proof failed on it or had already refused the route.
     PreparationFailed,
     /// The source's authorization could not be established. Its cause is
     /// withheld, since the server's own text names what was refused.
