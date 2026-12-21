@@ -86,6 +86,27 @@ impl PostgresEndpoint {
     /// The endpoint `conninfo` locates, authenticating with `credentials`: a
     /// `Password`, any `CredentialSource`, or `DriverManaged`. A connection
     /// string that carries a password is refused when the adapter opens.
+    ///
+    /// ```
+    /// use parallax_core::Password;
+    /// use parallax_postgres::PostgresEndpoint;
+    ///
+    /// let reader = PostgresEndpoint::new("host=reader", Password::new("secret"));
+    /// ```
+    ///
+    /// Every endpoint states its credentials, and plain text is none:
+    ///
+    /// ```compile_fail
+    /// use parallax_postgres::PostgresEndpoint;
+    ///
+    /// let reader = PostgresEndpoint::new("host=reader");
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use parallax_postgres::PostgresEndpoint;
+    ///
+    /// let reader = PostgresEndpoint::new("host=reader", "secret");
+    /// ```
     #[must_use]
     pub fn new(conninfo: impl Into<String>, credentials: impl Into<Credentials>) -> Self {
         Self {

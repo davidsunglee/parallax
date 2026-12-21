@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use parallax_conformance::Adapter;
 use parallax_core::{
     Bind, Category, DatabaseAdapter, DatabaseError, DomainModel, EntityIdentity, PortConnection,
-    PortError, Statement, TemporalConstraintNames, TemporalDimension, resolve,
+    PortError, ReadPolicy, Statement, TemporalConstraintNames, TemporalDimension, resolve,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner, provisioning_statements};
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
@@ -548,7 +548,11 @@ async fn connection(database: &TestDatabase) -> Box<dyn PortConnection> {
         .open(NonZeroUsize::new(4).unwrap())
         .await
         .unwrap();
-    port.login_source().acquire(None).await.unwrap()
+    let routed = port
+        .login_source()
+        .acquire(ReadPolicy::WriterOnly, None)
+        .await;
+    routed.unwrap().connection
 }
 
 /// What inserting `values` into `table` answers: the rows it wrote, or the

@@ -10,12 +10,13 @@ mod roles;
 mod server;
 mod tables;
 
+pub use parallax_core::Route;
 pub use relay::TcpRelay;
 pub use roles::{APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE};
 pub use tables::provisioning_statements;
 
 use std::fmt::{Display, Write as _};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -66,8 +67,9 @@ impl Provisioner {
     }
 }
 
-/// One test's database on the shared server. Its sessions carry the
-/// database's name as their `application_name`.
+/// One test's database on the shared server, reached through a writer's
+/// endpoints and a reader's. One server answers both routes, and each session
+/// carries its route's [`TestDatabase::application_name`].
 #[derive(Debug)]
 pub struct TestDatabase {
     address: SocketAddr,
@@ -104,57 +106,129 @@ impl TestDatabase {
         }
     }
 
-    fn conninfo(&self, user: &str, database: &str) -> String {
-        self.conninfo_at(self.address, user, database)
+    /// What the sessions of `route`'s endpoints name themselves on the server.
+    #[must_use]
+    pub fn application_name(&self, route: Route) -> String {
+        match route {
+            Route::Writer => self.name.clone(),
+            Route::Reader => format!("{}_reader", self.name),
+        }
     }
 
-    fn conninfo_at(&self, address: SocketAddr, user: &str, database: &str) -> String {
+    fn conninfo(&self, route: Route, user: &str) -> String {
+        self.conninfo_at(self.address, route, user, &self.name)
+    }
+
+    fn conninfo_at(&self, address: SocketAddr, route: Route, user: &str, database: &str) -> String {
         format!(
             "host={} port={} user={user} dbname={database} application_name={}",
             address.ip(),
             address.port(),
-            self.name
+            self.application_name(route)
         )
     }
 
-    /// This database's endpoint, authenticating with the server's password.
+    /// The writer's endpoint, authenticating with the server's password.
     #[must_use]
     pub fn endpoint(&self) -> PostgresEndpoint {
         self.endpoint_with(self.password())
     }
 
-    /// This database's endpoint, authenticating with `credentials`.
+    /// The writer's endpoint, authenticating with `credentials`.
     #[must_use]
     pub fn endpoint_with(&self, credentials: impl Into<Credentials>) -> PostgresEndpoint {
-        PostgresEndpoint::new(self.conninfo(server::LOGIN, &self.name), credentials)
+        PostgresEndpoint::new(self.conninfo(Route::Writer, server::LOGIN), credentials)
     }
 
-    /// An endpoint for a login the server trusts, so Driver-Managed
+    /// The reader's endpoint, for the login of [`TestDatabase::endpoint`].
+    #[must_use]
+    pub fn reader_endpoint(&self) -> PostgresEndpoint {
+        self.reader_endpoint_with(self.password())
+    }
+
+    /// The reader's endpoint, authenticating with `credentials`.
+    #[must_use]
+    pub fn reader_endpoint_with(&self, credentials: impl Into<Credentials>) -> PostgresEndpoint {
+        PostgresEndpoint::new(self.conninfo(Route::Reader, server::LOGIN), credentials)
+    }
+
+    /// The writer's endpoint for a login the server trusts, so Driver-Managed
     /// Credentials authenticate it.
     #[must_use]
     pub fn driver_managed_endpoint(&self) -> PostgresEndpoint {
+        self.driver_managed_endpoint_on(Route::Writer)
+    }
+
+    /// `route`'s endpoint for the login of
+    /// [`TestDatabase::driver_managed_endpoint`].
+    #[must_use]
+    pub fn driver_managed_endpoint_on(&self, route: Route) -> PostgresEndpoint {
         PostgresEndpoint::new(
-            self.conninfo(server::DRIVER_MANAGED_LOGIN, &self.name),
+            self.conninfo(route, server::DRIVER_MANAGED_LOGIN),
             DriverManaged,
         )
     }
 
-    /// This database's endpoint for [`APPLICATION_LOGIN`].
+    /// The writer's endpoint for [`APPLICATION_LOGIN`].
     #[must_use]
     pub fn application_endpoint(&self) -> PostgresEndpoint {
-        self.application_endpoint_at(self.address)
+        self.application_endpoint_at(self.address, Route::Writer)
     }
 
-    /// This database's endpoint for [`APPLICATION_LOGIN`], reached through
+    /// The reader's endpoint for [`APPLICATION_LOGIN`].
+    #[must_use]
+    pub fn application_reader_endpoint(&self) -> PostgresEndpoint {
+        self.application_endpoint_at(self.address, Route::Reader)
+    }
+
+    /// The writer's endpoint for [`APPLICATION_LOGIN`], reached through
     /// `relay`.
     #[must_use]
     pub fn application_endpoint_through(&self, relay: &TcpRelay) -> PostgresEndpoint {
-        self.application_endpoint_at(relay.address)
+        self.application_endpoint_at(relay.address, Route::Writer)
     }
 
-    fn application_endpoint_at(&self, address: SocketAddr) -> PostgresEndpoint {
+    fn application_endpoint_at(&self, address: SocketAddr, route: Route) -> PostgresEndpoint {
         PostgresEndpoint::new(
-            self.conninfo_at(address, APPLICATION_LOGIN, &self.name),
+            self.conninfo_at(address, route, APPLICATION_LOGIN, &self.name),
+            self.password(),
+        )
+    }
+
+    /// Gives this database a login no other test shares, or changes its
+    /// password, to `password`.
+    pub async fn set_own_password(&self, password: &str) {
+        let login = server::own_login(&self.name);
+        self.query(&format!(
+            "do $$ begin create role {login} login; \
+             exception when duplicate_object then null; end $$; \
+             alter role {login} password '{password}'"
+        ))
+        .await;
+    }
+
+    /// `route`'s endpoint for the login [`TestDatabase::set_own_password`]
+    /// made, authenticating with `credentials`.
+    #[must_use]
+    pub fn own_login_endpoint(
+        &self,
+        route: Route,
+        credentials: impl Into<Credentials>,
+    ) -> PostgresEndpoint {
+        PostgresEndpoint::new(
+            self.conninfo(route, &server::own_login(&self.name)),
+            credentials,
+        )
+    }
+
+    /// A reader's endpoint at an address where nothing listens.
+    #[must_use]
+    pub fn unreachable_reader_endpoint(&self) -> PostgresEndpoint {
+        let vacated = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .unwrap_or_else(|error| failed("no address could be vacated", error));
+        PostgresEndpoint::new(
+            self.conninfo_at(vacated, Route::Reader, server::LOGIN, &self.name),
             self.password(),
         )
     }
@@ -178,8 +252,9 @@ impl TestDatabase {
     /// An endpoint naming a database the server does not hold.
     #[must_use]
     pub fn missing_database_endpoint(&self) -> PostgresEndpoint {
+        let missing = format!("{}_missing", self.name);
         PostgresEndpoint::new(
-            self.conninfo(server::LOGIN, &format!("{}_missing", self.name)),
+            self.conninfo_at(self.address, Route::Writer, server::LOGIN, &missing),
             self.password(),
         )
     }
@@ -252,22 +327,31 @@ impl TestDatabase {
             .unwrap_or_else(|error| failed("the test tables could not be created", error));
     }
 
-    /// Ends every session this database's endpoints opened, answering how
-    /// many.
+    /// Ends every session the writer's endpoints opened, answering how many.
     pub async fn terminate_sessions(&self) -> usize {
+        self.terminate_sessions_on(Route::Writer).await
+    }
+
+    /// Ends every session `route`'s endpoints opened, answering how many.
+    pub async fn terminate_sessions_on(&self, route: Route) -> usize {
         self.count(&format!(
             "select count(pg_terminate_backend(pid)) from pg_stat_activity \
              where application_name = '{}' and pid <> pg_backend_pid()",
-            self.name
+            self.application_name(route)
         ))
         .await
     }
 
-    /// The sessions this database's endpoints hold open on the server.
+    /// The sessions the writer's endpoints hold open on the server.
     pub async fn sessions(&self) -> usize {
+        self.sessions_on(Route::Writer).await
+    }
+
+    /// The sessions `route`'s endpoints hold open on the server.
+    pub async fn sessions_on(&self, route: Route) -> usize {
         self.count(&format!(
             "select count(*) from pg_stat_activity where application_name = '{}'",
-            self.name
+            self.application_name(route)
         ))
         .await
     }

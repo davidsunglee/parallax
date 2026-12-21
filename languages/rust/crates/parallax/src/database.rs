@@ -11,7 +11,7 @@ use std::sync::Arc;
 use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
     DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
-    ExecutionAuthority, FetchedGraph, IsolationLevel, ModelSelection, Origin, ReadPlan,
+    ExecutionAuthority, FetchedGraph, IsolationLevel, ModelSelection, Origin, ReadPlan, ReadPolicy,
     RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt,
     TxnOptions, entity_named,
 };
@@ -91,12 +91,13 @@ impl RootModel for DomainModel {
     }
 }
 
-/// What a root holds: its runtime, and the options a scope's transactions
-/// resolve.
+/// What a root holds: its runtime, the options a scope's transactions
+/// resolve, and the policy a scope's reads request.
 #[derive(Clone)]
 struct DatabaseRoot {
     runtime: Arc<Runtime<StructIndex>>,
     options: TxnOptions,
+    read_policy: ReadPolicy,
 }
 
 impl DatabaseRoot {
@@ -104,7 +105,15 @@ impl DatabaseRoot {
         Self {
             runtime: Arc::clone(&self.runtime),
             options: change(self.options.clone()),
+            read_policy: self.read_policy,
         }
+    }
+
+    fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
+        Ok(Self {
+            read_policy: self.runtime.declared_routes().require_route_for(policy)?,
+            ..self.clone()
+        })
     }
 }
 
@@ -257,6 +266,18 @@ impl Database {
                 .with(|options| options.with_retry_policy(retry_policy)),
         )
     }
+
+    /// This root with the policy its scopes' reads and read-only transactions
+    /// request: by default [`ReadPolicy::ReaderOnly`] where the adapter has a
+    /// reader, and [`ReadPolicy::WriterOnly`] otherwise.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error coded `read-route-undeclared` for a policy
+    /// that requests a reader the adapter does not have.
+    pub fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
+        self.0.with_read_policy(policy).map(Self)
+    }
 }
 
 impl<A, M> Connect<A, M> {
@@ -303,6 +324,7 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
             )
             .await?;
             Ok(Database(DatabaseRoot {
+                read_policy: runtime.declared_routes().default_read_policy(),
                 runtime: Arc::new(runtime),
                 options: TxnOptions::default(),
             }))
@@ -316,6 +338,7 @@ impl fmt::Debug for Database {
             .debug_struct("Database")
             .field("runtime", &self.0.runtime)
             .field("options", &self.0.options)
+            .field("read_policy", &self.0.read_policy)
             .finish()
     }
 }
@@ -331,6 +354,7 @@ impl fmt::Debug for ScopedDatabase {
             .field("authority", &self.0.authority)
             .field("runtime", &self.0.root.runtime)
             .field("options", &self.0.root.options)
+            .field("read_policy", &self.0.root.read_policy)
             .finish()
     }
 }
@@ -580,10 +604,24 @@ impl ScopedDatabase {
         )
     }
 
+    /// This scope with the policy its reads and read-only transactions
+    /// request.
+    ///
+    /// # Errors
+    ///
+    /// As [`Database::with_read_policy`].
+    pub fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
+        Ok(Self(ExecutionScope {
+            root: self.0.root.with_read_policy(policy)?,
+            authority: self.0.authority.clone(),
+        }))
+    }
+
     /// One read operation of this scope, adopting the selection the root
     /// serves now.
     pub(crate) fn standalone_read(&self) -> StandaloneRead<StructIndex> {
-        StandaloneRead::begin(&self.0.root.runtime, &self.0.authority)
+        let ExecutionScope { root, authority } = &self.0;
+        StandaloneRead::begin(&root.runtime, authority, root.read_policy)
     }
 
     /// The roots `query` selects, delivered page by page as
@@ -596,8 +634,8 @@ impl ScopedDatabase {
         SnapshotStream::new(StreamReadSource::Scope(self.clone()), query)
     }
 
-    /// Runs `work` in a writable transaction, which commits when `work`
-    /// returns `Ok` and the attempt is still healthy. A conflict may run
+    /// Runs `work` in a writable transaction on the writer, which commits when
+    /// `work` returns `Ok` and the attempt is still healthy. A conflict may run
     /// `work` again under the scope's retry policy if `work` propagates
     /// that failure or returns `Ok`. Returning a different error ends the
     /// invocation (see [`TransactionError`]).
@@ -617,11 +655,14 @@ impl ScopedDatabase {
         refusing_nested_transaction(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
-    /// Runs `work` in a read-only transaction.
+    /// Runs `work` in a read-only transaction, on the route the scope's read
+    /// policy requests.
     ///
     /// # Errors
     ///
-    /// As [`ScopedDatabase::transact`].
+    /// As [`ScopedDatabase::transact`], and a [`ErrorKind::Usage`] error coded
+    /// `reader-isolation-unsupported` under [`ReadPolicy::ReaderOnly`] at an
+    /// isolation level the reader begins no transaction at.
     pub async fn read_only<E, T>(
         &self,
         work: impl AsyncFn(&ReadOnlyTxnContext) -> Result<T, E>,
@@ -641,14 +682,20 @@ impl ScopedDatabase {
         let ExecutionScope { root, authority } = &self.0;
         let (runtime, work) = (&root.runtime, &work);
         runtime
-            .run_txn(authority, C::ACCESS, &root.options, |attempt| async move {
-                let context = C::new(Txn {
-                    runtime: Arc::clone(runtime),
-                    attempt,
-                });
-                let returned = work(&context).await;
-                (context.into_txn().attempt, returned)
-            })
+            .run_txn(
+                authority,
+                C::ACCESS,
+                root.read_policy,
+                &root.options,
+                |attempt| async move {
+                    let context = C::new(Txn {
+                        runtime: Arc::clone(runtime),
+                        attempt,
+                    });
+                    let returned = work(&context).await;
+                    (context.into_txn().attempt, returned)
+                },
+            )
             .await
     }
 }

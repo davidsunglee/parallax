@@ -22,6 +22,7 @@ pub struct parallax_postgres::PostgresAdapterBuilder
 impl parallax_postgres::PostgresAdapterBuilder
 pub fn parallax_postgres::PostgresAdapterBuilder::acquire_timeout(self, core::time::Duration) -> Self
 pub fn parallax_postgres::PostgresAdapterBuilder::build(self) -> parallax_postgres::PostgresAdapter
+pub fn parallax_postgres::PostgresAdapterBuilder::reader(self, parallax_postgres::PostgresEndpoint) -> Self
 impl core::clone::Clone for parallax_postgres::PostgresAdapterBuilder
 pub fn parallax_postgres::PostgresAdapterBuilder::clone(&self) -> Self
 impl core::fmt::Debug for parallax_postgres::PostgresAdapterBuilder

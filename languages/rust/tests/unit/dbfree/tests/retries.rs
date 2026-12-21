@@ -12,13 +12,14 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort, Dialect,
-    Edition, EntityDeclaration, EntityIdentity, Error, ErrorKind, Location, ModelSelection,
-    NativeFailure, NeutralType, ObjectQuery, PendingRelease, PortConnection, PortError, PortFuture,
-    Predicate, PrimaryKeyGeneration, ReadPlan, ReleaseOutcome, ResultSet, RetryPolicy, Runtime,
-    ServingModel, Statement, TaskId, TransactionEnd, TransactionError, TxnAttempt, TxnMode,
-    TxnOptions, form_model,
+    AccessMode, AcquisitionError, AcquisitionFuture, AcquisitionReason, AttributeDeclaration,
+    Binding, Category, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError,
+    DatabasePort, DeclaredRoutes, Dialect, Edition, EntityDeclaration, EntityIdentity, Error,
+    ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelSelection, NativeFailure,
+    NeutralType, ObjectQuery, PendingRelease, PortConnection, PortError, PortFuture, Predicate,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReleaseOutcome, ResultSet, RetryPolicy, Route,
+    RouteCapabilities, RouteFailure, Runtime, ServingModel, Statement, TaskId, TransactionEnd,
+    TransactionError, TxnAttempt, TxnMode, TxnOptions, acquire_routed, form_model,
 };
 
 /// A failure a scripted step answers with.
@@ -58,6 +59,8 @@ struct Script {
     begin: Mutex<VecDeque<Option<Fault>>>,
     rows: Mutex<VecDeque<Fault>>,
     finish: Mutex<VecDeque<Option<Fault>>>,
+    /// What the reader serves, where the port declares one.
+    reader: Option<RouteCapabilities>,
     /// Whether a wait never completes.
     waits_forever: bool,
     log: Mutex<Vec<String>>,
@@ -74,6 +77,16 @@ impl Script {
 
     fn next<T>(queue: &Mutex<VecDeque<T>>) -> Option<T> {
         queue.lock().unwrap().pop_front()
+    }
+}
+
+/// A script of a port whose reader begins a read-only transaction at `levels`.
+fn reading_at(levels: &'static [IsolationLevel]) -> Script {
+    Script {
+        reader: Some(RouteCapabilities {
+            read_only_isolation: levels,
+        }),
+        ..Script::default()
     }
 }
 
@@ -95,6 +108,12 @@ struct ScriptedPort(Arc<Script>);
 impl DatabasePort for ScriptedPort {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
+    }
+
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes {
+            reader: self.0.reader,
+        }
     }
 
     fn login_identity(&self) -> Arc<str> {
@@ -140,8 +159,15 @@ impl DatabasePort for ScriptedPort {
 struct ScriptedSource(Arc<Script>);
 
 impl ScriptedSource {
-    fn acquired(&self, transaction: Option<TxnMode>) -> Result<Box<dyn PortConnection>, PortError> {
-        self.0.note("acquire");
+    fn acquired(
+        &self,
+        route: Route,
+        transaction: Option<TxnMode>,
+    ) -> Result<Box<dyn PortConnection>, PortError> {
+        self.0.note(match route {
+            Route::Writer => "acquire",
+            Route::Reader => "acquire from the reader",
+        });
         if let Some(fault) = Script::next(&self.0.acquire) {
             return Err(fault.port_error());
         }
@@ -156,9 +182,14 @@ impl ScriptedSource {
 }
 
 impl ConnectionSource for ScriptedSource {
-    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
-        let acquired = self.acquired(transaction);
-        Box::pin(async move { acquired })
+    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
+        Box::pin(acquire_routed(policy, async move |route| {
+            self.acquired(route, transaction)
+                .map_err(|error| RouteFailure {
+                    error,
+                    release: None,
+                })
+        }))
     }
 }
 
@@ -286,10 +317,12 @@ fn committing(
     access: AccessMode,
     options: &TxnOptions,
 ) -> (usize, Result<(), Error>) {
+    let policy = runtime.declared_routes().default_read_policy();
     let runs = AtomicUsize::new(0);
     let outcome = run(runtime.run_txn(
         &runtime.database_login_authority(),
         access,
+        policy,
         options,
         |attempt: TxnAttempt<()>| {
             runs.fetch_add(1, Ordering::SeqCst);
@@ -302,6 +335,13 @@ fn committing(
 /// The edition `error` reports, which a scripted root serves as `scripted`.
 fn edition(error: &Error) -> Option<&str> {
     error.edition().map(Edition::as_str)
+}
+
+/// The route of the failed acquisition that caused `error`.
+fn failed_on(error: &Error) -> Option<Route> {
+    std::error::Error::source(error)?
+        .downcast_ref::<FailedAcquisition>()
+        .map(|failed| failed.selection.route)
 }
 
 fn deadlock_category(error: &Error) -> bool {
@@ -404,6 +444,7 @@ fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure
         (failure.kind(), edition(&failure)),
         (ErrorKind::Unavailable, Some("scripted"))
     );
+    assert_eq!(failed_on(&failure), Some(Route::Writer));
     assert_eq!((runs, starved.log()), (0, vec!["acquire".to_owned()]));
 
     let refused = Arc::new(Script::default());
@@ -415,11 +456,58 @@ fn a_failed_acquisition_or_begin_ends_the_invocation_without_running_the_closure
     let (runs, outcome) = committing(&runtime(&refused), AccessMode::ReadWrite, &retrying(3));
     let failure = outcome.unwrap_err();
     assert!(deadlock_category(&failure));
+    assert_eq!(failed_on(&failure), Some(Route::Writer));
     assert_eq!(edition(&failure), Some("scripted"));
     assert_eq!(
         (runs, refused.log()),
         (0, vec!["acquire".to_owned(), "begin".to_owned()])
     );
+}
+
+#[test]
+fn every_attempt_of_a_transaction_acquires_from_the_route_its_access_mode_requests() {
+    for (access, acquired) in [
+        (AccessMode::ReadOnly, "acquire from the reader"),
+        (AccessMode::ReadWrite, "acquire"),
+    ] {
+        let script = Arc::new(reading_at(&[IsolationLevel::ReadCommitted]));
+        script
+            .finish
+            .lock()
+            .unwrap()
+            .push_back(Some(Fault::Sqlstate("40001")));
+        let (runs, outcome) = committing(&runtime(&script), access, &retrying(3));
+        outcome.unwrap();
+        assert_eq!(runs, 2);
+        let acquisitions: Vec<_> = script
+            .log()
+            .into_iter()
+            .filter(|event| event.starts_with("acquire"))
+            .collect();
+        assert_eq!(acquisitions, [acquired; 2], "{access:?}");
+    }
+}
+
+#[test]
+fn a_level_the_reader_begins_nothing_at_is_refused_before_anything_is_acquired() {
+    let script = Arc::new(reading_at(&[IsolationLevel::RepeatableRead]));
+    let runtime = runtime(&script);
+    for isolation in [IsolationLevel::ReadCommitted, IsolationLevel::Serializable] {
+        let options = retrying(3).with_isolation(isolation);
+        let (runs, outcome) = committing(&runtime, AccessMode::ReadOnly, &options);
+        let refused = outcome.unwrap_err();
+        assert_eq!(
+            (refused.kind(), refused.code(), edition(&refused), runs),
+            (ErrorKind::Usage, "reader-isolation-unsupported", None, 0)
+        );
+        assert!(refused.to_string().contains("`ReadPolicy::WriterOnly`"));
+    }
+    assert_eq!(script.log(), [""; 0]);
+
+    let options = retrying(3).with_isolation(IsolationLevel::Serializable);
+    let (runs, outcome) = committing(&runtime, AccessMode::ReadWrite, &options);
+    outcome.unwrap();
+    assert_eq!(runs, 1);
 }
 
 #[test]
@@ -446,6 +534,7 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
     let outcome = run(runtime.run_txn(
         &runtime.database_login_authority(),
         AccessMode::ReadOnly,
+        ReadPolicy::WriterOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| {
             runs.fetch_add(1, Ordering::SeqCst);
@@ -510,6 +599,7 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
     let outcome = run(runtime.run_txn(
         &runtime.database_login_authority(),
         AccessMode::ReadWrite,
+        ReadPolicy::WriterOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| {
             runs.fetch_add(1, Ordering::SeqCst);
@@ -569,6 +659,7 @@ fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() 
     let outcome = run(runtime.run_txn(
         &runtime.database_login_authority(),
         AccessMode::ReadOnly,
+        ReadPolicy::WriterOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| async {
             let read = attempt.read(runtime, plan).await.map(drop).map_err(Wrapped);
@@ -609,13 +700,16 @@ fn dropping_a_transaction_while_it_waits_abandons_nothing_and_runs_nothing_again
     let runs = AtomicUsize::new(0);
     {
         let authority = runtime.database_login_authority();
-        let mut transaction =
-            pin!(
-                runtime.run_txn(&authority, AccessMode::ReadWrite, &options, |attempt| {
-                    runs.fetch_add(1, Ordering::SeqCst);
-                    async move { (attempt, Ok::<_, Error>(())) }
-                })
-            );
+        let mut transaction = pin!(runtime.run_txn(
+            &authority,
+            AccessMode::ReadWrite,
+            ReadPolicy::WriterOnly,
+            &options,
+            |attempt| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                async move { (attempt, Ok::<_, Error>(())) }
+            }
+        ));
         let mut context = Context::from_waker(Waker::noop());
         while !script.log().contains(&"wait".to_owned()) {
             assert!(transaction.as_mut().poll(&mut context).is_pending());

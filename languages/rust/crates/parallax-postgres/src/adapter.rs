@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionError, AcquisitionReason, AuthorizationError, Bind, CellError, ConfigurationError,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, Dialect, NeutralType,
-    PortConnection, PortError, PortFuture, ReleaseOutcome, ResultSet, StartupError, StartupPhase,
-    Statement, TaskId, Value,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    Dialect, IsolationLevel, NeutralType, PortConnection, PortError, PortFuture, ResultSet, Route,
+    RouteCapabilities, RouteFailure, StartupError, StartupPhase, Statement, TaskId, Value,
 };
 use tokio::task;
 use tokio::time::{Instant, timeout_at};
@@ -19,17 +19,20 @@ use crate::endpoint::PostgresEndpoint;
 use crate::pool::{Lease, Pool};
 use crate::role::PostgresRole;
 
-/// The Postgres adapter's configuration: a writer endpoint and the budget of
-/// one acquisition. Building it opens nothing.
+/// The Postgres adapter's configuration: a writer endpoint, a reader endpoint
+/// where reads have one of their own, and the budget of one acquisition.
+/// Building it opens nothing.
 #[derive(Debug, Clone)]
 pub struct PostgresAdapter {
     writer: PostgresEndpoint,
+    reader: Option<PostgresEndpoint>,
     acquire_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
 pub struct PostgresAdapterBuilder {
     writer: PostgresEndpoint,
+    reader: Option<PostgresEndpoint>,
     acquire_timeout: Duration,
 }
 
@@ -38,12 +41,25 @@ impl PostgresAdapter {
     pub fn builder(writer: PostgresEndpoint) -> PostgresAdapterBuilder {
         PostgresAdapterBuilder {
             writer,
+            reader: None,
             acquire_timeout: Duration::from_secs(15),
         }
     }
 }
 
 impl PostgresAdapterBuilder {
+    /// The endpoint reads run on unless their
+    /// [`ReadPolicy`](parallax_core::ReadPolicy) says otherwise, with a pool
+    /// and credentials of its own. It authenticates the writer's login, and
+    /// the adapter does not open while it cannot be reached.
+    #[must_use]
+    pub fn reader(self, reader: PostgresEndpoint) -> Self {
+        Self {
+            reader: Some(reader),
+            ..self
+        }
+    }
+
     /// The one budget an acquisition spends on waiting, on the credential, on
     /// connecting, on taking its principal's role and on beginning its
     /// transaction, and that readiness spends when the adapter opens; 15
@@ -61,6 +77,7 @@ impl PostgresAdapterBuilder {
     pub fn build(self) -> PostgresAdapter {
         PostgresAdapter {
             writer: self.writer,
+            reader: self.reader,
             acquire_timeout: self.acquire_timeout,
         }
     }
@@ -70,6 +87,7 @@ impl PostgresAdapterBuilder {
 const PROBE: i64 = 1;
 
 const MISMATCH: &str = "the readiness probe read a different value back";
+const FOREIGN_LOGIN: &str = "the reader authenticates another login than the writer";
 
 /// Proves that a statement and its bind reach the server and that its cells
 /// decode, through the connection readiness acquired, and answers the login
@@ -105,56 +123,75 @@ fn probed_login(rows: &dyn ResultSet) -> Result<Arc<str>, PortError> {
     }
 }
 
-/// Where readiness stopped, what stopped it, and what releasing the probed
-/// connection established, if one was acquired.
-type Unready = (StartupPhase, PortError, Option<ReleaseOutcome>);
-
-/// Acquires a connection, probes it and releases it, all within the budget
-/// of one acquisition, answering the login the probe read; a probe that
-/// answers after the budget is spent proves nothing.
-async fn readiness(pool: &Arc<Pool>) -> Result<Arc<str>, Unready> {
-    let deadline = pool.deadline();
+/// Acquires a connection of `pool`, probes it and releases it, all by
+/// `deadline`, answering the login the probe read, which is `expected` where
+/// that states one. A probe that answers after the deadline proves nothing.
+async fn readiness(
+    pool: &Arc<Pool>,
+    deadline: Instant,
+    expected: Option<&str>,
+) -> Result<Arc<str>, (StartupPhase, RouteFailure)> {
     let lease = pool
-        .acquire(deadline)
+        .acquire_first(deadline)
         .await
-        .map_err(|error| (StartupPhase::Acquire, PortError::Acquisition(error), None))?;
+        .map_err(|failure| (StartupPhase::Acquire, failure))?;
     let spent = PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Timeout, None));
     let proved = timeout_at(deadline, probe(&lease))
         .await
         .ok()
         .filter(|_| Instant::now() < deadline)
-        .unwrap_or(Err(spent));
-    let release = Box::new(lease).release().await;
-    proved.map_err(|cause| (StartupPhase::Probe, cause, Some(release)))
+        .unwrap_or(Err(spent))
+        .and_then(|login| match expected {
+            Some(expected) if *expected != *login => Err(PortError::Cell(CellError::new(
+                1,
+                NeutralType::String,
+                FOREIGN_LOGIN,
+            ))),
+            _ => Ok(login),
+        });
+    let release = Some(Box::new(lease).release().await);
+    proved.map_err(|error| (StartupPhase::Probe, RouteFailure { error, release }))
 }
 
+/// What a hot standby begins; it refuses Serializable.
+const READER: RouteCapabilities = RouteCapabilities {
+    read_only_isolation: &[
+        IsolationLevel::ReadCommitted,
+        IsolationLevel::RepeatableRead,
+    ],
+};
+
 impl PostgresAdapter {
-    /// The writer's pool, and the pool of one its key reservations run on,
-    /// which dials the same endpoint under the same login.
+    /// The pool of each endpoint, and the pool of one that key reservations
+    /// run on, which dials the writer's endpoint under the same login.
     fn pools(&self, prepared_statements: NonZeroUsize) -> Result<Pools, ConfigurationError> {
         (!self.acquire_timeout.is_zero())
             .then_some(())
             .ok_or(ConfigurationError::new("acquire_timeout must be positive"))?;
-        let config = self.writer.driver_config()?;
-        let options = self.writer.pool().validated()?;
-        let pool = |options| {
-            Arc::new(Pool::new(
-                config.clone(),
-                self.writer.credentials().clone(),
+        let pool = |endpoint: &PostgresEndpoint, options| {
+            Ok(Arc::new(Pool::new(
+                endpoint.driver_config()?,
+                endpoint.credentials().clone(),
                 options,
                 self.acquire_timeout,
                 prepared_statements,
-            ))
+            )))
         };
+        let writer = self.writer.pool().validated()?;
         Ok(Pools {
-            writer: pool(options),
-            reservations: pool(options.for_reservations()),
+            writer: pool(&self.writer, writer)?,
+            reservations: pool(&self.writer, writer.for_reservations())?,
+            reader: self
+                .reader
+                .as_ref()
+                .map(|reader| pool(reader, reader.pool().validated()?))
+                .transpose()?,
         })
     }
 
-    /// A runtime published only once readiness held on the writer's pool;
-    /// the reservation pool opens no connection until a reservation needs
-    /// one. Pools that never became ready are closed before the failure is
+    /// A runtime published only once readiness held on every route; the
+    /// reservation pool opens no connection until a reservation needs one.
+    /// Pools that never became ready are closed before the failure is
     /// reported.
     async fn open_runtime(
         &self,
@@ -163,33 +200,60 @@ impl PostgresAdapter {
         let pools = self
             .pools(prepared_statements)
             .map_err(PortError::Configuration)?;
-        match readiness(&pools.writer).await {
+        match pools.prove().await {
             Ok(login_identity) => {
                 pools.each(Pool::start_upkeep);
                 Ok(Box::new(PostgresRuntime {
-                    pools,
+                    pools: Arc::new(pools),
                     login_identity,
                 }))
             }
-            Err((phase, cause, release)) => {
+            Err(unready) => {
                 pools.each(|pool| pool.close());
-                Err(PortError::Startup(StartupError::new(phase, cause, release)))
+                Err(PortError::Startup(unready))
             }
         }
     }
 }
 
-/// The pools one runtime holds: the writer's, and the pool of one its key
-/// reservations run on.
-struct Pools {
+/// The pools one runtime holds: one for each route it declares, and the pool of
+/// one its key reservations run on.
+pub(crate) struct Pools {
     writer: Arc<Pool>,
     reservations: Arc<Pool>,
+    reader: Option<Arc<Pool>>,
 }
 
 impl Pools {
     fn each(&self, act: impl Fn(&Arc<Pool>)) {
-        act(&self.writer);
-        act(&self.reservations);
+        [&self.writer, &self.reservations]
+            .into_iter()
+            .chain(&self.reader)
+            .for_each(act);
+    }
+
+    /// The pool that serves `route`, which the runtime declares.
+    pub(crate) fn serving(&self, route: Route) -> &Arc<Pool> {
+        match route {
+            Route::Writer => &self.writer,
+            Route::Reader => self.reader.as_ref().unwrap_or_else(|| unreachable!()),
+        }
+    }
+
+    /// Proves the writer and then the reader, within one budget, answering the
+    /// login both authenticate.
+    async fn prove(&self) -> Result<Arc<str>, StartupError> {
+        let deadline = self.writer.deadline();
+        let unready = |route| move |(phase, failure)| StartupError::new(route, phase, failure);
+        let login = readiness(&self.writer, deadline, None)
+            .await
+            .map_err(unready(Route::Writer))?;
+        if let Some(reader) = &self.reader {
+            readiness(reader, deadline, Some(&login))
+                .await
+                .map_err(unready(Route::Reader))?;
+        }
+        Ok(login)
     }
 }
 
@@ -205,21 +269,26 @@ impl DatabaseAdapter for PostgresAdapter {
 
 /// An open runtime over its pools. Dropping it closes them.
 struct PostgresRuntime {
-    pools: Pools,
+    pools: Arc<Pools>,
     /// The login the writer's readiness read back.
     login_identity: Arc<str>,
 }
 
 impl PostgresRuntime {
     fn source(&self, role: Option<&PostgresRole>) -> Arc<dyn ConnectionSource> {
-        let writer = Arc::clone(&self.pools.writer);
-        Arc::new(PostgresConnectionSource::new(writer, role))
+        Arc::new(PostgresConnectionSource::new(Arc::clone(&self.pools), role))
     }
 }
 
 impl DatabasePort for PostgresRuntime {
     fn dialect(&self) -> &'static Dialect {
         &DIALECT
+    }
+
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes {
+            reader: self.pools.reader.as_ref().map(|_| READER),
+        }
     }
 
     fn login_identity(&self) -> Arc<str> {

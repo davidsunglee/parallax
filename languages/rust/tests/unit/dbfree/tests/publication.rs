@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use parallax_core::{
     AttributeDeclaration, Binding, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location, ModelSelection,
-    NeutralType, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, Runtime,
-    ServingModel, TaskId, form_model,
+    DatabasePort, DeclaredRoutes, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location,
+    ModelSelection, NeutralType, PortConnection, PortError, PortFuture, PrimaryKeyGeneration,
+    Runtime, ServingModel, TaskId, form_model,
 };
 
 /// An adapter whose port opens and leases nothing.
@@ -33,6 +33,10 @@ impl DatabaseAdapter for Idle {
 impl DatabasePort for Idle {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
+    }
+
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes { reader: None }
     }
 
     fn login_identity(&self) -> Arc<str> {

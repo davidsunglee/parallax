@@ -15,12 +15,13 @@ use std::time::Duration;
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
     Invalidation, IsolationLevel, LruCache, NativeFailure, PendingRelease, PortConnection,
-    PortError, PortFuture, ReleaseOutcome, ResultSet, Statement, TransactionEnd, TxnMode,
+    PortError, PortFuture, ReleaseOutcome, ResultSet, RouteFailure, Statement, TransactionEnd,
+    TxnMode,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::task::{AbortHandle, JoinHandle};
-use tokio::time::{Instant, MissedTickBehavior, timeout_at};
+use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout_at};
 use tokio_postgres::tls::NoTlsStream;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, Config, Connection, NoTls, Socket};
@@ -203,6 +204,22 @@ fn closed() -> AcquisitionError {
     AcquisitionError::new(AcquisitionReason::Closed, None)
 }
 
+/// The pause after the first refused connection while a pool is proved.
+const FIRST_RETRY_PAUSE: Duration = Duration::from_millis(50);
+/// The longest pause, which each doubling stops at.
+const MAX_RETRY_PAUSE: Duration = Duration::from_secs(1);
+
+/// Whether `error` refused a connection for its credential or its preparation,
+/// which a later attempt may be granted.
+fn refused(error: &PortError) -> bool {
+    matches!(error, PortError::Acquisition(acquisition) if matches!(
+        acquisition.reason(),
+        AcquisitionReason::CredentialsRefused
+            | AcquisitionReason::AuthenticationRefused
+            | AcquisitionReason::PreparationFailed
+    ))
+}
+
 impl Pool {
     pub(crate) fn new(
         config: Config,
@@ -237,7 +254,7 @@ impl Pool {
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         deadline: Instant,
-    ) -> Result<Lease, AcquisitionError> {
+    ) -> Result<Lease, RouteFailure> {
         self.on_runtime(async {
             let permit = self.permit(deadline).await?;
             let physical = match self.take_idle_or_reserve() {
@@ -249,23 +266,42 @@ impl Pool {
         .await
     }
 
+    /// The first lease of a pool nothing has yet proved, by `deadline`. A pool
+    /// that keeps a minimum open retries a refused connection until then, as
+    /// its upkeep would, and reports the last refusal. One that connects only
+    /// on demand reports the first.
+    pub(crate) async fn acquire_first(
+        self: &Arc<Self>,
+        deadline: Instant,
+    ) -> Result<Lease, RouteFailure> {
+        let mut pause = FIRST_RETRY_PAUSE;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(self.expired().into());
+            }
+            match self.acquire(deadline).await {
+                Err(failure) if self.options.min_size > 0 && refused(&failure.error) => {}
+                acquired => return acquired,
+            }
+            sleep_until(deadline.min(Instant::now() + pause)).await;
+            pause = (pause * 2).min(MAX_RETRY_PAUSE);
+        }
+    }
+
     /// A lease by `deadline` whose every statement must also answer by it.
-    async fn acquire_until(self: &Arc<Self>, deadline: Instant) -> Result<Lease, PortError> {
-        let mut lease = self
-            .acquire(deadline)
-            .await
-            .map_err(PortError::Acquisition)?;
+    async fn acquire_until(self: &Arc<Self>, deadline: Instant) -> Result<Lease, RouteFailure> {
+        let mut lease = self.acquire(deadline).await?;
         lease.deadline = Some(deadline);
         Ok(lease)
     }
 
-    /// `lease`, whose setup ran after its admission, unless the pool closed
-    /// meanwhile, which releases it.
-    fn admit_set_up(&self, lease: Lease) -> Result<Lease, PortError> {
+    /// Refuses a lease whose setup ran after its admission where the pool
+    /// closed meanwhile.
+    fn require_open(&self) -> Result<(), PortError> {
         if self.state().closed {
             Err(PortError::Acquisition(closed()))
         } else {
-            Ok(lease)
+            Ok(())
         }
     }
 
@@ -278,16 +314,18 @@ impl Pool {
         deadline: Instant,
         set_role: Option<&str>,
         transaction: Option<TxnMode>,
-    ) -> Result<Lease, PortError> {
+    ) -> Result<Lease, RouteFailure> {
         let mut lease = self.acquire_until(deadline).await?;
-        if let Some(set_role) = set_role {
-            lease.set_role(set_role).await?;
+        match lease.set_up(set_role, transaction).await {
+            Ok(()) => {
+                lease.deadline = None;
+                Ok(lease)
+            }
+            Err(error) => {
+                let release = Some(lease.abandon_setup());
+                Err(RouteFailure { error, release })
+            }
         }
-        if let Some(mode) = transaction {
-            lease.begin(mode).await?;
-        }
-        lease.deadline = None;
-        self.admit_set_up(lease)
     }
 
     /// A lease whose every statement, the session setup included, answers by
@@ -299,13 +337,17 @@ impl Pool {
         self: &Arc<Self>,
         deadline: Instant,
     ) -> Result<Lease, PortError> {
-        let lease = self.acquire_until(deadline).await?;
+        let lease = self
+            .acquire_until(deadline)
+            .await
+            .map_err(|failure| failure.error)?;
         let left = deadline.saturating_duration_since(Instant::now());
         let milliseconds = left.as_micros().div_ceil(1000).max(1);
         lease
             .command(&format!("set statement_timeout = {milliseconds}"))
             .await?;
-        self.admit_set_up(lease)
+        self.require_open()?;
+        Ok(lease)
     }
 
     /// `future`, polled inside the pool's runtime, so that the timers,
@@ -327,7 +369,7 @@ impl Pool {
         physical: Physical,
         permit: OwnedSemaphorePermit,
         deadline: Instant,
-    ) -> Result<Lease, AcquisitionError> {
+    ) -> Result<Lease, RouteFailure> {
         let refusal = if self.state().closed {
             Some(closed())
         } else {
@@ -341,7 +383,10 @@ impl Pool {
             })),
             Some(refusal) => {
                 self.give_back(physical);
-                Err(refusal)
+                Err(RouteFailure {
+                    release: Some(ReleaseOutcome::Returned),
+                    ..refusal.into()
+                })
             }
         }
     }
@@ -711,28 +756,35 @@ impl Lease {
         Ok(prepared.insert(Arc::clone(sql), statement))
     }
 
-    /// Why the connection cannot be reused, if it cannot.
-    fn invalidation(&self, client: &Client) -> Option<Invalidation> {
-        if self.ended.load(Ordering::SeqCst) || client.is_closed() {
-            Some(Invalidation::Closed)
-        } else {
-            (self.abandoned.load(Ordering::SeqCst)
-                || self.in_transaction.load(Ordering::SeqCst)
-                || self.role == SessionRole::Unconfirmed)
-                .then_some(Invalidation::Suspect)
-        }
+    /// Takes the connection away from the lease, to release it.
+    fn take_checkout(&mut self) -> Checkout {
+        self.checkout.take().unwrap_or_else(|| unreachable!())
     }
 
-    /// The one release path: inspect, reset a principal's role on a session
-    /// that can still be reused, then hand the connection back. Only the reset
-    /// waits on the server, so only a principal's release outlives this call,
-    /// holding the connection's permit until the acquisition budget is spent
-    /// at the latest.
-    fn hand_back(&self, checkout: Checkout) -> PendingRelease {
-        let invalidation = self.invalidation(&checkout.physical().client);
-        if invalidation == Some(Invalidation::Suspect) && self.abandoned.load(Ordering::SeqCst) {
-            checkout.pool.cancel_abandoned(&checkout.physical().client);
+    /// Why the connection cannot be reused, if it cannot, asking the server to
+    /// stop a statement abandoned on a session that is still open.
+    fn inspect(&self, checkout: &Checkout) -> Option<Invalidation> {
+        let client = &checkout.physical().client;
+        if self.ended.load(Ordering::SeqCst) || client.is_closed() {
+            return Some(Invalidation::Closed);
         }
+        let abandoned = self.abandoned.load(Ordering::SeqCst);
+        if abandoned {
+            checkout.pool.cancel_abandoned(client);
+        }
+        (abandoned
+            || self.in_transaction.load(Ordering::SeqCst)
+            || self.role == SessionRole::Unconfirmed)
+            .then_some(Invalidation::Suspect)
+    }
+
+    /// The release path of a lease that was handed out: inspect, reset a
+    /// principal's role on a session that can still be reused, then hand the
+    /// connection back. Only the reset waits on the server, so only a
+    /// principal's release outlives this call, holding the connection's permit
+    /// until the acquisition budget is spent at the latest.
+    fn hand_back(&self, checkout: Checkout) -> PendingRelease {
+        let invalidation = self.inspect(&checkout);
         if invalidation.is_none() && self.role == SessionRole::Principal {
             let runtime = checkout.pool.runtime.clone();
             let deadline = checkout.pool.deadline();
@@ -836,6 +888,34 @@ impl Lease {
         let running = Running::on(self);
         let outcome = self.client().batch_execute(sql).await;
         running.answered(outcome)
+    }
+
+    /// Puts the session under the role `set_role` takes, where it is given,
+    /// then inside a transaction in `transaction`'s mode, where one is asked
+    /// for, refusing one whose pool closed meanwhile.
+    async fn set_up(
+        &mut self,
+        set_role: Option<&str>,
+        transaction: Option<TxnMode>,
+    ) -> Result<(), PortError> {
+        if let Some(set_role) = set_role {
+            self.set_role(set_role).await?;
+        }
+        if let Some(mode) = transaction {
+            self.begin(mode).await?;
+        }
+        self.checkout().pool.require_open()
+    }
+
+    /// Releases a lease whose setup failed, completing before this returns. A
+    /// session already under the principal's role is disposed of, because
+    /// resetting it would keep the failure waiting on the server.
+    fn abandon_setup(mut self) -> ReleaseOutcome {
+        let checkout = self.take_checkout();
+        let invalidation = self
+            .inspect(&checkout)
+            .or((self.role == SessionRole::Principal).then_some(Invalidation::Suspect));
+        checkout.hand_back(invalidation)
     }
 
     /// Runs `set_role`, which puts the session under the principal's role
@@ -963,7 +1043,7 @@ impl PortConnection for Lease {
     }
 
     fn release(mut self: Box<Self>) -> PendingRelease {
-        let checkout = self.checkout.take().unwrap_or_else(|| unreachable!());
+        let checkout = self.take_checkout();
         self.hand_back(checkout)
     }
 

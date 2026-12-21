@@ -38,12 +38,12 @@ pub use parallax_core::{
     InheritanceStrategy, InvalidRoot, IsolationLevel, JoinMetadata, KeySequence, ModelIssue,
     ModelIssues, ModelLocation, Multiplicity, NestedValueObjectMetadata, NeutralType,
     NullPlacement, Numeric, NumericParameters, ObjectKey, PersistenceMode, PrimaryKeyGeneration,
-    PublicationConflict, RelationshipKind, RelationshipMetadata, RelationshipOrderMetadata,
-    ResolvedSequence, ResolvedTable, RetryPolicy, SequenceRelocated, SortDirection, StorageLayout,
-    StoredDataIssue, Table, TableRelocated, TemporalBound, TemporalConflict, TemporalCoordinate,
-    TemporalDimension, TemporalInterval, TemporalIntervals, TemporalPin, Temporality, Time,
-    Timestamp, TransactionError, TxnOptions, Uuid, Value, ValueObjectAttributeMetadata,
-    ValueObjectMetadata, Version, WriteEffect,
+    PublicationConflict, ReadPolicy, RelationshipKind, RelationshipMetadata,
+    RelationshipOrderMetadata, ResolvedSequence, ResolvedTable, RetryPolicy, SequenceRelocated,
+    SortDirection, StorageLayout, StoredDataIssue, Table, TableRelocated, TemporalBound,
+    TemporalConflict, TemporalCoordinate, TemporalDimension, TemporalInterval, TemporalIntervals,
+    TemporalPin, Temporality, Time, Timestamp, TransactionError, TxnOptions, Uuid, Value,
+    ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
 };
 pub use parallax_core::{
     Document, DocumentShape, FieldForm, FieldShape, FieldValue, Literal, LiteralNumber,

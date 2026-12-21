@@ -24,9 +24,10 @@ use parallax_yaml_json::to_json;
 use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
-    Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    Dialect, NativeCell, PendingRelease, PortConnection, PortError, PortFuture, ReleaseOutcome,
-    ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
+    AcquisitionFuture, Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabasePort, DeclaredRoutes, Dialect, NativeCell, PendingRelease, PortConnection, PortError,
+    PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow, Statement, TaskId,
+    TemporalBound, TransactionEnd, TxnMode, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -181,6 +182,10 @@ impl DatabasePort for StandinPort {
         &Dialect::POSTGRES
     }
 
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes { reader: None }
+    }
+
     fn login_identity(&self) -> Arc<str> {
         "standin".into()
     }
@@ -216,8 +221,10 @@ impl DatabasePort for StandinPort {
 struct StandinSource(Arc<Standin>);
 
 impl ConnectionSource for StandinSource {
-    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async { Ok(StandinConnection::over(&self.0)) })
+    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
+        Box::pin(acquire_routed(policy, async |_| {
+            Ok(StandinConnection::over(&self.0))
+        }))
     }
 }
 
@@ -378,6 +385,10 @@ impl DatabasePort for RefusingPort {
         &Dialect::POSTGRES
     }
 
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes { reader: None }
+    }
+
     fn login_identity(&self) -> Arc<str> {
         "refusing".into()
     }
@@ -411,8 +422,10 @@ impl DatabasePort for RefusingPort {
 struct RefusingSource;
 
 impl ConnectionSource for RefusingSource {
-    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
+    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
+        Box::pin(acquire_routed(policy, async |_| {
+            Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>)
+        }))
     }
 }
 

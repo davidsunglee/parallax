@@ -25,8 +25,9 @@ use crate::execution_authority::ExecutionAuthority;
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::PlannedStep;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabaseAuthorization, DatabasePort, IsolationLevel, NativeCell,
-    PortConnection, ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
+    AccessMode, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    IsolationLevel, NativeCell, PortConnection, ReadPolicy, ResultSet, Statement, TaskId,
+    TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
@@ -217,6 +218,12 @@ impl<X> Runtime<X> {
         }
     }
 
+    /// The routes the adapter serves, which a read policy is judged against.
+    #[must_use]
+    pub fn declared_routes(&self) -> DeclaredRoutes {
+        self.port.declared_routes()
+    }
+
     /// The authority of work that runs as the deployment's own login,
     /// captured without acquiring a connection.
     #[must_use]
@@ -260,8 +267,10 @@ impl<X> Runtime<X> {
 
     /// Runs `body` in attempts of a transaction in `access` mode at
     /// `options`, each adopting the current selection and running on a
-    /// fresh connection of `authority` and a fresh transaction, until one finishes or the retry
-    /// policy's bound is spent. `body` takes the attempt, runs the
+    /// fresh connection of `authority` and a fresh transaction, until one
+    /// finishes or the retry policy's bound is spent. The route is settled
+    /// once for every attempt: a writable transaction's is the writer, and a
+    /// read-only one's is what `read_policy` requests. `body` takes the attempt, runs the
     /// application's closure over it and hands it back with what the
     /// closure returned. An attempt commits when the closure returns `Ok`
     /// and nothing doomed it, and rolls back otherwise. An eligible conflict
@@ -274,18 +283,24 @@ impl<X> Runtime<X> {
     /// one, and otherwise the failure that ended the attempt, a failure to
     /// acquire a connection or begin included, reporting the edition the
     /// attempt adopted. A spent bound's failure of Parallax's own notes how
-    /// many attempts ran.
+    /// many attempts ran. Before any attempt, a [`ErrorKind::Usage`] error
+    /// coded `reader-isolation-unsupported` where `read_policy` requests a
+    /// reader that begins no read-only transaction at the options' isolation.
     pub async fn run_txn<T, E: TransactionError, B>(
         &self,
         authority: &ExecutionAuthority,
         access: AccessMode,
+        read_policy: ReadPolicy,
         options: &TxnOptions,
         body: impl Fn(TxnAttempt<X>) -> B,
     ) -> Result<T, E>
     where
         B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
-        let routing = OperationRouting::new(authority);
+        let policy =
+            self.declared_routes()
+                .transaction_policy(access, read_policy, options.isolation())?;
+        let routing = OperationRouting::new(authority, policy);
         run_with_retry(
             &options.retry_policy,
             |delay| self.wait(delay),

@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::db_error::DatabaseError;
-use crate::port::ReleaseOutcome;
+use crate::port::{ReleaseOutcome, Route};
 use crate::value::NeutralType;
 
 /// Everything a port call can fail with.
@@ -160,6 +160,24 @@ impl Error for AcquisitionError {
     }
 }
 
+/// What ended an acquisition on one route, with what releasing the connection
+/// it had taken there established, if it had taken one.
+#[derive(Debug, Clone)]
+pub struct RouteFailure {
+    pub error: PortError,
+    pub release: Option<ReleaseOutcome>,
+}
+
+impl From<AcquisitionError> for RouteFailure {
+    /// The failure of an acquisition that took no connection.
+    fn from(error: AcquisitionError) -> Self {
+        Self {
+            error: PortError::Acquisition(error),
+            release: None,
+        }
+    }
+}
+
 /// The readiness phase that stopped an open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupPhase {
@@ -169,10 +187,11 @@ pub enum StartupPhase {
     Probe,
 }
 
-/// A runtime that did not become ready, with what releasing the connection it
-/// had acquired established.
+/// A runtime that did not become ready: the route and the phase that stopped
+/// it, and what releasing the connection acquired there established.
 #[derive(Debug, Clone)]
 pub struct StartupError {
+    route: Route,
     phase: StartupPhase,
     cause: Box<PortError>,
     release: Option<ReleaseOutcome>,
@@ -180,12 +199,18 @@ pub struct StartupError {
 
 impl StartupError {
     #[must_use]
-    pub fn new(phase: StartupPhase, cause: PortError, release: Option<ReleaseOutcome>) -> Self {
+    pub fn new(route: Route, phase: StartupPhase, failure: RouteFailure) -> Self {
         Self {
+            route,
             phase,
-            cause: Box::new(cause),
-            release,
+            cause: Box::new(failure.error),
+            release: failure.release,
         }
+    }
+
+    #[must_use]
+    pub fn route(&self) -> Route {
+        self.route
     }
 
     #[must_use]
@@ -210,7 +235,11 @@ impl fmt::Display for StartupError {
             StartupPhase::Acquire => "acquiring a connection",
             StartupPhase::Probe => "probing the connection",
         };
-        write!(formatter, "the database did not become ready while {phase}")
+        write!(
+            formatter,
+            "the database's {} did not become ready while {phase}",
+            self.route
+        )
     }
 }
 

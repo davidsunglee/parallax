@@ -2,7 +2,7 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use common::{column, database, statement};
+use common::{WriterLeases, column, database, statement};
 use parallax_core::{DatabaseAdapter, NeutralType, PortConnection, Value};
 use parallax_postgres::PostgresAdapter;
 
@@ -34,7 +34,7 @@ fn text(value: i32) -> Value {
 async fn a_statement_is_prepared_once_per_connection_and_reused() {
     let database = database().await;
     let runtime = common::open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     select(lease.as_ref(), 1).await;
     select(lease.as_ref(), 1).await;
     assert_eq!(prepared(lease.as_ref()).await, [text(1)]);
@@ -48,7 +48,7 @@ async fn a_full_cache_closes_its_least_recently_used_statement() {
         .open(NonZeroUsize::new(3).unwrap())
         .await
         .unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     select(lease.as_ref(), 1).await;
     select(lease.as_ref(), 2).await;
     select(lease.as_ref(), 1).await;
@@ -60,7 +60,7 @@ async fn a_full_cache_closes_its_least_recently_used_statement() {
 async fn statements_prepared_concurrently_on_one_connection_keep_one_copy() {
     let database = database().await;
     let runtime = common::open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     tokio::join!(select(lease.as_ref(), 4), select(lease.as_ref(), 4));
     assert_eq!(prepared(lease.as_ref()).await, [text(4)]);
     let reused = statement("select cast(? as integer) + 4", [Value::Int32(2)]);

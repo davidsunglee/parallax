@@ -83,8 +83,20 @@ let database = Database::connect(adapter, model, binding).await?;
   a [Temporal Conflict](#errors).
 - The [read routing](../../../core/spec/m-execution.md#read-routing)
   spelling adds an optional reader to the required writer with
-  `.reader(endpoint)` on the adapter builder and selects a `ReadPolicy`
-  such as `ReadPolicy::ReaderPreferred`.
+  `.reader(endpoint)` on the adapter builder. The reader has a pool and
+  credentials of its own and authenticates the writer's login. Awaiting the
+  request proves the writer and then the reader, within one
+  `acquire_timeout`. A reader that cannot be reached, or that authenticates
+  another login, fails it as a writer that is not ready does, with the kind
+  `Unavailable` and the code `database-not-ready`, in a text that names the
+  route. A scope's [`ReadPolicy`](#identity-and-options) picks the route.
+- While a route is proved, an endpoint whose `min_size` is above zero retries
+  a refused credential or a connection the server would not prepare until the
+  budget is spent, and then reports the last refusal. An endpoint with
+  `min_size(0)` reports the first one at once, and an unreachable server is
+  reported at once by either. Once the root is open, each connection a pool
+  makes asks its endpoint's `CredentialSource` again, so a rotated password
+  takes effect at the next connection and disturbs none already open.
 
 ## Identity and options
 
@@ -118,7 +130,13 @@ that names no role. A key reservation always runs as the login.
 
 Both handles derive reusable values with `with_isolation`,
 `with_concurrency_preference` and `with_retry_policy`. For read routing
-the corresponding method is `with_read_policy`.
+the corresponding method is `with_read_policy`, which returns a `Result`:
+a policy that requests a reader the adapter does not have is refused as
+`read-route-undeclared`. `ReadPolicy` names `WriterOnly`, `ReaderOnly` and
+`ReaderPreferred`. `read_only` under `ReaderOnly` at an isolation level the
+reader cannot begin, `Serializable` on Postgres, is refused as
+`reader-isolation-unsupported` before a connection is taken. Both are of kind
+`Usage`.
 `IsolationLevel` names `ReadCommitted`, `RepeatableRead` and `Serializable`.
 `Concurrency` names `Locking` and `Optimistic`, a [preference per transaction](../../../core/spec/m-concurrency.md#strategy-derivation).
 `tx.options()` exposes the [resolved](../../../core/spec/m-execution.md#option-resolution)

@@ -1,35 +1,36 @@
 use std::sync::Arc;
 
-use parallax_core::{ConnectionSource, PortConnection, PortFuture, TxnMode};
+use parallax_core::{
+    AcquisitionFuture, ConnectionSource, PortConnection, ReadPolicy, TxnMode, acquire_routed,
+};
 
-use crate::pool::Pool;
+use crate::adapter::Pools;
 use crate::role::PostgresRole;
 
-/// Leases the writer's connections under the login its pool dials with, or
+/// Leases each route's connections under the login its pool dials with, or
 /// under a role that login takes for each lease.
 pub(crate) struct PostgresConnectionSource {
-    writer: Arc<Pool>,
+    pools: Arc<Pools>,
     /// The statement that takes the role, spelled once.
     set_role: Option<String>,
 }
 
 impl PostgresConnectionSource {
-    pub(crate) fn new(writer: Arc<Pool>, role: Option<&PostgresRole>) -> Self {
+    pub(crate) fn new(pools: Arc<Pools>, role: Option<&PostgresRole>) -> Self {
         Self {
-            writer,
+            pools,
             set_role: role.map(PostgresRole::set_role),
         }
     }
 }
 
 impl ConnectionSource for PostgresConnectionSource {
-    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async move {
-            let deadline = self.writer.deadline();
-            self.writer
-                .acquire_set_up(deadline, self.set_role.as_deref(), transaction)
+    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
+        Box::pin(acquire_routed(policy, async move |route| {
+            let pool = self.pools.serving(route);
+            pool.acquire_set_up(pool.deadline(), self.set_role.as_deref(), transaction)
                 .await
                 .map(|lease| Box::new(lease) as Box<dyn PortConnection>)
-        })
+        }))
     }
 }

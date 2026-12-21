@@ -3,19 +3,21 @@
     reason = "each test binary uses its own share of these helpers"
 )]
 
+use std::error::Error;
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use parallax_core::NeutralType;
 use parallax_core::{
-    AcquisitionReason, Bind, CredentialSource, DatabaseAdapter, DatabasePort, Password,
-    PortConnection, PortError, Statement, Value,
+    AcquisitionReason, Bind, ConnectionSource, CredentialSource, DatabaseAdapter, DatabasePort,
+    FailedAcquisition, Password, PortConnection, PortError, PortFuture, ReadPolicy, Route,
+    Statement, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
-use parallax_postgres::{PostgresAdapter, PostgresEndpoint};
+use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint};
 use tokio::time::{Instant, sleep};
 
 pub async fn database() -> TestDatabase {
@@ -30,11 +32,69 @@ pub async fn open_within(
     endpoint: PostgresEndpoint,
     acquire_timeout: Duration,
 ) -> Result<Box<dyn DatabasePort>, PortError> {
-    PostgresAdapter::builder(endpoint)
+    open_adapter(PostgresAdapter::builder(endpoint), acquire_timeout).await
+}
+
+/// A runtime that declares a reader at `reader` beside its writer.
+pub async fn open_routes(
+    writer: PostgresEndpoint,
+    reader: PostgresEndpoint,
+) -> Result<Box<dyn DatabasePort>, PortError> {
+    open_routes_within(writer, reader, Duration::from_secs(10)).await
+}
+
+pub async fn open_routes_within(
+    writer: PostgresEndpoint,
+    reader: PostgresEndpoint,
+    acquire_timeout: Duration,
+) -> Result<Box<dyn DatabasePort>, PortError> {
+    let adapter = PostgresAdapter::builder(writer).reader(reader);
+    open_adapter(adapter, acquire_timeout).await
+}
+
+async fn open_adapter(
+    adapter: PostgresAdapterBuilder,
+    acquire_timeout: Duration,
+) -> Result<Box<dyn DatabasePort>, PortError> {
+    adapter
         .acquire_timeout(acquire_timeout)
         .build()
         .open(NonZeroUsize::new(16).unwrap())
         .await
+}
+
+/// The policy that requests `route` and no other.
+pub fn only(route: Route) -> ReadPolicy {
+    match route {
+        Route::Writer => ReadPolicy::WriterOnly,
+        Route::Reader => ReadPolicy::ReaderOnly,
+    }
+}
+
+/// A login lease on `route`.
+pub async fn lease_on(
+    runtime: &dyn DatabasePort,
+    route: Route,
+) -> Result<Box<dyn PortConnection>, FailedAcquisition> {
+    let routed = runtime.login_source().acquire(only(route), None).await?;
+    assert_eq!(routed.selection.route, route);
+    Ok(routed.connection)
+}
+
+/// Leases from a source's writer, for a test that no route concerns.
+pub trait WriterLeases {
+    fn lease(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>>;
+}
+
+impl WriterLeases for dyn ConnectionSource {
+    fn lease(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async move {
+            self.acquire(ReadPolicy::WriterOnly, transaction)
+                .await
+                .map(|routed| routed.connection)
+                .map_err(|refused| refused.failure.error)
+        })
+    }
 }
 
 pub fn statement(sql: &str, binds: impl IntoIterator<Item = Value>) -> Statement {
@@ -65,6 +125,14 @@ pub async fn backend(lease: &dyn PortConnection) -> Value {
         .remove(0)
 }
 
+/// Each line of a failure's own text and of every cause beneath it.
+pub fn told(error: &(dyn Error + 'static)) -> String {
+    std::iter::successors(Some(error), |error| (*error).source())
+        .map(|error| format!("{error} {error:?}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn acquisition_reason(error: &PortError) -> Option<AcquisitionReason> {
     match error {
         PortError::Acquisition(error) => Some(error.reason()),
@@ -81,13 +149,12 @@ pub async fn eventually<F: Future<Output = bool>>(what: &str, mut condition: imp
     }
 }
 
-/// A credential source that counts how often it is asked and can be told to
-/// refuse.
+/// A credential source that counts how often it is asked, and whose password
+/// a test rotates or withholds.
 #[derive(Clone)]
 pub struct Counted {
-    password: Password,
+    password: Arc<Mutex<Option<Password>>>,
     asked: Arc<AtomicUsize>,
-    refusing: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -99,14 +166,13 @@ impl std::fmt::Display for Refused {
     }
 }
 
-impl std::error::Error for Refused {}
+impl Error for Refused {}
 
 impl Counted {
     pub fn new(password: Password) -> Self {
         Self {
-            password,
+            password: Arc::new(Mutex::new(Some(password))),
             asked: Arc::default(),
-            refusing: Arc::default(),
         }
     }
 
@@ -115,7 +181,11 @@ impl Counted {
     }
 
     pub fn refuse(&self) {
-        self.refusing.store(true, Ordering::SeqCst);
+        *self.password.lock().unwrap() = None;
+    }
+
+    pub fn offer(&self, password: Password) {
+        *self.password.lock().unwrap() = Some(password);
     }
 }
 
@@ -135,8 +205,7 @@ impl Delayed {
 impl CredentialSource for Delayed {
     fn password(
         &self,
-    ) -> impl Future<Output = Result<Password, Box<dyn std::error::Error + Send + Sync>>> + Send
-    {
+    ) -> impl Future<Output = Result<Password, Box<dyn Error + Send + Sync>>> + Send {
         let (password, delay) = (self.password.clone(), self.delay);
         async move {
             sleep(delay).await;
@@ -148,14 +217,10 @@ impl CredentialSource for Delayed {
 impl CredentialSource for Counted {
     fn password(
         &self,
-    ) -> impl Future<Output = Result<Password, Box<dyn std::error::Error + Send + Sync>>> + Send
-    {
+    ) -> impl Future<Output = Result<Password, Box<dyn Error + Send + Sync>>> + Send {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let answer = if self.refusing.load(Ordering::SeqCst) {
-            Err(Box::new(Refused) as Box<dyn std::error::Error + Send + Sync>)
-        } else {
-            Ok(self.password.clone())
-        };
+        let offered = self.password.lock().unwrap().clone();
+        let answer = offered.ok_or_else(|| Box::new(Refused).into());
         async move { answer }
     }
 }

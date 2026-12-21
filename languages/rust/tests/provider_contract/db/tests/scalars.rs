@@ -1,6 +1,6 @@
 mod common;
 
-use common::{column, database, open};
+use common::{WriterLeases, column, database, open};
 use parallax_core::{
     Bind, Date, NeutralType, Numeric, PortError, Statement, TemporalBound, Time, Timestamp, Uuid,
     Value,
@@ -120,7 +120,7 @@ fn round_trips() -> Vec<(&'static str, Value, NeutralType)> {
 async fn each_scalar_value_round_trips_exactly_through_its_server_type() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let cases = round_trips();
     let mut read = Vec::new();
     for (server_type, value, neutral_type) in &cases {
@@ -148,7 +148,7 @@ async fn each_scalar_value_round_trips_exactly_through_its_server_type() {
 async fn a_bound_value_reaches_the_server_as_its_canonical_text() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let read = column(
         lease.as_ref(),
         "select concat_ws(' ', cast(? as numeric), cast(? as timestamptz) at time zone 'UTC', \
@@ -179,7 +179,7 @@ async fn a_bound_value_reaches_the_server_as_its_canonical_text() {
 async fn a_stored_value_no_field_of_its_type_holds_is_a_cell_error() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let unsupported = [
         ("'NaN'::numeric", numeric_type()),
         ("'Infinity'::numeric", numeric_type()),
@@ -225,7 +225,7 @@ async fn a_stored_value_no_field_of_its_type_holds_is_a_cell_error() {
 async fn an_axis_end_round_trips_with_the_open_end_as_the_server_s_infinity() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let bounds = [
         TemporalBound::Infinity,
         TemporalBound::At(Timestamp::MIN),
@@ -276,7 +276,7 @@ async fn an_axis_end_round_trips_with_the_open_end_as_the_server_s_infinity() {
 async fn axis_ends_bound_as_one_array_keep_their_order_and_the_open_end() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let bounds = vec![
         TemporalBound::At("2024-06-01T00:00:00Z".parse().unwrap()),
         TemporalBound::Infinity,
@@ -308,7 +308,7 @@ async fn axis_ends_bound_as_one_array_keep_their_order_and_the_open_end() {
 async fn a_cell_no_value_holds_binds_back_undecoded_as_its_own_server_type_only() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let mut matched = Vec::new();
     for literal in [
         "'infinity'::timestamptz",
@@ -348,7 +348,7 @@ async fn a_cell_no_value_holds_binds_back_undecoded_as_its_own_server_type_only(
 async fn a_stored_numeric_wider_than_any_inline_coefficient_reads_exactly() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let text = format!("-{}.{}", "1234567890".repeat(10), "0987654321".repeat(5));
     let read = column(
         lease.as_ref(),
@@ -371,7 +371,7 @@ async fn a_stored_numeric_wider_than_any_inline_coefficient_reads_exactly() {
 async fn a_value_its_parameter_s_server_type_cannot_take_fails_its_statement() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let refused = [
         ("text", Value::Date(Date::MIN)),
         ("date", Value::Time(Time::MIN)),
