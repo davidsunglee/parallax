@@ -330,6 +330,29 @@ async fn a_preferred_acquisition_dropped_as_it_tries_the_reader_leaves_its_place
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_runtime_closed_in_a_reader_s_outage_ends_preferred_acquisitions_on_the_reader() {
+    let routed = relayed(SHORT).await;
+    let _held = routed.hold_reader().await;
+    routed.lose_reader().await;
+    routed.stall_dials();
+    let trying = routed.prefer_reader();
+    tokio::pin!(trying);
+    tokio::select! {
+        _ = &mut trying => panic!("the dial stalls"),
+        () = routed.relay.stalled() => {}
+    }
+    routed.runtime.close();
+    assert_eq!(
+        ended_on_the_reader(routed.prefer_reader().await),
+        Some(AcquisitionReason::Closed)
+    );
+    assert_eq!(
+        ended_on_the_reader(trying.await),
+        Some(AcquisitionReason::Closed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_strict_reader_waits_its_whole_budget_beside_the_one_that_tries_it() {
     let routed = relayed(SHORT).await;
     let _held = routed.hold_reader().await;
