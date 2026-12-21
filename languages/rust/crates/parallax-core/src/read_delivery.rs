@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use crate::concurrency::Concurrency;
 use crate::database_binding::ResolvedBinding;
-use crate::database_call::{Pace, call};
+use crate::database_call::call_pipeline;
 use crate::document_codec::{PathStep, extracted_type};
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
@@ -701,8 +701,7 @@ impl Reading<'_> {
                 (template, statement)
             })
             .unzip();
-        let answers: Vec<Box<dyn ResultSet>> =
-            call(self.connection, &statements, Pace::Together).await?;
+        let answers = call_pipeline(self.connection, &statements).await?;
         templates
             .into_iter()
             .zip(answers)

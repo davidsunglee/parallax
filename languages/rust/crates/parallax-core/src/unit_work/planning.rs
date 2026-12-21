@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use crate::error::{Error, ErrorKind};
 use crate::model::{DomainModel, EntityMetadata};
 use crate::planned_step::{
-    EffectSpan, MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StepKind, WriteEffects,
+    MilestoneTarget, ObjectStateKey, PlannedStep, SettledWrite, StatementSpan, StepKind,
+    WriteEffects,
 };
 use crate::temporal_write::opening;
 use crate::value::Timestamp;
@@ -253,7 +254,7 @@ pub(crate) enum PlanEntry {
 #[derive(Debug)]
 pub(crate) struct WriteGroup {
     steps: Box<[PlannedStep]>,
-    spans: Box<[EffectSpan]>,
+    spans: Box<[StatementSpan]>,
     effects: Box<[WriteEffects]>,
 }
 
@@ -312,7 +313,7 @@ impl WriteGroup {
             .into_iter()
             .chain(inserts.spans.into_iter().map(|span| {
                 let steps = span.steps();
-                EffectSpan::new(
+                StatementSpan::new(
                     steps.start + offset..steps.end + offset,
                     span.is_collapsed(),
                 )
@@ -325,12 +326,12 @@ impl WriteGroup {
         }
     }
 
-    pub(crate) fn spans(&self) -> &[EffectSpan] {
+    pub(crate) fn spans(&self) -> &[StatementSpan] {
         &self.spans
     }
 
     /// The steps `span` submits.
-    pub(crate) fn steps(&self, span: &EffectSpan) -> &[PlannedStep] {
+    pub(crate) fn steps(&self, span: &StatementSpan) -> &[PlannedStep] {
         &self.steps[span.steps()]
     }
 
@@ -443,7 +444,7 @@ type Unit = Vec<PendingWrite>;
 #[derive(Default)]
 struct Laid {
     steps: Vec<PlannedStep>,
-    spans: Vec<EffectSpan>,
+    spans: Vec<StatementSpan>,
     open: bool,
 }
 
@@ -464,7 +465,7 @@ impl Laid {
             let start = self.steps.len();
             self.steps.extend(steps);
             self.spans
-                .push(EffectSpan::new(start..self.steps.len(), true));
+                .push(StatementSpan::new(start..self.steps.len(), true));
             self.open = false;
             return;
         }
@@ -483,8 +484,8 @@ impl Laid {
             self.steps.push(step);
             let end = self.steps.len();
             match self.spans.last_mut() {
-                Some(span) if like => *span = EffectSpan::new(span.steps().start..end, false),
-                _ => self.spans.push(EffectSpan::new(end - 1..end, false)),
+                Some(span) if like => *span = StatementSpan::new(span.steps().start..end, false),
+                _ => self.spans.push(StatementSpan::new(end - 1..end, false)),
             }
             joins = true;
         }

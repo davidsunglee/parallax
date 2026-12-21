@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
 use crate::database_binding::TemporalConstraintNames;
-use crate::database_call::{Pace, call};
+use crate::database_call::call;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
@@ -702,12 +702,11 @@ impl<X> TxnAttempt<X> {
                 return Ok(key);
             }
             let dialect = runtime.port.dialect();
-            let statements = [allocation.statement(dialect)];
-            let answered: Vec<Box<dyn ResultSet>> =
-                call(connection.connection(), &statements, Pace::InOrder)
-                    .await
-                    .map_err(|failure| allocation.failed(failure, dialect))?;
-            let block = allocation.block(answered[0].as_ref())?;
+            let statement = allocation.statement(dialect);
+            let answered: Box<dyn ResultSet> = call(connection.connection(), &statement)
+                .await
+                .map_err(|failure| allocation.failed(failure, dialect))?;
+            let block = allocation.block(answered.as_ref())?;
             let key = runtime.keys.publish(&allocation, block);
             connection.release();
             Ok(key)
@@ -956,18 +955,14 @@ impl<X> TxnAttempt<X> {
             Arc::clone(template.sql()),
             binds(template.write_placeholders(), &inputs),
         );
-        let statements = [statement];
         let overlap = |failure| recognized(failure, adopted, entity);
         if !shape.returns_ordinals() {
-            let affected: Vec<u64> = call(self.connection(), &statements, Pace::InOrder)
-                .await
-                .map_err(overlap)?;
-            return enforce(entity, steps, affected[0]);
+            let affected: u64 = call(self.connection(), &statement).await.map_err(overlap)?;
+            return enforce(entity, steps, affected);
         }
-        let returned: Vec<Box<dyn ResultSet>> = call(self.connection(), &statements, Pace::InOrder)
-            .await
-            .map_err(overlap)?;
-        ordinal_counts(returned[0].as_ref(), steps.len())?
+        let returned: Box<dyn ResultSet> =
+            call(self.connection(), &statement).await.map_err(overlap)?;
+        ordinal_counts(returned.as_ref(), steps.len())?
             .into_iter()
             .zip(steps)
             .try_for_each(|(affected, step)| enforce(entity, std::slice::from_ref(step), affected))

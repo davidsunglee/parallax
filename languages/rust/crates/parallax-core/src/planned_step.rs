@@ -481,7 +481,7 @@ impl MilestoneStep {
 /// Adjacent steps of one Write Group that one statement submits: steps of
 /// one entity and one shape, or a step alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EffectSpan {
+pub(crate) struct StatementSpan {
     steps: Range<usize>,
     /// Whether the steps are the planner's one collapsed unit of unversioned
     /// effects assigning equal values, whose statement owns one aggregate
@@ -489,7 +489,7 @@ pub(crate) struct EffectSpan {
     collapsed: bool,
 }
 
-impl EffectSpan {
+impl StatementSpan {
     pub(crate) fn new(steps: Range<usize>, collapsed: bool) -> Self {
         Self { steps, collapsed }
     }
