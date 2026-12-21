@@ -1,26 +1,20 @@
-//! A read's included tree positions against a scripted connection: the
+//! A read's included tree positions against a scripted port: the
 //! statements each fetch issues and the related entries it attaches, which
 //! neither a real database nor the public API can count.
 
-use std::collections::VecDeque;
-use std::future::poll_fn;
-use std::num::NonZeroUsize;
-use std::pin::{Pin, pin};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+mod scripted_port;
+
+use std::sync::Arc;
 
 use parallax_core::{
-    AcquisitionFuture, AttributeDeclaration, Bind, Binding, Cardinality, CellError,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
-    Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
-    FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType, ObjectLocation,
-    ObjectQuery, Path, PendingRelease, PortConnection, PortError, PortFuture, Predicate,
-    PrimaryKeyGeneration, ReadPlan, ReadPolicy, RelationshipDeclaration, ReleaseOutcome, ResultSet,
-    ResultSetRow, RootOutcomes, Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue,
-    TaskId, TemporalBound, TransactionEnd, TreePositionEntries, TxnMode, Value, acquire_routed,
+    AttributeDeclaration, Bind, Binding, Cardinality, Dialect, DomainModel, EntityDeclaration,
+    EntityIdentity, EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location,
+    ModelSelection, NeutralType, ObjectLocation, ObjectQuery, Path, Predicate,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, RelationshipDeclaration, RootOutcomes, Route,
+    Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue, TreePositionEntries, Value,
     form_model,
 };
+use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
@@ -96,158 +90,6 @@ fn weighed() -> DomainModel {
     .unwrap()
 }
 
-/// A row of values in projection order, each read as a provider reads a
-/// cell: a value of another type than the one asked for cannot be read.
-struct Cells(Vec<Value>);
-
-impl ResultSetRow for Cells {
-    fn width(&self) -> usize {
-        self.0.len()
-    }
-
-    fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
-        let value = &self.0[column];
-        let readable = matches!(
-            (value, neutral_type),
-            (Value::Null, _)
-                | (Value::Int64(_), NeutralType::Int64)
-                | (Value::Float64(_), NeutralType::Float64)
-                | (Value::String(_), NeutralType::String)
-        );
-        readable
-            .then(|| value.clone())
-            .ok_or_else(|| CellError::new(column, neutral_type, "not a value of the type"))
-    }
-
-    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
-        Err(CellError::new(
-            column,
-            NeutralType::Timestamp,
-            "not a value of the type",
-        ))
-    }
-
-    fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
-        Err(CellError::new(
-            column,
-            NeutralType::String,
-            "not a value of the type",
-        ))
-    }
-
-    fn native(&self, _: usize) -> Option<NativeCell> {
-        None
-    }
-}
-
-/// The rows of an answer, or a count of rows no snapshot indexes.
-enum Rows {
-    Held(Vec<Cells>),
-    Countless,
-}
-
-impl ResultSet for Rows {
-    fn len(&self) -> usize {
-        match self {
-            Self::Held(rows) => rows.len(),
-            Self::Countless => usize::try_from(u64::from(u32::MAX) + 1).unwrap(),
-        }
-    }
-
-    fn row(&self, index: usize) -> &dyn ResultSetRow {
-        match self {
-            Self::Held(rows) => &rows[index],
-            Self::Countless => unreachable!("a countless answer is refused before a row is read"),
-        }
-    }
-}
-
-/// A scripted answer's rows, or none for a countless answer.
-type Answer = Option<Vec<Vec<Value>>>;
-
-/// A connection answering each statement with the next of its scripted row
-/// lists, and keeping every statement presented to it. A clone is the same
-/// connection, and the port opened over one leases it to every read.
-#[derive(Clone, Default)]
-struct Scripted {
-    answers: Arc<Mutex<VecDeque<Answer>>>,
-    presented: Arc<Mutex<Vec<Statement>>>,
-    /// How many statements must be presented before any but the first is
-    /// answered.
-    gate: usize,
-}
-
-impl Scripted {
-    fn answering(answers: impl IntoIterator<Item = Vec<Vec<Value>>>) -> Self {
-        Self {
-            answers: Arc::new(Mutex::new(answers.into_iter().map(Some).collect())),
-            ..Self::default()
-        }
-    }
-
-    /// A connection answering its first statement with more rows than a
-    /// snapshot indexes.
-    fn countless() -> Self {
-        Self {
-            answers: Arc::new(Mutex::new(VecDeque::from([None]))),
-            ..Self::default()
-        }
-    }
-
-    /// A connection that answers no statement after the first until `gate`
-    /// statements are presented to it.
-    fn gated(self, gate: usize) -> Self {
-        Self { gate, ..self }
-    }
-
-    fn presented(&self) -> Vec<Statement> {
-        self.presented.lock().unwrap().clone()
-    }
-}
-
-impl PortConnection for Scripted {
-    fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        let first = {
-            let mut presented = self.presented.lock().unwrap();
-            presented.push(statement.clone());
-            presented.len() == 1
-        };
-        let rows = self
-            .answers
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(Some(Vec::new()));
-        Box::pin(async move {
-            poll_fn(|_| {
-                if first || self.presented.lock().unwrap().len() >= self.gate {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await;
-            let rows = match rows {
-                Some(rows) => Rows::Held(rows.into_iter().map(Cells).collect()),
-                None => Rows::Countless,
-            };
-            Ok(Box::new(rows) as Box<dyn ResultSet>)
-        })
-    }
-
-    fn execute_count<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, u64> {
-        unreachable!("a read counts no rows")
-    }
-
-    fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(ReleaseOutcome::Returned)
-    }
-
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
-        unreachable!("a read finishes no transaction")
-    }
-}
-
 /// `entity`'s objects, each with what `relationship` reaches.
 fn including(model: &DomainModel, entity: &EntityIdentity, relationship: &'static str) -> ReadPlan {
     following(model, entity, &[&[relationship]])
@@ -271,77 +113,11 @@ fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static s
     .unwrap()
 }
 
-impl DatabaseAdapter for Scripted {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
-
-    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        let port = Box::new(self.clone()) as Box<dyn DatabasePort>;
-        Box::pin(async { Ok(port) })
-    }
-}
-
-impl DatabasePort for Scripted {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
-
-    fn declared_routes(&self) -> DeclaredRoutes {
-        DeclaredRoutes { reader: None }
-    }
-
-    fn login_identity(&self) -> Arc<str> {
-        Arc::from("scripted")
-    }
-
-    fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        Arc::new(self.clone())
-    }
-
-    fn principal_source(
-        &self,
-        _: DatabaseAuthorization,
-    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
-        unreachable!("these reads run under the login")
-    }
-
-    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        unreachable!("a read allocates no key")
-    }
-
-    fn current_task(&self) -> Option<TaskId> {
-        None
-    }
-
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        unreachable!("a read waits for nothing")
-    }
-
-    fn close(&self) {}
-}
-
-impl ConnectionSource for Scripted {
-    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
-            Ok(Box::new(self.clone()) as Box<dyn PortConnection>)
-        }))
-    }
-}
-
-/// The output of `future`, which completes at its first poll.
-fn ready<F: Future>(future: F) -> F::Output {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => unreachable!("nothing a scripted read awaits is pending"),
-    }
-}
-
-/// What reading `plan` on `connection` fetches.
+/// What reading `plan` on `port` fetches.
 fn fetched(
     model: &DomainModel,
     plan: &ReadPlan,
-    connection: &Scripted,
+    port: &ScriptedPort,
 ) -> Result<FetchedGraph, Error> {
     let binding = Binding::new(
         &Dialect::POSTGRES,
@@ -352,8 +128,8 @@ fn fetched(
         [],
     );
     let selection = ModelSelection::prepare(model.clone(), &binding, "scripted", ()).unwrap();
-    let runtime = ready(Runtime::open(
-        connection,
+    let runtime = run(Runtime::open(
+        port,
         Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
@@ -361,7 +137,23 @@ fn fetched(
     .unwrap();
     let authority = runtime.database_login_authority();
     let read = StandaloneRead::begin(&Arc::new(runtime), &authority, ReadPolicy::WriterOnly);
-    ready(read.read(plan)).map(|(fetched, _)| fetched)
+    run(read.read(plan)).map(|(fetched, _)| fetched)
+}
+
+/// The answer of a pipeline whose statements answer `rows`, a list each.
+fn answering(rows: impl IntoIterator<Item = Vec<Vec<Value>>>) -> Answer {
+    Answer::Pipeline(rows.into_iter().map(ScriptedRows::Held).collect())
+}
+
+/// The statements of each pipeline presented to `port`, in order.
+fn pipelines(port: &ScriptedPort) -> Vec<Vec<Statement>> {
+    port.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            PortCall::Pipeline(statements) => Some(statements),
+            _ => None,
+        })
+        .collect()
 }
 
 fn ids(values: &[i64]) -> Vec<Vec<Value>> {
@@ -409,15 +201,15 @@ fn int64s(values: &[i64]) -> Vec<Bind> {
 fn a_to_many_tree_position_fetches_the_targets_of_every_parent_in_one_statement() {
     let model = sales();
     let plan = including(&model, &ORDER, "items");
-    let connection = Scripted::answering([
-        ids(&[1, 2, 3]),
-        items(&[(100, Some(1)), (102, Some(2)), (101, Some(1))]),
+    let port = ScriptedPort::answering([
+        answering([ids(&[1, 2, 3])]),
+        answering([items(&[(100, Some(1)), (102, Some(2)), (101, Some(1))])]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    let presented = connection.presented();
+    let graph = fetched(&model, &plan, &port).unwrap();
+    let presented = pipelines(&port);
     assert_eq!(presented.len(), 2);
     assert_eq!(
-        presented[1].binds(),
+        presented[1][0].binds(),
         [Bind::Array(
             NeutralType::Int64,
             vec![Value::Int64(1), Value::Int64(2), Value::Int64(3)]
@@ -437,13 +229,18 @@ fn a_to_many_tree_position_fetches_the_targets_of_every_parent_in_one_statement(
 fn a_to_one_tree_position_binds_each_distinct_value_once_and_attaches_its_target_to_every_parent() {
     let model = sales();
     let plan = including(&model, &ITEM, "order");
-    let connection = Scripted::answering([
-        items(&[(100, Some(2)), (101, None), (102, Some(1)), (103, Some(2))]),
-        ids(&[1, 2]),
+    let port = ScriptedPort::answering([
+        answering([items(&[
+            (100, Some(2)),
+            (101, None),
+            (102, Some(1)),
+            (103, Some(2)),
+        ])]),
+        answering([ids(&[1, 2])]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
+    let graph = fetched(&model, &plan, &port).unwrap();
     assert_eq!(
-        connection.presented()[1].binds(),
+        pipelines(&port)[1][0].binds(),
         [Bind::Array(
             NeutralType::Int64,
             vec![Value::Int64(2), Value::Int64(1)]
@@ -465,17 +262,17 @@ fn a_to_one_tree_position_binds_each_distinct_value_once_and_attaches_its_target
 fn a_parent_set_joining_on_no_value_issues_no_child_statement() {
     let model = sales();
     let plan = including(&model, &ITEM, "order");
-    let connection = Scripted::answering([items(&[(101, None)])]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    assert_eq!(connection.presented().len(), 1);
+    let port = ScriptedPort::answering([answering([items(&[(101, None)])])]);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    assert_eq!(pipelines(&port).len(), 1);
     let entries = graph.into_position_entries();
     assert_eq!(entries[0].related_entries(0).one(0), None);
     assert!(entries[1].is_empty());
 
     let plan = including(&model, &ORDER, "items");
-    let connection = Scripted::answering([]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    assert_eq!(connection.presented().len(), 1);
+    let port = ScriptedPort::answering([answering([ids(&[])])]);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    assert_eq!(pipelines(&port).len(), 1);
     assert!(
         graph
             .into_position_entries()
@@ -488,31 +285,33 @@ fn a_parent_set_joining_on_no_value_issues_no_child_statement() {
 fn a_read_of_at_most_one_root_refuses_several_before_fetching_what_they_include() {
     let model = sales();
     let plan = including(&model, &ORDER, "items").at_most_one();
-    let connection = Scripted::answering([ids(&[1, 2])]);
-    let Err(error) = fetched(&model, &plan, &connection) else {
+    let port = ScriptedPort::answering([answering([ids(&[1, 2])])]);
+    let Err(error) = fetched(&model, &plan, &port) else {
         panic!("several roots of a read of at most one are refused");
     };
     assert_eq!(
         (error.kind(), error.code()),
         (ErrorKind::TooManyResults, "too-many-results-found")
     );
-    assert_eq!(connection.presented().len(), 1);
+    assert_eq!(pipelines(&port).len(), 1);
 }
 
 #[test]
 fn a_page_drops_its_lookahead_root_before_fetching_what_its_roots_include() {
     let model = sales();
     let plan = including(&model, &ORDER, "items").paged(2, 0).unwrap();
-    let connection = Scripted::answering([ids(&[1, 2, 3]), items(&[(100, Some(2))])]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    let presented = connection.presented();
-    assert_eq!(presented[1].binds(), int64s(&[1, 2]));
+    let port = ScriptedPort::answering([
+        answering([ids(&[1, 2, 3])]),
+        answering([items(&[(100, Some(2))])]),
+    ]);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    assert_eq!(pipelines(&port)[1][0].binds(), int64s(&[1, 2]));
     assert!(graph.has_next());
     let entries = graph.into_position_entries();
     assert_eq!((entries[0].len(), entries[1].len()), (2, 1));
 
-    let connection = Scripted::answering([ids(&[1, 2])]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
+    let port = ScriptedPort::answering([answering([ids(&[1, 2])]), answering([items(&[])])]);
+    let graph = fetched(&model, &plan, &port).unwrap();
     assert!(
         !graph.has_next(),
         "a page the result ends within has none after it"
@@ -536,9 +335,9 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
     .unwrap()
     .paged(2, 2)
     .unwrap();
-    let connection = Scripted::answering([]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    assert_eq!(connection.presented(), []);
+    let port = ScriptedPort::answering([]);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    assert_eq!(pipelines(&port), <[Vec<Statement>; 0]>::default());
     assert!(!graph.has_next());
     assert!(
         graph
@@ -552,7 +351,8 @@ fn a_page_starting_at_its_query_s_cap_issues_no_statement() {
 fn a_read_fetching_more_rows_than_a_snapshot_indexes_is_refused() {
     let model = sales();
     let plan = including(&model, &ORDER, "items");
-    let Err(error) = fetched(&model, &plan, &Scripted::countless()) else {
+    let port = ScriptedPort::answering([Answer::Pipeline(vec![ScriptedRows::Countless])]);
+    let Err(error) = fetched(&model, &plan, &port) else {
         panic!("a countless answer is refused");
     };
     assert_eq!(
@@ -565,13 +365,15 @@ fn a_read_fetching_more_rows_than_a_snapshot_indexes_is_refused() {
 fn a_related_row_s_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stored_data() {
     let model = sales();
     let targets = including(&model, &ITEM, "order");
-    let connection =
-        Scripted::answering([items(&[(100, Some(1))]), vec![vec![Value::Boolean(true)]]]);
-    let Err(error) = fetched(&model, &targets, &connection) else {
+    let port = ScriptedPort::answering([
+        answering([items(&[(100, Some(1))])]),
+        answering([vec![vec![Value::Boolean(true)]]]),
+    ]);
+    let Err(error) = fetched(&model, &targets, &port) else {
         panic!("an unreadable join value no object's decoding covers is refused");
     };
     assert_eq!(
-        (error.kind(), error.code(), connection.presented().len()),
+        (error.kind(), error.code(), pipelines(&port).len()),
         (ErrorKind::InvalidData, "stored-value-invalid", 2)
     );
 }
@@ -580,9 +382,9 @@ fn a_related_row_s_join_value_a_fetch_cannot_read_fails_the_read_as_invalid_stor
 fn a_parent_s_join_value_a_fetch_cannot_read_reaches_nothing() {
     let model = sales();
     let parents = including(&model, &ORDER, "items");
-    let connection = Scripted::answering([vec![vec![Value::Boolean(true)]]]);
-    let graph = fetched(&model, &parents, &connection).unwrap();
-    assert_eq!(connection.presented().len(), 1);
+    let port = ScriptedPort::answering([answering([vec![vec![Value::Boolean(true)]]])]);
+    let graph = fetched(&model, &parents, &port).unwrap();
+    assert_eq!(pipelines(&port).len(), 1);
     let entries = graph.into_position_entries();
     assert_eq!(entries[0].related_entries(0).many(0), &[] as &[u32]);
 }
@@ -595,15 +397,18 @@ fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_p
         &ORDER,
         &[&["items", "parts"], &["items"], &["items", "parts"]],
     );
-    let connection = Scripted::answering([
-        ids(&[1, 2]),
-        items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))]),
-        parts(&[(100, 10), (200, 20), (101, 11), (102, 10)]),
+    let port = ScriptedPort::answering([
+        answering([ids(&[1, 2])]),
+        answering([items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))])]),
+        answering([parts(&[(100, 10), (200, 20), (101, 11), (102, 10)])]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    let presented = connection.presented();
-    assert_eq!(presented.len(), 3);
-    assert_eq!(presented[2].binds(), int64s(&[10, 11, 20]));
+    let graph = fetched(&model, &plan, &port).unwrap();
+    let presented = pipelines(&port);
+    assert_eq!(
+        presented.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 1, 1]
+    );
+    assert_eq!(presented[2][0].binds(), int64s(&[10, 11, 20]));
     let entries = graph.into_position_entries();
     let items = entries[0].related_entries(0);
     assert_eq!((items.many(0), items.many(1)), (&[0, 1][..], &[2][..]));
@@ -623,21 +428,32 @@ fn a_multi_parent_one_to_many_to_many_graph_costs_three_statements_however_its_p
 }
 
 #[test]
-fn ready_sibling_fetches_are_polled_together_on_the_one_connection_in_plan_order() {
+fn ready_sibling_fetches_share_one_pipeline_in_plan_order() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["notes"], &["items", "parts"]]);
-    let connection = Scripted::answering([
-        ids(&[1]),
-        labelled(&[(10, 1, "item")]),
-        labelled(&[(11, 1, "note")]),
-        parts(&[(100, 10)]),
-    ])
-    .gated(3);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    let presented = connection.presented();
-    assert_eq!(presented.len(), 4);
+    let port = ScriptedPort::answering([
+        answering([ids(&[1])]),
+        answering([labelled(&[(10, 1, "item")]), labelled(&[(11, 1, "note")])]),
+        answering([parts(&[(100, 10)])]),
+    ]);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    let calls = port.calls();
+    let [
+        PortCall::Acquire(Route::Writer),
+        PortCall::Pipeline(roots),
+        PortCall::Pipeline(siblings),
+        PortCall::Pipeline(descendants),
+        PortCall::Release,
+    ] = &calls[..]
+    else {
+        panic!("a depth is one pipeline, not {calls:?}");
+    };
+    assert_eq!((roots.len(), siblings.len()), (1, 2));
+    let [descendant] = &descendants[..] else {
+        panic!("only items hold parts, not {descendants:?}");
+    };
     assert_eq!(
-        presented[3].binds(),
+        descendant.binds(),
         int64s(&[10]),
         "items is presented before notes, and parts joins what items answered"
     );
@@ -656,12 +472,12 @@ fn ready_sibling_fetches_are_polled_together_on_the_one_connection_in_plan_order
 fn a_back_reference_reaches_the_row_its_path_arrived_from_without_a_statement() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items", "order"]]);
-    let connection = Scripted::answering([
-        ids(&[1, 2]),
-        items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))]),
+    let port = ScriptedPort::answering([
+        answering([ids(&[1, 2])]),
+        answering([items(&[(10, Some(1)), (20, Some(2)), (11, Some(1))])]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
-    assert_eq!(connection.presented().len(), 2);
+    let graph = fetched(&model, &plan, &port).unwrap();
+    assert_eq!(pipelines(&port).len(), 2);
     let entries = graph.into_position_entries();
     assert_eq!(entries[2].location(0).arena, entries[0].location(0).arena);
     let order = entries[1].related_entries(0);
@@ -679,12 +495,14 @@ fn a_back_reference_reaches_the_row_its_path_arrived_from_without_a_statement() 
 fn equal_observations_of_one_row_at_two_tree_positions_are_one_object() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
-    let connection = Scripted::answering([
-        ids(&[1]),
-        labelled(&[(10, 1, "a")]),
-        labelled(&[(11, 1, "b"), (10, 1, "a")]),
+    let port = ScriptedPort::answering([
+        answering([ids(&[1])]),
+        answering([
+            labelled(&[(10, 1, "a")]),
+            labelled(&[(11, 1, "b"), (10, 1, "a")]),
+        ]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
+    let graph = fetched(&model, &plan, &port).unwrap();
     let held: Vec<usize> = graph
         .concrete_rows()
         .map(|rows| rows.rows().count())
@@ -698,9 +516,10 @@ fn equal_observations_of_one_row_at_two_tree_positions_are_one_object() {
 #[test]
 fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value() {
     let model = sales();
-    let refusal = |paths: &[&[&'static str]], answers: [Vec<Vec<Value>>; 3]| {
+    let refusal = |paths: &[&[&'static str]], related: [Vec<Vec<Value>>; 2]| {
         let plan = following(&model, &ORDER, paths);
-        let mut graph = fetched(&model, &plan, &Scripted::answering(answers)).unwrap();
+        let port = ScriptedPort::answering([answering([ids(&[1])]), answering(related)]);
+        let mut graph = fetched(&model, &plan, &port).unwrap();
         let Some(error) = graph.resolve_roots(Vec::new()).failure else {
             panic!("unequal observations one root reaches fail it");
         };
@@ -713,7 +532,6 @@ fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value()
     let message = refusal(
         &[&["items"], &["notes"]],
         [
-            ids(&[1]),
             labelled(&[(11, 1, "same"), (10, 1, "first")]),
             labelled(&[(10, 1, "second"), (12, 1, "third")]),
         ],
@@ -731,7 +549,6 @@ fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value()
     let reversed = refusal(
         &[&["notes"], &["items"]],
         [
-            ids(&[1]),
             labelled(&[(10, 1, "first"), (11, 1, "same")]),
             labelled(&[(12, 1, "third"), (10, 1, "second")]),
         ],
@@ -747,12 +564,11 @@ fn unequal_observations_one_root_reaches_fail_that_root_naming_no_stored_value()
 fn unequal_observations_only_separate_roots_reach_each_stand_in_their_own_roots_graph() {
     let model = sales();
     let plan = following(&model, &ORDER, &[&["items"], &["notes"]]);
-    let connection = Scripted::answering([
-        ids(&[1, 2]),
-        labelled(&[(10, 1, "a")]),
-        labelled(&[(10, 2, "b")]),
+    let port = ScriptedPort::answering([
+        answering([ids(&[1, 2])]),
+        answering([labelled(&[(10, 1, "a")]), labelled(&[(10, 2, "b")])]),
     ]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
+    let graph = fetched(&model, &plan, &port).unwrap();
     let held: Vec<usize> = graph
         .concrete_rows()
         .map(|rows| rows.rows().count())
@@ -781,8 +597,11 @@ fn a_row_whose_key_holds_a_null_or_whose_field_is_unreadable_is_an_object_of_its
             Value::Boolean(true),
         ]],
     ] {
-        let connection = Scripted::answering([ids(&[1]), labelled(&[(10, 1, "a")]), notes]);
-        let graph = fetched(&model, &plan, &connection).unwrap();
+        let port = ScriptedPort::answering([
+            answering([ids(&[1])]),
+            answering([labelled(&[(10, 1, "a")]), notes]),
+        ]);
+        let graph = fetched(&model, &plan, &port).unwrap();
         let held: Vec<usize> = graph
             .concrete_rows()
             .map(|rows| rows.rows().count())
@@ -804,8 +623,8 @@ fn equal_observations_of_one_row_holding_a_float_that_is_not_a_number_are_one_ob
             Value::Float64(f64::NAN),
         ]]
     };
-    let connection = Scripted::answering([ids(&[1]), weighed(), weighed()]);
-    let graph = fetched(&model, &plan, &connection).unwrap();
+    let port = ScriptedPort::answering([answering([ids(&[1])]), answering([weighed(), weighed()])]);
+    let graph = fetched(&model, &plan, &port).unwrap();
     let entries = graph.into_position_entries();
     assert_eq!(entries[1].location(0), entries[2].location(0));
 }
@@ -844,14 +663,14 @@ fn out_of_range() -> Error {
 fn a_root_reaching_an_issue_and_another_decode_failure_is_classified_and_the_next_one_fails() {
     let model = sales();
     let plan = including(&model, &ITEM, "order");
-    let connection = Scripted::answering([
-        vec![
+    let port = ScriptedPort::answering([
+        answering([vec![
             vec![Value::Int64(100), Value::Int64(1), Value::Boolean(true)],
             vec![Value::Int64(101), Value::Int64(1), Value::Null],
-        ],
-        ids(&[1]),
+        ]]),
+        answering([ids(&[1])]),
     ]);
-    let mut graph = fetched(&model, &plan, &connection).unwrap();
+    let mut graph = fetched(&model, &plan, &port).unwrap();
     let [unreadable_label, order] =
         [(0, 0), (1, 0)].map(|(arena, object)| ObjectLocation { arena, object });
     let outcomes = graph.resolve_roots(vec![

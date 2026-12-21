@@ -4572,6 +4572,7 @@ pub fn parallax_core::DatabasePort::wait(&self, core::time::Duration) -> core::p
 pub trait parallax_core::PortConnection: core::marker::Send + core::marker::Sync
 pub fn parallax_core::PortConnection::execute_count<'a>(&'a self, &'a parallax_core::Statement) -> parallax_core::PortFuture<'a, u64>
 pub fn parallax_core::PortConnection::execute_rows<'a>(&'a self, &'a parallax_core::Statement) -> parallax_core::PortFuture<'a, alloc::boxed::Box<dyn parallax_core::ResultSet>>
+pub fn parallax_core::PortConnection::execute_rows_pipeline<'a>(&'a self, &'a [parallax_core::Statement]) -> parallax_core::PortFuture<'a, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::ResultSet>>>
 pub fn parallax_core::PortConnection::finish(alloc::boxed::Box<Self>, parallax_core::TransactionEnd) -> parallax_core::PortFuture<'static, parallax_core::PendingRelease>
 pub fn parallax_core::PortConnection::release(alloc::boxed::Box<Self>) -> parallax_core::PendingRelease
 pub trait parallax_core::ResultSet: core::marker::Send

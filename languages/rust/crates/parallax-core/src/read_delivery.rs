@@ -686,14 +686,17 @@ impl Reading<'_> {
         self.statements.template(shape, self.model, self.binding)
     }
 
-    /// Runs the statement of each template with its binds, all of them polled
-    /// together on the one connection and presented in the order given,
-    /// refusing rows past what a snapshot indexes, so that no arena of the
-    /// read outgrows a `u32`.
+    /// Runs the statement of each template with its binds, all of them in one
+    /// pipeline in the order given, refusing rows past what a snapshot
+    /// indexes, so that no arena of the read outgrows a `u32`. Without a
+    /// request it makes no Database Call.
     async fn run(
         &mut self,
         requests: Vec<(Arc<StatementTemplate>, Vec<Bind>)>,
     ) -> Result<Vec<Answer>, Error> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
         let (templates, statements): (Vec<_>, Vec<_>) = requests
             .into_iter()
             .map(|(template, binds)| {
@@ -752,7 +755,7 @@ impl EntrySources {
 /// statements `statements` renders for `model` placed by `binding`, each fetch locking where its entity's
 /// strategy under `preference`, which only a writable attempt's read
 /// carries, is Locking: the root's fetch, then the included fetches one
-/// depth at a time, the fetches of one depth polled together. An included
+/// depth at a time, the fetches of one depth in one pipeline. An included
 /// fetch issues one statement over the distinct values its parent fetch's
 /// entries join on, and none where they join on none; one at a back
 /// reference issues none. A page drops its lookahead root before any fetch
@@ -930,7 +933,7 @@ struct FetchedGraphBuilder<'p> {
 
 impl FetchedGraphBuilder<'_> {
     /// Runs and attaches the fetches `depth` spans, whose parents are
-    /// attached: their statements polled together, in fetch order.
+    /// attached: their statements in one pipeline, in fetch order.
     async fn fetch_depth(
         &mut self,
         reading: &mut Reading<'_>,

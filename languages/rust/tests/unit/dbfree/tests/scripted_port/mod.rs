@@ -3,17 +3,117 @@
 use std::collections::VecDeque;
 use std::future::{Future, pending, poll_fn};
 use std::num::NonZeroUsize;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    DeclaredRoutes, Dialect, IsolationLevel, PendingRelease, PortConnection, PortError, PortFuture,
-    ReadPolicy, ReleaseOutcome, ResultSet, Route, RouteCapabilities, RouteFailure, Statement,
-    TaskId, TransactionEnd, TxnMode, acquire_routed,
+    AcquisitionFuture, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabasePort, DeclaredRoutes, Dialect, IsolationLevel, NativeCell, NeutralType, PendingRelease,
+    PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow,
+    Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd,
+    TxnMode, Value, acquire_routed,
 };
+
+/// Polls `future` until it completes, waking itself, as nothing it awaits
+/// here waits on anything outside it.
+pub fn run<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    for _ in 0..1000 {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+    unreachable!("work on a scripted port completes within a thousand polls")
+}
+
+/// A row of values in projection order, each read as a provider reads a
+/// cell: a value of another type than the one asked for cannot be read.
+struct Cells(Vec<Value>);
+
+impl ResultSetRow for Cells {
+    fn width(&self) -> usize {
+        self.0.len()
+    }
+
+    fn value(&self, column: usize, neutral_type: NeutralType) -> Result<Value, CellError> {
+        let value = &self.0[column];
+        let readable = matches!(
+            (value, neutral_type),
+            (Value::Null, _)
+                | (Value::Int64(_), NeutralType::Int64)
+                | (Value::Float64(_), NeutralType::Float64)
+                | (Value::String(_), NeutralType::String)
+        );
+        readable
+            .then(|| value.clone())
+            .ok_or_else(|| CellError::new(column, neutral_type, "not a value of the type"))
+    }
+
+    fn temporal_bound(&self, column: usize) -> Result<Option<TemporalBound>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::Timestamp,
+            "not a value of the type",
+        ))
+    }
+
+    fn json(&self, column: usize) -> Result<Option<&str>, CellError> {
+        Err(CellError::new(
+            column,
+            NeutralType::String,
+            "not a value of the type",
+        ))
+    }
+
+    fn native(&self, _: usize) -> Option<NativeCell> {
+        None
+    }
+}
+
+/// The rows one statement answers.
+#[derive(Debug)]
+pub enum ScriptedRows {
+    /// Each row's values in projection order.
+    Held(Vec<Vec<Value>>),
+    /// More rows than a snapshot indexes, none of which can be read.
+    Countless,
+}
+
+impl ScriptedRows {
+    fn into_result_set(self) -> Box<dyn ResultSet> {
+        match self {
+            Self::Held(rows) => Box::new(HeldRows(rows.into_iter().map(Cells).collect())),
+            Self::Countless => Box::new(CountlessRows),
+        }
+    }
+}
+
+struct HeldRows(Vec<Cells>);
+
+impl ResultSet for HeldRows {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn row(&self, index: usize) -> &dyn ResultSetRow {
+        &self.0[index]
+    }
+}
+
+struct CountlessRows;
+
+impl ResultSet for CountlessRows {
+    fn len(&self) -> usize {
+        usize::try_from(u64::from(u32::MAX) + 1).unwrap()
+    }
+
+    fn row(&self, _: usize) -> &dyn ResultSetRow {
+        unreachable!("a countless answer is refused before a row is read")
+    }
+}
 
 /// What the call at one position of a script is answered with.
 #[derive(Debug)]
@@ -21,6 +121,8 @@ pub enum Answer {
     /// The acquisition, begin or finish at this position succeeds.
     Proceed,
     Failure(PortError),
+    /// The rows each statement of the pipeline at this position answers.
+    Pipeline(Vec<ScriptedRows>),
 }
 
 /// A call the port received.
@@ -29,7 +131,7 @@ pub enum PortCall {
     Acquire(Route),
     AcquireForReservation,
     Begin,
-    Rows(Statement),
+    Pipeline(Vec<Statement>),
     Finish(TransactionEnd),
     Release,
     Wait,
@@ -41,9 +143,10 @@ pub enum PortCall {
 /// clone shares the script and the record, so the adapter, the port it opens,
 /// that port's source and every connection acquired from it are one value.
 ///
-/// An acquisition, a begin and a finish each take the next answer and succeed
-/// once none is left. A statement must be answered: one the script does not
-/// reach fails the test.
+/// An acquisition, a begin and a finish each take the next answer, and succeed
+/// without one where none is left or the next belongs to a statement. A
+/// statement must be answered: one the script does not reach, or whose answer
+/// is of another kind, fails the test.
 #[derive(Clone)]
 pub struct ScriptedPort {
     script: Arc<Mutex<VecDeque<Answer>>>,
@@ -93,9 +196,14 @@ impl ScriptedPort {
     }
 
     fn proceed(&self) -> Result<(), PortError> {
-        match self.next_answer() {
-            None | Some(Answer::Proceed) => Ok(()),
+        let answer = self
+            .script
+            .lock()
+            .unwrap()
+            .pop_front_if(|next| matches!(next, Answer::Proceed | Answer::Failure(_)));
+        match answer {
             Some(Answer::Failure(error)) => Err(error),
+            _ => Ok(()),
         }
     }
 
@@ -201,14 +309,25 @@ impl ConnectionSource for ScriptedPort {
 
 impl PortConnection for ScriptedPort {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        self.record(PortCall::Rows(statement.clone()));
-        let error = match self.next_answer() {
-            Some(Answer::Failure(error)) => error,
-            answer => panic!("{answer:?} answers no rows: {statement:?}"),
+        panic!("no script answers rows alone: {statement:?}")
+    }
+
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        statements: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
+        self.record(PortCall::Pipeline(statements.to_vec()));
+        let answered = match self.next_answer() {
+            Some(Answer::Pipeline(answers)) if answers.len() == statements.len() => Ok(answers
+                .into_iter()
+                .map(ScriptedRows::into_result_set)
+                .collect()),
+            Some(Answer::Failure(error)) => Err(error),
+            answer => panic!("{answer:?} does not answer the pipeline {statements:?}"),
         };
         Box::pin(async move {
             yielded().await;
-            Err(error)
+            answered
         })
     }
 

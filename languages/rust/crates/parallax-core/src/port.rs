@@ -163,6 +163,18 @@ pub trait PortConnection: Send + Sync {
     /// Runs `statement`, whose answer is rows.
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>>;
 
+    /// Pipelines `statements`, one or more, each independent of the others and
+    /// answering rows, and answers each one's rows in the order given.
+    ///
+    /// # Errors
+    ///
+    /// The first failure in that order, once every statement has run to its
+    /// answer.
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        statements: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>>;
+
     /// Runs `statement`, whose answer is the affected-row count.
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64>;
 
