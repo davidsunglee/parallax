@@ -4,6 +4,7 @@
 //! them.
 
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::OnceCell;
 use tokio::task::spawn_blocking;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 use tokio_postgres::{Client, Config, NoTls};
 
 use crate::{TestServer, failed, roles};
@@ -26,6 +27,8 @@ pub(crate) const MAINTENANCE_DATABASE: &str = "postgres";
 const STARTUP_BUDGET: Duration = Duration::from_secs(120);
 /// How long a recorded server may take to answer before it is presumed gone.
 const ANSWER_BUDGET: Duration = Duration::from_secs(5);
+/// How long work that is run to its end may take before it is given up.
+const FINISH_BUDGET: Duration = Duration::from_secs(60);
 /// Enough sessions for every test process of concurrent runs.
 const MAX_CONNECTIONS: &str = "max_connections=1000";
 
@@ -63,9 +66,12 @@ pub(crate) fn renamed_login(name: &str) -> String {
     format!("{name}_renamed")
 }
 
+/// Drops the database `name` and its logins, waiting for no standby, since one
+/// that is gone or paused would hold up the commit for ever.
 pub(crate) async fn drop_database(address: SocketAddr, name: &str) {
     let control = control(address, MAINTENANCE_DATABASE).await;
     for dropping in [
+        "set synchronous_commit = local".to_owned(),
         format!("drop database if exists {name} with (force)"),
         format!(
             "drop role if exists {}, {}",
@@ -140,13 +146,21 @@ impl HostRecord {
     }
 
     /// The recorded addresses, or those `start` answers, recorded in their
-    /// place. The caller holds the lock.
+    /// place. A start that dies partway leaves no record. The caller holds the
+    /// lock.
     pub(crate) async fn answering_or<const N: usize>(
         &self,
         start: impl AsyncFnOnce() -> [SocketAddr; N],
     ) -> [SocketAddr; N] {
         if let Some(addresses) = self.answering().await {
             return addresses;
+        }
+        // Servers started again may take the addresses of those they replace.
+        match fs::remove_file(&self.addresses) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                failed("the server's old address cannot be removed", error)
+            }
+            _ => {}
         }
         let addresses = start().await;
         fs::write(
@@ -294,28 +308,42 @@ impl Container {
     }
 }
 
-/// Waits until `met` holds, failing the test once `within` has passed.
-pub(crate) async fn until(what: &str, within: Duration, mut met: impl AsyncFnMut() -> bool) {
-    let deadline = Instant::now() + within;
-    while !met().await {
-        if Instant::now() > deadline {
-            failed("a test server's condition never held", what);
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
+/// What `work` answers, failing the test once `within` has passed, even while a
+/// server leaves a query unanswered.
+pub(crate) async fn bounded<T>(what: &str, within: Duration, work: impl Future<Output = T>) -> T {
+    timeout(within, work)
+        .await
+        .unwrap_or_else(|elapsed| failed(&format!("gave up waiting for {what}"), elapsed))
 }
 
-/// Runs `work` to its end from a `Drop`, on a thread and a runtime of its own.
-/// A failure is told as `undone` and fails nothing.
-pub(crate) fn finish_on_drop(undone: &str, work: impl Future<Output = ()> + Send + 'static) {
+/// Waits until `met` holds, failing the test once `within` has passed.
+pub(crate) async fn until(what: &str, within: Duration, mut met: impl AsyncFnMut() -> bool) {
+    bounded(what, within, async {
+        while !met().await {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+/// Runs `work` to its end on a thread and a runtime of its own, holding up the
+/// caller meanwhile, and answers whether it succeeded within
+/// [`FINISH_BUDGET`].
+pub(crate) fn finish(work: impl Future<Output = ()> + Send + 'static) -> bool {
     let finished = thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map(|runtime| runtime.block_on(work))
+            .map(|runtime| runtime.block_on(async { timeout(FINISH_BUDGET, work).await }))
     })
     .join();
-    if !matches!(finished, Ok(Ok(()))) {
+    matches!(finished, Ok(Ok(Ok(()))))
+}
+
+/// As [`finish`], from a `Drop`. A failure is told as `undone` and fails
+/// nothing.
+pub(crate) fn finish_on_drop(undone: &str, work: impl Future<Output = ()> + Send + 'static) {
+    if !finish(work) {
         eprintln!("parallax-fixture-db: {undone}");
     }
 }

@@ -17,8 +17,8 @@ use tokio_postgres::Client;
 
 use crate::roles::APPLICATION_LOGIN;
 use crate::server::{
-    self, Container, HostRecord, MAINTENANCE_DATABASE, PASSWORD, configure, control, docker,
-    docker_or_fail, until,
+    self, Container, HostRecord, MAINTENANCE_DATABASE, PASSWORD, bounded, configure, control,
+    docker, docker_or_fail, until,
 };
 use crate::{TestDatabase, TestServer, failed};
 
@@ -28,13 +28,15 @@ const REPLICATION_LOGIN: &str = "parallax_replication";
 
 /// How long the pair may take to reach a condition it is on its way to.
 const CATCH_UP_BUDGET: Duration = Duration::from_secs(60);
+/// How long the pair may take to be found, or made, and given a database.
+const PROVISION_BUDGET: Duration = Duration::from_secs(300);
 
 /// One test's database on a primary, and the standby that replays it. No other
 /// test on the host has a pair until this one is dropped.
 #[derive(Debug)]
 pub struct ReplicationPair {
-    // Dropped before the pair is given up, since dropping it writes to both
-    // servers.
+    // Dropped before the pair is given up, since dropping it writes to the
+    // primary.
     primary: TestDatabase,
     standby_address: SocketAddr,
     standby: Client,
@@ -47,9 +49,17 @@ impl ReplicationPair {
         let name = format!("{}-replication", server::container_name(&image));
         let record = HostRecord::of(&name);
         let in_use = record.lock().await;
-        let [primary_address, standby_address] = record
-            .answering_or(async || start(&image, &name).await)
-            .await;
+        bounded(
+            "the pair being ready",
+            PROVISION_BUDGET,
+            Self::ready(&record, &image, &name, in_use),
+        )
+        .await
+    }
+
+    async fn ready(record: &HostRecord, image: &str, name: &str, in_use: File) -> Self {
+        let [primary_address, standby_address] =
+            record.answering_or(async || start(image, name).await).await;
         let standby = control(standby_address, MAINTENANCE_DATABASE).await;
         // A test killed while it paused replay left it paused.
         resume_replay(&standby).await;
@@ -97,7 +107,16 @@ impl ReplicationPair {
     /// ends.
     pub async fn pause_replay(&self) -> PausedReplay<'_> {
         let paused = PausedReplay { pair: self };
-        configure(&self.standby, "select pg_wal_replay_pause()").await;
+        let standby = self.standby_address;
+        // Awaiting this instead would let a caller drop it unanswered, and the
+        // pause could then reach the standby after the resume that ends it.
+        let asked = server::finish(async move {
+            let control = control(standby, MAINTENANCE_DATABASE).await;
+            configure(&control, "select pg_wal_replay_pause()").await;
+        });
+        if !asked {
+            failed("the standby's replay was not paused", "the request failed");
+        }
         until(
             "the standby pausing its replay",
             CATCH_UP_BUDGET,
@@ -116,13 +135,16 @@ impl ReplicationPair {
     /// Waits until the standby has applied everything the primary has
     /// committed.
     async fn replayed(&self) {
-        let written: String = self
-            .primary
-            .control
-            .query_one("select cast(pg_current_wal_flush_lsn() as text)", &[])
-            .await
-            .unwrap_or_else(|error| failed("the primary's log position is unknown", error))
-            .get(0);
+        let written: String = bounded(
+            "the primary's log position",
+            CATCH_UP_BUDGET,
+            self.primary
+                .control
+                .query_one("select cast(pg_current_wal_flush_lsn() as text)", &[]),
+        )
+        .await
+        .unwrap_or_else(|error| failed("the primary's log position is unknown", error))
+        .get(0);
         let replayed = format!("select pg_last_wal_replay_lsn() >= cast('{written}' as pg_lsn)");
         until(
             "the standby replaying what was committed",
@@ -185,23 +207,26 @@ async fn replicates(primary: &Client, condition: &str) -> bool {
     .await
 }
 
-/// Starts the primary and then its standby, on a network named `name`, and
-/// makes the primary wait for the standby once it streams.
+/// Makes the primary and then its standby anew, on a network named `name`, and
+/// makes the primary wait for the standby once it streams. Whatever an earlier
+/// start left is removed, since a server killed while it was being set up
+/// cannot be started again. The caller has the pair to itself.
 async fn start(image: &str, name: &str) -> [SocketAddr; 2] {
     let [primary, standby] = ["primary", "standby"].map(|role| format!("{name}-{role}"));
     let network = name.to_owned();
-    let (kept, copied) = (primary.clone(), standby.clone());
+    let left = [standby.clone(), primary.clone()];
     spawn_blocking(move || {
         if docker(&["network", "inspect", &network]).is_err() {
             docker_or_fail(&["network", "create", &network]);
         }
-        // A standby follows only the primary it was copied from.
-        if docker(&["inspect", &kept]).is_err() && docker(&["inspect", &copied]).is_ok() {
-            docker_or_fail(&["rm", "--force", "--volumes", &copied]);
+        for left in left {
+            if docker(&["inspect", &left]).is_ok() {
+                docker_or_fail(&["rm", "--force", "--volumes", &left]);
+            }
         }
     })
     .await
-    .unwrap_or_else(|error| failed("the pair's network was not made", error));
+    .unwrap_or_else(|error| failed("the pair's old servers were not removed", error));
     let on_network = ["--network", name].map(str::to_owned);
     let primary_address = Container {
         name: primary.clone(),
@@ -214,15 +239,10 @@ async fn start(image: &str, name: &str) -> [SocketAddr; 2] {
     .started()
     .await;
     let control = control(primary_address, MAINTENANCE_DATABASE).await;
-    // A primary started again waits for a standby that is not up yet.
-    configure(&control, "set synchronous_commit = local").await;
     server::set_up_logins(&control, &primary).await;
     configure(
         &control,
-        &format!(
-            "do $$ begin create role {REPLICATION_LOGIN} replication login password '{PASSWORD}'; \
-             exception when duplicate_object then null; end $$"
-        ),
+        &format!("create role {REPLICATION_LOGIN} replication login password '{PASSWORD}'"),
     )
     .await;
     let streaming = format!("host replication {REPLICATION_LOGIN} all scram-sha-256");
@@ -233,8 +253,7 @@ async fn start(image: &str, name: &str) -> [SocketAddr; 2] {
         "SOURCE=host={primary} user={REPLICATION_LOGIN} password={PASSWORD} \
          application_name={STANDBY}"
     );
-    let copy_then_serve = "[ -f \"$PGDATA/standby.signal\" ] \
-         || pg_basebackup -d \"$SOURCE\" -D \"$PGDATA\" -R -X stream \
+    let copy_then_serve = "pg_basebackup -d \"$SOURCE\" -D \"$PGDATA\" -R -X stream \
          && exec postgres -c hot_standby_feedback=on";
     let standby_address = Container {
         name: standby,

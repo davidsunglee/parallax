@@ -69,8 +69,8 @@ impl Provisioner {
     }
 
     /// A clean database on a primary and its synchronous standby, both of
-    /// `server`'s image, found or started as [`Provisioner::provision`]'s
-    /// server is. One test on the host has the pair at a time: this waits
+    /// `server`'s image, found on the host or made anew when either does not
+    /// answer. One test on the host has the pair at a time: this waits
     /// until whoever has it drops it.
     pub async fn replicate(&self, server: &TestServer) -> ReplicationPair {
         ReplicationPair::provision(server).await
