@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
-    Invalidation, IsolationLevel, LruCache, NativeFailure, PortConnection, PortError, PortFuture,
-    Release, ResultSet, Statement, TransactionEnd, TxnMode,
+    Invalidation, IsolationLevel, LruCache, NativeFailure, PendingRelease, PortConnection,
+    PortError, PortFuture, ReleaseOutcome, ResultSet, Statement, TransactionEnd, TxnMode,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
@@ -262,16 +262,23 @@ impl Pool {
         }
     }
 
-    /// A lease with a transaction in `mode` open on it by `deadline`, which
-    /// bounds no statement after. A transaction that opened too late, or on
-    /// a pool closed meanwhile, is disposed of with its connection.
-    pub(crate) async fn acquire_in_transaction(
+    /// A lease set up by `deadline`, which bounds no statement after: under
+    /// the role `set_role` takes where it is given, then inside a transaction
+    /// in `transaction`'s mode where one is asked for. A role or a transaction
+    /// that took effect too late is disposed of with its connection.
+    pub(crate) async fn acquire_set_up(
         self: &Arc<Self>,
         deadline: Instant,
-        mode: TxnMode,
+        set_role: Option<&str>,
+        transaction: Option<TxnMode>,
     ) -> Result<Lease, PortError> {
         let mut lease = self.acquire_until(deadline).await?;
-        lease.begin(mode).await?;
+        if let Some(set_role) = set_role {
+            lease.set_role(set_role).await?;
+        }
+        if let Some(mode) = transaction {
+            lease.begin(mode).await?;
+        }
         lease.deadline = None;
         self.admit_set_up(lease)
     }
@@ -320,7 +327,11 @@ impl Pool {
             (Instant::now() >= deadline).then(|| self.expired())
         };
         match refusal {
-            None => Ok(Lease::new(Arc::clone(self), physical, permit)),
+            None => Ok(Lease::new(Checkout {
+                pool: Arc::clone(self),
+                physical: Some(physical),
+                _permit: permit,
+            })),
             Some(refusal) => {
                 self.give_back(physical);
                 Err(refusal)
@@ -418,24 +429,6 @@ impl Pool {
             .await
             .map_err(|error| DialFailure::refused(&error))?;
         Ok(Physical::new(client, socketed, self.prepared_statements))
-    }
-
-    /// The one release path: inspect, then dispose of the connection unless
-    /// it can be reused, then hand it back.
-    fn release(&self, physical: Physical, invalidation: Option<Invalidation>) -> Release {
-        match invalidation {
-            None => {
-                self.give_back(physical);
-                Release::Returned
-            }
-            Some(invalidation) => {
-                if invalidation == Invalidation::Suspect {
-                    self.cancel_abandoned(&physical.client);
-                }
-                self.dispose(physical);
-                Release::Invalidated(invalidation)
-            }
-        }
     }
 
     /// Keeps a reusable connection idle; one past its lifetime, or returned
@@ -598,11 +591,73 @@ impl Drop for Reservation<'_> {
     }
 }
 
+/// A connection taken from the pool, and the permit it is held under. One
+/// dropped before it is handed back is disposed of.
+struct Checkout {
+    pool: Arc<Pool>,
+    physical: Option<Physical>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Checkout {
+    /// The connection, which only handing it back takes away.
+    fn physical(&self) -> &Physical {
+        self.physical.as_ref().unwrap_or_else(|| unreachable!())
+    }
+
+    /// Gives the connection back to the pool, or disposes of it first where
+    /// `invalidation` says why it cannot be reused.
+    fn hand_back(mut self, invalidation: Option<Invalidation>) -> ReleaseOutcome {
+        let physical = self.physical.take().unwrap_or_else(|| unreachable!());
+        match invalidation {
+            None => {
+                self.pool.give_back(physical);
+                ReleaseOutcome::Returned
+            }
+            Some(invalidation) => {
+                self.pool.dispose(physical);
+                ReleaseOutcome::Invalidated(invalidation)
+            }
+        }
+    }
+
+    /// Resets the session's role by `deadline` and hands the connection back,
+    /// disposing of one whose role was not seen to reset. The reset holds no
+    /// lock and waits on none, so one left unanswered is not cancelled.
+    async fn reset_role(self, deadline: Instant) -> ReleaseOutcome {
+        let reset = self.physical().client.batch_execute("reset role");
+        let answered = timeout_at(deadline, reset).await;
+        self.hand_back(match answered {
+            Ok(Ok(())) => None,
+            Ok(Err(_)) | Err(_) => Some(Invalidation::AuthorizationRestoreFailed),
+        })
+    }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        if let Some(physical) = self.physical.take() {
+            self.pool.dispose(physical);
+        }
+    }
+}
+
+/// The role a lease's session runs under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionRole {
+    /// The one it connected with.
+    Login,
+    /// Either, because the server has not confirmed the principal's.
+    Unconfirmed,
+    /// The principal's, which releasing the lease resets.
+    Principal,
+}
+
 /// One lease: execution access to a connection until it is released or
 /// dropped, which take the same path.
 pub(crate) struct Lease {
-    pool: Arc<Pool>,
-    physical: Option<Physical>,
+    checkout: Option<Checkout>,
+    role: SessionRole,
     /// Set when a statement was abandoned before the server answered, which
     /// leaves the session in a state nothing may reuse.
     abandoned: AtomicBool,
@@ -612,29 +667,27 @@ pub(crate) struct Lease {
     in_transaction: AtomicBool,
     /// When every statement of a bounded lease must have answered by.
     deadline: Option<Instant>,
-    _permit: OwnedSemaphorePermit,
 }
 
 impl Lease {
-    fn new(pool: Arc<Pool>, physical: Physical, permit: OwnedSemaphorePermit) -> Self {
+    fn new(checkout: Checkout) -> Self {
         Self {
-            pool,
-            physical: Some(physical),
+            checkout: Some(checkout),
+            role: SessionRole::Login,
             abandoned: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             in_transaction: AtomicBool::new(false),
             deadline: None,
-            _permit: permit,
         }
     }
 
-    /// The leased connection, which only release takes away.
-    fn physical(&self) -> &Physical {
-        self.physical.as_ref().unwrap_or_else(|| unreachable!())
+    /// The connection the lease holds, which only release takes away.
+    fn checkout(&self) -> &Checkout {
+        self.checkout.as_ref().unwrap_or_else(|| unreachable!())
     }
 
     fn client(&self) -> &Client {
-        &self.physical().client
+        &self.checkout().physical().client
     }
 
     /// The server-side statement for `sql`, prepared on the first use of its
@@ -643,7 +696,7 @@ impl Lease {
         &self,
         sql: &Arc<str>,
     ) -> Result<Arc<tokio_postgres::Statement>, tokio_postgres::Error> {
-        let prepared = &self.physical().prepared;
+        let prepared = &self.checkout().physical().prepared;
         if let Some(statement) = prepared.get(sql) {
             return Ok(statement);
         }
@@ -652,21 +705,37 @@ impl Lease {
     }
 
     /// Why the connection cannot be reused, if it cannot.
-    fn invalidation(&self, physical: &Physical) -> Option<Invalidation> {
-        if self.ended.load(Ordering::SeqCst) || physical.client.is_closed() {
+    fn invalidation(&self, client: &Client) -> Option<Invalidation> {
+        if self.ended.load(Ordering::SeqCst) || client.is_closed() {
             Some(Invalidation::Closed)
         } else {
-            (self.abandoned.load(Ordering::SeqCst) || self.in_transaction.load(Ordering::SeqCst))
+            (self.abandoned.load(Ordering::SeqCst)
+                || self.in_transaction.load(Ordering::SeqCst)
+                || self.role == SessionRole::Unconfirmed)
                 .then_some(Invalidation::Suspect)
         }
     }
 
-    /// Hands the connection back through the pool's one release path.
-    fn hand_back(&mut self) -> Option<Release> {
-        self.physical.take().map(|physical| {
-            let invalidation = self.invalidation(&physical);
-            self.pool.release(physical, invalidation)
-        })
+    /// The one release path: inspect, reset a principal's role on a session
+    /// that can still be reused, then hand the connection back. Only the reset
+    /// waits on the server, so only a principal's release outlives this call,
+    /// holding the connection's permit until the acquisition budget is spent
+    /// at the latest.
+    fn hand_back(&self, checkout: Checkout) -> PendingRelease {
+        let invalidation = self.invalidation(&checkout.physical().client);
+        if invalidation == Some(Invalidation::Suspect) && self.abandoned.load(Ordering::SeqCst) {
+            checkout.pool.cancel_abandoned(&checkout.physical().client);
+        }
+        if invalidation.is_none() && self.role == SessionRole::Principal {
+            let runtime = checkout.pool.runtime.clone();
+            let deadline = checkout.pool.deadline();
+            let reset = runtime.spawn(checkout.reset_role(deadline));
+            PendingRelease::running(async move {
+                reset.await.unwrap_or(ReleaseOutcome::ReleaseUnconfirmed)
+            })
+        } else {
+            PendingRelease::settled(checkout.hand_back(invalidation))
+        }
     }
 }
 
@@ -762,6 +831,28 @@ impl Lease {
         running.answered(outcome)
     }
 
+    /// Runs `set_role`, which puts the session under the principal's role
+    /// until the lease is released. What the server answers names the role it
+    /// refused, so the failure reports a reason alone.
+    async fn set_role(&mut self, set_role: &str) -> Result<(), PortError> {
+        self.role = SessionRole::Unconfirmed;
+        match self.command(set_role).await {
+            Ok(()) => {
+                self.role = SessionRole::Principal;
+                Ok(())
+            }
+            Err(PortError::Database(_)) => {
+                let reason = if self.ended.load(Ordering::SeqCst) {
+                    AcquisitionReason::Unavailable
+                } else {
+                    AcquisitionReason::AuthorizationFailed
+                };
+                Err(PortError::Acquisition(AcquisitionError::new(reason, None)))
+            }
+            Err(spent) => Err(spent),
+        }
+    }
+
     /// Opens a transaction in `mode`. One the server opened is on record even
     /// where its answer came past the lease's deadline.
     async fn begin(&self, mode: TxnMode) -> Result<(), PortError> {
@@ -796,7 +887,7 @@ impl Lease {
             return execution.await;
         };
         let timed = async { timeout_at(deadline, execution).await };
-        let answered = self.pool.on_runtime(timed).await.ok();
+        let answered = self.checkout().pool.on_runtime(timed).await.ok();
         answered
             .filter(|_| Instant::now() < deadline)
             .unwrap_or_else(|| {
@@ -807,10 +898,11 @@ impl Lease {
             })
     }
 
-    /// Ends the open transaction as `end` asks and releases the connection.
-    async fn end(mut self: Box<Self>, end: TransactionEnd) -> Result<Release, PortError> {
+    /// Ends the open transaction as `end` asks and starts the connection's
+    /// release.
+    async fn end(self: Box<Self>, end: TransactionEnd) -> Result<PendingRelease, PortError> {
         if self.abandoned.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst) {
-            let release = self.hand_back().unwrap_or(Release::Returned);
+            let release = self.release();
             return match end {
                 TransactionEnd::Commit => Err(unreported(ABANDONED_COMMIT)),
                 TransactionEnd::Rollback => Ok(release),
@@ -825,7 +917,7 @@ impl Lease {
         if outcome.is_ok() {
             self.in_transaction.store(false, Ordering::SeqCst);
         }
-        let release = self.hand_back().unwrap_or(Release::Returned);
+        let release = self.release();
         outcome.map(|()| release)
     }
 }
@@ -865,12 +957,13 @@ impl PortConnection for Lease {
         }))
     }
 
-    fn release(mut self: Box<Self>) -> Release {
-        self.hand_back().unwrap_or(Release::Returned)
+    fn release(mut self: Box<Self>) -> PendingRelease {
+        let checkout = self.checkout.take().unwrap_or_else(|| unreachable!());
+        self.hand_back(checkout)
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release> {
-        let runtime = self.pool.runtime.clone();
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+        let runtime = self.checkout().pool.runtime.clone();
         let ending = runtime.spawn(self.end(end));
         Box::pin(async move {
             ending
@@ -882,7 +975,9 @@ impl PortConnection for Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.hand_back();
+        if let Some(checkout) = self.checkout.take() {
+            drop(self.hand_back(checkout));
+        }
     }
 }
 

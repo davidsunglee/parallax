@@ -5,9 +5,13 @@
 //! A test takes its endpoint from its [`TestDatabase`] and connects as an
 //! application does.
 
+mod relay;
+mod roles;
 mod server;
 mod tables;
 
+pub use relay::TcpRelay;
+pub use roles::{APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE};
 pub use tables::provisioning_statements;
 
 use std::fmt::{Display, Write as _};
@@ -18,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use parallax_core::{
     Binding, Credentials, Dialect, DomainModel, DriverManaged, NeutralType, Password,
 };
-use parallax_postgres::PostgresEndpoint;
+use parallax_postgres::{DIALECT, PostgresEndpoint};
 use tokio_postgres::types::{Kind, Type};
 use tokio_postgres::{Client, SimpleQueryMessage};
 
@@ -33,7 +37,7 @@ pub struct TestServer {
 /// The pinned Postgres server both bindings are graded against.
 pub const PINNED_POSTGRES: TestServer = TestServer {
     image: server::pinned_postgres_image,
-    dialect: &parallax_postgres::DIALECT,
+    dialect: &DIALECT,
 };
 
 impl TestServer {
@@ -101,10 +105,14 @@ impl TestDatabase {
     }
 
     fn conninfo(&self, user: &str, database: &str) -> String {
+        self.conninfo_at(self.address, user, database)
+    }
+
+    fn conninfo_at(&self, address: SocketAddr, user: &str, database: &str) -> String {
         format!(
             "host={} port={} user={user} dbname={database} application_name={}",
-            self.address.ip(),
-            self.address.port(),
+            address.ip(),
+            address.port(),
             self.name
         )
     }
@@ -131,6 +139,42 @@ impl TestDatabase {
         )
     }
 
+    /// This database's endpoint for [`APPLICATION_LOGIN`].
+    #[must_use]
+    pub fn application_endpoint(&self) -> PostgresEndpoint {
+        self.application_endpoint_at(self.address)
+    }
+
+    /// This database's endpoint for [`APPLICATION_LOGIN`], reached through
+    /// `relay`.
+    #[must_use]
+    pub fn application_endpoint_through(&self, relay: &TcpRelay) -> PostgresEndpoint {
+        self.application_endpoint_at(relay.address)
+    }
+
+    fn application_endpoint_at(&self, address: SocketAddr) -> PostgresEndpoint {
+        PostgresEndpoint::new(
+            self.conninfo_at(address, APPLICATION_LOGIN, &self.name),
+            self.password(),
+        )
+    }
+
+    /// A relay in front of this database's server.
+    pub async fn relay(&self) -> TcpRelay {
+        TcpRelay::open(self.address).await
+    }
+
+    /// Lets `role` read and write every table `schema` holds, and nothing
+    /// that a key sequence there allocates.
+    pub async fn grant_tables(&self, schema: &str, role: &str) {
+        let (schema, role) = (DIALECT.quote(schema), DIALECT.quote(role));
+        self.query(&format!(
+            "grant usage on schema {schema} to {role}; \
+             grant select, insert, update, delete on all tables in schema {schema} to {role}"
+        ))
+        .await;
+    }
+
     /// An endpoint naming a database the server does not hold.
     #[must_use]
     pub fn missing_database_endpoint(&self) -> PostgresEndpoint {
@@ -140,8 +184,8 @@ impl TestDatabase {
         )
     }
 
-    /// The server login's password, for a test's own Credential Source to
-    /// produce.
+    /// The password of the server's logins, for a test's own Credential Source
+    /// to produce.
     #[must_use]
     pub fn password(&self) -> Password {
         Password::new(server::PASSWORD)

@@ -2,8 +2,9 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    Category, CellError, ConfigurationError, CredentialSource, Credentials, DriverManaged,
-    Invalidation, NeutralType, Password, PortError, Release, StartupError, StartupPhase,
+    Category, CellError, ConfigurationError, CredentialSource, Credentials, DatabaseAuthorization,
+    DriverManaged, Invalidation, NeutralType, Password, PendingRelease, PortError, ReleaseOutcome,
+    StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -37,12 +38,26 @@ fn credentials_never_show_their_secret() {
 }
 
 #[test]
+fn an_authorization_never_shows_its_content() {
+    let authorization = DatabaseAuthorization::new("tenant-secret");
+    assert_eq!(format!("{authorization:?}"), "DatabaseAuthorization(..)");
+    let refused = authorization.downcast::<u8>().unwrap_err();
+    assert_eq!(refused.downcast::<&str>().unwrap(), "tenant-secret");
+}
+
+#[test]
+fn a_release_reports_nothing_until_it_is_awaited() {
+    let release = PendingRelease::settled(ReleaseOutcome::Returned);
+    assert_eq!(format!("{release:?}"), "PendingRelease(..)");
+}
+
+#[test]
 fn a_failed_probe_names_its_phase_cause_and_release() {
     let cause = PortError::Cell(CellError::new(0, NeutralType::Int64, "a different value"));
     let startup = StartupError::new(
         StartupPhase::Probe,
         cause,
-        Some(Release::Invalidated(Invalidation::Suspect)),
+        Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
     );
     let error = PortError::Startup(startup.clone());
     assert_eq!(
@@ -54,7 +69,7 @@ fn a_failed_probe_names_its_phase_cause_and_release() {
         ),
         (
             StartupPhase::Probe,
-            Some(Release::Invalidated(Invalidation::Suspect)),
+            Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
             "the database did not become ready while probing the connection".to_owned(),
             Some("column 0 cannot be read as Int64: a different value".to_owned()),
         )

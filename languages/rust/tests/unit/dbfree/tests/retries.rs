@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
-    ConnectionSource, DatabaseAdapter, DatabaseError, DatabasePort, Dialect, Edition,
-    EntityDeclaration, EntityIdentity, Error, ErrorKind, Location, ModelSelection, NativeFailure,
-    NeutralType, ObjectQuery, PortConnection, PortError, PortFuture, Predicate,
-    PrimaryKeyGeneration, ReadPlan, Release, ResultSet, RetryPolicy, Runtime, ServingModel,
-    Statement, TaskId, TransactionEnd, TransactionError, TxnAttempt, TxnMode, TxnOptions,
-    form_model,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort, Dialect,
+    Edition, EntityDeclaration, EntityIdentity, Error, ErrorKind, Location, ModelSelection,
+    NativeFailure, NeutralType, ObjectQuery, PendingRelease, PortConnection, PortError, PortFuture,
+    Predicate, PrimaryKeyGeneration, ReadPlan, ReleaseOutcome, ResultSet, RetryPolicy, Runtime,
+    ServingModel, Statement, TaskId, TransactionEnd, TransactionError, TxnAttempt, TxnMode,
+    TxnOptions, form_model,
 };
 
 /// A failure a scripted step answers with.
@@ -103,6 +103,13 @@ impl DatabasePort for ScriptedPort {
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
         Arc::new(ScriptedSource(Arc::clone(&self.0)))
+    }
+
+    fn principal_source(
+        &self,
+        _: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        unreachable!("these attempts run under the login")
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
@@ -208,18 +215,21 @@ impl PortConnection for ScriptedConnection {
         unreachable!("these attempts write nothing")
     }
 
-    fn release(self: Box<Self>) -> Release {
+    fn release(self: Box<Self>) -> PendingRelease {
         unreachable!("an attempt ends by finishing its transaction")
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, Release> {
+    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
         let script = Arc::clone(&self.0);
         script.note(format!("{end:?}"));
         let finished = Script::next(&script.finish).flatten();
         Box::pin(async move {
             yielded().await;
             script.note("released");
-            finished.map_or(Ok(Release::Returned), |fault| Err(fault.port_error()))
+            finished.map_or(
+                Ok(PendingRelease::settled(ReleaseOutcome::Returned)),
+                |fault| Err(fault.port_error()),
+            )
         })
     }
 }

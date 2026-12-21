@@ -40,8 +40,8 @@ impl<X> StandaloneRead<X> {
         &self.adopted
     }
 
-    /// Runs `plan` on a connection leased for it, released before this
-    /// answers, and answers the origin its rows carry.
+    /// Runs `plan` on a connection leased for it, whose release starts before
+    /// this answers, and answers the origin its rows carry.
     ///
     /// # Errors
     ///

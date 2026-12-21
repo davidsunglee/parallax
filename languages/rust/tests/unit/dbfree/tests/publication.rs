@@ -11,9 +11,10 @@ use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
-    AttributeDeclaration, Binding, ConnectionSource, DatabaseAdapter, DatabasePort, Dialect,
-    EntityDeclaration, EntityIdentity, ErrorKind, Location, ModelSelection, NeutralType,
-    PortConnection, PortFuture, PrimaryKeyGeneration, Runtime, ServingModel, TaskId, form_model,
+    AttributeDeclaration, Binding, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabasePort, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location, ModelSelection,
+    NeutralType, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, Runtime,
+    ServingModel, TaskId, form_model,
 };
 
 /// An adapter whose port opens and leases nothing.
@@ -39,6 +40,13 @@ impl DatabasePort for Idle {
     }
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        unreachable!("publishing runs no work")
+    }
+
+    fn principal_source(
+        &self,
+        _: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
         unreachable!("publishing runs no work")
     }
 

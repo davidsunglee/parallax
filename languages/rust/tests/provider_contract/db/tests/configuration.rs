@@ -61,7 +61,8 @@ async fn a_minimum_of_zero_and_a_queue_of_zero_are_accepted() {
         .acquire(None)
         .await
         .unwrap()
-        .release();
+        .release()
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -22,7 +22,7 @@ async fn a_credential_source_is_asked_once_per_physical_connection() {
         .unwrap();
     let first = runtime.login_source().acquire(None).await.unwrap();
     let second = runtime.login_source().acquire(None).await.unwrap();
-    first.release();
+    first.release().await;
     let third = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(source.asked(), 2);
     drop((second, third));

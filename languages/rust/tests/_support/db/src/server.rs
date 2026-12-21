@@ -14,7 +14,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_postgres::{Client, Config, NoTls};
 
-use crate::{TestServer, failed};
+use crate::{TestServer, failed, roles};
 
 pub(crate) const LOGIN: &str = "postgres";
 pub(crate) const PASSWORD: &str = "parallax-fixture";
@@ -47,7 +47,7 @@ pub(crate) async fn address(server: &TestServer) -> SocketAddr {
 
 /// A connection to `database` as the server's superuser, outside the adapter.
 pub(crate) async fn control(address: SocketAddr, database: &str) -> Client {
-    connect(address, database)
+    connect(address, LOGIN, database)
         .await
         .unwrap_or_else(|error| failed("the control connection failed", error))
 }
@@ -60,11 +60,15 @@ pub(crate) async fn drop_database(address: SocketAddr, name: &str) {
         .unwrap_or_else(|error| failed("the test database could not be dropped", error));
 }
 
-async fn connect(address: SocketAddr, database: &str) -> Result<Client, tokio_postgres::Error> {
+async fn connect(
+    address: SocketAddr,
+    login: &str,
+    database: &str,
+) -> Result<Client, tokio_postgres::Error> {
     let (client, connection) = Config::new()
         .host(address.ip().to_string())
         .port(address.port())
-        .user(LOGIN)
+        .user(login)
         .password(PASSWORD)
         .dbname(database)
         .connect(NoTls)
@@ -73,16 +77,21 @@ async fn connect(address: SocketAddr, database: &str) -> Result<Client, tokio_po
     Ok(client)
 }
 
-async fn answers(address: SocketAddr) -> bool {
+async fn answers(address: SocketAddr, login: &str) -> bool {
     matches!(
-        timeout(ANSWER_BUDGET, connect(address, MAINTENANCE_DATABASE)).await,
+        timeout(ANSWER_BUDGET, connect(address, login, MAINTENANCE_DATABASE)).await,
         Ok(Ok(_))
     )
 }
 
+/// The address `file` records, while a server fully set up answers there. The
+/// application login is the last thing set up, so a server started by a
+/// checkout that creates none is set up again before it is used.
 async fn recorded(file: &Path) -> Option<SocketAddr> {
     let address = fs::read_to_string(file).ok()?.trim().parse().ok()?;
-    answers(address).await.then_some(address)
+    answers(address, roles::APPLICATION_LOGIN)
+        .await
+        .then_some(address)
 }
 
 async fn find_or_start(server: &TestServer) -> SocketAddr {
@@ -108,6 +117,11 @@ async fn find_or_start(server: &TestServer) -> SocketAddr {
         .unwrap_or_else(|error| failed("the server was not started", error));
     await_answer(address).await;
     trust_driver_managed_login(address, container).await;
+    configure(
+        &control(address, MAINTENANCE_DATABASE).await,
+        &roles::setup(),
+    )
+    .await;
     fs::write(&address_file, address.to_string())
         .unwrap_or_else(|error| failed("the server's address cannot be recorded", error));
     drop(lock);
@@ -193,7 +207,7 @@ fn start(container: &str, image: &str) -> SocketAddr {
 
 async fn await_answer(address: SocketAddr) {
     let deadline = Instant::now() + STARTUP_BUDGET;
-    while !answers(address).await {
+    while !answers(address, LOGIN).await {
         if Instant::now() > deadline {
             failed("the server did not accept connections", address);
         }

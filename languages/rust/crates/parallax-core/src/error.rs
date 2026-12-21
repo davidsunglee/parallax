@@ -11,6 +11,10 @@ use crate::provenance::Edition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
 
+/// The code of a principal whose subject or database authorization no scope can
+/// run under.
+pub(crate) const PRINCIPAL_INVALID: &str = "principal-invalid";
+
 /// What a failure asks of its caller. A kind exists only where handling
 /// differs; [`Error::code`] tells failures of one kind apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -384,15 +388,14 @@ impl From<PortError> for Error {
                 error
             }
             PortError::Acquisition(acquisition) => {
-                let transient = !matches!(
-                    acquisition.reason(),
-                    AcquisitionReason::Closed | AcquisitionReason::AuthenticationRefused
-                );
-                let error = Self::new(
-                    ErrorKind::Unavailable,
-                    "connection-unavailable",
-                    acquisition.to_string(),
-                );
+                let (code, transient) = match acquisition.reason() {
+                    AcquisitionReason::AuthorizationFailed => ("authorization-failed", false),
+                    AcquisitionReason::Closed | AcquisitionReason::AuthenticationRefused => {
+                        ("connection-unavailable", false)
+                    }
+                    _ => ("connection-unavailable", true),
+                };
+                let error = Self::new(ErrorKind::Unavailable, code, acquisition.to_string());
                 let error = if transient { error.transient() } else { error };
                 error.caused_by(acquisition)
             }
@@ -407,6 +410,11 @@ impl From<PortError> for Error {
                 ErrorKind::Usage,
                 "database-configuration-invalid",
                 configuration.to_string(),
+            ),
+            PortError::Authorization(authorization) => Self::new(
+                ErrorKind::Usage,
+                PRINCIPAL_INVALID,
+                authorization.to_string(),
             ),
             PortError::Cell(cell) => Self::new(
                 ErrorKind::InvalidData,

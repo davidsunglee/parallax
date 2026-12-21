@@ -444,9 +444,6 @@ impl ResolvedBinding {
     }
 }
 
-/// The longest identifier component Postgres keeps whole, in bytes.
-const MAX_IDENTIFIER_BYTES: usize = 63;
-
 /// The bytes every constraint name fits, whatever the dialect.
 const CONSTRAINT_NAME_BYTES: usize = 63;
 const CONSTRAINT_FINGERPRINT_VERSION: &str = "pxc-1";
@@ -906,6 +903,7 @@ fn place(binding: &Binding, owner: EntityMetadata<'_>) -> Result<ResolvedTable, 
         |table| (table, [entry_path.clone(), path(&["table"])].concat()),
     );
     let relation = judged(
+        binding.backend,
         &location,
         name,
         BindingIssue::new("binding-table-unresolved", entry_path),
@@ -970,6 +968,7 @@ fn place_sequence(binding: &Binding, allocator: &str) -> Result<Relation, Vec<Bi
         |sequence| (sequence, [entry_path.clone(), path(&["sequence"])].concat()),
     );
     judged(
+        binding.backend,
         &location,
         name,
         BindingIssue::new("binding-sequence-unresolved", entry_path),
@@ -979,6 +978,7 @@ fn place_sequence(binding: &Binding, allocator: &str) -> Result<Relation, Vec<Bi
 /// The relation a location and a name place, each judged apart so that each
 /// reports its own issue, or `unresolved` where no location is supplied.
 fn judged(
+    dialect: &Dialect,
     location: &Supplied<'_>,
     (name, name_path): (String, Vec<String>),
     unresolved: BindingIssue,
@@ -988,11 +988,11 @@ fn judged(
         Some((location, location_path)) => location
             .0
             .iter()
-            .any(|component| invalid(component))
+            .any(|component| !dialect.keeps_whole(component))
             .then(|| BindingIssue::new("binding-identifier-invalid", location_path.clone())),
     };
-    let name_issue =
-        invalid(&name).then(|| BindingIssue::new("binding-identifier-invalid", name_path));
+    let name_issue = (!dialect.keeps_whole(&name))
+        .then(|| BindingIssue::new("binding-identifier-invalid", name_path));
     let issues: Vec<BindingIssue> = location_issue.into_iter().chain(name_issue).collect();
     match location {
         Some((location, _)) if issues.is_empty() => Ok(Relation {
@@ -1001,10 +1001,4 @@ fn judged(
         }),
         _ => Err(issues),
     }
-}
-
-/// Whether a resolved identifier component is one the backend cannot keep
-/// whole.
-fn invalid(component: &str) -> bool {
-    component.contains('\0') || component.len() > MAX_IDENTIFIER_BYTES
 }

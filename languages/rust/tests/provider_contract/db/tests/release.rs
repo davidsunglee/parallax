@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::{backend, database, eventually, open, statement};
-use parallax_core::{Invalidation, Release};
+use parallax_core::{Invalidation, ReleaseOutcome};
 use tokio::time::timeout;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -15,7 +15,10 @@ async fn a_lease_whose_session_ended_is_invalidated_as_closed() {
     database.terminate_sessions().await;
     let failure = lease.execute_rows(&statement("select 1", [])).await;
     assert!(failure.is_err());
-    assert_eq!(lease.release(), Release::Invalidated(Invalidation::Closed));
+    assert_eq!(
+        lease.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Closed)
+    );
     let replacement = runtime.login_source().acquire(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, ended);
 }
@@ -32,7 +35,10 @@ async fn a_lease_with_an_abandoned_statement_is_invalidated_as_suspect() {
     )
     .await;
     assert!(abandoned.is_err());
-    assert_eq!(lease.release(), Release::Invalidated(Invalidation::Suspect));
+    assert_eq!(
+        lease.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Suspect)
+    );
     let replacement = runtime.login_source().acquire(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, suspect);
 }
@@ -70,8 +76,11 @@ async fn a_lease_released_off_the_runtime_still_stops_its_abandoned_statement() 
     )
     .await;
     assert!(abandoned.is_err());
-    let released = std::thread::spawn(move || lease.release()).join().unwrap();
-    assert_eq!(released, Release::Invalidated(Invalidation::Suspect));
+    let released = std::thread::spawn(move || lease.release())
+        .join()
+        .unwrap()
+        .await;
+    assert_eq!(released, ReleaseOutcome::Invalidated(Invalidation::Suspect));
     eventually("the abandoned statement stopping", || async {
         database.sessions().await == 0
     })

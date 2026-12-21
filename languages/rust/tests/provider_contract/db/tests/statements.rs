@@ -3,7 +3,7 @@ mod common;
 use std::error::Error;
 
 use common::{column, database, open, statement};
-use parallax_core::{Category, NeutralType, PortError, Release, Value};
+use parallax_core::{Category, NeutralType, PortError, ReleaseOutcome, Value};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scalar_round_trips_and_the_lease_is_returned() {
@@ -19,8 +19,8 @@ async fn a_scalar_round_trips_and_the_lease_is_returned() {
     .await
     .unwrap();
     assert_eq!(
-        (read, lease.release(), runtime.dialect().name()),
-        (vec![Value::Int64(42)], Release::Returned, "postgres")
+        (read, lease.release().await, runtime.dialect().name()),
+        (vec![Value::Int64(42)], ReleaseOutcome::Returned, "postgres")
     );
 }
 
@@ -194,7 +194,7 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
         .execute_rows(&statement("select * from missing_table", []))
         .await;
     let after_failure = common::backend(lease.as_ref()).await;
-    let released = lease.release();
+    let released = lease.release().await;
     let next = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(
         (
@@ -203,7 +203,7 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
             released,
             common::backend(next.as_ref()).await == before
         ),
-        (true, true, Release::Returned, true)
+        (true, true, ReleaseOutcome::Returned, true)
     );
 }
 
@@ -220,7 +220,7 @@ async fn a_count_call_the_server_cannot_prepare_reports_why() {
         panic!("a database error, not {failure:?}");
     };
     assert_eq!(
-        (error.native_code(), lease.release()),
-        (Some("42P01"), Release::Returned)
+        (error.native_code(), lease.release().await),
+        (Some("42P01"), ReleaseOutcome::Returned)
     );
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use common::{acquisition_reason, backend, column, database, eventually, open, open_within};
 use parallax_core::{
-    AcquisitionReason, Invalidation, NeutralType, PortConnection, PortError, Release, Value,
+    AcquisitionReason, Invalidation, NeutralType, PortConnection, PortError, ReleaseOutcome, Value,
 };
 use tokio::time::{sleep, timeout};
 
@@ -55,7 +55,7 @@ async fn a_reservation_statement_commits_on_its_own() {
             .await,
         [[Some("1".to_owned()), Some("t".to_owned())]]
     );
-    assert_eq!(reservation.release(), Release::Returned);
+    assert_eq!(reservation.release().await, ReleaseOutcome::Returned);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -70,10 +70,10 @@ async fn reservations_take_turns_on_one_connection() {
     };
     let returning = async {
         sleep(Duration::from_millis(200)).await;
-        first.release()
+        first.release().await
     };
     let (second, released) = tokio::join!(waiting, returning);
-    assert_eq!((released, second), (Release::Returned, session));
+    assert_eq!((released, second), (ReleaseOutcome::Returned, session));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -124,8 +124,8 @@ async fn a_reservation_statement_outrunning_its_budget_fails_and_is_abandoned() 
         Some(AcquisitionReason::Timeout)
     );
     assert_eq!(
-        reservation.release(),
-        Release::Invalidated(Invalidation::Suspect)
+        reservation.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Suspect)
     );
 }
 
@@ -163,8 +163,8 @@ async fn a_reservation_statement_cancelled_inside_its_budget_reports_the_cancell
         panic!("the cancellation is the server's failure");
     };
     assert_eq!(
-        (error.native_code(), reservation.release()),
-        (Some("57014"), Release::Returned)
+        (error.native_code(), reservation.release().await),
+        (Some("57014"), ReleaseOutcome::Returned)
     );
 }
 
@@ -174,7 +174,7 @@ async fn a_reservation_connection_still_in_setup_when_the_runtime_closes_is_refu
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
     let warm = runtime.acquire_for_reservation().await.unwrap();
-    assert_eq!(warm.release(), Release::Returned);
+    assert_eq!(warm.release().await, ReleaseOutcome::Returned);
     let mut acquiring = runtime.acquire_for_reservation();
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the session setup awaits the server");
@@ -227,7 +227,7 @@ async fn closing_the_runtime_closes_its_idle_reservation_connection() {
     let runtime = open(database.endpoint().min_size(0)).await.unwrap();
     let reservation = runtime.acquire_for_reservation().await.unwrap();
     backend(reservation.as_ref()).await;
-    assert_eq!(reservation.release(), Release::Returned);
+    assert_eq!(reservation.release().await, ReleaseOutcome::Returned);
     assert_eq!(database.sessions().await, 2);
     runtime.close();
     eventually("every session closing", || async {

@@ -13,6 +13,8 @@ use crate::value::NeutralType;
 pub struct Dialect {
     name: &'static str,
     quote: char,
+    /// The longest identifier the backend keeps whole, in bytes.
+    identifier_bytes: usize,
     native_error_code: NativeErrorCode,
     array_cast: ArrayCast,
     null_order: NullOrder,
@@ -85,6 +87,7 @@ impl Dialect {
     pub const POSTGRES: Self = Self {
         name: "postgres",
         quote: '"',
+        identifier_bytes: 63,
         native_error_code: NativeErrorCode::Sqlstate,
         array_cast: ArrayCast::Postgres,
         null_order: NullOrder::Largest,
@@ -402,6 +405,13 @@ impl Dialect {
     /// Whether native `code` reports a sequence that reached its bound.
     pub(crate) fn reports_sequence_exhaustion(&self, code: &str) -> bool {
         code == self.sequences.exhausted
+    }
+
+    /// Whether the backend keeps `identifier` whole: one holding a NUL it
+    /// cannot carry, and one past its length limit it cuts to another name.
+    #[must_use]
+    pub fn keeps_whole(&self, identifier: &str) -> bool {
+        !identifier.contains('\0') && identifier.len() <= self.identifier_bytes
     }
 
     /// `identifier` as SQL: bare when it is a simple lowercase name outside

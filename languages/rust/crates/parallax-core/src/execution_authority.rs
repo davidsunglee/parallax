@@ -3,11 +3,17 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::port::{ConnectionSource, DatabasePort};
+use crate::error::{Error, ErrorKind, PRINCIPAL_INVALID};
+use crate::port::{ConnectionSource, DatabaseAuthorization, DatabasePort};
+
+/// What a database login's audit reading starts with, and no subject may.
+const DATABASE_LOGIN_PREFIX: &str = "db-login:";
 
 /// Who work runs as. It displays as an audit reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionActor {
+    /// The application's own name for who it acts for, as it gave it.
+    Subject(Arc<str>),
     /// The login the database authenticated the deployment as.
     DatabaseLogin(Arc<str>),
 }
@@ -15,7 +21,8 @@ pub enum ExecutionActor {
 impl fmt::Display for ExecutionActor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DatabaseLogin(login) => write!(formatter, "db-login:{login}"),
+            Self::Subject(subject) => formatter.write_str(subject),
+            Self::DatabaseLogin(login) => write!(formatter, "{DATABASE_LOGIN_PREFIX}{login}"),
         }
     }
 }
@@ -28,7 +35,32 @@ pub struct ExecutionAuthority {
     source: Arc<dyn ConnectionSource>,
 }
 
+/// `subject` copied exactly as given, unless no principal can carry it.
+fn captured_subject(subject: &str) -> Result<Arc<str>, Error> {
+    let refused = |reason: &str| Err(Error::new(ErrorKind::Usage, PRINCIPAL_INVALID, reason));
+    if subject.is_empty() {
+        refused("a principal's subject must not be empty")
+    } else if subject.starts_with(DATABASE_LOGIN_PREFIX) {
+        refused("a principal's subject must not start with `db-login:`")
+    } else {
+        Ok(subject.into())
+    }
+}
+
 impl ExecutionAuthority {
+    /// The authority of `subject` at the database under `authorization`,
+    /// which the adapter binds once, here.
+    pub(crate) fn for_principal(
+        port: &dyn DatabasePort,
+        subject: &str,
+        authorization: DatabaseAuthorization,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            actor: ExecutionActor::Subject(captured_subject(subject)?),
+            source: port.principal_source(authorization)?,
+        })
+    }
+
     pub(crate) fn for_database_login(port: &dyn DatabasePort) -> Self {
         Self {
             actor: ExecutionActor::DatabaseLogin(port.login_identity()),

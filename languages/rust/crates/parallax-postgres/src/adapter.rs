@@ -5,9 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError, ConnectionSource,
-    DatabaseAdapter, DatabasePort, Dialect, NeutralType, PortConnection, PortError, PortFuture,
-    Release, ResultSet, StartupError, StartupPhase, Statement, TaskId, Value,
+    AcquisitionError, AcquisitionReason, AuthorizationError, Bind, CellError, ConfigurationError,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, Dialect, NeutralType,
+    PortConnection, PortError, PortFuture, ReleaseOutcome, ResultSet, StartupError, StartupPhase,
+    Statement, TaskId, Value,
 };
 use tokio::task;
 use tokio::time::{Instant, timeout_at};
@@ -16,6 +17,7 @@ use crate::DIALECT;
 use crate::connection_source::PostgresConnectionSource;
 use crate::endpoint::PostgresEndpoint;
 use crate::pool::{Lease, Pool};
+use crate::role::PostgresRole;
 
 /// The Postgres adapter's configuration: a writer endpoint and the budget of
 /// one acquisition. Building it opens nothing.
@@ -43,8 +45,10 @@ impl PostgresAdapter {
 
 impl PostgresAdapterBuilder {
     /// The one budget an acquisition spends on waiting, on the credential, on
-    /// connecting and on beginning its transaction, and that readiness spends when the adapter opens; 15
-    /// seconds by default.
+    /// connecting, on taking its principal's role and on beginning its
+    /// transaction, and that readiness spends when the adapter opens; 15
+    /// seconds by default. It bounds the reset of that role too, measured
+    /// afresh as the connection is released, which no result waits on.
     #[must_use]
     pub fn acquire_timeout(self, acquire_timeout: Duration) -> Self {
         Self {
@@ -103,7 +107,7 @@ fn probed_login(rows: &dyn ResultSet) -> Result<Arc<str>, PortError> {
 
 /// Where readiness stopped, what stopped it, and what releasing the probed
 /// connection established, if one was acquired.
-type Unready = (StartupPhase, PortError, Option<Release>);
+type Unready = (StartupPhase, PortError, Option<ReleaseOutcome>);
 
 /// Acquires a connection, probes it and releases it, all within the budget
 /// of one acquisition, answering the login the probe read; a probe that
@@ -120,7 +124,7 @@ async fn readiness(pool: &Arc<Pool>) -> Result<Arc<str>, Unready> {
         .ok()
         .filter(|_| Instant::now() < deadline)
         .unwrap_or(Err(spent));
-    let release = Box::new(lease).release();
+    let release = Box::new(lease).release().await;
     proved.map_err(|cause| (StartupPhase::Probe, cause, Some(release)))
 }
 
@@ -206,6 +210,13 @@ struct PostgresRuntime {
     login_identity: Arc<str>,
 }
 
+impl PostgresRuntime {
+    fn source(&self, role: Option<&PostgresRole>) -> Arc<dyn ConnectionSource> {
+        let writer = Arc::clone(&self.pools.writer);
+        Arc::new(PostgresConnectionSource::new(writer, role))
+    }
+}
+
 impl DatabasePort for PostgresRuntime {
     fn dialect(&self) -> &'static Dialect {
         &DIALECT
@@ -216,9 +227,19 @@ impl DatabasePort for PostgresRuntime {
     }
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        Arc::new(PostgresConnectionSource::new(Arc::clone(
-            &self.pools.writer,
-        )))
+        self.source(None)
+    }
+
+    fn principal_source(
+        &self,
+        authorization: DatabaseAuthorization,
+    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
+        authorization
+            .downcast::<PostgresRole>()
+            .map(|role| self.source(Some(&role)))
+            .map_err(|_| {
+                PortError::Authorization(AuthorizationError::new("Postgres takes a `PostgresRole`"))
+            })
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {

@@ -3,13 +3,14 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::db_error::DatabaseError;
-use crate::port::Release;
+use crate::port::ReleaseOutcome;
 use crate::value::NeutralType;
 
 /// Everything a port call can fail with.
 #[derive(Debug, Clone)]
 pub enum PortError {
     Configuration(ConfigurationError),
+    Authorization(AuthorizationError),
     Startup(StartupError),
     Acquisition(AcquisitionError),
     Database(DatabaseError),
@@ -20,6 +21,7 @@ impl fmt::Display for PortError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Configuration(error) => error.fmt(formatter),
+            Self::Authorization(error) => error.fmt(formatter),
             Self::Startup(error) => error.fmt(formatter),
             Self::Acquisition(error) => error.fmt(formatter),
             Self::Database(error) => error.fmt(formatter),
@@ -32,6 +34,7 @@ impl Error for PortError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Configuration(error) => error.source(),
+            Self::Authorization(error) => error.source(),
             Self::Startup(error) => error.source(),
             Self::Acquisition(error) => error.source(),
             Self::Database(error) => error.source(),
@@ -64,6 +67,30 @@ impl fmt::Display for ConfigurationError {
 
 impl Error for ConfigurationError {}
 
+/// A database authorization no connection could run under. Its text is fixed
+/// and never quotes the caller's input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthorizationError(&'static str);
+
+impl AuthorizationError {
+    #[must_use]
+    pub const fn new(reason: &'static str) -> Self {
+        Self(reason)
+    }
+}
+
+impl fmt::Display for AuthorizationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the principal's database authorization is invalid: {}",
+            self.0
+        )
+    }
+}
+
+impl Error for AuthorizationError {}
+
 /// Why an acquisition produced no usable connection. None of these is a
 /// database error category: no modeled statement ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,10 +101,14 @@ pub enum AcquisitionReason {
     QueueRejected,
     /// The runtime had closed.
     Closed,
-    /// No server answered, or it was not accepting connections.
+    /// No server answered, it was not accepting connections, or the
+    /// connection was lost while the lease was set up.
     Unavailable,
     /// The server refused the connection for another reason.
     PreparationFailed,
+    /// The source's authorization could not be established. Its cause is
+    /// withheld, since the server's own text names what was refused.
+    AuthorizationFailed,
     /// The server refused the credential it was offered.
     AuthenticationRefused,
     /// The Credential Source produced no credential, so nothing was offered.
@@ -111,6 +142,9 @@ impl fmt::Display for AcquisitionError {
             AcquisitionReason::Closed => "the runtime is closed",
             AcquisitionReason::Unavailable => "the server is unavailable",
             AcquisitionReason::PreparationFailed => "the connection could not be prepared",
+            AcquisitionReason::AuthorizationFailed => {
+                "the principal's database authorization could not be established"
+            }
             AcquisitionReason::AuthenticationRefused => "the server refused the credential",
             AcquisitionReason::CredentialsRefused => "no credential was produced",
         };
@@ -141,12 +175,12 @@ pub enum StartupPhase {
 pub struct StartupError {
     phase: StartupPhase,
     cause: Box<PortError>,
-    release: Option<Release>,
+    release: Option<ReleaseOutcome>,
 }
 
 impl StartupError {
     #[must_use]
-    pub fn new(phase: StartupPhase, cause: PortError, release: Option<Release>) -> Self {
+    pub fn new(phase: StartupPhase, cause: PortError, release: Option<ReleaseOutcome>) -> Self {
         Self {
             phase,
             cause: Box::new(cause),
@@ -165,7 +199,7 @@ impl StartupError {
     }
 
     #[must_use]
-    pub fn release(&self) -> Option<Release> {
+    pub fn release(&self) -> Option<ReleaseOutcome> {
         self.release
     }
 }
