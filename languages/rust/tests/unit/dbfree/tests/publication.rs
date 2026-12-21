@@ -2,72 +2,19 @@
 //! statements a root's adoption pairs with each publication, and the swap
 //! competing publishers race for.
 
+mod scripted_port;
+
 use std::future::Future;
-use std::num::NonZeroUsize;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll, Waker};
 use std::thread;
-use std::time::Duration;
 
 use parallax_core::{
-    AttributeDeclaration, Binding, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location,
-    ModelSelection, NeutralType, PortConnection, PortError, PortFuture, PrimaryKeyGeneration,
-    Runtime, ServingModel, TaskId, form_model,
+    AttributeDeclaration, Binding, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location,
+    ModelSelection, NeutralType, PrimaryKeyGeneration, Runtime, ServingModel, form_model,
 };
-
-/// An adapter whose port opens and leases nothing.
-struct Idle;
-
-impl DatabaseAdapter for Idle {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
-
-    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        Box::pin(async { Ok(Box::new(Idle) as Box<dyn DatabasePort>) })
-    }
-}
-
-impl DatabasePort for Idle {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
-
-    fn declared_routes(&self) -> DeclaredRoutes {
-        DeclaredRoutes { reader: None }
-    }
-
-    fn login_identity(&self) -> Arc<str> {
-        unreachable!("publishing runs no work")
-    }
-
-    fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        unreachable!("publishing runs no work")
-    }
-
-    fn principal_source(
-        &self,
-        _: DatabaseAuthorization,
-    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
-        unreachable!("publishing runs no work")
-    }
-
-    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        unreachable!("publishing allocates no key")
-    }
-
-    fn current_task(&self) -> Option<TaskId> {
-        None
-    }
-
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
-    }
-
-    fn close(&self) {}
-}
+use scripted_port::ScriptedPort;
 
 /// A selection named `edition` of a model holding `Wallet`, placed in the
 /// schema `px`.
@@ -90,17 +37,17 @@ fn wallet(edition: &str) -> ModelSelection<()> {
     ModelSelection::prepare(model, &binding, edition, ()).unwrap()
 }
 
-/// A root on the idle adapter serving what `serving_model` holds.
-fn root(serving_model: &Arc<ServingModel<()>>) -> Runtime<()> {
+/// A root on `port` serving what `serving_model` holds.
+fn root(port: &ScriptedPort, serving_model: &Arc<ServingModel<()>>) -> Runtime<()> {
     let opening = Runtime::open(
-        &Idle,
+        port,
         Arc::clone(serving_model),
         8,
         Box::new(parallax_core::Timestamp::now),
     );
     match pin!(opening).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(opened) => opened.unwrap(),
-        Poll::Pending => unreachable!("the idle adapter opens at once"),
+        Poll::Pending => unreachable!("the scripted adapter opens at once"),
     }
 }
 
@@ -108,7 +55,8 @@ fn root(serving_model: &Arc<ServingModel<()>>) -> Runtime<()> {
 fn a_root_starts_cold_after_every_publication_even_of_a_selection_it_served_before() {
     let a = wallet("a");
     let serving = Arc::new(ServingModel::new(a.clone()));
-    let root = root(&serving);
+    let port = ScriptedPort::answering([]);
+    let root = root(&port, &serving);
     let before = root.adopt();
     let b = wallet("b");
     serving.publish(b.clone(), &a).unwrap();
@@ -123,15 +71,18 @@ fn a_root_starts_cold_after_every_publication_even_of_a_selection_it_served_befo
         "the root missed b, and a published again starts its statements afresh"
     );
     assert!(Arc::ptr_eq(&after, &root.adopt()));
+    assert_eq!(port.calls(), []);
 }
 
 #[test]
 fn roots_composed_from_one_serving_model_each_render_their_own_statements() {
     let serving = Arc::new(ServingModel::new(wallet("a")));
-    let (first, second) = (root(&serving), root(&serving));
+    let port = ScriptedPort::answering([]);
+    let (first, second) = (root(&port, &serving), root(&port, &serving));
     let (one, other) = (first.adopt(), second.adopt());
     assert_eq!(one.edition(), other.edition());
     assert!(!Arc::ptr_eq(&one, &other));
+    assert_eq!(port.calls(), []);
 }
 
 #[test]
