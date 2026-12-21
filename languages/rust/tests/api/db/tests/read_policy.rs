@@ -1,0 +1,210 @@
+mod common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::{AppError, TestDatabase, app_failure, binding, failure};
+use parallax::prelude::*;
+use parallax::{Database, ErrorKind, IsolationLevel, ReadPolicy, ScopedDatabase};
+use parallax_fixture_db::{DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, provisioner};
+use parallax_postgres::{PostgresAdapter, PostgresRole};
+
+/// An object of a view that answers what each session reading it is.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "witness")]
+pub struct Witness {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub session: String,
+    pub role: String,
+}
+
+fn model() -> TypedModel {
+    TypedModel::builder().entity::<Witness>().build().unwrap()
+}
+
+async fn database() -> TestDatabase {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    database
+        .query(
+            "create schema px; create view px.witness as \
+             select id, current_setting('application_name') as session, \
+             cast(current_user as text) as role from generate_series(1::bigint, 3) as id",
+        )
+        .await;
+    for role in [DEFAULT_ROLE, TENANT_ROLE] {
+        database.grant_tables("px", role).await;
+    }
+    database
+}
+
+/// A root with a reader beside its writer.
+async fn routed(database: &TestDatabase) -> Database {
+    let adapter = PostgresAdapter::builder(database.application_endpoint())
+        .reader(database.application_reader_endpoint())
+        .build();
+    Database::connect(adapter, model(), binding())
+        .await
+        .unwrap()
+}
+
+/// The session each of `scope`'s reads outside a writable transaction ran on:
+/// a find, a page, each page of a stream and a read-only transaction.
+async fn reading_sessions(scope: &ScopedDatabase) -> Vec<String> {
+    let mut sessions: Vec<_> = scope
+        .find(Witness::all())
+        .await
+        .unwrap()
+        .iter()
+        .map(|witness| witness.session.clone())
+        .collect();
+    let page = scope.page(Witness::all(), 1).await.unwrap();
+    sessions.extend(page.iter().map(|witness| witness.session.clone()));
+    let mut stream = scope.stream(Witness::all()).page_size(1);
+    while let Some(witness) = stream.try_next().await.unwrap() {
+        sessions.push(witness.session.clone());
+    }
+    let transacted = scope
+        .read_only(async |tx| Ok::<_, AppError>(tx.find(Witness::all()).await?))
+        .await
+        .unwrap();
+    sessions.extend(transacted.iter().map(|witness| witness.session.clone()));
+    sessions.dedup();
+    sessions
+}
+
+/// The session a writable transaction of `scope` runs on.
+async fn writing_session(scope: &ScopedDatabase) -> String {
+    scope
+        .transact(async |tx| {
+            let witness = tx.find(Witness::filter(|w| w.id.eq(1))).one().await?;
+            Ok::<_, AppError>(witness.session.clone())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_run_on_the_route_their_policy_requests_and_writes_on_the_writer() {
+    let database = database().await;
+    let [writer, reader] =
+        [Route::Writer, Route::Reader].map(|route| database.application_name(route));
+    let root = routed(&database).await;
+    let by_default = root.using_database_login();
+    let on_writer = |root: &Database| root.with_read_policy(ReadPolicy::WriterOnly).unwrap();
+    for (scope, route) in [
+        (by_default.clone(), &reader),
+        (on_writer(&root).using_database_login(), &writer),
+        (
+            by_default.with_read_policy(ReadPolicy::WriterOnly).unwrap(),
+            &writer,
+        ),
+        (
+            on_writer(&root)
+                .using_database_login()
+                .with_read_policy(ReadPolicy::ReaderOnly)
+                .unwrap(),
+            &reader,
+        ),
+    ] {
+        assert_eq!(
+            reading_sessions(&scope).await,
+            [route.as_str()],
+            "{scope:?}"
+        );
+        assert_eq!(writing_session(&scope).await, writer, "{scope:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_composes_with_options_and_a_principal() {
+    let database = database().await;
+    let reader = database.application_name(Route::Reader);
+    let scope = routed(&database)
+        .await
+        .with_read_policy(ReadPolicy::ReaderOnly)
+        .unwrap()
+        .with_isolation(IsolationLevel::RepeatableRead)
+        .using_principal("ada", PostgresRole::new(TENANT_ROLE).unwrap())
+        .unwrap()
+        .with_read_policy(ReadPolicy::ReaderOnly)
+        .unwrap();
+    let (isolation, read) = scope
+        .read_only(async |tx| {
+            let witness = tx.find(Witness::filter(|w| w.id.eq(1))).one().await?;
+            Ok::<_, AppError>((tx.options().isolation(), Witness::clone(&witness)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(isolation, IsolationLevel::RepeatableRead);
+    assert_eq!(
+        read,
+        Witness {
+            id: 1,
+            session: reader,
+            role: TENANT_ROLE.to_owned()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_the_adapter_does_not_have_is_refused_as_the_policy_is_derived() {
+    let database = database().await;
+    let adapter = PostgresAdapter::builder(database.application_endpoint()).build();
+    let root = Database::connect(adapter, model(), binding())
+        .await
+        .unwrap();
+    let scope = root.using_database_login();
+    let undeclared = (ErrorKind::Usage, "read-route-undeclared");
+    assert_eq!(
+        failure(root.with_read_policy(ReadPolicy::ReaderOnly)),
+        undeclared
+    );
+    assert_eq!(
+        failure(scope.with_read_policy(ReadPolicy::ReaderOnly)),
+        undeclared
+    );
+    let writer = database.application_name(Route::Writer);
+    assert_eq!(reading_sessions(&scope).await, [writer.as_str()]);
+    let stated = scope.with_read_policy(ReadPolicy::WriterOnly).unwrap();
+    assert_eq!(reading_sessions(&stated).await, [writer.as_str()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_level_the_reader_cannot_begin_is_refused_until_the_writer_is_asked() {
+    let database = database().await;
+    let scope = routed(&database)
+        .await
+        .using_database_login()
+        .with_isolation(IsolationLevel::Serializable);
+    let entered = AtomicUsize::new(0);
+    let refused = scope
+        .read_only(async |_| {
+            entered.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, AppError>(())
+        })
+        .await;
+    assert_eq!(
+        (app_failure(refused), entered.into_inner()),
+        ((ErrorKind::Usage, "reader-isolation-unsupported"), 0)
+    );
+    let on_writer = scope.with_read_policy(ReadPolicy::WriterOnly).unwrap();
+    let writer = database.application_name(Route::Writer);
+    assert_eq!(reading_sessions(&on_writer).await, [writer.as_str()]);
+    assert_eq!(writing_session(&scope).await, writer);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_whose_reader_cannot_be_reached_does_not_open() {
+    let database = database().await;
+    let adapter = PostgresAdapter::builder(database.endpoint())
+        .reader(database.unreachable_reader_endpoint())
+        .build();
+    let error = Database::connect(adapter, model(), binding())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.kind(), error.code()),
+        (ErrorKind::Unavailable, "database-not-ready")
+    );
+    assert!(error.to_string().contains("reader"), "{error}");
+}

@@ -102,11 +102,12 @@ pub use model::{
     ValueObjectDeclaration, ValueObjectMetadata, ValueObjectOccurrence, ValueObjectSource,
 };
 pub use port::{
-    AccessMode, AcquisitionError, AcquisitionReason, AuthorizationError, Bind, CellError,
-    ConfigurationError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    Invalidation, IsolationLevel, NativeCell, PendingRelease, PortConnection, PortError,
-    PortFuture, ReleaseOutcome, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement,
-    TaskId, TransactionEnd, TxnMode,
+    AccessMode, AcquisitionError, AcquisitionFuture, AcquisitionReason, AuthorizationError, Bind,
+    CellError, ConfigurationError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
+    DatabasePort, DeclaredRoutes, FailedAcquisition, Invalidation, IsolationLevel, NativeCell,
+    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet,
+    ResultSetRow, Route, RouteCapabilities, RouteFailure, RouteSelection, RoutedConnection,
+    StartupError, StartupPhase, Statement, TaskId, TransactionEnd, TxnMode, acquire_routed,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

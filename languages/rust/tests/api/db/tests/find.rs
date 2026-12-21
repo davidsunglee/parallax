@@ -359,12 +359,14 @@ async fn a_root_reads_correctly_through_a_cache_of_one_statement() {
     assert_eq!(read, [(1, 2), (2, 2), (1, 2)]);
 }
 
-/// A root on a database the server does not hold.
+/// A root on a database the server does not hold, which says so at its first
+/// connection.
 fn missing_root(
     database: &TestDatabase,
     binding: PostgresBinding,
 ) -> parallax::Connect<PostgresAdapter, parallax::TypedModel> {
-    let adapter = PostgresAdapter::builder(database.missing_database_endpoint()).build();
+    let endpoint = database.missing_database_endpoint().min_size(0);
+    let adapter = PostgresAdapter::builder(endpoint).build();
     parallax::Database::connect(adapter, common::model(), binding)
 }
 

@@ -52,12 +52,22 @@ pub(crate) async fn control(address: SocketAddr, database: &str) -> Client {
         .unwrap_or_else(|error| failed("the control connection failed", error))
 }
 
+/// The login of the test database `name` alone.
+pub(crate) fn own_login(name: &str) -> String {
+    format!("{name}_login")
+}
+
 pub(crate) async fn drop_database(address: SocketAddr, name: &str) {
-    control(address, MAINTENANCE_DATABASE)
-        .await
-        .batch_execute(&format!("drop database if exists {name} with (force)"))
-        .await
-        .unwrap_or_else(|error| failed("the test database could not be dropped", error));
+    let control = control(address, MAINTENANCE_DATABASE).await;
+    for dropping in [
+        format!("drop database if exists {name} with (force)"),
+        format!("drop role if exists {}", own_login(name)),
+    ] {
+        control
+            .batch_execute(&dropping)
+            .await
+            .unwrap_or_else(|error| failed("the test database could not be dropped", error));
+    }
 }
 
 async fn connect(

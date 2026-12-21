@@ -4,7 +4,7 @@ use std::future::{self, Future};
 use parallax_core::{
     Category, CellError, ConfigurationError, CredentialSource, Credentials, DatabaseAuthorization,
     DriverManaged, Invalidation, NeutralType, Password, PendingRelease, PortError, ReleaseOutcome,
-    StartupError, StartupPhase,
+    Route, RouteFailure, StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -52,25 +52,30 @@ fn a_release_reports_nothing_until_it_is_awaited() {
 }
 
 #[test]
-fn a_failed_probe_names_its_phase_cause_and_release() {
+fn a_failed_probe_names_its_route_phase_cause_and_release() {
     let cause = PortError::Cell(CellError::new(0, NeutralType::Int64, "a different value"));
     let startup = StartupError::new(
+        Route::Reader,
         StartupPhase::Probe,
-        cause,
-        Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
+        RouteFailure {
+            error: cause,
+            release: Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
+        },
     );
     let error = PortError::Startup(startup.clone());
     assert_eq!(
         (
+            startup.route(),
             startup.phase(),
             startup.release(),
             error.to_string(),
             error.source().map(ToString::to_string),
         ),
         (
+            Route::Reader,
             StartupPhase::Probe,
             Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
-            "the database did not become ready while probing the connection".to_owned(),
+            "the database's reader did not become ready while probing the connection".to_owned(),
             Some("column 0 cannot be read as Int64: a different value".to_owned()),
         )
     );

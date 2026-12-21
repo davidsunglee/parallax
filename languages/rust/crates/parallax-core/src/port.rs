@@ -2,6 +2,7 @@
 //! an adapter through. Only adapter crates implement it.
 
 mod error;
+mod route_selection;
 
 use std::any::Any;
 use std::fmt;
@@ -18,11 +19,19 @@ use crate::value::{NeutralType, Value};
 
 pub use error::{
     AcquisitionError, AcquisitionReason, AuthorizationError, CellError, ConfigurationError,
-    PortError, StartupError, StartupPhase,
+    PortError, RouteFailure, StartupError, StartupPhase,
+};
+pub use route_selection::{
+    DeclaredRoutes, FailedAcquisition, ReadPolicy, Route, RouteCapabilities, RouteSelection,
+    RoutedConnection, acquire_routed,
 };
 
 /// The future of a port call.
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> + Send + 'a>>;
+
+/// The future of an acquisition from a [`ConnectionSource`].
+pub type AcquisitionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<RoutedConnection, FailedAcquisition>> + Send + 'a>>;
 
 /// An adapter's configuration: immutable, holding no resource, and opening an
 /// independent runtime each time.
@@ -31,17 +40,22 @@ pub trait DatabaseAdapter: Send + Sync {
     /// answered without a connection.
     fn dialect(&self) -> &'static Dialect;
 
-    /// A runtime that has proved it can execute: it acquired a connection,
-    /// read a value and its login back through it and released it. An open
-    /// that fails publishes nothing and releases what it took. Each
-    /// connection keeps at most `prepared_statements` statements prepared on
-    /// the server.
+    /// A runtime that has proved each route it declares can execute, the
+    /// writer first and within one budget: it acquired a connection, read a
+    /// value and its login back through it and released it, and the reader's
+    /// login is the writer's. An open that fails publishes nothing and
+    /// releases what it took on every route. Each connection keeps at most
+    /// `prepared_statements` statements prepared on the server.
     fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>>;
 }
 
 /// A running adapter: the resource one database root owns.
 pub trait DatabasePort: Send + Sync + 'static {
     fn dialect(&self) -> &'static Dialect;
+
+    /// The routes the runtime serves, answered without I/O and never
+    /// changing.
+    fn declared_routes(&self) -> DeclaredRoutes;
 
     /// The login the server authenticated the runtime's connections as, read
     /// back as the runtime opened and answered without I/O.
@@ -118,7 +132,8 @@ impl fmt::Debug for DatabaseAuthorization {
 /// The connections of one runtime, bound to the authority they run under. It
 /// holds no connection, and acquires none once its runtime has closed.
 pub trait ConnectionSource: Send + Sync {
-    /// One single-use lease on a connection, with a transaction open on it in
+    /// One single-use lease on a connection of the route `policy` requests,
+    /// which the runtime declares, with a transaction open on it in
     /// `transaction`'s access mode and at its isolation level where one is
     /// asked for, which only [`PortConnection::finish`] ends. Applying the
     /// mode acquires no snapshot.
@@ -130,8 +145,9 @@ pub trait ConnectionSource: Send + Sync {
     /// The adapter's one acquisition budget bounds the wait, the connection,
     /// the authority's establishment and the transaction's opening. An
     /// acquisition that fails, or whose future is dropped, leaves nothing
-    /// leased, no transaction open and no authority behind.
-    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>>;
+    /// leased, no transaction open and no authority behind; a failure reports
+    /// its route and what releasing the connection it had taken established.
+    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_>;
 }
 
 /// One lease's execution access. Dropping it takes the same release path

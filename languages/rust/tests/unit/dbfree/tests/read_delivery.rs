@@ -11,14 +11,15 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AttributeDeclaration, Bind, Binding, Cardinality, CellError, ConnectionSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabasePort, Dialect, DomainModel, EntityDeclaration, EntityIdentity,
-    EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location, ModelSelection,
-    NativeCell, NeutralType, ObjectLocation, ObjectQuery, Path, PendingRelease, PortConnection,
-    PortError, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan, RelationshipDeclaration,
-    ReleaseOutcome, ResultSet, ResultSetRow, RootOutcomes, Runtime, ServingModel, StandaloneRead,
-    Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd, TreePositionEntries,
-    TxnMode, Value, form_model,
+    AcquisitionFuture, AttributeDeclaration, Bind, Binding, Cardinality, CellError,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
+    FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType, ObjectLocation,
+    ObjectQuery, Path, PendingRelease, PortConnection, PortError, PortFuture, Predicate,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, RelationshipDeclaration, ReleaseOutcome, ResultSet,
+    ResultSetRow, RootOutcomes, Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue,
+    TaskId, TemporalBound, TransactionEnd, TreePositionEntries, TxnMode, Value, acquire_routed,
+    form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -286,6 +287,10 @@ impl DatabasePort for Scripted {
         &Dialect::POSTGRES
     }
 
+    fn declared_routes(&self) -> DeclaredRoutes {
+        DeclaredRoutes { reader: None }
+    }
+
     fn login_identity(&self) -> Arc<str> {
         Arc::from("scripted")
     }
@@ -317,9 +322,10 @@ impl DatabasePort for Scripted {
 }
 
 impl ConnectionSource for Scripted {
-    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
-        let connection = Box::new(self.clone()) as Box<dyn PortConnection>;
-        Box::pin(async { Ok(connection) })
+    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
+        Box::pin(acquire_routed(policy, async |_| {
+            Ok(Box::new(self.clone()) as Box<dyn PortConnection>)
+        }))
     }
 }
 
@@ -354,7 +360,7 @@ fn fetched(
     ))
     .unwrap();
     let authority = runtime.database_login_authority();
-    let read = StandaloneRead::begin(&Arc::new(runtime), &authority);
+    let read = StandaloneRead::begin(&Arc::new(runtime), &authority, ReadPolicy::WriterOnly);
     ready(read.read(plan)).map(|(fetched, _)| fetched)
 }
 

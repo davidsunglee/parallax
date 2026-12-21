@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Counted, acquisition_reason, backend, database, eventually, open};
+use common::{Counted, WriterLeases, acquisition_reason, backend, database, eventually, open};
 use parallax_core::{AcquisitionReason, ReleaseOutcome};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -27,9 +27,9 @@ async fn idle_connections_beyond_the_minimum_close_after_the_idle_timeout() {
     .await
     .unwrap();
     let leases = [
-        runtime.login_source().acquire(None).await.unwrap(),
-        runtime.login_source().acquire(None).await.unwrap(),
-        runtime.login_source().acquire(None).await.unwrap(),
+        runtime.login_source().lease(None).await.unwrap(),
+        runtime.login_source().lease(None).await.unwrap(),
+        runtime.login_source().lease(None).await.unwrap(),
     ];
     assert_eq!(database.sessions().await, 3);
     drop(leases);
@@ -51,11 +51,11 @@ async fn a_connection_past_its_lifetime_is_replaced() {
     )
     .await
     .unwrap();
-    let first = runtime.login_source().acquire(None).await.unwrap();
+    let first = runtime.login_source().lease(None).await.unwrap();
     let retired = backend(first.as_ref()).await;
     drop(first);
     tokio::time::sleep(Duration::from_millis(600)).await;
-    let replacement = runtime.login_source().acquire(None).await.unwrap();
+    let replacement = runtime.login_source().lease(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, retired);
     assert!(source.asked() >= 2);
 }
@@ -64,7 +64,7 @@ async fn a_connection_past_its_lifetime_is_replaced() {
 async fn a_session_ended_while_idle_is_replaced_at_acquisition() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let first = runtime.login_source().acquire(None).await.unwrap();
+    let first = runtime.login_source().lease(None).await.unwrap();
     let ended = backend(first.as_ref()).await;
     drop(first);
     assert_eq!(database.terminate_sessions().await, 1);
@@ -73,7 +73,7 @@ async fn a_session_ended_while_idle_is_replaced_at_acquisition() {
     })
     .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let replacement = runtime.login_source().acquire(None).await.unwrap();
+    let replacement = runtime.login_source().lease(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, ended);
     assert_eq!(replacement.release().await, ReleaseOutcome::Returned);
 }
@@ -91,7 +91,7 @@ async fn a_credential_refused_after_readiness_is_reported_at_acquisition() {
         source.asked() >= 2
     })
     .await;
-    let refused = runtime.login_source().acquire(None).await.err();
+    let refused = runtime.login_source().lease(None).await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::CredentialsRefused)

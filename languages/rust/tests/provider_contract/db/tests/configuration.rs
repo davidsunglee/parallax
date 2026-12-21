@@ -2,7 +2,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{database, open, open_within};
+use common::{WriterLeases, database, open, open_within};
 use parallax_core::{ConfigurationError, DatabaseAdapter, Password, PortError};
 use parallax_postgres::PostgresAdapter;
 
@@ -58,7 +58,7 @@ async fn a_minimum_of_zero_and_a_queue_of_zero_are_accepted() {
         .unwrap();
     runtime
         .login_source()
-        .acquire(None)
+        .lease(None)
         .await
         .unwrap()
         .release()

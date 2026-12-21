@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{Category, DatabaseError};
 use crate::model::EntityIdentity;
-use crate::port::{AcquisitionReason, PortError};
+use crate::port::{AcquisitionReason, FailedAcquisition, PortError};
 use crate::provenance::Edition;
 use crate::read_delivery::InvalidRoot;
 use crate::value::{Timestamp, Value};
@@ -426,6 +426,14 @@ impl From<PortError> for Error {
     }
 }
 
+impl From<FailedAcquisition> for Error {
+    /// The failure itself, caused by the acquisition with its route and its
+    /// cleanup.
+    fn from(failed: FailedAcquisition) -> Self {
+        Self::from(failed.failure.error.clone()).caused_by(failed)
+    }
+}
+
 impl fmt::Debug for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -446,14 +454,14 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.0
-            .database
-            .as_ref()
-            .map(|database| database as &(dyn std::error::Error + 'static))
+            .source
+            .as_deref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
             .or_else(|| {
                 self.0
-                    .source
-                    .as_deref()
-                    .map(|source| source as &(dyn std::error::Error + 'static))
+                    .database
+                    .as_ref()
+                    .map(|database| database as &(dyn std::error::Error + 'static))
             })
     }
 }

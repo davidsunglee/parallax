@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, Dialect,
-    PendingRelease, PortConnection, PortError, PortFuture, ResultSet, Statement, TaskId,
-    TransactionEnd, TxnMode,
+    AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
+    DeclaredRoutes, Dialect, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
+    ResultSet, RoutedConnection, Statement, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -153,6 +153,10 @@ impl DatabasePort for RecordingPort {
         self.port.dialect()
     }
 
+    fn declared_routes(&self) -> DeclaredRoutes {
+        self.port.declared_routes()
+    }
+
     fn login_identity(&self) -> Arc<str> {
         self.port.login_identity()
     }
@@ -196,10 +200,13 @@ struct RecordingSource {
 }
 
 impl ConnectionSource for RecordingSource {
-    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
         Box::pin(async move {
-            let connection = self.source.acquire(transaction).await?;
-            Ok(RecordingConnection::over(connection, &self.ledger, false))
+            let routed = self.source.acquire(policy, transaction).await?;
+            Ok(RoutedConnection {
+                connection: RecordingConnection::over(routed.connection, &self.ledger, false),
+                ..routed
+            })
         })
     }
 }

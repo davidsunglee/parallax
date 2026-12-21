@@ -12,7 +12,7 @@ use std::time::Duration;
 use parallax::{NeutralType, Value};
 use parallax_core::{
     AccessMode, Bind, Category, DatabaseAdapter, DatabaseError, DatabasePort, IsolationLevel,
-    PortConnection, PortError, ResultSet, Statement, TransactionEnd, TxnMode,
+    PortConnection, PortError, ReadPolicy, ResultSet, Statement, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{Parameter, TestDatabase};
 use parallax_postgres::PostgresAdapter;
@@ -259,12 +259,16 @@ impl Session {
     ) -> Result<Self, Failure> {
         let connection = port
             .login_source()
-            .acquire(isolation.map(|isolation| TxnMode {
-                access: AccessMode::ReadWrite,
-                isolation,
-            }))
+            .acquire(
+                ReadPolicy::WriterOnly,
+                isolation.map(|isolation| TxnMode {
+                    access: AccessMode::ReadWrite,
+                    isolation,
+                }),
+            )
             .await
-            .map_err(failed)?;
+            .map_err(|refused| failed(refused.failure.error))?
+            .connection;
         if isolation.is_some() {
             for tuning in TUNING {
                 connection

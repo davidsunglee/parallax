@@ -1,13 +1,13 @@
 mod common;
 
-use common::{database, open};
+use common::{WriterLeases, database, open};
 use parallax_core::{Bind, NeutralType, Statement, Value};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sql_null_and_a_whole_json_null_read_as_no_document_alike() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let statement = Statement::new(
         "select null::jsonb, 'null'::jsonb, ' null '::json, '{\"a\": [1, null]}'::jsonb, \
          '[]'::json",
@@ -32,7 +32,7 @@ async fn sql_null_and_a_whole_json_null_read_as_no_document_alike() {
 async fn a_document_binds_as_jsonb_and_sql_null_as_none() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let document = r#"{"city":"Zürich","tags":["a"]}"#;
     let statement = Statement::new(
         "select ?::jsonb -> 'tags' ->> 0, ?::jsonb is null, ?::json ->> 'city'",
@@ -62,7 +62,7 @@ async fn a_document_binds_as_jsonb_and_sql_null_as_none() {
 async fn documents_bound_as_one_array_keep_their_order_and_their_nulls() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.login_source().acquire(None).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
     let statement = Statement::new(
         "select document from unnest(cast(? as jsonb[])) with ordinality \
          as documents(document, position) order by position",

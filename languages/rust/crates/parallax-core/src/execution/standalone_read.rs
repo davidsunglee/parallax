@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{AdoptedSelection, OperationRouting, Runtime};
 use crate::error::Error;
 use crate::execution_authority::ExecutionAuthority;
+use crate::port::ReadPolicy;
 use crate::provenance::{Origin, RootId};
 use crate::read_delivery::FetchedGraph;
 use crate::read_planning::ReadPlan;
@@ -17,13 +18,18 @@ pub struct StandaloneRead<X> {
 }
 
 impl<X> StandaloneRead<X> {
-    /// The read of `runtime` under `authority`, adopting the selection the
-    /// root serves now. It acquires nothing until it reads.
+    /// The read of `runtime` under `authority`, on the route `policy`
+    /// requests, adopting the selection the root serves now. It acquires
+    /// nothing until it reads.
     #[must_use]
-    pub fn begin(runtime: &Arc<Runtime<X>>, authority: &ExecutionAuthority) -> Self {
+    pub fn begin(
+        runtime: &Arc<Runtime<X>>,
+        authority: &ExecutionAuthority,
+        policy: ReadPolicy,
+    ) -> Self {
         Self {
             runtime: Arc::clone(runtime),
-            routing: OperationRouting::new(authority),
+            routing: OperationRouting::new(authority, policy),
             adopted: runtime.adopt(),
         }
     }

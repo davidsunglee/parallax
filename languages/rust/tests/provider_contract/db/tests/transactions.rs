@@ -5,7 +5,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::{
-    acquisition_reason, backend, column, database, eventually, open, open_within, statement,
+    WriterLeases, acquisition_reason, backend, column, database, eventually, open, open_within,
+    statement,
 };
 use parallax_core::{
     AccessMode, AcquisitionReason, Category, DatabasePort, Invalidation, IsolationLevel,
@@ -39,11 +40,7 @@ async fn notes_database() -> parallax_fixture_db::TestDatabase {
 }
 
 async fn transaction_with_note(runtime: &dyn DatabasePort) -> Box<dyn PortConnection> {
-    let lease = runtime
-        .login_source()
-        .acquire(Some(WRITABLE))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(WRITABLE)).await.unwrap();
     lease
         .execute_count(&statement(
             "insert into notes values (?)",
@@ -70,7 +67,7 @@ async fn a_transaction_begins_at_each_level_in_each_access_mode() {
         for (access, read_only) in [(AccessMode::ReadOnly, "on"), (AccessMode::ReadWrite, "off")] {
             let lease = runtime
                 .login_source()
-                .acquire(Some(TxnMode { access, isolation }))
+                .lease(Some(TxnMode { access, isolation }))
                 .await
                 .unwrap();
             let began = column(
@@ -93,7 +90,7 @@ async fn a_repeatable_read_snapshot_is_taken_by_the_first_statement_not_the_begi
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime
         .login_source()
-        .acquire(Some(TxnMode {
+        .lease(Some(TxnMode {
             access: AccessMode::ReadOnly,
             isolation: IsolationLevel::RepeatableRead,
         }))
@@ -117,10 +114,10 @@ async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_r
         .await
         .unwrap();
     let source = runtime.login_source();
-    let warm = source.acquire(None).await.unwrap();
+    let warm = source.lease(None).await.unwrap();
     let session = backend(warm.as_ref()).await;
     assert_eq!(warm.release().await, ReleaseOutcome::Returned);
-    let mut acquiring = source.acquire(Some(WRITABLE));
+    let mut acquiring = source.lease(Some(WRITABLE));
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the transaction's opening awaits the server");
     // The server answers in time, and the acquisition sees it too late.
@@ -130,7 +127,7 @@ async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_r
         refused.as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::Timeout)
     );
-    let next = source.acquire(None).await.unwrap();
+    let next = source.lease(None).await.unwrap();
     assert_ne!(backend(next.as_ref()).await, session);
 }
 
@@ -140,7 +137,7 @@ async fn a_transaction_still_opening_when_the_runtime_closes_is_refused() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
     let source = runtime.login_source();
-    let mut acquiring = source.acquire(Some(WRITABLE));
+    let mut acquiring = source.lease(Some(WRITABLE));
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the transaction's opening awaits the server");
     runtime.close();
@@ -161,11 +158,7 @@ async fn a_statement_in_a_transaction_may_outlast_the_acquisition_budget() {
     let runtime = open_within(database.endpoint(), Duration::from_millis(500))
         .await
         .unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(READ_ONLY))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(READ_ONLY)).await.unwrap();
     let slept = column(
         lease.as_ref(),
         "select cast(pg_sleep(0.7) as text)",
@@ -220,11 +213,7 @@ async fn a_commit_runs_to_completion_when_its_future_is_dropped() {
 async fn a_read_only_transaction_refuses_a_write() {
     let database = notes_database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(READ_ONLY))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(READ_ONLY)).await.unwrap();
     let refused = lease
         .execute_count(&statement(
             "insert into notes values (?)",
@@ -246,11 +235,7 @@ async fn a_commit_the_server_refuses_fails_and_discards_the_connection() {
         .query("create table notes (id bigint, constraint notes_unique unique (id) deferrable initially deferred)")
         .await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(WRITABLE))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(WRITABLE)).await.unwrap();
     lease
         .execute_count(&statement(
             "insert into notes values (?), (?)",
@@ -261,7 +246,7 @@ async fn a_commit_the_server_refuses_fails_and_discards_the_connection() {
     let refused = lease.finish(TransactionEnd::Commit).await.unwrap_err();
     assert_eq!(category(&refused), Some(Category::UniqueViolation));
     assert_eq!(counted(&database, "select count(*) from notes").await, "0");
-    let replacement = runtime.login_source().acquire(None).await.unwrap();
+    let replacement = runtime.login_source().lease(None).await.unwrap();
     let read = column(replacement.as_ref(), "select 1", [], NeutralType::Int32).await;
     assert_eq!(read.unwrap(), [Value::Int32(1)]);
 }
@@ -295,11 +280,7 @@ async fn a_transaction_with_an_abandoned_statement_is_never_committed() {
 async fn rolling_back_after_an_abandoned_statement_discards_the_connection() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(READ_ONLY))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(READ_ONLY)).await.unwrap();
     let abandoned = timeout(
         Duration::from_millis(100),
         lease.execute_rows(&statement("select pg_sleep(30)", [])),
@@ -316,11 +297,7 @@ async fn rolling_back_after_an_abandoned_statement_discards_the_connection() {
 async fn a_lease_released_inside_its_transaction_is_discarded() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(WRITABLE))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(WRITABLE)).await.unwrap();
     assert_eq!(
         lease.release().await,
         ReleaseOutcome::Invalidated(Invalidation::Suspect)
@@ -331,15 +308,11 @@ async fn a_lease_released_inside_its_transaction_is_discarded() {
 async fn a_failed_transaction_command_discards_the_connection() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime
-        .login_source()
-        .acquire(Some(WRITABLE))
-        .await
-        .unwrap();
+    let lease = runtime.login_source().lease(Some(WRITABLE)).await.unwrap();
     database.terminate_sessions().await;
     let refused = lease.finish(TransactionEnd::Rollback).await;
     assert!(refused.is_err());
-    let replacement = runtime.login_source().acquire(None).await.unwrap();
+    let replacement = runtime.login_source().lease(None).await.unwrap();
     let read = column(replacement.as_ref(), "select 1", [], NeutralType::Int32).await;
     assert_eq!(read.unwrap(), [Value::Int32(1)]);
 }
@@ -350,11 +323,7 @@ fn a_transaction_finished_after_its_pool_runtime_stopped_reports_a_failure() {
     let (database, lease) = pool_runtime.block_on(async {
         let database = database().await;
         let runtime = open(database.endpoint()).await.unwrap();
-        let lease = runtime
-            .login_source()
-            .acquire(Some(WRITABLE))
-            .await
-            .unwrap();
+        let lease = runtime.login_source().lease(Some(WRITABLE)).await.unwrap();
         (database, lease)
     });
     pool_runtime.shutdown_background();
