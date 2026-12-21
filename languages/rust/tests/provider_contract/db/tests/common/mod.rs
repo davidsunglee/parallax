@@ -21,6 +21,10 @@ use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
 use tokio::time::{Instant, sleep};
 
+/// How a client's request for TLS begins, which a relay stalls at to leave the
+/// dial unanswered.
+pub const TLS_REQUESTED: &str = "\0\0\0\u{8}";
+
 pub async fn database() -> TestDatabase {
     provisioner().provision(&PINNED_POSTGRES).await
 }

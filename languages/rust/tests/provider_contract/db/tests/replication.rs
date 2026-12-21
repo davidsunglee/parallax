@@ -7,13 +7,17 @@ use std::future::ready;
 use std::mem;
 use std::time::Duration;
 
-use common::{acquisition_reason, column, lease_on, only, open, open_routes, statement, told};
+use common::{
+    TLS_REQUESTED, acquisition_reason, column, ended_on_the_reader, lease_on, only, open,
+    open_deferring, open_routes, statement, told,
+};
 use parallax_core::{
     AccessMode, AcquisitionReason, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel,
     NeutralType, PortConnection, PortError, ReadPolicy, Route, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{
-    APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, TENANT_ROLE, provisioner,
+    APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, SERVER_NAME, TENANT_ROLE,
+    provisioner,
 };
 use parallax_postgres::{PostgresRole, RootCertificates};
 use tokio::time::timeout;
@@ -219,4 +223,54 @@ async fn an_endpoint_with_root_certificates_does_not_go_on_in_plaintext_where_tl
     );
     let told = told(&refused);
     assert!(told.contains("server does not support TLS"), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_that_declines_tls_at_one_address_is_no_outage_where_the_next_is() {
+    let pair = pair().await;
+    let primary = pair.primary();
+    let authorities = provisioner()
+        .certificate_authorities(&PINNED_POSTGRES)
+        .await;
+    let trusted = RootCertificates::from_pem(authorities.server.as_bytes()).unwrap();
+    let (declining, absent) = (primary.relay().await, primary.relay().await);
+    let servers = [&declining, &absent].map(|relay| (SERVER_NAME, Some(relay)));
+    let deferring = || {
+        let reader = primary
+            .named_endpoint(Route::Reader, &servers, primary.password())
+            .min_size(0)
+            .root_certificates(trusted.clone());
+        open_deferring(primary.endpoint(), reader, Duration::from_secs(2))
+    };
+
+    declining.refuse();
+    absent.refuse();
+    let runtime = deferring().await.unwrap();
+    declining.resume();
+    let preferred = runtime
+        .login_source()
+        .acquire(ReadPolicy::ReaderPreferred, None)
+        .await;
+    assert_eq!(
+        ended_on_the_reader(preferred),
+        Some(AcquisitionReason::PreparationFailed)
+    );
+
+    let refused = async || {
+        let refused = deferring().await.err().unwrap();
+        let PortError::Startup(startup) = &refused else {
+            panic!("the runtime is not ready, not {refused:?}");
+        };
+        assert_eq!(
+            (startup.route(), acquisition_reason(startup.cause())),
+            (Route::Reader, Some(AcquisitionReason::PreparationFailed))
+        );
+        let told = told(&refused);
+        assert!(told.contains("server does not support TLS"), "{told}");
+    };
+    refused().await;
+    absent.resume();
+    absent.stall_at(TLS_REQUESTED);
+    refused().await;
+    absent.stalled().await;
 }

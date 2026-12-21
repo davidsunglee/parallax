@@ -7,9 +7,9 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use common::{
-    Counted, ON_THE_READER, WriterLeases, acquisition_reason, column, configuration, database,
-    ended, ended_on_the_reader, eventually, lease_on, open, open_deferring, open_routes, served,
-    statement, told,
+    Counted, ON_THE_READER, TLS_REQUESTED, WriterLeases, acquisition_reason, column, configuration,
+    database, ended, ended_on_the_reader, eventually, lease_on, open, open_deferring, open_routes,
+    served, statement, told,
 };
 use parallax_core::{
     AcquisitionReason, ConfigurationError, ErrorKind, Invalidation, NeutralType, PortConnection,
@@ -26,10 +26,6 @@ const KEY: &str = "\
 AAAA
 -----END PRIVATE KEY-----
 ";
-
-/// How a client's request for TLS begins, which a relay stalls at to leave the
-/// dial unanswered.
-const TLS_REQUESTED: &str = "\0\0\0\u{8}";
 
 /// A name the server's certificate is not for.
 const OTHER_NAME: &str = "other.parallax.test";
@@ -307,8 +303,8 @@ async fn a_reader_that_can_no_longer_be_verified_does_not_send_its_reads_to_the_
 async fn a_reader_refused_at_one_address_is_not_deferred_for_an_outage_at_the_next() {
     let (database, authorities) = (database().await, authorities().await);
     let relay = database.relay().await;
-    let refused = async || {
-        let servers = [(OTHER_NAME, None), (SERVER_NAME, Some(&relay))];
+    let refused = async |name, refusal| {
+        let servers = [(name, None), (SERVER_NAME, Some(&relay))];
         let reader = database
             .named_endpoint(Route::Reader, &servers, database.password())
             .min_size(0)
@@ -319,14 +315,20 @@ async fn a_reader_refused_at_one_address_is_not_deferred_for_an_outage_at_the_ne
             (route, reason),
             (Route::Reader, Some(AcquisitionReason::PreparationFailed))
         );
-        assert!(told.contains("not valid for name"), "{told}");
+        assert!(told.contains(refusal), "{told}");
     };
-    relay.refuse();
-    refused().await;
-    relay.resume();
-    relay.stall_at(TLS_REQUESTED);
-    refused().await;
-    relay.stalled().await;
+    for (name, refusal) in [
+        (OTHER_NAME, "not valid for name"),
+        ("", "no host name to verify"),
+    ] {
+        relay.refuse();
+        refused(name, refusal).await;
+        relay.resume();
+        relay.stall_at(TLS_REQUESTED);
+        refused(name, refusal).await;
+        relay.stalled().await;
+        relay.resume();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
