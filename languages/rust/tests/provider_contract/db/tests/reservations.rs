@@ -20,7 +20,7 @@ async fn the_reservation_connection_opens_on_first_use_beside_a_full_main_pool()
         database.sessions().await == 1
     })
     .await;
-    let held = runtime.acquire().await.unwrap();
+    let held = runtime.login_source().acquire(None).await.unwrap();
     let reservation = timeout(Duration::from_secs(5), runtime.acquire_for_reservation())
         .await
         .unwrap()
@@ -209,7 +209,7 @@ async fn the_session_carries_what_is_left_of_the_budget_as_its_statement_timeout
         setting.trim_end_matches('s').parse::<u64>().unwrap() * 1000
     });
     assert!((1..=4000).contains(&milliseconds), "{setting}");
-    let main = runtime.acquire().await.unwrap();
+    let main = runtime.login_source().acquire(None).await.unwrap();
     let unbounded = column(
         main.as_ref(),
         "select cast(current_setting('statement_timeout') as text)",
@@ -245,7 +245,7 @@ async fn a_thread_running_no_timers_or_sockets_can_acquire_and_reserve() {
         .unwrap();
     let sessions = tokio::task::spawn_blocking(move || {
         bare.block_on(async {
-            let main = runtime.acquire().await.unwrap();
+            let main = runtime.login_source().acquire(None).await.unwrap();
             let reservation = runtime.acquire_for_reservation().await.unwrap();
             (
                 backend(main.as_ref()).await,

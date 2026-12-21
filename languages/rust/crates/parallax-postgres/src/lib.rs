@@ -4,6 +4,7 @@
 mod adapter;
 mod binding;
 mod codec;
+mod connection_source;
 mod endpoint;
 mod pool;
 

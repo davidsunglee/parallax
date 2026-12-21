@@ -24,9 +24,9 @@ use parallax_yaml_json::to_json;
 use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
-    Bind, CellError, DatabaseAdapter, DatabasePort, Dialect, NativeCell, PortConnection, PortError,
-    PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
-    TxnMode,
+    Bind, CellError, ConnectionSource, DatabaseAdapter, DatabasePort, Dialect, NativeCell,
+    PortConnection, PortError, PortFuture, Release, ResultSet, ResultSetRow, Statement, TaskId,
+    TemporalBound, TransactionEnd, TxnMode,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -181,13 +181,16 @@ impl DatabasePort for StandinPort {
         &Dialect::POSTGRES
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        let connection: Box<dyn PortConnection> = Box::new(StandinConnection(Arc::clone(&self.0)));
-        Box::pin(async move { Ok(connection) })
+    fn login_identity(&self) -> Arc<str> {
+        "standin".into()
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        Arc::new(StandinSource(Arc::clone(&self.0)))
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        self.acquire()
+        Box::pin(async { Ok(StandinConnection::over(&self.0)) })
     }
 
     fn current_task(&self) -> Option<TaskId> {
@@ -203,13 +206,23 @@ impl DatabasePort for StandinPort {
     fn close(&self) {}
 }
 
+struct StandinSource(Arc<Standin>);
+
+impl ConnectionSource for StandinSource {
+    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async { Ok(StandinConnection::over(&self.0)) })
+    }
+}
+
 struct StandinConnection(Arc<Standin>);
 
-impl PortConnection for StandinConnection {
-    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
+impl StandinConnection {
+    fn over(standin: &Arc<Standin>) -> Box<dyn PortConnection> {
+        Box::new(Self(Arc::clone(standin)))
     }
+}
 
+impl PortConnection for StandinConnection {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         let sql = statement.sql();
         let rows = if sql.starts_with("select") || sql.starts_with("with ") {
@@ -358,12 +371,16 @@ impl DatabasePort for RefusingPort {
         &Dialect::POSTGRES
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
+    fn login_identity(&self) -> Arc<str> {
+        "refusing".into()
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        Arc::new(RefusingSource)
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        self.acquire()
+        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
     }
 
     fn current_task(&self) -> Option<TaskId> {
@@ -375,6 +392,14 @@ impl DatabasePort for RefusingPort {
     }
 
     fn close(&self) {}
+}
+
+struct RefusingSource;
+
+impl ConnectionSource for RefusingSource {
+    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
+    }
 }
 
 struct RefusingConnection;
@@ -390,10 +415,6 @@ impl RefusingConnection {
 }
 
 impl PortConnection for RefusingConnection {
-    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
     fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         Box::pin(async { Err(Self::refused()) })
     }

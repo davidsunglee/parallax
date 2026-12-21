@@ -444,3 +444,13 @@ async fn dropping_a_blocked_transaction_cancels_the_read_and_rolls_back_the_flus
         .unwrap();
     assert_eq!(wallets, 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_login_scope_names_the_login_its_root_authenticated_as() {
+    let database = database().await;
+    let db = scope(&database).await;
+    assert!(
+        format!("{db:?}").contains("actor: db-login:postgres"),
+        "{db:?}"
+    );
+}

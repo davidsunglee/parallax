@@ -3,6 +3,8 @@
 //! connection, from its begin to its end.
 
 mod key_allocation;
+mod leased_connection;
+mod operation_routing;
 mod selection;
 mod serving_model;
 
@@ -18,6 +20,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::TemporalConstraintNames;
 use crate::database_call::{Pace, call};
 use crate::error::{Error, ErrorKind};
+use crate::execution_authority::ExecutionAuthority;
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::PlannedStep;
 use crate::port::{
@@ -38,6 +41,8 @@ use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 use key_allocation::{Allocation, KeyAllocator};
 
+pub use leased_connection::LeasedConnection;
+pub use operation_routing::OperationRouting;
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
 
@@ -214,13 +219,19 @@ impl<X> Runtime<X> {
         }
     }
 
-    /// A lease on a connection.
-    ///
-    /// # Errors
-    ///
-    /// When no connection could be acquired.
-    pub async fn acquire(&self) -> Result<Box<dyn PortConnection>, Error> {
-        Ok(self.port.acquire().await?)
+    /// The authority of work that runs as the deployment's own login,
+    /// captured without acquiring a connection.
+    #[must_use]
+    pub fn database_login_authority(&self) -> ExecutionAuthority {
+        ExecutionAuthority::for_database_login(self.port.as_ref())
+    }
+
+    /// The connection key reservations run on, under the deployment's login
+    /// whatever authority the work needing a key runs under.
+    async fn acquire_for_reservation(&self) -> Result<LeasedConnection, Error> {
+        Ok(LeasedConnection::new(
+            self.port.acquire_for_reservation().await?,
+        ))
     }
 
     /// The task being polled on the calling thread, as the adapter names it.
@@ -235,7 +246,7 @@ impl<X> Runtime<X> {
 
     /// Runs `body` in attempts of a transaction in `access` mode at
     /// `options`, each adopting the current selection and running on a
-    /// fresh connection and transaction, until one finishes or the retry
+    /// fresh connection of `authority` and a fresh transaction, until one finishes or the retry
     /// policy's bound is spent. `body` takes the attempt, runs the
     /// application's closure over it and hands it back with what the
     /// closure returned. An attempt commits when the closure returns `Ok`
@@ -252,6 +263,7 @@ impl<X> Runtime<X> {
     /// many attempts ran.
     pub async fn run_txn<T, E: TransactionError, B>(
         &self,
+        authority: &ExecutionAuthority,
         access: AccessMode,
         options: &TxnOptions,
         body: impl Fn(TxnAttempt<X>) -> B,
@@ -259,10 +271,11 @@ impl<X> Runtime<X> {
     where
         B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
+        let routing = OperationRouting::new(authority);
         run_with_retry(
             &options.retry_policy,
             |delay| self.wait(delay),
-            || self.run_attempt(access, options, &body),
+            || self.run_attempt(&routing, access, options, &body),
         )
         .await
     }
@@ -271,6 +284,7 @@ impl<X> Runtime<X> {
     /// attempt's outcome is made.
     async fn run_attempt<T, E: TransactionError, B>(
         &self,
+        routing: &OperationRouting,
         access: AccessMode,
         options: &TxnOptions,
         body: &impl Fn(TxnAttempt<X>) -> B,
@@ -278,7 +292,7 @@ impl<X> Runtime<X> {
     where
         B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
-        let attempt = match TxnAttempt::begin(self, self.adopt(), access, options).await {
+        let attempt = match TxnAttempt::begin(routing, self.adopt(), access, options).await {
             Err(failure) => return Attempted::Finished(Err(failure.into())),
             Ok(attempt) => attempt,
         };
@@ -375,7 +389,7 @@ impl TxnOptions {
 /// transaction back in the background.
 pub struct TxnAttempt<X> {
     adopted: Arc<AdoptedSelection<X>>,
-    connection: Option<Box<dyn PortConnection>>,
+    connection: Option<LeasedConnection>,
     access: Access,
     options: TxnOptions,
     instant: OnceLock<Timestamp>,
@@ -398,7 +412,7 @@ fn abandoned() -> Error {
 }
 
 impl<X> TxnAttempt<X> {
-    /// Acquires a connection and begins a transaction on it in `access`
+    /// Acquires a connection from `routing` inside a transaction in `access`
     /// mode, at the isolation level of `options`, under `adopted`.
     ///
     /// # Errors
@@ -406,22 +420,19 @@ impl<X> TxnAttempt<X> {
     /// When no connection could be acquired or the transaction could not
     /// begin, reporting `adopted`'s edition; the connection is released.
     async fn begin(
-        runtime: &Runtime<X>,
+        routing: &OperationRouting,
         adopted: Arc<AdoptedSelection<X>>,
         access: AccessMode,
         options: &TxnOptions,
     ) -> Result<Self, Error> {
-        let begun = async {
-            let connection = runtime.acquire().await?;
-            connection
-                .begin(TxnMode {
-                    access,
-                    isolation: options.isolation(),
-                })
-                .await?;
-            Ok(connection)
+        let mode = TxnMode {
+            access,
+            isolation: options.isolation(),
         };
-        let connection = begun.await.map_err(|failure| adopted.stamped(failure))?;
+        let connection = routing
+            .acquire(Some(mode))
+            .await
+            .map_err(|failure| adopted.stamped(failure))?;
         let access = match access {
             AccessMode::ReadOnly => Access::ReadOnly,
             AccessMode::ReadWrite => {
@@ -656,7 +667,7 @@ impl<X> TxnAttempt<X> {
             if let Some(key) = runtime.keys.take(&allocation) {
                 return Ok(key);
             }
-            let connection = runtime.port.acquire_for_reservation().await?;
+            let connection = runtime.acquire_for_reservation().await?;
             if let Some(key) = runtime.keys.take(&allocation) {
                 connection.release();
                 return Ok(key);
@@ -664,7 +675,7 @@ impl<X> TxnAttempt<X> {
             let dialect = runtime.port.dialect();
             let statements = [allocation.statement(dialect)];
             let answered: Vec<Box<dyn ResultSet>> =
-                call(connection.as_ref(), &statements, Pace::InOrder)
+                call(connection.connection(), &statements, Pace::InOrder)
                     .await
                     .map_err(|failure| allocation.failed(failure, dialect))?;
             let block = allocation.block(answered[0].as_ref())?;
@@ -980,12 +991,13 @@ impl<X> TxnAttempt<X> {
 
     /// The attempt's connection, which only ending the attempt takes away.
     fn connection(&self) -> &dyn PortConnection {
-        self.connection.as_deref().unwrap_or_else(|| unreachable!())
+        let leased = self.connection.as_ref().unwrap_or_else(|| unreachable!());
+        leased.connection()
     }
 
     async fn finish(&mut self, end: TransactionEnd) -> Result<(), Error> {
         let connection = self.connection.take().unwrap_or_else(|| unreachable!());
-        connection.finish(end).await.map(drop).map_err(Error::from)
+        connection.finish(end).await
     }
 }
 

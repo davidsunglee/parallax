@@ -1,0 +1,62 @@
+error[E0599]: the method `find` exists for reference `&parallax::Database`, but its trait bounds were not satisfied
+  --> ui/the_root_has_no_modeled_verb.rs:13:14
+   |
+13 |     database.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+   |              ^^^^ method cannot be called on `&parallax::Database` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/database.rs
+   |
+   | pub struct Database(DatabaseRoot);
+   | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `parallax::Database: parallax::Readable`
+           `&parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `&parallax::Database: parallax::Readable`
+
+error[E0599]: the method `page` exists for reference `&parallax::Database`, but its trait bounds were not satisfied
+  --> ui/the_root_has_no_modeled_verb.rs:18:14
+   |
+18 |     database.page(Wallet::filter(|w| w.id.eq(1)), 10).await?;
+   |              ^^^^ method cannot be called on `&parallax::Database` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/database.rs
+   |
+   | pub struct Database(DatabaseRoot);
+   | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `parallax::Database: parallax::Readable`
+           `&parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `&parallax::Database: parallax::Readable`
+
+error[E0599]: no method named `transact` found for reference `&parallax::Database` in the current scope
+  --> ui/the_root_has_no_modeled_verb.rs:27:14
+   |
+27 |     database.transact(async |_| Ok(())).await
+   |              ^^^^^^^^ method not found in `&parallax::Database`
+
+error[E0599]: no method named `read_only` found for reference `&parallax::Database` in the current scope
+  --> ui/the_root_has_no_modeled_verb.rs:31:14
+   |
+31 |     database.read_only(async |_| Ok(())).await
+   |              ^^^^^^^^^ method not found in `&parallax::Database`
+
+error[E0599]: the method `stream` exists for reference `&parallax::Database`, but its trait bounds were not satisfied
+  --> ui/the_root_has_no_modeled_verb.rs:23:14
+   |
+23 |     database.stream(Wallet::filter(|w| w.id.eq(1)));
+   |              ^^^^^^ method cannot be called on `&parallax::Database` due to unsatisfied trait bounds
+   |
+  ::: $WORKSPACE/crates/parallax/src/database.rs
+   |
+   | pub struct Database(DatabaseRoot);
+   | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
+   |
+   = note: the following trait bounds were not satisfied:
+           `parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `parallax::Database: parallax::Readable`
+           `&parallax::Database: parallax::read::sealed::ReadSource`
+           which is required by `&parallax::Database: parallax::Readable`

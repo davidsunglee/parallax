@@ -20,10 +20,10 @@ async fn a_credential_source_is_asked_once_per_physical_connection() {
     let runtime = open(database.endpoint_with(source.clone()).min_size(1))
         .await
         .unwrap();
-    let first = runtime.acquire().await.unwrap();
-    let second = runtime.acquire().await.unwrap();
+    let first = runtime.login_source().acquire(None).await.unwrap();
+    let second = runtime.login_source().acquire(None).await.unwrap();
     first.release();
-    let third = runtime.acquire().await.unwrap();
+    let third = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(source.asked(), 2);
     drop((second, third));
 }
@@ -32,7 +32,8 @@ async fn a_credential_source_is_asked_once_per_physical_connection() {
 async fn driver_managed_credentials_authenticate_a_trusted_login() {
     let database = database().await;
     let runtime = open(database.driver_managed_endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    assert_eq!(&*runtime.login_identity(), "parallax_driver_managed");
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let user = column(
         lease.as_ref(),
         "select cast(current_user as text)",

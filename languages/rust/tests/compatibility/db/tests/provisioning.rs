@@ -548,7 +548,7 @@ async fn connection(database: &TestDatabase) -> Box<dyn PortConnection> {
         .open(NonZeroUsize::new(4).unwrap())
         .await
         .unwrap();
-    port.acquire().await.unwrap()
+    port.login_source().acquire(None).await.unwrap()
 }
 
 /// What inserting `values` into `table` answers: the rows it wrote, or the
