@@ -310,9 +310,12 @@ impl Pool {
     }
 
     /// Whether a connection in hand may serve: not once the pool has closed,
-    /// nor past `deadline`, whatever the pool's latest dial met.
+    /// nor past `deadline`, whatever the pool's latest dial met. The clock is
+    /// read under the state's lock, so that a close before the deadline is
+    /// never reported as a timeout.
     fn admission(&self, deadline: Instant) -> Result<(), AcquisitionError> {
-        if self.state().closed {
+        let state = self.state();
+        if state.closed {
             Err(closed())
         } else if Instant::now() >= deadline {
             Err(timed_out())
@@ -324,17 +327,20 @@ impl Pool {
     /// Leave to try a pool whose latest dial reached no server and that holds
     /// no idle connection to serve with regardless: a permit for one caller at
     /// a time, and that outage for every other. A pool in no such outage asks
-    /// for no permit.
+    /// for no permit, and a closed one refuses every caller as closed.
     pub(crate) fn probe_outage(&self) -> Result<Option<SemaphorePermit<'_>>, AcquisitionError> {
-        self.outage()
+        self.outage()?
             .map(|outage| self.probing.try_acquire().map_err(|_| outage.into()))
             .transpose()
     }
 
-    fn outage(&self) -> Option<DialFailure> {
+    fn outage(&self) -> Result<Option<DialFailure>, AcquisitionError> {
         let state = self.state();
+        if state.closed {
+            return Err(closed());
+        }
         let max_lifetime = self.options.max_lifetime;
-        state
+        Ok(state
             .last_dial
             .as_ref()
             .filter(|failure| failure.reason == AcquisitionReason::Unavailable)
@@ -344,7 +350,7 @@ impl Pool {
                     .iter()
                     .any(|idle| idle.physical.reusable(max_lifetime))
             })
-            .cloned()
+            .cloned())
     }
 
     /// A lease set up by `deadline`, which bounds no statement after: under
@@ -442,10 +448,15 @@ impl Pool {
         }
     }
 
-    /// A spent budget reports the latest establishment failure still on
-    /// record, and a timeout when there is none.
+    /// A spent budget reports a pool that closed meanwhile, then the latest
+    /// establishment failure still on record, and a timeout when there is
+    /// neither.
     fn expired(&self) -> AcquisitionError {
-        self.state()
+        let state = self.state();
+        if state.closed {
+            return closed();
+        }
+        state
             .last_dial
             .clone()
             .map_or_else(timed_out, AcquisitionError::from)
