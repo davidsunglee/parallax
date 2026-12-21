@@ -198,11 +198,11 @@ impl TestDatabase {
     }
 
     /// The writer's endpoint, which calls the server by [`SERVER_NAME`] and
-    /// opens each connection with TLS instead of asking for it.
+    /// whose connection string also states `settings`.
     #[must_use]
-    pub fn direct_tls_endpoint(&self) -> PostgresEndpoint {
+    pub fn endpoint_stating(&self, settings: &str) -> PostgresEndpoint {
         let conninfo = self.named_conninfo(Route::Writer, &[SERVER_NAME], &[self.address]);
-        PostgresEndpoint::new(format!("{conninfo} sslnegotiation=direct"), self.password())
+        PostgresEndpoint::new(format!("{conninfo} {settings}"), self.password())
     }
 
     /// The writer's endpoint, authenticating with the server's password.

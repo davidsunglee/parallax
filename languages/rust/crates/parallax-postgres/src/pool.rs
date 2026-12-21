@@ -8,7 +8,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -136,6 +136,14 @@ impl DialFailure {
             cause: Arc::new(DriverReport::of(error)),
         }
     }
+
+    /// TLS's refusal of the server at one address.
+    fn unverified(error: &io::Error) -> Self {
+        Self {
+            reason: AcquisitionReason::PreparationFailed,
+            cause: Arc::new(DriverReport::of(error)),
+        }
+    }
 }
 
 /// Why an attempt to connect was refused: by the server's state, by
@@ -158,11 +166,10 @@ struct DriverReport(String);
 
 impl DriverReport {
     /// The driver's error and each cause beneath it, as one line.
-    fn of(error: &tokio_postgres::Error) -> Self {
-        let causes: Vec<String> =
-            std::iter::successors(Some(error as &dyn Error), |cause| (*cause).source())
-                .map(ToString::to_string)
-                .collect();
+    fn of(error: &(dyn Error + 'static)) -> Self {
+        let causes: Vec<String> = std::iter::successors(Some(error), |cause| (*cause).source())
+            .map(ToString::to_string)
+            .collect();
         Self(causes.join(": "))
     }
 }
@@ -514,17 +521,28 @@ impl Pool {
         outcome
     }
 
+    /// A connection from the first address that serves. Where none does, an
+    /// address that TLS refused outweighs a later one that is out of reach. It
+    /// goes on record as it is met, for the later one may use up the budget.
     async fn connect(&self) -> Result<Physical, DialFailure> {
         let password = self
             .credentials
             .resolve()
             .await
             .map_err(DialFailure::credentials)?;
-        let (client, socketed) = self
-            .transport
-            .connect(password.as_ref())
-            .await
-            .map_err(|error| DialFailure::refused(&error))?;
+        let unverified = OnceLock::new();
+        let on_refusal = |error: &io::Error| {
+            let refusal = unverified.get_or_init(|| DialFailure::unverified(error));
+            self.state().last_dial = Some(refusal.clone());
+        };
+        let connected = self.transport.connect(password.as_ref(), &on_refusal).await;
+        let (client, socketed) = connected.map_err(|error| {
+            let last = DialFailure::refused(&error);
+            match unverified.get() {
+                Some(refusal) if last.reason == AcquisitionReason::Unavailable => refusal.clone(),
+                _ => last,
+            }
+        })?;
         Ok(Physical::new(client, socketed, self.prepared_statements))
     }
 

@@ -14,7 +14,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, InvalidDnsNameError};
 use rustls::{ClientConfig, RootCertStore};
 use tokio_postgres::config::SslMode;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
+use tokio_postgres::{Client, Config, NoTls, Socket};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 /// Postgres's own name in TLS. A server refuses a connection that opens with
@@ -72,6 +73,48 @@ fn verifying(roots: RootCertStore) -> ClientConfig {
     config
 }
 
+/// Told of each server that TLS refuses, as the refusal is met. The driver goes
+/// on to its next address and reports only what the last one met.
+pub(crate) type OnRefusal<'d> = &'d (dyn Fn(&io::Error) + Send + Sync);
+
+/// `tls`, reporting each server it refuses.
+struct Reporting<'d, T> {
+    tls: T,
+    on_refusal: OnRefusal<'d>,
+}
+
+type Handshake = <MakeRustlsConnect as MakeTlsConnect<Socket>>::TlsConnect;
+type Encrypted = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream;
+
+impl<'d> MakeTlsConnect<Socket> for Reporting<'d, MakeRustlsConnect> {
+    type Stream = Encrypted;
+    type TlsConnect = Reporting<'d, Handshake>;
+    type Error = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Error;
+
+    fn make_tls_connect(&mut self, host: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let on_refusal = self.on_refusal;
+        MakeTlsConnect::<Socket>::make_tls_connect(&mut self.tls, host)
+            .map(|tls| Reporting { tls, on_refusal })
+    }
+}
+
+impl<'d> TlsConnect<Socket> for Reporting<'d, Handshake> {
+    type Stream = Encrypted;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = io::Result<Encrypted>> + Send + 'd>>;
+
+    fn connect(self, socket: Socket) -> Self::Future {
+        let handshake = self.tls.connect(socket);
+        Box::pin(async move {
+            handshake.await.inspect_err(|error| {
+                if is_refusal(error) {
+                    (self.on_refusal)(error);
+                }
+            })
+        })
+    }
+}
+
 /// The driver's half of a connection, which owns the socket and carries the
 /// session for as long as it is polled.
 pub(crate) type Socketed = Pin<Box<dyn Future<Output = Result<(), tokio_postgres::Error>> + Send>>;
@@ -108,10 +151,12 @@ impl Transport {
         Ok(Self { config, trusted })
     }
 
-    /// One new connection, authenticating with `password` where there is one.
+    /// One new connection, authenticating with `password` where there is one,
+    /// to the first of the endpoint's addresses that serves.
     pub(crate) async fn connect(
         &self,
         password: Option<&Password>,
+        on_refusal: OnRefusal<'_>,
     ) -> Result<(Client, Socketed), tokio_postgres::Error> {
         let mut config = self.config.clone();
         if let Some(password) = password {
@@ -123,7 +168,11 @@ impl Transport {
                 Ok((client, Box::pin(connection)))
             }
             Some(RootCertificates(tls)) => {
-                let (client, connection) = config.connect(tls.clone()).await?;
+                let tls = Reporting {
+                    tls: tls.clone(),
+                    on_refusal,
+                };
+                let (client, connection) = config.connect(tls).await?;
                 Ok((client, Box::pin(connection)))
             }
         }
@@ -151,9 +200,11 @@ pub(crate) fn refused_by_tls(error: &tokio_postgres::Error) -> bool {
     error
         .source()
         .and_then(<dyn std::error::Error>::downcast_ref::<io::Error>)
-        .and_then(io::Error::get_ref)
-        .is_some_and(|cause| cause.is::<rustls::Error>() || cause.is::<InvalidDnsNameError>())
+        .is_some_and(is_refusal)
 }
 
-#[cfg(test)]
-pub(crate) mod tests;
+fn is_refusal(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|cause| cause.is::<rustls::Error>() || cause.is::<InvalidDnsNameError>())
+}
