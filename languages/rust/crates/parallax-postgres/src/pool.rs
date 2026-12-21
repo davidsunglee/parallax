@@ -23,13 +23,15 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireEr
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout_at};
 use tokio_postgres::Client;
-use tokio_postgres::types::ToSql;
+use tokio_postgres::error::{DbError, Severity};
 
 use crate::DIALECT;
-use crate::codec::{Parameter, Rows, database_error, driver_sql};
+use crate::codec::database_error;
 use crate::endpoint::PoolOptions;
 use crate::readiness::ReaderProof;
 use crate::tls::{Socketed, Transport, refused_by_tls};
+
+mod statements;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -809,20 +811,6 @@ impl PostgresConnection {
         &self.checkout().physical().client
     }
 
-    /// The server-side statement for `sql`, prepared on the first use of its
-    /// text on this connection.
-    async fn prepared(
-        &self,
-        sql: &Arc<str>,
-    ) -> Result<Arc<tokio_postgres::Statement>, tokio_postgres::Error> {
-        let prepared = &self.checkout().physical().prepared;
-        if let Some(statement) = prepared.get(sql) {
-            return Ok(statement);
-        }
-        let statement = self.client().prepare(&driver_sql(sql)).await?;
-        Ok(prepared.insert(Arc::clone(sql), statement))
-    }
-
     /// Takes the checkout away, to release it.
     fn take_checkout(&mut self) -> Checkout {
         self.checkout.take().unwrap_or_else(|| unreachable!())
@@ -862,22 +850,6 @@ impl PostgresConnection {
         } else {
             PendingRelease::settled(checkout.hand_back(invalidation))
         }
-    }
-}
-
-/// A statement's binds in the driver's form.
-struct Parameters<'s>(Vec<Parameter<'s>>);
-
-impl<'s> Parameters<'s> {
-    fn of(statement: &'s Statement) -> Self {
-        Self(statement.binds().iter().map(Parameter::of).collect())
-    }
-
-    fn as_driver(&self) -> Vec<&(dyn ToSql + Sync)> {
-        self.0
-            .iter()
-            .map(|parameter| parameter as &(dyn ToSql + Sync))
-            .collect()
     }
 }
 
@@ -922,39 +894,33 @@ fn unreported(message: &str) -> PortError {
 const ABANDONED_COMMIT: &str =
     "a statement of this transaction was abandoned, so it was not committed";
 
-/// Whether a failure ended the session it was reported on.
+/// Whether a failure ended the session it was reported on, in whatever
+/// language the server reports it.
 fn ends_session(error: &tokio_postgres::Error) -> bool {
     error.is_closed()
         || error
             .as_db_error()
-            .is_some_and(|db| matches!(db.severity(), "FATAL" | "PANIC"))
+            .and_then(DbError::parsed_severity)
+            .is_some_and(|severity| matches!(severity, Severity::Fatal | Severity::Panic))
 }
 
-/// A statement in flight on a connection, which marks the connection abandoned
-/// if it is dropped before the server answers.
-struct Running<'c>(&'c PostgresConnection, bool);
+/// Work in flight on a connection, which marks the connection abandoned if it
+/// is dropped before the work completes.
+struct InFlight<'c> {
+    connection: &'c PostgresConnection,
+    armed: bool,
+}
 
-impl<'c> Running<'c> {
-    fn on(connection: &'c PostgresConnection) -> Self {
-        Self(connection, false)
-    }
-
-    /// The server's answer, as the port reports it.
-    fn answered<T>(mut self, outcome: Result<T, tokio_postgres::Error>) -> Result<T, PortError> {
-        self.1 = true;
-        outcome.map_err(|error| {
-            if ends_session(&error) {
-                self.0.ended.store(true, Ordering::SeqCst);
-            }
-            PortError::Database(database_error(&error))
-        })
+impl InFlight<'_> {
+    fn completed(mut self) {
+        self.armed = false;
     }
 }
 
-impl Drop for Running<'_> {
+impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        if !self.1 {
-            self.0.abandoned.store(true, Ordering::SeqCst);
+        if self.armed {
+            self.connection.abandoned.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -966,9 +932,31 @@ impl PostgresConnection {
     }
 
     async fn submit(&self, sql: &str) -> Result<(), PortError> {
-        let running = Running::on(self);
-        let outcome = self.client().batch_execute(sql).await;
-        running.answered(outcome)
+        let outcome = self.in_flight(self.client().batch_execute(sql)).await;
+        self.reported(outcome)
+    }
+
+    /// What `work` answers, or, where this is dropped first, a connection
+    /// marked abandoned.
+    async fn in_flight<T>(&self, work: impl Future<Output = T>) -> T {
+        let running = InFlight {
+            connection: self,
+            armed: true,
+        };
+        let answered = work.await;
+        running.completed();
+        answered
+    }
+
+    /// The driver's `outcome`, as the port reports it, recording a failure
+    /// that ended the session.
+    fn reported<T>(&self, outcome: Result<T, tokio_postgres::Error>) -> Result<T, PortError> {
+        outcome.map_err(|error| {
+            if ends_session(&error) {
+                self.ended.store(true, Ordering::SeqCst);
+            }
+            PortError::Database(database_error(&error))
+        })
     }
 
     /// Runs the `proof` the reader owes, unless another connection settled it
@@ -1114,37 +1102,18 @@ impl PostgresConnection {
 
 impl PortConnection for PostgresConnection {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        Box::pin(self.bounded(async move {
-            let parameters = Parameters::of(statement);
-            let running = Running::on(self);
-            let outcome = match self.prepared(statement.sql()).await {
-                Ok(prepared) => {
-                    self.client()
-                        .query(&*prepared, &parameters.as_driver())
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            running
-                .answered(outcome)
-                .map(|rows| Box::new(Rows::from(rows)) as Box<dyn ResultSet>)
-        }))
+        Box::pin(self.bounded(self.execute_statement(statement)))
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        Box::pin(self.bounded(async move {
-            let parameters = Parameters::of(statement);
-            let running = Running::on(self);
-            let outcome = match self.prepared(statement.sql()).await {
-                Ok(prepared) => {
-                    self.client()
-                        .execute(&*prepared, &parameters.as_driver())
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            running.answered(outcome)
-        }))
+        Box::pin(self.bounded(self.execute_statement(statement)))
+    }
+
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        statements: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
+        Box::pin(self.bounded(self.execute_statements(statements)))
     }
 
     fn release(mut self: Box<Self>) -> PendingRelease {

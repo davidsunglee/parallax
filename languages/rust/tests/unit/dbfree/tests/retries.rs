@@ -18,7 +18,7 @@ use parallax_core::{
     Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TxnAttempt,
     TxnOptions, form_model,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort};
+use scripted_port::{Answer, PortCall, ScriptedPort, run};
 
 /// A database failure with this SQLSTATE.
 fn sqlstate(code: &str) -> Answer {
@@ -52,19 +52,6 @@ fn unacquired(reason: AcquisitionReason) -> Answer {
 /// with `code`.
 fn failing_at_commit(code: &str) -> [Answer; 3] {
     [Answer::Proceed, Answer::Proceed, sqlstate(code)]
-}
-
-/// Polls `future` until it completes, waking itself, as nothing it awaits
-/// here waits on anything outside it.
-fn run<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    let mut context = Context::from_waker(Waker::noop());
-    for _ in 0..1000 {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-    }
-    unreachable!("a scripted transaction completes within a thousand polls")
 }
 
 const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
@@ -425,7 +412,7 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
             [
                 PortCall::Acquire(Route::Writer),
                 PortCall::Begin,
-                PortCall::Rows(_),
+                PortCall::Pipeline(_),
                 PortCall::Finish(TransactionEnd::Rollback),
                 PortCall::Release,
             ]

@@ -242,6 +242,23 @@ impl PortConnection for RecordingConnection {
         })
     }
 
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        statements: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
+        let indices: Vec<usize> = statements
+            .iter()
+            .map(|statement| self.ledger.record(statement, self.reservation))
+            .collect();
+        Box::pin(async move {
+            let answers = self.connection.execute_rows_pipeline(statements).await?;
+            for (index, rows) in indices.into_iter().zip(&answers) {
+                self.ledger.completed(index, rows.len());
+            }
+            Ok(answers)
+        })
+    }
+
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
         let index = self.ledger.record(statement, self.reservation);
         Box::pin(async move {
@@ -260,3 +277,6 @@ impl PortConnection for RecordingConnection {
         self.connection.finish(end)
     }
 }
+
+#[cfg(test)]
+mod tests;

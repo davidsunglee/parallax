@@ -14,8 +14,8 @@ use parallax_core::NeutralType;
 use parallax_core::{
     AcquisitionReason, Bind, ConfigurationError, ConnectionSource, CredentialSource,
     DatabaseAdapter, DatabasePort, FailedAcquisition, FallbackReason, Password, PortConnection,
-    PortError, PortFuture, ReadPolicy, ReleaseOutcome, Route, RouteSelection, RoutedConnection,
-    Statement, TxnMode, Value,
+    PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, Route, RouteSelection,
+    RoutedConnection, Statement, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -191,6 +191,11 @@ pub async fn column(
     neutral_type: NeutralType,
 ) -> Result<Vec<Value>, PortError> {
     let rows = lease.execute_rows(&statement(sql, binds)).await?;
+    cells(rows.as_ref(), neutral_type)
+}
+
+/// The first cell of each of `rows`, read as `neutral_type`.
+pub fn cells(rows: &dyn ResultSet, neutral_type: NeutralType) -> Result<Vec<Value>, PortError> {
     (0..rows.len())
         .map(|row| {
             rows.row(row)

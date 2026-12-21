@@ -251,8 +251,8 @@ impl OfflineConnection for StandinConnection {
     }
 }
 
-impl PortConnection for StandinConnection {
-    fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+impl StandinConnection {
+    fn answered(&self, statement: &Statement) -> Box<dyn ResultSet> {
         let sql = statement.sql();
         let rows = if sql.starts_with("select") || sql.starts_with("with ") {
             self.0.next_answer()
@@ -265,9 +265,22 @@ impl PortConnection for StandinConnection {
                 })
                 .collect()
         };
-        let rows: Box<dyn ResultSet> =
-            Box::new(Answered(rows.into_iter().map(AnsweredRow::new).collect()));
+        Box::new(Answered(rows.into_iter().map(AnsweredRow::new).collect()))
+    }
+}
+
+impl PortConnection for StandinConnection {
+    fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        let rows = self.answered(statement);
         Box::pin(async move { Ok(rows) })
+    }
+
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        statements: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
+        let answers = statements.iter().map(|one| self.answered(one)).collect();
+        Box::pin(async move { Ok(answers) })
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
@@ -404,6 +417,13 @@ impl RefusingConnection {
 
 impl PortConnection for RefusingConnection {
     fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
+        Box::pin(async { Err(Self::refused()) })
+    }
+
+    fn execute_rows_pipeline<'a>(
+        &'a self,
+        _: &'a [Statement],
+    ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
         Box::pin(async { Err(Self::refused()) })
     }
 

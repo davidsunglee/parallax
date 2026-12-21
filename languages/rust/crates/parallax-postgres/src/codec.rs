@@ -1,7 +1,7 @@
 //! Statements and values between the port's canonical form and the driver's.
 
 use std::error::Error;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use bytes::BytesMut;
 use parallax_core::{
@@ -77,7 +77,7 @@ impl ToSql for Parameter<'_> {
         ty: &Type,
         out: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        match *self {
+        let encoded = match *self {
             Self::Scalar(value) => scalar(value, ty, out),
             Self::Array(element, values) => {
                 binary::put_array(&server_type(element), values, ty, out, scalar)
@@ -95,7 +95,8 @@ impl ToSql for Parameter<'_> {
                     binary::put_json(text.as_deref(), ty, out)
                 })
             }
-        }
+        };
+        encoded.map_err(|cause| RefusedBind(cause).into())
     }
 
     fn accepts(_: &Type) -> bool {
@@ -110,6 +111,25 @@ impl ToSql for Parameter<'_> {
     }
 
     to_sql_checked!();
+}
+
+/// The encoder's refusal of a bind, which reads as its cause does. A statement
+/// is sent only once its every bind is encoded, so one this refuses never
+/// reached the server.
+#[derive(Debug)]
+struct RefusedBind(Box<dyn Error + Sync + Send>);
+
+impl fmt::Display for RefusedBind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl Error for RefusedBind {}
+
+/// Whether `error` is the encoder's refusal of a statement's bind.
+pub(crate) fn refuses_bind(error: &tokio_postgres::Error) -> bool {
+    error.source().is_some_and(<dyn Error>::is::<RefusedBind>)
 }
 
 /// Whether a text value bound to a parameter of `ty` is a constant the

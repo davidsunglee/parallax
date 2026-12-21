@@ -1,9 +1,20 @@
 mod common;
 
 use std::error::Error;
+use std::time::Duration;
 
-use common::{WriterLeases, column, database, open, statement};
-use parallax_core::{Category, NeutralType, PortError, ReleaseOutcome, Value};
+use common::{WriterLeases, cells, column, database, eventually, open, statement};
+use parallax_core::{
+    AccessMode, Category, Invalidation, IsolationLevel, NeutralType, PortConnection, PortError,
+    ReleaseOutcome, ResultSet, Statement, TransactionEnd, TxnMode, Value,
+};
+use parallax_fixture_db::{TcpRelay, TestDatabase};
+use tokio::time::timeout;
+
+const READ_ONLY: TxnMode = TxnMode {
+    access: AccessMode::ReadOnly,
+    isolation: IsolationLevel::ReadCommitted,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scalar_round_trips_and_the_lease_is_returned() {
@@ -222,5 +233,208 @@ async fn a_count_call_the_server_cannot_prepare_reports_why() {
     assert_eq!(
         (error.native_code(), lease.release().await),
         (Some("42P01"), ReleaseOutcome::Returned)
+    );
+}
+
+/// The integers each statement of a pipeline answered.
+fn integers(answers: &[Box<dyn ResultSet>]) -> Vec<Vec<Value>> {
+    answers
+        .iter()
+        .map(|rows| cells(rows.as_ref(), NeutralType::Int32).unwrap())
+        .collect()
+}
+
+fn native_code<T>(outcome: Result<T, PortError>) -> Option<String> {
+    match outcome.map(drop) {
+        Err(PortError::Database(error)) => error.native_code().map(str::to_owned),
+        other => panic!("a database error, not {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipeline_answers_each_statement_s_own_rows_in_order() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    let series = |last| {
+        statement(
+            "select generate_series(1, cast(? as integer))",
+            [Value::Int32(last)],
+        )
+    };
+    let pipeline = [series(2), statement("select 7", []), series(0), series(1)];
+    let answers = lease.execute_rows_pipeline(&pipeline).await.unwrap();
+    assert_eq!(
+        integers(&answers),
+        [
+            vec![Value::Int32(1), Value::Int32(2)],
+            vec![Value::Int32(7)],
+            vec![],
+            vec![Value::Int32(1)],
+        ]
+    );
+    let alone = lease.execute_rows_pipeline(&pipeline[..1]).await.unwrap();
+    assert_eq!(integers(&alone), [[Value::Int32(1), Value::Int32(2)]]);
+    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+}
+
+/// A read that answers `value` once no other session holds the lock
+/// [`answered_once_sent`] takes.
+fn blocked(value: i32) -> Statement {
+    statement(
+        "select cast(? as integer) from pg_advisory_xact_lock(7)",
+        [Value::Int32(value)],
+    )
+}
+
+/// What `pipeline`, which opens with a [`blocked`] read, answers on `lease`,
+/// holding that read's lock until the client has sent `text`.
+async fn answered_once_sent(
+    (database, relay): (&TestDatabase, &TcpRelay),
+    lease: &dyn PortConnection,
+    pipeline: &[Statement],
+    text: &'static str,
+) -> Vec<Vec<Value>> {
+    database.query("select pg_advisory_lock(7)").await;
+    relay.stall_at(text);
+    let releasing = async {
+        relay.stalled().await;
+        relay.resume();
+        eventually("the first statement waiting for its lock", || async {
+            let waiting = "select 1 from pg_stat_activity \
+                 where datname = current_database() and wait_event_type = 'Lock'";
+            !database.query(waiting).await.is_empty()
+        })
+        .await;
+        database.query("select pg_advisory_unlock(7)").await;
+    };
+    let (answers, ()) = tokio::join!(lease.execute_rows_pipeline(pipeline), releasing);
+    integers(&answers.unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_pipeline_sends_its_last_execution_before_its_first_answers() {
+    let database = database().await;
+    let relay = database.relay().await;
+    let endpoint = database.application_endpoint_through(&relay);
+    let runtime = open(endpoint).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    let ending = |marker: &str| {
+        let length = "select length(cast(? as text))";
+        [
+            blocked(1),
+            statement(length, [Value::String(marker.into())]),
+        ]
+    };
+    lease
+        .execute_rows_pipeline(&ending("prepared"))
+        .await
+        .unwrap();
+    let answers = answered_once_sent(
+        (&database, &relay),
+        lease.as_ref(),
+        &ending("the last bind"),
+        "the last bind",
+    )
+    .await;
+    assert_eq!(answers, [[Value::Int32(1)], [Value::Int32(13)]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipeline_prepares_a_later_statement_before_an_earlier_execution_answers() {
+    let database = database().await;
+    let relay = database.relay().await;
+    let endpoint = database.application_endpoint_through(&relay);
+    let runtime = open(endpoint).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    lease.execute_rows(&blocked(0)).await.unwrap();
+    let answers = answered_once_sent(
+        (&database, &relay),
+        lease.as_ref(),
+        &[blocked(1), statement("select 2 as unprepared", [])],
+        "unprepared",
+    )
+    .await;
+    assert_eq!(answers, [[Value::Int32(1)], [Value::Int32(2)]]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipeline_s_failure_is_the_first_in_its_order_prepared_or_not() {
+    let database = database().await;
+    let runtime = open(database.endpoint().max_size(1)).await.unwrap();
+    let tenth = |divisor| statement("select 10 / cast(? as integer)", [Value::Int32(divisor)]);
+    let missing = || statement("select * from missing_table", []);
+    let mut met = Vec::new();
+    for pipeline in [[tenth(0), missing()], [missing(), tenth(0)]] {
+        let lease = runtime.login_source().lease(Some(READ_ONLY)).await.unwrap();
+        lease.execute_rows(&tenth(5)).await.unwrap();
+        met.push(native_code(lease.execute_rows_pipeline(&pipeline).await));
+        let ended = lease.finish(TransactionEnd::Rollback).await.unwrap().await;
+        assert_eq!(ended, ReleaseOutcome::Returned);
+    }
+    assert_eq!(met, [Some("22012".to_owned()), Some("42P01".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bind_the_server_s_type_refuses_fails_a_pipeline_that_runs_to_its_end() {
+    let database = database().await;
+    database.query("create sequence reached").await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    let failure = lease
+        .execute_rows_pipeline(&[
+            statement("select cast(? as bigint)", [Value::Int32(1)]),
+            statement("select nextval('reached')", []),
+        ])
+        .await
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        "database statement failed: error serializing parameter 0"
+    );
+    assert_eq!(
+        database.query("select is_called from reached").await,
+        [[Some("t".to_owned())]]
+    );
+    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_a_later_statement_ended_is_not_reused_though_an_earlier_one_is_reported() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    let failure = lease
+        .execute_rows_pipeline(&[
+            statement("select 1 / 0", []),
+            statement("select pg_terminate_backend(pg_backend_pid())", []),
+        ])
+        .await;
+    assert_eq!(native_code(failure), Some("22012".to_owned()));
+    assert_eq!(
+        lease.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Closed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_pipeline_leaves_its_connection_suspect() {
+    let database = database().await;
+    let runtime = open(database.endpoint()).await.unwrap();
+    let lease = runtime.login_source().lease(None).await.unwrap();
+    let pipeline = [
+        statement("select 1", []),
+        statement("select pg_sleep(30)", []),
+    ];
+    let abandoned = timeout(
+        Duration::from_millis(100),
+        lease.execute_rows_pipeline(&pipeline),
+    )
+    .await;
+    assert!(abandoned.is_err());
+    assert_eq!(
+        lease.release().await,
+        ReleaseOutcome::Invalidated(Invalidation::Suspect)
     );
 }
