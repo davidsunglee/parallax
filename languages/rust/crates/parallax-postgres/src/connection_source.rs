@@ -42,12 +42,14 @@ impl PostgresConnectionSource {
         transaction: Option<TxnMode>,
     ) -> Result<Box<dyn PortConnection>, RouteFailure> {
         let (pool, proof) = self.pools.serving(step.route, &self.login);
-        let proof = proof.map(ReaderProof::owed).transpose()?.flatten();
-        let _probe = if step.may_fall_back {
-            pool.probe_outage()?
+        let probe = if step.may_fall_back {
+            pool.probe_outage()
         } else {
-            None
+            Ok(None)
         };
+        // Read after the outage, so that a refusal outranks it.
+        let proof = proof.map(ReaderProof::owed).transpose()?.flatten();
+        let _probe = probe?;
         let deadline = started + step.within;
         let lease = pool
             .acquire_set_up(deadline, proof, self.set_role.as_deref(), transaction)

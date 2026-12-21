@@ -5,7 +5,7 @@ use parallax_core::{
     AcquisitionReason, ConfigurationError, DatabaseAdapter, Password, PortError, StartupPhase,
 };
 
-use super::{PostgresAdapter, ReaderStartup};
+use super::PostgresAdapter;
 use crate::PostgresEndpoint;
 
 fn endpoint(conninfo: &str) -> PostgresEndpoint {
@@ -51,24 +51,6 @@ async fn open_refuses_an_unreadable_connection_string() {
             "the connection string cannot be read"
         ))
     );
-}
-
-#[tokio::test]
-async fn open_refuses_a_reader_s_startup_without_a_reader() {
-    for startup in [ReaderStartup::Required, ReaderStartup::Deferrable] {
-        let refused = PostgresAdapter::builder(unreachable())
-            .reader_startup(startup)
-            .build()
-            .open(NonZeroUsize::MIN)
-            .await
-            .err();
-        assert_eq!(
-            configuration(refused.as_ref()),
-            Some(ConfigurationError::new(
-                "reader_startup states how a reader starts, and the adapter has none"
-            ))
-        );
-    }
 }
 
 /// Where readiness stopped and why, for a startup failure an acquisition

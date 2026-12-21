@@ -2,9 +2,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{WriterLeases, database, open, open_within};
+use common::{WriterLeases, database, open, open_adapter, open_within};
 use parallax_core::{ConfigurationError, DatabaseAdapter, Password, PortError};
-use parallax_postgres::PostgresAdapter;
+use parallax_postgres::{PostgresAdapter, ReaderStartup};
 
 fn configuration(error: Option<&PortError>) -> Option<ConfigurationError> {
     match error {
@@ -48,6 +48,21 @@ async fn open_refuses_a_zero_acquisition_budget() {
         refused.map(|error| error.to_string()).as_deref(),
         Some("the database configuration is invalid: acquire_timeout must be positive")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_refuses_a_reader_s_startup_without_a_reader() {
+    let database = database().await;
+    for startup in [ReaderStartup::Required, ReaderStartup::Deferrable] {
+        let adapter = PostgresAdapter::builder(database.endpoint()).reader_startup(startup);
+        let refused = open_adapter(adapter, Duration::from_secs(10)).await.err();
+        assert_eq!(
+            configuration(refused.as_ref()),
+            Some(ConfigurationError::new(
+                "reader_startup states how a reader starts, and the adapter has none"
+            ))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
