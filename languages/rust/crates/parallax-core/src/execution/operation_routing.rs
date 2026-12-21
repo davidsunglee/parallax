@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::LeasedConnection;
 use crate::error::Error;
@@ -7,10 +8,12 @@ use crate::port::{ConnectionSource, ReadPolicy, TxnMode};
 
 /// Where one operation acquires its connections, and the policy it requests
 /// them under: every page of a stream and every attempt of a transaction goes
-/// through the operation's one routing.
+/// through the operation's one routing, so one that moved to the writer stays
+/// there.
 pub(super) struct OperationRouting {
     source: Arc<dyn ConnectionSource>,
     policy: ReadPolicy,
+    fell_back: AtomicBool,
 }
 
 impl OperationRouting {
@@ -18,6 +21,7 @@ impl OperationRouting {
         Self {
             source: Arc::clone(authority.source()),
             policy,
+            fell_back: AtomicBool::new(false),
         }
     }
 
@@ -27,7 +31,19 @@ impl OperationRouting {
         &self,
         transaction: Option<TxnMode>,
     ) -> Result<LeasedConnection, Error> {
-        let routed = self.source.acquire(self.policy, transaction).await?;
-        Ok(LeasedConnection::new(routed.connection))
+        let policy = if self.fell_back.load(Ordering::SeqCst) {
+            ReadPolicy::WriterOnly
+        } else {
+            self.policy
+        };
+        let acquired = self.source.acquire(policy, transaction).await;
+        let selection = match &acquired {
+            Ok(routed) => routed.selection,
+            Err(failed) => failed.selection,
+        };
+        if selection.fallback.is_some() {
+            self.fell_back.store(true, Ordering::SeqCst);
+        }
+        Ok(LeasedConnection::new(acquired?.connection))
     }
 }

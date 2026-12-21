@@ -656,7 +656,8 @@ impl ScopedDatabase {
     }
 
     /// Runs `work` in a read-only transaction, on the route the scope's read
-    /// policy requests.
+    /// policy requests. Under [`ReadPolicy::ReaderPreferred`] it runs on the
+    /// writer at an isolation level the reader begins no transaction at.
     ///
     /// # Errors
     ///

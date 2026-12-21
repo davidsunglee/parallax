@@ -13,8 +13,8 @@ use std::time::Duration;
 use parallax_core::NeutralType;
 use parallax_core::{
     AcquisitionReason, Bind, ConnectionSource, CredentialSource, DatabaseAdapter, DatabasePort,
-    FailedAcquisition, Password, PortConnection, PortError, PortFuture, ReadPolicy, Route,
-    Statement, TxnMode, Value,
+    FailedAcquisition, Password, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
+    Route, Statement, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint};
@@ -79,6 +79,28 @@ pub async fn lease_on(
     let routed = runtime.login_source().acquire(only(route), None).await?;
     assert_eq!(routed.selection.route, route);
     Ok(routed.connection)
+}
+
+/// What `lease`'s session names itself, and the role it runs as.
+pub async fn session(lease: &dyn PortConnection) -> (String, String) {
+    let identity = "select current_setting('application_name'), cast(current_user as text)";
+    let rows = lease.execute_rows(&statement(identity, [])).await.unwrap();
+    let text = |cell| match rows.row(0).value(cell, NeutralType::String) {
+        Ok(Value::String(text)) => text,
+        other => panic!("a session's name is text, not {other:?}"),
+    };
+    (text(0), text(1))
+}
+
+/// Where an acquisition failed, why, and what became of its connection.
+pub fn ended(
+    failed: &FailedAcquisition,
+) -> (Route, Option<AcquisitionReason>, Option<ReleaseOutcome>) {
+    (
+        failed.selection.route,
+        acquisition_reason(&failed.failure.error),
+        failed.failure.release,
+    )
 }
 
 /// Leases from a source's writer, for a test that no route concerns.

@@ -19,6 +19,7 @@ const STALL_BUDGET: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default)]
 struct Gate {
+    refusing: bool,
     stalled: bool,
     stall_at: Option<&'static str>,
 }
@@ -33,17 +34,16 @@ impl Gate {
                 .any(|part| part == text.as_bytes())
         });
         if met {
-            *self = Self {
-                stalled: true,
-                stall_at: None,
-            };
+            self.stalled = true;
+            self.stall_at = None;
         }
         met
     }
 }
 
 /// An address on this host that carries each connection's bytes to the server
-/// and back until told to stall. Dropping it ends every connection through it.
+/// and back until told to stall or to refuse. Dropping it ends every connection
+/// through it.
 #[derive(Debug)]
 pub struct TcpRelay {
     pub(crate) address: SocketAddr,
@@ -64,7 +64,9 @@ impl TcpRelay {
         let accepting = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
             while let Ok((client, _)) = listener.accept().await {
-                sessions.spawn(relay_session(client, server, Arc::clone(&shared)));
+                if !shared.borrow().refusing {
+                    sessions.spawn(relay_session(client, server, Arc::clone(&shared)));
+                }
             }
         })
         .abort_handle();
@@ -73,6 +75,12 @@ impl TcpRelay {
             gate,
             accepting,
         }
+    }
+
+    /// Closes each new connection unanswered, as an address without a server
+    /// behind it does, and leaves the open ones alone.
+    pub fn refuse(&self) {
+        self.gate.send_modify(|gate| gate.refusing = true);
     }
 
     /// Stops carrying every connection's bytes, both ways, once a client
@@ -93,7 +101,7 @@ impl TcpRelay {
         }
     }
 
-    /// Carries bytes again, those held back first.
+    /// Accepts connections and carries bytes again, those held back first.
     pub fn resume(&self) {
         self.gate.send_replace(Gate::default());
     }

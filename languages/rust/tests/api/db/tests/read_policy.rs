@@ -1,11 +1,14 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use common::{AppError, TestDatabase, app_failure, binding, failure};
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, IsolationLevel, ReadPolicy, ScopedDatabase};
-use parallax_fixture_db::{DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, provisioner};
+use parallax_fixture_db::{
+    DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, TcpRelay, provisioner,
+};
 use parallax_postgres::{PostgresAdapter, PostgresRole};
 
 /// An object of a view that answers what each session reading it is.
@@ -41,6 +44,30 @@ async fn database() -> TestDatabase {
 async fn routed(database: &TestDatabase) -> Database {
     let adapter = PostgresAdapter::builder(database.application_endpoint())
         .reader(database.application_reader_endpoint())
+        .build();
+    Database::connect(adapter, model(), binding())
+        .await
+        .unwrap()
+}
+
+/// How long a connection of a [`relayed`] reader serves.
+const LIFETIME: Duration = Duration::from_millis(1);
+
+/// Closes the reader's address and outlives the connections it already has.
+async fn lose_reader(relay: &TcpRelay) {
+    relay.refuse();
+    tokio::time::sleep(LIFETIME * 10).await;
+}
+
+/// A root whose reader is reached through `relay` and keeps no connection
+/// longer than [`LIFETIME`].
+async fn relayed(database: &TestDatabase, relay: &TcpRelay) -> Database {
+    let reader = database
+        .application_reader_endpoint_through(relay, database.password())
+        .min_size(0)
+        .max_lifetime(LIFETIME);
+    let adapter = PostgresAdapter::builder(database.application_endpoint())
+        .reader(reader)
         .build();
     Database::connect(adapter, model(), binding())
         .await
@@ -155,14 +182,10 @@ async fn a_reader_the_adapter_does_not_have_is_refused_as_the_policy_is_derived(
         .unwrap();
     let scope = root.using_database_login();
     let undeclared = (ErrorKind::Usage, "read-route-undeclared");
-    assert_eq!(
-        failure(root.with_read_policy(ReadPolicy::ReaderOnly)),
-        undeclared
-    );
-    assert_eq!(
-        failure(scope.with_read_policy(ReadPolicy::ReaderOnly)),
-        undeclared
-    );
+    for policy in [ReadPolicy::ReaderOnly, ReadPolicy::ReaderPreferred] {
+        assert_eq!(failure(root.with_read_policy(policy)), undeclared);
+        assert_eq!(failure(scope.with_read_policy(policy)), undeclared);
+    }
     let writer = database.application_name(Route::Writer);
     assert_eq!(reading_sessions(&scope).await, [writer.as_str()]);
     let stated = scope.with_read_policy(ReadPolicy::WriterOnly).unwrap();
@@ -191,6 +214,62 @@ async fn a_level_the_reader_cannot_begin_is_refused_until_the_writer_is_asked() 
     let writer = database.application_name(Route::Writer);
     assert_eq!(reading_sessions(&on_writer).await, [writer.as_str()]);
     assert_eq!(writing_session(&scope).await, writer);
+
+    let reader = database.application_name(Route::Reader);
+    let preferred = scope.with_read_policy(ReadPolicy::ReaderPreferred).unwrap();
+    assert_eq!(
+        reading_sessions(&preferred).await,
+        [reader.as_str(), writer.as_str()],
+        "only the read-only transaction leaves the reader"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preferred_reads_run_on_the_writer_through_the_reader_s_outage_alone() {
+    let database = database().await;
+    let [writer, reader] =
+        [Route::Writer, Route::Reader].map(|route| database.application_name(route));
+    let relay = database.relay().await;
+    let scope = relayed(&database, &relay)
+        .await
+        .with_read_policy(ReadPolicy::ReaderPreferred)
+        .unwrap()
+        .using_principal("ada", PostgresRole::new(TENANT_ROLE).unwrap())
+        .unwrap();
+    assert_eq!(reading_sessions(&scope).await, [reader.as_str()]);
+    lose_reader(&relay).await;
+    assert_eq!(reading_sessions(&scope).await, [writer.as_str()]);
+    let one = Witness::filter(|w| w.id.eq(1));
+    let moved = scope.find(one).one().await.unwrap();
+    assert_eq!(moved.role, TENANT_ROLE);
+    relay.resume();
+    assert_eq!(reading_sessions(&scope).await, [reader.as_str()]);
+    assert_eq!(writing_session(&scope).await, writer);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_moved_to_the_writer_reads_its_later_pages_there() {
+    let database = database().await;
+    let [writer, reader] =
+        [Route::Writer, Route::Reader].map(|route| database.application_name(route));
+    let relay = database.relay().await;
+    let scope = relayed(&database, &relay)
+        .await
+        .using_database_login()
+        .with_read_policy(ReadPolicy::ReaderPreferred)
+        .unwrap();
+    let mut stream = scope.stream(Witness::all()).page_size(1);
+    let first = stream.try_next().await.unwrap().unwrap();
+    assert_eq!(first.session, reader);
+    lose_reader(&relay).await;
+    let second = stream.try_next().await.unwrap().unwrap();
+    assert_eq!(second.session, writer);
+    relay.resume();
+    let third = stream.try_next().await.unwrap().unwrap();
+    assert_eq!(third.session, writer);
+    let one = Witness::filter(|w| w.id.eq(1));
+    let next = scope.find(one).one().await.unwrap();
+    assert_eq!(next.session, reader, "another read asks the reader");
 }
 
 #[tokio::test(flavor = "multi_thread")]

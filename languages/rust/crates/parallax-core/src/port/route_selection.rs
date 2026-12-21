@@ -2,8 +2,12 @@
 //! reads request, and the walk from a policy to the route that served it.
 
 use std::fmt;
+use std::time::Duration;
 
-use super::{AccessMode, IsolationLevel, PortConnection, RouteFailure};
+use super::{
+    AccessMode, AcquisitionReason, IsolationLevel, PortConnection, PortError, ReleaseOutcome,
+    RouteFailure,
+};
 use crate::error::{Error, ErrorKind};
 
 /// Where work that only reads runs. A writable transaction runs on the writer
@@ -14,6 +18,11 @@ pub enum ReadPolicy {
     WriterOnly,
     /// On the reader and nowhere else. It may lag behind the writer.
     ReaderOnly,
+    /// On the reader, or on the writer where the reader is unavailable or its
+    /// connection is lost before any work ran on it. The reader has half the
+    /// acquisition budget, and one that is only busy past it fails the
+    /// acquisition. An operation that moved to the writer stays there.
+    ReaderPreferred,
 }
 
 /// A role a runtime's connections serve, whatever server answers for it.
@@ -66,8 +75,8 @@ impl DeclaredRoutes {
     /// that requests a reader there is none of.
     pub fn require_route_for(self, policy: ReadPolicy) -> Result<ReadPolicy, Error> {
         match (policy, self.reader) {
-            (ReadPolicy::WriterOnly, _) | (ReadPolicy::ReaderOnly, Some(_)) => Ok(policy),
-            (ReadPolicy::ReaderOnly, None) => Err(Error::new(
+            (ReadPolicy::WriterOnly, _) | (_, Some(_)) => Ok(policy),
+            (ReadPolicy::ReaderOnly | ReadPolicy::ReaderPreferred, None) => Err(Error::new(
                 ErrorKind::Usage,
                 "read-route-undeclared",
                 "the adapter declares no reader: give it one, or read under `ReadPolicy::WriterOnly`",
@@ -76,7 +85,8 @@ impl DeclaredRoutes {
     }
 
     /// What every attempt of a transaction in `access` mode at `isolation`
-    /// requests under `policy`, whose routes are declared.
+    /// requests under `policy`, whose routes are declared. A preferred reader
+    /// that cannot begin at `isolation` leaves the writer alone.
     pub(crate) fn transaction_policy(
         self,
         access: AccessMode,
@@ -89,6 +99,9 @@ impl DeclaredRoutes {
         };
         match (access, policy) {
             (AccessMode::ReadWrite, _) => Ok(ReadPolicy::WriterOnly),
+            (AccessMode::ReadOnly, ReadPolicy::ReaderPreferred) if !reader_begins() => {
+                Ok(ReadPolicy::WriterOnly)
+            }
             (AccessMode::ReadOnly, ReadPolicy::ReaderOnly) if !reader_begins() => Err(Error::new(
                 ErrorKind::Usage,
                 "reader-isolation-unsupported",
@@ -101,10 +114,33 @@ impl DeclaredRoutes {
     }
 }
 
-/// Which route an acquisition ended on.
+/// Why an acquisition that preferred the reader moved to the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FallbackReason {
+    /// The reader gave no connection, because it was unavailable.
+    Unavailable,
+    /// The connection the reader gave was lost at the first command of its
+    /// set-up.
+    ConnectionLost,
+}
+
+/// Which route an acquisition ended on, and why it moved there where it did
+/// not start there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteSelection {
     pub route: Route,
+    pub fallback: Option<FallbackReason>,
+}
+
+impl fmt::Display for RouteSelection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let moved = match self.fallback {
+            None => "",
+            Some(FallbackReason::Unavailable) => " after the reader was unavailable",
+            Some(FallbackReason::ConnectionLost) => " after the reader's connection was lost",
+        };
+        write!(formatter, "the {}{moved}", self.route)
+    }
 }
 
 /// A lease, and the route that serves it.
@@ -114,7 +150,8 @@ pub struct RoutedConnection {
 }
 
 /// An acquisition that gave no connection: the route it ended on, and what
-/// failed there.
+/// failed there. Its release is that of the last connection it had taken,
+/// which the reader gave where the writer it moved to gave none.
 #[derive(Debug, Clone)]
 pub struct FailedAcquisition {
     pub selection: RouteSelection,
@@ -123,11 +160,7 @@ pub struct FailedAcquisition {
 
 impl fmt::Display for FailedAcquisition {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "on the {}, {}",
-            self.selection.route, self.failure.error
-        )
+        write!(formatter, "on {}, {}", self.selection, self.failure.error)
     }
 }
 
@@ -137,26 +170,96 @@ impl std::error::Error for FailedAcquisition {
     }
 }
 
-/// One acquisition under `policy`, asking `serve` for a connection of the
-/// route the policy tries.
+/// One route an acquisition tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteStep {
+    pub route: Route,
+    /// How long after the acquisition's start the route must have served it.
+    pub within: Duration,
+    /// Whether the acquisition moves on where the route is unavailable, so
+    /// it need not wait on one already known to be.
+    pub may_fall_back: bool,
+}
+
+/// Why an acquisition may leave the route that failed it with `failure`, if
+/// it may: the route gave no connection because it was unavailable, or gave
+/// one that was lost unused and has been disposed of.
+fn fallback_reason(failure: &RouteFailure) -> Option<FallbackReason> {
+    match (&failure.error, failure.release) {
+        (PortError::Acquisition(refused), None)
+            if refused.reason() == AcquisitionReason::Unavailable =>
+        {
+            Some(FallbackReason::Unavailable)
+        }
+        (_, Some(ReleaseOutcome::Invalidated(_))) if failure.lost_unused => {
+            Some(FallbackReason::ConnectionLost)
+        }
+        _ => None,
+    }
+}
+
+/// One acquisition under `policy` within `budget`, asking `serve` for a
+/// connection of each route the policy tries, in order. Reading no clock, it
+/// gives each route its share of the budget as a time after the start, and a
+/// preferred reader's is half.
 ///
 /// # Errors
 ///
-/// What `serve` failed with, on the route it was asked for.
-pub async fn acquire_routed(
+/// What `serve` failed with on the last route it was asked for.
+pub async fn acquire_routed<F>(
     policy: ReadPolicy,
-    serve: impl AsyncFnOnce(Route) -> Result<Box<dyn PortConnection>, RouteFailure>,
-) -> Result<RoutedConnection, FailedAcquisition> {
-    let route = match policy {
-        ReadPolicy::WriterOnly => Route::Writer,
-        ReadPolicy::ReaderOnly => Route::Reader,
+    budget: Duration,
+    serve: impl Fn(RouteStep) -> F,
+) -> Result<RoutedConnection, FailedAcquisition>
+where
+    F: Future<Output = Result<Box<dyn PortConnection>, RouteFailure>>,
+{
+    let (route, within, may_fall_back) = match policy {
+        ReadPolicy::WriterOnly => (Route::Writer, budget, false),
+        ReadPolicy::ReaderOnly => (Route::Reader, budget, false),
+        ReadPolicy::ReaderPreferred => (Route::Reader, budget / 2, true),
     };
-    let selection = RouteSelection { route };
-    match serve(route).await {
+    let selection = RouteSelection {
+        route,
+        fallback: None,
+    };
+    let step = RouteStep {
+        route,
+        within,
+        may_fall_back,
+    };
+    let failure = match serve(step).await {
+        Ok(connection) => {
+            return Ok(RoutedConnection {
+                connection,
+                selection,
+            });
+        }
+        Err(failure) => failure,
+    };
+    let Some(reason) = fallback_reason(&failure).filter(|_| may_fall_back) else {
+        return Err(FailedAcquisition { selection, failure });
+    };
+    let selection = RouteSelection {
+        route: Route::Writer,
+        fallback: Some(reason),
+    };
+    let step = RouteStep {
+        route: Route::Writer,
+        within: budget,
+        may_fall_back: false,
+    };
+    match serve(step).await {
         Ok(connection) => Ok(RoutedConnection {
             connection,
             selection,
         }),
-        Err(failure) => Err(FailedAcquisition { selection, failure }),
+        Err(last) => Err(FailedAcquisition {
+            selection,
+            failure: RouteFailure {
+                release: last.release.or(failure.release),
+                ..last
+            },
+        }),
     }
 }

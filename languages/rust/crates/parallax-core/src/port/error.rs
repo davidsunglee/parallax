@@ -166,6 +166,9 @@ impl Error for AcquisitionError {
 pub struct RouteFailure {
     pub error: PortError,
     pub release: Option<ReleaseOutcome>,
+    /// Whether that connection was lost at the first command of its set-up,
+    /// before it had been of any use.
+    pub lost_unused: bool,
 }
 
 impl From<AcquisitionError> for RouteFailure {
@@ -174,6 +177,7 @@ impl From<AcquisitionError> for RouteFailure {
         Self {
             error: PortError::Acquisition(error),
             release: None,
+            lost_unused: false,
         }
     }
 }

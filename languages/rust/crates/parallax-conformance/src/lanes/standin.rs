@@ -222,7 +222,7 @@ struct StandinSource(Arc<Standin>);
 
 impl ConnectionSource for StandinSource {
     fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, async |_| {
+        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
             Ok(StandinConnection::over(&self.0))
         }))
     }
@@ -423,7 +423,7 @@ struct RefusingSource;
 
 impl ConnectionSource for RefusingSource {
     fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, async |_| {
+        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
             Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>)
         }))
     }
