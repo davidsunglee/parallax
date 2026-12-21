@@ -20,7 +20,10 @@ pub struct StandaloneRead<X> {
 impl<X> StandaloneRead<X> {
     /// The read of `runtime` under `authority`, on the route `policy`
     /// requests, adopting the selection the root serves now. It acquires
-    /// nothing until it reads.
+    /// nothing until it reads. The caller has checked that the runtime
+    /// declares that route, as
+    /// [`DeclaredRoutes::require_route_for`](crate::port::DeclaredRoutes::require_route_for)
+    /// does.
     #[must_use]
     pub fn begin(
         runtime: &Arc<Runtime<X>>,
