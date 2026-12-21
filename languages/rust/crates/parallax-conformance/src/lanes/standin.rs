@@ -161,23 +161,34 @@ fn carried(statement: &Statement) -> usize {
         .unwrap_or(1)
 }
 
-/// The adapter whose connections answer from a [`Standin`].
-pub(crate) struct StandinAdapter(pub(crate) Arc<Standin>);
+/// A connection that reaches no database, as the [`OfflineAdapter`] over it
+/// hands it out: each acquisition takes a clone.
+trait OfflineConnection: PortConnection + Clone + 'static {
+    /// The login identity of the port handing the connection out.
+    const LOGIN_IDENTITY: &'static str;
 
-impl DatabaseAdapter for StandinAdapter {
+    /// The running task's ID, as the port handing the connection out reports
+    /// it.
+    fn current_task() -> Option<TaskId>;
+}
+
+/// The adapter whose every connection is a clone of `C`.
+pub(crate) struct OfflineAdapter<C>(pub(crate) C);
+
+impl<C: OfflineConnection> DatabaseAdapter for OfflineAdapter<C> {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
     }
 
     fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        let port: Box<dyn DatabasePort> = Box::new(StandinPort(Arc::clone(&self.0)));
+        let port: Box<dyn DatabasePort> = Box::new(OfflinePort(self.0.clone()));
         Box::pin(async move { Ok(port) })
     }
 }
 
-struct StandinPort(Arc<Standin>);
+struct OfflinePort<C>(C);
 
-impl DatabasePort for StandinPort {
+impl<C: OfflineConnection> DatabasePort for OfflinePort<C> {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
     }
@@ -187,11 +198,11 @@ impl DatabasePort for StandinPort {
     }
 
     fn login_identity(&self) -> Arc<str> {
-        "standin".into()
+        C::LOGIN_IDENTITY.into()
     }
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        Arc::new(StandinSource(Arc::clone(&self.0)))
+        Arc::new(OfflineSource(self.0.clone()))
     }
 
     fn principal_source(
@@ -202,13 +213,11 @@ impl DatabasePort for StandinPort {
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async { Ok(StandinConnection::over(&self.0)) })
+        Box::pin(async { Ok(Box::new(self.0.clone()) as Box<dyn PortConnection>) })
     }
 
     fn current_task(&self) -> Option<TaskId> {
-        tokio::task::try_id()
-            .and_then(|id| id.to_string().parse().ok())
-            .map(TaskId::new)
+        C::current_task()
     }
 
     fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
@@ -218,21 +227,27 @@ impl DatabasePort for StandinPort {
     fn close(&self) {}
 }
 
-struct StandinSource(Arc<Standin>);
+struct OfflineSource<C>(C);
 
-impl ConnectionSource for StandinSource {
+impl<C: OfflineConnection> ConnectionSource for OfflineSource<C> {
     fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
         Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
-            Ok(StandinConnection::over(&self.0))
+            Ok(Box::new(self.0.clone()) as Box<dyn PortConnection>)
         }))
     }
 }
 
-struct StandinConnection(Arc<Standin>);
+/// A connection that answers from a [`Standin`].
+#[derive(Clone)]
+pub(crate) struct StandinConnection(pub(crate) Arc<Standin>);
 
-impl StandinConnection {
-    fn over(standin: &Arc<Standin>) -> Box<dyn PortConnection> {
-        Box::new(Self(Arc::clone(standin)))
+impl OfflineConnection for StandinConnection {
+    const LOGIN_IDENTITY: &'static str = "standin";
+
+    fn current_task() -> Option<TaskId> {
+        tokio::task::try_id()
+            .and_then(|id| id.to_string().parse().ok())
+            .map(TaskId::new)
     }
 }
 
@@ -363,73 +378,19 @@ impl ResultSetRow for AnsweredRow {
     }
 }
 
-/// An adapter whose connections fail every statement, for a run that must
-/// end before any SQL. A transaction begins and ends on them, so a write
-/// meets every judgment it would meet before its first statement.
-pub(crate) struct Refusing;
+/// A connection that fails every statement, for a run that must end before
+/// any SQL. A transaction begins and ends on it, so a write meets every
+/// judgment it would meet before its first statement.
+#[derive(Clone)]
+pub(crate) struct RefusingConnection;
 
-impl DatabaseAdapter for Refusing {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
+impl OfflineConnection for RefusingConnection {
+    const LOGIN_IDENTITY: &'static str = "refusing";
 
-    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        Box::pin(async { Ok(Box::new(RefusingPort) as Box<dyn DatabasePort>) })
-    }
-}
-
-struct RefusingPort;
-
-impl DatabasePort for RefusingPort {
-    fn dialect(&self) -> &'static Dialect {
-        &Dialect::POSTGRES
-    }
-
-    fn declared_routes(&self) -> DeclaredRoutes {
-        DeclaredRoutes { reader: None }
-    }
-
-    fn login_identity(&self) -> Arc<str> {
-        "refusing".into()
-    }
-
-    fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        Arc::new(RefusingSource)
-    }
-
-    fn principal_source(
-        &self,
-        _: DatabaseAuthorization,
-    ) -> Result<Arc<dyn ConnectionSource>, PortError> {
-        Ok(self.login_source())
-    }
-
-    fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async { Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>) })
-    }
-
-    fn current_task(&self) -> Option<TaskId> {
+    fn current_task() -> Option<TaskId> {
         None
     }
-
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
-    }
-
-    fn close(&self) {}
 }
-
-struct RefusingSource;
-
-impl ConnectionSource for RefusingSource {
-    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
-            Ok(Box::new(RefusingConnection) as Box<dyn PortConnection>)
-        }))
-    }
-}
-
-struct RefusingConnection;
 
 impl RefusingConnection {
     fn refused() -> PortError {
