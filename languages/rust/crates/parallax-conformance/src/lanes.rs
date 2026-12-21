@@ -37,7 +37,7 @@ use options::Options;
 #[cfg(test)]
 pub(crate) use reads::{Delivery, MilestonePin, milestone_graphs, window};
 use recording::{Call, Ledger, Purpose, Recording};
-use standin::{Refusing, Standin, StandinAdapter};
+use standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
 
 /// One statement the run presented to the database, under the case pointer
 /// of the step that presented it, and what it served where that was other
@@ -527,7 +527,7 @@ async fn refusing<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failur
         binding,
         resolved,
         Store::Offline(Arc::default()),
-        Refusing,
+        OfflineAdapter(RefusingConnection),
     )
     .await
 }
@@ -594,7 +594,7 @@ async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure
             standin.insert(name, rows);
         }
     }
-    let adapter = StandinAdapter(Arc::clone(&standin));
+    let adapter = OfflineAdapter(StandinConnection(Arc::clone(&standin)));
     connect(
         case,
         model,
