@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError, DatabaseAdapter,
-    DatabasePort, Dialect, NeutralType, PortConnection, PortError, PortFuture, Release,
-    StartupError, StartupPhase, Statement, TaskId, Value,
+    AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError, ConnectionSource,
+    DatabaseAdapter, DatabasePort, Dialect, NeutralType, PortConnection, PortError, PortFuture,
+    Release, ResultSet, StartupError, StartupPhase, Statement, TaskId, Value,
 };
 use tokio::task;
 use tokio::time::{Instant, timeout_at};
 
 use crate::DIALECT;
+use crate::connection_source::PostgresConnectionSource;
 use crate::endpoint::PostgresEndpoint;
 use crate::pool::{Lease, Pool};
 
@@ -41,8 +42,8 @@ impl PostgresAdapter {
 }
 
 impl PostgresAdapterBuilder {
-    /// The one budget an acquisition spends on waiting, on the credential and
-    /// on connecting, and that readiness spends when the adapter opens; 15
+    /// The one budget an acquisition spends on waiting, on the credential, on
+    /// connecting and on beginning its transaction, and that readiness spends when the adapter opens; 15
     /// seconds by default.
     #[must_use]
     pub fn acquire_timeout(self, acquire_timeout: Duration) -> Self {
@@ -66,25 +67,38 @@ const PROBE: i64 = 1;
 
 const MISMATCH: &str = "the readiness probe read a different value back";
 
-/// Proves that a statement and its bind reach the server and that a cell
-/// decodes, through the connection readiness acquired.
-async fn probe(lease: &Lease) -> Result<(), PortError> {
+/// Proves that a statement and its bind reach the server and that its cells
+/// decode, through the connection readiness acquired, and answers the login
+/// the server authenticated it as.
+async fn probe(lease: &Lease) -> Result<Arc<str>, PortError> {
     let statement = Statement::new(
-        "select cast(? as bigint)",
+        "select cast(? as bigint), cast(session_user as text)",
         vec![Bind::Scalar(Value::Int64(PROBE))],
     );
     let rows = lease.execute_rows(&statement).await?;
+    probed_login(rows.as_ref())
+}
+
+/// The login `rows` answers beside the probe's own value.
+fn probed_login(rows: &dyn ResultSet) -> Result<Arc<str>, PortError> {
     let read = (rows.len() == 1)
-        .then(|| rows.row(0).value(0, NeutralType::Int64))
+        .then(|| {
+            let row = rows.row(0);
+            Ok((
+                row.value(0, NeutralType::Int64)?,
+                row.value(1, NeutralType::String)?,
+            ))
+        })
         .transpose()
         .map_err(PortError::Cell)?;
-    (read == Some(Value::Int64(PROBE)))
-        .then_some(())
-        .ok_or(PortError::Cell(CellError::new(
+    match read {
+        Some((Value::Int64(PROBE), Value::String(login))) => Ok(login.into()),
+        _ => Err(PortError::Cell(CellError::new(
             0,
             NeutralType::Int64,
             MISMATCH,
-        )))
+        ))),
+    }
 }
 
 /// Where readiness stopped, what stopped it, and what releasing the probed
@@ -92,9 +106,9 @@ async fn probe(lease: &Lease) -> Result<(), PortError> {
 type Unready = (StartupPhase, PortError, Option<Release>);
 
 /// Acquires a connection, probes it and releases it, all within the budget
-/// of one acquisition; a probe that answers after the budget is spent proves
-/// nothing.
-async fn readiness(pool: &Arc<Pool>) -> Result<(), Unready> {
+/// of one acquisition, answering the login the probe read; a probe that
+/// answers after the budget is spent proves nothing.
+async fn readiness(pool: &Arc<Pool>) -> Result<Arc<str>, Unready> {
     let deadline = pool.deadline();
     let lease = pool
         .acquire(deadline)
@@ -146,9 +160,12 @@ impl PostgresAdapter {
             .pools(prepared_statements)
             .map_err(PortError::Configuration)?;
         match readiness(&pools.writer).await {
-            Ok(()) => {
+            Ok(login_identity) => {
                 pools.each(Pool::start_upkeep);
-                Ok(Box::new(PostgresRuntime(pools)))
+                Ok(Box::new(PostgresRuntime {
+                    pools,
+                    login_identity,
+                }))
             }
             Err((phase, cause, release)) => {
                 pools.each(|pool| pool.close());
@@ -183,26 +200,29 @@ impl DatabaseAdapter for PostgresAdapter {
 }
 
 /// An open runtime over its pools. Dropping it closes them.
-struct PostgresRuntime(Pools);
+struct PostgresRuntime {
+    pools: Pools,
+    /// The login the writer's readiness read back.
+    login_identity: Arc<str>,
+}
 
 impl DatabasePort for PostgresRuntime {
     fn dialect(&self) -> &'static Dialect {
         &DIALECT
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        let writer = &self.0.writer;
-        Box::pin(async move {
-            writer
-                .acquire(writer.deadline())
-                .await
-                .map(|lease| Box::new(lease) as Box<dyn PortConnection>)
-                .map_err(PortError::Acquisition)
-        })
+    fn login_identity(&self) -> Arc<str> {
+        Arc::clone(&self.login_identity)
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        Arc::new(PostgresConnectionSource::new(Arc::clone(
+            &self.pools.writer,
+        )))
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        let reservations = &self.0.reservations;
+        let reservations = &self.pools.reservations;
         Box::pin(async move {
             reservations
                 .acquire_bounded(reservations.deadline())
@@ -219,17 +239,17 @@ impl DatabasePort for PostgresRuntime {
     }
 
     fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(self.0.writer.wait(duration))
+        Box::pin(self.pools.writer.wait(duration))
     }
 
     fn close(&self) {
-        self.0.each(|pool| pool.close());
+        self.pools.each(|pool| pool.close());
     }
 }
 
 impl Drop for PostgresRuntime {
     fn drop(&mut self) {
-        self.0.each(|pool| pool.close());
+        self.pools.each(|pool| pool.close());
     }
 }
 

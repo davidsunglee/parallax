@@ -111,7 +111,7 @@ fn arrays() -> Vec<(&'static str, NeutralType, Vec<Value>)> {
 async fn an_array_of_each_neutral_type_binds_its_elements_in_order_nulls_included() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     for (array_type, element, values) in arrays() {
         let read = elements(lease.as_ref(), array_type, element, values.clone())
             .await
@@ -124,7 +124,7 @@ async fn an_array_of_each_neutral_type_binds_its_elements_in_order_nulls_include
 async fn an_empty_array_binds_an_array_of_no_elements() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let statement = Statement::new(
         "select cardinality(cast(? as bigint[])), cast(? as bigint) = any(cast(? as bigint[]))",
         vec![
@@ -147,7 +147,7 @@ async fn an_empty_array_binds_an_array_of_no_elements() {
 async fn an_array_its_parameter_s_server_type_cannot_take_fails_its_statement() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let refused = [
         ("text[]", NeutralType::Int64, vec![Value::Int64(1)]),
         ("bigint[]", NeutralType::Int64, vec![Value::from("1")]),

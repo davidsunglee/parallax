@@ -9,7 +9,7 @@ use parallax_core::{Category, NeutralType, PortError, Release, Value};
 async fn a_scalar_round_trips_and_the_lease_is_returned() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let read = column(
         lease.as_ref(),
         "select cast(? as bigint)",
@@ -28,7 +28,7 @@ async fn a_scalar_round_trips_and_the_lease_is_returned() {
 async fn a_statement_answering_no_rows_reads_as_empty() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let rows = lease
         .execute_rows(&statement("select 1 where false", []))
         .await
@@ -40,7 +40,7 @@ async fn a_statement_answering_no_rows_reads_as_empty() {
 async fn each_scalar_value_round_trips_through_its_type() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let cases = [
         ("boolean", Value::Boolean(true), NeutralType::Boolean),
         ("integer", Value::Int32(-7), NeutralType::Int32),
@@ -71,7 +71,7 @@ async fn each_scalar_value_round_trips_through_its_type() {
 async fn placeholders_inside_quotes_are_literal_text() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let rows = lease
         .execute_rows(&statement(
             r#"select '?', '%s', cast(? as text) as "who?""#,
@@ -100,7 +100,7 @@ async fn the_count_call_answers_the_rows_a_statement_affected() {
         .query("create table item (id integer primary key)")
         .await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let inserted = lease
         .execute_count(&statement(
             "insert into item (id) values (?), (?), (?)",
@@ -122,7 +122,7 @@ async fn the_count_call_answers_the_rows_a_statement_affected() {
 async fn a_cell_that_does_not_decode_as_asked_names_its_column() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let rows = lease
         .execute_rows(&statement("select 1, 'one'", []))
         .await
@@ -148,7 +148,7 @@ async fn a_unique_violation_carries_its_index_and_table() {
         .query("create table item (sku text constraint item_sku_key unique)")
         .await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let insert = statement(
         "insert into item (sku) values (?)",
         [Value::String("a".into())],
@@ -188,14 +188,14 @@ async fn a_unique_violation_carries_its_index_and_table() {
 async fn a_failed_statement_leaves_the_connection_reusable() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let before = common::backend(lease.as_ref()).await;
     let failure = lease
         .execute_rows(&statement("select * from missing_table", []))
         .await;
     let after_failure = common::backend(lease.as_ref()).await;
     let released = lease.release();
-    let next = runtime.acquire().await.unwrap();
+    let next = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(
         (
             failure.is_err(),
@@ -211,7 +211,7 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
 async fn a_count_call_the_server_cannot_prepare_reports_why() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let failure = lease
         .execute_count(&statement("delete from missing_table", []))
         .await

@@ -5,14 +5,14 @@ use std::any::TypeId;
 use std::cell::Cell;
 use std::fmt;
 use std::future::{Future, IntoFuture, poll_fn};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel,
-    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, IsolationLevel, ModelSelection,
-    Origin, ReadPlan, RetryPolicy, Runtime, TaskId, Timestamp, TransactionError, TxnAttempt,
-    TxnOptions, entity_named,
+    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, ExecutionAuthority, IsolationLevel,
+    ModelSelection, OperationRouting, Origin, ReadPlan, RetryPolicy, Runtime, TaskId, Timestamp,
+    TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
 use crate::Pending;
@@ -89,35 +89,44 @@ impl RootModel for DomainModel {
     }
 }
 
-/// What the root and each scope hold: the root's runtime, and the options
-/// their transactions resolve.
+/// What a root holds: its runtime, and the options a scope's transactions
+/// resolve.
 #[derive(Clone)]
-struct Handle {
+struct DatabaseRoot {
     runtime: Arc<Runtime<StructIndex>>,
     options: TxnOptions,
 }
 
-impl Handle {
+impl DatabaseRoot {
     fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
         Self {
             runtime: Arc::clone(&self.runtime),
             options: change(self.options.clone()),
         }
     }
+}
 
-    fn debug(&self, name: &str, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct(name)
-            .field("runtime", &self.runtime)
-            .field("options", &self.options)
-            .finish()
+/// What a scope holds: the root it was derived from, with the scope's own
+/// options, and the authority its work runs under.
+#[derive(Clone)]
+struct ExecutionScope {
+    root: DatabaseRoot,
+    authority: ExecutionAuthority,
+}
+
+impl ExecutionScope {
+    fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
+        Self {
+            root: self.root.with(change),
+            authority: self.authority.clone(),
+        }
     }
 }
 
 /// The database root: one open adapter serving the model selection of its
 /// Serving Model. It cannot read or write until work is given an identity.
 #[derive(Clone)]
-pub struct Database(Handle);
+pub struct Database(DatabaseRoot);
 
 /// A root not yet opened, which awaiting opens. Its settings chain on it
 /// before the await, and nothing runs and nothing is refused before then.
@@ -186,10 +195,13 @@ impl Database {
     }
 
     /// A scope whose work runs as the endpoint's own login, starting from
-    /// this root's options.
+    /// this root's options. Deriving it acquires no connection.
     #[must_use]
     pub fn using_database_login(&self) -> ScopedDatabase {
-        ScopedDatabase(self.0.clone())
+        ScopedDatabase(ExecutionScope {
+            root: self.0.clone(),
+            authority: self.0.runtime.database_login_authority(),
+        })
     }
 
     /// This root with the isolation level its scopes' transactions begin at.
@@ -261,7 +273,7 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
                 self.clock,
             )
             .await?;
-            Ok(Database(Handle {
+            Ok(Database(DatabaseRoot {
                 runtime: Arc::new(runtime),
                 options: TxnOptions::default(),
             }))
@@ -271,28 +283,37 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
 
 impl fmt::Debug for Database {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.debug("Database", formatter)
+        formatter
+            .debug_struct("Database")
+            .field("runtime", &self.0.runtime)
+            .field("options", &self.0.options)
+            .finish()
     }
 }
 
 /// A root's work under one identity: it reads, and runs transactions.
 #[derive(Clone)]
-pub struct ScopedDatabase(Handle);
+pub struct ScopedDatabase(ExecutionScope);
 
 impl fmt::Debug for ScopedDatabase {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.debug("ScopedDatabase", formatter)
+        formatter
+            .debug_struct("ScopedDatabase")
+            .field("authority", &self.0.authority)
+            .field("runtime", &self.0.root.runtime)
+            .field("options", &self.0.root.options)
+            .finish()
     }
 }
 
 impl ReadSource for ScopedDatabase {
     fn runtime(&self) -> &Runtime<StructIndex> {
-        &self.0.runtime
+        &self.0.root.runtime
     }
 
     /// The selection the root serves now.
     fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
-        self.0.runtime.adopt()
+        self.0.root.runtime.adopt()
     }
 
     fn fetch<'a>(
@@ -301,10 +322,16 @@ impl ReadSource for ScopedDatabase {
         adopted: &'a AdoptedSelection<StructIndex>,
     ) -> PendingFetch<'a> {
         Box::pin(async move {
-            let runtime = &self.0.runtime;
-            let connection = runtime.acquire().await?;
-            let fetched = runtime.read(&*connection, plan, None, adopted).await;
-            connection.release();
+            let leased = OperationRouting::new(&self.0.authority)
+                .acquire(None)
+                .await?;
+            let fetched = self
+                .0
+                .root
+                .runtime
+                .read(leased.connection(), plan, None, adopted)
+                .await;
+            leased.release();
             fetched.map(|fetched| (fetched, Origin::Standalone))
         })
     }
@@ -508,10 +535,11 @@ impl Drop for Polling {
 /// transaction nested on the same task is polled inside its parent's poll,
 /// while another task polled there, as by a `LocalSet`, has an identity of
 /// its own. Each poll names its task afresh, since a `Send` transaction may
-/// move to another task between polls.
+/// move to another task between polls. The caller pins the transaction, so
+/// the application's future holds it once.
 async fn exclusive<T, E: TransactionError>(
     runtime: &Runtime<StructIndex>,
-    transaction: impl Future<Output = Result<T, E>>,
+    mut transaction: Pin<&mut impl Future<Output = Result<T, E>>>,
 ) -> Result<T, E> {
     let poller = || {
         runtime
@@ -526,7 +554,6 @@ async fn exclusive<T, E: TransactionError>(
         )
         .into());
     }
-    let mut transaction = pin!(transaction);
     poll_fn(|context| {
         let _polling = Polling::enter(poller());
         transaction.as_mut().poll(context)
@@ -588,7 +615,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.runtime, self.run_txn(work)).await
+        exclusive(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -603,7 +630,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.runtime, self.run_txn(work)).await
+        exclusive(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at
@@ -612,9 +639,10 @@ impl ScopedDatabase {
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {
-        let (runtime, work) = (&self.0.runtime, &work);
+        let ExecutionScope { root, authority } = &self.0;
+        let (runtime, work) = (&root.runtime, &work);
         runtime
-            .run_txn(C::ACCESS, &self.0.options, |attempt| async move {
+            .run_txn(authority, C::ACCESS, &root.options, |attempt| async move {
                 let context = C::new(Txn {
                     runtime: Arc::clone(runtime),
                     attempt,

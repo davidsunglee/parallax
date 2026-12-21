@@ -242,6 +242,40 @@ impl Pool {
         .await
     }
 
+    /// A lease by `deadline` whose every statement must also answer by it.
+    async fn acquire_until(self: &Arc<Self>, deadline: Instant) -> Result<Lease, PortError> {
+        let mut lease = self
+            .acquire(deadline)
+            .await
+            .map_err(PortError::Acquisition)?;
+        lease.deadline = Some(deadline);
+        Ok(lease)
+    }
+
+    /// `lease`, whose setup ran after its admission, unless the pool closed
+    /// meanwhile, which releases it.
+    fn admit_set_up(&self, lease: Lease) -> Result<Lease, PortError> {
+        if self.state().closed {
+            Err(PortError::Acquisition(closed()))
+        } else {
+            Ok(lease)
+        }
+    }
+
+    /// A lease with a transaction in `mode` open on it by `deadline`, which
+    /// bounds no statement after. A transaction that opened too late, or on
+    /// a pool closed meanwhile, is disposed of with its connection.
+    pub(crate) async fn acquire_in_transaction(
+        self: &Arc<Self>,
+        deadline: Instant,
+        mode: TxnMode,
+    ) -> Result<Lease, PortError> {
+        let mut lease = self.acquire_until(deadline).await?;
+        lease.begin(mode).await?;
+        lease.deadline = None;
+        self.admit_set_up(lease)
+    }
+
     /// A lease whose every statement, the session setup included, answers by
     /// `deadline`: acquired by it, and with the time left before it, rounded
     /// up, as the session's statement timeout, so the server never cancels a
@@ -251,20 +285,13 @@ impl Pool {
         self: &Arc<Self>,
         deadline: Instant,
     ) -> Result<Lease, PortError> {
-        let mut lease = self
-            .acquire(deadline)
-            .await
-            .map_err(PortError::Acquisition)?;
-        lease.deadline = Some(deadline);
+        let lease = self.acquire_until(deadline).await?;
         let left = deadline.saturating_duration_since(Instant::now());
         let milliseconds = left.as_micros().div_ceil(1000).max(1);
         lease
             .command(&format!("set statement_timeout = {milliseconds}"))
             .await?;
-        if self.state().closed {
-            return Err(PortError::Acquisition(closed()));
-        }
-        Ok(lease)
+        self.admit_set_up(lease)
     }
 
     /// `future`, polled inside the pool's runtime, so that the timers,
@@ -726,10 +753,32 @@ impl Drop for Running<'_> {
 impl Lease {
     /// Runs `sql` in a simple query, outside the prepared statements.
     async fn command(&self, sql: &str) -> Result<(), PortError> {
+        self.bounded(self.submit(sql)).await
+    }
+
+    async fn submit(&self, sql: &str) -> Result<(), PortError> {
+        let running = Running::on(self);
+        let outcome = self.client().batch_execute(sql).await;
+        running.answered(outcome)
+    }
+
+    /// Opens a transaction in `mode`. One the server opened is on record even
+    /// where its answer came past the lease's deadline.
+    async fn begin(&self, mode: TxnMode) -> Result<(), PortError> {
+        let isolation = match mode.isolation {
+            IsolationLevel::ReadCommitted => "read committed",
+            IsolationLevel::RepeatableRead => "repeatable read",
+            IsolationLevel::Serializable => "serializable",
+        };
+        let access = match mode.access {
+            AccessMode::ReadOnly => "read only",
+            AccessMode::ReadWrite => "read write",
+        };
+        let sql = format!("start transaction isolation level {isolation} {access}");
         self.bounded(async {
-            let running = Running::on(self);
-            let outcome = self.client().batch_execute(sql).await;
-            running.answered(outcome)
+            self.submit(&sql).await?;
+            self.in_transaction.store(true, Ordering::SeqCst);
+            Ok(())
         })
         .await
     }
@@ -782,26 +831,6 @@ impl Lease {
 }
 
 impl PortConnection for Lease {
-    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()> {
-        Box::pin(async move {
-            let isolation = match mode.isolation {
-                IsolationLevel::ReadCommitted => "read committed",
-                IsolationLevel::RepeatableRead => "repeatable read",
-                IsolationLevel::Serializable => "serializable",
-            };
-            let access = match mode.access {
-                AccessMode::ReadOnly => "read only",
-                AccessMode::ReadWrite => "read write",
-            };
-            self.command(&format!(
-                "start transaction isolation level {isolation} {access}"
-            ))
-            .await?;
-            self.in_transaction.store(true, Ordering::SeqCst);
-            Ok(())
-        })
-    }
-
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         Box::pin(self.bounded(async move {
             let parameters = Parameters::of(statement);

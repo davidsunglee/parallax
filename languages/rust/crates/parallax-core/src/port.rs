@@ -29,9 +29,10 @@ pub trait DatabaseAdapter: Send + Sync {
     fn dialect(&self) -> &'static Dialect;
 
     /// A runtime that has proved it can execute: it acquired a connection,
-    /// read a value back through it and released it. An open that fails
-    /// publishes nothing and releases what it took. Each connection keeps at
-    /// most `prepared_statements` statements prepared on the server.
+    /// read a value and its login back through it and released it. An open
+    /// that fails publishes nothing and releases what it took. Each
+    /// connection keeps at most `prepared_statements` statements prepared on
+    /// the server.
     fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>>;
 }
 
@@ -39,14 +40,17 @@ pub trait DatabaseAdapter: Send + Sync {
 pub trait DatabasePort: Send + Sync + 'static {
     fn dialect(&self) -> &'static Dialect;
 
-    /// One single-use lease on a connection, within the adapter's acquisition
-    /// budget. Dropping the future gives up the caller's place and leaves
-    /// nothing leased.
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>>;
+    /// The login the server authenticated the runtime's connections as, read
+    /// back as the runtime opened and answered without I/O.
+    fn login_identity(&self) -> Arc<str>;
+
+    /// The source of connections for work running under
+    /// [`DatabasePort::login_identity`]. Binding it performs no I/O.
+    fn login_source(&self) -> Arc<dyn ConnectionSource>;
 
     /// One single-use lease on the connection key reservations run on: one
-    /// at a time, opened when first needed, apart from the connections
-    /// [`DatabasePort::acquire`] leases, and under the deployment's login.
+    /// at a time, opened when first needed, apart from the connections a
+    /// [`ConnectionSource`] leases, and under the deployment's login.
     /// It begins no transaction, so each statement commits on its own. One
     /// acquisition budget bounds the wait, the connection and every
     /// statement the lease runs: a statement that cannot answer within it
@@ -67,6 +71,20 @@ pub trait DatabasePort: Send + Sync + 'static {
     fn close(&self);
 }
 
+/// The connections of one runtime, bound to the authority they run under. It
+/// holds no connection, and acquires none once its runtime has closed.
+pub trait ConnectionSource: Send + Sync {
+    /// One single-use lease on a connection, with a transaction open on it in
+    /// `transaction`'s access mode and at its isolation level where one is
+    /// asked for, which only [`PortConnection::finish`] ends. Applying the
+    /// mode acquires no snapshot.
+    ///
+    /// The adapter's one acquisition budget bounds the wait, the connection
+    /// and the transaction's opening. An acquisition that fails, or whose
+    /// future is dropped, leaves nothing leased and no transaction open.
+    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>>;
+}
+
 /// One lease's execution access. Dropping it takes the same release path
 /// [`PortConnection::release`] does.
 ///
@@ -74,11 +92,6 @@ pub trait DatabasePort: Send + Sync + 'static {
 /// suspect, so its release disposes of the connection rather than reuse a
 /// session whose statement may still run.
 pub trait PortConnection: Send + Sync {
-    /// Opens a transaction in `mode`'s access mode and at its isolation
-    /// level, which only [`PortConnection::finish`] ends. Applying the mode
-    /// acquires no snapshot.
-    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()>;
-
     /// Runs `statement`, whose answer is rows.
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>>;
 

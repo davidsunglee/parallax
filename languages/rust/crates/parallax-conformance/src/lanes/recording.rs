@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release, ResultSet,
-    Statement, TaskId, TransactionEnd, TxnMode,
+    ConnectionSource, DatabaseAdapter, DatabasePort, Dialect, PortConnection, PortFuture, Release,
+    ResultSet, Statement, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -143,17 +143,21 @@ impl DatabasePort for RecordingPort {
         self.port.dialect()
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async move {
-            let connection = self.port.acquire().await?;
-            Ok(self.recording(connection, false))
+    fn login_identity(&self) -> Arc<str> {
+        self.port.login_identity()
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        Arc::new(RecordingSource {
+            source: self.port.login_source(),
+            ledger: Arc::clone(&self.ledger),
         })
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async move {
             let connection = self.port.acquire_for_reservation().await?;
-            Ok(self.recording(connection, true))
+            Ok(RecordingConnection::over(connection, &self.ledger, true))
         })
     }
 
@@ -170,16 +174,16 @@ impl DatabasePort for RecordingPort {
     }
 }
 
-impl RecordingPort {
-    fn recording(
-        &self,
-        connection: Box<dyn PortConnection>,
-        reservation: bool,
-    ) -> Box<dyn PortConnection> {
-        Box::new(RecordingConnection {
-            connection,
-            ledger: Arc::clone(&self.ledger),
-            reservation,
+struct RecordingSource {
+    source: Arc<dyn ConnectionSource>,
+    ledger: Arc<Ledger>,
+}
+
+impl ConnectionSource for RecordingSource {
+    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        Box::pin(async move {
+            let connection = self.source.acquire(transaction).await?;
+            Ok(RecordingConnection::over(connection, &self.ledger, false))
         })
     }
 }
@@ -191,11 +195,21 @@ struct RecordingConnection {
     reservation: bool,
 }
 
-impl PortConnection for RecordingConnection {
-    fn begin(&self, mode: TxnMode) -> PortFuture<'_, ()> {
-        self.connection.begin(mode)
+impl RecordingConnection {
+    fn over(
+        connection: Box<dyn PortConnection>,
+        ledger: &Arc<Ledger>,
+        reservation: bool,
+    ) -> Box<dyn PortConnection> {
+        Box::new(Self {
+            connection,
+            ledger: Arc::clone(ledger),
+            reservation,
+        })
     }
+}
 
+impl PortConnection for RecordingConnection {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         let index = self.ledger.record(statement, self.reservation);
         Box::pin(async move {

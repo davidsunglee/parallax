@@ -257,15 +257,15 @@ impl Session {
         port: &dyn DatabasePort,
         isolation: Option<IsolationLevel>,
     ) -> Result<Self, Failure> {
-        let connection = port.acquire().await.map_err(failed)?;
-        if let Some(isolation) = isolation {
-            connection
-                .begin(TxnMode {
-                    access: AccessMode::ReadWrite,
-                    isolation,
-                })
-                .await
-                .map_err(failed)?;
+        let connection = port
+            .login_source()
+            .acquire(isolation.map(|isolation| TxnMode {
+                access: AccessMode::ReadWrite,
+                isolation,
+            }))
+            .await
+            .map_err(failed)?;
+        if isolation.is_some() {
             for tuning in TUNING {
                 connection
                     .execute_count(&Statement::new(tuning, Vec::new()))

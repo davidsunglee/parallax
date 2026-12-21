@@ -10,13 +10,13 @@ use tokio::time::timeout;
 async fn a_lease_whose_session_ended_is_invalidated_as_closed() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let ended = backend(lease.as_ref()).await;
     database.terminate_sessions().await;
     let failure = lease.execute_rows(&statement("select 1", [])).await;
     assert!(failure.is_err());
     assert_eq!(lease.release(), Release::Invalidated(Invalidation::Closed));
-    let replacement = runtime.acquire().await.unwrap();
+    let replacement = runtime.login_source().acquire(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, ended);
 }
 
@@ -24,7 +24,7 @@ async fn a_lease_whose_session_ended_is_invalidated_as_closed() {
 async fn a_lease_with_an_abandoned_statement_is_invalidated_as_suspect() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let suspect = backend(lease.as_ref()).await;
     let abandoned = timeout(
         Duration::from_millis(100),
@@ -33,7 +33,7 @@ async fn a_lease_with_an_abandoned_statement_is_invalidated_as_suspect() {
     .await;
     assert!(abandoned.is_err());
     assert_eq!(lease.release(), Release::Invalidated(Invalidation::Suspect));
-    let replacement = runtime.acquire().await.unwrap();
+    let replacement = runtime.login_source().acquire(None).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, suspect);
 }
 
@@ -43,7 +43,7 @@ async fn a_dropped_lease_takes_the_release_path() {
     let runtime = open(database.endpoint().max_size(1).min_size(0))
         .await
         .unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let abandoned = timeout(
         Duration::from_millis(100),
         lease.execute_rows(&statement("select pg_sleep(30)", [])),
@@ -63,7 +63,7 @@ async fn a_lease_released_off_the_runtime_still_stops_its_abandoned_statement() 
     let runtime = open(database.endpoint().max_size(1).min_size(0))
         .await
         .unwrap();
-    let lease = runtime.acquire().await.unwrap();
+    let lease = runtime.login_source().acquire(None).await.unwrap();
     let abandoned = timeout(
         Duration::from_millis(100),
         lease.execute_rows(&statement("select pg_sleep(30)", [])),

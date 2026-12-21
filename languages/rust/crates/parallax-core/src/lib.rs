@@ -13,6 +13,7 @@ mod document_codec;
 mod edit;
 mod error;
 mod execution;
+mod execution_authority;
 mod facets;
 mod formation;
 mod formation_profile;
@@ -52,9 +53,10 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
-    AdoptedSelection, Clock, ModelSelection, Runtime, ServingModel, TransactionError, TxnAttempt,
-    TxnOptions,
+    AdoptedSelection, Clock, LeasedConnection, ModelSelection, OperationRouting, Runtime,
+    ServingModel, TransactionError, TxnAttempt, TxnOptions,
 };
+pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
@@ -101,9 +103,9 @@ pub use model::{
 };
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionReason, Bind, CellError, ConfigurationError,
-    DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, NativeCell, PortConnection,
-    PortError, PortFuture, Release, ResultSet, ResultSetRow, StartupError, StartupPhase, Statement,
-    TaskId, TransactionEnd, TxnMode,
+    ConnectionSource, DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, NativeCell,
+    PortConnection, PortError, PortFuture, Release, ResultSet, ResultSetRow, StartupError,
+    StartupPhase, Statement, TaskId, TransactionEnd, TxnMode,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

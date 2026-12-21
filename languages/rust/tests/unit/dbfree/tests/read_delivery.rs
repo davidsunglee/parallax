@@ -6,18 +6,18 @@ use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use parallax_core::{
-    AttributeDeclaration, Bind, Binding, Cardinality, CellError, DatabaseAdapter, DatabasePort,
-    Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, ErrorKind,
-    FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType, ObjectLocation,
-    ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan,
-    RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime, ServingModel,
-    Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd, TreePositionEntries,
-    TxnMode, Value, form_model,
+    AttributeDeclaration, Bind, Binding, Cardinality, CellError, ConnectionSource, DatabaseAdapter,
+    DatabasePort, Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error,
+    ErrorKind, FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType,
+    ObjectLocation, ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration,
+    ReadPlan, RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime,
+    ServingModel, Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd,
+    TreePositionEntries, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -201,10 +201,6 @@ impl Scripted {
 }
 
 impl PortConnection for Scripted {
-    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
-        unreachable!("a read begins no transaction")
-    }
-
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         let first = {
             let mut presented = self.presented.lock().unwrap();
@@ -288,7 +284,11 @@ impl DatabasePort for Unconnected {
         &Dialect::POSTGRES
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
+    fn login_identity(&self) -> Arc<str> {
+        unreachable!("no scope runs these reads")
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
         unreachable!("each test hands its read a scripted connection")
     }
 

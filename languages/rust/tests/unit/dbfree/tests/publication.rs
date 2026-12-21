@@ -11,10 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, DatabaseAdapter,
-    DatabasePort, Dialect, EntityDeclaration, EntityIdentity, ErrorKind, Location, ModelSelection,
-    NeutralType, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, Runtime,
-    ServingModel, TaskId, form_model,
+    AttributeDeclaration, Binding, ConnectionSource, DatabaseAdapter, DatabasePort, Dialect,
+    EntityDeclaration, EntityIdentity, ErrorKind, Location, ModelSelection, NeutralType,
+    PortConnection, PortFuture, PrimaryKeyGeneration, Runtime, ServingModel, TaskId, form_model,
 };
 
 /// An adapter whose port opens and leases nothing.
@@ -35,17 +34,16 @@ impl DatabasePort for Idle {
         &Dialect::POSTGRES
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        Box::pin(async {
-            Err(PortError::Acquisition(AcquisitionError::new(
-                AcquisitionReason::Closed,
-                None,
-            )))
-        })
+    fn login_identity(&self) -> Arc<str> {
+        unreachable!("publishing runs no work")
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        unreachable!("publishing runs no work")
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        self.acquire()
+        unreachable!("publishing allocates no key")
     }
 
     fn current_task(&self) -> Option<TaskId> {

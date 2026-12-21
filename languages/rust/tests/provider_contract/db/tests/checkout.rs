@@ -10,10 +10,10 @@ use tokio::time::{sleep, timeout};
 async fn a_returned_connection_serves_the_next_lease() {
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
-    let first = runtime.acquire().await.unwrap();
+    let first = runtime.login_source().acquire(None).await.unwrap();
     let session = backend(first.as_ref()).await;
     assert_eq!(first.release(), Release::Returned);
-    let second = runtime.acquire().await.unwrap();
+    let second = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(backend(second.as_ref()).await, session);
 }
 
@@ -21,11 +21,11 @@ async fn a_returned_connection_serves_the_next_lease() {
 async fn a_caller_beyond_capacity_waits_for_a_returned_lease() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(2)).await.unwrap();
-    let first = runtime.acquire().await.unwrap();
-    let second = runtime.acquire().await.unwrap();
+    let first = runtime.login_source().acquire(None).await.unwrap();
+    let second = runtime.login_source().acquire(None).await.unwrap();
     let held = backend(first.as_ref()).await;
     let waiting = async {
-        let third = runtime.acquire().await.unwrap();
+        let third = runtime.login_source().acquire(None).await.unwrap();
         backend(third.as_ref()).await
     };
     let returning = async {
@@ -43,8 +43,8 @@ async fn a_caller_that_waits_past_its_budget_times_out() {
     let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
         .await
         .unwrap();
-    let _held = runtime.acquire().await.unwrap();
-    let refused = runtime.acquire().await.err();
+    let _held = runtime.login_source().acquire(None).await.unwrap();
+    let refused = runtime.login_source().acquire(None).await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::Timeout)
@@ -61,11 +61,12 @@ async fn a_full_queue_refuses_another_waiter_at_once() {
     let runtime = open(database.endpoint().max_size(1).max_waiting(1))
         .await
         .unwrap();
-    let _held = runtime.acquire().await.unwrap();
-    let queued = runtime.acquire();
+    let _held = runtime.login_source().acquire(None).await.unwrap();
+    let source = runtime.login_source();
+    let queued = source.acquire(None);
     let refused = async {
         sleep(Duration::from_millis(100)).await;
-        timeout(Duration::from_secs(1), runtime.acquire()).await
+        timeout(Duration::from_secs(1), runtime.login_source().acquire(None)).await
     };
     tokio::select! {
         _ = queued => panic!("the queued caller acquired a held connection"),
@@ -82,8 +83,8 @@ async fn a_queue_of_zero_refuses_to_wait() {
     let runtime = open(database.endpoint().max_size(1).max_waiting(0))
         .await
         .unwrap();
-    let _held = runtime.acquire().await.unwrap();
-    let refused = timeout(Duration::from_secs(1), runtime.acquire()).await;
+    let _held = runtime.login_source().acquire(None).await.unwrap();
+    let refused = timeout(Duration::from_secs(1), runtime.login_source().acquire(None)).await;
     assert_eq!(
         refused
             .ok()
@@ -100,7 +101,7 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
     let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
         .await
         .unwrap();
-    let held = runtime.acquire().await.unwrap();
+    let held = runtime.login_source().acquire(None).await.unwrap();
     let session = backend(held.as_ref()).await;
     let returning = async {
         sleep(Duration::from_millis(100)).await;
@@ -110,12 +111,13 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
         std::thread::sleep(Duration::from_millis(400));
         released
     };
-    let (late, released) = tokio::join!(runtime.acquire(), returning);
+    let source = runtime.login_source();
+    let (late, released) = tokio::join!(source.acquire(None), returning);
     assert_eq!(
         (late.err().as_ref().and_then(acquisition_reason), released),
         (Some(AcquisitionReason::Timeout), Release::Returned)
     );
-    let next = runtime.acquire().await.unwrap();
+    let next = runtime.login_source().acquire(None).await.unwrap();
     assert_eq!(backend(next.as_ref()).await, session);
 }
 
@@ -123,9 +125,9 @@ async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
 async fn a_closed_runtime_refuses_acquisition_and_closes_its_sessions() {
     let database = database().await;
     let runtime = open(database.endpoint().min_size(2)).await.unwrap();
-    let held = runtime.acquire().await.unwrap();
+    let held = runtime.login_source().acquire(None).await.unwrap();
     runtime.close();
-    let refused = runtime.acquire().await.err();
+    let refused = runtime.login_source().acquire(None).await.err();
     assert_eq!(
         (
             refused.as_ref().and_then(acquisition_reason),
@@ -150,11 +152,12 @@ async fn a_closed_runtime_reports_closure_rather_than_a_full_queue() {
     let runtime = open(database.endpoint().max_size(1).max_waiting(0))
         .await
         .unwrap();
-    let _held = runtime.acquire().await.unwrap();
+    let _held = runtime.login_source().acquire(None).await.unwrap();
     runtime.close();
     assert_eq!(
         runtime
-            .acquire()
+            .login_source()
+            .acquire(None)
             .await
             .err()
             .as_ref()
@@ -167,12 +170,13 @@ async fn a_closed_runtime_reports_closure_rather_than_a_full_queue() {
 async fn a_caller_waiting_when_the_runtime_closes_is_refused_as_closed() {
     let database = database().await;
     let runtime = open(database.endpoint().max_size(1)).await.unwrap();
-    let _held = runtime.acquire().await.unwrap();
+    let _held = runtime.login_source().acquire(None).await.unwrap();
     let closing = async {
         sleep(Duration::from_millis(100)).await;
         runtime.close();
     };
-    let (refused, ()) = tokio::join!(runtime.acquire(), closing);
+    let source = runtime.login_source();
+    let (refused, ()) = tokio::join!(source.acquire(None), closing);
     assert_eq!(
         refused.err().as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::Closed)
@@ -185,10 +189,11 @@ async fn two_runtimes_over_one_endpoint_keep_separate_pools() {
     let endpoint = database.endpoint().max_size(1).min_size(0);
     let first = open(endpoint.clone()).await.unwrap();
     let second = open(endpoint).await.unwrap();
-    let from_first = first.acquire().await.unwrap();
-    let from_second = second.acquire().await.unwrap();
+    let from_first = first.login_source().acquire(None).await.unwrap();
+    let from_second = second.login_source().acquire(None).await.unwrap();
     first.close();
-    let still_served = second.acquire();
+    let source = second.login_source();
+    let still_served = source.acquire(None);
     drop(from_second);
     let still_served = still_served.await.unwrap();
     assert_ne!(
@@ -204,12 +209,13 @@ async fn a_connection_made_while_the_runtime_closes_is_not_leased() {
     let runtime = open(database.endpoint_with(source).min_size(0))
         .await
         .unwrap();
-    let held = runtime.acquire().await.unwrap();
+    let held = runtime.login_source().acquire(None).await.unwrap();
     let closing = async {
         sleep(Duration::from_millis(100)).await;
         runtime.close();
     };
-    let (refused, ()) = tokio::join!(runtime.acquire(), closing);
+    let source = runtime.login_source();
+    let (refused, ()) = tokio::join!(source.acquire(None), closing);
     assert_eq!(
         refused.err().as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::Closed)

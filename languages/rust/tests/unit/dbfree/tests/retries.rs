@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
-    DatabaseAdapter, DatabaseError, DatabasePort, Dialect, Edition, EntityDeclaration,
-    EntityIdentity, Error, ErrorKind, Location, ModelSelection, NativeFailure, NeutralType,
-    ObjectQuery, PortConnection, PortError, PortFuture, Predicate, PrimaryKeyGeneration, ReadPlan,
-    Release, ResultSet, RetryPolicy, Runtime, ServingModel, Statement, TaskId, TransactionEnd,
-    TransactionError, TxnAttempt, TxnMode, TxnOptions, form_model,
+    ConnectionSource, DatabaseAdapter, DatabaseError, DatabasePort, Dialect, Edition,
+    EntityDeclaration, EntityIdentity, Error, ErrorKind, Location, ModelSelection, NativeFailure,
+    NeutralType, ObjectQuery, PortConnection, PortError, PortFuture, Predicate,
+    PrimaryKeyGeneration, ReadPlan, Release, ResultSet, RetryPolicy, Runtime, ServingModel,
+    Statement, TaskId, TransactionEnd, TransactionError, TxnAttempt, TxnMode, TxnOptions,
+    form_model,
 };
 
 /// A failure a scripted step answers with.
@@ -96,15 +97,12 @@ impl DatabasePort for ScriptedPort {
         &Dialect::POSTGRES
     }
 
-    fn acquire(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        self.0.note("acquire");
-        let acquired = match Script::next(&self.0.acquire) {
-            Some(fault) => Err(fault.port_error()),
-            None => {
-                Ok(Box::new(ScriptedConnection(Arc::clone(&self.0))) as Box<dyn PortConnection>)
-            }
-        };
-        Box::pin(async move { acquired })
+    fn login_identity(&self) -> Arc<str> {
+        "scripted".into()
+    }
+
+    fn login_source(&self) -> Arc<dyn ConnectionSource> {
+        Arc::new(ScriptedSource(Arc::clone(&self.0)))
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
@@ -130,6 +128,31 @@ impl DatabasePort for ScriptedPort {
     }
 
     fn close(&self) {}
+}
+
+struct ScriptedSource(Arc<Script>);
+
+impl ScriptedSource {
+    fn acquired(&self, transaction: Option<TxnMode>) -> Result<Box<dyn PortConnection>, PortError> {
+        self.0.note("acquire");
+        if let Some(fault) = Script::next(&self.0.acquire) {
+            return Err(fault.port_error());
+        }
+        if transaction.is_some() {
+            self.0.note("begin");
+            if let Some(fault) = Script::next(&self.0.begin).flatten() {
+                return Err(fault.port_error());
+            }
+        }
+        Ok(Box::new(ScriptedConnection(Arc::clone(&self.0))))
+    }
+}
+
+impl ConnectionSource for ScriptedSource {
+    fn acquire(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        let acquired = self.acquired(transaction);
+        Box::pin(async move { acquired })
+    }
 }
 
 /// A wait in progress, which notes being dropped before it completes.
@@ -172,14 +195,6 @@ async fn yielded() {
 struct ScriptedConnection(Arc<Script>);
 
 impl PortConnection for ScriptedConnection {
-    fn begin(&self, _: TxnMode) -> PortFuture<'_, ()> {
-        self.0.note("begin");
-        let begun = Script::next(&self.0.begin)
-            .flatten()
-            .map_or(Ok(()), |fault| Err(fault.port_error()));
-        Box::pin(async move { begun })
-    }
-
     fn execute_rows<'a>(&'a self, _: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         self.0.note("read");
         let fault = Script::next(&self.0.rows).unwrap_or(Fault::Sqlstate("XX000"));
@@ -262,10 +277,15 @@ fn committing(
     options: &TxnOptions,
 ) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.run_txn(access, options, |attempt: TxnAttempt<()>| {
-        runs.fetch_add(1, Ordering::SeqCst);
-        async move { (attempt, Ok::<_, Error>(())) }
-    }));
+    let outcome = run(runtime.run_txn(
+        &runtime.database_login_authority(),
+        access,
+        options,
+        |attempt: TxnAttempt<()>| {
+            runs.fetch_add(1, Ordering::SeqCst);
+            async move { (attempt, Ok::<_, Error>(())) }
+        },
+    ));
     (runs.into_inner(), outcome)
 }
 
@@ -289,6 +309,14 @@ fn operations_on_one_selection_share_the_statements_the_root_renders_for_it() {
     assert_eq!(first.selection().edition(), first.edition());
     assert!(format!("{first:?}").contains(r#"AdoptedSelection { edition: Edition("scripted")"#));
     assert!(format!("{runtime:?}").contains(r#"serving: Edition("scripted")"#));
+}
+
+#[test]
+fn capturing_the_login_s_authority_acquires_nothing() {
+    let script = Arc::new(Script::default());
+    let authority = runtime(&script).database_login_authority();
+    assert_eq!(authority.actor().to_string(), "db-login:scripted");
+    assert_eq!(script.log(), [""; 0]);
 }
 
 #[test]
@@ -406,6 +434,7 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
     let runs = AtomicUsize::new(0);
     let (runtime, plan) = (&runtime, &plan);
     let outcome = run(runtime.run_txn(
+        &runtime.database_login_authority(),
         AccessMode::ReadOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| {
@@ -469,6 +498,7 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
     let runs = AtomicUsize::new(0);
     let (runtime, plan) = (&runtime, &plan);
     let outcome = run(runtime.run_txn(
+        &runtime.database_login_authority(),
         AccessMode::ReadWrite,
         &retrying(3),
         |attempt: TxnAttempt<()>| {
@@ -527,6 +557,7 @@ fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() 
     let editions = Mutex::new(Vec::new());
     let (runtime, plan) = (&runtime, &plan);
     let outcome = run(runtime.run_txn(
+        &runtime.database_login_authority(),
         AccessMode::ReadOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| async {
@@ -567,10 +598,14 @@ fn dropping_a_transaction_while_it_waits_abandons_nothing_and_runs_nothing_again
     let options = retrying(3);
     let runs = AtomicUsize::new(0);
     {
-        let mut transaction = pin!(runtime.run_txn(AccessMode::ReadWrite, &options, |attempt| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            async move { (attempt, Ok::<_, Error>(())) }
-        }));
+        let authority = runtime.database_login_authority();
+        let mut transaction =
+            pin!(
+                runtime.run_txn(&authority, AccessMode::ReadWrite, &options, |attempt| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    async move { (attempt, Ok::<_, Error>(())) }
+                })
+            );
         let mut context = Context::from_waker(Waker::noop());
         while !script.log().contains(&"wait".to_owned()) {
             assert!(transaction.as_mut().poll(&mut context).is_pending());

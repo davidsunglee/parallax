@@ -56,7 +56,12 @@ async fn a_minimum_of_zero_and_a_queue_of_zero_are_accepted() {
     let runtime = open(database.endpoint().min_size(0).max_waiting(0))
         .await
         .unwrap();
-    runtime.acquire().await.unwrap().release();
+    runtime
+        .login_source()
+        .acquire(None)
+        .await
+        .unwrap()
+        .release();
 }
 
 #[tokio::test(flavor = "multi_thread")]
