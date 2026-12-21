@@ -37,8 +37,8 @@ let database = Database::connect(adapter, model, binding).await?;
   outage: the acquisition fails with the code `connection-unavailable`,
   `ReaderPreferred` does not move to the writer, and a deferred reader still
   fails the request. Where none of a connection string's addresses serves, a
-  certificate or host name refused at one of them still decides this, though
-  the others are out of reach.
+  server that declined TLS or was not verified at one of them still decides
+  this, though the others are out of reach.
 - The pool stays private. Set `max_size`, `min_size`, `max_waiting`,
   `max_lifetime` and `idle_timeout` on the endpoint, `acquire_timeout` on
   the adapter builder. That one budget bounds an acquisition's wait,

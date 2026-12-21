@@ -13,7 +13,8 @@ use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, InvalidDnsNameError};
 use rustls::{ClientConfig, RootCertStore};
-use tokio_postgres::config::SslMode;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_postgres::config::{SslMode, SslNegotiation};
 use tokio_postgres::tls::{MakeTlsConnect, TlsConnect};
 use tokio_postgres::{Client, Config, NoTls, Socket};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -21,6 +22,11 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 /// Postgres's own name in TLS. A server refuses a connection that opens with
 /// TLS and does not state it.
 const PROTOCOL: &[u8] = b"postgresql";
+
+/// The message that asks a server for TLS: its length, then its code.
+const TLS_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+/// The server's one-byte agreement to it.
+const TLS_AGREED: [u8; 1] = *b"S";
 
 /// The root certificates an endpoint verifies its server by, read once and
 /// shared by every clone.
@@ -77,9 +83,24 @@ fn verifying(roots: RootCertStore) -> ClientConfig {
 /// on to its next address and reports only what the last one met.
 pub(crate) type OnRefusal<'d> = &'d (dyn Fn(&io::Error) + Send + Sync);
 
-/// `tls`, reporting each server it refuses.
+/// Why no handshake began with a server that was reached.
+#[derive(Debug)]
+struct NoHandshake(&'static str);
+
+impl fmt::Display for NoHandshake {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for NoHandshake {}
+
+/// `tls`, reporting each server it refuses. It asks the server for TLS itself
+/// where `negotiation` says to: the driver, asking, would call no connector for
+/// a server that declines.
 struct Reporting<'d, T> {
     tls: T,
+    negotiation: SslNegotiation,
     on_refusal: OnRefusal<'d>,
 }
 
@@ -89,12 +110,22 @@ type Encrypted = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream;
 impl<'d> MakeTlsConnect<Socket> for Reporting<'d, MakeRustlsConnect> {
     type Stream = Encrypted;
     type TlsConnect = Reporting<'d, Handshake>;
-    type Error = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Error;
+    type Error = io::Error;
 
-    fn make_tls_connect(&mut self, host: &str) -> Result<Self::TlsConnect, Self::Error> {
-        let on_refusal = self.on_refusal;
-        MakeTlsConnect::<Socket>::make_tls_connect(&mut self.tls, host)
-            .map(|tls| Reporting { tls, on_refusal })
+    /// Refuses a server without a host name here, where the driver would
+    /// refuse it without calling [`TlsConnect::connect`].
+    fn make_tls_connect(&mut self, host: &str) -> io::Result<Self::TlsConnect> {
+        if host.is_empty() {
+            let unnamed = io::Error::other(NoHandshake("no host name to verify the server by"));
+            (self.on_refusal)(&unnamed);
+            return Err(unnamed);
+        }
+        let Ok(tls) = MakeTlsConnect::<Socket>::make_tls_connect(&mut self.tls, host);
+        Ok(Reporting {
+            tls,
+            negotiation: self.negotiation,
+            on_refusal: self.on_refusal,
+        })
     }
 }
 
@@ -104,15 +135,36 @@ impl<'d> TlsConnect<Socket> for Reporting<'d, Handshake> {
     type Future = Pin<Box<dyn Future<Output = io::Result<Encrypted>> + Send + 'd>>;
 
     fn connect(self, socket: Socket) -> Self::Future {
-        let handshake = self.tls.connect(socket);
         Box::pin(async move {
-            handshake.await.inspect_err(|error| {
+            let encrypted = encrypt(self.tls, self.negotiation, socket).await;
+            encrypted.inspect_err(|error| {
                 if is_refusal(error) {
                     (self.on_refusal)(error);
                 }
             })
         })
     }
+}
+
+async fn encrypt(
+    tls: Handshake,
+    negotiation: SslNegotiation,
+    mut socket: Socket,
+) -> io::Result<Encrypted> {
+    if negotiation == SslNegotiation::Postgres {
+        request_tls(&mut socket).await?;
+    }
+    tls.connect(socket).await
+}
+
+/// Asks the server behind `socket` for TLS, leaving the handshake to follow.
+async fn request_tls(socket: &mut Socket) -> io::Result<()> {
+    socket.write_all(&TLS_REQUEST).await?;
+    let mut answer = [0; 1];
+    socket.read_exact(&mut answer).await?;
+    (answer == TLS_AGREED)
+        .then_some(())
+        .ok_or_else(|| io::Error::other(NoHandshake("server does not support TLS")))
 }
 
 /// The driver's half of a connection, which owns the socket and carries the
@@ -123,6 +175,8 @@ pub(crate) type Socketed = Pin<Box<dyn Future<Output = Result<(), tokio_postgres
 pub(crate) struct Transport {
     config: Config,
     trusted: Option<RootCertificates>,
+    /// How TLS begins, which the driver leaves to [`Reporting`].
+    negotiation: SslNegotiation,
 }
 
 impl Transport {
@@ -147,8 +201,26 @@ impl Transport {
                 "TLS needs the endpoint's root_certificates, which verify its server",
             )),
         }?;
-        config.ssl_mode(mode);
-        Ok(Self { config, trusted })
+        let negotiation = config.get_ssl_negotiation();
+        config
+            .ssl_mode(mode)
+            .ssl_negotiation(SslNegotiation::Direct);
+        Ok(Self {
+            config,
+            trusted,
+            negotiation,
+        })
+    }
+
+    /// The TLS of an endpoint that has root certificates.
+    fn tls<'d>(&self, on_refusal: OnRefusal<'d>) -> Option<Reporting<'d, MakeRustlsConnect>> {
+        self.trusted
+            .as_ref()
+            .map(|RootCertificates(tls)| Reporting {
+                tls: tls.clone(),
+                negotiation: self.negotiation,
+                on_refusal,
+            })
     }
 
     /// One new connection, authenticating with `password` where there is one,
@@ -162,16 +234,12 @@ impl Transport {
         if let Some(password) = password {
             config.password(password.expose());
         }
-        match &self.trusted {
+        match self.tls(on_refusal) {
             None => {
                 let (client, connection) = config.connect(NoTls).await?;
                 Ok((client, Box::pin(connection)))
             }
-            Some(RootCertificates(tls)) => {
-                let tls = Reporting {
-                    tls: tls.clone(),
-                    on_refusal,
-                };
+            Some(tls) => {
                 let (client, connection) = config.connect(tls).await?;
                 Ok((client, Box::pin(connection)))
             }
@@ -182,20 +250,20 @@ impl Transport {
     /// that is as verified as the client's and needs no credential.
     pub(crate) fn cancel(&self, client: &Client) -> impl Future<Output = ()> + Send + use<> {
         let token = client.cancel_token();
-        let trusted = self.trusted.clone();
+        let tls = self.tls(&|_| {});
         async move {
-            let asked = match trusted {
+            let asked = match tls {
                 None => token.cancel_query(NoTls).await,
-                Some(RootCertificates(tls)) => token.cancel_query(tls).await,
+                Some(tls) => token.cancel_query(tls).await,
             };
             drop(asked);
         }
     }
 }
 
-/// Whether `error` is TLS refusing a server that answered: one whose
-/// certificate or name was not verified, or that broke off the handshake. The
-/// driver reports it as it does a socket's failure.
+/// Whether `error` is TLS refusing a server that answered: one that declined
+/// TLS, whose certificate or name was not verified, or that broke off the
+/// handshake. The driver reports it as it does a socket's failure.
 pub(crate) fn refused_by_tls(error: &tokio_postgres::Error) -> bool {
     error
         .source()
@@ -204,7 +272,9 @@ pub(crate) fn refused_by_tls(error: &tokio_postgres::Error) -> bool {
 }
 
 fn is_refusal(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|cause| cause.is::<rustls::Error>() || cause.is::<InvalidDnsNameError>())
+    error.get_ref().is_some_and(|cause| {
+        cause.is::<rustls::Error>()
+            || cause.is::<InvalidDnsNameError>()
+            || cause.is::<NoHandshake>()
+    })
 }
