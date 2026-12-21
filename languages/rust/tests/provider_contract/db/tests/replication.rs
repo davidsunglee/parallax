@@ -3,6 +3,10 @@
 
 mod common;
 
+use std::future::ready;
+use std::mem;
+use std::time::Duration;
+
 use common::{column, lease_on, only, open_routes, statement};
 use parallax_core::{
     AccessMode, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel, NeutralType,
@@ -12,6 +16,7 @@ use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, TENANT_ROLE, provisioner,
 };
 use parallax_postgres::PostgresRole;
+use tokio::time::timeout;
 
 const POLICIES: [ReadPolicy; 3] = [
     ReadPolicy::WriterOnly,
@@ -155,4 +160,40 @@ async fn a_commit_shows_on_the_reader_only_once_the_standby_replays_it() {
             assert_eq!(entries(source.as_ref(), policy).await, after, "{policy:?}");
         }
     }
+}
+
+/// Commits rows 2 to 4 on the primary, each once the standby has applied it.
+async fn commit_through_the_standby(pair: &ReplicationPair) {
+    for id in 2..=4 {
+        let insert = format!("insert into entry values ({id})");
+        timeout(Duration::from_secs(10), pair.primary().query(&insert))
+            .await
+            .expect("the standby applies the commit");
+    }
+}
+
+// On one thread, a request the pause left unsent would go out only once the
+// resume that ends it had finished.
+#[tokio::test]
+async fn a_pause_dropped_before_it_takes_hold_leaves_the_standby_replaying() {
+    let pair = pair().await;
+    tokio::select! {
+        biased;
+        _ = pair.pause_replay() => panic!("the standby is asked whether it has paused"),
+        () = ready(()) => {}
+    }
+    commit_through_the_standby(&pair).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pair_given_up_with_its_replay_paused_is_clean_for_the_next_test() {
+    let given_up = pair().await;
+    let database = given_up.primary().application_name(Route::Writer);
+    mem::forget(given_up.pause_replay().await);
+    drop(given_up);
+
+    let pair = pair().await;
+    let left = format!("select count(*) from pg_database where datname = '{database}'");
+    assert_eq!(pair.primary().query(&left).await, [[Some("0".to_owned())]]);
+    commit_through_the_standby(&pair).await;
 }
