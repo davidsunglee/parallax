@@ -1,0 +1,158 @@
+//! The adapter over a primary and a standby in recovery, read off the servers
+//! themselves: where each lease lands, and what a standby refuses.
+
+mod common;
+
+use common::{column, lease_on, only, open_routes, statement};
+use parallax_core::{
+    AccessMode, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel, NeutralType,
+    PortConnection, PortError, ReadPolicy, Route, TransactionEnd, TxnMode, Value,
+};
+use parallax_fixture_db::{
+    APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, TENANT_ROLE, provisioner,
+};
+use parallax_postgres::PostgresRole;
+
+const POLICIES: [ReadPolicy; 3] = [
+    ReadPolicy::WriterOnly,
+    ReadPolicy::ReaderOnly,
+    ReadPolicy::ReaderPreferred,
+];
+
+/// A pair whose database holds a table `entry` with one row, which every role
+/// may read and write.
+async fn pair() -> ReplicationPair {
+    let pair = provisioner().replicate(&PINNED_POSTGRES).await;
+    pair.primary()
+        .query("create table entry (id bigint primary key); insert into entry values (1)")
+        .await;
+    for role in [DEFAULT_ROLE, TENANT_ROLE] {
+        pair.primary().grant_tables("public", role).await;
+    }
+    pair
+}
+
+/// A runtime that writes to the primary, waiting for no standby, and reads
+/// from the standby.
+async fn open_pair(pair: &ReplicationPair) -> Box<dyn DatabasePort> {
+    open_routes(pair.unwaiting_endpoint(), pair.standby_endpoint())
+        .await
+        .unwrap()
+}
+
+/// Whether `lease`'s server is in recovery, then the login and the role its
+/// session runs as.
+async fn server(lease: &dyn PortConnection) -> [Value; 3] {
+    let identity =
+        "select pg_is_in_recovery(), cast(session_user as text), cast(current_user as text)";
+    let rows = lease.execute_rows(&statement(identity, [])).await.unwrap();
+    let row = rows.row(0);
+    [
+        row.value(0, NeutralType::Boolean).unwrap(),
+        row.value(1, NeutralType::String).unwrap(),
+        row.value(2, NeutralType::String).unwrap(),
+    ]
+}
+
+/// The entries a lease of `policy` sees.
+async fn entries(source: &dyn ConnectionSource, policy: ReadPolicy) -> Vec<Value> {
+    let lease = source.acquire(policy, None).await.unwrap().connection;
+    let sql = "select id from entry order by id";
+    column(lease.as_ref(), sql, [], NeutralType::Int64)
+        .await
+        .unwrap()
+}
+
+fn native_code(error: &PortError) -> Option<&str> {
+    match error {
+        PortError::Database(error) => DatabaseError::native_code(error),
+        other => panic!("the server refuses, not {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_policy_s_lease_lands_on_its_own_server_under_the_writer_s_login() {
+    let pair = pair().await;
+    let runtime = open_pair(&pair).await;
+    let role = PostgresRole::new(TENANT_ROLE).unwrap();
+    let principal = runtime.principal_source(role.into()).unwrap();
+    for (source, role) in [
+        (runtime.login_source(), DEFAULT_ROLE),
+        (principal, TENANT_ROLE),
+    ] {
+        for policy in POLICIES {
+            let leased = source.acquire(policy, None).await.unwrap();
+            assert_eq!(
+                server(leased.connection.as_ref()).await,
+                [
+                    Value::Boolean(policy != ReadPolicy::WriterOnly),
+                    Value::from(APPLICATION_LOGIN),
+                    Value::from(role),
+                ],
+                "{policy:?} as {role}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_standby_itself_refuses_a_write_and_each_level_the_reader_does_not_declare() {
+    let pair = pair().await;
+    let runtime = open_pair(&pair).await;
+    let lease = lease_on(runtime.as_ref(), Route::Reader).await.unwrap();
+    let written = lease
+        .execute_count(&statement("insert into entry values (2)", []))
+        .await;
+    assert_eq!(native_code(&written.unwrap_err()), Some("25006"));
+
+    let declared = runtime.declared_routes().reader.unwrap();
+    for isolation in [
+        IsolationLevel::ReadCommitted,
+        IsolationLevel::RepeatableRead,
+        IsolationLevel::Serializable,
+    ] {
+        let mode = TxnMode {
+            access: AccessMode::ReadOnly,
+            isolation,
+        };
+        let begun = runtime
+            .login_source()
+            .acquire(only(Route::Reader), Some(mode))
+            .await;
+        if declared.read_only_isolation.contains(&isolation) {
+            let ended = begun.unwrap().connection.finish(TransactionEnd::Commit);
+            ended.await.unwrap().await;
+        } else {
+            let refused = begun.err().unwrap();
+            assert_eq!(native_code(&refused.failure.error), Some("0A000"));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_shows_on_the_reader_only_once_the_standby_replays_it() {
+    let pair = pair().await;
+    let runtime = open_pair(&pair).await;
+    let role = PostgresRole::new(TENANT_ROLE).unwrap();
+    let sources = [
+        runtime.login_source(),
+        runtime.principal_source(role.into()).unwrap(),
+    ];
+    let (before, after) = (vec![Value::Int64(1)], [1, 2].map(Value::Int64).to_vec());
+
+    let paused = pair.pause_replay().await;
+    let writer = lease_on(runtime.as_ref(), Route::Writer).await.unwrap();
+    let insert = statement("insert into entry values (2)", []);
+    assert_eq!(writer.execute_count(&insert).await.unwrap(), 1);
+    for source in &sources {
+        for (policy, seen) in POLICIES.into_iter().zip([&after, &before, &before]) {
+            assert_eq!(&entries(source.as_ref(), policy).await, seen, "{policy:?}");
+        }
+    }
+    paused.resume().await;
+    for source in &sources {
+        for policy in POLICIES {
+            assert_eq!(entries(source.as_ref(), policy).await, after, "{policy:?}");
+        }
+    }
+}

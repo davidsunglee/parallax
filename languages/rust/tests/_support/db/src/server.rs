@@ -1,12 +1,13 @@
-//! Finding or starting the shared server. One container serves every test
-//! process and every worktree on the host: its address is kept in a file
-//! under the system's temporary directory, and a lock beside it lets one
-//! process at a time start it.
+//! Finding or starting the servers that every test process and every worktree
+//! on the host share: their addresses are kept in a file under the system's
+//! temporary directory, and a lock beside it lets one process at a time start
+//! them.
 
 use std::fs::{self, File};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
 
 use tokio::sync::OnceCell;
@@ -103,67 +104,108 @@ async fn answers(address: SocketAddr, login: &str) -> bool {
     )
 }
 
-/// The address `file` records, while a server fully set up answers there. The
-/// application login is the last thing set up, so a server started by a
-/// checkout that creates none is set up again before it is used.
-async fn recorded(file: &Path) -> Option<SocketAddr> {
-    let address = fs::read_to_string(file).ok()?.trim().parse().ok()?;
-    answers(address, roles::APPLICATION_LOGIN)
+/// What the host keeps about the servers of one name: the addresses they were
+/// last started at, and the lock their starting is taken in turn under.
+pub(crate) struct HostRecord {
+    addresses: PathBuf,
+    lock: PathBuf,
+}
+
+impl HostRecord {
+    pub(crate) fn of(name: &str) -> Self {
+        let state = std::env::temp_dir().join("parallax-fixture-db");
+        fs::create_dir_all(&state)
+            .unwrap_or_else(|error| failed("the fixture's state directory cannot be made", error));
+        Self {
+            addresses: state.join(format!("{name}.address")),
+            lock: state.join(format!("{name}.lock")),
+        }
+    }
+
+    /// The recorded addresses, while a server fully set up answers at each.
+    /// The application login is the last thing set up, so a server started by
+    /// a checkout that creates none is set up again before it is used.
+    async fn answering<const N: usize>(&self) -> Option<[SocketAddr; N]> {
+        let recorded: Vec<SocketAddr> = fs::read_to_string(&self.addresses)
+            .ok()?
+            .lines()
+            .map(|line| line.trim().parse().ok())
+            .collect::<Option<_>>()?;
+        for address in &recorded {
+            if !answers(*address, roles::APPLICATION_LOGIN).await {
+                return None;
+            }
+        }
+        recorded.try_into().ok()
+    }
+
+    /// The recorded addresses, or those `start` answers, recorded in their
+    /// place. The caller holds the lock.
+    pub(crate) async fn answering_or<const N: usize>(
+        &self,
+        start: impl AsyncFnOnce() -> [SocketAddr; N],
+    ) -> [SocketAddr; N] {
+        if let Some(addresses) = self.answering().await {
+            return addresses;
+        }
+        let addresses = start().await;
+        fs::write(
+            &self.addresses,
+            addresses.map(|address| address.to_string()).join("\n"),
+        )
+        .unwrap_or_else(|error| failed("the server's address cannot be recorded", error));
+        addresses
+    }
+
+    /// The lock, once no other holder on the host has it. Dropping the file
+    /// gives it up.
+    pub(crate) async fn lock(&self) -> File {
+        let path = self.lock.clone();
+        spawn_blocking(move || {
+            let file = File::create(path)
+                .unwrap_or_else(|error| failed("the fixture's lock file cannot be made", error));
+            file.lock()
+                .unwrap_or_else(|error| failed("the fixture's lock cannot be taken", error));
+            file
+        })
         .await
-        .then_some(address)
+        .unwrap_or_else(|error| failed("the fixture's lock was not taken", error))
+    }
 }
 
 async fn find_or_start(server: &TestServer) -> SocketAddr {
     let image = (server.image)();
-    let container = container_name(&image);
-    let state = std::env::temp_dir().join("parallax-fixture-db");
-    fs::create_dir_all(&state)
-        .unwrap_or_else(|error| failed("the fixture's state directory cannot be made", error));
-    let address_file = state.join(format!("{container}.address"));
-    if let Some(address) = recorded(&address_file).await {
+    let name = container_name(&image);
+    let record = HostRecord::of(&name);
+    if let Some([address]) = record.answering().await {
         return address;
     }
-    let lock_file = state.join(format!("{container}.lock"));
-    let lock = spawn_blocking(move || exclusive(&lock_file))
-        .await
-        .unwrap_or_else(|error| failed("the fixture's lock was not taken", error));
-    if let Some(address) = recorded(&address_file).await {
-        return address;
-    }
-    let started = container.clone();
-    let address = spawn_blocking(move || start(&started, &image))
-        .await
-        .unwrap_or_else(|error| failed("the server was not started", error));
-    await_answer(address).await;
-    trust_driver_managed_login(address, container).await;
-    configure(
-        &control(address, MAINTENANCE_DATABASE).await,
-        &roles::setup(),
-    )
-    .await;
-    fs::write(&address_file, address.to_string())
-        .unwrap_or_else(|error| failed("the server's address cannot be recorded", error));
-    drop(lock);
+    let _lock = record.lock().await;
+    let [address] = record
+        .answering_or(async || {
+            let container = Container {
+                name: name.clone(),
+                image,
+                options: Vec::new(),
+                command: ["-c", MAX_CONNECTIONS].map(str::to_owned).to_vec(),
+            };
+            let address = container.started().await;
+            set_up_logins(&control(address, MAINTENANCE_DATABASE).await, &name).await;
+            [address]
+        })
+        .await;
     address
 }
 
 /// A container name for `image`, from its digest, so worktrees that pin the
 /// same image share one server.
-fn container_name(image: &str) -> String {
+pub(crate) fn container_name(image: &str) -> String {
     let digest = image.rsplit(':').next().unwrap_or(image);
     format!("parallax-fixture-db-{}", digest.get(..12).unwrap_or(digest))
 }
 
-fn exclusive(path: &PathBuf) -> File {
-    let file = File::create(path)
-        .unwrap_or_else(|error| failed("the fixture's lock file cannot be made", error));
-    file.lock()
-        .unwrap_or_else(|error| failed("the fixture's lock cannot be taken", error));
-    file
-}
-
 /// `docker`, on the `OrbStack` context on macOS and the default one elsewhere.
-fn docker(arguments: &[&str]) -> Result<String, String> {
+pub(crate) fn docker(arguments: &[&str]) -> Result<String, String> {
     let context: &[&str] = if cfg!(target_os = "macos") {
         &["--context", "orbstack"]
     } else {
@@ -183,7 +225,7 @@ fn docker(arguments: &[&str]) -> Result<String, String> {
         })
 }
 
-fn docker_or_fail(arguments: &[&str]) -> String {
+pub(crate) fn docker_or_fail(arguments: &[&str]) -> String {
     docker(arguments).unwrap_or_else(|error| {
         failed(
             "docker failed (the db class runs on OrbStack's `orbstack` context on macOS)",
@@ -192,60 +234,111 @@ fn docker_or_fail(arguments: &[&str]) -> String {
     })
 }
 
-/// Starts the server's container, or the stopped one of the same name, and
-/// answers the host address its port is published on.
-fn start(container: &str, image: &str) -> SocketAddr {
-    match docker(&["inspect", "--format", "{{.State.Running}}", container]).as_deref() {
-        Ok("true") => {}
-        Ok(_) => {
-            docker_or_fail(&["start", container]);
-        }
-        Err(_) => {
-            let password = format!("POSTGRES_PASSWORD={PASSWORD}");
-            docker_or_fail(&[
-                "run",
-                "--detach",
-                "--name",
-                container,
-                "--env",
-                &password,
-                "--publish",
-                "127.0.0.1::5432",
-                image,
-                "-c",
-                MAX_CONNECTIONS,
-            ]);
-        }
-    }
-    let published = docker_or_fail(&["port", container, "5432/tcp"]);
-    published
-        .lines()
-        .find_map(|line| line.parse().ok())
-        .unwrap_or_else(|| failed("the server's port is not published", published))
+/// One server's container: its name, and what `docker run` takes to make it.
+pub(crate) struct Container {
+    pub(crate) name: String,
+    pub(crate) image: String,
+    pub(crate) options: Vec<String>,
+    pub(crate) command: Vec<String>,
 }
 
-async fn await_answer(address: SocketAddr) {
-    let deadline = Instant::now() + STARTUP_BUDGET;
-    while !answers(address, LOGIN).await {
+impl Container {
+    /// Starts the container, or the stopped one of the same name, and answers
+    /// the host address its server accepts connections at.
+    pub(crate) async fn started(self) -> SocketAddr {
+        let address = spawn_blocking(move || self.start())
+            .await
+            .unwrap_or_else(|error| failed("the server was not started", error));
+        until(
+            "the server accepting connections",
+            STARTUP_BUDGET,
+            async || answers(address, LOGIN).await,
+        )
+        .await;
+        address
+    }
+
+    fn start(&self) -> SocketAddr {
+        let name = self.name.as_str();
+        match docker(&["inspect", "--format", "{{.State.Running}}", name]).as_deref() {
+            Ok("true") => {}
+            Ok(_) => {
+                docker_or_fail(&["start", name]);
+            }
+            Err(_) => {
+                let password = format!("POSTGRES_PASSWORD={PASSWORD}");
+                let fixed = [
+                    "run",
+                    "--detach",
+                    "--name",
+                    name,
+                    "--env",
+                    &password,
+                    "--publish",
+                    "127.0.0.1::5432",
+                ];
+                let arguments: Vec<&str> = fixed
+                    .into_iter()
+                    .chain(self.options.iter().map(String::as_str))
+                    .chain([self.image.as_str()])
+                    .chain(self.command.iter().map(String::as_str))
+                    .collect();
+                docker_or_fail(&arguments);
+            }
+        }
+        let published = docker_or_fail(&["port", name, "5432/tcp"]);
+        published
+            .lines()
+            .find_map(|line| line.parse().ok())
+            .unwrap_or_else(|| failed("the server's port is not published", published))
+    }
+}
+
+/// Waits until `met` holds, failing the test once `within` has passed.
+pub(crate) async fn until(what: &str, within: Duration, mut met: impl AsyncFnMut() -> bool) {
+    let deadline = Instant::now() + within;
+    while !met().await {
         if Instant::now() > deadline {
-            failed("the server did not accept connections", address);
+            failed("a test server's condition never held", what);
         }
-        sleep(Duration::from_millis(250)).await;
+        sleep(Duration::from_millis(50)).await;
     }
 }
 
-/// Adds a login the server trusts from any host, which Driver-Managed
-/// Credentials authenticate as.
-async fn trust_driver_managed_login(address: SocketAddr, container: String) {
-    let control = control(address, MAINTENANCE_DATABASE).await;
+/// Runs `work` to its end from a `Drop`, on a thread and a runtime of its own.
+/// A failure is told as `undone` and fails nothing.
+pub(crate) fn finish_on_drop(undone: &str, work: impl Future<Output = ()> + Send + 'static) {
+    let finished = thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map(|runtime| runtime.block_on(work))
+    })
+    .join();
+    if !matches!(finished, Ok(Ok(()))) {
+        eprintln!("parallax-fixture-db: {undone}");
+    }
+}
+
+/// Gives the server in `container` the logins and roles its test databases
+/// share, over `control`.
+pub(crate) async fn set_up_logins(control: &Client, container: &str) {
     configure(
-        &control,
+        control,
         &format!(
             "do $$ begin create role {DRIVER_MANAGED_LOGIN} login; \
          exception when duplicate_object then null; end $$"
         ),
     )
     .await;
+    let trusted = format!("host all {DRIVER_MANAGED_LOGIN} all trust");
+    admit(control, container, trusted).await;
+    configure(control, &roles::setup()).await;
+}
+
+/// Puts `rule` ahead of the server's other host-based authentication rules,
+/// unless it is among them.
+pub(crate) async fn admit(control: &Client, container: &str, rule: String) {
     let hba_file = control
         .query_one(
             "select setting from pg_settings where name = 'hba_file'",
@@ -254,10 +347,10 @@ async fn trust_driver_managed_login(address: SocketAddr, container: String) {
         .await
         .unwrap_or_else(|error| failed("the server's hba file is unknown", error))
         .get::<_, String>(0);
-    let rule = format!("host all {DRIVER_MANAGED_LOGIN} all trust");
     let script = format!(
         "grep -q '{rule}' \"$1\" || {{ printf '%s\\n' '{rule}' | cat - \"$1\" > /tmp/hba && cat /tmp/hba > \"$1\"; }}"
     );
+    let container = container.to_owned();
     spawn_blocking(move || {
         docker_or_fail(&[
             "exec", "--user", "postgres", &container, "sh", "-c", &script, "sh", &hba_file,
@@ -265,10 +358,10 @@ async fn trust_driver_managed_login(address: SocketAddr, container: String) {
     })
     .await
     .unwrap_or_else(|error| failed("the server's hba file was not changed", error));
-    configure(&control, "select pg_reload_conf()").await;
+    configure(control, "select pg_reload_conf()").await;
 }
 
-async fn configure(control: &Client, sql: &str) {
+pub(crate) async fn configure(control: &Client, sql: &str) {
     control
         .batch_execute(sql)
         .await
