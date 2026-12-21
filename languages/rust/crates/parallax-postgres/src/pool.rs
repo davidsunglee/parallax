@@ -29,6 +29,7 @@ use tokio_postgres::{Client, Config, Connection, NoTls, Socket};
 use crate::DIALECT;
 use crate::codec::{Parameter, Rows, database_error, driver_sql};
 use crate::endpoint::PoolOptions;
+use crate::readiness::ReaderProof;
 
 /// The driver's half of a connection, which owns the socket.
 type Socketed = Connection<Socket, NoTlsStream>;
@@ -280,10 +281,11 @@ impl Pool {
         .await
     }
 
-    /// The first lease of a pool nothing has yet proved, by `deadline`. A pool
-    /// that keeps a minimum open retries a refused connection until then, as
-    /// its upkeep would, and reports the last refusal. One that connects only
-    /// on demand reports the first.
+    /// The first lease of a pool nothing has yet proved, by `deadline`, which
+    /// its every statement must also answer by. A pool that keeps a minimum
+    /// open retries a refused connection until then, as its upkeep would, and
+    /// reports the last refusal. One that connects only on demand reports the
+    /// first.
     pub(crate) async fn acquire_first(
         self: &Arc<Self>,
         deadline: Instant,
@@ -293,7 +295,7 @@ impl Pool {
             if Instant::now() >= deadline {
                 return Err(self.expired().into());
             }
-            match self.acquire(deadline).await {
+            match self.acquire_until(deadline).await {
                 Err(failure) if self.options.min_size > 0 && refused(&failure.error) => {}
                 acquired => return acquired,
             }
@@ -353,18 +355,21 @@ impl Pool {
             .cloned())
     }
 
-    /// A lease set up by `deadline`, which bounds no statement after: under
+    /// A lease set up by `deadline`, which bounds no statement after: having
+    /// run the `proof` its reader still owes where there is one, then under
     /// the role `set_role` takes where it is given, then inside a transaction
     /// in `transaction`'s mode where one is asked for. A role or a transaction
     /// that took effect too late is disposed of with its connection.
     pub(crate) async fn acquire_set_up(
         self: &Arc<Self>,
         deadline: Instant,
+        proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
         transaction: Option<TxnMode>,
     ) -> Result<Lease, RouteFailure> {
         let mut lease = self.acquire_until(deadline).await?;
-        match lease.set_up(deadline, set_role, transaction).await {
+        let set_up = lease.set_up(deadline, proof, set_role, transaction);
+        match set_up.await {
             Ok(()) => {
                 lease.deadline = None;
                 Ok(lease)
@@ -748,7 +753,8 @@ impl Drop for Checkout {
 enum SessionRole {
     /// The one it connected with.
     Login,
-    /// Either, because the server has not confirmed the principal's.
+    /// One nothing may reuse the session under: the server has not confirmed
+    /// the principal's, or a proof has not confirmed the login.
     Unconfirmed,
     /// The principal's, which releasing the lease resets.
     Principal,
@@ -953,24 +959,34 @@ impl Lease {
         running.answered(outcome)
     }
 
-    /// Puts the session under the role `set_role` takes, where it is given,
-    /// then inside a transaction in `transaction`'s mode, where one is asked
-    /// for, refusing one whose pool closed or whose `deadline` passed
-    /// meanwhile. The failure states no release, since the lease still holds
-    /// its connection.
+    /// Runs the `proof` the reader owes, unless another connection settled it
+    /// while this one was awaited, then puts the session under the role
+    /// `set_role` takes, where it is given, then inside a transaction in
+    /// `transaction`'s mode, where one is asked for, refusing one whose pool
+    /// closed or whose `deadline` passed meanwhile. The failure states no
+    /// release, since the lease still holds its connection.
     async fn set_up(
         &mut self,
         deadline: Instant,
+        proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
         transaction: Option<TxnMode>,
     ) -> Result<(), RouteFailure> {
+        let proof = proof.map(ReaderProof::owed).transpose()?.flatten();
+        if let Some(proof) = proof {
+            self.role = SessionRole::Unconfirmed;
+            let proved = proof.run(self).await;
+            proved.map_err(|error| failed_command(error, true))?;
+            self.role = SessionRole::Login;
+        }
         if let Some(set_role) = set_role {
             let taken = self.set_role(set_role).await;
-            taken.map_err(|error| failed_command(error, true))?;
+            taken.map_err(|error| failed_command(error, proof.is_none()))?;
         }
         if let Some(mode) = transaction {
+            let first = proof.is_none() && set_role.is_none();
             let opened = self.begin(mode).await;
-            opened.map_err(|error| failed_command(error, set_role.is_none()))?;
+            opened.map_err(|error| failed_command(error, first))?;
         }
         Ok(self.checkout().pool.admission(deadline)?)
     }
@@ -1028,13 +1044,19 @@ impl Lease {
             Ok(())
         })
         .await
-        .map_err(|error| match error {
+        .map_err(|error| self.unavailable_if_ended(error))
+    }
+
+    /// `error`, or, where the server's report ended the session, the
+    /// acquisition's loss of its connection, caused by it.
+    pub(crate) fn unavailable_if_ended(&self, error: PortError) -> PortError {
+        match error {
             PortError::Database(lost) if self.ended.load(Ordering::SeqCst) => {
                 let reason = AcquisitionReason::Unavailable;
                 PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(lost))))
             }
-            refused => refused,
-        })
+            other => other,
+        }
     }
 
     /// What `execution` answers, which on a bounded lease must answer by

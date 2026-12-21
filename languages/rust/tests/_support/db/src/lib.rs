@@ -116,14 +116,25 @@ impl TestDatabase {
     }
 
     fn conninfo(&self, route: Route, user: &str) -> String {
-        self.conninfo_at(self.address, route, user, &self.name)
+        self.conninfo_at(&[self.address], route, user, &self.name)
     }
 
-    fn conninfo_at(&self, address: SocketAddr, route: Route, user: &str, database: &str) -> String {
+    /// The connection string that tries each of `addresses` in order.
+    fn conninfo_at(
+        &self,
+        addresses: &[SocketAddr],
+        route: Route,
+        user: &str,
+        database: &str,
+    ) -> String {
+        let listed = |part: fn(&SocketAddr) -> String| {
+            let parts: Vec<_> = addresses.iter().map(part).collect();
+            parts.join(",")
+        };
         format!(
             "host={} port={} user={user} dbname={database} application_name={}",
-            address.ip(),
-            address.port(),
+            listed(|address| address.ip().to_string()),
+            listed(|address| address.port().to_string()),
             self.application_name(route)
         )
     }
@@ -196,14 +207,18 @@ impl TestDatabase {
         relay: &TcpRelay,
         credentials: impl Into<Credentials>,
     ) -> PostgresEndpoint {
-        let conninfo =
-            self.conninfo_at(relay.address, Route::Reader, APPLICATION_LOGIN, &self.name);
+        let conninfo = self.conninfo_at(
+            &[relay.address],
+            Route::Reader,
+            APPLICATION_LOGIN,
+            &self.name,
+        );
         PostgresEndpoint::new(conninfo, credentials)
     }
 
     fn application_endpoint_at(&self, address: SocketAddr, route: Route) -> PostgresEndpoint {
         PostgresEndpoint::new(
-            self.conninfo_at(address, route, APPLICATION_LOGIN, &self.name),
+            self.conninfo_at(&[address], route, APPLICATION_LOGIN, &self.name),
             self.password(),
         )
     }
@@ -234,6 +249,39 @@ impl TestDatabase {
         )
     }
 
+    /// The reader's endpoint for the login [`TestDatabase::set_own_password`]
+    /// made, reached through the first of `relays` that lets it connect.
+    #[must_use]
+    pub fn own_login_reader_endpoint_through(
+        &self,
+        relays: [&TcpRelay; 2],
+        credentials: impl Into<Credentials>,
+    ) -> PostgresEndpoint {
+        let login = server::own_login(&self.name);
+        let addresses = relays.map(|relay| relay.address);
+        PostgresEndpoint::new(
+            self.conninfo_at(&addresses, Route::Reader, &login, &self.name),
+            credentials,
+        )
+    }
+
+    /// Renames the login [`TestDatabase::set_own_password`] made, so that its
+    /// open sessions answer to another name and no new one can connect.
+    pub async fn rename_own_login(&self) {
+        let login = server::own_login(&self.name);
+        let renamed = server::renamed_login(&self.name);
+        self.query(&format!("alter role {login} rename to {renamed}"))
+            .await;
+    }
+
+    /// Undoes [`TestDatabase::rename_own_login`].
+    pub async fn restore_own_login(&self) {
+        let login = server::own_login(&self.name);
+        let renamed = server::renamed_login(&self.name);
+        self.query(&format!("alter role {renamed} rename to {login}"))
+            .await;
+    }
+
     /// A reader's endpoint at an address where nothing listens.
     #[must_use]
     pub fn unreachable_reader_endpoint(&self) -> PostgresEndpoint {
@@ -241,7 +289,7 @@ impl TestDatabase {
             .and_then(|listener| listener.local_addr())
             .unwrap_or_else(|error| failed("no address could be vacated", error));
         PostgresEndpoint::new(
-            self.conninfo_at(vacated, Route::Reader, server::LOGIN, &self.name),
+            self.conninfo_at(&[vacated], Route::Reader, server::LOGIN, &self.name),
             self.password(),
         )
     }
@@ -267,7 +315,7 @@ impl TestDatabase {
     pub fn missing_database_endpoint(&self) -> PostgresEndpoint {
         let missing = format!("{}_missing", self.name);
         PostgresEndpoint::new(
-            self.conninfo_at(self.address, Route::Writer, server::LOGIN, &missing),
+            self.conninfo_at(&[self.address], Route::Writer, server::LOGIN, &missing),
             self.password(),
         )
     }

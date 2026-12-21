@@ -6,12 +6,13 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use common::{
-    Counted, acquisition_reason, database, ended, eventually, lease_on, open_routes_within, session,
+    Acquired, Counted, ON_THE_READER, database, ended, ended_on_the_reader, lease_on,
+    lose_stalled_reader, moved_for, open_routes_within, served, session,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, ConnectionSource, DatabasePort, FailedAcquisition,
-    FallbackReason, Invalidation, IsolationLevel, Password, PortConnection, ReadPolicy,
-    ReleaseOutcome, Route, RouteSelection, RoutedConnection, TransactionEnd, TxnMode,
+    AccessMode, AcquisitionReason, ConnectionSource, DatabasePort, FallbackReason, Invalidation,
+    IsolationLevel, Password, PortConnection, ReadPolicy, ReleaseOutcome, Route, RouteSelection,
+    RoutedConnection, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, REFUSED_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresEndpoint, PostgresRole};
@@ -25,18 +26,6 @@ const READING: TxnMode = TxnMode {
 const AMPLE: Duration = Duration::from_secs(60);
 /// A budget a test waits out half or the whole of.
 const SHORT: Duration = Duration::from_secs(2);
-
-const ON_THE_READER: RouteSelection = RouteSelection {
-    route: Route::Reader,
-    fallback: None,
-};
-
-fn moved_for(reason: FallbackReason) -> RouteSelection {
-    RouteSelection {
-        route: Route::Writer,
-        fallback: Some(reason),
-    }
-}
 
 /// A runtime whose reader is reached through a relay and connects on demand.
 struct Relayed {
@@ -76,8 +65,6 @@ async fn relayed_with(
 async fn relayed(budget: Duration) -> Relayed {
     relayed_with(budget, |writer| writer, |reader| reader).await
 }
-
-type Acquired = Result<RoutedConnection, FailedAcquisition>;
 
 impl Relayed {
     fn login(&self) -> Arc<dyn ConnectionSource> {
@@ -119,33 +106,9 @@ impl Relayed {
         self.relay.stall_at("user");
     }
 
-    /// Ends the reader's sessions at the command the relay stalled at, and
-    /// carries that command on to where they were.
     async fn lose_stalled_session(&self) {
-        self.relay.stalled().await;
-        self.database.terminate_sessions_on(Route::Reader).await;
-        eventually("the reader's sessions ending", || async {
-            self.database.sessions_on(Route::Reader).await == 0
-        })
-        .await;
-        self.relay.resume();
+        lose_stalled_reader(&self.database, &self.relay).await;
     }
-}
-
-/// Where `acquired` was served, and the session and role it runs as.
-async fn served(acquired: Acquired) -> (RouteSelection, (String, String)) {
-    let RoutedConnection {
-        connection,
-        selection,
-    } = acquired.unwrap();
-    (selection, session(connection.as_ref()).await)
-}
-
-/// How a preferred acquisition ended that the reader failed for good.
-fn ended_on_the_reader(acquired: Acquired) -> Option<AcquisitionReason> {
-    let failed = acquired.err().unwrap();
-    assert_eq!(failed.selection, ON_THE_READER);
-    acquisition_reason(&failed.failure.error)
 }
 
 /// Asserts that preferred acquisitions of the login and of a role, alone and

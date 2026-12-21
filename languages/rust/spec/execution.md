@@ -13,7 +13,8 @@ let database = Database::connect(adapter, model, binding).await?;
 ```
 
 - The [application](rust.md#8-deployable-artifact-topology) selects the
-  adapter. Its types carry the `Postgres` prefix. An endpoint requires
+  adapter. Its types carry the `Postgres` prefix, apart from `ReaderStartup`,
+  which names no backend. An endpoint requires
   [credentials](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
   from the common runtime (`Password`, an application's `CredentialSource`,
   or `DriverManaged`). A source may cache a token and implement `password`
@@ -22,8 +23,9 @@ let database = Database::connect(adapter, model, binding).await?;
 - The pool stays private. Set `max_size`, `min_size`, `max_waiting`,
   `max_lifetime` and `idle_timeout` on the endpoint, `acquire_timeout` on
   the adapter builder. That one budget bounds an acquisition's wait,
-  connection, role and `BEGIN`, and then, measured afresh as the connection is
-  released, the reset of its [role](#identity-and-options).
+  connection, a deferred reader's proof, role and `BEGIN`, and then, measured
+  afresh as the connection is released, the reset of its
+  [role](#identity-and-options).
 - `Database::connect` returns an inert `Connect` request that does nothing
   until awaited. Awaiting it prepares the root's
   [Model Selection](../../../core/spec/m-execution.md#model-editions) under a
@@ -86,17 +88,31 @@ let database = Database::connect(adapter, model, binding).await?;
   `.reader(endpoint)` on the adapter builder. The reader has a pool and
   credentials of its own and authenticates the writer's login. Awaiting the
   request proves the writer and then the reader, within one
-  `acquire_timeout`. A reader that cannot be reached, or that authenticates
-  another login, fails it as a writer that is not ready does, with the kind
-  `Unavailable` and the code `database-not-ready`, in a text that names the
-  route. A scope's [`ReadPolicy`](#identity-and-options) picks the route.
-  The reader's share of a
+  `acquire_timeout`. A reader that cannot be reached, unless its proof is
+  deferred as below, or that authenticates another login fails it as a writer
+  that is not ready does, with the kind `Unavailable` and the code
+  `database-not-ready`, in a text that names the route. A scope's
+  [`ReadPolicy`](#identity-and-options) picks the route. The reader's share of a
   [preferred acquisition](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
   is the first half of `acquire_timeout`, and the writer has what remains of
   the whole. A dial left unanswered spends that half and fails the acquisition
   as a timeout. A `connect_timeout` in the reader's connection string, shorter
   than the half, has an address that accepts no connection count as
   unavailable instead.
+- `.reader_startup(ReaderStartup::Deferrable)` on the adapter builder opens a
+  root whose reader is unavailable, or used up the budget with no other
+  failure on record, and leaves the reader's proof
+  [pending](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time).
+  `Required` is the default, and stating either without a reader is refused
+  as `database-configuration-invalid`. Any other failure of the reader still
+  fails the request. While the proof is pending, each acquisition on the
+  reader runs it before taking its role, within its own budget. The first
+  proof that holds verifies the reader. The first that finds another login
+  refuses it for good, so every later acquisition on it fails with the code
+  `connection-unavailable`, and `ReaderPreferred` does not move to the writer.
+  Rust does not yet report a deferral, or the verification or refusal that
+  ends it, which core requires. An application that defers learns of a pending
+  or refused reader only from its reads.
 - While a route is proved, an endpoint whose `min_size` is above zero retries
   a refused credential or a connection the server would not prepare until the
   budget is spent, and then reports the last refusal. An endpoint with

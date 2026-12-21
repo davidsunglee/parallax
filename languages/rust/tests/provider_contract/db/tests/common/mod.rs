@@ -13,11 +13,11 @@ use std::time::Duration;
 use parallax_core::NeutralType;
 use parallax_core::{
     AcquisitionReason, Bind, ConnectionSource, CredentialSource, DatabaseAdapter, DatabasePort,
-    FailedAcquisition, Password, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
-    Route, Statement, TxnMode, Value,
+    FailedAcquisition, FallbackReason, Password, PortConnection, PortError, PortFuture, ReadPolicy,
+    ReleaseOutcome, Route, RouteSelection, RoutedConnection, Statement, TxnMode, Value,
 };
-use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
-use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint};
+use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
+use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
 use tokio::time::{Instant, sleep};
 
 pub async fn database() -> TestDatabase {
@@ -52,7 +52,19 @@ pub async fn open_routes_within(
     open_adapter(adapter, acquire_timeout).await
 }
 
-async fn open_adapter(
+/// A runtime that opens without its reader where the reader is unavailable.
+pub async fn open_deferring(
+    writer: PostgresEndpoint,
+    reader: PostgresEndpoint,
+    acquire_timeout: Duration,
+) -> Result<Box<dyn DatabasePort>, PortError> {
+    let adapter = PostgresAdapter::builder(writer)
+        .reader(reader)
+        .reader_startup(ReaderStartup::Deferrable);
+    open_adapter(adapter, acquire_timeout).await
+}
+
+pub async fn open_adapter(
     adapter: PostgresAdapterBuilder,
     acquire_timeout: Duration,
 ) -> Result<Box<dyn DatabasePort>, PortError> {
@@ -101,6 +113,49 @@ pub fn ended(
         acquisition_reason(&failed.failure.error),
         failed.failure.release,
     )
+}
+
+/// A selection of the reader an acquisition did not leave.
+pub const ON_THE_READER: RouteSelection = RouteSelection {
+    route: Route::Reader,
+    fallback: None,
+};
+
+pub fn moved_for(reason: FallbackReason) -> RouteSelection {
+    RouteSelection {
+        route: Route::Writer,
+        fallback: Some(reason),
+    }
+}
+
+pub type Acquired = Result<RoutedConnection, FailedAcquisition>;
+
+/// Where `acquired` was served, and the session and role it runs as.
+pub async fn served(acquired: Acquired) -> (RouteSelection, (String, String)) {
+    let RoutedConnection {
+        connection,
+        selection,
+    } = acquired.unwrap();
+    (selection, session(connection.as_ref()).await)
+}
+
+/// How a preferred acquisition ended that the reader failed for good.
+pub fn ended_on_the_reader(acquired: Acquired) -> Option<AcquisitionReason> {
+    let failed = acquired.err().unwrap();
+    assert_eq!(failed.selection, ON_THE_READER);
+    acquisition_reason(&failed.failure.error)
+}
+
+/// Ends the reader's sessions at the command `relay` stalled at, and carries
+/// that command on to where they were.
+pub async fn lose_stalled_reader(database: &TestDatabase, relay: &TcpRelay) {
+    relay.stalled().await;
+    database.terminate_sessions_on(Route::Reader).await;
+    eventually("the reader's sessions ending", || async {
+        database.sessions_on(Route::Reader).await == 0
+    })
+    .await;
+    relay.resume();
 }
 
 /// Leases from a source's writer, for a test that no route concerns.

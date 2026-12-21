@@ -2,11 +2,10 @@ use std::error::Error;
 use std::num::NonZeroUsize;
 
 use parallax_core::{
-    AcquisitionReason, CellError, ConfigurationError, DatabaseAdapter, NativeCell, NeutralType,
-    Password, PortError, ResultSet, ResultSetRow, StartupPhase, TemporalBound, Value,
+    AcquisitionReason, ConfigurationError, DatabaseAdapter, Password, PortError, StartupPhase,
 };
 
-use super::{PostgresAdapter, probed_login};
+use super::{PostgresAdapter, ReaderStartup};
 use crate::PostgresEndpoint;
 
 fn endpoint(conninfo: &str) -> PostgresEndpoint {
@@ -54,6 +53,24 @@ async fn open_refuses_an_unreadable_connection_string() {
     );
 }
 
+#[tokio::test]
+async fn open_refuses_a_reader_s_startup_without_a_reader() {
+    for startup in [ReaderStartup::Required, ReaderStartup::Deferrable] {
+        let refused = PostgresAdapter::builder(unreachable())
+            .reader_startup(startup)
+            .build()
+            .open(NonZeroUsize::MIN)
+            .await
+            .err();
+        assert_eq!(
+            configuration(refused.as_ref()),
+            Some(ConfigurationError::new(
+                "reader_startup states how a reader starts, and the adapter has none"
+            ))
+        );
+    }
+}
+
 /// Where readiness stopped and why, for a startup failure an acquisition
 /// caused before any connection was taken.
 fn unready(refused: Option<&PortError>) -> Option<(StartupPhase, AcquisitionReason)> {
@@ -83,61 +100,4 @@ async fn an_unreachable_server_fails_readiness_as_unavailable() {
         cause.as_deref(),
         Some("no connection was acquired: the server is unavailable")
     );
-}
-
-/// Rows of a probed value and a login, as a server could answer them.
-struct Probed(Vec<Answer>);
-
-struct Answer(i64, &'static str);
-
-impl ResultSet for Probed {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn row(&self, index: usize) -> &dyn ResultSetRow {
-        &self.0[index]
-    }
-}
-
-impl ResultSetRow for Answer {
-    fn width(&self) -> usize {
-        2
-    }
-
-    fn value(&self, column: usize, _: NeutralType) -> Result<Value, CellError> {
-        Ok(match column {
-            0 => Value::Int64(self.0),
-            _ => Value::String(self.1.to_owned()),
-        })
-    }
-
-    fn temporal_bound(&self, _: usize) -> Result<Option<TemporalBound>, CellError> {
-        unreachable!("the probe reads no axis end")
-    }
-
-    fn json(&self, _: usize) -> Result<Option<&str>, CellError> {
-        unreachable!("the probe reads no document")
-    }
-
-    fn native(&self, _: usize) -> Option<NativeCell> {
-        unreachable!("the probe reads no undecoded cell")
-    }
-}
-
-#[test]
-fn a_login_is_captured_only_beside_the_value_the_probe_bound() {
-    let captured = probed_login(&Probed(vec![Answer(1, "app")])).unwrap();
-    assert_eq!(&*captured, "app");
-    for answered in [
-        vec![Answer(2, "app")],
-        Vec::new(),
-        vec![Answer(1, "app"), Answer(1, "app")],
-    ] {
-        let refused = probed_login(&Probed(answered)).unwrap_err();
-        assert!(
-            refused.to_string().contains("a different value back"),
-            "{refused}"
-        );
-    }
 }
