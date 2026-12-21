@@ -5,14 +5,16 @@
 //! A test takes its endpoint from its [`TestDatabase`] and connects as an
 //! application does.
 
+mod certificates;
 mod relay;
 mod replication;
 mod roles;
 mod server;
 mod tables;
 
+pub use certificates::{CertificateAuthorities, SERVER_NAME};
 pub use parallax_core::Route;
-pub use relay::TcpRelay;
+pub use relay::{Opening, TcpRelay};
 pub use replication::{PausedReplay, ReplicationPair};
 pub use roles::{APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE};
 pub use tables::provisioning_statements;
@@ -68,6 +70,13 @@ impl Provisioner {
         TestDatabase::create(server::address(server).await).await
     }
 
+    /// The authority that signed the certificate of the shared `server`, found
+    /// or started as [`Provisioner::provision`] does, and one that did not.
+    pub async fn certificate_authorities(&self, server: &TestServer) -> CertificateAuthorities {
+        server::address(server).await;
+        CertificateAuthorities::read(server).await
+    }
+
     /// A clean database on a primary and its synchronous standby, both of
     /// `server`'s image, found on the host or made anew when either does not
     /// answer. One test on the host has the pair at a time: this waits
@@ -90,6 +99,12 @@ pub struct TestDatabase {
 /// Fails the test that needed what could not be made.
 fn failed(what: &str, error: impl Display) -> ! {
     panic!("{what}: {error}")
+}
+
+/// One part of each of `addresses`, as a connection string lists them.
+fn listed(addresses: &[SocketAddr], part: fn(&SocketAddr) -> String) -> String {
+    let parts: Vec<_> = addresses.iter().map(part).collect();
+    parts.join(",")
 }
 
 static DATABASES: AtomicUsize = AtomicUsize::new(0);
@@ -137,16 +152,57 @@ impl TestDatabase {
         user: &str,
         database: &str,
     ) -> String {
-        let listed = |part: fn(&SocketAddr) -> String| {
-            let parts: Vec<_> = addresses.iter().map(part).collect();
-            parts.join(",")
-        };
         format!(
-            "host={} port={} user={user} dbname={database} application_name={}",
-            listed(|address| address.ip().to_string()),
-            listed(|address| address.port().to_string()),
-            self.application_name(route)
+            "host={} port={} {}",
+            listed(addresses, |address| address.ip().to_string()),
+            listed(addresses, |address| address.port().to_string()),
+            self.session(route, user, database)
         )
+    }
+
+    /// The part of a connection string that says who connects to what.
+    fn session(&self, route: Route, user: &str, database: &str) -> String {
+        let name = self.application_name(route);
+        format!("user={user} dbname={database} application_name={name}")
+    }
+
+    /// The connection string that tries each of `addresses` in order, calling
+    /// it by the name `names` has in the same place.
+    fn named_conninfo(&self, route: Route, names: &[&str], addresses: &[SocketAddr]) -> String {
+        format!(
+            "host={} hostaddr={} port={} {}",
+            names.join(","),
+            listed(addresses, |address| address.ip().to_string()),
+            listed(addresses, |address| address.port().to_string()),
+            self.session(route, server::LOGIN, &self.name)
+        )
+    }
+
+    /// `route`'s endpoint, which tries each of `servers` in order and
+    /// authenticates with `credentials`: each is this database's server, reached
+    /// through a relay where one is given, and called by a name that is checked
+    /// against its certificate.
+    #[must_use]
+    pub fn named_endpoint(
+        &self,
+        route: Route,
+        servers: &[(&str, Option<&TcpRelay>)],
+        credentials: impl Into<Credentials>,
+    ) -> PostgresEndpoint {
+        let addresses: Vec<_> = servers
+            .iter()
+            .map(|(_, relay)| relay.map_or(self.address, |relay| relay.address))
+            .collect();
+        let names: Vec<_> = servers.iter().map(|(name, _)| *name).collect();
+        PostgresEndpoint::new(self.named_conninfo(route, &names, &addresses), credentials)
+    }
+
+    /// The writer's endpoint, which calls the server by [`SERVER_NAME`] and
+    /// opens each connection with TLS instead of asking for it.
+    #[must_use]
+    pub fn direct_tls_endpoint(&self) -> PostgresEndpoint {
+        let conninfo = self.named_conninfo(Route::Writer, &[SERVER_NAME], &[self.address]);
+        PostgresEndpoint::new(format!("{conninfo} sslnegotiation=direct"), self.password())
     }
 
     /// The writer's endpoint, authenticating with the server's password.

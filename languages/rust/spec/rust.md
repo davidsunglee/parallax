@@ -252,14 +252,17 @@ which a direct-only allowance would otherwise refuse, or the crate root,
 where the error, the port's types, rows, object keys and an accepted model's
 facets live.
 
-The third table names the database driver by its import name; its Cargo package
-is `tokio-postgres`. A grant names a crate, the grain at which a manifest
-declares the package. It permits the dependency; a manifest declares it only
-once its crate uses the driver.
+The third table names the database driver, and the TLS library and connector
+its connections use, by import name; the Cargo packages are `tokio-postgres`,
+`rustls` and `tokio-postgres-rustls`. A grant names a crate, the grain at which
+a manifest declares the package. It permits the dependency; a manifest declares
+it only once its crate uses the package.
 
 | Restricted external package | Granted enforcement scopes |
 |---|---|
+| `rustls` | `parallax_postgres` |
 | `tokio_postgres` | `parallax_fixture_db`, `parallax_postgres` |
+| `tokio_postgres_rustls` | `parallax_postgres` |
 
 The fourth table declares the module-path scopes nested in a crate's scope.
 `parallax_core::formation_profile` owns no module: it holds the fixed
@@ -372,7 +375,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-macros` (derive macros) | production, compile-time only | `parallax_macros` | `prettyplease`, `proc-macro2`, `quote`, `syn` | (none) | the derive macros, which an application reaches through `parallax` |
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
-| `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `tokio`, `tokio-postgres` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
+| `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `rustls`, `tokio`, `tokio-postgres`, `tokio-postgres-rustls` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
@@ -387,8 +390,8 @@ Test packages under the test root are workspace members and no artifact.
   and `parallax-macros` and nothing else first-party. No sibling lifecycle
   crate exists, and §7 grants it neither an adapter nor the driver.
 - **Adapter manifest proof.** `parallax-postgres` is the only production
-  artifact §7 grants the driver, so it is the only production manifest that
-  may declare it. The driver-free dialect strategy ships in `parallax-core`.
+  artifact §7 grants the driver and its TLS packages, so it is the only
+  production manifest that may declare them. The driver-free dialect strategy ships in `parallax-core`.
 - **Composition root.** An application's own manifest names `parallax` and
   `parallax-postgres` side by side. No umbrella crate depends on both, and
   neither depends on the other.

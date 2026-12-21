@@ -8,8 +8,10 @@ publish.workspace = true
 [dependencies]
 bytes.workspace = true
 parallax-core.workspace = true
+rustls.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

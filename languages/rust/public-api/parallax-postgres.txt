@@ -100,6 +100,7 @@ pub fn parallax_postgres::PostgresEndpoint::max_size(self, usize) -> Self
 pub fn parallax_postgres::PostgresEndpoint::max_waiting(self, usize) -> Self
 pub fn parallax_postgres::PostgresEndpoint::min_size(self, usize) -> Self
 pub fn parallax_postgres::PostgresEndpoint::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::credentials::Credentials>) -> Self
+pub fn parallax_postgres::PostgresEndpoint::root_certificates(self, parallax_postgres::RootCertificates) -> Self
 impl core::clone::Clone for parallax_postgres::PostgresEndpoint
 pub fn parallax_postgres::PostgresEndpoint::clone(&self) -> Self
 impl core::fmt::Debug for parallax_postgres::PostgresEndpoint
@@ -181,4 +182,20 @@ impl core::marker::Unpin for parallax_postgres::PostgresTable
 impl core::marker::UnsafeUnpin for parallax_postgres::PostgresTable
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::PostgresTable
 impl core::panic::unwind_safe::UnwindSafe for parallax_postgres::PostgresTable
+pub struct parallax_postgres::RootCertificates(_)
+impl parallax_postgres::RootCertificates
+pub fn parallax_postgres::RootCertificates::from_pem(&[u8]) -> core::result::Result<Self, parallax_core::error::Error>
+impl core::clone::Clone for parallax_postgres::RootCertificates
+pub fn parallax_postgres::RootCertificates::clone(&self) -> Self
+impl core::fmt::Debug for parallax_postgres::RootCertificates
+pub fn parallax_postgres::RootCertificates::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_postgres::RootCertificates
+impl core::marker::Freeze for parallax_postgres::RootCertificates
+impl core::marker::Move for parallax_postgres::RootCertificates
+impl core::marker::Send for parallax_postgres::RootCertificates
+impl core::marker::Sync for parallax_postgres::RootCertificates
+impl core::marker::Unpin for parallax_postgres::RootCertificates
+impl core::marker::UnsafeUnpin for parallax_postgres::RootCertificates
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_postgres::RootCertificates
+impl !core::panic::unwind_safe::UnwindSafe for parallax_postgres::RootCertificates
 pub const parallax_postgres::DIALECT: parallax_core::dialect::Dialect

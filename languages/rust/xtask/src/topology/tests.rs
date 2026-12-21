@@ -479,6 +479,22 @@ fn a_restricted_package_outside_its_grantees_fails() {
 }
 
 #[test]
+fn the_adapter_s_tls_packages_are_granted_to_no_other_scope() {
+    for package in ["rustls", "tokio-postgres-rustls"] {
+        let mut repository = Fixture::repository();
+        repository.depend("parallax-fixture-db", package, None);
+
+        assert_eq!(
+            repository.violations(),
+            [Violation::RestrictedDependency {
+                package: "parallax-fixture-db".to_owned(),
+                external: package.replace('-', "_"),
+            }]
+        );
+    }
+}
+
+#[test]
 fn a_restricted_grant_withdrawn_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
