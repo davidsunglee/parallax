@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use parallax_core::Route;
 use parallax_postgres::PostgresEndpoint;
-use tokio::task::spawn_blocking;
 use tokio_postgres::Client;
 
 use crate::roles::APPLICATION_LOGIN;
@@ -207,26 +206,25 @@ async fn replicates(primary: &Client, condition: &str) -> bool {
     .await
 }
 
+/// Removes whichever of the containers `names` exist, with their volumes.
+async fn remove_servers(names: [&str; 2]) {
+    for name in names {
+        if docker(&["inspect", name]).await.is_ok() {
+            docker_or_fail(&["rm", "--force", "--volumes", name]).await;
+        }
+    }
+}
+
 /// Makes the primary and then its standby anew, on a network named `name`, and
 /// makes the primary wait for the standby once it streams. Whatever an earlier
 /// start left is removed, since a server killed while it was being set up
 /// cannot be started again. The caller has the pair to itself.
 async fn start(image: &str, name: &str) -> [SocketAddr; 2] {
     let [primary, standby] = ["primary", "standby"].map(|role| format!("{name}-{role}"));
-    let network = name.to_owned();
-    let left = [standby.clone(), primary.clone()];
-    spawn_blocking(move || {
-        if docker(&["network", "inspect", &network]).is_err() {
-            docker_or_fail(&["network", "create", &network]);
-        }
-        for left in left {
-            if docker(&["inspect", &left]).is_ok() {
-                docker_or_fail(&["rm", "--force", "--volumes", &left]);
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|error| failed("the pair's old servers were not removed", error));
+    if docker(&["network", "inspect", name]).await.is_err() {
+        docker_or_fail(&["network", "create", name]).await;
+    }
+    remove_servers([&standby, &primary]).await;
     let on_network = ["--network", name].map(str::to_owned);
     let primary_address = Container {
         name: primary.clone(),

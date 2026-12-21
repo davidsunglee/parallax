@@ -7,10 +7,10 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use tokio::process::Command;
 use tokio::sync::OnceCell;
 use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
@@ -219,7 +219,9 @@ pub(crate) fn container_name(image: &str) -> String {
 }
 
 /// `docker`, on the `OrbStack` context on macOS and the default one elsewhere.
-pub(crate) fn docker(arguments: &[&str]) -> Result<String, String> {
+/// Dropping the future kills the command, so that none outlives the lock its
+/// caller holds.
+pub(crate) async fn docker(arguments: &[&str]) -> Result<String, String> {
     let context: &[&str] = if cfg!(target_os = "macos") {
         &["--context", "orbstack"]
     } else {
@@ -228,7 +230,9 @@ pub(crate) fn docker(arguments: &[&str]) -> Result<String, String> {
     Command::new("docker")
         .args(context)
         .args(arguments)
+        .kill_on_drop(true)
         .output()
+        .await
         .map_err(|error| error.to_string())
         .and_then(|output| {
             if output.status.success() {
@@ -239,8 +243,8 @@ pub(crate) fn docker(arguments: &[&str]) -> Result<String, String> {
         })
 }
 
-pub(crate) fn docker_or_fail(arguments: &[&str]) -> String {
-    docker(arguments).unwrap_or_else(|error| {
+pub(crate) async fn docker_or_fail(arguments: &[&str]) -> String {
+    docker(arguments).await.unwrap_or_else(|error| {
         failed(
             "docker failed (the db class runs on OrbStack's `orbstack` context on macOS)",
             error,
@@ -260,9 +264,7 @@ impl Container {
     /// Starts the container, or the stopped one of the same name, and answers
     /// the host address its server accepts connections at.
     pub(crate) async fn started(self) -> SocketAddr {
-        let address = spawn_blocking(move || self.start())
-            .await
-            .unwrap_or_else(|error| failed("the server was not started", error));
+        let address = self.start().await;
         until(
             "the server accepting connections",
             STARTUP_BUDGET,
@@ -272,12 +274,15 @@ impl Container {
         address
     }
 
-    fn start(&self) -> SocketAddr {
+    async fn start(&self) -> SocketAddr {
         let name = self.name.as_str();
-        match docker(&["inspect", "--format", "{{.State.Running}}", name]).as_deref() {
+        match docker(&["inspect", "--format", "{{.State.Running}}", name])
+            .await
+            .as_deref()
+        {
             Ok("true") => {}
             Ok(_) => {
-                docker_or_fail(&["start", name]);
+                docker_or_fail(&["start", name]).await;
             }
             Err(_) => {
                 let password = format!("POSTGRES_PASSWORD={PASSWORD}");
@@ -297,10 +302,10 @@ impl Container {
                     .chain([self.image.as_str()])
                     .chain(self.command.iter().map(String::as_str))
                     .collect();
-                docker_or_fail(&arguments);
+                docker_or_fail(&arguments).await;
             }
         }
-        let published = docker_or_fail(&["port", name, "5432/tcp"]);
+        let published = docker_or_fail(&["port", name, "5432/tcp"]).await;
         published
             .lines()
             .find_map(|line| line.parse().ok())
@@ -378,14 +383,10 @@ pub(crate) async fn admit(control: &Client, container: &str, rule: String) {
     let script = format!(
         "grep -q '{rule}' \"$1\" || {{ printf '%s\\n' '{rule}' | cat - \"$1\" > /tmp/hba && cat /tmp/hba > \"$1\"; }}"
     );
-    let container = container.to_owned();
-    spawn_blocking(move || {
-        docker_or_fail(&[
-            "exec", "--user", "postgres", &container, "sh", "-c", &script, "sh", &hba_file,
-        ]);
-    })
-    .await
-    .unwrap_or_else(|error| failed("the server's hba file was not changed", error));
+    docker_or_fail(&[
+        "exec", "--user", "postgres", container, "sh", "-c", &script, "sh", &hba_file,
+    ])
+    .await;
     configure(control, "select pg_reload_conf()").await;
 }
 
@@ -394,4 +395,36 @@ pub(crate) async fn configure(control: &Client, sql: &str) {
         .batch_execute(sql)
         .await
         .unwrap_or_else(|error| failed("the server could not be configured", error));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether a process on the host has `argument` on its command line.
+    async fn runs_with(argument: &str) -> bool {
+        Command::new("pgrep")
+            .args(["-f", argument])
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+    }
+
+    #[tokio::test]
+    async fn a_docker_command_given_up_unanswered_is_killed() {
+        let filter = format!("label=parallax-given-up-{}", std::process::id());
+        let endless = ["events", "--filter", &filter];
+        let mut unanswered = Box::pin(docker(&endless));
+        let waited = timeout(Duration::from_secs(1), &mut unanswered).await;
+        assert!(waited.is_err(), "{waited:?}");
+        assert!(runs_with(&filter).await);
+
+        drop(unanswered);
+        until("the command being gone", ANSWER_BUDGET, async || {
+            !runs_with(&filter).await
+        })
+        .await;
+    }
 }
