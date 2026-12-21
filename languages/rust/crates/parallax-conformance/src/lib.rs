@@ -41,10 +41,6 @@ const ROUNDS_LANE: &str = "the case's when.concurrency choreography needs two \
      barrier-synchronized sessions, so the two-session rounds lane grades it through \
      Adapter::replay";
 
-/// The case tag of a case whose run needs a connection holding ordered write
-/// transport (`m-case-format`).
-const ORDERED_WRITE_TRANSPORT: &str = "ordered-write-transport";
-
 /// A declared database matrix profile (`database-provider-test-contract.md`):
 /// the name a run reports under, and the server its runs provision on, whose
 /// adapter's dialect is the one it executes in.
@@ -99,9 +95,7 @@ impl Adapter {
             root: root
                 .canonicalize()
                 .map_err(|error| ClaimError::unreadable(&root.display().to_string(), &error))?,
-            // The adapter opens no run connection, so none holds ordered
-            // write transport (`m-conformance-adapter`).
-            claim: claim.excluding([ORDERED_WRITE_TRANSPORT.to_owned()]),
+            claim,
             provisioner: None,
         })
     }

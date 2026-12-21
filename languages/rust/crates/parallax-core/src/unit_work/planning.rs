@@ -226,6 +226,10 @@ fn settled_plan(
 /// The most writes one Write Group holds.
 const WRITES_PER_GROUP: usize = 1024;
 
+/// The most statements one ordered write invocation presents, which bounds
+/// how far the database runs past a shortfall the flush has yet to enforce.
+const STATEMENTS_PER_RUN: usize = 64;
+
 /// One flush's Write Groups and acquisition spans, in the order they run.
 #[derive(Debug)]
 pub(crate) struct WritePlan {
@@ -326,8 +330,17 @@ impl WriteGroup {
         }
     }
 
-    pub(crate) fn spans(&self) -> &[StatementSpan] {
-        &self.spans
+    /// The group's spans in order, cut where one ordered write invocation may
+    /// end: a run of adjacent single-row effects together, up to the bound,
+    /// and any other span alone.
+    pub(crate) fn chunked_spans(&self) -> impl Iterator<Item = &[StatementSpan]> {
+        let joins = |span: &StatementSpan| {
+            let steps = self.steps(span);
+            matches!(steps, [step] if step.expected_rows().is_some())
+        };
+        self.spans
+            .chunk_by(move |earlier, later| joins(earlier) && joins(later))
+            .flat_map(|adjacent| adjacent.chunks(STATEMENTS_PER_RUN))
     }
 
     /// The steps `span` submits.

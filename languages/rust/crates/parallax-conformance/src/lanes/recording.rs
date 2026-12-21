@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    DeclaredRoutes, Dialect, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
-    ResultSet, RoutedConnection, Statement, TaskId, TransactionEnd, TxnMode,
+    DeclaredRoutes, Dialect, OrderedWriteFuture, OrderedWriteTransport, PendingRelease,
+    PortConnection, PortError, PortFuture, ReadPolicy, ResultSet, RoutedConnection, Statement,
+    StatementOutcome, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -82,14 +83,14 @@ impl Ledger {
     }
 
     /// Records the rows the call at `index` affected or answered.
-    fn completed(&self, index: usize, rows: usize) {
+    fn completed(&self, index: usize, rows: impl TryInto<u64>) {
         if let Some(call) = self
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_mut(index)
         {
-            call.rows = Some(u64::try_from(rows).unwrap_or(u64::MAX));
+            call.rows = Some(rows.try_into().unwrap_or(u64::MAX));
         }
     }
 }
@@ -230,6 +231,15 @@ impl RecordingConnection {
             reservation,
         })
     }
+
+    /// Records each of `statements`, presented together, as a call of its own,
+    /// answering where the completion of each is recorded.
+    fn record_each(&self, statements: &[Statement]) -> Vec<usize> {
+        statements
+            .iter()
+            .map(|statement| self.ledger.record(statement, self.reservation))
+            .collect()
+    }
 }
 
 impl PortConnection for RecordingConnection {
@@ -246,10 +256,7 @@ impl PortConnection for RecordingConnection {
         &'a self,
         statements: &'a [Statement],
     ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
-        let indices: Vec<usize> = statements
-            .iter()
-            .map(|statement| self.ledger.record(statement, self.reservation))
-            .collect();
+        let indices = self.record_each(statements);
         Box::pin(async move {
             let answers = self.connection.execute_rows_pipeline(statements).await?;
             for (index, rows) in indices.into_iter().zip(&answers) {
@@ -263,10 +270,14 @@ impl PortConnection for RecordingConnection {
         let index = self.ledger.record(statement, self.reservation);
         Box::pin(async move {
             let count = self.connection.execute_count(statement).await?;
-            self.ledger
-                .completed(index, usize::try_from(count).unwrap_or(usize::MAX));
+            self.ledger.completed(index, count);
             Ok(count)
         })
+    }
+
+    fn ordered_write_transport(&self) -> Option<&dyn OrderedWriteTransport> {
+        let inner = self.connection.ordered_write_transport();
+        inner.map(|_| self as &dyn OrderedWriteTransport)
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
@@ -275,6 +286,24 @@ impl PortConnection for RecordingConnection {
 
     fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
         self.connection.finish(end)
+    }
+}
+
+impl OrderedWriteTransport for RecordingConnection {
+    fn execute_ordered_writes<'a>(&'a self, statements: &'a [Statement]) -> OrderedWriteFuture<'a> {
+        let Some(inner) = self.connection.ordered_write_transport() else {
+            unreachable!("only a connection whose inner one holds the operation offers it");
+        };
+        let indices = self.record_each(statements);
+        Box::pin(async move {
+            let result = inner.execute_ordered_writes(statements).await;
+            for (index, outcome) in indices.into_iter().zip(result.confirmed_outcomes()) {
+                if let StatementOutcome::Affected(count) = outcome {
+                    self.ledger.completed(index, *count);
+                }
+            }
+            result
+        })
     }
 }
 

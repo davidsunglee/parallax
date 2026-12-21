@@ -774,6 +774,28 @@ impl core::marker::Unpin for parallax_core::NullPlacement
 impl core::marker::UnsafeUnpin for parallax_core::NullPlacement
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::NullPlacement
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::NullPlacement
+pub enum parallax_core::OrderedWriteResult
+pub parallax_core::OrderedWriteResult::Complete(alloc::vec::Vec<parallax_core::StatementOutcome>)
+pub parallax_core::OrderedWriteResult::Interrupted
+pub parallax_core::OrderedWriteResult::Interrupted::confirmed: alloc::vec::Vec<parallax_core::StatementOutcome>
+pub parallax_core::OrderedWriteResult::Interrupted::error: parallax_core::PortError
+pub parallax_core::OrderedWriteResult::Interrupted::unconfirmed_count: usize
+pub parallax_core::OrderedWriteResult::Interrupted::unsent_count: usize
+impl parallax_core::OrderedWriteResult
+pub fn parallax_core::OrderedWriteResult::confirmed_outcomes(&self) -> &[parallax_core::StatementOutcome]
+impl core::clone::Clone for parallax_core::OrderedWriteResult
+pub fn parallax_core::OrderedWriteResult::clone(&self) -> Self
+impl core::fmt::Debug for parallax_core::OrderedWriteResult
+pub fn parallax_core::OrderedWriteResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::OrderedWriteResult
+impl core::marker::Freeze for parallax_core::OrderedWriteResult
+impl core::marker::Move for parallax_core::OrderedWriteResult
+impl core::marker::Send for parallax_core::OrderedWriteResult
+impl core::marker::Sync for parallax_core::OrderedWriteResult
+impl core::marker::Unpin for parallax_core::OrderedWriteResult
+impl core::marker::UnsafeUnpin for parallax_core::OrderedWriteResult
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::OrderedWriteResult
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::OrderedWriteResult
 pub enum parallax_core::Origin
 pub parallax_core::Origin::Inserted(parallax_core::InsertionAuthority)
 pub parallax_core::Origin::ReadOnlyTxn
@@ -1213,6 +1235,23 @@ impl core::marker::Unpin for parallax_core::StatedRevision
 impl core::marker::UnsafeUnpin for parallax_core::StatedRevision
 impl core::panic::unwind_safe::RefUnwindSafe for parallax_core::StatedRevision
 impl core::panic::unwind_safe::UnwindSafe for parallax_core::StatedRevision
+pub enum parallax_core::StatementOutcome
+pub parallax_core::StatementOutcome::Affected(u64)
+pub parallax_core::StatementOutcome::Failed(parallax_core::PortError)
+pub parallax_core::StatementOutcome::NotExecuted
+impl core::clone::Clone for parallax_core::StatementOutcome
+pub fn parallax_core::StatementOutcome::clone(&self) -> Self
+impl core::fmt::Debug for parallax_core::StatementOutcome
+pub fn parallax_core::StatementOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_core::StatementOutcome
+impl core::marker::Freeze for parallax_core::StatementOutcome
+impl core::marker::Move for parallax_core::StatementOutcome
+impl core::marker::Send for parallax_core::StatementOutcome
+impl core::marker::Sync for parallax_core::StatementOutcome
+impl core::marker::Unpin for parallax_core::StatementOutcome
+impl core::marker::UnsafeUnpin for parallax_core::StatementOutcome
+impl !core::panic::unwind_safe::RefUnwindSafe for parallax_core::StatementOutcome
+impl !core::panic::unwind_safe::UnwindSafe for parallax_core::StatementOutcome
 pub enum parallax_core::StorageLayout
 pub parallax_core::StorageLayout::Columns
 pub parallax_core::StorageLayout::Document
@@ -4569,11 +4608,14 @@ pub fn parallax_core::DatabasePort::login_identity(&self) -> alloc::rcs::arc::Ar
 pub fn parallax_core::DatabasePort::login_source(&self) -> alloc::rcs::arc::Arc<dyn parallax_core::ConnectionSource>
 pub fn parallax_core::DatabasePort::principal_source(&self, parallax_core::DatabaseAuthorization) -> core::result::Result<alloc::rcs::arc::Arc<dyn parallax_core::ConnectionSource>, parallax_core::PortError>
 pub fn parallax_core::DatabasePort::wait(&self, core::time::Duration) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = ()> + core::marker::Send + '_)>>
+pub trait parallax_core::OrderedWriteTransport: core::marker::Send + core::marker::Sync
+pub fn parallax_core::OrderedWriteTransport::execute_ordered_writes<'a>(&'a self, &'a [parallax_core::Statement]) -> parallax_core::OrderedWriteFuture<'a>
 pub trait parallax_core::PortConnection: core::marker::Send + core::marker::Sync
 pub fn parallax_core::PortConnection::execute_count<'a>(&'a self, &'a parallax_core::Statement) -> parallax_core::PortFuture<'a, u64>
 pub fn parallax_core::PortConnection::execute_rows<'a>(&'a self, &'a parallax_core::Statement) -> parallax_core::PortFuture<'a, alloc::boxed::Box<dyn parallax_core::ResultSet>>
 pub fn parallax_core::PortConnection::execute_rows_pipeline<'a>(&'a self, &'a [parallax_core::Statement]) -> parallax_core::PortFuture<'a, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::ResultSet>>>
 pub fn parallax_core::PortConnection::finish(alloc::boxed::Box<Self>, parallax_core::TransactionEnd) -> parallax_core::PortFuture<'static, parallax_core::PendingRelease>
+pub fn parallax_core::PortConnection::ordered_write_transport(&self) -> core::option::Option<&dyn parallax_core::OrderedWriteTransport>
 pub fn parallax_core::PortConnection::release(alloc::boxed::Box<Self>) -> parallax_core::PendingRelease
 pub trait parallax_core::ResultSet: core::marker::Send
 pub fn parallax_core::ResultSet::is_empty(&self) -> bool
@@ -4597,5 +4639,6 @@ pub fn parallax_core::judge_keyed(parallax_core::EntityMetadata<'_>, parallax_co
 pub fn parallax_core::resolve(&parallax_core::Binding, &parallax_core::DomainModel) -> core::result::Result<parallax_core::ResolvedBinding, parallax_core::BindingRefusal>
 pub type parallax_core::AcquisitionFuture<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<parallax_core::RoutedConnection, parallax_core::FailedAcquisition>> + core::marker::Send + 'a)>>
 pub type parallax_core::DeferredPayload<'p> = alloc::boxed::Box<(dyn core::ops::function::FnOnce(parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::AuthoredPayload, parallax_core::Error> + core::marker::Send + 'p)>
+pub type parallax_core::OrderedWriteFuture<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = parallax_core::OrderedWriteResult> + core::marker::Send + 'a)>>
 pub type parallax_core::PortFuture<'a, T> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<T, parallax_core::PortError>> + core::marker::Send + 'a)>>
 pub type parallax_core::WireValueObjectInput = parallax_core::WireInputs

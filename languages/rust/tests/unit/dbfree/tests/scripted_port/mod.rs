@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, IsolationLevel, NativeCell, NeutralType, PendingRelease,
-    PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow,
-    Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd,
-    TxnMode, Value, acquire_routed,
+    DatabasePort, DeclaredRoutes, Dialect, IsolationLevel, NativeCell, NeutralType,
+    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease, PortConnection,
+    PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow, Route,
+    RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
+    Value, acquire_routed,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -121,6 +122,12 @@ pub enum Answer {
     /// The acquisition, begin or finish at this position succeeds.
     Proceed,
     Failure(PortError),
+    /// The rows the lone statement at this position answers.
+    Rows(ScriptedRows),
+    /// The rows the lone write at this position affects.
+    Count(u64),
+    /// What the ordered invocation at this position establishes.
+    OrderedWrites(OrderedWriteResult),
     /// The rows each statement of the pipeline at this position answers.
     Pipeline(Vec<ScriptedRows>),
 }
@@ -131,6 +138,9 @@ pub enum PortCall {
     Acquire(Route),
     AcquireForReservation,
     Begin,
+    Rows(Statement),
+    Count(Statement),
+    OrderedWrites(Vec<Statement>),
     Pipeline(Vec<Statement>),
     Finish(TransactionEnd),
     Release,
@@ -147,21 +157,30 @@ pub enum PortCall {
 /// without one where none is left or the next belongs to a statement. A
 /// statement must be answered: one the script does not reach, or whose answer
 /// is of another kind, fails the test.
+///
+/// Its connections hold ordered write transport where the script it began with
+/// answers an ordered invocation.
 #[derive(Clone)]
 pub struct ScriptedPort {
     script: Arc<Mutex<VecDeque<Answer>>>,
     calls: Arc<Mutex<Vec<PortCall>>>,
     reader: Option<RouteCapabilities>,
     waits_forever: bool,
+    holds_ordered_writes: bool,
 }
 
 impl ScriptedPort {
     pub fn answering(script: impl IntoIterator<Item = Answer>) -> Self {
+        let script: VecDeque<Answer> = script.into_iter().collect();
+        let holds_ordered_writes = script
+            .iter()
+            .any(|answer| matches!(answer, Answer::OrderedWrites(_)));
         Self {
-            script: Arc::new(Mutex::new(script.into_iter().collect())),
+            script: Arc::new(Mutex::new(script)),
             calls: Arc::default(),
             reader: None,
             waits_forever: false,
+            holds_ordered_writes,
         }
     }
 
@@ -309,7 +328,13 @@ impl ConnectionSource for ScriptedPort {
 
 impl PortConnection for ScriptedPort {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        panic!("no script answers rows alone: {statement:?}")
+        self.record(PortCall::Rows(statement.clone()));
+        let answered = match self.next_answer() {
+            Some(Answer::Rows(rows)) => Ok(rows.into_result_set()),
+            Some(Answer::Failure(error)) => Err(error),
+            answer => panic!("{answer:?} does not answer the rows of {statement:?}"),
+        };
+        Box::pin(async move { answered })
     }
 
     fn execute_rows_pipeline<'a>(
@@ -332,7 +357,18 @@ impl PortConnection for ScriptedPort {
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        panic!("no script answers a count: {statement:?}")
+        self.record(PortCall::Count(statement.clone()));
+        let answered = match self.next_answer() {
+            Some(Answer::Count(count)) => Ok(count),
+            Some(Answer::Failure(error)) => Err(error),
+            answer => panic!("{answer:?} does not answer the count of {statement:?}"),
+        };
+        Box::pin(async move { answered })
+    }
+
+    fn ordered_write_transport(&self) -> Option<&dyn OrderedWriteTransport> {
+        self.holds_ordered_writes
+            .then_some(self as &dyn OrderedWriteTransport)
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
@@ -348,6 +384,17 @@ impl PortConnection for ScriptedPort {
             let released = self.release();
             finished.map(|()| released)
         })
+    }
+}
+
+impl OrderedWriteTransport for ScriptedPort {
+    fn execute_ordered_writes<'a>(&'a self, statements: &'a [Statement]) -> OrderedWriteFuture<'a> {
+        self.record(PortCall::OrderedWrites(statements.to_vec()));
+        let answered = match self.next_answer() {
+            Some(Answer::OrderedWrites(result)) => result,
+            answer => panic!("{answer:?} does not answer the ordered writes {statements:?}"),
+        };
+        Box::pin(async move { answered })
     }
 }
 

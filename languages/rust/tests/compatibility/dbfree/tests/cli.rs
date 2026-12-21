@@ -137,7 +137,7 @@ fn describe_reports_the_effective_claim() {
     assert!(texts(capabilities, "caseShapes").contains(&"rejected"));
     let case_tags = object(capabilities, "caseTags");
     assert_eq!(texts(case_tags, "include"), ["slice-snapshot-1"]);
-    assert_eq!(texts(case_tags, "exclude"), ["ordered-write-transport"]);
+    assert_eq!(case_tags.get("exclude"), None);
     assert_eq!(text(capabilities, "provisioning"), "self-managed");
 }
 

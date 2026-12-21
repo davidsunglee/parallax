@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
-    Invalidation, IsolationLevel, LruCache, NativeFailure, PendingRelease, PortConnection,
-    PortError, PortFuture, ReleaseOutcome, ResultSet, RouteFailure, Statement, TransactionEnd,
-    TxnMode,
+    Invalidation, IsolationLevel, LruCache, NativeFailure, OrderedWriteTransport, PendingRelease,
+    PortConnection, PortError, PortFuture, ReleaseOutcome, ResultSet, RouteFailure, Statement,
+    TransactionEnd, TxnMode,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
@@ -31,6 +31,7 @@ use crate::endpoint::PoolOptions;
 use crate::readiness::ReaderProof;
 use crate::tls::{Socketed, Transport, refused_by_tls};
 
+mod ordered_write_transport;
 mod statements;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -779,8 +780,8 @@ enum SessionRole {
 pub(crate) struct PostgresConnection {
     checkout: Option<Checkout>,
     role: SessionRole,
-    /// Set when a statement was abandoned before the server answered, which
-    /// leaves the session in a state nothing may reuse.
+    /// Set when a statement was abandoned before the server answered, or left
+    /// unconfirmed, which leaves the session in a state nothing may reuse.
     abandoned: AtomicBool,
     /// Set when the server reported that it ended the session.
     ended: AtomicBool,
@@ -948,15 +949,18 @@ impl PostgresConnection {
         answered
     }
 
-    /// The driver's `outcome`, as the port reports it, recording a failure
-    /// that ended the session.
+    /// The driver's `outcome`, as the port reports it.
     fn reported<T>(&self, outcome: Result<T, tokio_postgres::Error>) -> Result<T, PortError> {
-        outcome.map_err(|error| {
-            if ends_session(&error) {
-                self.ended.store(true, Ordering::SeqCst);
-            }
-            PortError::Database(database_error(&error))
-        })
+        outcome.map_err(|error| self.failure(&error))
+    }
+
+    /// The driver's `error`, as the port reports it, recording one that ended
+    /// the session.
+    fn failure(&self, error: &tokio_postgres::Error) -> PortError {
+        if ends_session(error) {
+            self.ended.store(true, Ordering::SeqCst);
+        }
+        PortError::Database(database_error(error))
     }
 
     /// Runs the `proof` the reader owes, unless another connection settled it
@@ -1114,6 +1118,15 @@ impl PortConnection for PostgresConnection {
         statements: &'a [Statement],
     ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
         Box::pin(self.bounded(self.execute_statements(statements)))
+    }
+
+    /// Held exactly where the connection was acquired inside a transaction,
+    /// whose failure keeps every later statement from running. Outside one
+    /// each statement commits by itself.
+    fn ordered_write_transport(&self) -> Option<&dyn OrderedWriteTransport> {
+        self.in_transaction
+            .load(Ordering::SeqCst)
+            .then_some(self as &dyn OrderedWriteTransport)
     }
 
     fn release(mut self: Box<Self>) -> PendingRelease {

@@ -33,6 +33,10 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortError>> +
 pub type AcquisitionFuture<'a> =
     Pin<Box<dyn Future<Output = Result<RoutedConnection, FailedAcquisition>> + Send + 'a>>;
 
+/// The future of an ordered write invocation, which reports every failure in
+/// its result.
+pub type OrderedWriteFuture<'a> = Pin<Box<dyn Future<Output = OrderedWriteResult> + Send + 'a>>;
+
 /// An adapter's configuration: immutable, holding no resource, and opening an
 /// independent runtime each time.
 pub trait DatabaseAdapter: Send + Sync {
@@ -178,6 +182,12 @@ pub trait PortConnection: Send + Sync {
     /// Runs `statement`, whose answer is the affected-row count.
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64>;
 
+    /// The connection's ordered write operation, or `None` where it holds
+    /// none. The answer never changes while the connection is leased.
+    fn ordered_write_transport(&self) -> Option<&dyn OrderedWriteTransport> {
+        None
+    }
+
     /// Inspects the connection, withdraws a principal's authorization while
     /// the connection can still be reused, disposes of it where it cannot or
     /// where the withdrawal fails, and hands it back. A transaction still open
@@ -193,6 +203,70 @@ pub trait PortConnection: Send + Sync {
     /// statement is disposed of without a transaction command, and its commit
     /// fails. A failed transaction command disposes of the connection.
     fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease>;
+}
+
+/// The operation of a connection that presents several writes to the database
+/// in one invocation.
+pub trait OrderedWriteTransport: Send + Sync {
+    /// Presents `statements`, one or more, each answering the affected-row
+    /// count, to the database in the order given, each fitting the dialect's
+    /// bind limit on its own. No statement is ever presented twice.
+    ///
+    /// Dropping the future before it answers leaves the lease suspect, as
+    /// dropping any other execution's does.
+    fn execute_ordered_writes<'a>(&'a self, statements: &'a [Statement]) -> OrderedWriteFuture<'a>;
+}
+
+/// What an ordered write invocation established of the statements presented.
+#[derive(Debug, Clone)]
+pub enum OrderedWriteResult {
+    /// The outcome of each statement, in the order presented. It says nothing
+    /// of their success.
+    Complete(Vec<StatementOutcome>),
+    /// A transport failure ended the invocation early. The three parts divide
+    /// the statements in the order presented.
+    Interrupted {
+        /// The outcome of each statement up to the first left unconfirmed.
+        confirmed: Vec<StatementOutcome>,
+        /// How many statements after those may or may not have run.
+        unconfirmed_count: usize,
+        /// How many statements after those the server was never sent.
+        unsent_count: usize,
+        /// The transport failure, which is no one statement's.
+        error: PortError,
+    },
+}
+
+impl OrderedWriteResult {
+    /// The outcomes the result confirms, in the order presented.
+    #[must_use]
+    pub fn confirmed_outcomes(&self) -> &[StatementOutcome] {
+        match self {
+            Self::Complete(outcomes) => outcomes,
+            Self::Interrupted { confirmed, .. } => confirmed,
+        }
+    }
+}
+
+/// What is confirmed of one statement of an ordered write invocation.
+#[derive(Debug, Clone)]
+pub enum StatementOutcome {
+    /// It ran and affected this many rows.
+    Affected(u64),
+    /// It failed, with a failure of its own.
+    Failed(PortError),
+    /// It did not run, because an earlier statement of the invocation failed.
+    NotExecuted,
+}
+
+impl StatementOutcome {
+    /// The rows it affected, where it ran.
+    pub(crate) fn affected(&self) -> Option<u64> {
+        match self {
+            Self::Affected(affected) => Some(*affected),
+            Self::Failed(_) | Self::NotExecuted => None,
+        }
+    }
 }
 
 /// A task of an adapter's async runtime, distinct from every other task that

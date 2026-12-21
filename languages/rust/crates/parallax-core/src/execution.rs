@@ -19,15 +19,15 @@ use std::time::Duration;
 use crate::auto_retry::{Attempted, Failure, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
 use crate::database_binding::TemporalConstraintNames;
-use crate::database_call::call;
+use crate::database_call::{call, call_run, integrity_violation};
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
-use crate::planned_step::PlannedStep;
+use crate::planned_step::{PlannedStep, StatementSpan};
 use crate::port::{
     AccessMode, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
-    IsolationLevel, NativeCell, PortConnection, ReadPolicy, ResultSet, Statement, TaskId,
-    TransactionEnd, TxnMode,
+    IsolationLevel, NativeCell, OrderedWriteTransport, PortConnection, ReadPolicy, ResultSet,
+    Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
 };
 use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
@@ -889,10 +889,20 @@ impl<X> TxnAttempt<X> {
         Ok(())
     }
 
-    /// Submits every span of `group` and completes its writes.
+    /// Submits every span of `group` and completes its writes. Each run of
+    /// single-row effects goes in one invocation where the connection holds
+    /// ordered write transport, and every statement alone where it does not.
     async fn execute(&self, group: &WriteGroup) -> Result<(), Error> {
-        for span in group.spans() {
-            self.submit(group.steps(span), span.is_collapsed()).await?;
+        let transport = self.connection().ordered_write_transport();
+        for spans in group.chunked_spans() {
+            match (transport, spans) {
+                (Some(transport), [_, _, ..]) => self.submit_run(transport, group, spans).await?,
+                _ => {
+                    for span in spans {
+                        self.submit(group.steps(span), span.is_collapsed()).await?;
+                    }
+                }
+            }
         }
         self.written().completed(group);
         Ok(())
@@ -935,6 +945,30 @@ impl<X> TxnAttempt<X> {
         }
     }
 
+    /// The entity whose rows `steps`, a span of one Write Group, write.
+    fn written_entity(&self, steps: &[PlannedStep]) -> EntityMetadata<'_> {
+        self.adopted.model().entity_by_id(steps[0].entity())
+    }
+
+    /// The one statement that submits `steps`, a span of one Write Group, and
+    /// whether it answers source ordinals in place of a count.
+    fn lowered(&self, steps: &[PlannedStep], collapsed: bool) -> (Statement, bool) {
+        let adopted = &self.adopted;
+        let shape = StatementShape::of(steps, collapsed);
+        let template = adopted
+            .statements()
+            .template(&shape, adopted.model(), adopted.binding());
+        let inputs = StepInputs {
+            entity: self.written_entity(steps),
+            steps,
+        };
+        let statement = Statement::new(
+            Arc::clone(template.sql()),
+            binds(template.write_placeholders(), &inputs),
+        );
+        (statement, shape.returns_ordinals())
+    }
+
     /// Submits `steps`, a span of one Write Group, as one statement, and
     /// holds each step to the rows it must affect, in step order, before
     /// anything later is lowered. A statement answering a count holds the
@@ -943,20 +977,10 @@ impl<X> TxnAttempt<X> {
     /// it changed or removed, and each step's count is how often its own
     /// ordinal came back.
     async fn submit(&self, steps: &[PlannedStep], collapsed: bool) -> Result<(), Error> {
-        let adopted = &self.adopted;
-        let model = adopted.model();
-        let entity = model.entity_by_id(steps[0].entity());
-        let shape = StatementShape::of(steps, collapsed);
-        let template = adopted
-            .statements()
-            .template(&shape, model, adopted.binding());
-        let inputs = StepInputs { entity, steps };
-        let statement = Statement::new(
-            Arc::clone(template.sql()),
-            binds(template.write_placeholders(), &inputs),
-        );
-        let overlap = |failure| recognized(failure, adopted, entity);
-        if !shape.returns_ordinals() {
+        let entity = self.written_entity(steps);
+        let (statement, returns_ordinals) = self.lowered(steps, collapsed);
+        let overlap = |failure| recognized(failure, &self.adopted, entity);
+        if !returns_ordinals {
             let affected: u64 = call(self.connection(), &statement).await.map_err(overlap)?;
             return enforce(entity, steps, affected);
         }
@@ -966,6 +990,37 @@ impl<X> TxnAttempt<X> {
             .into_iter()
             .zip(steps)
             .try_for_each(|(affected, step)| enforce(entity, std::slice::from_ref(step), affected))
+    }
+
+    /// Submits `spans`, a run of single-row effects of `group`, in one
+    /// invocation of `transport`, and holds each confirmed outcome to its own
+    /// step in the order presented before anything later is lowered. An
+    /// earlier shortfall therefore outranks a later statement's failure, and
+    /// each outranks an interruption.
+    async fn submit_run(
+        &self,
+        transport: &dyn OrderedWriteTransport,
+        group: &WriteGroup,
+        spans: &[StatementSpan],
+    ) -> Result<(), Error> {
+        let statements: Vec<Statement> = spans
+            .iter()
+            .map(|span| self.lowered(group.steps(span), span.is_collapsed()).0)
+            .collect();
+        let result = call_run(transport, &statements).await?;
+        for (outcome, span) in result.confirmed_outcomes().iter().zip(spans) {
+            let steps = group.steps(span);
+            let entity = self.written_entity(steps);
+            if let StatementOutcome::Failed(error) = outcome {
+                return Err(recognized(error.clone().into(), &self.adopted, entity));
+            }
+            // One not executed follows only a failure, which has returned.
+            let affected = outcome.affected().unwrap_or_else(|| unreachable!());
+            enforce(entity, steps, affected)?;
+        }
+        result
+            .interruption_error()
+            .map_or(Ok(()), |error| Err(error.clone().into()))
     }
 
     /// Finish and release the connection before inspecting a returned error.
@@ -1079,25 +1134,25 @@ fn recognized<X>(
 /// `write-result-integrity-violated` of kind [`ErrorKind::Internal`] where a
 /// row holds anything but one integer ordinal naming one of the effects.
 fn ordinal_counts(returned: &dyn ResultSet, presented: usize) -> Result<Vec<u64>, Error> {
+    let integrity =
+        |problem: String| integrity_violation(&format!("a grouped effect's result {problem}"));
     let ordinals = (0..returned.len())
         .map(|index| {
             let row = returned.row(index);
             let width = row.width();
             if width != 1 {
-                return Err(integrity(&format!(
+                return Err(integrity(format!(
                     "answers {width} cells in row {index}, not one ordinal"
                 )));
             }
             let Ok(Value::Int64(ordinal)) = row.value(0, NeutralType::Int64) else {
-                return Err(integrity(&format!(
-                    "answers row {index} no integer ordinal"
-                )));
+                return Err(integrity(format!("answers row {index} no integer ordinal")));
             };
             usize::try_from(ordinal)
                 .ok()
                 .filter(|ordinal| (1..=presented).contains(ordinal))
                 .ok_or_else(|| {
-                    integrity(&format!(
+                    integrity(format!(
                         "answers row {index} an ordinal outside the {presented} effects presented"
                     ))
                 })
@@ -1109,14 +1164,6 @@ fn ordinal_counts(returned: &dyn ResultSet, presented: usize) -> Result<Vec<u64>
             counts[ordinal - 1] += 1;
             counts
         }))
-}
-
-fn integrity(problem: &str) -> Error {
-    Error::new(
-        ErrorKind::Internal,
-        "write-result-integrity-violated",
-        format!("a grouped effect's result {problem}"),
-    )
 }
 
 impl<X> Drop for TxnAttempt<X> {
