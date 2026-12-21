@@ -123,6 +123,26 @@ async fn a_reused_session_runs_each_lease_as_its_own_role_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_role_named_by_a_word_the_server_reserves_is_taken() {
+    let role = "current_user";
+    let database = database().await;
+    // Another run on the shared server may be creating the same role.
+    database
+        .query(&format!(
+            "do $$ begin create role \"{role}\"; grant \"{role}\" to {APPLICATION_LOGIN}; \
+             exception when duplicate_object or unique_violation then null; end $$"
+        ))
+        .await;
+    let runtime = open(database.application_endpoint()).await.unwrap();
+    let lease = acting_as(runtime.as_ref(), role)
+        .acquire(None)
+        .await
+        .unwrap();
+    assert_eq!(identity(lease.as_ref()).await.2, role);
+    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_exit_of_a_reusable_session_gives_its_role_back() {
     let database = database().await;
     let runtime = open(database.application_endpoint().max_size(1))
@@ -303,6 +323,43 @@ async fn a_reset_nobody_awaits_is_bounded_and_disposes_of_the_session_all_the_sa
         database.sessions().await == 1
     })
     .await;
+}
+
+// The relay has a runtime of its own, so the reset's answer arrives while the
+// pool's one thread is blocked and is first read past the deadline.
+#[test]
+fn a_reset_answered_after_the_budget_is_spent_disposes_of_the_session() {
+    let relaying = tokio::runtime::Runtime::new().unwrap();
+    let (database, relay) = relaying.block_on(async {
+        let database = database().await;
+        let relay = database.relay().await;
+        (database, relay)
+    });
+    let pooling = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    pooling.block_on(async {
+        let endpoint = database.application_endpoint_through(&relay);
+        let runtime = open_within(endpoint.max_size(1), SHORT_BUDGET)
+            .await
+            .unwrap();
+        let session = next_login_session(runtime.as_ref()).await;
+        let lease = acting_as(runtime.as_ref(), TENANT_ROLE)
+            .acquire(None)
+            .await
+            .unwrap();
+        relay.stall_at("reset role");
+        let release = lease.release();
+        relay.stalled().await;
+        relay.resume();
+        std::thread::sleep(SHORT_BUDGET);
+        assert_eq!(
+            release.await,
+            ReleaseOutcome::Invalidated(Invalidation::AuthorizationRestoreFailed)
+        );
+        assert_ne!(next_login_session(runtime.as_ref()).await, session);
+    });
 }
 
 /// Why an acquisition as a principal fails when the server never answers

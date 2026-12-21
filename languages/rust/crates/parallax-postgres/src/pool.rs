@@ -36,6 +36,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What `future` answers by `deadline`. An answer already waiting when a late
+/// poll finds it is no answer, though `timeout_at` alone would take it.
+async fn answered_by<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
+    let answered = timeout_at(deadline, future).await.ok();
+    answered.filter(|_| Instant::now() < deadline)
+}
+
 /// The statements a connection keeps prepared on the server, by canonical
 /// text. Evicting one drops it, which closes it on the server.
 type PreparedStatements = LruCache<Arc<str>, tokio_postgres::Statement>;
@@ -626,10 +633,10 @@ impl Checkout {
     /// lock and waits on none, so one left unanswered is not cancelled.
     async fn reset_role(self, deadline: Instant) -> ReleaseOutcome {
         let reset = self.physical().client.batch_execute("reset role");
-        let answered = timeout_at(deadline, reset).await;
+        let answered = answered_by(deadline, reset).await;
         self.hand_back(match answered {
-            Ok(Ok(())) => None,
-            Ok(Err(_)) | Err(_) => Some(Invalidation::AuthorizationRestoreFailed),
+            Some(Ok(())) => None,
+            Some(Err(_)) | None => Some(Invalidation::AuthorizationRestoreFailed),
         })
     }
 }
@@ -886,16 +893,14 @@ impl Lease {
         let Some(deadline) = self.deadline else {
             return execution.await;
         };
-        let timed = async { timeout_at(deadline, execution).await };
-        let answered = self.checkout().pool.on_runtime(timed).await.ok();
-        answered
-            .filter(|_| Instant::now() < deadline)
-            .unwrap_or_else(|| {
-                Err(PortError::Acquisition(AcquisitionError::new(
-                    AcquisitionReason::Timeout,
-                    None,
-                )))
-            })
+        let answered = answered_by(deadline, execution);
+        let answered = self.checkout().pool.on_runtime(answered).await;
+        answered.unwrap_or_else(|| {
+            Err(PortError::Acquisition(AcquisitionError::new(
+                AcquisitionReason::Timeout,
+                None,
+            )))
+        })
     }
 
     /// Ends the open transaction as `end` asks and starts the connection's

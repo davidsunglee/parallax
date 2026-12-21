@@ -35,9 +35,10 @@ impl PostgresRole {
         }
     }
 
-    /// The statement that puts a session under the role.
+    /// The statement that puts a session under the role, whose name is always
+    /// quoted: the dialect's keywords are not all the words Postgres reserves.
     pub(crate) fn set_role(&self) -> String {
-        format!("set role {}", DIALECT.quote(&self.0))
+        format!("set role \"{}\"", self.0.replace('"', "\"\""))
     }
 }
 
