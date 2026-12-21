@@ -31,46 +31,34 @@ impl Answer for u64 {
     }
 }
 
-/// How the statements of one call are presented to the connection.
-pub(crate) enum Pace {
-    /// Polled together, so that the connection pipelines them in their
-    /// order, each running to its answer.
-    Together,
-    /// Each awaited before the next is presented, stopping at the first
-    /// failure.
-    InOrder,
+/// Runs `statement` on `connection`, answering as `A`.
+pub(crate) async fn call<A: Answer>(
+    connection: &dyn PortConnection,
+    statement: &Statement,
+) -> Result<A, Error> {
+    A::of(connection, statement).await.map_err(Error::from)
 }
 
-/// Runs `statements` on `connection` at `pace`, answering each as `A` in
-/// the order given.
+/// Runs `statements` on `connection`, polled together so that it pipelines
+/// them in their order, each running to its answer whatever another meets.
 ///
 /// # Errors
 ///
 /// The first failure in the order given.
-pub(crate) async fn call<A: Answer>(
+pub(crate) async fn call_pipeline(
     connection: &dyn PortConnection,
     statements: &[Statement],
-    pace: Pace,
-) -> Result<Vec<A>, Error> {
-    match pace {
-        Pace::Together => together(
-            statements
-                .iter()
-                .map(|statement| A::of(connection, statement))
-                .collect(),
-        )
-        .await
-        .into_iter()
-        .map(|answer| answer.map_err(Error::from))
-        .collect(),
-        Pace::InOrder => {
-            let mut answers = Vec::with_capacity(statements.len());
-            for statement in statements {
-                answers.push(A::of(connection, statement).await?);
-            }
-            Ok(answers)
-        }
-    }
+) -> Result<Vec<Box<dyn ResultSet>>, Error> {
+    together(
+        statements
+            .iter()
+            .map(|statement| connection.execute_rows(statement))
+            .collect(),
+    )
+    .await
+    .into_iter()
+    .map(|answer| answer.map_err(Error::from))
+    .collect()
 }
 
 /// The answers of `futures`, each polled in turn until all have answered.

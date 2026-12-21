@@ -195,8 +195,8 @@ struct State {
 }
 
 pub(crate) struct Pool {
-    /// The runtime the pool opened on, which carries a cancellation however
-    /// a lease is released.
+    /// The runtime the pool opened on, which carries a cancellation however a
+    /// connection is released.
     runtime: Handle,
     transport: Transport,
     credentials: Credentials,
@@ -269,12 +269,12 @@ impl Pool {
         Instant::now() + self.acquire_timeout
     }
 
-    /// A lease on an idle connection or a new one, by `deadline`, whatever
-    /// thread polls the acquisition.
+    /// An idle connection or a new one, by `deadline`, whatever thread polls
+    /// the acquisition.
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         deadline: Instant,
-    ) -> Result<Lease, RouteFailure> {
+    ) -> Result<PostgresConnection, RouteFailure> {
         self.on_runtime(async {
             let permit = self.permit(deadline).await?;
             let physical = match self.take_idle_or_reserve() {
@@ -286,15 +286,15 @@ impl Pool {
         .await
     }
 
-    /// The first lease of a pool nothing has yet proved, by `deadline`, which
-    /// its every statement must also answer by. A pool that keeps a minimum
-    /// open retries a refused connection until then, as its upkeep would, and
-    /// reports the last refusal. One that connects only on demand reports the
-    /// first.
+    /// The first connection of a pool nothing has yet proved, by `deadline`,
+    /// which its every statement must also answer by. A pool that keeps a
+    /// minimum open retries a refused connection until then, as its upkeep
+    /// would, and reports the last refusal. One that connects only on demand
+    /// reports the first.
     pub(crate) async fn acquire_first(
         self: &Arc<Self>,
         deadline: Instant,
-    ) -> Result<Lease, RouteFailure> {
+    ) -> Result<PostgresConnection, RouteFailure> {
         let mut pause = FIRST_RETRY_PAUSE;
         loop {
             if Instant::now() >= deadline {
@@ -309,11 +309,15 @@ impl Pool {
         }
     }
 
-    /// A lease by `deadline` whose every statement must also answer by it.
-    async fn acquire_until(self: &Arc<Self>, deadline: Instant) -> Result<Lease, RouteFailure> {
-        let mut lease = self.acquire(deadline).await?;
-        lease.deadline = Some(deadline);
-        Ok(lease)
+    /// A connection by `deadline` whose every statement must also answer by
+    /// it.
+    async fn acquire_until(
+        self: &Arc<Self>,
+        deadline: Instant,
+    ) -> Result<PostgresConnection, RouteFailure> {
+        let mut connection = self.acquire(deadline).await?;
+        connection.deadline = Some(deadline);
+        Ok(connection)
     }
 
     /// Whether a connection in hand may serve: not once the pool has closed,
@@ -360,52 +364,53 @@ impl Pool {
             .cloned())
     }
 
-    /// A lease set up by `deadline`, which bounds no statement after: having
-    /// run the `proof` its reader still owes where there is one, then under
-    /// the role `set_role` takes where it is given, then inside a transaction
-    /// in `transaction`'s mode where one is asked for. A role or a transaction
-    /// that took effect too late is disposed of with its connection.
+    /// A connection set up by `deadline`, which bounds no statement after:
+    /// having run the `proof` its reader still owes where there is one, then
+    /// under the role `set_role` takes where it is given, then inside a
+    /// transaction in `transaction`'s mode where one is asked for. A role or a
+    /// transaction that took effect too late is disposed of with its
+    /// connection.
     pub(crate) async fn acquire_set_up(
         self: &Arc<Self>,
         deadline: Instant,
         proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
         transaction: Option<TxnMode>,
-    ) -> Result<Lease, RouteFailure> {
-        let mut lease = self.acquire_until(deadline).await?;
-        let set_up = lease.set_up(deadline, proof, set_role, transaction);
+    ) -> Result<PostgresConnection, RouteFailure> {
+        let mut connection = self.acquire_until(deadline).await?;
+        let set_up = connection.set_up(deadline, proof, set_role, transaction);
         match set_up.await {
             Ok(()) => {
-                lease.deadline = None;
-                Ok(lease)
+                connection.deadline = None;
+                Ok(connection)
             }
             Err(failure) => Err(RouteFailure {
-                release: Some(lease.abandon_setup()),
+                release: Some(connection.abandon_setup()),
                 ..failure
             }),
         }
     }
 
-    /// A lease whose every statement, the session setup included, answers by
-    /// `deadline`: acquired by it, and with the time left before it, rounded
-    /// up, as the session's statement timeout, so the server never cancels a
-    /// statement before the deadline. A close during the setup refuses the
-    /// lease.
+    /// A connection whose every statement, the session setup included, answers
+    /// by `deadline`: acquired by it, and with the time left before it,
+    /// rounded up, as the session's statement timeout, so the server never
+    /// cancels a statement before the deadline. A close during the setup
+    /// refuses the connection.
     pub(crate) async fn acquire_bounded(
         self: &Arc<Self>,
         deadline: Instant,
-    ) -> Result<Lease, PortError> {
-        let lease = self
+    ) -> Result<PostgresConnection, PortError> {
+        let connection = self
             .acquire_until(deadline)
             .await
             .map_err(|failure| failure.error)?;
         let left = deadline.saturating_duration_since(Instant::now());
         let milliseconds = left.as_micros().div_ceil(1000).max(1);
-        lease
+        connection
             .command(&format!("set statement_timeout = {milliseconds}"))
             .await?;
         self.admission(deadline).map_err(PortError::Acquisition)?;
-        Ok(lease)
+        Ok(connection)
     }
 
     /// `future`, polled inside the pool's runtime, so that the timers,
@@ -427,9 +432,9 @@ impl Pool {
         physical: Physical,
         permit: OwnedSemaphorePermit,
         deadline: Instant,
-    ) -> Result<Lease, RouteFailure> {
+    ) -> Result<PostgresConnection, RouteFailure> {
         match self.admission(deadline) {
-            Ok(()) => Ok(Lease::new(Checkout {
+            Ok(()) => Ok(PostgresConnection::new(Checkout {
                 pool: Arc::clone(self),
                 physical: Some(physical),
                 _permit: permit,
@@ -755,7 +760,7 @@ impl Drop for Checkout {
     }
 }
 
-/// The role a lease's session runs under.
+/// The role a connection's session runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionRole {
     /// The one it connected with.
@@ -763,13 +768,13 @@ enum SessionRole {
     /// One nothing may reuse the session under: the server has not confirmed
     /// the principal's, or a proof has not confirmed the login.
     Unconfirmed,
-    /// The principal's, which releasing the lease resets.
+    /// The principal's, which releasing the connection resets.
     Principal,
 }
 
-/// One lease: execution access to a connection until it is released or
-/// dropped, which take the same path.
-pub(crate) struct Lease {
+/// Execution access to a pooled connection until it is released or dropped,
+/// which take the same path.
+pub(crate) struct PostgresConnection {
     checkout: Option<Checkout>,
     role: SessionRole,
     /// Set when a statement was abandoned before the server answered, which
@@ -777,13 +782,13 @@ pub(crate) struct Lease {
     abandoned: AtomicBool,
     /// Set when the server reported that it ended the session.
     ended: AtomicBool,
-    /// Set while a transaction this lease began is open.
+    /// Set while a transaction begun through this checkout is open.
     in_transaction: AtomicBool,
-    /// When every statement of a bounded lease must have answered by.
+    /// When every statement must have answered by, where they are bounded.
     deadline: Option<Instant>,
 }
 
-impl Lease {
+impl PostgresConnection {
     fn new(checkout: Checkout) -> Self {
         Self {
             checkout: Some(checkout),
@@ -795,7 +800,7 @@ impl Lease {
         }
     }
 
-    /// The connection the lease holds, which only release takes away.
+    /// The checkout this holds, which only release takes away.
     fn checkout(&self) -> &Checkout {
         self.checkout.as_ref().unwrap_or_else(|| unreachable!())
     }
@@ -818,7 +823,7 @@ impl Lease {
         Ok(prepared.insert(Arc::clone(sql), statement))
     }
 
-    /// Takes the connection away from the lease, to release it.
+    /// Takes the checkout away, to release it.
     fn take_checkout(&mut self) -> Checkout {
         self.checkout.take().unwrap_or_else(|| unreachable!())
     }
@@ -840,7 +845,7 @@ impl Lease {
             .then_some(Invalidation::Suspect)
     }
 
-    /// The release path of a lease that was handed out: inspect, reset a
+    /// The release path of a connection that was handed out: inspect, reset a
     /// principal's role on a session that can still be reused, then hand the
     /// connection back. Only the reset waits on the server, so only a
     /// principal's release outlives this call, holding the connection's permit
@@ -885,8 +890,8 @@ impl Drop for Stopping {
     }
 }
 
-/// A set-up command that failed with `error`, which is the `first` the lease
-/// sent or a later one.
+/// A set-up command that failed with `error`, which is the `first` the
+/// connection sent or a later one.
 fn failed_command(error: PortError, first: bool) -> RouteFailure {
     let lost = matches!(
         &error,
@@ -925,13 +930,13 @@ fn ends_session(error: &tokio_postgres::Error) -> bool {
             .is_some_and(|db| matches!(db.severity(), "FATAL" | "PANIC"))
 }
 
-/// A statement in flight on a lease, which marks the lease abandoned if it
-/// is dropped before the server answers.
-struct Running<'l>(&'l Lease, bool);
+/// A statement in flight on a connection, which marks the connection abandoned
+/// if it is dropped before the server answers.
+struct Running<'c>(&'c PostgresConnection, bool);
 
-impl<'l> Running<'l> {
-    fn on(lease: &'l Lease) -> Self {
-        Self(lease, false)
+impl<'c> Running<'c> {
+    fn on(connection: &'c PostgresConnection) -> Self {
+        Self(connection, false)
     }
 
     /// The server's answer, as the port reports it.
@@ -954,7 +959,7 @@ impl Drop for Running<'_> {
     }
 }
 
-impl Lease {
+impl PostgresConnection {
     /// Runs `sql` in a simple query, outside the prepared statements.
     async fn command(&self, sql: &str) -> Result<(), PortError> {
         self.bounded(self.submit(sql)).await
@@ -971,7 +976,7 @@ impl Lease {
     /// `set_role` takes, where it is given, then inside a transaction in
     /// `transaction`'s mode, where one is asked for, refusing one whose pool
     /// closed or whose `deadline` passed meanwhile. The failure states no
-    /// release, since the lease still holds its connection.
+    /// release, since the connection still holds its checkout.
     async fn set_up(
         &mut self,
         deadline: Instant,
@@ -998,9 +1003,9 @@ impl Lease {
         Ok(self.checkout().pool.admission(deadline)?)
     }
 
-    /// Releases a lease whose setup failed, completing before this returns. A
-    /// session already under the principal's role is disposed of, because
-    /// resetting it would keep the failure waiting on the server.
+    /// Releases a connection whose setup failed, completing before this
+    /// returns. A session already under the principal's role is disposed of,
+    /// because resetting it would keep the failure waiting on the server.
     fn abandon_setup(mut self) -> ReleaseOutcome {
         let checkout = self.take_checkout();
         let invalidation = self
@@ -1010,8 +1015,8 @@ impl Lease {
     }
 
     /// Runs `set_role`, which puts the session under the principal's role
-    /// until the lease is released. What the server answers names the role it
-    /// refused, so the failure reports a reason alone.
+    /// until the connection is released. What the server answers names the
+    /// role it refused, so the failure reports a reason alone.
     async fn set_role(&mut self, set_role: &str) -> Result<(), PortError> {
         self.role = SessionRole::Unconfirmed;
         match self.command(set_role).await {
@@ -1032,8 +1037,8 @@ impl Lease {
     }
 
     /// Opens a transaction in `mode`. One the server opened is on record even
-    /// where its answer came past the lease's deadline. A session lost instead
-    /// leaves the acquisition without a connection.
+    /// where its answer came past the connection's deadline. A session lost
+    /// instead leaves the acquisition without a connection.
     async fn begin(&self, mode: TxnMode) -> Result<(), PortError> {
         let isolation = match mode.isolation {
             IsolationLevel::ReadCommitted => "read committed",
@@ -1066,11 +1071,11 @@ impl Lease {
         }
     }
 
-    /// What `execution` answers, which on a bounded lease must answer by
-    /// its deadline: one that cannot is abandoned, and one answering past
-    /// it fails as a spent budget too. The session's statement timeout
-    /// cannot fire before the deadline, so a cancellation answered earlier
-    /// is reported as the server's.
+    /// What `execution` answers, which on a bounded connection must answer by
+    /// its deadline: one that cannot is abandoned, and one answering past it
+    /// fails as a spent budget too. The session's statement timeout cannot
+    /// fire before the deadline, so a cancellation answered earlier is
+    /// reported as the server's.
     async fn bounded<T>(
         &self,
         execution: impl Future<Output = Result<T, PortError>>,
@@ -1107,7 +1112,7 @@ impl Lease {
     }
 }
 
-impl PortConnection for Lease {
+impl PortConnection for PostgresConnection {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
         Box::pin(self.bounded(async move {
             let parameters = Parameters::of(statement);
@@ -1158,7 +1163,7 @@ impl PortConnection for Lease {
     }
 }
 
-impl Drop for Lease {
+impl Drop for PostgresConnection {
     fn drop(&mut self) {
         if let Some(checkout) = self.checkout.take() {
             drop(self.hand_back(checkout));

@@ -8,7 +8,7 @@ use parallax_core::{
     ResultSet, Statement, Value,
 };
 
-use crate::pool::{Lease, Pool};
+use crate::pool::{Pool, PostgresConnection};
 
 /// The value the proof reads back.
 const PROBE: i64 = 1;
@@ -16,22 +16,25 @@ const PROBE: i64 = 1;
 const MISMATCH: &str = "the readiness probe read a different value back";
 const FOREIGN_LOGIN: &str = "the reader authenticates another login than the writer";
 
-/// Proves that a statement and its bind reach the server through `lease` and
-/// that its cells decode, and answers the login the server authenticated it as,
-/// which is `expected` where that states one.
+/// Proves that a statement and its bind reach the server through `connection`
+/// and that its cells decode, and answers the login the server authenticated
+/// it as, which is `expected` where that states one.
 ///
 /// # Errors
 ///
 /// A [`PortError::Cell`] for what positively does not match. Any other failure
 /// is a [`PortError::Acquisition`] and says nothing of the route's login or of
 /// how its cells decode.
-pub(crate) async fn prove(lease: &Lease, expected: Option<&str>) -> Result<Arc<str>, PortError> {
+pub(crate) async fn prove(
+    connection: &PostgresConnection,
+    expected: Option<&str>,
+) -> Result<Arc<str>, PortError> {
     let statement = Statement::new(
         "select cast(? as bigint), cast(session_user as text)",
         vec![Bind::Scalar(Value::Int64(PROBE))],
     );
-    let rows = lease.execute_rows(&statement).await.map_err(|error| {
-        match lease.unavailable_if_ended(error) {
+    let rows = connection.execute_rows(&statement).await.map_err(|error| {
+        match connection.unavailable_if_ended(error) {
             PortError::Database(refused) => {
                 let reason = AcquisitionReason::PreparationFailed;
                 PortError::Acquisition(AcquisitionError::new(reason, Some(Arc::new(refused))))
@@ -128,12 +131,12 @@ impl ReaderProof<'_> {
         }
     }
 
-    /// Proves the reader through `lease`. The first proof to hold or to
+    /// Proves the reader through `connection`. The first proof to hold or to
     /// positively mismatch settles the reader for good, so one that holds
     /// after a refusal admits nothing, and a mismatch after one that held
-    /// fails `lease` alone. Any other failure leaves the proof owed.
-    pub(crate) async fn run(self, lease: &Lease) -> Result<(), PortError> {
-        let proved = match prove(lease, Some(self.login)).await {
+    /// fails `connection` alone. Any other failure leaves the proof owed.
+    pub(crate) async fn run(self, connection: &PostgresConnection) -> Result<(), PortError> {
+        let proved = match prove(connection, Some(self.login)).await {
             Ok(_) => Ok(()),
             Err(PortError::Cell(mismatch)) => Err(AcquisitionError::new(
                 AcquisitionReason::PreparationFailed,
