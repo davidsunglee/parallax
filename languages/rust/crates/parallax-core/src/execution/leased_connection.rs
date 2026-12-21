@@ -4,21 +4,20 @@ use crate::error::Error;
 use crate::port::{PortConnection, TransactionEnd};
 
 /// A connection the engine leased for one use. Dropping it releases it.
-pub struct LeasedConnection(Box<dyn PortConnection>);
+pub(super) struct LeasedConnection(Box<dyn PortConnection>);
 
 impl LeasedConnection {
     pub(super) fn new(connection: Box<dyn PortConnection>) -> Self {
         Self(connection)
     }
 
-    #[must_use]
-    pub fn connection(&self) -> &dyn PortConnection {
+    pub(super) fn connection(&self) -> &dyn PortConnection {
         self.0.as_ref()
     }
 
     /// Hands the connection back. What its release established concerns the
     /// pool alone, and no caller waits on it.
-    pub fn release(self) {
+    pub(super) fn release(self) {
         self.0.release();
     }
 

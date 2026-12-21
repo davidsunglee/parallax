@@ -53,8 +53,8 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
-    AdoptedSelection, Clock, LeasedConnection, ModelSelection, OperationRouting, Runtime,
-    ServingModel, TransactionError, TxnAttempt, TxnOptions,
+    AdoptedSelection, Clock, ModelSelection, Runtime, ServingModel, StandaloneRead,
+    TransactionError, TxnAttempt, TxnOptions,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};

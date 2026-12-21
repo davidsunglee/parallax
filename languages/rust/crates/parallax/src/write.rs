@@ -22,7 +22,7 @@ use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
 use crate::read::FieldWriter;
-use crate::snapshot::{Node, Publisher, Representation, TypedObject, Wire, WireObject};
+use crate::snapshot::{Node, Representation, TypedObject, Wire, WireObject};
 use crate::typed_model::StructIndex;
 
 /// One editable field of a draft: unassigned until `set`, which records
@@ -350,7 +350,7 @@ impl<R: Representation> WriteLicense<R> {
                 revision,
                 ..
             }) => {
-                let entity = entity.resolve(context.attempt().adopted().selection())?;
+                let entity = entity.resolve(context.attempt().adopted_selection().selection())?;
                 let evidence = WriteEvidence::Stated {
                     entity,
                     key,
@@ -924,17 +924,13 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
         } = self;
         stamped(context, async move {
             let attempt = context.attempt();
-            let selection = attempt.adopted().selection();
+            let selection = attempt.adopted_selection().selection();
             let entity = payload.entity(selection)?;
             let opening = attempt.open(entity, window, || payload.payload(entity))?;
             let (opened, origin) = attempt.insert(context.runtime(), entity, opening).await?;
             let object = payload.inserted(entity, opened)?;
-            let publisher = Publisher {
-                root: context.runtime().id(),
-                selection,
-            };
             Ok(Inserted(Node::alone(
-                publisher,
+                context.publisher(),
                 entity.id(),
                 object,
                 origin,
@@ -954,7 +950,8 @@ where
         let context = self.context;
         stamped(context, async move {
             let attempt = context.attempt();
-            let entity = EntityReference::of::<T>().resolve(attempt.adopted().selection())?;
+            let entity =
+                EntityReference::of::<T>().resolve(attempt.adopted_selection().selection())?;
             #[expect(
                 clippy::expect_used,
                 reason = "`T::KeyGeneration: Sequenced` holds only for a key that declares a key sequence"
@@ -992,7 +989,7 @@ impl<'t, R: Representation> IntoFuture for Replace<'t, R> {
 
     fn into_future(self) -> Self::IntoFuture {
         let Replacement { license, row, .. } = self.replacement;
-        let selection = self.context.attempt().adopted().selection();
+        let selection = self.context.attempt().adopted_selection().selection();
         let intent = WriteIntent::Replace(Box::new(move |entity| row(selection, entity)));
         stamped(
             self.context,

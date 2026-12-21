@@ -7,6 +7,7 @@ mod leased_connection;
 mod operation_routing;
 mod selection;
 mod serving_model;
+mod standalone_read;
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroUsize;
@@ -40,11 +41,12 @@ use crate::unit_work::{
 use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 use key_allocation::{Allocation, KeyAllocator};
+use leased_connection::LeasedConnection;
+use operation_routing::OperationRouting;
 
-pub use leased_connection::LeasedConnection;
-pub use operation_routing::OperationRouting;
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
+pub use standalone_read::StandaloneRead;
 
 /// The clock a database root reads Transaction Instants from.
 ///
@@ -112,11 +114,7 @@ impl<X> Runtime<X> {
     /// Runs `plan` on `connection` under `adopted`, each fetch locking where
     /// its entity's strategy under `preference` is Locking. Only a writable
     /// attempt's read carries a preference.
-    ///
-    /// # Errors
-    ///
-    /// When the statement fails.
-    pub async fn read(
+    async fn read(
         &self,
         connection: &dyn PortConnection,
         plan: &ReadPlan,
@@ -460,7 +458,7 @@ impl<X> TxnAttempt<X> {
 
     /// The selection the attempt adopted, with its statements.
     #[must_use]
-    pub fn adopted(&self) -> &Arc<AdoptedSelection<X>> {
+    pub fn adopted_selection(&self) -> &Arc<AdoptedSelection<X>> {
         &self.adopted
     }
 
@@ -751,7 +749,7 @@ impl<X> TxnAttempt<X> {
                 Buffered::Unproven(acquisition) => *acquisition,
             };
             let stored = self
-                .acquire(
+                .acquire_target(
                     runtime,
                     acquisition.entity(),
                     acquisition.key(),
@@ -771,7 +769,7 @@ impl<X> TxnAttempt<X> {
     /// judged before any of them, and only a unique row's Attributes; a
     /// temporal entity's whole row is kept for its write to judge where
     /// it reuses the row.
-    async fn acquire(
+    async fn acquire_target(
         &self,
         runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,

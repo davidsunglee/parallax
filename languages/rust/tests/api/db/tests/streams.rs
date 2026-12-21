@@ -272,6 +272,51 @@ async fn a_scope_stream_holds_no_connection_between_pages_and_owns_its_scope() {
     assert_eq!(spawned.await.unwrap().unwrap(), [1, 2, 3, 4, 5]);
 }
 
+/// Asserts that every session `database`'s endpoints opened ends, as the
+/// pools of a root nothing holds any longer do.
+async fn root_closed(database: &TestDatabase, what: &str) {
+    for _ in 0..500 {
+        if database.sessions().await == 0 {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{what} still holds its root open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_or_abandoned_stream_lets_go_of_the_root_it_read() {
+    let database = order_database().await;
+    let mut spent = order_scope(&database, 2).await.stream(Order::all());
+    assert!(spent.try_next().await.unwrap().is_some());
+    assert_ne!(
+        database.sessions().await,
+        0,
+        "a stream still delivering keeps its root open"
+    );
+    assert!(drained(&mut spent).await.1.is_none());
+    root_closed(&database, "a spent stream").await;
+    assert!(spent.edition().is_some());
+
+    let mut abandoned = order_scope(&database, 2)
+        .await
+        .stream(Order::all())
+        .page_size(1);
+    abandoned.try_next().await.unwrap();
+    lock_orders(&database).await;
+    assert!(
+        timeout(Duration::from_millis(200), abandoned.try_next())
+            .await
+            .is_err()
+    );
+    database.query("rollback").await;
+    root_closed(&database, "an abandoned stream").await;
+    assert_eq!(
+        refused(abandoned.try_next().await.err()),
+        (ErrorKind::Usage, "stream-abandoned")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_page_includes_for_its_own_roots_and_a_retained_node_keeps_its_page() {
     let database = order_database().await;

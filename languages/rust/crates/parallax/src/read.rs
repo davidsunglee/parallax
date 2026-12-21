@@ -4,22 +4,22 @@ use std::future::IntoFuture;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    AuthoredPayload, Comparison, ConversionError, EntityMetadata, EntityRow, Error, ErrorKind,
-    FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection, ObjectQuery,
-    Origin, Path, ReadPlan, ScalarInput, SubtypeSelection, TemporalIntervals, TemporalPin,
-    TemporalSelections, Timestamp, Value,
+    AdoptedSelection, AuthoredPayload, Comparison, ConversionError, Edition, EntityMetadata,
+    EntityRow, Error, ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath,
+    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ScalarInput, StandaloneRead,
+    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, Value,
 };
 
 use crate::Pending;
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
-use crate::database::EntityReference;
+use crate::database::{EntityReference, Txn};
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
 use crate::field_type::{FieldKind, FieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal};
 use crate::snapshot::{Node, Publisher, Representation, Snapshot, SnapshotPage, Wire};
-use crate::stream::SnapshotStream;
+use crate::stream::{SnapshotStream, StreamReadSource};
 use crate::typed_model::StructIndex;
 use crate::write::Assignment;
 
@@ -791,13 +791,7 @@ impl WireQuery {
 }
 
 pub(crate) mod sealed {
-    use std::sync::Arc;
-
-    use parallax_core::{AdoptedSelection, Runtime};
-
-    use super::{FetchedGraph, ModelSelection, Origin, ReadPlan, StructIndex};
-    use crate::Pending;
-    use crate::stream::Source;
+    use super::{ModelSelection, ReadOperation, ReadPlan, StructIndex};
 
     /// A query resolved against the model of the selection its read adopted.
     pub trait IntoReadPlan {
@@ -807,32 +801,76 @@ pub(crate) mod sealed {
         ) -> Result<ReadPlan, parallax_core::Error>;
     }
 
-    /// The rows a read fetched, and the origin they carry.
-    pub type PendingFetch<'a> = Pending<'a, (FetchedGraph, Origin)>;
-
-    /// A reader's connection, and the selection its reads run under.
+    /// What a read begins on: a scope, or a transaction's context.
     pub trait ReadSource: Sync {
-        fn runtime(&self) -> &Runtime<StructIndex>;
+        /// Begins one read operation: a scope's adopts the selection its
+        /// root serves now, and a transaction's takes its attempt's.
+        fn begin_read(&self) -> ReadOperation<'_>;
+    }
+}
 
-        /// The selection a read adopts: a scope's root's current one, and
-        /// a transaction context's attempt's own.
-        fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>>;
+/// One read operation: a single read, or every page of a stream. It knows
+/// the selection its plans are built and run under, and whose connection
+/// they run on. Public only so that the read trait's hidden items can name
+/// it; the module is private.
+pub enum ReadOperation<'r> {
+    /// A scope's, which leases a connection for each plan.
+    Standalone(StandaloneRead<StructIndex>),
+    /// A transaction's, on its attempt's own connection.
+    Transaction(&'r Txn),
+}
 
-        /// Runs `plan` on the reader's connection under `adopted`, the
-        /// selection [`Self::adopt`] handed out.
-        fn fetch<'a>(
-            &'a self,
-            plan: &'a ReadPlan,
-            adopted: &'a AdoptedSelection<StructIndex>,
-        ) -> PendingFetch<'a>;
+impl ReadOperation<'_> {
+    fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
+        match self {
+            Self::Standalone(read) => read.adopted_selection(),
+            Self::Transaction(txn) => txn.adopted_selection(),
+        }
+    }
 
-        /// What a stream the reader opens reads its pages through: by
-        /// default the reader itself, borrowed.
-        fn stream_source(&self) -> Source<'_>
-        where
-            Self: Sized,
-        {
-            Source::Borrowed(self)
+    pub(crate) fn edition(&self) -> &Edition {
+        self.adopted_selection().edition()
+    }
+
+    /// `failure` reporting the operation's edition, unless it already
+    /// reports one.
+    pub(crate) fn stamped(&self, failure: Error) -> Error {
+        self.adopted_selection().stamped(failure)
+    }
+
+    /// The plan `plan` builds against the operation's selection. Its refusal
+    /// reports the operation's edition.
+    pub(crate) fn plan(
+        &self,
+        plan: impl FnOnce(&ModelSelection<StructIndex>) -> Result<ReadPlan, Error>,
+    ) -> Result<ReadPlan, Error> {
+        plan(self.adopted_selection().selection()).map_err(|refusal| self.stamped(refusal))
+    }
+
+    /// Reads `plan` and publishes what it fetched as `publish` does, which
+    /// is handed the plan back since a stream continues from it. A failure
+    /// reports the operation's edition.
+    pub(crate) async fn read_and_publish<T>(
+        &self,
+        plan: ReadPlan,
+        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin, ReadPlan) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let fetched = match self {
+            Self::Standalone(read) => read.read(&plan).await,
+            Self::Transaction(txn) => txn.read(&plan).await,
+        };
+        fetched
+            .and_then(|(fetched, origin)| publish(self.publisher(), fetched, origin, plan))
+            .map_err(|failure| self.stamped(failure))
+    }
+
+    fn publisher(&self) -> Publisher<'_> {
+        match self {
+            Self::Standalone(read) => Publisher {
+                root: read.root(),
+                selection: read.adopted_selection().selection(),
+            },
+            Self::Transaction(txn) => txn.publisher(),
         }
     }
 }
@@ -938,34 +976,27 @@ pub trait Readable: sealed::ReadSource {
     where
         Self: Sized,
     {
-        SnapshotStream::new(self.stream_source(), query)
+        SnapshotStream::new(StreamReadSource::Borrowed(self), query)
     }
 }
 
 impl<S: sealed::ReadSource> Readable for S {}
 
-/// Runs `query` on `reader`'s connection under the one selection it adopts
-/// first, its plan delivered as `delivery` says, and publishes what it
-/// fetched as `publish` does. Its failure reports that selection's
-/// edition.
+/// Reads `query` as one operation of `reader`, its plan delivered as
+/// `delivery` says, and publishes what it fetched as `publish` does.
 async fn read<S: sealed::ReadSource, Q: Query, T>(
     reader: &S,
     query: Q,
     delivery: impl FnOnce(ReadPlan) -> Result<ReadPlan, Error>,
     publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let adopted = reader.adopt();
-    let selection = adopted.selection();
-    let read = async {
-        let plan = delivery(query.into_read_plan(selection)?)?;
-        let (fetched, origin) = reader.fetch(&plan, &adopted).await?;
-        let publisher = Publisher {
-            root: reader.runtime().id(),
-            selection,
-        };
-        publish(publisher, fetched, origin)
-    };
-    read.await.map_err(|failure| adopted.stamped(failure))
+    let operation = reader.begin_read();
+    let plan = operation.plan(|selection| query.into_read_plan(selection).and_then(delivery))?;
+    operation
+        .read_and_publish(plan, |publisher, fetched, origin, _| {
+            publish(publisher, fetched, origin)
+        })
+        .await
 }
 
 /// A read not yet sent, which awaiting runs.

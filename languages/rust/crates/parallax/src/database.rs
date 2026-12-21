@@ -10,17 +10,18 @@ use std::sync::Arc;
 
 use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter, DomainModel,
-    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, ExecutionAuthority, IsolationLevel,
-    ModelSelection, OperationRouting, Origin, ReadPlan, RetryPolicy, Runtime, TaskId, Timestamp,
-    TransactionError, TxnAttempt, TxnOptions, entity_named,
+    Edition, EntityIdentity, EntityMetadata, Error, ErrorKind, ExecutionAuthority, FetchedGraph,
+    IsolationLevel, ModelSelection, Origin, ReadPlan, RetryPolicy, Runtime, StandaloneRead, TaskId,
+    Timestamp, TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
 use crate::Pending;
 use crate::entity::Entity;
 use crate::publication::ServingModel;
-use crate::read::Query;
-use crate::read::sealed::{PendingFetch, ReadSource};
-use crate::stream::{SnapshotStream, Source};
+use crate::read::sealed::ReadSource;
+use crate::read::{Query, ReadOperation};
+use crate::snapshot::Publisher;
+use crate::stream::{SnapshotStream, StreamReadSource};
 use crate::typed_model::{StructIndex, TypedModel};
 
 /// The entity a request names: the one a derived struct declares, which the
@@ -307,58 +308,37 @@ impl fmt::Debug for ScopedDatabase {
 }
 
 impl ReadSource for ScopedDatabase {
-    fn runtime(&self) -> &Runtime<StructIndex> {
-        &self.0.root.runtime
-    }
-
-    /// The selection the root serves now.
-    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
-        self.0.root.runtime.adopt()
-    }
-
-    fn fetch<'a>(
-        &'a self,
-        plan: &'a ReadPlan,
-        adopted: &'a AdoptedSelection<StructIndex>,
-    ) -> PendingFetch<'a> {
-        Box::pin(async move {
-            let leased = OperationRouting::new(&self.0.authority)
-                .acquire(None)
-                .await?;
-            let fetched = self
-                .0
-                .root
-                .runtime
-                .read(leased.connection(), plan, None, adopted)
-                .await;
-            leased.release();
-            fetched.map(|fetched| (fetched, Origin::Standalone))
-        })
-    }
-
-    fn stream_source(&self) -> Source<'_> {
-        Source::Scope(self.clone())
+    fn begin_read(&self) -> ReadOperation<'_> {
+        ReadOperation::Standalone(self.standalone_read())
     }
 }
 
 /// What each transaction context holds: its root's runtime, and the
-/// attempt it is.
-struct Txn {
+/// attempt it is. Public only so that the read trait's hidden items can
+/// name it; the module is private.
+pub struct Txn {
     runtime: Arc<Runtime<StructIndex>>,
     attempt: TxnAttempt<StructIndex>,
 }
 
 impl Txn {
-    /// The selection the attempt adopted, which every read of the attempt
-    /// runs under.
-    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
-        Arc::clone(self.attempt.adopted())
+    /// The selection the attempt adopted, which every read and write of the
+    /// attempt runs under.
+    pub(crate) fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
+        self.attempt.adopted_selection()
     }
 
-    /// Runs `plan` on the attempt, under the selection it adopted, which is
-    /// the one [`Self::adopt`] hands out.
-    fn fetch<'a>(&'a self, plan: &'a ReadPlan) -> PendingFetch<'a> {
-        Box::pin(self.attempt.read(&self.runtime, plan))
+    /// Runs `plan` on the attempt's connection.
+    pub(crate) async fn read(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+        self.attempt.read(&self.runtime, plan).await
+    }
+
+    /// What publishes the objects the attempt reads or inserts.
+    pub(crate) fn publisher(&self) -> Publisher<'_> {
+        Publisher {
+            root: self.runtime.id(),
+            selection: self.adopted_selection().selection(),
+        }
     }
 }
 
@@ -393,6 +373,8 @@ trait Context: Sync {
 
     fn new(txn: Txn) -> Self;
 
+    fn txn(&self) -> &Txn;
+
     fn into_txn(self) -> Txn;
 }
 
@@ -401,6 +383,10 @@ impl Context for TxnContext {
 
     fn new(txn: Txn) -> Self {
         Self(txn)
+    }
+
+    fn txn(&self) -> &Txn {
+        &self.0
     }
 
     fn into_txn(self) -> Txn {
@@ -413,6 +399,10 @@ impl Context for ReadOnlyTxnContext {
 
     fn new(txn: Txn) -> Self {
         Self(txn)
+    }
+
+    fn txn(&self) -> &Txn {
+        &self.0
     }
 
     fn into_txn(self) -> Txn {
@@ -444,10 +434,15 @@ impl TxnContext {
         &self.0.runtime
     }
 
+    /// What publishes the objects this attempt inserts.
+    pub(crate) fn publisher(&self) -> Publisher<'_> {
+        self.0.publisher()
+    }
+
     /// `failure` reporting this attempt's edition, unless it already
     /// reports one.
     pub(crate) fn stamped(&self, failure: Error) -> Error {
-        self.0.attempt.adopted().stamped(failure)
+        self.0.adopted_selection().stamped(failure)
     }
 }
 
@@ -467,39 +462,9 @@ impl ReadOnlyTxnContext {
     }
 }
 
-impl ReadSource for TxnContext {
-    fn runtime(&self) -> &Runtime<StructIndex> {
-        &self.0.runtime
-    }
-
-    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
-        self.0.adopt()
-    }
-
-    fn fetch<'a>(
-        &'a self,
-        plan: &'a ReadPlan,
-        _: &'a AdoptedSelection<StructIndex>,
-    ) -> PendingFetch<'a> {
-        self.0.fetch(plan)
-    }
-}
-
-impl ReadSource for ReadOnlyTxnContext {
-    fn runtime(&self) -> &Runtime<StructIndex> {
-        &self.0.runtime
-    }
-
-    fn adopt(&self) -> Arc<AdoptedSelection<StructIndex>> {
-        self.0.adopt()
-    }
-
-    fn fetch<'a>(
-        &'a self,
-        plan: &'a ReadPlan,
-        _: &'a AdoptedSelection<StructIndex>,
-    ) -> PendingFetch<'a> {
-        self.0.fetch(plan)
+impl<C: Context> ReadSource for C {
+    fn begin_read(&self) -> ReadOperation<'_> {
+        ReadOperation::Transaction(self.txn())
     }
 }
 
@@ -537,7 +502,7 @@ impl Drop for Polling {
 /// its own. Each poll names its task afresh, since a `Send` transaction may
 /// move to another task between polls. The caller pins the transaction, so
 /// the application's future holds it once.
-async fn exclusive<T, E: TransactionError>(
+async fn refusing_nested_transaction<T, E: TransactionError>(
     runtime: &Runtime<StructIndex>,
     mut transaction: Pin<&mut impl Future<Output = Result<T, E>>>,
 ) -> Result<T, E> {
@@ -587,6 +552,12 @@ impl ScopedDatabase {
         )
     }
 
+    /// One read operation of this scope, adopting the selection the root
+    /// serves now.
+    pub(crate) fn standalone_read(&self) -> StandaloneRead<StructIndex> {
+        StandaloneRead::begin(&self.0.root.runtime, &self.0.authority)
+    }
+
     /// The roots `query` selects, delivered page by page as
     /// [`Readable::stream`](crate::Readable::stream) delivers them, by a
     /// stream that owns a clone of this scope: it can be returned, stored
@@ -594,7 +565,7 @@ impl ScopedDatabase {
     /// before the page's first root is handed out, so the stream holds none
     /// between pages.
     pub fn stream<Q: Query + 'static>(&self, query: Q) -> SnapshotStream<'static, Q::Target> {
-        SnapshotStream::new(Source::Scope(self.clone()), query)
+        SnapshotStream::new(StreamReadSource::Scope(self.clone()), query)
     }
 
     /// Runs `work` in a writable transaction, which commits when `work`
@@ -615,7 +586,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_nested_transaction(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs `work` in a read-only transaction.
@@ -630,7 +601,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        exclusive(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_nested_transaction(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at

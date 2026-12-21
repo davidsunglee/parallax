@@ -16,8 +16,8 @@ use parallax_core::{
     ErrorKind, FetchedGraph, IncludePath, Location, ModelSelection, NativeCell, NeutralType,
     ObjectLocation, ObjectQuery, Path, PortConnection, PortFuture, Predicate, PrimaryKeyGeneration,
     ReadPlan, RelationshipDeclaration, Release, ResultSet, ResultSetRow, RootOutcomes, Runtime,
-    ServingModel, Statement, StoredDataIssue, TaskId, TemporalBound, TransactionEnd,
-    TreePositionEntries, Value, form_model,
+    ServingModel, StandaloneRead, Statement, StoredDataIssue, TaskId, TemporalBound,
+    TransactionEnd, TreePositionEntries, TxnMode, Value, form_model,
 };
 
 const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
@@ -160,13 +160,16 @@ impl ResultSet for Rows {
     }
 }
 
+/// A scripted answer's rows, or none for a countless answer.
+type Answer = Option<Vec<Vec<Value>>>;
+
 /// A connection answering each statement with the next of its scripted row
-/// lists, and keeping every statement presented to it.
-#[derive(Default)]
+/// lists, and keeping every statement presented to it. A clone is the same
+/// connection, and the port opened over one leases it to every read.
+#[derive(Clone, Default)]
 struct Scripted {
-    /// Each answer's rows, or none for a countless answer.
-    answers: Mutex<VecDeque<Option<Vec<Vec<Value>>>>>,
-    presented: Mutex<Vec<Statement>>,
+    answers: Arc<Mutex<VecDeque<Answer>>>,
+    presented: Arc<Mutex<Vec<Statement>>>,
     /// How many statements must be presented before any but the first is
     /// answered.
     gate: usize,
@@ -175,7 +178,7 @@ struct Scripted {
 impl Scripted {
     fn answering(answers: impl IntoIterator<Item = Vec<Vec<Value>>>) -> Self {
         Self {
-            answers: Mutex::new(answers.into_iter().map(Some).collect()),
+            answers: Arc::new(Mutex::new(answers.into_iter().map(Some).collect())),
             ..Self::default()
         }
     }
@@ -184,7 +187,7 @@ impl Scripted {
     /// snapshot indexes.
     fn countless() -> Self {
         Self {
-            answers: Mutex::new(VecDeque::from([None])),
+            answers: Arc::new(Mutex::new(VecDeque::from([None]))),
             ..Self::default()
         }
     }
@@ -266,30 +269,28 @@ fn following(model: &DomainModel, entity: &EntityIdentity, paths: &[&[&'static s
     .unwrap()
 }
 
-/// A port whose connections the tests hand to a read themselves.
-struct Unconnected;
-
-impl DatabaseAdapter for Unconnected {
+impl DatabaseAdapter for Scripted {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
     }
 
     fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        Box::pin(async { Ok(Box::new(Unconnected) as Box<dyn DatabasePort>) })
+        let port = Box::new(self.clone()) as Box<dyn DatabasePort>;
+        Box::pin(async { Ok(port) })
     }
 }
 
-impl DatabasePort for Unconnected {
+impl DatabasePort for Scripted {
     fn dialect(&self) -> &'static Dialect {
         &Dialect::POSTGRES
     }
 
     fn login_identity(&self) -> Arc<str> {
-        unreachable!("no scope runs these reads")
+        Arc::from("scripted")
     }
 
     fn login_source(&self) -> Arc<dyn ConnectionSource> {
-        unreachable!("each test hands its read a scripted connection")
+        Arc::new(self.clone())
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
@@ -305,6 +306,13 @@ impl DatabasePort for Unconnected {
     }
 
     fn close(&self) {}
+}
+
+impl ConnectionSource for Scripted {
+    fn acquire(&self, _: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
+        let connection = Box::new(self.clone()) as Box<dyn PortConnection>;
+        Box::pin(async { Ok(connection) })
+    }
 }
 
 /// The output of `future`, which completes at its first poll.
@@ -331,13 +339,15 @@ fn fetched(
     );
     let selection = ModelSelection::prepare(model.clone(), &binding, "scripted", ()).unwrap();
     let runtime = ready(Runtime::open(
-        &Unconnected,
-        std::sync::Arc::new(ServingModel::new(selection)),
+        connection,
+        Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
     ))
     .unwrap();
-    ready(runtime.read(connection, plan, None, &runtime.adopt()))
+    let authority = runtime.database_login_authority();
+    let read = StandaloneRead::begin(&Arc::new(runtime), &authority);
+    ready(read.read(plan)).map(|(fetched, _)| fetched)
 }
 
 fn ids(values: &[i64]) -> Vec<Vec<Value>> {
