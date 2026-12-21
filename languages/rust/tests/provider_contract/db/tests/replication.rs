@@ -7,15 +7,15 @@ use std::future::ready;
 use std::mem;
 use std::time::Duration;
 
-use common::{column, lease_on, only, open_routes, statement};
+use common::{acquisition_reason, column, lease_on, only, open, open_routes, statement, told};
 use parallax_core::{
-    AccessMode, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel, NeutralType,
-    PortConnection, PortError, ReadPolicy, Route, TransactionEnd, TxnMode, Value,
+    AccessMode, AcquisitionReason, ConnectionSource, DatabaseError, DatabasePort, IsolationLevel,
+    NeutralType, PortConnection, PortError, ReadPolicy, Route, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, PINNED_POSTGRES, ReplicationPair, TENANT_ROLE, provisioner,
 };
-use parallax_postgres::PostgresRole;
+use parallax_postgres::{PostgresRole, RootCertificates};
 use tokio::time::timeout;
 
 const POLICIES: [ReadPolicy; 3] = [
@@ -196,4 +196,27 @@ async fn a_pair_given_up_with_its_replay_paused_is_clean_for_the_next_test() {
     let left = format!("select count(*) from pg_database where datname = '{database}'");
     assert_eq!(pair.primary().query(&left).await, [[Some("0".to_owned())]]);
     commit_through_the_standby(&pair).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_endpoint_with_root_certificates_does_not_go_on_in_plaintext_where_tls_is_declined() {
+    let pair = pair().await;
+    let authorities = provisioner()
+        .certificate_authorities(&PINNED_POSTGRES)
+        .await;
+    let trusted = RootCertificates::from_pem(authorities.server.as_bytes()).unwrap();
+    let plaintext = pair.primary().endpoint().min_size(0);
+    open(plaintext.clone()).await.unwrap();
+
+    let refused = open(plaintext.root_certificates(trusted)).await.err();
+    let refused = refused.unwrap();
+    let PortError::Startup(startup) = &refused else {
+        panic!("the runtime is not ready, not {refused:?}");
+    };
+    assert_eq!(
+        acquisition_reason(startup.cause()),
+        Some(AcquisitionReason::PreparationFailed)
+    );
+    let told = told(&refused);
+    assert!(told.contains("server does not support TLS"), "{told}");
 }

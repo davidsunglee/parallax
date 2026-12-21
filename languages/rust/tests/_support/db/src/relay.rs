@@ -3,7 +3,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -16,6 +16,18 @@ use crate::failed;
 
 /// How long a test waits for the bytes it asked the relay to stall at.
 const STALL_BUDGET: Duration = Duration::from_secs(10);
+
+/// What a client asks for TLS with before it says anything else.
+pub(crate) const TLS_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+
+/// How a connection through a relay began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// With a request for TLS.
+    Tls,
+    /// With a login or a cancellation in the clear.
+    Plaintext,
+}
 
 #[derive(Debug, Default)]
 struct Gate {
@@ -48,6 +60,7 @@ impl Gate {
 pub struct TcpRelay {
     pub(crate) address: SocketAddr,
     gate: Arc<watch::Sender<Gate>>,
+    openings: Arc<Mutex<Vec<Opening>>>,
     accepting: AbortHandle,
 }
 
@@ -61,11 +74,18 @@ impl TcpRelay {
             .unwrap_or_else(|error| failed("the relay's address is unknown", error));
         let gate = Arc::new(watch::Sender::new(Gate::default()));
         let shared = Arc::clone(&gate);
+        let openings = Arc::default();
+        let opened = Arc::clone(&openings);
         let accepting = tokio::spawn(async move {
             let mut sessions = JoinSet::new();
             while let Ok((client, _)) = listener.accept().await {
                 if !shared.borrow().refusing {
-                    sessions.spawn(relay_session(client, server, Arc::clone(&shared)));
+                    sessions.spawn(relay_session(
+                        client,
+                        server,
+                        Arc::clone(&shared),
+                        Arc::clone(&opened),
+                    ));
                 }
             }
         })
@@ -73,6 +93,7 @@ impl TcpRelay {
         Self {
             address,
             gate,
+            openings,
             accepting,
         }
     }
@@ -101,6 +122,15 @@ impl TcpRelay {
         }
     }
 
+    /// How each connection carried so far began, in the order they did.
+    #[must_use]
+    pub fn openings(&self) -> Vec<Opening> {
+        self.openings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Accepts connections and carries bytes again, those held back first.
     pub fn resume(&self) {
         self.gate.send_replace(Gate::default());
@@ -118,8 +148,22 @@ async fn relay_session(
     mut client: TcpStream,
     server: SocketAddr,
     gate: Arc<watch::Sender<Gate>>,
+    openings: Arc<Mutex<Vec<Opening>>>,
 ) -> io::Result<()> {
     let mut server = TcpStream::connect(server).await?;
+    let mut begun = [0; TLS_REQUEST.len()];
+    if client.peek(&mut begun).await? == 0 {
+        return Ok(());
+    }
+    let opening = if begun == TLS_REQUEST {
+        Opening::Tls
+    } else {
+        Opening::Plaintext
+    };
+    openings
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(opening);
     let (from_client, to_client) = client.split();
     let (from_server, to_server) = server.split();
     tokio::select! {

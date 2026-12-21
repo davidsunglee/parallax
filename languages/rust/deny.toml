@@ -9,16 +9,22 @@ ignore = []
 
 [licenses]
 confidence-threshold = 0.93
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
 private = { ignore = true }
 
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
-# tokio's I/O driver and the driver's user lookup each target a different WASI
-# interface, and only on a wasm target this workspace never builds for.
-skip = [{ crate = "wasi@0.11.1+wasi-snapshot-preview1", reason = "two WASI interfaces, reached only on a wasm target" }]
+skip = [
+  # tokio's I/O driver and the driver's user lookup each target a different WASI
+  # interface, and only on a wasm target this workspace never builds for.
+  { crate = "wasi@0.11.1+wasi-snapshot-preview1", reason = "two WASI interfaces, reached only on a wasm target" },
+  # The driver's TLS connector reads the signature algorithm of the server's
+  # certificate, for channel binding, with a crate a major version behind.
+  { crate = "const-oid@0.9", reason = "the certificate reader of the driver's TLS connector" },
+  { crate = "syn@2", reason = "a derive of that certificate reader, at compile time only" },
+]
 
 [sources]
 unknown-registry = "deny"

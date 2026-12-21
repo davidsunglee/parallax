@@ -94,9 +94,14 @@ for a database of its own, which is dropped when the value is, and takes its
 endpoint from that database rather than spelling one, as
 `just rust-check-database-access` holds.
 
+The server offers TLS under a certificate for `SERVER_NAME`, which the fixture
+makes with its authority as it first starts the server, fetching the `openssl`
+package from Alpine's mirror to do so. The server's container is named for its
+image and its set-up, so a checkout that sets it up otherwise starts its own.
+
 A proof that needs physical replication asks for a pair instead: a primary and
 the standby that streams from it, on two more servers shared the same way and
-made anew when either does not answer. The primary's commits wait until the
+made anew when either does not answer. Neither offers TLS. The primary's commits wait until the
 standby has applied them. A test may pause the standby's replay, which would
 hold up or mislead any other test on the pair, so one test on the host has it
 at a time and nextest schedules no second one meanwhile. Its test binaries are
@@ -149,6 +154,8 @@ dated nightly the root justfile's `rust_nightly` names:
 ```bash
 rustup toolchain install "$(just --evaluate rust_nightly)" --profile minimal
 ```
+
+The Postgres adapter's TLS compiles C, so a build needs a C compiler too.
 
 The gates also need `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`,
 `cargo-hack` and `cargo-public-api` on the host, and `just check` runs those gates, so every

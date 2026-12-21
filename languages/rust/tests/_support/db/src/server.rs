@@ -4,19 +4,23 @@
 //! them.
 
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::process::Command;
 use tokio::sync::OnceCell;
 use tokio::task::spawn_blocking;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::{Client, Config, NoTls};
 
-use crate::{TestServer, failed, roles};
+use crate::relay::TLS_REQUEST;
+use crate::{TestServer, certificates, failed, roles};
 
 pub(crate) const LOGIN: &str = "postgres";
 pub(crate) const PASSWORD: &str = "parallax-fixture";
@@ -129,8 +133,8 @@ impl HostRecord {
     }
 
     /// The recorded addresses, while a server fully set up answers at each.
-    /// The application login is the last thing set up, so a server started by
-    /// a checkout that creates none is set up again before it is used.
+    /// The application login is the last thing set up, so a server whose set-up
+    /// was cut short is set up again before it is used.
     async fn answering<const N: usize>(&self) -> Option<[SocketAddr; N]> {
         let recorded: Vec<SocketAddr> = fs::read_to_string(&self.addresses)
             .ok()?
@@ -189,7 +193,7 @@ impl HostRecord {
 
 async fn find_or_start(server: &TestServer) -> SocketAddr {
     let image = (server.image)();
-    let name = container_name(&image);
+    let name = shared_container_name(&image);
     let record = HostRecord::of(&name);
     if let Some([address]) = record.answering().await {
         return address;
@@ -199,11 +203,12 @@ async fn find_or_start(server: &TestServer) -> SocketAddr {
         .answering_or(async || {
             let container = Container {
                 name: name.clone(),
-                image,
+                image: image.clone(),
                 options: Vec::new(),
                 command: ["-c", MAX_CONNECTIONS].map(str::to_owned).to_vec(),
             };
             let address = container.started().await;
+            serve_tls(address, &image, &name).await;
             set_up_logins(&control(address, MAINTENANCE_DATABASE).await, &name).await;
             [address]
         })
@@ -216,6 +221,42 @@ async fn find_or_start(server: &TestServer) -> SocketAddr {
 pub(crate) fn container_name(image: &str) -> String {
     let digest = image.rsplit(':').next().unwrap_or(image);
     format!("parallax-fixture-db-{}", digest.get(..12).unwrap_or(digest))
+}
+
+/// The shared server's container name: `image`'s, and what the server is set up
+/// with, so a checkout that sets one up otherwise starts its own.
+pub(crate) fn shared_container_name(image: &str) -> String {
+    let mut setup = DefaultHasher::new();
+    (
+        MAX_CONNECTIONS,
+        certificates::script(),
+        certificates::settings(),
+        login_setup(),
+    )
+        .hash(&mut setup);
+    format!("{}-{:016x}", container_name(image), setup.finish())
+}
+
+/// Has the server at `address` offer TLS, under a certificate of its own, to
+/// each connection that asks for it.
+async fn serve_tls(address: SocketAddr, image: &str, container: &str) {
+    certificates::install(image, container).await;
+    let control = control(address, MAINTENANCE_DATABASE).await;
+    for setting in certificates::settings() {
+        configure(&control, &format!("alter system set {setting}")).await;
+    }
+    configure(&control, "select pg_reload_conf()").await;
+    until("the server offering TLS", STARTUP_BUDGET, async || {
+        matches!(offers_tls(address).await, Ok(true))
+    })
+    .await;
+}
+
+/// Whether the server at `address` agrees to TLS when it is asked for.
+async fn offers_tls(address: SocketAddr) -> io::Result<bool> {
+    let mut asking = TcpStream::connect(address).await?;
+    asking.write_all(&TLS_REQUEST).await?;
+    Ok(asking.read_u8().await? == b'S')
 }
 
 /// `docker`, on the `OrbStack` context on macOS and the default one elsewhere.
@@ -353,20 +394,27 @@ pub(crate) fn finish_on_drop(undone: &str, work: impl Future<Output = ()> + Send
     }
 }
 
+/// The statement that creates the login Driver-Managed Credentials
+/// authenticate, the rule that trusts it, and the statements that create every
+/// other login and role the test databases share.
+fn login_setup() -> [String; 3] {
+    [
+        format!(
+            "do $$ begin create role {DRIVER_MANAGED_LOGIN} login; \
+             exception when duplicate_object then null; end $$"
+        ),
+        format!("host all {DRIVER_MANAGED_LOGIN} all trust"),
+        roles::setup(),
+    ]
+}
+
 /// Gives the server in `container` the logins and roles its test databases
 /// share, over `control`.
 pub(crate) async fn set_up_logins(control: &Client, container: &str) {
-    configure(
-        control,
-        &format!(
-            "do $$ begin create role {DRIVER_MANAGED_LOGIN} login; \
-         exception when duplicate_object then null; end $$"
-        ),
-    )
-    .await;
-    let trusted = format!("host all {DRIVER_MANAGED_LOGIN} all trust");
+    let [driver_managed, trusted, application] = login_setup();
+    configure(control, &driver_managed).await;
     admit(control, container, trusted).await;
-    configure(control, &roles::setup()).await;
+    configure(control, &application).await;
 }
 
 /// Puts `rule` ahead of the server's other host-based authentication rules,

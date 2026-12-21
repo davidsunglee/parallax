@@ -30,8 +30,9 @@ pub enum ReaderStartup {
     /// gives runs it before serving until one holds. One that finds another
     /// login than the writer's refuses the reader for good. Nothing reports
     /// that a proof is pending or how it ended. A reader that is reached as the
-    /// adapter opens, and refuses the credential, lacks the database or
-    /// authenticates another login, still fails the open.
+    /// adapter opens, and refuses the credential, lacks the database,
+    /// authenticates another login or cannot be verified by its root
+    /// certificates, still fails the open.
     Deferrable,
 }
 
@@ -173,7 +174,7 @@ impl PostgresAdapter {
             ))?;
         let pool = |endpoint: &PostgresEndpoint, options| {
             Ok(Arc::new(Pool::new(
-                endpoint.driver_config()?,
+                endpoint.transport()?,
                 endpoint.credentials().clone(),
                 options,
                 self.acquire_timeout,

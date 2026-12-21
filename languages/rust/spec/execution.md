@@ -13,13 +13,30 @@ let database = Database::connect(adapter, model, binding).await?;
 ```
 
 - The [application](rust.md#8-deployable-artifact-topology) selects the
-  adapter. Its types carry the `Postgres` prefix, apart from `ReaderStartup`,
-  which names no backend. An endpoint requires
+  adapter. Its types carry the `Postgres` prefix, apart from `ReaderStartup`
+  and `RootCertificates`, which name no backend. An endpoint requires
   [credentials](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
   from the common runtime (`Password`, an application's `CredentialSource`,
   or `DriverManaged`). A source may cache a token and implement `password`
-  with an `async fn` returning a `Send` future. The application may supply
-  root certificates.
+  with an `async fn` returning a `Send` future.
+- An endpoint is verified TLS or plaintext, and its root certificates say which:
+
+  ```rust
+  let roots = RootCertificates::from_pem(&std::fs::read("global-bundle.pem")?)?;
+  let writer = PostgresEndpoint::new(writer_conninfo, Password::new(secret)).root_certificates(roots);
+  ```
+
+  With them, every connection and every request to cancel a statement runs over
+  TLS with the server's certificate chain and host name verified, or fails. The
+  name is the connection string's `host`, also where a `hostaddr` says where to
+  connect. Without them, every connection is plaintext. `sslmode=disable` beside
+  root certificates and `sslmode=require` without them are each refused as
+  `database-configuration-invalid`, as is a bundle that holds no certificate or
+  one that cannot be read. Trust belongs to one endpoint, so a writer and a
+  reader may trust different authorities. A server that is not verified is no
+  outage: the acquisition fails with the code `connection-unavailable`,
+  `ReaderPreferred` does not move to the writer, and a deferred reader still
+  fails the request.
 - The pool stays private. Set `max_size`, `min_size`, `max_waiting`,
   `max_lifetime` and `idle_timeout` on the endpoint, `acquire_timeout` on
   the adapter builder. That one budget bounds an acquisition's wait,

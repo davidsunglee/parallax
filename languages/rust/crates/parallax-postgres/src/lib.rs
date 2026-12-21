@@ -9,6 +9,7 @@ mod endpoint;
 mod pool;
 mod readiness;
 mod role;
+mod tls;
 
 use parallax_core::Dialect;
 
@@ -16,6 +17,7 @@ pub use adapter::{PostgresAdapter, PostgresAdapterBuilder, ReaderStartup};
 pub use binding::{PostgresBinding, PostgresSequence, PostgresTable};
 pub use endpoint::PostgresEndpoint;
 pub use role::PostgresRole;
+pub use tls::RootCertificates;
 
 /// The dialect this adapter's statements are spelled in, declared without a
 /// connection.

@@ -6,7 +6,7 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::num::NonZeroUsize;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
@@ -22,17 +22,14 @@ use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout_at};
-use tokio_postgres::tls::NoTlsStream;
+use tokio_postgres::Client;
 use tokio_postgres::types::ToSql;
-use tokio_postgres::{Client, Config, Connection, NoTls, Socket};
 
 use crate::DIALECT;
 use crate::codec::{Parameter, Rows, database_error, driver_sql};
 use crate::endpoint::PoolOptions;
 use crate::readiness::ReaderProof;
-
-/// The driver's half of a connection, which owns the socket.
-type Socketed = Connection<Socket, NoTlsStream>;
+use crate::tls::{Socketed, Transport, refused_by_tls};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -72,7 +69,7 @@ impl Physical {
         let driver = tokio::spawn(poll_fn(move |context| {
             let mut slot = lock(&polled);
             let progress = slot.as_mut().map_or(Poll::Ready(()), |socketed| {
-                Pin::new(socketed).poll(context).map(drop)
+                socketed.as_mut().poll(context).map(drop)
             });
             if progress.is_ready() {
                 slot.take();
@@ -128,11 +125,12 @@ impl DialFailure {
 
     /// The driver's refusal, with the reason its SQLSTATE gives, or, where
     /// the server sent none, whether a server was reached. An address that
-    /// accepts a connection and closes it unanswered has no server behind it.
+    /// accepts a connection and closes it unanswered has no server behind it,
+    /// and one that TLS refused has.
     fn refused(error: &tokio_postgres::Error) -> Self {
         let sqlstate = error.as_db_error().map(|db| db.code().code());
-        let unreached =
-            error.is_closed() || error.source().is_some_and(<dyn Error>::is::<io::Error>);
+        let unreached = error.is_closed()
+            || (error.source().is_some_and(<dyn Error>::is::<io::Error>) && !refused_by_tls(error));
         Self {
             reason: refusal_reason(sqlstate, unreached),
             cause: Arc::new(DriverReport::of(error)),
@@ -193,7 +191,7 @@ pub(crate) struct Pool {
     /// The runtime the pool opened on, which carries a cancellation however
     /// a lease is released.
     runtime: Handle,
-    config: Config,
+    transport: Transport,
     credentials: Credentials,
     options: PoolOptions,
     acquire_timeout: Duration,
@@ -232,7 +230,7 @@ fn refused(error: &PortError) -> bool {
 
 impl Pool {
     pub(crate) fn new(
-        config: Config,
+        transport: Transport,
         credentials: Credentials,
         options: PoolOptions,
         acquire_timeout: Duration,
@@ -240,7 +238,7 @@ impl Pool {
     ) -> Self {
         Self {
             runtime: Handle::current(),
-            config,
+            transport,
             credentials,
             options,
             acquire_timeout,
@@ -522,16 +520,9 @@ impl Pool {
             .resolve()
             .await
             .map_err(DialFailure::credentials)?;
-        let config = password.map_or_else(
-            || self.config.clone(),
-            |password| {
-                let mut config = self.config.clone();
-                config.password(password.expose());
-                config
-            },
-        );
-        let (client, socketed) = config
-            .connect(NoTls)
+        let (client, socketed) = self
+            .transport
+            .connect(password.as_ref())
             .await
             .map_err(|error| DialFailure::refused(&error))?;
         Ok(Physical::new(client, socketed, self.prepared_statements))
@@ -570,9 +561,7 @@ impl Pool {
     /// Asks the server to stop a statement nobody awaits any more, so that it
     /// holds no locks while it runs on past its socket's closing.
     fn cancel_abandoned(&self, client: &Client) {
-        let token = client.cancel_token();
-        self.runtime
-            .spawn(async move { token.cancel_query(NoTls).await });
+        self.runtime.spawn(self.transport.cancel(client));
     }
 
     pub(crate) fn close(&self) {

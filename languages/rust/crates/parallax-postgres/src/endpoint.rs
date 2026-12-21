@@ -4,12 +4,15 @@ use std::time::Duration;
 use parallax_core::{ConfigurationError, Credentials};
 use tokio_postgres::Config;
 
+use crate::tls::{RootCertificates, Transport};
+
 /// Where one route's server is, how it authenticates, and the bounds of its
 /// private pool.
 #[derive(Clone)]
 pub struct PostgresEndpoint {
     conninfo: String,
     credentials: Credentials,
+    root_certificates: Option<RootCertificates>,
     pool: PoolOptions,
 }
 
@@ -112,7 +115,33 @@ impl PostgresEndpoint {
         Self {
             conninfo: conninfo.into(),
             credentials: credentials.into(),
+            root_certificates: None,
             pool: PoolOptions::DEFAULT,
+        }
+    }
+
+    /// Verifies the server by `root_certificates`: every connection of the
+    /// endpoint, and every request to cancel a statement on one, runs over TLS
+    /// with the certificate's chain and host name checked, or fails. The name
+    /// checked is the connection string's `host`, whatever its `hostaddr`.
+    /// Without root certificates the endpoint is plaintext. A connection
+    /// string whose `sslmode` says otherwise is refused when the adapter
+    /// opens.
+    ///
+    /// ```no_run
+    /// use parallax_core::Password;
+    /// use parallax_postgres::{PostgresEndpoint, RootCertificates};
+    ///
+    /// let roots = RootCertificates::from_pem(&std::fs::read("global-bundle.pem")?)?;
+    /// let writer = PostgresEndpoint::new("host=writer", Password::new("secret"))
+    ///     .root_certificates(roots);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn root_certificates(self, root_certificates: RootCertificates) -> Self {
+        Self {
+            root_certificates: Some(root_certificates),
+            ..self
         }
     }
 
@@ -173,9 +202,10 @@ impl PostgresEndpoint {
         self.pool
     }
 
-    /// The driver's configuration, refusing a connection string that cannot
-    /// be read or that carries a password.
-    pub(crate) fn driver_config(&self) -> Result<Config, ConfigurationError> {
+    /// How the endpoint's server is reached, refusing a connection string that
+    /// cannot be read, that carries a password, or whose `sslmode` contradicts
+    /// the root certificates.
+    pub(crate) fn transport(&self) -> Result<Transport, ConfigurationError> {
         self.conninfo
             .parse::<Config>()
             .map_err(|_| ConfigurationError::new("the connection string cannot be read"))
@@ -186,6 +216,7 @@ impl PostgresEndpoint {
                     ),
                 )
             })
+            .and_then(|config| Transport::new(config, self.root_certificates.clone()))
     }
 }
 
@@ -194,6 +225,7 @@ impl fmt::Debug for PostgresEndpoint {
         formatter
             .debug_struct("PostgresEndpoint")
             .field("credentials", &self.credentials)
+            .field("root_certificates", &self.root_certificates)
             .field("pool", &self.pool)
             .finish_non_exhaustive()
     }
