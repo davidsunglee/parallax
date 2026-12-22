@@ -164,6 +164,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -328,6 +334,12 @@ dependencies = [
  "r-efi",
  "rand_core",
 ]
+
+[[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "hashbrown"
@@ -592,6 +604,94 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-test-api-db"
+version = "0.0.0"
+dependencies = [
+ "futures-util",
+ "jiff",
+ "parallax",
+ "parallax-descriptor",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "rust_decimal",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "parallax-test-api-dbfree"
+version = "0.0.0"
+dependencies = [
+ "futures-core",
+ "jiff",
+ "parallax",
+ "parallax-descriptor",
+ "parallax-postgres",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "trybuild",
+ "uuid",
+]
+
+[[package]]
+name = "parallax-test-compatibility-db"
+version = "0.0.0"
+dependencies = [
+ "parallax-conformance",
+ "parallax-core",
+ "parallax-descriptor",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "parallax-yaml-json",
+ "tokio",
+]
+
+[[package]]
+name = "parallax-test-compatibility-dbfree"
+version = "0.0.0"
+dependencies = [
+ "parallax-conformance",
+ "parallax-core",
+ "parallax-descriptor",
+ "parallax-postgres",
+ "parallax-yaml-json",
+]
+
+[[package]]
+name = "parallax-test-dialect-dbfree"
+version = "0.0.0"
+dependencies = [
+ "parallax-core",
+ "parallax-postgres",
+]
+
+[[package]]
+name = "parallax-test-provider-contract-db"
+version = "0.0.0"
+dependencies = [
+ "parallax-core",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "tokio",
+]
+
+[[package]]
+name = "parallax-test-unit-dbfree"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "parallax-core",
+ "parallax-yaml-json",
+ "proptest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "parallax-yaml-json"
 version = "0.0.0"
 dependencies = [
@@ -724,6 +824,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -754,6 +870,15 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core",
+]
 
 [[package]]
 name = "redox_syscall"
@@ -1031,6 +1156,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "target-tuple"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "876fef147edbcbddc8ac5cbbba92c7b86519e314e86638596c09673b2ed01e7f"
+
+[[package]]
+name = "termcolor"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1208,10 +1348,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "trybuild"
+version = "1.0.126"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d932f611d53bd71afb08d2776f4cc9cac7903aabe5263a3dded47198f6a84194"
+dependencies = [
+ "glob",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "target-tuple",
+ "termcolor",
+ "toml",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
 
 [[package]]
 name = "unicode-bidi"
@@ -1350,6 +1511,15 @@ dependencies = [
  "objc2-system-configuration",
  "wasite",
  "web-sys",
+]
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
