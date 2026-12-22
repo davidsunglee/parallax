@@ -183,9 +183,9 @@ def execute_read(
     A FAILED call finishes too, and the failure then propagates untouched: a
     call that reached the port and came back is work the lifecycle owes an
     account of, whatever it came back with. The bracket owns that, so this
-    function announces only the rows it alone holds. Every row-producing read
-    goes through here, so the duration and failed-call semantics of a `read`
-    call have exactly one definition.
+    function announces only the rows it alone holds. Every read the port runs
+    alone goes through here, so the duration and failed-call semantics of such
+    a call have exactly one definition.
 
     Takes the whole ``CompiledRead`` rather than a statement plus its document
     ordinals: the statement, the ordinals it must be executed with, and the

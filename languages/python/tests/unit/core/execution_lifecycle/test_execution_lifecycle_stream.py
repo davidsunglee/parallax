@@ -34,6 +34,7 @@ from parallax.core import ExecutionLifecycleHandler, ExecutionLifecycleHandlerEr
 from parallax.core.execution_lifecycle import (
     AcquisitionStarted,
     CausedFailure,
+    DatabaseCallFinished,
     ExecutionEvent,
     FlushFinished,
     FlushStarted,
@@ -362,6 +363,34 @@ def test_a_page_read_failure_fails_its_batch_first_and_causes_the_stream_failure
     assert isinstance(caused, CausedFailure)
     assert caused.cause_activity_id == failed.activity_id
     assert caused.diagnostic is failed.outcome.failure.diagnostic
+
+
+def test_a_pages_pipelined_levels_are_calls_of_its_batch_sharing_one_timing() -> None:
+    recorder = RecordingLifecycleProvider()
+    failure = DatabaseError(category="deadlock", native_code="40P01", message="deadlock detected")
+    port = ScriptedAdapter(Read(rows=[_order_row(1)]), Read(), Read(raises=failure))
+    query = _active_orders().include(Order.items, Order.tags)
+    with (
+        pytest.raises(DatabaseError),
+        _orders(port, recorder).stream(query, page_size=2) as stream,
+    ):
+        list(stream)
+
+    (root,) = recorder.roots
+    (batch,) = _of(root, StreamBatchFinished)
+    alone, first, second = _of(root, DatabaseCallFinished)
+    assert {call.parent_activity_id for call in (alone, first, second)} == {batch.activity_id}
+    assert [call.shared_timing_id for call in (alone, first, second)] == [
+        None,
+        first.activity_id,
+        first.activity_id,
+    ]
+    assert first.sequence < second.sequence
+    assert first.activity_id < second.activity_id
+    assert isinstance(batch.outcome, StreamBatchFailed)
+    caused = batch.outcome.failure
+    assert isinstance(caused, CausedFailure)
+    assert caused.cause_activity_id == second.activity_id
 
 
 # --------------------------------------------------------------------------- #
