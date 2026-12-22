@@ -191,6 +191,7 @@ pub enum PortCall {
 pub struct ScriptedPort {
     script: Arc<Mutex<VecDeque<Answer>>>,
     calls: Arc<Mutex<Vec<PortCall>>>,
+    recording: Arc<AtomicBool>,
     reader: Option<RouteCapabilities>,
     waits_forever: bool,
     holds_ordered_writes: bool,
@@ -205,6 +206,7 @@ impl ScriptedPort {
         Self {
             script: Arc::new(Mutex::new(script)),
             calls: Arc::default(),
+            recording: Arc::new(AtomicBool::new(true)),
             reader: None,
             waits_forever: false,
             holds_ordered_writes,
@@ -233,8 +235,16 @@ impl ScriptedPort {
         self.calls.lock().unwrap().clone()
     }
 
-    fn record(&self, call: PortCall) {
-        self.calls.lock().unwrap().push(call);
+    /// Records no later call, so that answering one allocates only what the
+    /// port's contract has it hand over.
+    pub fn stop_recording(&self) {
+        self.recording.store(false, Ordering::SeqCst);
+    }
+
+    fn record(&self, call: impl FnOnce() -> PortCall) {
+        if self.recording.load(Ordering::SeqCst) {
+            self.calls.lock().unwrap().push(call());
+        }
     }
 
     fn next_answer(&self) -> Option<Answer> {
@@ -262,10 +272,10 @@ impl ScriptedPort {
         route: Route,
         transaction: Option<TxnMode>,
     ) -> Result<Box<dyn PortConnection>, PortError> {
-        self.record(PortCall::Acquire(route));
+        self.record(|| PortCall::Acquire(route));
         self.proceed()?;
         if transaction.is_some() {
-            self.record(PortCall::Begin);
+            self.record(|| PortCall::Begin);
             self.proceed()?;
         }
         Ok(self.connection())
@@ -310,7 +320,7 @@ impl DatabasePort for ScriptedPort {
     }
 
     fn acquire_for_reservation(&self) -> PortFuture<'_, Box<dyn PortConnection>> {
-        self.record(PortCall::AcquireForReservation);
+        self.record(|| PortCall::AcquireForReservation);
         let acquired = self.proceed().map(|()| self.connection());
         Box::pin(async move { acquired })
     }
@@ -320,7 +330,7 @@ impl DatabasePort for ScriptedPort {
     }
 
     fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        self.record(PortCall::Wait);
+        self.record(|| PortCall::Wait);
         let waiting = Waiting {
             port: self,
             completed: false,
@@ -355,7 +365,7 @@ impl ConnectionSource for ScriptedPort {
 
 impl PortConnection for ScriptedPort {
     fn execute_rows<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, Box<dyn ResultSet>> {
-        self.record(PortCall::Rows(statement.clone()));
+        self.record(|| PortCall::Rows(statement.clone()));
         let answered = match self.next_answer() {
             Some(Answer::Rows(rows)) => Ok(rows.into_result_set()),
             Some(Answer::Failure(error)) => Err(error),
@@ -368,7 +378,7 @@ impl PortConnection for ScriptedPort {
         &'a self,
         statements: &'a [Statement],
     ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
-        self.record(PortCall::Pipeline(statements.to_vec()));
+        self.record(|| PortCall::Pipeline(statements.to_vec()));
         let answered = match self.next_answer() {
             Some(Answer::Pipeline(answers)) if answers.len() == statements.len() => Ok(answers
                 .into_iter()
@@ -384,7 +394,7 @@ impl PortConnection for ScriptedPort {
     }
 
     fn execute_count<'a>(&'a self, statement: &'a Statement) -> PortFuture<'a, u64> {
-        self.record(PortCall::Count(statement.clone()));
+        self.record(|| PortCall::Count(statement.clone()));
         let answered = match self.next_answer() {
             Some(Answer::Count(count)) => Ok(count),
             Some(Answer::Failure(error)) => Err(error),
@@ -402,12 +412,12 @@ impl PortConnection for ScriptedPort {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        self.record(PortCall::Release);
+        self.record(|| PortCall::Release);
         PendingRelease::settled(ReleaseOutcome::Returned)
     }
 
     fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
-        self.record(PortCall::Finish(end));
+        self.record(|| PortCall::Finish(end));
         let finished = self.proceed();
         Box::pin(async move {
             yielded().await;
@@ -419,7 +429,7 @@ impl PortConnection for ScriptedPort {
 
 impl OrderedWriteTransport for ScriptedPort {
     fn execute_ordered_writes<'a>(&'a self, statements: &'a [Statement]) -> OrderedWriteFuture<'a> {
-        self.record(PortCall::OrderedWrites(statements.to_vec()));
+        self.record(|| PortCall::OrderedWrites(statements.to_vec()));
         let answered = match self.next_answer() {
             Some(Answer::OrderedWrites(result)) => result,
             answer => panic!("{answer:?} does not answer the ordered writes {statements:?}"),
@@ -436,7 +446,7 @@ struct Waiting<'a> {
 
 impl Waiting<'_> {
     fn complete(mut self) {
-        self.port.record(PortCall::WaitCompleted);
+        self.port.record(|| PortCall::WaitCompleted);
         self.completed = true;
     }
 }
@@ -444,7 +454,7 @@ impl Waiting<'_> {
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         if !self.completed {
-            self.port.record(PortCall::WaitDropped);
+            self.port.record(|| PortCall::WaitDropped);
         }
     }
 }

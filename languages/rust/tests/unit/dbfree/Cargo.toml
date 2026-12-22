@@ -9,6 +9,7 @@ publish.workspace = true
 arbitrary-precision = ["serde_json/arbitrary_precision"]
 
 [dev-dependencies]
+allocation-counter.workspace = true
 jiff.workspace = true
 parallax-core = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-yaml-json.workspace = true
