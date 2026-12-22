@@ -2698,13 +2698,13 @@
       }
     },
     "lifecycleCleanupIssue": {
-      "description": "One condition met while releasing a connection (m-db-port): the `phase` of the finite inspect/restore/dispose/return sequence it was met in, and the stable `code` classifying it. A code describes the CONDITION met rather than the disposition reached — a recovered `not-idle` accompanies a successful `invalidated`, while a `handoff-failed` is what makes an otherwise safe disposal `release-unconfirmed`. The detached diagnostic each issue also carries is the implementation's own native evidence and is not portable, exactly as a failed Database Call's message and native code are not.",
+      "description": "One condition met while releasing a connection (m-db-port): the `phase` of the finite inspect/restore/dispose/return sequence it was met in, and the stable `code` classifying it. A code describes the CONDITION met rather than the disposition reached — a recovered `not-idle` accompanies a successful `invalidated`, while a `handoff-failed` is what makes an otherwise safe disposal `release-unconfirmed`. `not-awaited` states no problem: a cancelled operation did not wait for a release still running, so what that established is not known. The detached diagnostic each issue also carries is the implementation's own native evidence and is not portable, exactly as a failed Database Call's message and native code are not.",
       "type": "object",
       "additionalProperties": false,
       "required": ["phase", "code"],
       "properties": {
         "phase": {"enum": ["inspect", "restore", "dispose", "return"]},
-        "code": {"enum": ["state-unreadable", "not-idle", "suspect", "close-failed", "handoff-failed", "authorization-restore-failed"]}
+        "code": {"enum": ["state-unreadable", "not-idle", "suspect", "close-failed", "handoff-failed", "authorization-restore-failed", "not-awaited"]}
       }
     },
     "lifecycleAcquisitionFinished": {
@@ -2758,14 +2758,14 @@
           "then": {"required": ["cleanup"]}
         },
         {
-          "description": "A release-unconfirmed connection reports at least one issue: something has to have gone wrong to reach it, and stating which step is the whole value of the outcome. The partial cleanup a failed acquisition ran is the same cleanup a release runs and reaches the same outcomes under the same rule.",
+          "description": "A release-unconfirmed connection reports at least one issue: stating which step left the connection's fate unknown is the whole value of the outcome. The partial cleanup a failed acquisition ran is the same cleanup a release runs and reaches the same outcomes under the same rule.",
           "if": {"required": ["cleanup"], "properties": {"cleanup": {"const": "release-unconfirmed"}}},
           "then": {"required": ["issues"]}
         }
       ]
     },
     "lifecycleReleaseFinished": {
-      "description": "The connection the activity held was let go, and `cleanup` is what that ESTABLISHED (m-db-port): `returned` handed it back and the handoff completed, `invalidated` established physical disposal FIRST and then completed the handoff for accounting, and `release-unconfirmed` is the honest report of a resource whose fate is unknown — required disposal or the accounting after it failed or could not be confirmed, which is why it always carries at least one issue. `issues` records the conditions the cleanup met on the way and is omitted where it met none, so a deliberate invalidation is legible without being an error. A release has ONE ending: what it established is a value the adapter reports rather than something read off an exception, and it never rewrites the outcome of the activity above it — a read that published, a stream that exhausted, and an attempt that committed each keep what they established whatever the release ran into. Both monotonic durations, the acquisition's own and the whole hold's, are not portable and are absent.",
+      "description": "The connection the activity held was let go, and `cleanup` is what that ESTABLISHED (m-db-port): `returned` handed it back and the handoff completed, `invalidated` established physical disposal FIRST and then completed the handoff for accounting, and `release-unconfirmed` is the honest report of a resource whose fate is unknown — required disposal or the accounting after it failed or could not be confirmed, or a cancelled operation did not wait to learn, which is why it always carries at least one issue. `issues` records the conditions the cleanup met on the way and is omitted where it met none, so a deliberate invalidation is legible without being an error. A release has ONE ending: what it established is a value the adapter reports rather than something read off an exception, and it never rewrites the outcome of the activity above it — a read that published, a stream that exhausted, and an attempt that committed each keep what they established whatever the release ran into. Both monotonic durations, the acquisition's own and the whole hold's, are not portable and are absent.",
       "type": "object",
       "additionalProperties": false,
       "required": ["cleanup"],
@@ -2775,7 +2775,7 @@
       },
       "allOf": [
         {
-          "description": "A release-unconfirmed connection reports at least one issue: something has to have gone wrong to reach it, and stating which step is the whole value of the outcome.",
+          "description": "A release-unconfirmed connection reports at least one issue: stating which step left the connection's fate unknown is the whole value of the outcome.",
           "if": {"required": ["cleanup"], "properties": {"cleanup": {"const": "release-unconfirmed"}}},
           "then": {"required": ["issues"]}
         }

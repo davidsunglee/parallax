@@ -5,10 +5,13 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use common::{WriterLeases, database, eventually, open, statement};
+use common::{
+    Established, RETURNED, WriterLeases, database, eventually, finished, invalidated, open,
+    refused_end, released, statement,
+};
 use parallax_core::{
-    AccessMode, DatabaseAdapter, DatabasePort, Invalidation, IsolationLevel, OrderedWriteResult,
-    PortConnection, PortError, ReleaseOutcome, Statement, StatementOutcome, TransactionEnd,
+    AccessMode, CleanupCode, DatabaseAdapter, DatabasePort, IsolationLevel, OrderedWriteResult,
+    PortConnection, PortError, ResourceReportSink, Statement, StatementOutcome, TransactionEnd,
     TxnMode, Value,
 };
 use parallax_fixture_db::TestDatabase;
@@ -19,9 +22,8 @@ const READ_WRITE: TxnMode = TxnMode {
     isolation: IsolationLevel::ReadCommitted,
 };
 
-const RETURNED: ReleaseOutcome = ReleaseOutcome::Returned;
-const CLOSED: ReleaseOutcome = ReleaseOutcome::Invalidated(Invalidation::Closed);
-const SUSPECT: ReleaseOutcome = ReleaseOutcome::Invalidated(Invalidation::Suspect);
+const CLOSED: Established = invalidated(CleanupCode::StateUnreadable);
+const SUSPECT: Established = invalidated(CleanupCode::Suspect);
 
 /// A database that stores [`UNCHANGED`], where no two policies may be noted
 /// alike, and logs the text of each statement writing either table.
@@ -148,13 +150,9 @@ fn interrupted(result: &OrderedWriteResult) -> (Vec<String>, usize, usize, Optio
     )
 }
 
-async fn ended(lease: Box<dyn PortConnection>, end: TransactionEnd) -> ReleaseOutcome {
-    lease.finish(end).await.unwrap().await
-}
-
 /// `lease`'s commit is refused, which leaves nothing it wrote.
 async fn cannot_commit(database: &TestDatabase, lease: Box<dyn PortConnection>) {
-    let refused = lease.finish(TransactionEnd::Commit).await.unwrap_err();
+    let (refused, _) = refused_end(lease, TransactionEnd::Commit).await;
     assert!(
         refused.to_string().contains("so it was not committed"),
         "{refused}"
@@ -237,7 +235,10 @@ async fn mixed_writes_run_in_order_with_their_own_counts_whatever_is_already_pre
         let database = insured().await;
         let runtime = PostgresAdapter::builder(database.endpoint())
             .build()
-            .open(NonZeroUsize::new(capacity).unwrap())
+            .open(
+                NonZeroUsize::new(capacity).unwrap(),
+                ResourceReportSink::inert(),
+            )
             .await
             .unwrap();
         let lease = transaction(runtime.as_ref()).await;
@@ -246,7 +247,7 @@ async fn mixed_writes_run_in_order_with_their_own_counts_whatever_is_already_pre
         }
         let result = written(lease.as_ref(), &writes).await;
         assert_eq!(complete(&result), ["1", "2", "1", "0", "1"]);
-        assert_eq!(ended(lease, TransactionEnd::Commit).await, RETURNED);
+        assert_eq!(finished(lease, TransactionEnd::Commit).await, RETURNED);
         let logged = database
             .query("select statement from write_log order by position")
             .await;
@@ -294,7 +295,7 @@ async fn a_prepared_invocation_sends_its_last_write_before_its_first_answers() {
     for write in writes("") {
         lease.execute_count(&write).await.unwrap();
     }
-    assert_eq!(ended(lease, TransactionEnd::Rollback).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Rollback).await, RETURNED);
     lock_claim(&database).await;
     let lease = transaction(runtime.as_ref()).await;
     relay.stall_at("the last bind");
@@ -307,7 +308,7 @@ async fn a_prepared_invocation_sends_its_last_write_before_its_first_answers() {
     let writes = writes("the last bind");
     let (result, ()) = tokio::join!(written(lease.as_ref(), &writes), releasing);
     assert_eq!(complete(&result), ["1", "1", "1"]);
-    assert_eq!(ended(lease, TransactionEnd::Commit).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Commit).await, RETURNED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -336,7 +337,7 @@ async fn a_server_failure_is_its_own_statement_s_and_confirms_what_it_kept_from_
     );
     let one = written(lease.as_ref(), &colliding[..1]).await;
     assert_eq!(complete(&one), ["25P02"]);
-    assert_eq!(ended(lease, TransactionEnd::Rollback).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Rollback).await, RETURNED);
     assert_eq!(stored(&database).await, UNCHANGED);
 }
 
@@ -347,7 +348,7 @@ async fn one_statement_is_an_invocation_of_its_own() {
     let lease = transaction(runtime.as_ref()).await;
     let result = written(lease.as_ref(), &[delete_claim(11)]).await;
     assert_eq!(complete(&result), ["1"]);
-    assert_eq!(ended(lease, TransactionEnd::Commit).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Commit).await, RETURNED);
     assert_eq!(
         stored(&database).await,
         ["1 one", "10 open", "12 open", "2 two"]
@@ -374,7 +375,7 @@ async fn a_refused_bind_is_its_own_statement_s_failure_and_nothing_after_it_runs
             .await
             .expect("the transaction never failed on the server");
         assert_eq!(kept, 1);
-        assert_eq!(ended(lease, TransactionEnd::Rollback).await, RETURNED);
+        assert_eq!(finished(lease, TransactionEnd::Rollback).await, RETURNED);
     }
     assert_eq!(stored(&database).await, UNCHANGED);
 }
@@ -393,7 +394,7 @@ async fn an_interrupted_invocation_s_connection_is_not_reused_though_its_session
         if committing {
             cannot_commit(&database, lease).await;
         } else {
-            assert_eq!(ended(lease, TransactionEnd::Rollback).await, SUSPECT);
+            assert_eq!(finished(lease, TransactionEnd::Rollback).await, SUSPECT);
         }
     }
 }
@@ -410,7 +411,7 @@ async fn a_failed_preparation_sends_no_write_and_leaves_the_connection_reusable(
         interrupted(&result),
         (vec![], 0, 3, Some("42P01".to_owned()))
     );
-    assert_eq!(ended(lease, TransactionEnd::Rollback).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Rollback).await, RETURNED);
     let ran = "select is_called from write_log_position_seq";
     assert_eq!(database.query(ran).await, [[Some("f".to_owned())]]);
 }
@@ -436,7 +437,7 @@ async fn a_session_ended_while_a_write_waits_confirms_only_the_writes_before_it(
         interrupted(&result),
         (vec!["1".to_owned()], 2, 0, Some("57P01".to_owned()))
     );
-    let released = ended(lease, TransactionEnd::Rollback).await;
+    let released = finished(lease, TransactionEnd::Rollback).await;
     assert_eq!(released, CLOSED);
     assert_eq!(stored(&database).await, UNCHANGED);
 }
@@ -481,7 +482,7 @@ async fn a_write_the_server_cancels_fails_as_its_own() {
     let (result, ()) = tokio::join!(written(lease.as_ref(), &writes), cancelling);
     database.query("rollback").await;
     assert_eq!(complete(&result), ["1", "57014", "-"]);
-    assert_eq!(ended(lease, TransactionEnd::Rollback).await, RETURNED);
+    assert_eq!(finished(lease, TransactionEnd::Rollback).await, RETURNED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -503,7 +504,7 @@ async fn a_dropped_invocation_leaves_its_connection_suspect_and_its_commit_refus
         if committing {
             cannot_commit(&database, lease).await;
         } else {
-            assert_eq!(lease.release().await, SUSPECT);
+            assert_eq!(released(lease.release()).await, SUSPECT);
         }
     }
     let replacement = transaction(runtime.as_ref()).await;

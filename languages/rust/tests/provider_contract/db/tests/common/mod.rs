@@ -12,10 +12,11 @@ use std::time::Duration;
 
 use parallax_core::NeutralType;
 use parallax_core::{
-    AcquisitionReason, Bind, ConfigurationError, ConnectionSource, CredentialSource,
-    DatabaseAdapter, DatabasePort, FailedAcquisition, FallbackReason, Password, PortConnection,
-    PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, Route, RouteSelection,
-    RoutedConnection, Statement, TxnMode, Value,
+    AcquisitionReason, Bind, CleanupCode, CleanupOccasion, ConfigurationError, ConnectionSource,
+    CredentialSource, DatabaseAdapter, DatabasePort, EndedTransaction, FailedAcquisition,
+    FallbackReason, Password, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
+    ReleaseDisposition, ReleaseOutcome, ResourceReport, ResourceReportSink, ResultSet, Route,
+    RouteSelection, RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -73,11 +74,77 @@ pub async fn open_adapter(
     adapter: PostgresAdapterBuilder,
     acquire_timeout: Duration,
 ) -> Result<Box<dyn DatabasePort>, PortError> {
+    open_reporting(adapter, acquire_timeout, ResourceReportSink::inert()).await
+}
+
+pub async fn open_reporting(
+    adapter: PostgresAdapterBuilder,
+    acquire_timeout: Duration,
+    sink: ResourceReportSink,
+) -> Result<Box<dyn DatabasePort>, PortError> {
     adapter
         .acquire_timeout(acquire_timeout)
         .build()
-        .open(NonZeroUsize::new(16).unwrap())
+        .open(NonZeroUsize::new(16).unwrap(), sink)
         .await
+}
+
+/// The cleanup conditions a runtime reported, in order.
+#[derive(Clone, Default)]
+pub struct Reports(Arc<Mutex<Vec<(CleanupOccasion, CleanupCode)>>>);
+
+impl Reports {
+    pub fn sink(&self) -> ResourceReportSink {
+        let reports = Arc::clone(&self.0);
+        ResourceReportSink::new(move |report| {
+            let ResourceReport::Cleanup { occasion, code } = *report;
+            reports.lock().unwrap().push((occasion, code));
+        })
+    }
+
+    pub fn made(&self) -> Vec<(CleanupOccasion, CleanupCode)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// What a release established: its disposition, and the one condition it met,
+/// where it met one.
+pub type Established = (ReleaseDisposition, Option<CleanupCode>);
+
+pub const RETURNED: Established = (ReleaseDisposition::Returned, None);
+
+pub const fn invalidated(code: CleanupCode) -> Established {
+    (ReleaseDisposition::Invalidated, Some(code))
+}
+
+pub fn established(outcome: &ReleaseOutcome) -> Established {
+    let code = match outcome.issues() {
+        [] => None,
+        [issue] => Some(issue.code()),
+        issues => panic!("a release of the pool meets one condition, not {issues:?}"),
+    };
+    (outcome.disposition(), code)
+}
+
+pub async fn released(release: PendingRelease) -> Established {
+    established(&release.await)
+}
+
+/// What releasing `lease` established, its transaction ended as `end` asks.
+pub async fn finished(lease: Box<dyn PortConnection>, end: TransactionEnd) -> Established {
+    let EndedTransaction { result, release } = lease.finish(end).await;
+    result.unwrap();
+    released(release).await
+}
+
+/// Why `lease`'s transaction could not end as `end` asks, and what releasing
+/// it established all the same.
+pub async fn refused_end(
+    lease: Box<dyn PortConnection>,
+    end: TransactionEnd,
+) -> (PortError, Established) {
+    let EndedTransaction { result, release } = lease.finish(end).await;
+    (result.unwrap_err(), released(release).await)
 }
 
 /// The policy that requests `route` and no other.
@@ -112,11 +179,11 @@ pub async fn session(lease: &dyn PortConnection) -> (String, String) {
 /// Where an acquisition failed, why, and what became of its connection.
 pub fn ended(
     failed: &FailedAcquisition,
-) -> (Route, Option<AcquisitionReason>, Option<ReleaseOutcome>) {
+) -> (Route, Option<AcquisitionReason>, Option<Established>) {
     (
         failed.selection.route,
         acquisition_reason(&failed.failure.error),
-        failed.failure.release,
+        failed.failure.release.as_ref().map(established),
     )
 }
 

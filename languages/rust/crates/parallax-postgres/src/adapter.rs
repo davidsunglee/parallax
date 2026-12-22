@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionReason, AuthorizationError, ConfigurationError, ConnectionSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, IsolationLevel, PortConnection,
-    PortError, PortFuture, Route, RouteCapabilities, RouteFailure, StartupError, StartupPhase,
-    TaskId,
+    AcquisitionReason, AuthorizationError, CleanupOccasion, ConfigurationError, ConnectionSource,
+    DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, IsolationLevel,
+    PortConnection, PortError, PortFuture, ResourceReportSink, Route, RouteCapabilities,
+    RouteFailure, StartupError, StartupPhase, TaskId,
 };
 use tokio::task;
 use tokio::time::Instant;
@@ -121,7 +121,8 @@ impl PostgresAdapterBuilder {
 
 /// Acquires a connection of `pool`, proves it and releases it, all by
 /// `deadline`, answering the login it proved, which is `expected` where that
-/// states one. A proof that answers after the deadline proves nothing.
+/// states one. A proof that answers after the deadline proves nothing. A
+/// failure carries what its release met, and a proof that held reports it.
 async fn readiness(
     pool: &Arc<Pool>,
     deadline: Instant,
@@ -132,15 +133,22 @@ async fn readiness(
         .await
         .map_err(|failure| (StartupPhase::Acquire, failure))?;
     let proved = prove(&lease, expected).await;
-    let release = Some(Box::new(lease).release().await);
-    proved.map_err(|error| {
-        let failure = RouteFailure {
-            error,
-            release,
-            lost_unused: false,
-        };
-        (StartupPhase::Probe, failure)
-    })
+    let release = Box::new(lease).release().await;
+    match proved {
+        Ok(login) => {
+            pool.sink()
+                .report_cleanup(CleanupOccasion::Startup, &release);
+            Ok(login)
+        }
+        Err(error) => {
+            let failure = RouteFailure {
+                error,
+                release: Some(release),
+                lost_unused: false,
+            };
+            Err((StartupPhase::Probe, failure))
+        }
+    }
 }
 
 /// Whether a route failed its readiness only because no connection of it
@@ -163,7 +171,11 @@ const READER: RouteCapabilities = RouteCapabilities {
 impl PostgresAdapter {
     /// The pool of each endpoint, and the pool of one that key reservations
     /// run on, which dials the writer's endpoint under the same login.
-    fn pools(&self, prepared_statements: NonZeroUsize) -> Result<Pools, ConfigurationError> {
+    fn pools(
+        &self,
+        prepared_statements: NonZeroUsize,
+        sink: &ResourceReportSink,
+    ) -> Result<Pools, ConfigurationError> {
         (!self.acquire_timeout.is_zero())
             .then_some(())
             .ok_or(ConfigurationError::new("acquire_timeout must be positive"))?;
@@ -179,6 +191,7 @@ impl PostgresAdapter {
                 options,
                 self.acquire_timeout,
                 prepared_statements,
+                sink.clone(),
             )))
         };
         let writer = self.writer.pool().validated()?;
@@ -200,9 +213,10 @@ impl PostgresAdapter {
     async fn open_runtime(
         &self,
         prepared_statements: NonZeroUsize,
+        sink: &ResourceReportSink,
     ) -> Result<Box<dyn DatabasePort>, PortError> {
         let pools = self
-            .pools(prepared_statements)
+            .pools(prepared_statements, sink)
             .map_err(PortError::Configuration)?;
         match pools.prove(self.reader_startup.unwrap_or_default()).await {
             Ok(login_identity) => {
@@ -241,6 +255,11 @@ impl Pools {
         self.writer.acquire_timeout()
     }
 
+    /// Where every pool reports.
+    pub(crate) fn sink(&self) -> &ResourceReportSink {
+        self.writer.sink()
+    }
+
     /// The pool that serves `route`, which the runtime declares, and, for the
     /// reader, the proof that it authenticates `login`.
     pub(crate) fn serving<'p>(
@@ -259,7 +278,8 @@ impl Pools {
 
     /// Proves the writer and then the reader, within one budget, answering the
     /// login both authenticate. A reader in an outage keeps its proof pending
-    /// where `reader_startup` defers it.
+    /// where `reader_startup` defers it, and what its release met is reported,
+    /// since no failure is left to carry it.
     async fn prove(&self, reader_startup: ReaderStartup) -> Result<Arc<str>, StartupError> {
         let deadline = self.writer.deadline();
         let unready = |route| move |(phase, failure)| StartupError::new(route, phase, failure);
@@ -270,7 +290,13 @@ impl Pools {
             match readiness(reader.pool(), deadline, Some(&login)).await {
                 Ok(_) => reader.verified(),
                 Err((_, failure))
-                    if reader_startup == ReaderStartup::Deferrable && outage(&failure.error) => {}
+                    if reader_startup == ReaderStartup::Deferrable && outage(&failure.error) =>
+                {
+                    if let Some(release) = &failure.release {
+                        self.sink()
+                            .report_cleanup(CleanupOccasion::Startup, release);
+                    }
+                }
                 Err(failure) => return Err(unready(Route::Reader)(failure)),
             }
         }
@@ -283,8 +309,12 @@ impl DatabaseAdapter for PostgresAdapter {
         &DIALECT
     }
 
-    fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
-        Box::pin(self.open_runtime(prepared_statements))
+    fn open(
+        &self,
+        prepared_statements: NonZeroUsize,
+        sink: ResourceReportSink,
+    ) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        Box::pin(async move { self.open_runtime(prepared_statements, &sink).await })
     }
 }
 

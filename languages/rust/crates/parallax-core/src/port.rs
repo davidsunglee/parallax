@@ -2,6 +2,8 @@
 //! an adapter through. Only adapter crates implement it.
 
 mod error;
+mod release;
+mod resource_report;
 mod route_selection;
 
 use std::any::Any;
@@ -10,7 +12,6 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::dialect::Dialect;
@@ -21,6 +22,11 @@ pub use error::{
     AcquisitionError, AcquisitionReason, AuthorizationError, CellError, ConfigurationError,
     PortError, RouteFailure, StartupError, StartupPhase,
 };
+pub use release::{
+    CleanupCode, CleanupIssue, CleanupPhase, EndedTransaction, EndingFuture, PendingRelease,
+    ReleaseDisposition, ReleaseOutcome, ReleaseSettlement,
+};
+pub use resource_report::{CleanupOccasion, ResourceReport, ResourceReportSink};
 pub use route_selection::{
     DeclaredRoutes, FailedAcquisition, FallbackReason, ReadPolicy, Route, RouteCapabilities,
     RouteSelection, RouteStep, RoutedConnection, acquire_routed,
@@ -50,7 +56,16 @@ pub trait DatabaseAdapter: Send + Sync {
     /// login is the writer's. An open that fails publishes nothing and
     /// releases what it took on every route. Each connection keeps at most
     /// `prepared_statements` statements prepared on the server.
-    fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>>;
+    ///
+    /// The runtime reports to `sink` what a release meets that no caller is
+    /// told of. What releasing the connection of a failed readiness proof met
+    /// is on the [`StartupError`] alone, which the caller reports. A reader
+    /// whose proof is deferred fails no open, so the runtime reports its.
+    fn open(
+        &self,
+        prepared_statements: NonZeroUsize,
+        sink: ResourceReportSink,
+    ) -> PortFuture<'_, Box<dyn DatabasePort>>;
 }
 
 /// A running adapter: the resource one database root owns.
@@ -190,19 +205,20 @@ pub trait PortConnection: Send + Sync {
 
     /// Inspects the connection, withdraws a principal's authorization while
     /// the connection can still be reused, disposes of it where it cannot or
-    /// where the withdrawal fails, and hands it back. A transaction still open
-    /// leaves the connection suspect. The work starts before this returns and
-    /// runs to its end whether or not the report is awaited.
+    /// where the withdrawal fails, and hands it back. A connection whose
+    /// transaction is still open is not idle, and is disposed of. The work
+    /// starts before this returns and runs to its end whether or not the
+    /// outcome is awaited.
     fn release(self: Box<Self>) -> PendingRelease;
 
     /// Ends the open transaction as `end` asks, then releases the connection
     /// as [`PortConnection::release`] does. The work starts before this
     /// returns and runs to completion whether or not the future is polled. The
-    /// future answers once the transaction has ended and its release has
-    /// started, with that release's report. A connection with an abandoned
-    /// statement is disposed of without a transaction command, and its commit
-    /// fails. A failed transaction command disposes of the connection.
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease>;
+    /// future answers once the transaction has ended, or could not be, and its
+    /// release has started. A connection with an abandoned statement is
+    /// disposed of without a transaction command, and its commit fails. A
+    /// failed transaction command disposes of the connection.
+    fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture;
 }
 
 /// The operation of a connection that presents several writes to the database
@@ -440,68 +456,4 @@ pub enum Bind {
     /// JSON text or none for SQL NULL, which the adapter binds as one array
     /// of its dialect's documents.
     JsonArray(Vec<Option<String>>),
-}
-
-/// The report of a release under way, which awaiting it answers. Dropping it
-/// discards the report and leaves the release running.
-pub struct PendingRelease(ReleaseProgress);
-
-enum ReleaseProgress {
-    Settled(ReleaseOutcome),
-    Running(Pin<Box<dyn Future<Output = ReleaseOutcome> + Send>>),
-}
-
-impl PendingRelease {
-    /// The report of a release already complete.
-    #[must_use]
-    pub fn settled(outcome: ReleaseOutcome) -> Self {
-        Self(ReleaseProgress::Settled(outcome))
-    }
-
-    /// The report `report` answers of a release that runs without it.
-    pub fn running(report: impl Future<Output = ReleaseOutcome> + Send + 'static) -> Self {
-        Self(ReleaseProgress::Running(Box::pin(report)))
-    }
-}
-
-impl Future for PendingRelease {
-    type Output = ReleaseOutcome;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<ReleaseOutcome> {
-        match &mut self.get_mut().0 {
-            ReleaseProgress::Settled(outcome) => Poll::Ready(*outcome),
-            ReleaseProgress::Running(report) => report.as_mut().poll(context),
-        }
-    }
-}
-
-impl fmt::Debug for PendingRelease {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("PendingRelease(..)")
-    }
-}
-
-/// What releasing a connection established.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleaseOutcome {
-    /// The handoff completed. Whether the pool keeps the connection is its
-    /// own concern.
-    Returned,
-    /// The connection was disposed of before it was handed back.
-    Invalidated(Invalidation),
-    /// Whether the connection was disposed of, or its place in the pool given
-    /// back, is not known.
-    ReleaseUnconfirmed,
-}
-
-/// Why a released connection could not be reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Invalidation {
-    /// The session had ended.
-    Closed,
-    /// Execution left it in a state nothing may reuse, such as a statement
-    /// abandoned while it ran.
-    Suspect,
-    /// The principal's authorization could not be withdrawn from it.
-    AuthorizationRestoreFailed,
 }

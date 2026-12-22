@@ -69,9 +69,12 @@ impl ConnectionSource for PostgresConnectionSource {
     fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
         Box::pin(async move {
             let started = Instant::now();
-            acquire_routed(policy, self.pools.acquire_timeout(), |step| {
-                self.serve(step, started, transaction)
-            })
+            acquire_routed(
+                policy,
+                self.pools.acquire_timeout(),
+                self.pools.sink(),
+                |step| self.serve(step, started, transaction),
+            )
             .await
         })
     }

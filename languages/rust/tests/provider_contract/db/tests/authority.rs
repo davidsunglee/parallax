@@ -6,13 +6,13 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::{
-    WriterLeases, acquisition_reason, column, database, eventually, open, open_within, statement,
-    told,
+    RETURNED, WriterLeases, acquisition_reason, column, database, eventually, finished,
+    invalidated, open, open_within, released, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, ConnectionSource, DatabaseAuthorization, DatabasePort,
-    Invalidation, IsolationLevel, NeutralType, PortConnection, PortError, ReleaseOutcome,
-    TransactionEnd, TxnMode, Value,
+    AccessMode, AcquisitionReason, CleanupCode, ConnectionSource, DatabaseAuthorization,
+    DatabasePort, EndedTransaction, IsolationLevel, NeutralType, PortConnection, PortError,
+    ReleaseDisposition, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{
     APPLICATION_LOGIN, DEFAULT_ROLE, QUOTED_ROLE, REFUSED_ROLE, TENANT_ROLE, TestDatabase,
@@ -65,7 +65,7 @@ async fn next_login_session(runtime: &dyn DatabasePort) -> Value {
     let lease = runtime.login_source().lease(None).await.unwrap();
     let identity = identity(lease.as_ref()).await;
     assert_eq!(identity, as_login(&identity.0));
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
     identity.0
 }
 
@@ -111,7 +111,7 @@ async fn a_reused_session_runs_each_lease_as_its_own_role_alone() {
         assert_eq!(lease.execute_count(&insert(own)).await.unwrap(), 1);
         let denied = lease.execute_count(&insert(other)).await.unwrap_err();
         assert!(denied.to_string().contains("permission denied"), "{denied}");
-        assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+        assert_eq!(released(lease.release()).await, RETURNED);
     }
     assert_eq!(next_login_session(runtime.as_ref()).await, session);
 }
@@ -130,7 +130,7 @@ async fn a_role_named_by_a_word_the_server_reserves_is_taken() {
     let runtime = open(database.application_endpoint()).await.unwrap();
     let lease = acting_as(runtime.as_ref(), role).lease(None).await.unwrap();
     assert_eq!(identity(lease.as_ref()).await.2, role);
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -145,15 +145,14 @@ async fn every_exit_of_a_reusable_session_gives_its_role_back() {
     for end in [TransactionEnd::Commit, TransactionEnd::Rollback] {
         let lease = source.lease(Some(WRITABLE)).await.unwrap();
         assert_eq!(identity(lease.as_ref()).await.2, TENANT_ROLE);
-        let release = lease.finish(end).await.unwrap();
-        assert_eq!(release.await, ReleaseOutcome::Returned, "{end:?}");
+        assert_eq!(finished(lease, end).await, RETURNED, "{end:?}");
         assert_eq!(next_login_session(runtime.as_ref()).await, session);
     }
 
     let lease = source.lease(None).await.unwrap();
     let failed = lease.execute_rows(&statement("select 1 / 0", [])).await;
     assert!(failed.is_err());
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
     assert_eq!(next_login_session(runtime.as_ref()).await, session);
 
     drop(source.lease(None).await.unwrap());
@@ -181,8 +180,8 @@ async fn a_session_that_cannot_be_reused_is_disposed_of_for_its_own_reason() {
     .await;
     assert!(abandoned.is_err());
     assert_eq!(
-        suspect.release().await,
-        ReleaseOutcome::Invalidated(Invalidation::Suspect)
+        released(suspect.release()).await,
+        invalidated(CleanupCode::Suspect)
     );
     assert_ne!(next_login_session(runtime.as_ref()).await, session);
 
@@ -190,10 +189,9 @@ async fn a_session_that_cannot_be_reused_is_disposed_of_for_its_own_reason() {
     database.terminate_sessions().await;
     let failed = ended.execute_rows(&statement("select 1", [])).await;
     assert!(failed.is_err());
-    let release = ended.finish(TransactionEnd::Rollback).await.unwrap();
     assert_eq!(
-        release.await,
-        ReleaseOutcome::Invalidated(Invalidation::Closed)
+        finished(ended, TransactionEnd::Rollback).await,
+        invalidated(CleanupCode::StateUnreadable)
     );
     next_login_session(runtime.as_ref()).await;
 }
@@ -250,7 +248,7 @@ async fn a_reservation_runs_as_the_login_whatever_role_work_runs_as() {
     let reservation = runtime.acquire_for_reservation().await.unwrap();
     let reserving = identity(reservation.as_ref()).await;
     assert_eq!(reserving, as_login(&reserving.0));
-    assert_eq!(reservation.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(reservation.release()).await, RETURNED);
     assert_eq!(identity(working.as_ref()).await.2, TENANT_ROLE);
 }
 
@@ -272,7 +270,11 @@ async fn a_commit_answers_before_a_stalled_reset_which_then_disposes_of_the_sess
         .unwrap();
 
     relay.stall_at("reset role");
-    let mut release = lease.finish(TransactionEnd::Commit).await.unwrap();
+    let EndedTransaction {
+        result,
+        mut release,
+    } = lease.finish(TransactionEnd::Commit).await;
+    result.unwrap();
     relay.stalled().await;
     assert_eq!(
         database.query("select count(*) from tenant_note").await,
@@ -282,8 +284,8 @@ async fn a_commit_answers_before_a_stalled_reset_which_then_disposes_of_the_sess
     assert!(timeout(holding, &mut release).await.is_err());
     assert!(timeout(holding, source.lease(None)).await.is_err());
     assert_eq!(
-        release.await,
-        ReleaseOutcome::Invalidated(Invalidation::AuthorizationRestoreFailed)
+        released(release).await,
+        invalidated(CleanupCode::AuthorizationRestoreFailed)
     );
 
     relay.resume();
@@ -346,8 +348,8 @@ fn a_reset_answered_after_the_budget_is_spent_disposes_of_the_session() {
         relay.resume();
         std::thread::sleep(SHORT_BUDGET);
         assert_eq!(
-            release.await,
-            ReleaseOutcome::Invalidated(Invalidation::AuthorizationRestoreFailed)
+            released(release).await,
+            invalidated(CleanupCode::AuthorizationRestoreFailed)
         );
         assert_ne!(next_login_session(runtime.as_ref()).await, session);
     });
@@ -494,9 +496,15 @@ fn a_reset_its_stopped_runtime_never_ran_leaves_the_release_unconfirmed() {
     });
     pool_runtime.shutdown_background();
     let caller = tokio::runtime::Runtime::new().unwrap();
-    let [released, dropped] = leases;
-    let release = released.release();
-    assert_eq!(caller.block_on(release), ReleaseOutcome::ReleaseUnconfirmed);
+    let [handed_back, dropped] = leases;
+    let release = handed_back.release();
+    assert_eq!(
+        caller.block_on(released(release)),
+        (
+            ReleaseDisposition::Unconfirmed,
+            Some(CleanupCode::HandoffFailed)
+        )
+    );
     drop(dropped);
     drop(database);
 }
@@ -515,7 +523,7 @@ async fn a_statement_prepared_under_one_role_is_judged_under_the_next() {
         .unwrap();
     let rows = column(permitted.as_ref(), read, [], NeutralType::Int64).await;
     assert_eq!(rows.unwrap(), []);
-    assert_eq!(permitted.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(permitted.release()).await, RETURNED);
     let denied = acting_as(runtime.as_ref(), QUOTED_ROLE)
         .lease(None)
         .await

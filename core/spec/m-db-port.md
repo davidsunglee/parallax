@@ -416,6 +416,12 @@ restore failure makes disposal mandatory. Its stable condition is
 `authorization-restore-failed`, alongside the inspection conditions and the
 existing `close-failed` and `handoff-failed` disposal/accounting conditions.
 
+One inspection condition states no problem. Where cancellation ends an operation
+whose release is still running, a binding that cannot wait for the result reports
+ReleaseUnconfirmed with `not-awaited`: the cleanup continues, and what it
+establishes is not known yet. A problem it meets afterwards reaches restricted
+resource reporting (`m-execution-lifecycle`).
+
 Reuse is offered only for a connection that is idle, has had scoped
 authorization restored, and was not declared suspect by execution. Anything
 else is disposed of FIRST and handed back second:

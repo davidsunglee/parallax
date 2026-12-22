@@ -3,13 +3,14 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    Acquired, Counted, Delayed, ON_THE_READER, acquisition_reason, database, ended,
-    ended_on_the_reader, eventually, lease_on, lose_stalled_reader, moved_for, open_adapter,
-    open_deferring, served, session, told,
+    Acquired, Counted, Delayed, Established, ON_THE_READER, RETURNED, Reports, acquisition_reason,
+    database, ended, ended_on_the_reader, established, eventually, finished, invalidated, lease_on,
+    lose_stalled_reader, moved_for, open_adapter, open_deferring, open_reporting, released, served,
+    session, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, Credentials, DatabasePort, FailedAcquisition, FallbackReason,
-    Invalidation, IsolationLevel, Password, PortError, ReadPolicy, ReleaseOutcome, Route,
+    AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, Credentials, DatabasePort,
+    FailedAcquisition, FallbackReason, IsolationLevel, Password, PortError, ReadPolicy, Route,
     StartupError, StartupPhase, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
@@ -29,7 +30,7 @@ const SHORT: Duration = Duration::from_secs(1);
 const PROOF: &str = "session_user";
 
 /// What becomes of a connection its proof did not clear.
-const DISPOSED: Option<ReleaseOutcome> = Some(ReleaseOutcome::Invalidated(Invalidation::Suspect));
+const DISPOSED: Option<Established> = Some(invalidated(CleanupCode::Suspect));
 
 /// The reader's endpoint, which connects for each lease, so that a proof run
 /// again is prepared again and the relay sees its text.
@@ -102,7 +103,7 @@ impl Deferred {
             (
                 Route::Reader,
                 Some(AcquisitionReason::Unavailable),
-                Some(ReleaseOutcome::Invalidated(Invalidation::Closed))
+                Some(invalidated(CleanupCode::StateUnreadable))
             )
         );
     }
@@ -119,7 +120,7 @@ impl Deferred {
 }
 
 /// Asserts that `failed` met a reader refused for the login it authenticated.
-fn assert_refused(failed: &FailedAcquisition, release: Option<ReleaseOutcome>) {
+fn assert_refused(failed: &FailedAcquisition, release: Option<Established>) {
     assert_eq!(failed.selection, ON_THE_READER);
     assert_eq!(
         ended(failed),
@@ -168,8 +169,10 @@ async fn a_deferred_reader_serves_once_it_can_be_reached() {
         session(proving.connection.as_ref()).await,
         (reader, TENANT_ROLE.to_owned())
     );
-    let release = proving.connection.finish(TransactionEnd::Commit).await;
-    assert_eq!(release.unwrap().await, ReleaseOutcome::Returned);
+    assert_eq!(
+        finished(proving.connection, TransactionEnd::Commit).await,
+        RETURNED
+    );
     opened.assert_proved().await;
 }
 
@@ -195,7 +198,7 @@ async fn a_deferred_reader_that_keeps_a_minimum_reconnects_unasked_and_still_owe
         relay.resume();
     };
     let (leased, ()) = tokio::join!(lease_on(runtime.as_ref(), Route::Reader), proving);
-    assert_eq!(leased.unwrap().release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(leased.unwrap().release()).await, RETURNED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -242,23 +245,27 @@ async fn a_proof_unanswered_within_the_budget_fails_the_open_or_defers_the_reade
         let adapter = PostgresAdapter::builder(database.application_endpoint())
             .reader(reader.min_size(0))
             .reader_startup(startup);
+        let reports = Reports::default();
         let started = Instant::now();
-        let opened = open_adapter(adapter, SHORT).await;
+        let opened = open_reporting(adapter, SHORT, reports.sink()).await;
         let waited = started.elapsed();
         assert!(waited >= SHORT && waited < SHORT * 2, "{waited:?}");
         relay.resume();
         if startup == ReaderStartup::Deferrable {
+            let deferred = (CleanupOccasion::Startup, CleanupCode::Suspect);
+            assert_eq!(reports.made(), [deferred]);
             lease_on(opened.unwrap().as_ref(), Route::Reader)
                 .await
                 .unwrap();
         } else {
+            assert_eq!(reports.made(), []);
             let refused = unready(opened);
             assert_eq!(
                 (
                     refused.route(),
                     refused.phase(),
                     acquisition_reason(refused.cause()),
-                    refused.release()
+                    refused.release().map(established)
                 ),
                 (
                     Route::Reader,
@@ -294,10 +301,16 @@ async fn deferral_waits_out_a_spent_budget_and_a_connection_lost_at_the_proof() 
         .application_reader_endpoint_through(&relay, database.password())
         .min_size(0);
     relay.stall_at(PROOF);
+    let adapter = PostgresAdapter::builder(database.application_endpoint())
+        .reader(reader)
+        .reader_startup(ReaderStartup::Deferrable);
+    let reports = Reports::default();
     let (opened, ()) = tokio::join!(
-        open_deferring(database.application_endpoint(), reader, AMPLE),
+        open_reporting(adapter, AMPLE, reports.sink()),
         lose_stalled_reader(&database, &relay)
     );
+    let lost = (CleanupOccasion::Startup, CleanupCode::StateUnreadable);
+    assert_eq!(reports.made(), [lost]);
     lease_on(opened.unwrap().as_ref(), Route::Reader)
         .await
         .unwrap();
@@ -401,7 +414,7 @@ async fn an_acquisition_that_waits_as_the_reader_is_refused_ends_as_refused() {
     let (mismatched, waited) = tokio::join!(proving, waiting);
     assert_refused(&mismatched.err().unwrap(), DISPOSED);
     // Its own connection runs no proof, so nothing is wrong with it.
-    assert_refused(&waited.err().unwrap(), Some(ReleaseOutcome::Returned));
+    assert_refused(&waited.err().unwrap(), Some(RETURNED));
 }
 
 /// A runtime whose pending reader is reached through either of two relays,
@@ -494,7 +507,7 @@ async fn a_proof_lost_after_a_refusal_moves_no_acquisition_to_the_writer() {
         })
         .await;
     });
-    let lost = Some(ReleaseOutcome::Invalidated(Invalidation::Closed));
+    let lost = Some(invalidated(CleanupCode::StateUnreadable));
     assert_refused(&held.await.err().unwrap(), lost);
 }
 

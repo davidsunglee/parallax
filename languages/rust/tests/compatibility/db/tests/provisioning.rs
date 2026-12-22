@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use parallax_conformance::Adapter;
 use parallax_core::{
     Bind, Category, DatabaseAdapter, DatabaseError, DomainModel, EntityIdentity, PortConnection,
-    PortError, ReadPolicy, Statement, TemporalConstraintNames, TemporalDimension, resolve,
+    PortError, ReadPolicy, ResourceReportSink, Statement, TemporalConstraintNames,
+    TemporalDimension, resolve,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner, provisioning_statements};
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresTable};
@@ -545,7 +546,7 @@ async fn a_long_table_name_cuts_only_the_readable_prefix() {
 async fn connection(database: &TestDatabase) -> Box<dyn PortConnection> {
     let port = PostgresAdapter::builder(database.endpoint())
         .build()
-        .open(NonZeroUsize::new(4).unwrap())
+        .open(NonZeroUsize::new(4).unwrap(), ResourceReportSink::inert())
         .await
         .unwrap();
     let routed = port

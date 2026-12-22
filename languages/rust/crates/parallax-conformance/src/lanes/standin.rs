@@ -25,9 +25,10 @@ use super::fixtures;
 use crate::wire::Cell;
 use parallax_core::{
     AcquisitionFuture, Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, NativeCell, PendingRelease, PortConnection, PortError,
-    PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow, Statement, TaskId,
-    TemporalBound, TransactionEnd, TxnMode, acquire_routed,
+    DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, NativeCell,
+    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
+    ResourceReportSink, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
+    TxnMode, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -180,7 +181,11 @@ impl<C: OfflineConnection> DatabaseAdapter for OfflineAdapter<C> {
         &Dialect::POSTGRES
     }
 
-    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+    fn open(
+        &self,
+        _: NonZeroUsize,
+        _: ResourceReportSink,
+    ) -> PortFuture<'_, Box<dyn DatabasePort>> {
         let port: Box<dyn DatabasePort> = Box::new(OfflinePort(self.0.clone()));
         Box::pin(async move { Ok(port) })
     }
@@ -231,9 +236,13 @@ struct OfflineSource<C>(C);
 
 impl<C: OfflineConnection> ConnectionSource for OfflineSource<C> {
     fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(policy, Duration::MAX, |_| async {
-            Ok(Box::new(self.0.clone()) as Box<dyn PortConnection>)
-        }))
+        Box::pin(async move {
+            let nowhere = ResourceReportSink::inert();
+            acquire_routed(policy, Duration::MAX, &nowhere, |_| async {
+                Ok(Box::new(self.0.clone()) as Box<dyn PortConnection>)
+            })
+            .await
+        })
     }
 }
 
@@ -289,11 +298,16 @@ impl PortConnection for StandinConnection {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(ReleaseOutcome::Returned)
+        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
-        Box::pin(async { Ok(self.release()) })
+    fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
+        Box::pin(async {
+            EndedTransaction {
+                result: Ok(()),
+                release: self.release(),
+            }
+        })
     }
 }
 
@@ -432,10 +446,15 @@ impl PortConnection for RefusingConnection {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        PendingRelease::settled(ReleaseOutcome::Returned)
+        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
-        Box::pin(async { Ok(self.release()) })
+    fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
+        Box::pin(async {
+            EndedTransaction {
+                result: Ok(()),
+                release: self.release(),
+            }
+        })
     }
 }

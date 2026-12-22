@@ -7,13 +7,13 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use common::{
-    Counted, ON_THE_READER, TLS_REQUESTED, WriterLeases, acquisition_reason, column, configuration,
-    database, ended, ended_on_the_reader, eventually, lease_on, open, open_deferring, open_routes,
-    served, statement, told,
+    Counted, ON_THE_READER, RETURNED, TLS_REQUESTED, WriterLeases, acquisition_reason, column,
+    configuration, database, ended, ended_on_the_reader, eventually, invalidated, lease_on, open,
+    open_deferring, open_routes, released, served, statement, told,
 };
 use parallax_core::{
-    AcquisitionReason, ConfigurationError, ErrorKind, Invalidation, NeutralType, PortConnection,
-    PortError, ReadPolicy, ReleaseOutcome, Route, StartupPhase, Value,
+    AcquisitionReason, CleanupCode, ConfigurationError, ErrorKind, NeutralType, PortConnection,
+    PortError, ReadPolicy, Route, StartupPhase, Value,
 };
 use parallax_fixture_db::{
     CertificateAuthorities, Opening, PINNED_POSTGRES, SERVER_NAME, TestDatabase, provisioner,
@@ -354,8 +354,8 @@ async fn an_abandoned_statement_is_cancelled_over_tls_and_without_a_credential()
     assert!(abandoned.is_err());
     assert_eq!(relay.openings(), [Opening::Tls]);
     assert_eq!(
-        lease.release().await,
-        ReleaseOutcome::Invalidated(Invalidation::Suspect)
+        released(lease.release()).await,
+        invalidated(CleanupCode::Suspect)
     );
     eventually("the abandoned statement stopping", || async {
         database.sessions().await == 0
@@ -373,13 +373,13 @@ async fn a_session_that_ends_under_tls_is_told_apart_from_a_failed_statement() {
     let lease = runtime.login_source().lease(None).await.unwrap();
     let refused = lease.execute_rows(&statement("select 1 / 0", [])).await;
     assert!(refused.is_err());
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
     let lease = runtime.login_source().lease(None).await.unwrap();
     database.terminate_sessions().await;
     let failure = lease.execute_rows(&statement("select 1", [])).await;
     assert!(failure.is_err());
     assert_eq!(
-        lease.release().await,
-        ReleaseOutcome::Invalidated(Invalidation::Closed)
+        released(lease.release()).await,
+        invalidated(CleanupCode::StateUnreadable)
     );
 }

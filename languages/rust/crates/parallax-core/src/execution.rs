@@ -21,8 +21,9 @@ use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::port::{
-    AccessMode, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
-    IsolationLevel, PortConnection, ReadPolicy, TaskId,
+    AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
+    DeclaredRoutes, IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink,
+    TaskId,
 };
 use crate::provenance::RootId;
 use crate::read_delivery::{self, FetchedGraph};
@@ -162,7 +163,7 @@ impl<X> Runtime<X> {
                 ),
             ));
         }
-        let port = adapter.open(capacity).await?;
+        let port = open_port(adapter, capacity, ResourceReportSink::inert()).await?;
         Ok(Self {
             id: RootId::next(),
             port,
@@ -316,6 +317,22 @@ impl<X> Runtime<X> {
         let (attempt, returned) = body(attempt).await;
         attempt.end(self, returned).await
     }
+}
+
+/// The port `adapter` opens, having reported to `sink` what releasing the
+/// connection of a failed readiness proof met.
+async fn open_port(
+    adapter: &dyn DatabaseAdapter,
+    prepared_statements: NonZeroUsize,
+    sink: ResourceReportSink,
+) -> Result<Box<dyn DatabasePort>, PortError> {
+    let opened = adapter.open(prepared_statements, sink.clone()).await;
+    if let Err(PortError::Startup(unready)) = &opened
+        && let Some(release) = unready.release()
+    {
+        sink.report_cleanup(CleanupOccasion::Startup, release);
+    }
+    opened
 }
 
 /// The error a transaction closure returns. A business error ends the

@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    DeclaredRoutes, Dialect, OrderedWriteFuture, OrderedWriteTransport, PendingRelease,
-    PortConnection, PortError, PortFuture, ReadPolicy, ResultSet, RoutedConnection, Statement,
-    StatementOutcome, TaskId, TransactionEnd, TxnMode,
+    DeclaredRoutes, Dialect, EndingFuture, OrderedWriteFuture, OrderedWriteTransport,
+    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
+    ResultSet, RoutedConnection, Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -124,9 +124,13 @@ impl<A: DatabaseAdapter> DatabaseAdapter for Recording<A> {
         self.adapter.dialect()
     }
 
-    fn open(&self, prepared_statements: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+    fn open(
+        &self,
+        prepared_statements: NonZeroUsize,
+        sink: ResourceReportSink,
+    ) -> PortFuture<'_, Box<dyn DatabasePort>> {
         Box::pin(async move {
-            let port = self.adapter.open(prepared_statements).await?;
+            let port = self.adapter.open(prepared_statements, sink).await?;
             Ok(Box::new(RecordingPort {
                 port,
                 ledger: Arc::clone(&self.ledger),
@@ -284,7 +288,7 @@ impl PortConnection for RecordingConnection {
         self.connection.release()
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+    fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture {
         self.connection.finish(end)
     }
 }

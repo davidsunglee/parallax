@@ -8,7 +8,7 @@ use std::mem;
 use std::time::Duration;
 
 use common::{
-    TLS_REQUESTED, acquisition_reason, column, ended_on_the_reader, lease_on, only, open,
+    TLS_REQUESTED, acquisition_reason, column, ended_on_the_reader, finished, lease_on, only, open,
     open_deferring, open_routes, statement, told,
 };
 use parallax_core::{
@@ -129,8 +129,7 @@ async fn the_standby_itself_refuses_a_write_and_each_level_the_reader_does_not_d
             .acquire(only(Route::Reader), Some(mode))
             .await;
         if declared.read_only_isolation.contains(&isolation) {
-            let ended = begun.unwrap().connection.finish(TransactionEnd::Commit);
-            ended.await.unwrap().await;
+            finished(begun.unwrap().connection, TransactionEnd::Commit).await;
         } else {
             let refused = begun.err().unwrap();
             assert_eq!(native_code(&refused.failure.error), Some("0A000"));

@@ -5,8 +5,8 @@ use std::fmt;
 use std::time::Duration;
 
 use super::{
-    AccessMode, AcquisitionReason, IsolationLevel, PortConnection, PortError, ReleaseOutcome,
-    RouteFailure,
+    AccessMode, AcquisitionReason, IsolationLevel, PendingRelease, PortConnection, PortError,
+    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, RouteFailure,
 };
 use crate::error::{Error, ErrorKind};
 
@@ -185,13 +185,14 @@ pub struct RouteStep {
 /// it may: the route gave no connection because it was unavailable, or gave
 /// one that was lost unused and has been disposed of.
 fn fallback_reason(failure: &RouteFailure) -> Option<FallbackReason> {
-    match (&failure.error, failure.release) {
+    let disposition = failure.release.as_ref().map(ReleaseOutcome::disposition);
+    match (&failure.error, disposition) {
         (PortError::Acquisition(refused), None)
             if refused.reason() == AcquisitionReason::Unavailable =>
         {
             Some(FallbackReason::Unavailable)
         }
-        (_, Some(ReleaseOutcome::Invalidated(_))) if failure.lost_unused => {
+        (_, Some(ReleaseDisposition::Invalidated)) if failure.lost_unused => {
             Some(FallbackReason::ConnectionLost)
         }
         _ => None,
@@ -203,12 +204,17 @@ fn fallback_reason(failure: &RouteFailure) -> Option<FallbackReason> {
 /// gives each route its share of the budget as a time after the start, and a
 /// preferred reader's is half.
 ///
+/// What releasing a connection of a route it leaves met is reported to `sink`,
+/// unless the acquisition ends without a later connection: that release is
+/// then the failure's.
+///
 /// # Errors
 ///
 /// What `serve` failed with on the last route it was asked for.
 pub async fn acquire_routed<F>(
     policy: ReadPolicy,
     budget: Duration,
+    sink: &ResourceReportSink,
     serve: impl Fn(RouteStep) -> F,
 ) -> Result<RoutedConnection, FailedAcquisition>
 where
@@ -249,17 +255,25 @@ where
         within: budget,
         may_fall_back: false,
     };
-    match serve(step).await {
-        Ok(connection) => Ok(RoutedConnection {
-            connection,
-            selection,
-        }),
-        Err(last) => Err(FailedAcquisition {
-            selection,
-            failure: RouteFailure {
-                release: last.release.or(failure.release),
-                ..last
-            },
-        }),
-    }
+    // Dropped unawaited, by a cancellation too, it reports itself.
+    let left = failure
+        .release
+        .map(|release| PendingRelease::settled(release, sink));
+    let last = match serve(step).await {
+        Ok(connection) => {
+            return Ok(RoutedConnection {
+                connection,
+                selection,
+            });
+        }
+        Err(last) => last,
+    };
+    let release = match (last.release, left) {
+        (None, Some(left)) => Some(left.await),
+        (release, _) => release,
+    };
+    Err(FailedAcquisition {
+        selection,
+        failure: RouteFailure { release, ..last },
+    })
 }

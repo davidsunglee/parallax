@@ -12,7 +12,8 @@ use std::time::Duration;
 use parallax::{NeutralType, Value};
 use parallax_core::{
     AccessMode, Bind, Category, DatabaseAdapter, DatabaseError, DatabasePort, IsolationLevel,
-    PortConnection, PortError, ReadPolicy, ResultSet, Statement, TransactionEnd, TxnMode,
+    PortConnection, PortError, ReadPolicy, ResourceReportSink, ResultSet, Statement,
+    TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{Parameter, TestDatabase};
 use parallax_postgres::PostgresAdapter;
@@ -313,8 +314,8 @@ async fn serve(connection: Box<dyn PortConnection>, mut jobs: mpsc::UnboundedRec
     while let Some(job) = jobs.recv().await {
         let outcome = match (job.kind, connection.take()) {
             (_, None) => Err(Failure::Case("a step follows its node's commit".to_owned())),
-            (Kind::Commit, Some(held)) => match held.finish(TransactionEnd::Commit).await {
-                Ok(_) => Ok(Outcome::default()),
+            (Kind::Commit, Some(held)) => match held.finish(TransactionEnd::Commit).await.result {
+                Ok(()) => Ok(Outcome::default()),
                 Err(PortError::Database(raised)) => Ok(Outcome {
                     raised: Some(raised),
                     ..Outcome::default()
@@ -470,7 +471,7 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Ran,
 async fn open(database: &TestDatabase) -> Result<Box<dyn DatabasePort>, Failure> {
     PostgresAdapter::builder(database.endpoint())
         .build()
-        .open(NonZeroUsize::MIN)
+        .open(NonZeroUsize::MIN, ResourceReportSink::inert())
         .await
         .map_err(failed)
 }
