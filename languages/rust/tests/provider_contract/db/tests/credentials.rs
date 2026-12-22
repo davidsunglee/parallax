@@ -3,9 +3,10 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Counted, acquisition_reason, backend, column, database, eventually, lease_on, open_routes, told,
+    Counted, RETURNED, acquisition_reason, backend, column, database, ended, eventually, lease_on,
+    open_routes, released, told,
 };
-use parallax_core::{AcquisitionReason, NeutralType, Password, ReleaseOutcome, Route, Value};
+use parallax_core::{AcquisitionReason, NeutralType, Password, Route, Value};
 use parallax_fixture_db::TestDatabase;
 
 const ROUTES: [Route; 2] = [Route::Writer, Route::Reader];
@@ -40,8 +41,8 @@ async fn each_route_asks_its_own_source_once_per_physical_connection() {
         let new = lease_on(runtime, route).await.unwrap();
         assert_ne!(backend(new.as_ref()).await, session);
         assert_eq!(asked(&sources), grown, "{route} connects on demand");
-        assert_eq!(reused.release().await, ReleaseOutcome::Returned);
-        assert_eq!(new.release().await, ReleaseOutcome::Returned);
+        assert_eq!(released(reused.release()).await, RETURNED);
+        assert_eq!(released(new.release()).await, RETURNED);
     }
 }
 
@@ -91,7 +92,7 @@ async fn a_connection_replaced_at_its_lifetime_asks_its_own_route_s_source() {
     let retired = backend(first.as_ref()).await;
     let before = asked(&sources);
     tokio::time::sleep(lifetime).await;
-    first.release().await;
+    released(first.release()).await;
     let replacement = lease_on(runtime.as_ref(), Route::Reader).await.unwrap();
     assert_ne!(backend(replacement.as_ref()).await, retired);
     assert_eq!(asked(&sources), [before[0], before[1] + 1]);
@@ -158,11 +159,7 @@ async fn a_source_that_refuses_ends_its_own_route_s_acquisitions_until_it_recove
     let refused = lease_on(runtime.as_ref(), Route::Reader).await.err();
     let refused = refused.unwrap();
     assert_eq!(
-        (
-            refused.selection.route,
-            acquisition_reason(&refused.failure.error),
-            refused.failure.release
-        ),
+        ended(&refused),
         (
             Route::Reader,
             Some(AcquisitionReason::CredentialsRefused),

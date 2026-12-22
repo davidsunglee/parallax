@@ -4,12 +4,13 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use common::{
-    Counted, Delayed, acquisition_reason, database, ended, eventually, lease_on, only, open,
-    open_routes, open_routes_within, session, statement, told,
+    Counted, Delayed, RETURNED, acquisition_reason, database, ended, established, eventually,
+    finished, invalidated, lease_on, only, open, open_routes, open_routes_within, released,
+    session, statement, told,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, Invalidation, IsolationLevel, Password, PortError, ReadPolicy,
-    ReleaseOutcome, Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
+    AccessMode, AcquisitionReason, CleanupCode, IsolationLevel, Password, PortError, ReadPolicy,
+    Route, StartupError, StartupPhase, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{REFUSED_ROLE, TENANT_ROLE, TestDatabase};
 use parallax_postgres::PostgresRole;
@@ -49,13 +50,13 @@ async fn a_strict_policy_leases_its_own_route_under_the_login_and_a_role_alike()
             let read = source.acquire(only(route), None).await.unwrap();
             assert_eq!(read.selection.route, route);
             assert_eq!(session(read.connection.as_ref()).await, on_route);
-            assert_eq!(read.connection.release().await, ReleaseOutcome::Returned);
+            assert_eq!(released(read.connection.release()).await, RETURNED);
 
             let transaction = source.acquire(only(route), Some(READING)).await.unwrap();
             assert_eq!(transaction.selection.route, route);
             assert_eq!(session(transaction.connection.as_ref()).await, on_route);
-            let ended = transaction.connection.finish(TransactionEnd::Commit).await;
-            assert_eq!(ended.unwrap().await, ReleaseOutcome::Returned);
+            let ended = finished(transaction.connection, TransactionEnd::Commit).await;
+            assert_eq!(ended, RETURNED);
         }
     }
 }
@@ -76,14 +77,7 @@ async fn each_route_has_a_capacity_of_its_own() {
     ] {
         let _held = lease_on(runtime.as_ref(), held).await.unwrap();
         let busy = lease_on(runtime.as_ref(), held).await.err().unwrap();
-        assert_eq!(
-            (
-                busy.selection.route,
-                acquisition_reason(&busy.failure.error),
-                busy.failure.release
-            ),
-            (held, Some(AcquisitionReason::Timeout), None)
-        );
+        assert_eq!(ended(&busy), (held, Some(AcquisitionReason::Timeout), None));
         lease_on(runtime.as_ref(), other).await.unwrap();
         runtime.acquire_for_reservation().await.unwrap();
     }
@@ -117,7 +111,7 @@ async fn a_reader_is_declared_with_the_levels_it_begins() {
             .execute_count(&statement("create table written (id bigint)", []))
             .await;
         assert!(refused.unwrap_err().to_string().contains("read-only"));
-        lease.finish(TransactionEnd::Rollback).await.unwrap().await;
+        finished(lease, TransactionEnd::Rollback).await;
     }
 }
 
@@ -192,7 +186,7 @@ async fn a_reader_that_cannot_connect_ends_the_open_and_closes_the_writer() {
                 startup.route(),
                 startup.phase(),
                 acquisition_reason(startup.cause()),
-                startup.release()
+                startup.release().map(established)
             ),
             (Route::Reader, StartupPhase::Acquire, Some(reason), None)
         );
@@ -211,12 +205,12 @@ async fn a_reader_that_authenticates_another_login_ends_the_open_untold() {
     let refused = open_routes(database.endpoint(), reader).await;
     let startup = unready(refused.err());
     assert_eq!(
-        (startup.route(), startup.phase(), startup.release()),
         (
-            Route::Reader,
-            StartupPhase::Probe,
-            Some(ReleaseOutcome::Returned)
-        )
+            startup.route(),
+            startup.phase(),
+            startup.release().map(established)
+        ),
+        (Route::Reader, StartupPhase::Probe, Some(RETURNED))
     );
     let told = told(&startup);
     assert!(told.contains("another login than the writer"), "{told}");
@@ -275,7 +269,7 @@ async fn a_failed_setup_reports_its_route_and_the_disposal_of_its_connection() {
             (
                 route,
                 Some(AcquisitionReason::AuthorizationFailed),
-                Some(ReleaseOutcome::Invalidated(Invalidation::Suspect))
+                Some(invalidated(CleanupCode::Suspect))
             )
         );
         assert_eq!(
@@ -310,7 +304,7 @@ async fn a_role_taken_on_a_runtime_closed_meanwhile_is_disposed_of_with_its_sess
         (
             Route::Writer,
             Some(AcquisitionReason::Closed),
-            Some(ReleaseOutcome::Invalidated(Invalidation::Suspect))
+            Some(invalidated(CleanupCode::Suspect))
         )
     );
 }
@@ -331,7 +325,7 @@ async fn a_connection_granted_too_late_is_reported_as_returned() {
     let held = lease_on(runtime.as_ref(), Route::Reader).await.unwrap();
     let returning = async {
         tokio::time::sleep(budget / 3).await;
-        held.release().await;
+        released(held.release()).await;
         std::thread::sleep(budget);
     };
     let acquiring = lease_on(runtime.as_ref(), Route::Reader);
@@ -341,7 +335,7 @@ async fn a_connection_granted_too_late_is_reported_as_returned() {
         (
             Route::Reader,
             Some(AcquisitionReason::Timeout),
-            Some(ReleaseOutcome::Returned)
+            Some(RETURNED)
         )
     );
 }

@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, IsolationLevel, NativeCell, NeutralType,
-    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease, PortConnection,
-    PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow, Route,
-    RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode,
-    Value, acquire_routed,
+    DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, IsolationLevel,
+    NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
+    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
+    ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement,
+    TaskId, TemporalBound, TransactionEnd, TxnMode, Value, acquire_routed,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -287,7 +287,11 @@ impl DatabaseAdapter for ScriptedPort {
         &Dialect::POSTGRES
     }
 
-    fn open(&self, _: NonZeroUsize) -> PortFuture<'_, Box<dyn DatabasePort>> {
+    fn open(
+        &self,
+        _: NonZeroUsize,
+        _: ResourceReportSink,
+    ) -> PortFuture<'_, Box<dyn DatabasePort>> {
         let port: Box<dyn DatabasePort> = Box::new(self.clone());
         Box::pin(async move { Ok(port) })
     }
@@ -348,18 +352,18 @@ impl DatabasePort for ScriptedPort {
 
 impl ConnectionSource for ScriptedPort {
     fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
-        Box::pin(acquire_routed(
-            policy,
-            Duration::MAX,
-            move |step| async move {
+        Box::pin(async move {
+            let nowhere = ResourceReportSink::inert();
+            acquire_routed(policy, Duration::MAX, &nowhere, |step| async move {
                 self.acquired(step.route, transaction)
                     .map_err(|error| RouteFailure {
                         error,
                         release: None,
                         lost_unused: false,
                     })
-            },
-        ))
+            })
+            .await
+        })
     }
 }
 
@@ -413,16 +417,18 @@ impl PortConnection for ScriptedPort {
 
     fn release(self: Box<Self>) -> PendingRelease {
         self.record(|| PortCall::Release);
-        PendingRelease::settled(ReleaseOutcome::Returned)
+        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+    fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture {
         self.record(|| PortCall::Finish(end));
-        let finished = self.proceed();
+        let result = self.proceed();
         Box::pin(async move {
             yielded().await;
-            let released = self.release();
-            finished.map(|()| released)
+            EndedTransaction {
+                result,
+                release: self.release(),
+            }
         })
     }
 }

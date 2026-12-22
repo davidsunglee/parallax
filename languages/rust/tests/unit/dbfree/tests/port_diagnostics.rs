@@ -2,9 +2,10 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    Category, CellError, ConfigurationError, CredentialSource, Credentials, DatabaseAuthorization,
-    DriverManaged, Invalidation, NeutralType, Password, PendingRelease, PortError, ReleaseOutcome,
-    Route, RouteFailure, StartupError, StartupPhase,
+    Category, CellError, CleanupCode, ConfigurationError, CredentialSource, Credentials,
+    DatabaseAuthorization, DriverManaged, NeutralType, Password, PendingRelease, PortError,
+    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route, RouteFailure, StartupError,
+    StartupPhase,
 };
 
 struct Vault;
@@ -47,8 +48,23 @@ fn an_authorization_never_shows_its_content() {
 
 #[test]
 fn a_release_reports_nothing_until_it_is_awaited() {
-    let release = PendingRelease::settled(ReleaseOutcome::Returned);
-    assert_eq!(format!("{release:?}"), "PendingRelease(..)");
+    let sink = ResourceReportSink::new(|_| {});
+    let release = PendingRelease::settled(ReleaseOutcome::returned(), &sink);
+    let (settlement, _) = PendingRelease::running(&sink);
+    assert_eq!(
+        [
+            format!("{release:?}"),
+            format!("{settlement:?}"),
+            format!("{sink:?}"),
+            format!("{:?}", ResourceReportSink::inert()),
+        ],
+        [
+            "PendingRelease(..)",
+            "ReleaseSettlement(..)",
+            "ResourceReportSink::Live",
+            "ResourceReportSink::Inert",
+        ]
+    );
 }
 
 #[test]
@@ -59,7 +75,7 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         StartupPhase::Probe,
         RouteFailure {
             error: cause,
-            release: Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
+            release: Some(ReleaseOutcome::invalidated(CleanupCode::Suspect.into())),
             lost_unused: false,
         },
     );
@@ -68,14 +84,14 @@ fn a_failed_probe_names_its_route_phase_cause_and_release() {
         (
             startup.route(),
             startup.phase(),
-            startup.release(),
+            startup.release().map(ReleaseOutcome::disposition),
             error.to_string(),
             error.source().map(ToString::to_string),
         ),
         (
             Route::Reader,
             StartupPhase::Probe,
-            Some(ReleaseOutcome::Invalidated(Invalidation::Suspect)),
+            Some(ReleaseDisposition::Invalidated),
             "the database's reader did not become ready while probing the connection".to_owned(),
             Some("column 0 cannot be read as Int64: a different value".to_owned()),
         )

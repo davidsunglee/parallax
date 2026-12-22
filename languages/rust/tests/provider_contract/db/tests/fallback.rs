@@ -6,16 +6,17 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use common::{
-    Acquired, Counted, ON_THE_READER, database, ended, ended_on_the_reader, lease_on,
-    lose_stalled_reader, moved_for, open_routes_within, served, session,
+    Acquired, Counted, ON_THE_READER, RETURNED, Reports, database, ended, ended_on_the_reader,
+    finished, invalidated, lease_on, lose_stalled_reader, moved_for, open_reporting, released,
+    served, session,
 };
 use parallax_core::{
-    AccessMode, AcquisitionReason, ConnectionSource, DatabasePort, FallbackReason, Invalidation,
-    IsolationLevel, Password, PortConnection, ReadPolicy, ReleaseOutcome, Route, RouteSelection,
+    AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, ConnectionSource, DatabasePort,
+    FallbackReason, IsolationLevel, Password, PortConnection, ReadPolicy, Route, RouteSelection,
     RoutedConnection, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, REFUSED_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
-use parallax_postgres::{PostgresEndpoint, PostgresRole};
+use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole};
 
 const READING: TxnMode = TxnMode {
     access: AccessMode::ReadOnly,
@@ -33,6 +34,7 @@ struct Relayed {
     relay: TcpRelay,
     /// Asked for the reader's password once for each connection dialed.
     reading: Counted,
+    reports: Reports,
     runtime: Box<dyn DatabasePort>,
 }
 
@@ -47,17 +49,17 @@ async fn relayed_with(
     let relay = database.relay().await;
     let reading = Counted::new(database.password());
     let endpoint = database.application_reader_endpoint_through(&relay, reading.clone());
-    let runtime = open_routes_within(
-        writer(database.application_endpoint()),
-        reader(endpoint.min_size(0)),
-        budget,
-    )
-    .await
-    .unwrap();
+    let adapter = PostgresAdapter::builder(writer(database.application_endpoint()))
+        .reader(reader(endpoint.min_size(0)));
+    let reports = Reports::default();
+    let runtime = open_reporting(adapter, budget, reports.sink())
+        .await
+        .unwrap();
     Relayed {
         database,
         relay,
         reading,
+        reports,
         runtime,
     }
 }
@@ -263,7 +265,7 @@ async fn one_preferred_acquisition_at_a_time_tries_a_reader_known_to_be_unavaila
             assert_eq!(selection, moved_for(FallbackReason::Unavailable));
         }
         // A connection the reader has back serves without that place.
-        assert_eq!(held.release().await, ReleaseOutcome::Returned);
+        assert_eq!(released(held.release()).await, RETURNED);
         let reused = routed.prefer_reader().await.unwrap();
         assert_eq!(reused.selection, ON_THE_READER);
         assert_eq!(routed.reading.asked(), dialed + 1);
@@ -341,7 +343,7 @@ async fn a_reader_with_an_idle_connection_serves_through_an_outage_and_ends_it()
     let routed = relayed(SHORT).await;
     let held = routed.hold_reader().await;
     routed.lose_reader().await;
-    assert_eq!(held.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(held.release()).await, RETURNED);
     let reused = routed.prefer_reader().await.unwrap();
     assert_eq!(reused.selection, ON_THE_READER);
 
@@ -392,7 +394,7 @@ async fn a_transaction_opened_past_the_reader_s_half_is_a_timeout() {
         (
             Route::Reader,
             Some(AcquisitionReason::Timeout),
-            Some(ReleaseOutcome::Invalidated(Invalidation::Suspect))
+            Some(invalidated(CleanupCode::NotIdle))
         )
     );
 }
@@ -422,11 +424,13 @@ async fn a_reader_lost_at_the_first_set_up_command_moves_the_acquisition_with_it
         let on_the_writer = (writer.clone(), role.to_owned());
         assert_eq!(session(connection.as_ref()).await, on_the_writer);
         let release = match transaction {
-            Some(_) => connection.finish(TransactionEnd::Commit).await.unwrap(),
-            None => connection.release(),
+            Some(_) => finished(connection, TransactionEnd::Commit).await,
+            None => released(connection.release()).await,
         };
-        assert_eq!(release.await, ReleaseOutcome::Returned);
+        assert_eq!(release, RETURNED);
     }
+    let left = (CleanupOccasion::Operation, CleanupCode::StateUnreadable);
+    assert_eq!(routed.reports.made(), [left; 3]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -451,10 +455,11 @@ async fn a_reader_lost_later_or_asked_for_strictly_ends_the_acquisition_there() 
             (
                 Route::Reader,
                 Some(AcquisitionReason::Unavailable),
-                Some(ReleaseOutcome::Invalidated(Invalidation::Closed))
+                Some(invalidated(CleanupCode::StateUnreadable))
             )
         );
     }
+    assert_eq!(routed.reports.made(), []);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -479,7 +484,7 @@ async fn a_writer_that_gives_nothing_leaves_the_lost_reader_s_disposal_on_the_fa
         (
             Route::Writer,
             Some(AcquisitionReason::QueueRejected),
-            Some(ReleaseOutcome::Invalidated(Invalidation::Closed))
+            Some(invalidated(CleanupCode::StateUnreadable))
         )
     );
     assert_eq!(
@@ -487,4 +492,5 @@ async fn a_writer_that_gives_nothing_leaves_the_lost_reader_s_disposal_on_the_fa
         "on the writer after the reader's connection was lost, \
          no connection was acquired: the waiting queue is full"
     );
+    assert_eq!(routed.reports.made(), []);
 }

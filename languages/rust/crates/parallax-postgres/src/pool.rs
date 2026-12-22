@@ -13,9 +13,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, CredentialError, Credentials, DatabaseError,
-    Invalidation, IsolationLevel, LruCache, NativeFailure, OrderedWriteTransport, PendingRelease,
-    PortConnection, PortError, PortFuture, ReleaseOutcome, ResultSet, RouteFailure, Statement,
+    AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, CleanupIssue, CredentialError,
+    Credentials, DatabaseError, EndedTransaction, EndingFuture, IsolationLevel, LruCache,
+    NativeFailure, OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture,
+    ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet, RouteFailure, Statement,
     TransactionEnd, TxnMode,
 };
 use tokio::runtime::Handle;
@@ -206,6 +207,7 @@ pub(crate) struct Pool {
     options: PoolOptions,
     acquire_timeout: Duration,
     prepared_statements: NonZeroUsize,
+    sink: ResourceReportSink,
     /// One permit per connection a caller may hold or establish.
     permits: Arc<Semaphore>,
     waiting: AtomicUsize,
@@ -245,6 +247,7 @@ impl Pool {
         options: PoolOptions,
         acquire_timeout: Duration,
         prepared_statements: NonZeroUsize,
+        sink: ResourceReportSink,
     ) -> Self {
         Self {
             runtime: Handle::current(),
@@ -253,6 +256,7 @@ impl Pool {
             options,
             acquire_timeout,
             prepared_statements,
+            sink,
             permits: Arc::new(Semaphore::new(options.max_size)),
             waiting: AtomicUsize::new(0),
             probing: Semaphore::new(1),
@@ -262,6 +266,10 @@ impl Pool {
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    pub(crate) fn sink(&self) -> &ResourceReportSink {
+        &self.sink
     }
 
     pub(crate) fn acquire_timeout(&self) -> Duration {
@@ -445,7 +453,7 @@ impl Pool {
             Err(refusal) => {
                 self.give_back(physical);
                 Err(RouteFailure {
-                    release: Some(ReleaseOutcome::Returned),
+                    release: Some(ReleaseOutcome::returned()),
                     ..refusal.into()
                 })
             }
@@ -727,17 +735,17 @@ impl Checkout {
     }
 
     /// Gives the connection back to the pool, or disposes of it first where
-    /// `invalidation` says why it cannot be reused.
-    fn hand_back(mut self, invalidation: Option<Invalidation>) -> ReleaseOutcome {
+    /// `issue` says why it cannot be reused.
+    fn hand_back(mut self, issue: Option<CleanupIssue>) -> ReleaseOutcome {
         let physical = self.physical.take().unwrap_or_else(|| unreachable!());
-        match invalidation {
+        match issue {
             None => {
                 self.pool.give_back(physical);
-                ReleaseOutcome::Returned
+                ReleaseOutcome::returned()
             }
-            Some(invalidation) => {
+            Some(issue) => {
                 self.pool.dispose(physical);
-                ReleaseOutcome::Invalidated(invalidation)
+                ReleaseOutcome::invalidated(issue)
             }
         }
     }
@@ -748,10 +756,24 @@ impl Checkout {
     async fn reset_role(self, deadline: Instant) -> ReleaseOutcome {
         let reset = self.physical().client.batch_execute("reset role");
         let answered = answered_by(deadline, reset).await;
+        let unrestored = || CleanupIssue::from(CleanupCode::AuthorizationRestoreFailed);
         self.hand_back(match answered {
             Some(Ok(())) => None,
-            Some(Err(_)) | None => Some(Invalidation::AuthorizationRestoreFailed),
+            Some(Err(error)) => Some(unrestored().caused_by(Arc::new(database_error(&error)))),
+            None => Some(unrestored()),
         })
+    }
+
+    /// Resets the role on the pool's runtime and settles `settlement` with
+    /// what that and the handoff established, holding the connection's permit
+    /// until the acquisition budget is spent at the latest.
+    fn reset_in_background(self, settlement: ReleaseSettlement) {
+        let runtime = self.pool.runtime.clone();
+        let deadline = self.pool.deadline();
+        runtime.spawn(async move {
+            let outcome = self.reset_role(deadline).await;
+            settlement.settle(outcome);
+        });
     }
 }
 
@@ -787,6 +809,11 @@ pub(crate) struct PostgresConnection {
     ended: AtomicBool,
     /// Set while a transaction begun through this checkout is open.
     in_transaction: AtomicBool,
+    /// Set when the command to end that transaction failed, which leaves the
+    /// session in a state nothing established.
+    end_failed: bool,
+    /// Where the release of a connection whose transaction is ending settles.
+    ending: Option<ReleaseSettlement>,
     /// When every statement must have answered by, where they are bounded.
     deadline: Option<Instant>,
 }
@@ -799,6 +826,8 @@ impl PostgresConnection {
             abandoned: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             in_transaction: AtomicBool::new(false),
+            end_failed: false,
+            ending: None,
             deadline: None,
         }
     }
@@ -818,40 +847,68 @@ impl PostgresConnection {
     }
 
     /// Why the connection cannot be reused, if it cannot, asking the server to
-    /// stop a statement abandoned on a session that is still open.
-    fn inspect(&self, checkout: &Checkout) -> Option<Invalidation> {
+    /// stop a statement abandoned on a session that is still open. What
+    /// execution left behind outranks a transaction still open.
+    fn inspect(&self, checkout: &Checkout) -> Option<CleanupCode> {
         let client = &checkout.physical().client;
         if self.ended.load(Ordering::SeqCst) || client.is_closed() {
-            return Some(Invalidation::Closed);
+            return Some(CleanupCode::StateUnreadable);
         }
         let abandoned = self.abandoned.load(Ordering::SeqCst);
         if abandoned {
             checkout.pool.cancel_abandoned(client);
         }
-        (abandoned
-            || self.in_transaction.load(Ordering::SeqCst)
-            || self.role == SessionRole::Unconfirmed)
-            .then_some(Invalidation::Suspect)
+        if abandoned || self.end_failed || self.role == SessionRole::Unconfirmed {
+            Some(CleanupCode::Suspect)
+        } else if self.in_transaction.load(Ordering::SeqCst) {
+            Some(CleanupCode::NotIdle)
+        } else {
+            None
+        }
     }
 
     /// The release path of a connection that was handed out: inspect, reset a
     /// principal's role on a session that can still be reused, then hand the
-    /// connection back. Only the reset waits on the server, so only a
-    /// principal's release outlives this call, holding the connection's permit
-    /// until the acquisition budget is spent at the latest.
-    fn hand_back(&self, checkout: Checkout) -> PendingRelease {
-        let invalidation = self.inspect(&checkout);
-        if invalidation.is_none() && self.role == SessionRole::Principal {
-            let runtime = checkout.pool.runtime.clone();
-            let deadline = checkout.pool.deadline();
-            let reset = runtime.spawn(checkout.reset_role(deadline));
-            PendingRelease::running(async move {
-                reset.await.unwrap_or(ReleaseOutcome::ReleaseUnconfirmed)
-            })
-        } else {
-            PendingRelease::settled(checkout.hand_back(invalidation))
+    /// connection back. Only the reset waits on the server, so only it is left
+    /// to do once this returns.
+    fn hand_back(&self, checkout: Checkout) -> HandBack {
+        match self.inspect(&checkout) {
+            None if self.role == SessionRole::Principal => HandBack::OwesReset(checkout),
+            code => HandBack::Done(checkout.hand_back(code.map(CleanupIssue::from))),
         }
     }
+
+    fn release_checkout(&self, checkout: Checkout) -> PendingRelease {
+        let sink = checkout.pool.sink.clone();
+        match self.hand_back(checkout) {
+            HandBack::Done(outcome) => PendingRelease::settled(outcome, &sink),
+            HandBack::OwesReset(checkout) => {
+                let (settlement, release) = PendingRelease::running(&sink);
+                checkout.reset_in_background(settlement);
+                release
+            }
+        }
+    }
+
+    /// Releases the connection of a transaction that has ended, whose ending
+    /// already holds the release `settlement` settles.
+    fn settle_ending(&self, checkout: Checkout, settlement: ReleaseSettlement) {
+        match self.hand_back(checkout) {
+            HandBack::Done(outcome) => settlement.settle(outcome),
+            HandBack::OwesReset(checkout) => checkout.reset_in_background(settlement),
+        }
+    }
+}
+
+/// How far a release got without waiting on the server.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "each is matched as soon as it is made, and none is kept"
+)]
+enum HandBack {
+    Done(ReleaseOutcome),
+    /// The session still runs under a principal's role.
+    OwesReset(Checkout),
 }
 
 /// A task stopped when its handle is dropped.
@@ -1000,10 +1057,10 @@ impl PostgresConnection {
     /// because resetting it would keep the failure waiting on the server.
     fn abandon_setup(mut self) -> ReleaseOutcome {
         let checkout = self.take_checkout();
-        let invalidation = self
+        let code = self
             .inspect(&checkout)
-            .or((self.role == SessionRole::Principal).then_some(Invalidation::Suspect));
-        checkout.hand_back(invalidation)
+            .or((self.role == SessionRole::Principal).then_some(CleanupCode::Suspect));
+        checkout.hand_back(code.map(CleanupIssue::from))
     }
 
     /// Runs `set_role`, which puts the session under the principal's role
@@ -1080,14 +1137,13 @@ impl PostgresConnection {
         answered.unwrap_or_else(|| Err(PortError::Acquisition(timed_out())))
     }
 
-    /// Ends the open transaction as `end` asks and starts the connection's
-    /// release.
-    async fn end(self: Box<Self>, end: TransactionEnd) -> Result<PendingRelease, PortError> {
+    /// Ends the open transaction as `end` asks. Dropping the connection as
+    /// this returns starts its release.
+    async fn end(mut self: Box<Self>, end: TransactionEnd) -> Result<(), PortError> {
         if self.abandoned.load(Ordering::SeqCst) || self.ended.load(Ordering::SeqCst) {
-            let release = self.release();
             return match end {
                 TransactionEnd::Commit => Err(unreported(ABANDONED_COMMIT)),
-                TransactionEnd::Rollback => Ok(release),
+                TransactionEnd::Rollback => Ok(()),
             };
         }
         let outcome = self
@@ -1096,11 +1152,11 @@ impl PostgresConnection {
                 TransactionEnd::Rollback => "rollback",
             })
             .await;
+        self.end_failed = outcome.is_err();
         if outcome.is_ok() {
             self.in_transaction.store(false, Ordering::SeqCst);
         }
-        let release = self.release();
-        outcome.map(|()| release)
+        outcome
     }
 }
 
@@ -1131,24 +1187,34 @@ impl PortConnection for PostgresConnection {
 
     fn release(mut self: Box<Self>) -> PendingRelease {
         let checkout = self.take_checkout();
-        self.hand_back(checkout)
+        self.release_checkout(checkout)
     }
 
-    fn finish(self: Box<Self>, end: TransactionEnd) -> PortFuture<'static, PendingRelease> {
-        let runtime = self.checkout().pool.runtime.clone();
-        let ending = runtime.spawn(self.end(end));
+    /// The release is made before the transaction ends, and the connection
+    /// carries its settlement, so that one whose ending the runtime stopped
+    /// still says what became of it.
+    fn finish(mut self: Box<Self>, end: TransactionEnd) -> EndingFuture {
+        let pool = Arc::clone(&self.checkout().pool);
+        let (settlement, release) = PendingRelease::running(&pool.sink);
+        self.ending = Some(settlement);
+        let ending = pool.runtime.spawn(self.end(end));
         Box::pin(async move {
-            ending
+            let result = ending
                 .await
-                .unwrap_or_else(|stopped| Err(unreported(&stopped.to_string())))
+                .unwrap_or_else(|stopped| Err(unreported(&stopped.to_string())));
+            EndedTransaction { result, release }
         })
     }
 }
 
 impl Drop for PostgresConnection {
     fn drop(&mut self) {
-        if let Some(checkout) = self.checkout.take() {
-            drop(self.hand_back(checkout));
+        let Some(checkout) = self.checkout.take() else {
+            return;
+        };
+        match self.ending.take() {
+            Some(settlement) => self.settle_ending(checkout, settlement),
+            None => drop(self.release_checkout(checkout)),
         }
     }
 }

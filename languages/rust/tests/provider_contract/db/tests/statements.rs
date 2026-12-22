@@ -3,10 +3,13 @@ mod common;
 use std::error::Error;
 use std::time::Duration;
 
-use common::{WriterLeases, cells, column, database, eventually, open, statement};
+use common::{
+    RETURNED, WriterLeases, cells, column, database, eventually, finished, invalidated, open,
+    released, statement,
+};
 use parallax_core::{
-    AccessMode, Category, Invalidation, IsolationLevel, NeutralType, PortConnection, PortError,
-    ReleaseOutcome, ResultSet, Statement, TransactionEnd, TxnMode, Value,
+    AccessMode, Category, CleanupCode, IsolationLevel, NeutralType, PortConnection, PortError,
+    ResultSet, Statement, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{TcpRelay, TestDatabase};
 use tokio::time::timeout;
@@ -30,8 +33,12 @@ async fn a_scalar_round_trips_and_the_lease_is_returned() {
     .await
     .unwrap();
     assert_eq!(
-        (read, lease.release().await, runtime.dialect().name()),
-        (vec![Value::Int64(42)], ReleaseOutcome::Returned, "postgres")
+        (
+            read,
+            released(lease.release()).await,
+            runtime.dialect().name()
+        ),
+        (vec![Value::Int64(42)], RETURNED, "postgres")
     );
 }
 
@@ -205,7 +212,7 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
         .execute_rows(&statement("select * from missing_table", []))
         .await;
     let after_failure = common::backend(lease.as_ref()).await;
-    let released = lease.release().await;
+    let released = released(lease.release()).await;
     let next = runtime.login_source().lease(None).await.unwrap();
     assert_eq!(
         (
@@ -214,7 +221,7 @@ async fn a_failed_statement_leaves_the_connection_reusable() {
             released,
             common::backend(next.as_ref()).await == before
         ),
-        (true, true, ReleaseOutcome::Returned, true)
+        (true, true, RETURNED, true)
     );
 }
 
@@ -231,8 +238,8 @@ async fn a_count_call_the_server_cannot_prepare_reports_why() {
         panic!("a database error, not {failure:?}");
     };
     assert_eq!(
-        (error.native_code(), lease.release().await),
-        (Some("42P01"), ReleaseOutcome::Returned)
+        (error.native_code(), released(lease.release()).await),
+        (Some("42P01"), RETURNED)
     );
 }
 
@@ -275,7 +282,7 @@ async fn a_pipeline_answers_each_statement_s_own_rows_in_order() {
     );
     let alone = lease.execute_rows_pipeline(&pipeline[..1]).await.unwrap();
     assert_eq!(integers(&alone), [[Value::Int32(1), Value::Int32(2)]]);
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
 }
 
 /// A read that answers `value` once no other session holds the lock
@@ -369,8 +376,8 @@ async fn a_pipeline_s_failure_is_the_first_in_its_order_prepared_or_not() {
         let lease = runtime.login_source().lease(Some(READ_ONLY)).await.unwrap();
         lease.execute_rows(&tenth(5)).await.unwrap();
         met.push(native_code(lease.execute_rows_pipeline(&pipeline).await));
-        let ended = lease.finish(TransactionEnd::Rollback).await.unwrap().await;
-        assert_eq!(ended, ReleaseOutcome::Returned);
+        let ended = finished(lease, TransactionEnd::Rollback).await;
+        assert_eq!(ended, RETURNED);
     }
     assert_eq!(met, [Some("22012".to_owned()), Some("42P01".to_owned())]);
 }
@@ -397,7 +404,7 @@ async fn a_bind_the_server_s_type_refuses_fails_a_pipeline_that_runs_to_its_end(
         database.query("select is_called from reached").await,
         [[Some("t".to_owned())]]
     );
-    assert_eq!(lease.release().await, ReleaseOutcome::Returned);
+    assert_eq!(released(lease.release()).await, RETURNED);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -413,8 +420,8 @@ async fn a_session_a_later_statement_ended_is_not_reused_though_an_earlier_one_i
         .await;
     assert_eq!(native_code(failure), Some("22012".to_owned()));
     assert_eq!(
-        lease.release().await,
-        ReleaseOutcome::Invalidated(Invalidation::Closed)
+        released(lease.release()).await,
+        invalidated(CleanupCode::StateUnreadable)
     );
 }
 
@@ -434,7 +441,7 @@ async fn a_dropped_pipeline_leaves_its_connection_suspect() {
     .await;
     assert!(abandoned.is_err());
     assert_eq!(
-        lease.release().await,
-        ReleaseOutcome::Invalidated(Invalidation::Suspect)
+        released(lease.release()).await,
+        invalidated(CleanupCode::Suspect)
     );
 }

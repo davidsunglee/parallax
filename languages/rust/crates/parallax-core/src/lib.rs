@@ -103,13 +103,14 @@ pub use model::{
 };
 pub use port::{
     AccessMode, AcquisitionError, AcquisitionFuture, AcquisitionReason, AuthorizationError, Bind,
-    CellError, ConfigurationError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, FailedAcquisition, FallbackReason, Invalidation, IsolationLevel,
-    NativeCell, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease,
-    PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome, ResultSet, ResultSetRow,
-    Route, RouteCapabilities, RouteFailure, RouteSelection, RouteStep, RoutedConnection,
-    StartupError, StartupPhase, Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
-    acquire_routed,
+    CellError, CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, ConfigurationError,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes,
+    EndedTransaction, EndingFuture, FailedAcquisition, FallbackReason, IsolationLevel, NativeCell,
+    OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease, PortConnection,
+    PortError, PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ReleaseSettlement,
+    ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
+    RouteFailure, RouteSelection, RouteStep, RoutedConnection, StartupError, StartupPhase,
+    Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode, acquire_routed,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

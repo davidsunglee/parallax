@@ -507,7 +507,8 @@ background afterwards.
 
 Without an active Handler (absent, declined or quarantined), resource
 handling continues without events, Activity IDs or lifecycle clock reads.
-The restricted log below still receives unreported cleanup failures.
+Restricted resource reporting, below, still receives unreported cleanup
+failures.
 
 ## Pool observation is registered once and belongs to no root
 
@@ -526,8 +527,8 @@ and propagate the original exception.
 The Database Root owns registrations, never application clients. On
 close, first close the runtime to detach sources, then attempt to close
 all registrations regardless of earlier failures. Contain ordinary
-registration close failures and log only that close failed in the
-restricted resource log. Readers alone schedule and retain samples.
+registration close failures and state only that close failed through
+restricted resource reporting. Readers alone schedule and retain samples.
 
 ## Handler failures, re-entry, and fan-out
 
@@ -559,16 +560,21 @@ Handler RETURNED from receiving it. A Handler that accepted the root, a delivery
 that was merely attempted, and a Fan-out that contained every one of its
 children's failures and then returned are each NOT a completion. A cleanup fact
 carrying at least one issue and completed by no Handler reaches the
-implementation's restricted failure-only resource log instead, which states the
+implementation's **restricted resource reporting** instead, which states the
 cleanup phase and code and fixed explanatory text and nothing else
 (`m-db-port`). Reporting it in both places would report it twice, and in neither
-would lose it, so exactly one of the two happens. That log stays failure-only,
-so a cleanup that met no issue and reached no Handler is reported nowhere: the
-fallback exists to keep a problem from being lost, and a cleanup with nothing to
-say loses nothing by being unrecorded. A normal return acknowledges DELIVERY
-rather than durable export: a
-Handler that exports and then raises may cause duplicate reporting elsewhere,
-which is the Handler's own trade.
+would lose it, so exactly one of the two happens. That reporting stays
+failure-only, so a cleanup that met no issue and reached no Handler is reported
+nowhere: the fallback exists to keep a problem from being lost, and a cleanup
+with nothing to say loses nothing by being unrecorded. `not-awaited` states no
+problem either, so it is delivered to a Handler or to nobody. A normal return
+acknowledges DELIVERY rather than durable export: a Handler that exports and then
+raises may cause duplicate reporting elsewhere, which is the Handler's own trade.
+
+A binding chooses where restricted resource reports go: to a log of its own under
+one fixed name, or to the installed Provider, outside any root and possibly
+concurrently. One that reports to the Provider alone reports nothing where none
+is installed.
 
 An **Execution Lifecycle Fan-out** is an ordered, nonempty list of Providers. It
 opens children in declaration order, omits deliberate declines, and declines if
@@ -595,7 +601,7 @@ decline it has the same event-, counter-, diagnostic-, and clock-free path. The
 resource clocks are lifecycle clocks and follow that rule: an unobserved
 operation acquires and releases without reading one, and the deadline clocks
 resource management needs for its own budgets are independent of observation and
-are taken either way. The restricted resource log is the one deliberate
+are taken either way. Restricted resource reporting is the one deliberate
 exception, and a failure-only one: it speaks where a cleanup fact reached no
 Handler and stays silent on every path where nothing went wrong.
 

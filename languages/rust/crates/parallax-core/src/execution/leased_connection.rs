@@ -15,8 +15,8 @@ impl LeasedConnection {
         self.0.as_ref()
     }
 
-    /// Hands the connection back. What its release establishes concerns the
-    /// pool alone, and no caller waits on it.
+    /// Hands the connection back. No caller waits on its release, which
+    /// reports what it meets by itself.
     pub(super) fn release(self) {
         drop(self.0.release());
     }
@@ -30,6 +30,6 @@ impl LeasedConnection {
         end: TransactionEnd,
     ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
         let finishing = self.0.finish(end);
-        async move { finishing.await.map(drop).map_err(Error::from) }
+        async move { finishing.await.result.map_err(Error::from) }
     }
 }

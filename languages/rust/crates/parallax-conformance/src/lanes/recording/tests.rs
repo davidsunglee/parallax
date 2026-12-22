@@ -4,9 +4,9 @@ use std::task::{Context, Poll, Waker};
 
 use parallax::Value;
 use parallax_core::{
-    Bind, DatabaseError, Dialect, NativeFailure, OrderedWriteFuture, OrderedWriteResult,
-    OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture, ResultSet,
-    Statement, StatementOutcome, TransactionEnd,
+    Bind, DatabaseError, Dialect, EndingFuture, NativeFailure, OrderedWriteFuture,
+    OrderedWriteResult, OrderedWriteTransport, PendingRelease, PortConnection, PortError,
+    PortFuture, ResultSet, Statement, StatementOutcome, TransactionEnd,
 };
 
 use super::{Ledger, RecordingConnection};
@@ -89,7 +89,7 @@ impl PortConnection for OrderedSpy {
         unreachable!("the decorator outlives the test")
     }
 
-    fn finish(self: Box<Self>, _: TransactionEnd) -> PortFuture<'static, PendingRelease> {
+    fn finish(self: Box<Self>, _: TransactionEnd) -> EndingFuture {
         unreachable!("the decorator outlives the test")
     }
 }

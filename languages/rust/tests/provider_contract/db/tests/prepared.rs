@@ -3,7 +3,7 @@ mod common;
 use std::num::NonZeroUsize;
 
 use common::{WriterLeases, column, database, statement};
-use parallax_core::{DatabaseAdapter, NeutralType, PortConnection, Value};
+use parallax_core::{DatabaseAdapter, NeutralType, PortConnection, ResourceReportSink, Value};
 use parallax_postgres::PostgresAdapter;
 
 /// The texts of this test's statements prepared on `lease`'s session.
@@ -45,7 +45,7 @@ async fn a_full_cache_closes_its_least_recently_used_statement() {
     let database = database().await;
     let runtime = PostgresAdapter::builder(database.endpoint().max_size(1))
         .build()
-        .open(NonZeroUsize::new(3).unwrap())
+        .open(NonZeroUsize::new(3).unwrap(), ResourceReportSink::inert())
         .await
         .unwrap();
     let lease = runtime.login_source().lease(None).await.unwrap();

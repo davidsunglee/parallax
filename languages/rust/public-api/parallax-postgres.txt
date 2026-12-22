@@ -33,7 +33,7 @@ impl core::fmt::Debug for parallax_postgres::PostgresAdapter
 pub fn parallax_postgres::PostgresAdapter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax_core::port::DatabaseAdapter for parallax_postgres::PostgresAdapter
 pub fn parallax_postgres::PostgresAdapter::dialect(&self) -> &'static parallax_core::dialect::Dialect
-pub fn parallax_postgres::PostgresAdapter::open(&self, core::num::nonzero::NonZeroUsize) -> parallax_core::port::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::port::DatabasePort>>
+pub fn parallax_postgres::PostgresAdapter::open(&self, core::num::nonzero::NonZeroUsize, parallax_core::port::resource_report::ResourceReportSink) -> parallax_core::port::PortFuture<'_, alloc::boxed::Box<dyn parallax_core::port::DatabasePort>>
 impl core::marker::Forget for parallax_postgres::PostgresAdapter
 impl core::marker::Freeze for parallax_postgres::PostgresAdapter
 impl core::marker::Move for parallax_postgres::PostgresAdapter

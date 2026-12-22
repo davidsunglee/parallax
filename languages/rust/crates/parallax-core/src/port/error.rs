@@ -229,8 +229,8 @@ impl StartupError {
     }
 
     #[must_use]
-    pub fn release(&self) -> Option<ReleaseOutcome> {
-        self.release
+    pub fn release(&self) -> Option<&ReleaseOutcome> {
+        self.release.as_ref()
     }
 }
 
