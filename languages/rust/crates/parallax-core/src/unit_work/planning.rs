@@ -22,7 +22,8 @@ use super::write_order::{FlushStage, Placing, WriteBatch, placed};
 use super::{Held, PendingWrite, UnitOfWork, WriteAuthority, WriteKind};
 
 impl UnitOfWork {
-    /// Places every buffered write in a batch and cuts the batches into the
+    /// Plans the flush whose turn [`Self::poll_begin_flush`] claimed. Places
+    /// every buffered write in a batch and cuts the batches into the
     /// stages that settle and run in turn, then settles the first stage into
     /// its Write Plan, draining the buffer; the later stages wait for
     /// [`Self::next_stage`]. Each surviving update of the first stage
@@ -31,9 +32,7 @@ impl UnitOfWork {
     /// its acquisition span, which reads the coverage they leave inside the
     /// flush. Only once coalescing has left the writes that survive is
     /// `instant` read, and only where one of them opens or closes a
-    /// milestone, each of which takes it. Every write of every stage is
-    /// counted as taken by the flush before any of them runs, so a source
-    /// waits for the last stage to complete.
+    /// milestone, each of which takes it.
     ///
     /// # Errors
     ///
@@ -59,7 +58,6 @@ impl UnitOfWork {
             })
         }));
         let mut slots = self.drain();
-        self.planned += slots.iter().flatten().count() as u64;
         let mut stages: VecDeque<FlushStage<PendingWrite>> = stages
             .into_iter()
             .map(|stage| {
@@ -83,8 +81,9 @@ impl UnitOfWork {
             .pop_front()
             .into_iter()
             .flat_map(|stage| stage.batches);
-        self.continuation = (!stages.is_empty()).then(FlushContinuation::new);
-        self.staged = stages;
+        let flush = self.flush_in_flight.as_mut();
+        let flush = flush.unwrap_or_else(|| unreachable!("a flush plans in its turn"));
+        flush.later_stages = stages;
         settled_plan(model, first, (&instant, &self.ownership))
     }
 
@@ -106,21 +105,21 @@ impl UnitOfWork {
         model: &DomainModel,
         instant: &dyn Fn() -> Timestamp,
     ) -> Result<Option<WritePlan>, Error> {
-        let Some(mut stage) = self.staged.pop_front() else {
+        let next = self.flush_in_flight.as_mut().and_then(|flush| {
+            let stage = flush.later_stages.pop_front()?;
+            Some((stage, &mut flush.continuation))
+        });
+        let Some((mut stage, continuation)) = next else {
             return Ok(None);
         };
-        let continuation = self.continuation.take();
-        let mut continuation =
-            continuation.unwrap_or_else(|| unreachable!("a flush with later stages continues"));
         stage.writes_mut().try_for_each(|write| {
             continue_from(
                 model.entity_by_id(write.key.entity()),
                 write,
-                (&mut continuation, &self.ownership),
+                (&mut *continuation, &self.ownership),
                 instant,
             )
         })?;
-        self.continuation = (!self.staged.is_empty()).then_some(continuation);
         settled_plan(model, stage.batches, (instant, &self.ownership)).map(Some)
     }
 }

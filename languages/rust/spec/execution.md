@@ -266,6 +266,18 @@ db.transact(async move |tx| {
   `parallax-postgres` it is a tokio task, so a `spawn_local` task polled
   inside a transaction runs its own, and every poll outside a task counts as
   one task per thread.
+- **Operations of one transaction can be joined on its task**, as
+  `tokio::join!(tx.find(..), tx.find(..))` does. The transaction's
+  [flushes](../../../core/spec/m-unit-work.md#the-unit-of-work) run one at a
+  time: a read that meets a running flush waits for it to end and then flushes
+  what is buffered, so it observes every write buffered before it was first
+  polled. The reads themselves then run together. A write through a source
+  waits for a running flush too.
+- **Joined operations must be polled together.** One left neither polled nor
+  dropped while it flushes holds up every read and source write awaited
+  meanwhile, for as long as it is held. A future that a `select!` borrows can
+  be held so, and so can a stream whose `next()` was
+  [dropped](#dropping-and-deadlines) while it read a page.
 
 ### Dropping and deadlines
 

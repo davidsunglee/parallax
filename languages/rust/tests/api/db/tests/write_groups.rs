@@ -477,6 +477,62 @@ async fn later_stages_continue_only_the_versions_earlier_stages_advanced() {
     );
 }
 
+/// On a single-thread runtime the connection driver cannot answer the first
+/// operation's statement before the second operation enters the transaction.
+async fn in_order<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
+    tokio::join!(biased; first, second)
+}
+
+#[tokio::test]
+async fn a_flush_met_by_a_running_one_follows_every_stage_of_it() {
+    let (database, db) = database().await;
+    let tag = |id, code: &str| Tag {
+        id,
+        code: code.to_owned(),
+    };
+    let read = db
+        .transact(async |tx| {
+            let first = tx.insert(tag(3, "c")).await?;
+            let second = tx.insert(tag(4, "d")).await?;
+            tx.find(Tag::all()).await?;
+            tx.amend(first.edit(|t| t.code.set("spare".to_owned())))
+                .await?;
+            tx.amend(second.edit(|t| t.code.set("c".to_owned())))
+                .await?;
+            tx.amend(first.edit(|t| t.code.set("d".to_owned()))).await?;
+            let (owners, tags) = in_order(tx.find(Owner::all()).into_future(), async {
+                tx.insert(tag(5, "e")).await?;
+                tx.find(Tag::all().order_by(|t| t.id.asc())).await
+            })
+            .await;
+            owners?;
+            let codes: Vec<String> = tags?.iter().map(|tag| tag.code.clone()).collect();
+            Ok::<_, AppError>(codes)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        read,
+        ["a", "b", "d", "c", "e"],
+        "the second read follows both stages of the flush the first began"
+    );
+    assert_eq!(
+        common::stored_rows(
+            &database,
+            "select id, code, version from px.wg_tag order by id"
+        )
+        .await,
+        [
+            "1 a 2147483646",
+            "2 b 2147483646",
+            "3 d 3",
+            "4 c 2",
+            "5 e 1"
+        ],
+        "the insertion admitted meanwhile replaces no stage of the flush it met"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_one_order_releases_as_current_is_taken_by_another_after_the_release() {
     let (database, db) = database().await;

@@ -400,10 +400,9 @@ impl Standing {
 
 /// One writable attempt's buffered writes, in the order their verbs admitted
 /// them, with the insertions still standing, every object an insertion of
-/// this attempt opened, what its completed writes left, the later stages of
-/// the flush in flight and what its completed stages advanced, how many
-/// changes flushes took from the buffer and how many of those completed,
-/// and the source writes waiting for the changes in flight to complete.
+/// this attempt opened, what its completed writes left, the flush in flight,
+/// how many changes flushes completed, and the source writes and flushes
+/// waiting for the flush in flight to end.
 #[derive(Debug)]
 pub(crate) struct UnitOfWork {
     attempt: AttemptId,
@@ -423,11 +422,19 @@ pub(crate) struct UnitOfWork {
     standing: HashMap<ModelObjectKey, Standing>,
     opened: HashSet<ModelObjectKey>,
     ownership: WriteOwnership,
-    staged: VecDeque<FlushStage<PendingWrite>>,
-    continuation: Option<FlushContinuation>,
-    planned: u64,
+    /// Present from the moment a flush claims its turn until the turn ends.
+    flush_in_flight: Option<FlushInFlight>,
     changes: u64,
     waiting: Vec<Waker>,
+}
+
+/// The one flush whose turn it is: the stages it has yet to settle, none
+/// before it plans, and what its completed stages left for those to continue
+/// from.
+#[derive(Debug)]
+struct FlushInFlight {
+    later_stages: VecDeque<FlushStage<PendingWrite>>,
+    continuation: FlushContinuation,
 }
 
 impl UnitOfWork {
@@ -441,9 +448,7 @@ impl UnitOfWork {
             standing: HashMap::new(),
             opened: HashSet::new(),
             ownership: WriteOwnership::default(),
-            staged: VecDeque::new(),
-            continuation: None,
-            planned: 0,
+            flush_in_flight: None,
             changes: 0,
             waiting: Vec::new(),
         }
@@ -454,19 +459,19 @@ impl UnitOfWork {
         self.by_object.is_empty()
     }
 
-    /// The count of completed changes while no change a flush took is still
-    /// to complete: the only state an acquisition proves, since a change in
-    /// flight may run on either side of the acquisition's read.
+    /// The count of completed changes while no flush is in flight: the only
+    /// state an acquisition proves, since a change in flight may run on
+    /// either side of the acquisition's read.
     fn settled(&self) -> Option<u64> {
-        (self.planned == self.changes).then_some(self.changes)
+        self.flush_in_flight.is_none().then_some(self.changes)
     }
 
-    /// Ready once no change a flush took is still to complete, since a
-    /// source's admission judges it against what this attempt's completed
-    /// changes left of its object. Until then `waker` is woken when the
-    /// changes in flight complete or the attempt is doomed.
+    /// Ready once no flush is in flight, since a source's admission judges it
+    /// against what this attempt's completed changes left of its object.
+    /// Until then `waker` is woken when the flush in flight ends or the
+    /// attempt is doomed.
     pub(crate) fn poll_settled(&mut self, waker: &Waker) -> Poll<()> {
-        if self.settled().is_some() {
+        if self.flush_in_flight.is_none() {
             return Poll::Ready(());
         }
         if !self.waiting.iter().any(|waiting| waiting.will_wake(waker)) {
@@ -475,8 +480,27 @@ impl UnitOfWork {
         Poll::Pending
     }
 
-    /// Wakes every write waiting for the changes in flight, which completed
-    /// or will not.
+    /// Claims the turn of the asking flush once no other is in flight, which
+    /// it then holds until [`Self::end_flush`]. Until then `waker` is woken
+    /// as [`Self::poll_settled`] wakes it.
+    pub(crate) fn poll_begin_flush(&mut self, waker: &Waker) -> Poll<()> {
+        self.poll_settled(waker).map(|()| {
+            self.flush_in_flight = Some(FlushInFlight {
+                later_stages: VecDeque::new(),
+                continuation: FlushContinuation::new(),
+            });
+        })
+    }
+
+    /// Ends the turn of the flush in flight, dropping any stage it did not
+    /// reach, and wakes whatever waits for it.
+    pub(crate) fn end_flush(&mut self) {
+        self.flush_in_flight = None;
+        self.wake();
+    }
+
+    /// Wakes everything waiting for the flush in flight to end, which ended
+    /// or whose attempt is doomed.
     pub(crate) fn wake(&mut self) {
         self.waiting.drain(..).for_each(Waker::wake);
     }
@@ -1316,11 +1340,10 @@ impl UnitOfWork {
     pub(crate) fn completed(&mut self, group: &WriteGroup) {
         self.changes += group.write_count() as u64;
         self.ownership.complete(group.effects());
-        if let Some(continuation) = &mut self.continuation {
-            continuation.record(group.effects(), group.openings());
-        }
-        if self.settled().is_some() {
-            self.wake();
+        if let Some(flush) = &mut self.flush_in_flight
+            && !flush.later_stages.is_empty()
+        {
+            flush.continuation.record(group.effects(), group.openings());
         }
     }
 }

@@ -519,7 +519,7 @@ impl<X> TxnAttempt<X> {
         self.doomed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keep the first failure and wake any writes waiting on the flush.
+    /// Keep the first failure and wake whatever waits on the flush in flight.
     fn doom(&self, failure: Error) {
         self.state().get_or_insert(self.stamped(failure));
         if let Some(mut unit) = self.unit_of_work() {
@@ -848,33 +848,47 @@ impl<X> TxnAttempt<X> {
 
     /// Runs every buffered write as the Write Plan its unit of work makes,
     /// entry by entry, completing each Write Group's writes once every one
-    /// of its steps met its count and before anything later runs. Any
-    /// failure planning or running a stage dooms the attempt, and so does
-    /// abandoned execution, a coverage read's and a deferred write's binding
+    /// of its steps met its count and before anything later runs. One flush
+    /// of the attempt runs at a time: a flush that meets another waits for
+    /// it to end, then runs whatever is buffered by then. Any failure
+    /// planning or running a stage dooms the attempt, and so does abandoned
+    /// execution, the wait, a coverage read's and a deferred write's binding
     /// included.
     async fn flush(&self, runtime: &Runtime<X>) -> Result<(), Error> {
-        if let Some(doomed) = self.doomed() {
-            return Err(doomed);
-        }
-        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
-        let planned = match self.unit_of_work() {
-            Some(mut unit) if !unit.is_empty() => unit.plan(self.adopted.model(), instant),
-            _ => return Ok(()),
+        // Held outside the guard of the stages it covers, so an abandoned
+        // flush dooms the attempt before it wakes what waits on it.
+        let Some(_turn) = self.in_flight(self.flush_turn(), |_| false).await? else {
+            return Ok(());
         };
-        let plan = planned
-            .map_err(|refused| self.stamped(refused))
-            .inspect_err(|refused| self.doom(refused.clone()))?;
-        self.in_flight(self.staged(runtime, plan), |_| true).await
+        if self.written().is_empty() {
+            return Ok(());
+        }
+        self.in_flight(self.staged(runtime), |_| true).await
     }
 
-    /// Runs `first`, the flush's first stage, then settles and runs each
-    /// later stage once every earlier one completed.
-    async fn staged(&self, runtime: &Runtime<X>, first: WritePlan) -> Result<(), Error> {
+    /// The turn of a flush of this attempt, once no other flush is in
+    /// flight, or none for a read-only attempt, which has nothing to flush.
+    async fn flush_turn(&self) -> Result<Option<FlushTurn<'_, X>>, Error> {
+        if let Access::ReadOnly = self.access {
+            return self.doomed().map_or(Ok(None), Err);
+        }
+        poll_fn(|context| {
+            self.healthy_unit_of_work()?
+                .poll_begin_flush(context.waker())
+                .map(|()| Ok(Some(FlushTurn { attempt: self })))
+        })
+        .await
+    }
+
+    /// Plans what is buffered and runs its first stage, then settles and
+    /// runs each later stage once every earlier one completed.
+    async fn staged(&self, runtime: &Runtime<X>) -> Result<(), Error> {
         let instant = || *self.instant.get_or_init(|| runtime.clock.now());
-        let mut plan = Some(first);
+        let model = self.adopted.model();
+        let mut plan = Some(self.written().plan(model, instant)?);
         while let Some(stage) = plan {
             self.run(runtime, stage).await?;
-            plan = self.written().next_stage(self.adopted.model(), &instant)?;
+            plan = self.written().next_stage(model, &instant)?;
         }
         Ok(())
     }
@@ -1193,6 +1207,17 @@ impl<X> Drop for InFlight<'_, X> {
         if self.armed {
             self.attempt.doom(abandoned());
         }
+    }
+}
+
+/// A flush's turn at its attempt's unit of work, which ends when dropped.
+struct FlushTurn<'a, X> {
+    attempt: &'a TxnAttempt<X>,
+}
+
+impl<X> Drop for FlushTurn<'_, X> {
+    fn drop(&mut self) {
+        self.attempt.written().end_flush();
     }
 }
 
