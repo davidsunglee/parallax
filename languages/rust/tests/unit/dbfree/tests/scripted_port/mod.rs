@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::future::{Future, pending, poll_fn};
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use parallax_core::{
@@ -28,6 +29,32 @@ pub fn run<F: Future>(future: F) -> F::Output {
         }
     }
     unreachable!("work on a scripted port completes within a thousand polls")
+}
+
+/// Polls `future` only once it is woken, until it completes, so work waiting
+/// on what never wakes it fails the test.
+pub fn run_woken<F: Future>(future: F) -> F::Output {
+    struct Woken(AtomicBool);
+
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let woken = Arc::new(Woken(AtomicBool::new(true)));
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        assert!(
+            woken.0.swap(false, Ordering::SeqCst),
+            "the work waits on nothing that wakes it"
+        );
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
 }
 
 /// A row of values in projection order, each read as a provider reads a
@@ -363,7 +390,10 @@ impl PortConnection for ScriptedPort {
             Some(Answer::Failure(error)) => Err(error),
             answer => panic!("{answer:?} does not answer the count of {statement:?}"),
         };
-        Box::pin(async move { answered })
+        Box::pin(async move {
+            yielded().await;
+            answered
+        })
     }
 
     fn ordered_write_transport(&self) -> Option<&dyn OrderedWriteTransport> {
@@ -421,7 +451,7 @@ impl Drop for Waiting<'_> {
 
 /// Completes at its second poll, so that a caller not awaiting it finishes
 /// first.
-async fn yielded() {
+pub async fn yielded() {
     let mut polled = false;
     poll_fn(|context| {
         if polled {
