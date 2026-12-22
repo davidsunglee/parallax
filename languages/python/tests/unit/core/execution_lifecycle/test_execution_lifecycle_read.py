@@ -13,7 +13,8 @@ read a clock, or construct anything at all.
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import nullcontext
 from decimal import Decimal
 from types import MethodType
 from typing import Any, Final
@@ -34,7 +35,11 @@ from parallax.core.execution_lifecycle import (
     ReadFinished,
     ReadStarted,
 )
-from parallax.core.execution_lifecycle._activity import open_read_root
+from parallax.core.execution_lifecycle._activity import (
+    DeliveryState,
+    InstalledLifecycle,
+    open_read_root,
+)
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
@@ -42,6 +47,7 @@ from parallax.core.internal.db_port import (
     DatabaseAdapter,
     DocumentReadOrdinals,
     MappingRow,
+    PipelineStatement,
     Row,
 )
 from parallax.core.internal.dialect import POSTGRES
@@ -58,6 +64,7 @@ from tests._support.db_port import (
 from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 from tests.unit._transact_support import ACCOUNT, FIXED, NEW_ROW, ORDERS
+from tests.unit.core.execution_lifecycle._lifecycle_cost_support import PRESENTED
 from tests.unit.memory_instruments import (
     in_a_child_interpreter,
     serve_one_measurement,
@@ -214,12 +221,18 @@ def test_a_deep_fetch_level_is_a_second_call_under_the_same_read() -> None:
     # publication" looks like read off the stream.
     assert [event.activity_id for event in root.events] == [1, 2, 2, 3, 3, 4, 4, 5, 5, 1]
     assert [event.parent_activity_id for event in root.events] == [None] + [1] * 8 + [None]
+    # The port ran each call alone, so neither shares its timing.
+    assert [call.shared_timing_id for call in _finished_calls(root.events)] == [None, None]
 
 
-def test_pipelined_sibling_levels_keep_one_ordered_call_per_statement() -> None:
-    recorder = RecordingLifecycleProvider()
-    port = ScriptedAdapter(Read(rows=[_ORDER_ROW]), Read(rows=[_ITEM_ROW]), Read(rows=[_TAG_ROW]))
-    _db(port, recorder, ORDERS).wire.find(
+def _finished_calls(events: Sequence[ExecutionEvent]) -> list[DatabaseCallFinished]:
+    return [event for event in events if isinstance(event, DatabaseCallFinished)]
+
+
+def _find_two_levels(port: DatabaseAdapter, provider: Any) -> None:
+    """Read one Order with two sibling levels, which the port runs as one
+    pipeline after the root statement."""
+    _db(port, provider, ORDERS).wire.find(
         {
             "target": "Order",
             "predicate": {"eq": {"path": "Order.id", "value": 1}},
@@ -230,77 +243,281 @@ def test_pipelined_sibling_levels_keep_one_ordered_call_per_statement() -> None:
         }
     )
 
+
+_TWO_LEVELS: Final = (
+    "ReadStarted",
+    "AcquisitionStarted",
+    "AcquisitionFinished",
+    "DatabaseCallStarted",
+    "DatabaseCallFinished",
+    "DatabaseCallStarted",
+    "DatabaseCallStarted",
+    "DatabaseCallFinished",
+    "DatabaseCallFinished",
+    "ReleaseStarted",
+    "ReleaseFinished",
+    "ReadFinished",
+)
+
+
+def test_pipelined_sibling_levels_keep_one_ordered_call_per_statement() -> None:
+    recorder = RecordingLifecycleProvider()
+    port = ScriptedAdapter(
+        Read(rows=[_ORDER_ROW]), Read(rows=[_ITEM_ROW]), Read(rows=[_TAG_ROW, _TAG_ROW])
+    )
+    _find_two_levels(port, recorder)
+
     (root,) = recorder.roots
-    assert _transitions(root.events) == [
-        "ReadStarted",
-        "AcquisitionStarted",
-        "AcquisitionFinished",
-        "DatabaseCallStarted",
-        "DatabaseCallFinished",
-        "DatabaseCallStarted",
-        "DatabaseCallStarted",
-        "DatabaseCallFinished",
-        "DatabaseCallFinished",
-        "ReleaseStarted",
-        "ReleaseFinished",
-        "ReadFinished",
-    ]
-    call_events = [
+    assert tuple(_transitions(root.events)) == _TWO_LEVELS
+    calls = [
         event
         for event in root.events
         if isinstance(event, DatabaseCallStarted | DatabaseCallFinished)
     ]
-    assert [event.activity_id for event in call_events] == [3, 3, 4, 5, 5, 4]
-    assert [event.outcome for event in call_events if isinstance(event, DatabaseCallFinished)] == [
-        DatabaseReadCompleted(1)
-    ] * 3
-    assert [call for call in port.calls if isinstance(call, ReadCall)] == port.calls
-    assert len(port.calls) == 3
+    # Each set of the pipeline's transitions runs in presentation order.
+    assert [event.activity_id for event in calls] == [3, 3, 4, 5, 4, 5]
+    assert all(event.parent_activity_id == 1 for event in calls)
+    assert [event.kind for event in calls if isinstance(event, DatabaseCallStarted)] == ["read"] * 3
+    root_call, items, tags = _finished_calls(root.events)
+    assert [call.outcome for call in (root_call, items, tags)] == [
+        DatabaseReadCompleted(1),
+        DatabaseReadCompleted(1),
+        DatabaseReadCompleted(2),
+    ]
+    # The pipeline's calls share its first call's identity; the root ran alone.
+    assert [call.shared_timing_id for call in (root_call, items, tags)] == [None, 4, 4]
+    # Every call reports the statement the port ran at its own position.
+    ran = [call.sql for call in port.calls if isinstance(call, ReadCall)]
+    assert [call.statement.sql for call in (root_call, items, tags)] == ran
+    started = [event for event in calls if isinstance(event, DatabaseCallStarted)]
+    assert [event.statement.sql for event in started] == ran
 
 
-def test_a_failed_sibling_pipeline_balances_every_open_call() -> None:
+class _AnsweringPipeline(ScriptedAdapter):
+    """A port whose pipeline does what a test says, after the root's own read."""
+
+    def __init__(self, answer: Callable[[int], list[list[Row]]]) -> None:
+        super().__init__(Read(rows=[_ORDER_ROW]))
+        self._answer = answer
+        self.pipelines = 0
+
+    def execute_pipeline(
+        self, statements: Sequence[PipelineStatement], *, read_only: bool = False
+    ) -> list[list[Row]]:
+        assert read_only
+        self.pipelines += 1
+        return self._answer(len(statements))
+
+
+class _Tripping:
+    """A Provider whose one Handler hands each event to ``receive``."""
+
+    def __init__(self, receive: Callable[[ExecutionEvent], None]) -> None:
+        self._receive = receive
+        self.seen: list[ExecutionEvent] = []
+        self.reported: list[object] = []
+
+    def open(self, execution: object, /) -> _Tripping:
+        del execution
+        return self
+
+    def handle(self, event: ExecutionEvent, /) -> None:
+        self.seen.append(event)
+        self._receive(event)
+
+    def report_handler_error(self, error: object, /) -> None:
+        self.reported.append(error)
+
+
+def _raising(failure: BaseException, kind: type[ExecutionEvent], activity_id: int) -> _Tripping:
+    """A Provider whose Handler raises ``failure`` at one call's transition."""
+
+    def receive(event: ExecutionEvent) -> None:
+        if isinstance(event, kind) and event.activity_id == activity_id:
+            raise failure
+
+    return _Tripping(receive)
+
+
+@pytest.mark.parametrize("failing", [False, True], ids=["completed", "failed"])
+def test_a_pipelines_calls_report_the_one_duration_of_its_invocation(
+    monkeypatch: pytest.MonkeyPatch, failing: bool
+) -> None:
+    clock = _ScriptedClock()
+    monkeypatch.setattr("parallax.core.execution_lifecycle._activity.time", clock)
+
+    def answer(count: int) -> list[list[Row]]:
+        clock.now_ns += _CALL_NS
+        if failing:
+            raise DatabaseError(category="deadlock", native_code="40P01", message="deadlock")
+        return [[] for _ in range(count)]
+
+    def receive(event: ExecutionEvent) -> None:
+        del event
+        clock.now_ns += _HANDLER_NS
+
+    provider = _Tripping(receive)
+    with pytest.raises(DatabaseError) if failing else nullcontext():
+        _find_two_levels(_AnsweringPipeline(answer), provider)
+
+    # Handler time surrounds every transition and reaches neither duration.
+    _, items, tags = _finished_calls(provider.seen)
+    assert [items.duration_ns, tags.duration_ns] == [_CALL_NS, _CALL_NS]
+    assert [items.shared_timing_id, tags.shared_timing_id] == [4, 4]
+
+
+def test_a_failed_pipeline_fails_every_call_in_order_with_its_one_failure() -> None:
     recorder = RecordingLifecycleProvider()
     failure = DatabaseError(category="deadlock", native_code="40P01", message="deadlock detected")
     port = ScriptedAdapter(Read(rows=[_ORDER_ROW]), Read(rows=[_ITEM_ROW]), Read(raises=failure))
 
-    with pytest.raises(DatabaseError):
-        _db(port, recorder, ORDERS).wire.find(
-            {
-                "target": "Order",
-                "predicate": {"eq": {"path": "Order.id", "value": 1}},
-                "includes": [
-                    {"segments": [{"rel": "Order.items"}]},
-                    {"segments": [{"rel": "Order.tags"}]},
-                ],
-            }
-        )
+    with pytest.raises(DatabaseError) as raised:
+        _find_two_levels(port, recorder)
 
+    assert raised.value is failure
     (root,) = recorder.roots
-    assert _transitions(root.events) == [
-        "ReadStarted",
-        "AcquisitionStarted",
-        "AcquisitionFinished",
-        "DatabaseCallStarted",
-        "DatabaseCallFinished",
-        "DatabaseCallStarted",
-        "DatabaseCallStarted",
-        "DatabaseCallFinished",
-        "DatabaseCallFinished",
-        "ReleaseStarted",
-        "ReleaseFinished",
-        "ReadFinished",
-    ]
-    pipeline_finishes = [
-        event for event in root.events[5:9] if isinstance(event, DatabaseCallFinished)
-    ]
-    assert [event.activity_id for event in pipeline_finishes] == [5, 4]
-    assert all(isinstance(event.outcome, DatabaseCallFailed) for event in pipeline_finishes)
+    assert tuple(_transitions(root.events)) == _TWO_LEVELS
+    _, items, tags = _finished_calls(root.events)
+    assert [items.activity_id, tags.activity_id] == [4, 5]
+    assert isinstance(items.outcome, DatabaseCallFailed)
+    assert isinstance(tags.outcome, DatabaseCallFailed)
+    assert items.outcome.diagnostic.category == "deadlock"
+    assert tags.outcome.diagnostic is items.outcome.diagnostic
+    # Both calls report one failure value, and the Read keeps the later of them.
     read_finished = root.events[-1]
     assert isinstance(read_finished, ReadFinished)
     assert isinstance(read_finished.outcome, ReadFailed)
     caused = read_finished.outcome.failure
     assert isinstance(caused, CausedFailure)
     assert caused.cause_activity_id == 5
+    assert caused.diagnostic is items.outcome.diagnostic.failure
+
+
+@pytest.mark.parametrize("answered", [1, 3], ids=["too-few", "too-many"])
+def test_a_pipeline_answer_not_holding_one_batch_per_statement_fails_every_call(
+    answered: int,
+) -> None:
+    def answer(count: int) -> list[list[Row]]:
+        del count
+        return [[] for _ in range(answered)]
+
+    recorder = RecordingLifecycleProvider()
+    refusal = f"answered {answered} row batches for 2 statements"
+    with pytest.raises(ValueError, match=refusal):
+        _find_two_levels(_AnsweringPipeline(answer), recorder)
+    (root,) = recorder.roots
+    _, *pipelined = _finished_calls(root.events)
+    assert [type(call.outcome) for call in pipelined] == [DatabaseCallFailed] * 2
+    # What refuses the answer is the reader, so an unobserved read refuses it too.
+    with pytest.raises(ValueError, match=refusal):
+        _find_two_levels(_AnsweringPipeline(answer), None)
+
+
+def test_a_control_flow_exception_escaping_a_pipeline_stays_primary() -> None:
+    interrupted = KeyboardInterrupt()
+
+    def answer(count: int) -> list[list[Row]]:
+        del count
+        raise interrupted
+
+    recorder = RecordingLifecycleProvider()
+    with pytest.raises(KeyboardInterrupt) as raised:
+        _find_two_levels(_AnsweringPipeline(answer), recorder)
+    assert raised.value is interrupted
+    (root,) = recorder.roots
+    _, *pipelined = _finished_calls(root.events)
+    assert [type(call.outcome) for call in pipelined] == [DatabaseCallFailed] * 2
+
+    # A delivery that aborts the root while reporting it does not replace it.
+    aborting = _raising(SystemExit(), DatabaseCallFinished, 4)
+    with pytest.raises(KeyboardInterrupt) as raised:
+        _find_two_levels(_AnsweringPipeline(answer), aborting)
+    assert raised.value is interrupted
+    assert aborting.seen[-1].activity_id == 4
+
+
+def _empty_batches(count: int) -> list[list[Row]]:
+    return [[] for _ in range(count)]
+
+
+def test_a_started_delivery_aborting_the_root_runs_no_pipeline() -> None:
+    port = _AnsweringPipeline(_empty_batches)
+    provider = _raising(KeyboardInterrupt(), DatabaseCallStarted, 5)
+    with pytest.raises(KeyboardInterrupt):
+        _find_two_levels(port, provider)
+    assert port.pipelines == 0
+    assert len(_finished_calls(provider.seen)) == 1, "the root's own call alone"
+
+
+def test_a_finished_delivery_aborting_the_root_finishes_no_later_call() -> None:
+    provider = _raising(KeyboardInterrupt(), DatabaseCallFinished, 4)
+    with pytest.raises(KeyboardInterrupt):
+        _find_two_levels(_AnsweringPipeline(_empty_batches), provider)
+    assert [call.activity_id for call in _finished_calls(provider.seen)] == [3, 4]
+
+
+@pytest.mark.parametrize(
+    ("kind", "activity_id"),
+    [
+        (DatabaseCallFinished, 3),
+        (DatabaseCallStarted, 4),
+        (DatabaseCallStarted, 5),
+        (DatabaseCallFinished, 4),
+    ],
+    ids=["before-the-pipeline", "first-started", "second-started", "first-finished"],
+)
+def test_a_handler_quarantined_around_a_pipeline_sees_no_more_and_changes_no_read(
+    kind: type[ExecutionEvent], activity_id: int
+) -> None:
+    port = _AnsweringPipeline(_empty_batches)
+    provider = _raising(RuntimeError("the exporter is full"), kind, activity_id)
+    _find_two_levels(port, provider)
+    assert port.pipelines == 1
+    assert isinstance(provider.seen[-1], kind)
+    assert provider.seen[-1].activity_id == activity_id
+    assert len(provider.reported) == 1
+
+
+def test_a_quarantined_root_hands_a_pipeline_on_without_reading_its_statements() -> None:
+    provider = _raising(RuntimeError("the exporter is full"), ReadStarted, 1)
+    installed = InstalledLifecycle(provider, DeliveryState())
+    with (
+        open_read_root(
+            installed, target=ACCOUNT_TARGET, purpose="typed", edition="edition"
+        ) as read,
+        read.pipelined_calls(PRESENTED) as calls,
+    ):
+        assert calls.invoke(lambda statements: statements is PRESENTED, PRESENTED)
+    assert len(provider.seen) == 1
+
+
+class _OneStatement:
+    """One statement a port invocation presents."""
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int, /) -> LoweredStatement:
+        return (LoweredStatement("select 1", ()),)[index]
+
+    def target(self, index: int, /) -> _StaticTarget:
+        del index
+        return ACCOUNT_TARGET
+
+
+def test_a_pipeline_presenting_one_statement_still_carries_its_timing_identity() -> None:
+    provider = _Tripping(lambda event: None)
+    installed = InstalledLifecycle(provider, DeliveryState())
+    presented = _OneStatement()
+    with (
+        open_read_root(
+            installed, target=ACCOUNT_TARGET, purpose="typed", edition="edition"
+        ) as read,
+        read.pipelined_calls(presented) as calls,
+    ):
+        calls.finish_reads(calls.invoke(_empty_batches, len(presented)))
+    (call,) = _finished_calls(provider.seen)
+    assert call.shared_timing_id == call.activity_id == 2
 
 
 def test_a_failed_call_finishes_both_activities_and_names_its_cause() -> None:

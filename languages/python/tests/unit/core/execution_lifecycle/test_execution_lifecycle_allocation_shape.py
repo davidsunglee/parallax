@@ -49,9 +49,10 @@ from parallax.core.internal.execution import RetryPolicy
 from tests._support.repo import PY_ROOT
 from tests.unit.core.execution_lifecycle._lifecycle_cost_support import (
     AFFECTED,
-    ORDERED,
+    PRESENTED,
     STATEMENT,
     TARGET,
+    answer,
     fixed_width_uuid4,
     present,
     rows,
@@ -99,21 +100,21 @@ def _nothing(sample: Callable[[], None]) -> None:
 
 
 def _unobserved_read(sample: Callable[[], None]) -> None:
-    with (
-        open_read_root(None, target=TARGET, purpose="typed", edition=EDITION) as read,
-        read.database_call(STATEMENT, "read", TARGET) as call,
-    ):
-        call.read_completed(ROWS)
-        sample()
+    with open_read_root(None, target=TARGET, purpose="typed", edition=EDITION) as read:
+        with read.database_call(STATEMENT, "read", TARGET) as call:
+            call.read_completed(ROWS)
+        with read.pipelined_calls(PRESENTED) as calls:
+            calls.finish_reads(calls.invoke(answer, PRESENTED))
+            sample()
 
 
 def _declined_read(sample: Callable[[], None]) -> None:
-    with (
-        open_read_root(DECLINED, target=TARGET, purpose="typed", edition=EDITION) as read,
-        read.database_call(STATEMENT, "read", TARGET) as call,
-    ):
-        call.read_completed(ROWS)
-        sample()
+    with open_read_root(DECLINED, target=TARGET, purpose="typed", edition=EDITION) as read:
+        with read.database_call(STATEMENT, "read", TARGET) as call:
+            call.read_completed(ROWS)
+        with read.pipelined_calls(PRESENTED) as calls:
+            calls.finish_reads(calls.invoke(answer, PRESENTED))
+            sample()
 
 
 def _one_declined_opening(sample: Callable[[], None]) -> None:
@@ -146,8 +147,8 @@ def _unobserved_transaction(sample: Callable[[], None]) -> None:
         with attempt.flush("pre_commit") as flush:
             with flush.database_call(STATEMENT, "write", TARGET) as call:
                 call.write_completed(AFFECTED)
-            with flush.enforcing(call), flush.ordered_calls(ORDERED) as calls:
-                calls.finish_calls(calls.invoke(present, ORDERED))
+            with flush.enforcing(call), flush.ordered_calls(PRESENTED) as calls:
+                calls.finish_calls(calls.invoke(present, PRESENTED))
                 with calls.enforcing(0):
                     sample()
         attempt.committed()

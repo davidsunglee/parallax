@@ -241,6 +241,13 @@ raise `MetamodelValidationError` with code `value-object-nesting-too-deep` at th
 occurrence past the limit on each path. The limit keeps every model that forms readable
 from its exported descriptor by each binding.
 
+The statements a read sends to PostgreSQL in one pipeline, such as those of two sibling
+includes, now report the pipeline's one duration instead of a duration each. Every such
+call's `DatabaseCallFinished` carries that `duration_ns` and the same `shared_timing_id`,
+so count the time once per identity rather than adding it up. `LoggingLifecycleProvider`
+does, so its `total_database_duration_ns` is lower than before for these reads. The calls
+also finish in the order they started, where they used to finish in reverse.
+
 ## 0.2.0
 
 You now have to tell Parallax where your tables live. `connect(adapter, model)`,

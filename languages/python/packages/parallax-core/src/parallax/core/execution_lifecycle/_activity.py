@@ -3,7 +3,8 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from collections.abc import Callable, Sized
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence, Sized
 from dataclasses import dataclass
 from types import TracebackType
 from typing import ClassVar, Final, Literal, Protocol, Self, runtime_checkable
@@ -300,7 +301,35 @@ class DatabaseCallActivity(Protocol):
         ...
 
 
-class FlushActivity(Protocol):
+class DatabaseCallScope(Protocol):
+    """A scope that opens Database Calls, and the whole of what opening one needs.
+
+    A Database Call's parent is a Read, a Flush, or a Stream Batch and
+    never anything else, so an executor that only issues statements declares
+    this rather than any one of them. Naming the narrower thing is what keeps an
+    annotation from claiming a Read where another kind of scope opened the call,
+    which the lifecycle's own rule that a batch never nests a duplicate Read
+    forbids.
+    """
+
+    def database_call(
+        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
+    ) -> DatabaseCallActivity:
+        """Open this scope's next Database Call over the exact ``statement``
+        presented to the port."""
+        ...
+
+    def pipelined_calls(self, calls: PresentedStatements, /) -> PipelinedCallObservation:
+        """Open one Database Call of this scope for each of ``calls``, which
+        one read pipeline presents together.
+
+        ``calls`` is borrowed until the observation is left and must not change
+        while it is open.
+        """
+        ...
+
+
+class FlushActivity(DatabaseCallScope, Protocol):
     """One flush's activity scope.
 
     A Flush exists only for a nonempty unit-of-work buffer, starts before
@@ -338,7 +367,7 @@ class FlushActivity(Protocol):
         """
         ...
 
-    def ordered_calls(self, calls: OrderedCallInput, /) -> OrderedCallObservation:
+    def ordered_calls(self, calls: PresentedStatements, /) -> OrderedCallObservation:
         """Open one Database Call of this Flush for each of ``calls``, which
         one ordered transport invocation presents together.
 
@@ -348,9 +377,9 @@ class FlushActivity(Protocol):
         ...
 
 
-class OrderedCallInput(Protocol):
-    """The statements one ordered transport invocation presents, in order: each
-    one's exact Lowered Statement and the Entity it writes."""
+class PresentedStatements(Protocol):
+    """The statements one port invocation presents together, in order: each
+    one's exact Lowered Statement and the Entity it runs against."""
 
     def __len__(self) -> int: ...
 
@@ -359,18 +388,16 @@ class OrderedCallInput(Protocol):
     def target(self, index: int, /) -> ActivityTarget: ...
 
 
-class OrderedCallObservation(Protocol):
-    """The Database Calls of one ordered transport invocation, observed together.
+class InvocationObservation(Protocol):
+    """The Database Calls of one port invocation, observed together.
 
     Entering delivers every call's Started transition. :meth:`invoke` times the
-    one invocation, which every call reports as its duration. Once the result is
-    known to be well formed, :meth:`finish_calls` delivers each call's Finished
-    transition from it; leaving under an exception instead finishes every call
-    not yet finished as unconfirmed, with that exception's diagnostic, and
-    names none of them as its cause.
+    one invocation, which every call reports as its duration. What the
+    invocation answered finishes the calls; leaving under an exception instead
+    finishes every call not yet finished with that one exception's diagnostic.
     """
 
-    def __enter__(self) -> OrderedCallObservation: ...
+    def __enter__(self) -> Self: ...
 
     def __exit__(
         self,
@@ -383,6 +410,27 @@ class OrderedCallObservation(Protocol):
     def invoke[S, R](self, transport: Callable[[S], R], statements: S, /) -> R:
         """``transport`` applied to ``statements``, timed when observed."""
         ...
+
+
+class PipelinedCallObservation(InvocationObservation, Protocol):
+    """The Database Calls of one read pipeline.
+
+    An exception leaving the scope is the pipeline's one failure: it fails every
+    call not yet finished, since the port does not say which statement failed.
+    """
+
+    def finish_reads(self, batches: Sequence[Sized], /) -> None:
+        """Finish every call from its own batch of ``batches``, which the
+        caller already proved to hold one per call this observation opened."""
+        ...
+
+
+class OrderedCallObservation(InvocationObservation, Protocol):
+    """The Database Calls of one ordered transport invocation.
+
+    An exception leaving the scope finishes every call not yet finished as
+    unconfirmed and names none of them as its cause.
+    """
 
     def finish_calls(self, result: OrderedWriteResult, /) -> None:
         """Finish every call from ``result``, which the caller already proved
@@ -407,25 +455,6 @@ class EnforcementScope(Protocol):
         _traceback: TracebackType | None,
         /,
     ) -> None: ...
-
-
-class DatabaseCallScope(Protocol):
-    """A scope that opens Database Calls, and the whole of what opening one needs.
-
-    A Database Call's parent is a Read, a Flush, or a Stream Batch and
-    never anything else, so an executor that only issues statements declares
-    this rather than any one of them. Naming the narrower thing is what keeps an
-    annotation from claiming a Read where another kind of scope opened the call,
-    which the lifecycle's own rule that a batch never nests a duplicate Read
-    forbids.
-    """
-
-    def database_call(
-        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
-    ) -> DatabaseCallActivity:
-        """Open this scope's next Database Call over the exact ``statement``
-        presented to the port."""
-        ...
 
 
 class ConnectionAcquisitionActivity(Protocol):
@@ -569,7 +598,7 @@ class ConnectionOwnerActivity(Protocol):
         ...
 
 
-class ReadActivity(ConnectionOwnerActivity, Protocol):
+class ReadActivity(ConnectionOwnerActivity, DatabaseCallScope, Protocol):
     """One Read's scope: which children it may open, and nothing else.
 
     A Read's success outcome carries no data, so leaving the scope normally IS
@@ -594,7 +623,7 @@ class ReadActivity(ConnectionOwnerActivity, Protocol):
         ...
 
 
-class StreamBatchActivity(ConnectionOwnerActivity, Protocol):
+class StreamBatchActivity(ConnectionOwnerActivity, DatabaseCallScope, Protocol):
     """One page's scope: the Database Calls it issues, and nothing else.
 
     A batch is the page-read activity in its own right and never nests a Read.
@@ -834,11 +863,16 @@ class _InertActivity:
     def enforcing(self, call: DatabaseCallActivity | int, /) -> _InertActivity:
         return self
 
-    def ordered_calls(self, calls: OrderedCallInput, /) -> _InertActivity:
+    def ordered_calls(self, calls: PresentedStatements, /) -> _InertActivity:
+        return self
+
+    def pipelined_calls(self, calls: PresentedStatements, /) -> _InertActivity:
         return self
 
     def invoke[S, R](self, transport: Callable[[S], R], statements: S, /) -> R:
         return transport(statements)
+
+    def finish_reads(self, batches: Sequence[Sized], /) -> None: ...
 
     def finish_calls(self, result: OrderedWriteResult, /) -> None: ...
 
@@ -1273,7 +1307,23 @@ class _LiveConnectionOwner(_LiveActivity):
         return _LiveRelease(self._publisher, self, held_since_ns)
 
 
-class _LiveRead(_LiveConnectionOwner):
+class _LiveCallScope(_LiveActivity):
+    """An observed scope that opens Database Calls as its own children."""
+
+    __slots__ = ()
+
+    def database_call(
+        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
+    ) -> _LiveDatabaseCall:
+        return _LiveDatabaseCall(self._publisher, self, statement, kind, target)
+
+    def pipelined_calls(self, calls: PresentedStatements, /) -> PipelinedCallObservation:
+        if not self._publisher.active:
+            return INERT
+        return _LivePipelinedCalls(self._publisher, self, self._activity_id, calls)
+
+
+class _LiveRead(_LiveConnectionOwner, _LiveCallScope):
     """One observed Read: its Database Calls, and its own bracket.
 
     A root Read states the edition it adopted; a participating one states none,
@@ -1334,11 +1384,6 @@ class _LiveRead(_LiveConnectionOwner):
                 ReadCompleted() if exc is None else ReadFailed(self._propagated(exc)),
             )
         )
-
-    def database_call(
-        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
-    ) -> _LiveDatabaseCall:
-        return _LiveDatabaseCall(self._publisher, self, statement, kind, target)
 
 
 class _LiveDatabaseCall(_LiveActivity):
@@ -1444,7 +1489,7 @@ class _LiveEnforcement:
 
     __slots__ = ("_call_id", "_flush")
 
-    def __init__(self, flush: _LiveFlush, call_id: int) -> None:
+    def __init__(self, flush: _LiveActivity, call_id: int) -> None:
         self._flush = flush
         self._call_id = call_id
 
@@ -1695,7 +1740,7 @@ def _acquisition_reason(exc: BaseException) -> AcquisitionReason:
     return "preparation_failed"
 
 
-class _LiveFlush(_LiveActivity):
+class _LiveFlush(_LiveCallScope):
     """One observed flush: its Database Calls, and the enforcement that follows
     each of them."""
 
@@ -1752,28 +1797,19 @@ class _LiveFlush(_LiveActivity):
             )
         )
 
-    def database_call(
-        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
-    ) -> _LiveDatabaseCall:
-        return _LiveDatabaseCall(self._publisher, self, statement, kind, target)
-
     def enforcing(self, call: DatabaseCallActivity, /) -> _LiveEnforcement:
         return _LiveEnforcement(self, call._activity_id if isinstance(call, _LiveActivity) else 0)
 
-    def ordered_calls(self, calls: OrderedCallInput, /) -> OrderedCallObservation:
-        publisher = self._publisher
-        if not publisher.active:
+    def ordered_calls(self, calls: PresentedStatements, /) -> OrderedCallObservation:
+        if not self._publisher.active:
             return INERT
-        return _LiveOrderedCalls(publisher, self, self._activity_id, calls)
+        return _LiveOrderedCalls(self._publisher, self, self._activity_id, calls)
 
 
-_NOT_EXECUTED: Final = DatabaseCallNotExecuted()
-
-
-class _LiveOrderedCalls:
-    """One observed ordered transport invocation: a Database Call per presented
-    statement, all Started before the port is invoked and all Finished from
-    the one result, each reporting the invocation's one duration.
+class _LiveInvocation(ABC):
+    """One observed port invocation: a Database Call per presented statement,
+    all Started before the port is invoked and all Finished after it, each
+    reporting the invocation's one duration.
 
     It keeps no state per call. The publisher delivers serially and refuses
     re-entry, so Activity IDs taken back to back are contiguous: a call's ID is
@@ -1788,27 +1824,29 @@ class _LiveOrderedCalls:
         "_duration_ns",
         "_finished",
         "_first_id",
-        "_flush",
-        "_flush_id",
+        "_parent",
+        "_parent_id",
         "_publisher",
     )
+
+    _kind: ClassVar[DatabaseCallKind]
 
     def __init__(
         self,
         publisher: _Publisher,
-        flush: _LiveFlush,
-        flush_id: int,
-        calls: OrderedCallInput,
+        parent: _LiveActivity,
+        parent_id: int,
+        calls: PresentedStatements,
     ) -> None:
         self._publisher = publisher
-        self._flush = flush
-        self._flush_id = flush_id
+        self._parent = parent
+        self._parent_id = parent_id
         self._calls = calls
         self._first_id = 0
         self._finished = 0
         self._duration_ns = 0
 
-    def __enter__(self) -> _LiveOrderedCalls:
+    def __enter__(self) -> Self:
         publisher = self._publisher
         self._first_id = publisher.open_activity()
         self._start(0)
@@ -1831,14 +1869,14 @@ class _LiveOrderedCalls:
         remaining = len(self._calls) - self._finished
         if not remaining or not self._publisher.active:
             return
-        unconfirmed = DatabaseCallUnconfirmed(database_diagnostic_for(exc))
+        outcome = self._interrupted(exc)
         if isinstance(exc, Exception):
-            self._finish_each(unconfirmed, remaining)
+            self._finish_each(outcome, remaining)
             return
         # A control-flow or fatal exception stays primary over the one a
         # delivery that aborts the root raises while reporting it.
         try:
-            self._finish_each(unconfirmed, remaining)
+            self._finish_each(outcome, remaining)
         except BaseException:
             return
 
@@ -1851,20 +1889,9 @@ class _LiveOrderedCalls:
         finally:
             self._duration_ns = time.perf_counter_ns() - started_ns
 
-    def finish_calls(self, result: OrderedWriteResult, /) -> None:
-        if isinstance(result, OrderedWriteResultComplete):
-            self._finish_confirmed(result.outcomes)
-            return
-        if not self._finish_confirmed(result.confirmed):
-            return
-        if result.unconfirmed_count and self._publisher.active:
-            unconfirmed = DatabaseCallUnconfirmed(database_diagnostic_for(result.error))
-            if not self._finish_each(unconfirmed, result.unconfirmed_count):
-                return
-        self._finish_each(_NOT_EXECUTED, result.unsent_count)
-
-    def enforcing(self, index: int, /) -> _LiveEnforcement:
-        return _LiveEnforcement(self._flush, self._first_id + index)
+    @abstractmethod
+    def _interrupted(self, exc: BaseException) -> DatabaseCallOutcome:
+        """How every call ``exc`` left unfinished finishes."""
 
     def _start(self, index: int) -> None:
         publisher = self._publisher
@@ -1874,15 +1901,12 @@ class _LiveOrderedCalls:
                 publisher.execution_id,
                 publisher.take_sequence(),
                 self._first_id + index,
-                self._flush_id,
+                self._parent_id,
                 calls.target(index).canonical,
-                "write",
+                self._kind,
                 calls[index],
             )
         )
-
-    def _finish_confirmed(self, outcomes: tuple[ConfirmedWriteOutcome, ...]) -> bool:
-        return all(self._finish(_confirmed_outcome(outcome)) for outcome in outcomes)
 
     def _finish_each(self, outcome: DatabaseCallOutcome, count: int) -> bool:
         return all(self._finish(outcome) for _ in range(count))
@@ -1901,7 +1925,7 @@ class _LiveOrderedCalls:
                 publisher.execution_id,
                 publisher.take_sequence(),
                 first_id + index,
-                self._flush_id,
+                self._parent_id,
                 self._calls[index],
                 self._duration_ns,
                 outcome,
@@ -1909,6 +1933,63 @@ class _LiveOrderedCalls:
             )
         )
         return True
+
+
+class _LivePipelinedCalls(_LiveInvocation):
+    """One observed read pipeline.
+
+    A pipeline fails as a whole, so its one failure is rendered once and every
+    unfinished call reports it. The parent is told of the last call alone:
+    among children reporting one value it keeps the highest Activity ID.
+    """
+
+    __slots__ = ()
+
+    _kind = "read"
+
+    def finish_reads(self, batches: Sequence[Sized], /) -> None:
+        for rows in batches:
+            if not self._finish(DatabaseReadCompleted(len(rows))):
+                return
+
+    def _interrupted(self, exc: BaseException) -> DatabaseCallOutcome:
+        diagnostic = database_diagnostic_for(exc)
+        last_id = self._first_id + len(self._calls) - 1
+        self._parent.attribute(exc, last_id, diagnostic.failure)
+        return DatabaseCallFailed(diagnostic)
+
+
+_NOT_EXECUTED: Final = DatabaseCallNotExecuted()
+
+
+class _LiveOrderedCalls(_LiveInvocation):
+    """One observed ordered transport invocation, whose calls finish from the
+    one result."""
+
+    __slots__ = ()
+
+    _kind = "write"
+
+    def finish_calls(self, result: OrderedWriteResult, /) -> None:
+        if isinstance(result, OrderedWriteResultComplete):
+            self._finish_confirmed(result.outcomes)
+            return
+        if not self._finish_confirmed(result.confirmed):
+            return
+        if result.unconfirmed_count and self._publisher.active:
+            unconfirmed = DatabaseCallUnconfirmed(database_diagnostic_for(result.error))
+            if not self._finish_each(unconfirmed, result.unconfirmed_count):
+                return
+        self._finish_each(_NOT_EXECUTED, result.unsent_count)
+
+    def enforcing(self, index: int, /) -> _LiveEnforcement:
+        return _LiveEnforcement(self._parent, self._first_id + index)
+
+    def _interrupted(self, exc: BaseException) -> DatabaseCallOutcome:
+        return DatabaseCallUnconfirmed(database_diagnostic_for(exc))
+
+    def _finish_confirmed(self, outcomes: tuple[ConfirmedWriteOutcome, ...]) -> bool:
+        return all(self._finish(_confirmed_outcome(outcome)) for outcome in outcomes)
 
 
 def _confirmed_outcome(outcome: ConfirmedWriteOutcome) -> DatabaseCallOutcome:
@@ -1919,7 +2000,7 @@ def _confirmed_outcome(outcome: ConfirmedWriteOutcome) -> DatabaseCallOutcome:
     return DatabaseWriteCompleted(outcome)
 
 
-class _LiveStreamBatch(_LiveConnectionOwner):
+class _LiveStreamBatch(_LiveConnectionOwner, _LiveCallScope):
     """One observed page: its Database Calls, and its own bracket.
 
     Built where the page loop decides to run a page and OPENED where the page's
@@ -1966,11 +2047,6 @@ class _LiveStreamBatch(_LiveConnectionOwner):
                 StreamBatchCompleted() if exc is None else StreamBatchFailed(self._propagated(exc)),
             )
         )
-
-    def database_call(
-        self, statement: LoweredStatement, kind: DatabaseCallKind, target: ActivityTarget, /
-    ) -> _LiveDatabaseCall:
-        return _LiveDatabaseCall(self._publisher, self, statement, kind, target)
 
 
 class _LiveStream(_LiveActivity):

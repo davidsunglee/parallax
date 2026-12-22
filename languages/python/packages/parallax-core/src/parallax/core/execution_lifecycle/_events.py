@@ -196,7 +196,8 @@ class DatabaseCallStarted(_Event):
     """A statement is about to be sent to the database.
 
     One statement is about to be presented to the port, alone or as one of
-    an ordered transport invocation's statements; neither proves it executes.
+    the statements a read pipeline or an ordered transport invocation presents;
+    none of these proves it executes.
 
     ``statement`` is the exact deeply immutable Lowered Statement presented to
     the port. It is BORROWED for synchronous delivery: neither its text nor its
@@ -219,9 +220,9 @@ class DatabaseCallFinished(_Event):
     is constructed, so Handler time stays outside it.
 
     ``shared_timing_id`` is ``None`` for a call the port ran alone. Calls one
-    ordered transport invocation carried all name the Activity ID of its first
-    call there and all report that invocation's one duration, so their
-    durations overlap and are charged once per identity, never summed.
+    read pipeline or ordered transport invocation carried all name the Activity
+    ID of its first call there and all report that invocation's one duration, so
+    their durations overlap and are charged once per identity, never summed.
     """
 
     statement: LoweredStatement

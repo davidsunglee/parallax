@@ -17,12 +17,15 @@ say.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Final, cast, get_args
 from uuid import UUID, uuid4
 
 import pytest
 
+from parallax.conformance.scripted_clock import FixedClock
 from parallax.core import ExecutionLifecycleHandlerError, LoggingLifecycleProvider, RootExecution
 from parallax.core.execution_lifecycle import (
     AcquisitionFailed,
@@ -79,22 +82,28 @@ from parallax.core.execution_lifecycle._diagnostics import database_diagnostic_f
 from parallax.core.execution_lifecycle._logging import LifecycleLogDetail
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import (
+    Bind,
     CleanupIssue,
+    DocumentReadOrdinals,
     Invalidated,
     ReleaseUnconfirmed,
     Returned,
+    Row,
 )
 from parallax.core.internal.diagnostics import diagnostic_for
 from parallax.core.internal.execution import AdaptiveBackoff, RetryPolicy
 from parallax.core.internal.sql_gen import LoweredStatement
-from parallax.snapshot import TxnContext
+from parallax.snapshot import TxnContext, connect
+from tests._support.bindings import TEST_BINDING
 from tests._support.db_port import (
+    Read,
     ScriptedAdapter,
     Transact,
     Write,
 )
 from tests._support.retry import fast_retry
-from tests.unit._transact_support import account_db, deadlock, new_account
+from tests._support.root_ownership import own_root
+from tests.unit._transact_support import FIXED, ORDERS, account_db, deadlock, new_account
 
 EXECUTION = RootExecution(uuid4(), "read")
 TRANSACTION = RootExecution(uuid4(), "transaction_invocation")
@@ -1080,3 +1089,69 @@ def test_a_whole_transaction_through_connect_reads_as_one_operation(
     assert summary["total_flushes"] == 2
     assert summary["total_affected_rows"] == 2
     assert UUID(str(summary["execution_id"])).version == 4
+
+
+def test_a_read_through_connect_charges_its_pipeline_to_the_database_total_once(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now_ns = 0
+
+    class _Clock:
+        @staticmethod
+        def perf_counter_ns() -> int:
+            return now_ns
+
+    class _TimedPort(ScriptedAdapter):
+        def execute(
+            self,
+            sql: str,
+            binds: Sequence[Bind],
+            document_reads: Sequence[DocumentReadOrdinals] = (),
+            *,
+            read_only: bool = False,
+        ) -> list[Row]:
+            nonlocal now_ns
+            now_ns += 1_000
+            return super().execute(sql, binds, document_reads, read_only=read_only)
+
+    monkeypatch.setattr("parallax.core.execution_lifecycle._activity.time", _Clock)
+    logger = _logger()
+    order = {
+        "id": 1,
+        "name": "Ada",
+        "sku": "A-100",
+        "qty": 5,
+        "price": Decimal("10.50"),
+        "active": True,
+        "ordered_on": None,
+    }
+    port = _TimedPort(Read(rows=[order]), Read(times=2))
+    db = own_root(
+        connect(
+            port,
+            ORDERS,
+            clock=FixedClock(FIXED),
+            lifecycle_provider=LoggingLifecycleProvider(logger),
+            binding=TEST_BINDING,
+        )
+    ).using_database_login()
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        db.wire.find(
+            {
+                "target": "Order",
+                "predicate": {"eq": {"path": "Order.id", "value": 1}},
+                "includes": [
+                    {"segments": [{"rel": "Order.items"}]},
+                    {"segments": [{"rel": "Order.tags"}]},
+                ],
+            }
+        )
+
+    written = [_written(record).fields for record in caplog.records]
+    calls = [fields for fields in written if fields["transition"] == "databaseCallFinished"]
+    # The scripted port spends 1,000 ns on each statement, so the pipeline's one
+    # invocation took 2,000 and both its calls report that.
+    assert [fields["duration_ns"] for fields in calls] == [1_000, 2_000, 2_000]
+    summary = written[-1]
+    assert summary["total_database_calls"] == 3
+    assert summary["total_database_duration_ns"] == 1_000 + 2_000

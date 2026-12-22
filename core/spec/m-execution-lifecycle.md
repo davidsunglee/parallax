@@ -219,14 +219,37 @@ so it belongs to the same demarcation the count already excludes.
 Every statement-reaching operation belongs to exactly one Read, Flush, or
 Stream Batch. A call is its direct child. No other activity kind owns a call.
 
-### Calls one ordered transport invocation carries
+### Calls one port invocation carries
 
-An ordered write transport invocation (`m-db-port`) is one Database Call per
-statement it presents, not one for the invocation, and presentation is no proof
-that a statement executed. Every call's Started transition is delivered before
-the port is invoked, and every Finished transition after it, each set
-contiguously in presentation order. The calls finish from the same validated
-result the flush interprets:
+An ordered write transport invocation and a read pipeline (`m-db-port`) each
+present a sequence of statements in one port invocation. Either is one Database
+Call per statement it presents, not one for the invocation, and presentation is
+no proof that a statement executed. Every call's Started transition is delivered
+before the port is invoked, and every Finished transition after it, each set
+contiguously in presentation order. A Started delivery that aborts the root
+invokes nothing and finishes nothing, and a delivery that aborts the root part
+way through the Finished transitions finishes nothing more.
+
+Every Finished transition of one invocation reports the invocation's one
+`durationNs`, timed around the port invocation alone, and carries
+`sharedTimingId`: the Activity ID of the invocation's first call. Those
+durations overlap. They are charged once per timing identity, never summed as
+database or transport time, and neither the identity nor equal durations
+establish one network exchange. The operation invoked decides, not the number
+of statements: an invocation of either kind that presents one statement carries
+the identity, and a call the port ran alone carries none.
+
+The calls of a read pipeline finish `DatabaseReadCompleted(returnedRows)`, each
+with the number of rows in its own batch. The port reports a pipeline's failure
+for the invocation and not for a statement, so a pipeline that fails finishes
+every call `DatabaseCallFailed(diagnostic)` with that one failure's diagnostic,
+and claims of no single call that its statement failed. Each call reports the
+same failure value, so the activity holding it names the last call (*Holding*).
+A control-flow or fatal exception finishes the calls the same way while
+delivery remains active, and the exception stays primary.
+
+The calls of an ordered write transport invocation finish from the same
+validated result the flush interprets:
 
 | Result fact | Finished outcome |
 |---|---|
@@ -241,17 +264,7 @@ ordinary exception escaping the invocation, and a result the flush refuses
 as malformed, finish every call unconfirmed with that exception's diagnostic. A
 control-flow or fatal exception after the Started transitions were delivered
 finishes every call not yet finished as unconfirmed while delivery remains
-active, and the exception stays primary. A Started delivery that aborts the root
-invokes nothing and finishes nothing, and a delivery that aborts the root part
-way through the Finished transitions finishes nothing more.
-
-Every Finished transition of one invocation reports the invocation's one
-`durationNs`, timed around the port invocation alone, and carries
-`sharedTimingId`: the Activity ID of the invocation's first call. Those
-durations overlap. They are charged once per timing identity, never summed as
-database or transport time, and neither the identity nor equal durations
-establish one network exchange. A call the port ran alone carries no timing
-identity.
+active, and the exception stays primary.
 
 A statement failure, and a shortfall enforced against a confirmed count, are
 attributed to their own call through the enforcement relation, in presentation

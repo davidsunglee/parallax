@@ -35,9 +35,10 @@ from parallax.core.internal.sql_gen import LoweredStatement
 
 __all__ = [
     "AFFECTED",
-    "ORDERED",
+    "PRESENTED",
     "STATEMENT",
     "TARGET",
+    "answer",
     "fixed_width_uuid4",
     "present",
     "rows",
@@ -59,22 +60,22 @@ def rows(count: int) -> list[dict[str, object]]:
 
 
 class _Untouchable:
-    """Statements an ordered invocation presents, refusing every inspection:
-    an unobserved invocation hands them to its transport and reads none."""
+    """Statements one port invocation presents, refusing every inspection: an
+    unobserved invocation hands them to its transport and reads none."""
 
     __slots__ = ()
 
     def __len__(self) -> int:
-        raise AssertionError("an unobserved ordered invocation counts no statement")
+        raise AssertionError("an unobserved invocation counts no statement")
 
     def __getitem__(self, index: int, /) -> LoweredStatement:
-        raise AssertionError("an unobserved ordered invocation reads no statement")
+        raise AssertionError("an unobserved invocation reads no statement")
 
     def target(self, index: int, /) -> EntityIdentity:
-        raise AssertionError("an unobserved ordered invocation spells no target")
+        raise AssertionError("an unobserved invocation spells no target")
 
 
-ORDERED: Final = _Untouchable()
+PRESENTED: Final = _Untouchable()
 
 _COMPLETED: Final = OrderedWriteResultComplete((AFFECTED,))
 
@@ -83,6 +84,15 @@ def present(statements: Sequence[CanonicalWriteStatement] | _Untouchable) -> Ord
     """An ordered transport answering one completed count, whatever it is handed."""
     del statements
     return _COMPLETED
+
+
+_BATCHES: Final = (rows(1_000),)
+
+
+def answer(statements: _Untouchable) -> Sequence[list[dict[str, object]]]:
+    """A read pipeline answering one batch, whatever it is handed."""
+    del statements
+    return _BATCHES
 
 
 def fixed_width_uuid4() -> UUID:

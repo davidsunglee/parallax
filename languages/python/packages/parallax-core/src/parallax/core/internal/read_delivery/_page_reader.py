@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import ExitStack
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Never, Protocol, cast
 
-from parallax.core.execution_lifecycle._activity import (
-    DatabaseCallActivity,
-    DatabaseCallScope,
-)
+from parallax.core.execution_lifecycle._activity import ActivityTarget, DatabaseCallScope
 from parallax.core.internal import read_planning
 from parallax.core.internal.base import InternalError
 from parallax.core.internal.db_port import DatabaseConnection, PipelineStatement, Row
@@ -50,6 +46,7 @@ from parallax.core.internal.read_delivery._row_converter import (
     ReadRowConverter,
 )
 from parallax.core.internal.read_delivery._row_decoding import row_coordinates
+from parallax.core.internal.sql_gen import LoweredStatement
 from parallax.core.internal.sql_gen._compile import CompiledRead
 from parallax.core.internal.sql_gen._context import SQL_GENERATION_FAILED
 
@@ -142,32 +139,52 @@ class _PendingFetch:
     converter: ReadRowConverter
 
 
+class _PipelineInvocation:
+    """The pending fetches one read pipeline presents, which observation reads
+    as their Lowered Statements and the port as its own statements."""
+
+    __slots__ = ("_pending", "_port", "_statements")
+
+    def __init__(self, pending: Sequence[_PendingFetch], port: DatabaseConnection) -> None:
+        self._pending = pending
+        self._port = port
+        self._statements = tuple(
+            PipelineStatement(
+                fetch.compiled.statement.sql,
+                fetch.compiled.statement.binds,
+                fetch.compiled.document_reads,
+            )
+            for fetch in pending
+        )
+
+    def __len__(self) -> int:
+        return len(self._pending)
+
+    def __getitem__(self, index: int, /) -> LoweredStatement:
+        return self._pending[index].compiled.statement
+
+    def target(self, index: int, /) -> ActivityTarget:
+        return self._pending[index].compiled.target
+
+    def answered(self) -> list[list[Row]]:
+        return self._port.execute_pipeline(self._statements, read_only=True)
+
+
 def _pipelined_rows(
     pending: Sequence[_PendingFetch], port: DatabaseConnection, calls: DatabaseCallScope
 ) -> list[list[Row]]:
-    """Run the pending fetches as one pipeline, each inside its own Database Call
-    bracket, and answer their rows in pending order."""
+    """Run the pending fetches as one pipeline, observed as one Database Call
+    each, and answer their rows in pending order."""
     if not pending:
         return []
-    with ExitStack() as stack:
-        call_contexts: list[DatabaseCallActivity] = []
-        for fetch in pending:
-            context = calls.database_call(fetch.compiled.statement, "read", fetch.compiled.target)
-            call_contexts.append(context.__enter__())
-            stack.push(context.__exit__)
-        batches = port.execute_pipeline(
-            tuple(
-                PipelineStatement(
-                    fetch.compiled.statement.sql,
-                    fetch.compiled.statement.binds,
-                    fetch.compiled.document_reads,
-                )
-                for fetch in pending
-            ),
-            read_only=True,
-        )
-        for call, rows in zip(call_contexts, batches, strict=True):
-            call.read_completed(rows)
+    invocation = _PipelineInvocation(pending, port)
+    with calls.pipelined_calls(invocation) as observation:
+        batches = observation.invoke(_PipelineInvocation.answered, invocation)
+        if len(batches) != len(pending):
+            raise ValueError(
+                f"a read pipeline answered {len(batches)} row batches for {len(pending)} statements"
+            )
+        observation.finish_reads(batches)
     return batches
 
 
