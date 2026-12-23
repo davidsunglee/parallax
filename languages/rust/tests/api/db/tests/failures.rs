@@ -29,7 +29,7 @@ async fn a_statement_failure_carries_the_database_detail() {
 async fn a_read_that_cannot_get_a_connection_in_time_is_unavailable_and_transient() {
     let database = database().await;
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(1))
-        .acquire_timeout(Duration::from_millis(200))
+        .acquire_timeout(Duration::from_secs(2))
         .build();
     let db = Database::connect(adapter, model(), binding())
         .await

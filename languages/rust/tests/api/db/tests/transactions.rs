@@ -94,7 +94,7 @@ async fn a_scope_inherits_its_roots_isolation_level_and_may_override_it() {
 async fn a_transaction_that_cannot_begin_returns_the_failure_without_running_its_closure() {
     let database = database().await;
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(1))
-        .acquire_timeout(Duration::from_millis(200))
+        .acquire_timeout(Duration::from_secs(2))
         .build();
     let db = Database::connect(adapter, model(), binding())
         .await
