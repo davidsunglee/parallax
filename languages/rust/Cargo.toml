@@ -28,6 +28,7 @@ parallax-conformance = { path = "crates/parallax-conformance" }
 parallax-core = { path = "crates/parallax-core" }
 parallax-descriptor = { path = "crates/parallax-descriptor" }
 parallax-fixture-db = { path = "tests/_support/db" }
+parallax-lifecycle-recorder = { path = "crates/parallax-lifecycle-recorder" }
 parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
 parallax-yaml-json = { path = "crates/parallax-yaml-json" }
@@ -65,6 +66,8 @@ todo = "deny"
 dbg_macro = "deny"
 cognitive_complexity = "deny"
 excessive_nesting = "deny"
+# Its methods in clippy.toml are the clocks `parallax-core` denies for itself.
+disallowed_methods = "allow"
 
 [workspace.lints.cargo]
 unused_dependencies = "deny"

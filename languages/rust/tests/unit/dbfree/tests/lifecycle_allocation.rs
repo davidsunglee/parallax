@@ -1,19 +1,21 @@
-//! What an operation nobody observes allocates, from its start to its end over
-//! a scripted port: exact counts, which an allocation made for an observer
-//! that is not there would raise. They hold what the caller and the port's
-//! contract allocate too, so a change to either, or to the engine, that adds or
-//! removes an allocation on purpose updates them.
+//! What an operation allocates, from its start to its end over a scripted
+//! port. The counts are exact, so an allocation made for an observer that is
+//! not there would raise them. They hold what the caller and the port's contract
+//! allocate too, so a change to either, or to the engine, that adds or removes an
+//! allocation on purpose updates them. What observing adds is counted apart.
 
 mod scripted_port;
 
+use std::iter;
 use std::sync::{Arc, Mutex};
 
-use allocation_counter::measure;
+use allocation_counter::{AllocationInfo, measure};
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, Concurrency, Dialect, DomainModel,
-    EntityDeclaration, EntityIdentity, Error, ExecutionAuthority, Location, ModelSelection,
-    NeutralType, ObjectQuery, OrderedWriteResult, Predicate, PrimaryKeyGeneration, ReadPlan,
-    ReadPolicy, Route, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
+    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, BoxError, Concurrency, Dialect,
+    DomainModel, EntityDeclaration, EntityIdentity, Error, ExecutionAuthority, ExecutionEvent,
+    LifecycleHandler, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery,
+    OrderedWriteResult, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose,
+    RootExecution, Route, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
     StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs,
     WriteEvidence, WriteIntent, form_model,
 };
@@ -25,6 +27,10 @@ const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
 const UNOBSERVED_READ_ALLOCATIONS: u64 = 28;
 const UNOBSERVED_TRANSACTION_ALLOCATIONS: u64 = 30;
 const UNOBSERVED_FLUSH_ALLOCATIONS: u64 = 191;
+
+/// What observing a read allocates for a handler that allocates nothing: its
+/// root, that root's handlers and its open activities. It locks one mutex too.
+const OBSERVING_ALLOCATIONS: u64 = 3;
 
 /// The mutexes a writable attempt makes and locks: over its unit of work, and
 /// over what doomed it.
@@ -71,6 +77,13 @@ fn model() -> DomainModel {
 }
 
 fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
+    observed_runtime(port, Vec::new())
+}
+
+fn observed_runtime(
+    port: &ScriptedPort,
+    providers: Vec<Box<dyn LifecycleProvider>>,
+) -> Arc<Runtime<()>> {
     let binding = Binding::new(
         &Dialect::POSTGRES,
         "schema",
@@ -85,6 +98,7 @@ fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
         Arc::new(ServingModel::new(selection)),
         8,
         Box::new(parallax_core::Timestamp::now),
+        providers,
     );
     Arc::new(run(opening).unwrap())
 }
@@ -164,7 +178,11 @@ fn an_unobserved_standalone_read_allocates_its_baseline() {
     let plan = every_wallet(&runtime);
     let (calls, allocated) = allocations(&port, || {
         let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly);
-        run(read.read(&plan)).map(drop).unwrap();
+        run(read
+            .unwrap()
+            .read(&plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))
+        .map(drop)
+        .unwrap();
     });
     assert!(
         matches!(
@@ -250,4 +268,64 @@ fn an_unobserved_transaction_flushing_for_a_read_and_its_commit_allocates_its_ba
         allocated,
         UNOBSERVED_FLUSH_ALLOCATIONS + ATTEMPT_MUTEXES * mutex_allocations()
     );
+}
+
+/// A provider that accepts each root where it is `true`, with a handler that
+/// allocates nothing.
+struct Accepting(bool);
+
+impl LifecycleProvider for Accepting {
+    fn open(&self, _: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        let handler = |_: &ExecutionEvent<'_>| Ok(());
+        Ok(self
+            .0
+            .then(|| Box::new(handler) as Box<dyn LifecycleHandler>))
+    }
+}
+
+/// What the second and the third read of `rows` wallets allocate, where
+/// `providers` observe them.
+fn read_twice(rows: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [AllocationInfo; 2] {
+    let held = (0..rows)
+        .map(|id| vec![Value::Int64(id)])
+        .collect::<Vec<_>>();
+    let answers = iter::repeat_with(|| Answer::Pipeline(vec![ScriptedRows::Held(held.clone())]));
+    let port = ScriptedPort::answering(answers.take(3));
+    let runtime = observed_runtime(&port, providers);
+    let authority = runtime.database_login_authority();
+    let plan = every_wallet(&runtime);
+    let read = || {
+        let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap();
+        run(read.read(&plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))
+            .map(drop)
+            .unwrap();
+    };
+    port.stop_recording();
+    read();
+    [measure(read), measure(read)]
+}
+
+#[test]
+fn a_read_every_provider_declines_allocates_as_one_nobody_observes() {
+    let declining = || Box::new(Accepting(false)) as Box<dyn LifecycleProvider>;
+    for allocated in read_twice(2, vec![declining(), declining()]) {
+        assert_eq!(allocated.count_total, UNOBSERVED_READ_ALLOCATIONS);
+    }
+}
+
+#[test]
+fn observing_a_read_allocates_the_same_whatever_it_returns_and_keeps_nothing() {
+    for rows in [0, 2, 2_000] {
+        let unobserved = read_twice(rows, Vec::new());
+        let observed = read_twice(rows, vec![Box::new(Accepting(true))]);
+        for (observed, unobserved) in observed.iter().zip(&unobserved) {
+            assert_eq!(
+                observed.count_total - unobserved.count_total,
+                OBSERVING_ALLOCATIONS + mutex_allocations(),
+                "{rows} rows"
+            );
+            assert_eq!(observed.count_current, unobserved.count_current);
+            assert_eq!(observed.bytes_current, unobserved.bytes_current);
+        }
+    }
 }

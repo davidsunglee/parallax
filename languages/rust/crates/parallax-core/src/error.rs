@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::database_binding::{BindingPhase, BindingRefusal, BreakingChange};
 use crate::db_error::{Category, DatabaseError};
@@ -38,6 +39,18 @@ pub enum ErrorKind {
     Internal,
 }
 
+/// Which failure an [`Error`] reports. Every clone of it, and every mark made
+/// on one, keeps the identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FailureId(u64);
+
+impl FailureId {
+    fn next() -> Self {
+        static FAILURES: AtomicU64 = AtomicU64::new(1);
+        Self(FAILURES.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A Parallax failure: its kind, a stable code, and the detail its kind
 /// carries.
 #[derive(Clone)]
@@ -45,6 +58,7 @@ pub struct Error(Arc<Detail>);
 
 #[derive(Clone)]
 struct Detail {
+    id: FailureId,
     kind: ErrorKind,
     code: &'static str,
     message: String,
@@ -66,6 +80,7 @@ impl Error {
     #[must_use]
     pub fn new(kind: ErrorKind, code: &'static str, message: impl Into<String>) -> Self {
         Self(Arc::new(Detail {
+            id: FailureId::next(),
             kind,
             code,
             message: message.into(),
@@ -83,8 +98,12 @@ impl Error {
         }))
     }
 
+    pub(crate) fn failure_id(&self) -> FailureId {
+        self.0.id
+    }
+
     pub(crate) fn same_failure(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        self.failure_id() == other.failure_id()
     }
 
     pub(crate) fn transient(mut self) -> Self {
@@ -124,8 +143,8 @@ impl Error {
     }
 
     /// This failure reporting `edition`, the edition of the selection the
-    /// operation it ended adopted, unless it already reports one. A failure
-    /// that reports one is returned unchanged, so it stays the same failure.
+    /// operation it ended adopted, unless it already reports one. It stays the
+    /// same failure.
     #[doc(hidden)]
     #[must_use]
     pub fn with_edition(mut self, edition: &Edition) -> Self {
@@ -142,11 +161,12 @@ impl Error {
         self
     }
 
-    pub(crate) fn caused_by(
-        mut self,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Arc::make_mut(&mut self.0).source = Some(Arc::new(source));
+    pub(crate) fn caused_by(self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        self.with_source(Arc::new(source))
+    }
+
+    pub(crate) fn with_source(mut self, source: Arc<dyn std::error::Error + Send + Sync>) -> Self {
+        Arc::make_mut(&mut self.0).source = Some(source);
         self
     }
 

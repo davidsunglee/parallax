@@ -1,0 +1,12 @@
+[package]
+name = "parallax-lifecycle-recorder"
+description = "Development-only recorder of Parallax lifecycle events."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+parallax-core.workspace = true
+
+[lints]
+workspace = true

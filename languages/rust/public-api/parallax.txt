@@ -1,15 +1,28 @@
 pub mod parallax
+pub use parallax::AcquisitionFailure
+pub use parallax::AcquisitionFinished
+pub use parallax::AcquisitionOutcome
+pub use parallax::AcquisitionReason
+pub use parallax::AcquisitionStarted
+pub use parallax::ActivityFailure
 pub use parallax::AdaptiveBackoff
 pub use parallax::AllocatorSettingsChanged
 pub use parallax::AsOfAxisMetadata
 pub use parallax::AttributeMetadata
+pub use parallax::Bind
 pub use parallax::Binding
 pub use parallax::BindingDocument
 pub use parallax::BindingIssue
 pub use parallax::BindingPhase
 pub use parallax::BindingRefusal
+pub use parallax::BoxError
 pub use parallax::BreakingChange
 pub use parallax::Cardinality
+pub use parallax::Category
+pub use parallax::CleanupCode
+pub use parallax::CleanupIssue
+pub use parallax::CleanupOccasion
+pub use parallax::CleanupPhase
 pub use parallax::Clock
 pub use parallax::Column
 pub use parallax::ColumnPosition
@@ -17,7 +30,12 @@ pub use parallax::ColumnTier
 pub use parallax::ColumnType
 pub use parallax::Concurrency
 pub use parallax::ConversionError
+pub use parallax::DatabaseCallFinished
+pub use parallax::DatabaseCallKind
+pub use parallax::DatabaseCallOutcome
+pub use parallax::DatabaseCallStarted
 pub use parallax::DatabaseError
+pub use parallax::DatabaseFailureDiagnostic
 pub use parallax::Date
 pub use parallax::Document
 pub use parallax::DocumentShape
@@ -30,11 +48,16 @@ pub use parallax::EntityMetadata
 pub use parallax::EntityRow
 pub use parallax::Error
 pub use parallax::ErrorKind
+pub use parallax::ExecutionEvent
+pub use parallax::ExecutionId
+pub use parallax::FailureDiagnostic
+pub use parallax::FallbackReason
 pub use parallax::FieldForm
 pub use parallax::FieldPlacement
 pub use parallax::FieldPosition
 pub use parallax::FieldShape
 pub use parallax::FieldValue
+pub use parallax::HandlerError
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
 pub use parallax::InheritanceStrategy
@@ -42,6 +65,8 @@ pub use parallax::InvalidRoot
 pub use parallax::IsolationLevel
 pub use parallax::JoinMetadata
 pub use parallax::KeySequence
+pub use parallax::LifecycleHandler
+pub use parallax::LifecycleProvider
 pub use parallax::Literal
 pub use parallax::LiteralNumber
 pub use parallax::LiteralRefusal
@@ -59,17 +84,31 @@ pub use parallax::PathStep
 pub use parallax::PersistenceMode
 pub use parallax::PrimaryKeyGeneration
 pub use parallax::PublicationConflict
+pub use parallax::ReadFinished
+pub use parallax::ReadOutcome
 pub use parallax::ReadPolicy
+pub use parallax::ReadPurpose
+pub use parallax::ReadStarted
 pub use parallax::RejectedValue
 pub use parallax::RelationshipKind
 pub use parallax::RelationshipMetadata
 pub use parallax::RelationshipOrderMetadata
+pub use parallax::ReleaseDisposition
+pub use parallax::ReleaseFinished
+pub use parallax::ReleaseOutcome
+pub use parallax::ReleaseStarted
 pub use parallax::ResolvedSequence
 pub use parallax::ResolvedTable
+pub use parallax::ResourceReport
 pub use parallax::RetryPolicy
+pub use parallax::RootExecution
+pub use parallax::RootExecutionKind
+pub use parallax::Route
+pub use parallax::RouteSelection
 pub use parallax::ScalarInput
 pub use parallax::SequenceRelocated
 pub use parallax::SortDirection
+pub use parallax::Statement
 pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
 pub use parallax::Table
@@ -426,6 +465,7 @@ impl<'r, R> !core::panic::unwind_safe::RefUnwindSafe for parallax::CheckedSnapsh
 impl<'r, R> !core::panic::unwind_safe::UnwindSafe for parallax::CheckedSnapshotStream<'r, R>
 pub struct parallax::Connect<A, M>
 impl<A, M> parallax::Connect<A, M>
+pub fn parallax::Connect<A, M>::add_lifecycle_provider(self, impl parallax_core::execution_lifecycle::provider::LifecycleProvider) -> Self
 pub fn parallax::Connect<A, M>::clock(self, impl parallax_core::execution::Clock) -> Self
 pub fn parallax::Connect<A, M>::statement_cache_capacity(self, usize) -> Self
 impl<A: parallax_core::port::DatabaseAdapter + 'static, M: parallax::RootModel + core::marker::Send + 'static> core::future::into_future::IntoFuture for parallax::Connect<A, M>

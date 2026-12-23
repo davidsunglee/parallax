@@ -20,6 +20,9 @@ use crate::auto_retry::{Attempted, RetryPolicy, run_with_retry};
 use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
+use crate::execution_lifecycle::{
+    CallParent, ConnectionHold, InstalledProviders, LifecycleProvider,
+};
 use crate::port::{
     AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
     DeclaredRoutes, IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink,
@@ -78,8 +81,9 @@ impl<F: Fn() -> Timestamp + Send + Sync + 'static> Clock for F {
 /// What a database root owns: the open port, the Serving Model whose
 /// current selection it serves, the selection its operations last adopted
 /// with the statements rendered for it, the keys it reserved from its key
-/// sequences, and the clock its attempts read their Transaction Instants
-/// from. `X` is what the lifecycle extension attaches to each selection.
+/// sequences, the clock its attempts read their Transaction Instants from,
+/// and the providers that observe it. `X` is what the lifecycle extension
+/// attaches to each selection.
 pub struct Runtime<X> {
     id: RootId,
     port: Box<dyn DatabasePort>,
@@ -88,6 +92,9 @@ pub struct Runtime<X> {
     adopted: Mutex<Option<Arc<AdoptedSelection<X>>>>,
     keys: KeyAllocator,
     clock: Box<dyn Clock>,
+    lifecycle: InstalledProviders,
+    /// Where a release no handler was told of is reported.
+    resource_reports: ResourceReportSink,
 }
 
 impl<X> std::fmt::Debug for Runtime<X> {
@@ -101,17 +108,20 @@ impl<X> std::fmt::Debug for Runtime<X> {
 }
 
 impl<X> Runtime<X> {
-    /// Runs `plan` on `connection` under `adopted`, each fetch locking where
-    /// its entity's strategy under `preference` is Locking. Only a writable
-    /// attempt's read carries a preference.
+    /// Runs `plan` on `connection` under `adopted`, its Database Calls under
+    /// `parent` and each fetch locking where its entity's strategy under
+    /// `preference` is Locking. Only a writable attempt's read carries a
+    /// preference.
     async fn read(
         &self,
+        parent: CallParent<'_>,
         connection: &dyn PortConnection,
         plan: &ReadPlan,
         preference: Option<Concurrency>,
         adopted: &AdoptedSelection<X>,
     ) -> Result<FetchedGraph, Error> {
         read_delivery::read(
+            parent,
             connection,
             plan,
             preference,
@@ -130,7 +140,8 @@ impl<X> Runtime<X> {
     /// operation adopts keeps at most `statement_cache_capacity` rendered
     /// statements. Nothing is opened for a capacity of zero or where the
     /// current selection's binding is for another backend than the
-    /// adapter's.
+    /// adapter's. `providers` observe the root, in order, from before the
+    /// adapter opens.
     ///
     /// # Errors
     ///
@@ -142,6 +153,7 @@ impl<X> Runtime<X> {
         serving_model: Arc<ServingModel<X>>,
         statement_cache_capacity: usize,
         clock: Box<dyn Clock>,
+        providers: Vec<Box<dyn LifecycleProvider>>,
     ) -> Result<Self, Error> {
         let capacity = NonZeroUsize::new(statement_cache_capacity).ok_or_else(|| {
             Error::new(
@@ -163,16 +175,32 @@ impl<X> Runtime<X> {
                 ),
             ));
         }
-        let port = open_port(adapter, capacity, ResourceReportSink::inert()).await?;
+        let id = RootId::next();
+        let lifecycle = InstalledProviders::new(id, providers);
+        let resource_reports = lifecycle.resource_report_sink();
+        let port = open_port(adapter, capacity, resource_reports.clone()).await?;
         Ok(Self {
-            id: RootId::next(),
+            id,
             port,
             serving_model,
             statement_cache_capacity: capacity,
             adopted: Mutex::new(None),
             keys: KeyAllocator::default(),
             clock,
+            lifecycle,
+            resource_reports,
         })
+    }
+
+    /// Refuses an operation of this root that starts inside one of its own
+    /// providers' or handlers' callbacks, which an operation checks at its
+    /// first poll and before anything else.
+    ///
+    /// # Errors
+    ///
+    /// A [`ErrorKind::Usage`] error coded `lifecycle-reentered`.
+    pub fn refuse_reentry(&self) -> Result<(), Error> {
+        self.lifecycle.refuse_reentry()
     }
 
     /// The root this runtime serves: the managed source whose published
@@ -241,6 +269,7 @@ impl<X> Runtime<X> {
     async fn acquire_for_reservation(&self) -> Result<LeasedConnection, Error> {
         Ok(LeasedConnection::new(
             self.port.acquire_for_reservation().await?,
+            ConnectionHold::unobserved(),
         ))
     }
 
@@ -289,7 +318,7 @@ impl<X> Runtime<X> {
         let policy =
             self.declared_routes()
                 .transaction_policy(access, read_policy, options.isolation())?;
-        let routing = OperationRouting::new(authority, policy);
+        let routing = OperationRouting::new(authority, policy, &self.resource_reports);
         run_with_retry(
             &options.retry_policy,
             |delay| self.wait(delay),

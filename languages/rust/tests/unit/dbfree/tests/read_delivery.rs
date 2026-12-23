@@ -10,9 +10,9 @@ use parallax_core::{
     AttributeDeclaration, Bind, Binding, Cardinality, Dialect, DomainModel, EntityDeclaration,
     EntityIdentity, EntityReference, Error, ErrorKind, FetchedGraph, IncludePath, Location,
     ModelSelection, NeutralType, ObjectLocation, ObjectQuery, Path, Predicate,
-    PrimaryKeyGeneration, ReadPlan, ReadPolicy, RelationshipDeclaration, RootOutcomes, Route,
-    Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue, TreePositionEntries, Value,
-    form_model,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration, RootOutcomes,
+    Route, Runtime, ServingModel, StandaloneRead, Statement, StoredDataIssue, TreePositionEntries,
+    Value, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
 
@@ -133,11 +133,14 @@ fn fetched(
         Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
+        Vec::new(),
     ))
     .unwrap();
     let authority = runtime.database_login_authority();
     let read = StandaloneRead::begin(&Arc::new(runtime), &authority, ReadPolicy::WriterOnly);
-    run(read.read(plan)).map(|(fetched, _)| fetched)
+    run(read
+        .unwrap()
+        .read(plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))
 }
 
 /// The answer of a pipeline whose statements answer `rows`, a list each.

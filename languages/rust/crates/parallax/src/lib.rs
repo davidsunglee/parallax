@@ -30,6 +30,15 @@ pub use entity::{
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
+    AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionReason,
+    AcquisitionStarted, ActivityFailure, Bind, BoxError, Category, CleanupCode, CleanupIssue,
+    CleanupOccasion, CleanupPhase, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome,
+    DatabaseCallStarted, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
+    FallbackReason, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome,
+    ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome, ReleaseStarted,
+    ResourceReport, RootExecution, RootExecutionKind, Route, RouteSelection, Statement,
+};
+pub use parallax_core::{
     AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata, Binding,
     BindingDocument, BindingIssue, BindingPhase, BindingRefusal, BreakingChange, Cardinality,
     Clock, Column, ColumnPosition, ColumnTier, ColumnType, Concurrency, ConversionError,

@@ -84,7 +84,7 @@ error[E0599]: no method named `until` found for struct `Terminate<'_, Price, Nee
    |
    = note: the method was found for
            - `Terminate<'_, T>`
-           - `Terminate<'_, Wire>`
+           - `Terminate<'_, parallax::Wire>`
 
 error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Balance>` in the current scope
   --> ui/a_stated_target_states_a_temporal_start_and_a_bitemporal_window_start.rs:34:57
@@ -93,7 +93,7 @@ error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Balan
    |                                                         ^^^^^^^^^^ method not found in `Terminate<'_, Balance>`
    |
    = note: the method was found for
-           - `Terminate<'_, Wire>`
+           - `Terminate<'_, parallax::Wire>`
            - `Terminate<'t, T, NeedsValidFrom>`
 
 error[E0599]: the method `until` exists for struct `Amend<'_, Balance>`, but its trait bounds were not satisfied

@@ -2,6 +2,8 @@
 //! transaction attempt or outside one.
 
 use crate::error::{Error, ErrorKind};
+use crate::execution_lifecycle::CallParent;
+use crate::model::EntityIdentity;
 use crate::port::{
     OrderedWriteResult, OrderedWriteTransport, PortConnection, PortError, PortFuture, ResultSet,
     Statement, StatementOutcome,
@@ -39,19 +41,38 @@ pub(crate) async fn call<A: Answer>(
     A::of(connection, statement).await.map_err(Error::from)
 }
 
-/// Runs `statements`, one or more, on `connection` as one pipeline.
+/// Runs `statements`, one or more, on `connection` as one pipeline, each a
+/// Database Call under `parent` that reads the entity `target` names for its
+/// index.
 ///
 /// # Errors
 ///
-/// The first failure in the order given.
-pub(crate) async fn call_pipeline(
+/// The first failure in the order given, and `read-result-integrity-violated`
+/// where the port does not answer each statement.
+pub(crate) async fn call_pipeline<'m>(
+    parent: CallParent<'_>,
     connection: &dyn PortConnection,
     statements: &[Statement],
+    target: impl Fn(usize) -> &'m EntityIdentity,
 ) -> Result<Vec<Box<dyn ResultSet>>, Error> {
-    connection
-        .execute_rows_pipeline(statements)
-        .await
+    let mut calls = parent.pipeline(statements, target);
+    let answered = connection.execute_rows_pipeline(statements).await;
+    calls.answered();
+    let result = answered
         .map_err(Error::from)
+        .and_then(|answers| match answers.len() {
+            answered if answered == statements.len() => Ok(answers),
+            answered => Err(Error::new(
+                ErrorKind::Internal,
+                "read-result-integrity-violated",
+                format!(
+                    "a read pipeline answers {answered} result sets for {} statements",
+                    statements.len()
+                ),
+            )),
+        });
+    calls.finished(&result);
+    result
 }
 
 /// An ordered write invocation's result, which accounts for exactly the

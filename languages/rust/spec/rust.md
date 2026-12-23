@@ -25,6 +25,8 @@ slice, including unclaimed features. For available signatures see the
   snapshot types and `Node<T>`, temporal selection, and Wire.
 - [Execution](execution.md): connecting, identity, transactions, the write
   verbs, and errors.
+- [Execution lifecycle](execution-lifecycle.md): the providers that observe a
+  database, and what their handlers receive.
 
 [Core](../../../core/spec/modules.md) owns portable behavior. Rust is
 asynchronous only, runs on tokio and shares the descriptor with Python
@@ -41,7 +43,7 @@ asynchronous only, runs on tokio and shares the descriptor with Python
 | Conversions | A stored value converts into the type of the field that declares it, because the compiler refuses a field type too small for its declaration ([Declarations](declarations.md#scalar-types)), with one exception: `jiff::Timestamp` ends before Parallax's last instant, so a read into such a field of a stored instant past `jiff::Timestamp::MAX` fails as `field-value-out-of-range`, while a `parallax::Timestamp` field and a Wire node hold the same value. The other direction can fail only where the field holds a value finer or wider than Parallax stores, and that failure arrives at the awaited call as `field-value-unstorable`, or `operand-invalid` for a query's operand. Outside a declaration, a conversion between a Parallax value type and a community type fails where the destination cannot represent the value. |
 | Community crate majors | A new major version of a supported type crate arrives as a second Cargo feature beside the first. |
 | Operands | Comparison and assignment accept what the field's type accepts through a Parallax trait: `qty.eq(5)` works for every integer width and `note.set("gift")` for an optional string, and a wrong type gets a message that names the field's type. |
-| Who may implement what | `CredentialSource` is open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
+| Who may implement what | `CredentialSource`, `LifecycleProvider` and `LifecycleHandler` are open to applications. `Entity`, `IsA` and the write-target traits are implemented only by the derives, and `Readable` only by Parallax. |
 | Secrets | `Password` never prints its content. |
 | Third-party types | The third-party items in the public API are the scalar types an application chose for its fields, `futures_core::Stream` and `futures_core::FusedStream`, which a stream implements, and serde's traits behind the `serde` feature. No driver or TLS type appears. |
 | Imports | `parallax::prelude` brings in what a call site needs, less every name that the standard library, tokio, axum, serde or a supported type crate also exports. Those are written with their path: `parallax::Error`, `parallax::Query`, `parallax::Timestamp`, `parallax::Date`, `parallax::Time`, `parallax::Uuid` and `parallax::Version`. The prelude defines no `Result` alias. |
@@ -161,7 +163,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-edit` | `parallax_core::edit` |
 | `m-execution` | `parallax_core::execution` |
 | `m-execution-authority` | `parallax_core` |
-| `m-execution-lifecycle` | `parallax_core` |
+| `m-execution-lifecycle` | `parallax_core::execution_lifecycle` |
 | `m-inheritance` | `parallax_core::inheritance` |
 | `m-metamodel` | `parallax_core::model` |
 | `m-model-evolution` | `parallax_evolution` |
@@ -212,6 +214,7 @@ declares.
 | `parallax_core::document_codec` | `parallax_core` |
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
+| `parallax_core::execution_lifecycle` | `parallax_core::model`, `parallax_core::value` |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value`, `parallax_core::value_object` |
 | `parallax_core::inheritance` | `parallax_core`, `parallax_core::value` |
@@ -236,13 +239,14 @@ declares.
 | `parallax_descriptor` | `parallax_yaml_json` |
 | `parallax_evolution` | (none) |
 | `parallax_fixture_db` | `parallax_core`, `parallax_postgres` |
+| `parallax_lifecycle_recorder` | `parallax_core` |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
-| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres` |
+| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres` |
 | `parallax_test_compatibility` | `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
-| `parallax_test_unit` | `parallax_core`, `parallax_yaml_json` |
+| `parallax_test_unit` | `parallax_core`, `parallax_lifecycle_recorder`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 
@@ -289,6 +293,7 @@ crate of its own.
 | `parallax_core::document_codec` | `parallax_core` | ordinary |
 | `parallax_core::edit` | `parallax_core` | ordinary |
 | `parallax_core::execution` | `parallax_core` | ordinary |
+| `parallax_core::execution_lifecycle` | `parallax_core` | ordinary |
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |
 | `parallax_core::inheritance` | `parallax_core` | ordinary |
@@ -377,6 +382,7 @@ Test packages under the test root are workspace members and no artifact.
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `rustls`, `tokio`, `tokio-postgres`, `tokio-postgres-rustls` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
+| `parallax-lifecycle-recorder` | development-only | `parallax_lifecycle_recorder` | (none) | `parallax-core` | `parallax_lifecycle_recorder`: the lifecycle provider that records events for tests |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no

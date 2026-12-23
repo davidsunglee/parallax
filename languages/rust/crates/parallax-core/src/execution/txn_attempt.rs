@@ -14,6 +14,7 @@ use crate::concurrency::Concurrency;
 use crate::database_binding::TemporalConstraintNames;
 use crate::database_call::{call, call_run, integrity_violation};
 use crate::error::{Error, ErrorKind};
+use crate::execution_lifecycle::{CallParent, ConnectionOwner};
 use crate::model::{EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::{PlannedStep, StatementSpan};
 use crate::port::{
@@ -83,7 +84,7 @@ impl<X> TxnAttempt<X> {
             isolation: options.isolation(),
         };
         let connection = routing
-            .acquire(Some(mode))
+            .acquire(ConnectionOwner::unobserved(), Some(mode))
             .await
             .map_err(|failure| adopted.stamped(failure))?;
         let access = match access {
@@ -222,7 +223,13 @@ impl<X> TxnAttempt<X> {
         };
         let fetched = self
             .in_flight(
-                runtime.read(self.connection(), plan, self.preference(), &self.adopted),
+                runtime.read(
+                    CallParent::unobserved(),
+                    self.connection(),
+                    plan,
+                    self.preference(),
+                    &self.adopted,
+                ),
                 |failure| failure.kind() == ErrorKind::Database,
             )
             .await?;
@@ -322,7 +329,7 @@ impl<X> TxnAttempt<X> {
             }
             let connection = runtime.acquire_for_reservation().await?;
             if let Some(key) = runtime.keys.take(&allocation) {
-                connection.release();
+                connection.release().await;
                 return Ok(key);
             }
             let dialect = runtime.port.dialect();
@@ -332,7 +339,7 @@ impl<X> TxnAttempt<X> {
                 .map_err(|failure| allocation.failed(failure, dialect))?;
             let block = allocation.block(answered.as_ref())?;
             let key = runtime.keys.publish(&allocation, block);
-            connection.release();
+            connection.release().await;
             Ok(key)
         };
         self.in_flight(refill, |_| false).await
@@ -433,7 +440,13 @@ impl<X> TxnAttempt<X> {
         let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let fetched = self
             .in_flight(
-                runtime.read(self.connection(), &plan, self.preference(), &self.adopted),
+                runtime.read(
+                    CallParent::unobserved(),
+                    self.connection(),
+                    &plan,
+                    self.preference(),
+                    &self.adopted,
+                ),
                 |failure| failure.kind() == ErrorKind::Database,
             )
             .await?;
@@ -572,7 +585,13 @@ impl<X> TxnAttempt<X> {
                 Concurrency::Optimistic
             };
             let fetched = runtime
-                .read(self.connection(), &plan, Some(concurrency), &self.adopted)
+                .read(
+                    CallParent::unobserved(),
+                    self.connection(),
+                    &plan,
+                    Some(concurrency),
+                    &self.adopted,
+                )
                 .await?;
             let rows = fetched
                 .concrete_rows()

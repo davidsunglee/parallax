@@ -164,7 +164,9 @@ compile.
 Each transaction attempt and standalone read takes the role on the connection
 it leases, before `BEGIN`, and the connection resets it before other work has
 it. A result, a commit's included, is answered without waiting on the reset,
-which holds the connection's place in the pool until it ends. A connection
+which holds the connection's place in the pool until it ends. A read that a
+[lifecycle handler](execution-lifecycle.md) observes is the exception: it waits
+for its connection's release, the reset included, before it publishes. A connection
 whose reset fails or outlasts its bound is discarded. A role the server does
 not grant the login fails the work that would run as it with the kind
 `Unavailable` and the code `authorization-failed`, not transient, in a text

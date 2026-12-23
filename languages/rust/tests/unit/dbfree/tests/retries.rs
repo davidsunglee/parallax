@@ -78,6 +78,7 @@ fn runtime(port: &ScriptedPort) -> Runtime<()> {
         Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
+        Vec::new(),
     ))
     .unwrap()
 }
@@ -320,9 +321,9 @@ fn a_read_that_moved_to_a_writer_that_failed_it_asks_no_reader_again() {
     )
     .unwrap();
     let authority = runtime.database_login_authority();
-    let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::ReaderPreferred);
+    let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::ReaderPreferred).unwrap();
     for _ in 0..2 {
-        let failure = run(read.read(&plan)).map(drop).unwrap_err();
+        let failure = run(read.page(&plan)).map(drop).unwrap_err();
         assert_eq!(failed_on(&failure), Some(Route::Writer));
     }
     assert_eq!(

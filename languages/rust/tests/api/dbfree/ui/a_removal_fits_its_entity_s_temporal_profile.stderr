@@ -8,7 +8,7 @@ error[E0277]: `delete` removes a non-temporal object's row, and this entity is t
    |
    = help: the trait `parallax::__private::Nontemporal` is not implemented for `parallax::__private::TransactionTimeIntervals`
    = note: a temporal object keeps its history: `terminate` ends its current milestone
-help: the trait `parallax::__private::NontemporalRepresentation` is implemented for `Wire`
+help: the trait `parallax::__private::NontemporalRepresentation` is implemented for `parallax::Wire`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
    | impl NontemporalRepresentation for Wire {}
@@ -34,7 +34,7 @@ error[E0277]: this method reads, selects, states or ends a milestone, and the en
    |
    = help: the trait `parallax::__private::Temporal` is not implemented for `parallax::__private::UnversionedNontemporal`
    = note: an entity declares its temporality in its header: `temporality = bitemporal`
-help: the trait `parallax::__private::TemporalRepresentation` is implemented for `Wire`
+help: the trait `parallax::__private::TemporalRepresentation` is implemented for `parallax::Wire`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
    | impl TemporalRepresentation for Wire {}

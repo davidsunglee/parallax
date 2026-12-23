@@ -78,6 +78,10 @@ impl AdaptiveBackoff {
 
 /// A uniform draw from `[0, window]`, a window too long to count in
 /// nanoseconds drawn from as the longest that can.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a reading that varies the draw and measures nothing"
+)]
 pub(crate) fn draw(window: Duration) -> Duration {
     let span = u128::from(u64::try_from(window.as_nanos()).unwrap_or(u64::MAX)) + 1;
     let random = u128::from(RandomState::new().hash_one(Instant::now()));
@@ -244,6 +248,10 @@ impl<E: From<Error>> Failure<E> {
 /// Runs `attempt` until it finishes, or until `policy`'s bound is spent,
 /// awaiting `wait` for a draw from the backoff's window before each run
 /// after the first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the backoff's window scales with how long an attempt took, observed or not"
+)]
 pub(crate) async fn run_with_retry<T, E: From<Error>, A, W>(
     policy: &RetryPolicy,
     wait: impl Fn(Duration) -> W,

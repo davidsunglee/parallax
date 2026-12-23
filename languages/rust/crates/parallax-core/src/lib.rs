@@ -1,6 +1,8 @@
 //! The common runtime: the lifecycle-neutral engine that the lifecycle extension
 //! and every database adapter build on. It names no database driver.
 
+#![deny(clippy::disallowed_methods)]
+
 mod auto_retry;
 mod cache;
 mod concurrency;
@@ -14,6 +16,7 @@ mod edit;
 mod error;
 mod execution;
 mod execution_authority;
+mod execution_lifecycle;
 mod facets;
 mod formation;
 mod formation_profile;
@@ -57,6 +60,13 @@ pub use execution::{
     TransactionError, TxnAttempt, TxnOptions,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
+pub use execution_lifecycle::{
+    AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionStarted,
+    ActivityFailure, BoxError, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome,
+    DatabaseCallStarted, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
+    HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome, ReadPurpose,
+    ReadStarted, ReleaseFinished, ReleaseStarted, RootExecution, RootExecutionKind,
+};
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
