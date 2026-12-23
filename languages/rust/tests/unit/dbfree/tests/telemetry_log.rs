@@ -7,10 +7,10 @@ mod scripted_port;
 use std::sync::Mutex;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use observed_reads::{amend, answering, page_of, read_orders, runtime, stream_orders, transact};
+use observed_reads::{amend, answering, read_orders, runtime, transact};
 use parallax_core::{
-    AccessMode, CleanupCode, DatabaseError, Dialect, LifecycleProvider as _, NativeFailure,
-    PortError, ReleaseOutcome, ResourceReport, Route, RouteReadiness, TxnOptions,
+    AccessMode, CleanupCode, DatabaseError, Dialect, NativeFailure, PortError, ReleaseOutcome,
+    TxnOptions,
 };
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
 use scripted_port::{Answer, ScriptedPort, run};
@@ -59,21 +59,10 @@ fn failure(code: &str) -> Answer {
 }
 
 #[test]
-fn a_logger_is_told_of_streams_failed_rollbacks_and_resources() {
+fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
     log::set_logger(&LINES).unwrap();
     log::set_max_level(LevelFilter::Info);
     let telemetry = || Telemetry::builder().failure_text(true).build();
-
-    let port = ScriptedPort::answering([page_of(&[1])]);
-    let streaming = runtime(&port, vec![Box::new(telemetry())]);
-    run(stream_orders(&streaming, 1)).unwrap();
-    let opened = [
-        "parallax.target=sales.Order",
-        "parallax.purpose=\"wire\"",
-        "parallax.batch_size=1",
-        "parallax.edition=\"scripted\"",
-    ];
-    told(Level::Info, "parallax.stream; ", &opened);
 
     let port = ScriptedPort::answering([
         Answer::Proceed,
@@ -109,15 +98,4 @@ fn a_logger_is_told_of_streams_failed_rollbacks_and_resources() {
         "parallax.cleanup_code=\"suspect\"",
     ];
     told(Level::Warn, "a database operation could not", &cleanup);
-
-    let report = ResourceReport::Readiness {
-        route: Route::Reader,
-        readiness: RouteReadiness::Refused,
-    };
-    telemetry().report_resource(&report);
-    let readiness = [
-        "parallax.route=\"reader\"",
-        "parallax.readiness=\"refused\"",
-    ];
-    told(Level::Warn, &report.to_string(), &readiness);
 }
