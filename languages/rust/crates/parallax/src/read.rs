@@ -2,14 +2,13 @@
 
 use std::future::IntoFuture;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use parallax_core::{
     AdoptedSelection, AuthoredPayload, Comparison, ConversionError, Edition, EntityMetadata,
     EntityRow, Error, ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath,
-    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, Runtime, ScalarInput,
-    StandaloneRead, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections,
-    Timestamp, Value,
+    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead,
+    StreamRead, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
+    Value,
 };
 
 use crate::Pending;
@@ -816,7 +815,7 @@ pub(crate) mod sealed {
     }
 }
 
-/// One read operation: a single read, or every page of a stream. It knows
+/// One read operation: a single read, or a stream still to open. It knows
 /// the selection its plans are built and run under, and whose connection
 /// they run on. Public only so that the read trait's hidden items can name
 /// it; the module is private.
@@ -827,14 +826,7 @@ pub enum ReadOperation<'r> {
     Transaction(&'r Txn),
 }
 
-impl ReadOperation<'_> {
-    pub(crate) fn runtime(&self) -> &Arc<Runtime<StructIndex>> {
-        match self {
-            Self::Standalone(read) => read.runtime(),
-            Self::Transaction(txn) => txn.runtime(),
-        }
-    }
-
+impl<'r> ReadOperation<'r> {
     fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
         match self {
             Self::Standalone(read) => read.adopted_selection(),
@@ -877,17 +869,21 @@ impl ReadOperation<'_> {
         published.map_err(|failure| self.stamped(failure))
     }
 
-    /// What `plan`, a page of a stream, fetches. A failure reports the
-    /// operation's edition.
-    pub(crate) async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
-        let fetched = match self {
-            Self::Standalone(read) => read.page(plan).await,
-            Self::Transaction(txn) => txn.page(plan).await,
-        };
-        fetched.map_err(|failure| self.stamped(failure))
+    /// The stream of what `plan` reads in pages of `size` roots, for `purpose`,
+    /// and the plan of its first page.
+    pub(crate) fn stream(
+        self,
+        plan: ReadPlan,
+        size: u64,
+        purpose: ReadPurpose,
+    ) -> Result<(StreamRead<'r, StructIndex>, ReadPlan), Error> {
+        match self {
+            Self::Standalone(read) => read.stream(plan, size, purpose),
+            Self::Transaction(txn) => txn.stream(plan, size, purpose),
+        }
     }
 
-    pub(crate) fn publisher(&self) -> Publisher<'_> {
+    fn publisher(&self) -> Publisher<'_> {
         match self {
             Self::Standalone(read) => Publisher {
                 root: read.root(),

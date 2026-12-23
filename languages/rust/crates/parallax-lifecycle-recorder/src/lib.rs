@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, DatabaseCallFinished,
-    DatabaseCallOutcome, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
-    FlushOutcome, HandlerError, LifecycleHandler, LifecycleProvider, ReadOutcome, ReleaseOutcome,
-    ResourceReport, RootExecution, RouteSelection, Statement, TransactionAttemptOutcome,
-    TransactionInvocationOutcome,
+    DatabaseCallOutcome, DatabaseFailureDiagnostic, Edition, EntityIdentity, ExecutionEvent,
+    ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError, LifecycleHandler,
+    LifecycleProvider, ReadOutcome, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution,
+    RouteSelection, Statement, StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome,
+    TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 
 /// A provider that accepts every root and records each event, handler failure
@@ -147,17 +148,10 @@ impl RecordedEvent {
 /// The transition of `event`, and what it carries beyond where it stands.
 fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
     match event {
-        ExecutionEvent::ReadStarted(event) => {
-            let edition = event.edition().map(ToString::to_string);
-            let fields = [
-                ("target", event.target().to_string()),
-                ("purpose", event.purpose().name().to_owned()),
-            ];
-            (
-                "readStarted",
-                with(fields, edition.map(|edition| ("edition", edition))),
-            )
-        }
+        ExecutionEvent::ReadStarted(event) => (
+            "readStarted",
+            asked(event.target(), event.purpose(), event.edition()),
+        ),
         ExecutionEvent::ReadFinished(event) => (
             "readFinished",
             match event.outcome() {
@@ -188,22 +182,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         }
         ExecutionEvent::DatabaseCallFinished(event) => ("databaseCallFinished", answered(event)),
         ExecutionEvent::TransactionInvocationStarted(event) => {
-            let preferred = event
-                .concurrency()
-                .map(|preferred| format!("{preferred:?}"));
-            let retries = event.retry_policy().max_retries();
-            let fields = [
-                ("accessMode", format!("{:?}", event.access_mode())),
-                ("isolation", format!("{:?}", event.isolation())),
-                ("maxRetries", retries.to_string()),
-            ];
-            (
-                "transactionInvocationStarted",
-                with(
-                    fields,
-                    preferred.map(|preferred| ("concurrency", preferred)),
-                ),
-            )
+            ("transactionInvocationStarted", invoked(event))
         }
         ExecutionEvent::TransactionInvocationFinished(event) => (
             "transactionInvocationFinished",
@@ -221,6 +200,29 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ExecutionEvent::TransactionAttemptFinished(event) => {
             ("transactionAttemptFinished", attempted(event.outcome()))
         }
+        ExecutionEvent::StreamStarted(event) => (
+            "streamStarted",
+            with(
+                asked(event.target(), event.purpose(), event.edition()),
+                [("batchSize", event.batch_size().to_string())],
+            ),
+        ),
+        ExecutionEvent::StreamFinished(event) => (
+            "streamFinished",
+            match event.outcome() {
+                StreamOutcome::Exhausted => outcome("exhausted"),
+                StreamOutcome::ClosedEarly => outcome("closedEarly"),
+                StreamOutcome::Failed(failure) => activity_failure("failed", failure),
+            },
+        ),
+        ExecutionEvent::StreamBatchStarted(_) => ("streamBatchStarted", Vec::new()),
+        ExecutionEvent::StreamBatchFinished(event) => (
+            "streamBatchFinished",
+            match event.outcome() {
+                StreamBatchOutcome::Completed => outcome("completed"),
+                StreamBatchOutcome::Failed(failure) => activity_failure("failed", failure),
+            },
+        ),
         ExecutionEvent::AcquisitionStarted(event) => {
             let policy = event.policy().map(|policy| format!("{policy:?}"));
             (
@@ -245,6 +247,31 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             ],
         ),
     }
+}
+
+/// What a read or a stream asks for, and the edition of one that is a root.
+fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&Edition>) -> Fields {
+    let fields = [
+        ("target", target.to_string()),
+        ("purpose", purpose.name().to_owned()),
+    ];
+    with(
+        fields,
+        edition.map(|edition| ("edition", edition.to_string())),
+    )
+}
+
+fn invoked(invocation: &TransactionInvocationStarted) -> Fields {
+    let preferred = invocation
+        .concurrency()
+        .map(|preferred| ("concurrency", format!("{preferred:?}")));
+    let retries = invocation.retry_policy().max_retries();
+    let fields = [
+        ("accessMode", format!("{:?}", invocation.access_mode())),
+        ("isolation", format!("{:?}", invocation.isolation())),
+        ("maxRetries", retries.to_string()),
+    ];
+    with(fields, preferred)
 }
 
 fn answered(call: &DatabaseCallFinished<'_>) -> Fields {

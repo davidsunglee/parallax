@@ -12,13 +12,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Waker};
 use std::thread;
 
-use observed_reads::{ORDER, TICKET, answering, orders, read, read_orders, runtime};
+use observed_reads::{
+    ORDER, TICKET, answering, orders, page_of, read, read_orders, runtime, stream_orders,
+};
 use parallax_core::{
     AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, Error, ErrorKind,
     ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler, LifecycleProvider,
     ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution, Route, Runtime,
-    StandaloneRead, StatedKey, StatedRevision, TransactionEnd, TxnAttempt, TxnOptions, Value,
-    Version, WireInputs, WriteEvidence, WriteIntent,
+    StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd, TxnAttempt, TxnOptions,
+    Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::LifecycleRecorder;
 use scripted_port::{Answer, PortCall, ScriptedPort, run};
@@ -314,6 +316,53 @@ fn a_root_every_handler_of_which_failed_waits_on_no_release() {
     }
 }
 
+/// The events of a stream of two pages of one statement each.
+const EVENTS_OF_A_STREAM: u64 = 18;
+
+fn two_pages() -> ScriptedPort {
+    ScriptedPort::answering([page_of(&[1, 2]), page_of(&[2])])
+}
+
+#[test]
+fn a_stream_waits_on_no_release_once_its_last_handler_failed() {
+    let recorder = LifecycleRecorder::default();
+    let whole = runtime(&two_pages(), vec![Box::new(recorder.clone())]);
+    run(stream_orders(&whole, &[], 1)).unwrap();
+    assert_eq!(recorder.events().len() as u64, EVENTS_OF_A_STREAM);
+    for sequence in 1..=7 {
+        let port = two_pages().releasing([None, None]);
+        let failing = Scripted::failing_at(sequence);
+        let runtime = runtime(&port, vec![Box::new(failing.clone())]);
+        run(stream_orders(&runtime, &[], 1)).unwrap();
+        assert_eq!(failing.errors().len(), 1);
+        for reported in 1..=2 {
+            port.settle(suspect());
+            assert_eq!(failing.reports(), vec![SUSPECT; reported]);
+        }
+    }
+}
+
+#[test]
+fn a_handler_s_panic_at_any_event_of_a_stream_gives_back_each_connection() {
+    for sequence in 1..=EVENTS_OF_A_STREAM {
+        let port = two_pages();
+        let recorder = LifecycleRecorder::default();
+        let panicking = Scripted::acting_at(sequence, || panic!("scripted"));
+        let runtime = runtime(&port, vec![Box::new(panicking), Box::new(recorder.clone())]);
+        catch_unwind(AssertUnwindSafe(|| run(stream_orders(&runtime, &[], 1)))).unwrap_err();
+        assert_eq!(recorder.events().len() as u64, sequence - 1);
+        let calls = port.calls();
+        let counted =
+            |wanted: fn(&PortCall) -> bool| calls.iter().filter(|call| wanted(call)).count();
+        assert_eq!(
+            counted(|call| matches!(call, PortCall::Acquire(_))),
+            counted(|call| matches!(call, PortCall::Release)),
+            "panicking at {sequence}"
+        );
+        runtime.refuse_reentry().unwrap();
+    }
+}
+
 #[test]
 fn a_handler_s_panic_unwinds_releases_the_connection_and_ends_delivery() {
     for sequence in 1..=EVENTS_OF_A_READ as u64 {
@@ -438,17 +487,19 @@ fn a_handler_reading_its_own_database_is_refused_and_quarantined_if_it_fails_wit
 struct Begun {
     runtime: Arc<Runtime<()>>,
     read: StandaloneRead<()>,
+    stream: StreamRead<'static, ()>,
     attempt: Arc<TxnAttempt<()>>,
 }
 
 impl Begun {
     /// What each operation that begins here fails with.
-    fn refusals(&self) -> [Error; 7] {
+    fn refusals(self) -> [Error; 9] {
         let Self {
             runtime,
             read,
+            stream,
             attempt,
-        } = self;
+        } = &self;
         let authority = runtime.database_login_authority();
         let plan = orders(runtime, &[]);
         let model = attempt.adopted_selection().model();
@@ -465,7 +516,11 @@ impl Begun {
         };
         [
             run(read.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
-            run(read.page(&plan)).map(drop).unwrap_err(),
+            run(stream.page(&plan)).map(drop).unwrap_err(),
+            attempt
+                .stream(runtime, plan.clone(), 1, ReadPurpose::Wire)
+                .map(drop)
+                .unwrap_err(),
             run(runtime.run_txn(
                 &authority,
                 AccessMode::ReadWrite,
@@ -480,6 +535,10 @@ impl Begun {
                 .unwrap_err(),
             run(attempt.next_key(runtime, tickets.sequenced_key().unwrap())).unwrap_err(),
             run(attempt.write(runtime, stated, (None, None), WriteIntent::Delete)).unwrap_err(),
+            self.read
+                .stream(plan, 1, ReadPurpose::Wire)
+                .map(drop)
+                .unwrap_err(),
         ]
     }
 }
@@ -513,9 +572,15 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
         &TxnOptions::default(),
         async |attempt| {
             let attempt = Arc::new(attempt);
+            let new_read =
+                || StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap();
+            let (stream, _) = new_read()
+                .stream(orders(&runtime, &[]), 1, ReadPurpose::Wire)
+                .unwrap();
             *slot.lock().unwrap() = Some(Begun {
                 runtime: Arc::clone(&runtime),
-                read: StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap(),
+                read: new_read(),
+                stream,
                 attempt: Arc::clone(&attempt),
             });
             read_orders(&runtime).await.unwrap();
@@ -523,7 +588,7 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
         },
     ))
     .unwrap();
-    assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 7]);
+    assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 9]);
     let calls = port.calls();
     assert!(
         matches!(

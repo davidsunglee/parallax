@@ -38,8 +38,10 @@ pub use parallax_core::{
     FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished,
     ReadOutcome, ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome,
     ReleaseStarted, ResourceReport, RootExecution, RootExecutionKind, Route, RouteSelection,
-    Statement, TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
-    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
+    Statement, StreamBatchFinished, StreamBatchOutcome, StreamBatchStarted, StreamFinished,
+    StreamOutcome, StreamStarted, TransactionAttemptFinished, TransactionAttemptOutcome,
+    TransactionAttemptStarted, TransactionInvocationFinished, TransactionInvocationOutcome,
+    TransactionInvocationStarted,
 };
 pub use parallax_core::{
     AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata, Binding,

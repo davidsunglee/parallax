@@ -12,15 +12,15 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use observed_reads::{ACCOUNT, TICKET, answering, held, orders, runtime};
+use observed_reads::{ACCOUNT, TICKET, answering, drained, held, orders, page_of, runtime};
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AuthoredPayload, BoxError, CleanupCode,
     CleanupOccasion, Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel,
     KeySequence, LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError,
-    ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
-    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, TransactionEnd,
-    TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
-    WriteIntent,
+    ReadPlan, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
+    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, StreamAfterPage,
+    StreamRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
@@ -105,7 +105,14 @@ fn optimistic(retries: u32) -> TxnOptions {
         .with_concurrency_preference(Concurrency::Optimistic)
 }
 
-impl Txn<'_> {
+impl<'a> Txn<'a> {
+    /// The stream of every order in pages of one, and its first page's plan.
+    fn stream(self) -> Result<(StreamRead<'a, ()>, ReadPlan), Error> {
+        let runtime = &self.observed.runtime;
+        self.attempt
+            .stream(runtime, orders(runtime, &[]), 1, ReadPurpose::Typed)
+    }
+
     /// Reads every order.
     async fn read(self) -> Result<(), Error> {
         let runtime = &self.observed.runtime;
@@ -1160,6 +1167,149 @@ fn a_reservation_s_release_under_way_as_the_last_handler_fails_is_waited_on_no_l
         assert_eq!(observed.recorder.resource_reports(), []);
         observed.port.settle(suspect());
         assert_eq!(observed.recorder.resource_reports(), [SUSPECT]);
+    }
+}
+
+#[test]
+fn each_page_of_a_transaction_s_stream_follows_a_flush_beside_the_stream() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Count(1),
+        page_of(&[1, 2]),
+        Answer::Count(1),
+        page_of(&[2]),
+    ]);
+    run(observed.writing(0, async |txn| {
+        let (stream, first) = txn.stream()?;
+        txn.amend(1, "owner").await?;
+        let (fetched, _) = stream.page(&first).await?;
+        let StreamAfterPage::Continues(second) = fetched.after_page(first) else {
+            unreachable!("a page follows the first");
+        };
+        txn.amend(2, "owner").await?;
+        drained(stream, second).await
+    }))
+    .unwrap();
+    let flushed_page = |[flush, write, batch, read]: [u64; 4]| {
+        [
+            format!("flushStarted {flush}<2"),
+            format!("databaseCallStarted {write}<{flush}"),
+            format!("databaseCallFinished {write}<{flush} writeCompleted"),
+            format!("flushFinished {flush}<2 completed"),
+            format!("streamBatchStarted {batch}<4"),
+            format!("databaseCallStarted {read}<{batch}"),
+            format!("databaseCallFinished {read}<{batch} readCompleted"),
+            format!("streamBatchFinished {batch}<4 completed"),
+        ]
+    };
+    let mut transcript = observed.transcript_after(&BEGUN);
+    let ended = transcript.split_off(17);
+    assert_eq!(transcript[0], "streamStarted 4<2");
+    assert_eq!(transcript[1..9], flushed_page([5, 6, 7, 8]));
+    assert_eq!(transcript[9..], flushed_page([9, 10, 11, 12]));
+    assert_eq!(
+        ended,
+        [
+            "streamFinished 4<2 exhausted",
+            "releaseStarted 13<2",
+            "releaseFinished 13<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    let events = observed.recorder.events();
+    assert_eq!(
+        fields(
+            event(&events, "streamStarted"),
+            ["target", "purpose", "batchSize", "edition"]
+        ),
+        [Some("sales.Order"), Some("typed"), Some("1"), None]
+    );
+    assert_eq!(observed.recorder.roots().len(), 1);
+}
+
+/// What a transaction streaming every order told its handlers once it had
+/// begun, having amended an account first where `amending`, and what it failed
+/// with.
+fn failed_stream(amending: bool, answer: Answer) -> (Vec<String>, Error) {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, answer]);
+    let failure = run(observed.writing(0, async |txn| {
+        if amending {
+            txn.amend(1, "owner").await?;
+        }
+        let (stream, first) = txn.stream()?;
+        drained(stream, first).await
+    }))
+    .unwrap_err();
+    (observed.transcript_after(&BEGUN), failure)
+}
+
+#[test]
+fn a_transaction_is_blamed_on_the_stream_whose_page_failed_or_on_the_flush_before_the_page() {
+    let (transcript, failure) = failed_stream(false, sqlstate("57014"));
+    assert_eq!(failure.code(), "database-statement-failed");
+    assert_eq!(
+        transcript,
+        [
+            "streamStarted 4<2",
+            "streamBatchStarted 5<4",
+            "databaseCallStarted 6<5",
+            "databaseCallFinished 6<5 failed",
+            "streamBatchFinished 5<4 failed caused by 6",
+            "streamFinished 4<2 failed caused by 5",
+            "releaseStarted 7<2",
+            "releaseFinished 7<2",
+            "transactionAttemptFinished 2<1 rolledBack caused by 4",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+    let (transcript, _) = failed_stream(true, sqlstate("57014"));
+    assert_eq!(
+        transcript[3..],
+        [
+            "databaseCallFinished 6<5 failed",
+            "flushFinished 5<2 failed caused by 6",
+            "streamFinished 4<2 failed",
+            "releaseStarted 7<2",
+            "releaseFinished 7<2",
+            "transactionAttemptFinished 2<1 rolledBack caused by 5",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+}
+
+#[test]
+fn a_page_a_closure_drops_fails_alone_and_the_attempt_opens_no_other_stream() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
+    let failure = run(observed.writing(0, async |txn| {
+        let (stream, first) = txn.stream()?;
+        dropped_after(1, stream.page(&first));
+        drop(stream);
+        txn.stream().map(drop)
+    }))
+    .unwrap_err();
+    assert_eq!(failure.code(), "attempt-rollback-only");
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "streamStarted 4<2",
+            "streamBatchStarted 5<4",
+            "databaseCallStarted 6<5",
+            "databaseCallFinished 6<5 failed",
+            "streamBatchFinished 5<4 failed caused by 6",
+            "streamFinished 4<2 closedEarly",
+            "releaseStarted 7<2",
+            "releaseFinished 7<2",
+            "transactionAttemptFinished 2<1 rolledBack",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+    for ended in ["streamBatchFinished", "transactionAttemptFinished"] {
+        assert_eq!(
+            last(&observed, ended).field("code"),
+            Some("attempt-rollback-only")
+        );
     }
 }
 

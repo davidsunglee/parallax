@@ -10,7 +10,7 @@ use parallax_core::{
     EntityIdentity, EntityReference, Error, IncludePath, KeySequence, LifecycleProvider, Location,
     ModelSelection, NeutralType, ObjectQuery, Path, Predicate, PrimaryKeyGeneration, ReadPlan,
     ReadPolicy, ReadPurpose, RelationshipDeclaration, Runtime, ServingModel, StandaloneRead,
-    Timestamp, Value, form_model,
+    StreamAfterPage, StreamRead, Timestamp, Value, form_model,
 };
 
 use crate::scripted_port::{Answer, ScriptedPort, ScriptedRows, run};
@@ -132,6 +132,47 @@ pub async fn read(
             publish()
         })
         .await
+}
+
+/// Streams every order with what `included` reaches, in pages of `size`, to
+/// the stream's end.
+pub async fn stream_orders(
+    runtime: &Arc<Runtime<()>>,
+    included: &[&'static str],
+    size: u64,
+) -> Result<(), Error> {
+    let authority = runtime.database_login_authority();
+    let read = StandaloneRead::begin(runtime, &authority, ReadPolicy::WriterOnly)?;
+    let (stream, first) = read.stream(orders(runtime, included), size, ReadPurpose::Wire)?;
+    drained(stream, first).await
+}
+
+/// Reads each page of `stream` from `first` on, publishing nothing, and says
+/// how it ended.
+pub async fn drained(stream: StreamRead<'_, ()>, first: ReadPlan) -> Result<(), Error> {
+    let mut page = first;
+    let failure = loop {
+        match stream.page(&page).await {
+            Err(failure) => break failure,
+            Ok((fetched, _)) => match fetched.after_page(page) {
+                StreamAfterPage::Continues(next) => page = next,
+                StreamAfterPage::Exhausted => {
+                    stream.exhausted();
+                    return Ok(());
+                }
+                StreamAfterPage::Fails(failure) => break failure,
+            },
+        }
+    };
+    stream.failed(&failure);
+    Err(failure)
+}
+
+/// The answer to a stream page's root statement, whose rows hold these keys and
+/// where each stands in the stream's order.
+pub fn page_of(keys: &[i64]) -> Answer {
+    let rows = keys.iter().map(|key| vec![Value::Int64(*key); 2]).collect();
+    Answer::Pipeline(vec![ScriptedRows::Held(rows)])
 }
 
 /// The answer to a pipeline whose statements answer these rows of integers.

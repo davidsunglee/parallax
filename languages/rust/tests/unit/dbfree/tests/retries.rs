@@ -323,7 +323,7 @@ fn a_transaction_that_moved_to_the_writer_retries_there() {
 }
 
 #[test]
-fn a_read_that_moved_to_a_writer_that_failed_it_asks_no_reader_again() {
+fn a_stream_that_moved_to_a_writer_that_failed_it_asks_no_reader_again() {
     let port = ScriptedPort::answering([unreached(), starved(), starved()])
         .with_reader_at(&[IsolationLevel::ReadCommitted]);
     let runtime = Arc::new(runtime(&port));
@@ -334,8 +334,9 @@ fn a_read_that_moved_to_a_writer_that_failed_it_asks_no_reader_again() {
     .unwrap();
     let authority = runtime.database_login_authority();
     let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::ReaderPreferred).unwrap();
+    let (stream, first) = read.stream(plan, 1, ReadPurpose::Wire).unwrap();
     for _ in 0..2 {
-        let failure = run(read.page(&plan)).map(drop).unwrap_err();
+        let failure = run(stream.page(&first)).map(drop).unwrap_err();
         assert_eq!(failed_on(&failure), Some(Route::Writer));
     }
     assert_eq!(

@@ -1,5 +1,6 @@
 mod common;
 
+use std::collections::BTreeSet;
 use std::error::Error as _;
 use std::future::{Future, IntoFuture as _, poll_fn};
 use std::pin::{Pin, pin};
@@ -8,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use common::{
-    AppError, Reading, TestDatabase, Wallet, adapter, app_failure, binding, database, failure,
-    model,
+    AppError, Reading, TestDatabase, Wallet, adapter, app_failure, binding, database, drained,
+    drained_checked, eventually, failure, model,
 };
 use futures_util::StreamExt as _;
 use parallax::prelude::*;
@@ -242,12 +243,13 @@ async fn a_handler_may_begin_nothing_on_the_database_it_observes() {
 /// An operation begun outside a callback, for a handler to go on with.
 type Retained<T> = Arc<Mutex<Option<T>>>;
 
-/// A scope whose handlers each do `inside` to what `retained` holds, once.
+/// A scope whose handlers each do `inside` to what `retained` holds, once, and
+/// a recorder of what they receive.
 async fn resuming<T: Send + 'static>(
     database: &TestDatabase,
     retained: &Retained<T>,
     inside: impl Fn(&mut T) + Clone + Send + Sync + 'static,
-) -> ScopedDatabase {
+) -> (LifecycleRecorder, ScopedDatabase) {
     let retained = Arc::clone(retained);
     let provider = OnStart(move || {
         if let Some(operation) = &mut *retained.lock().unwrap() {
@@ -255,7 +257,14 @@ async fn resuming<T: Send + 'static>(
         }
         Ok(())
     });
-    observed(database, provider).await
+    let recorder = LifecycleRecorder::default();
+    let db = Database::connect(adapter(database), model(), binding())
+        .add_lifecycle_provider(provider)
+        .add_lifecycle_provider(recorder.clone())
+        .await
+        .unwrap()
+        .using_database_login();
+    (recorder, db)
 }
 
 /// What each kind of operation of `tx` fails with. Those that are invalid
@@ -303,7 +312,7 @@ type Transacting = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>;
 async fn a_transaction_resumed_in_a_handler_begins_no_operation_and_stays_usable() {
     let database = database().await;
     let retained = Retained::<Transacting>::default();
-    let db = resuming(&database, &retained, |transaction| {
+    let (_, db) = resuming(&database, &retained, |transaction| {
         let mut context = Context::from_waker(Waker::noop());
         assert!(transaction.as_mut().poll(&mut context).is_pending());
     })
@@ -335,18 +344,20 @@ async fn a_transaction_resumed_in_a_handler_begins_no_operation_and_stays_usable
     assert!(refused.iter().all(|error| error.edition().is_some()));
 }
 
-/// What `next` answers for `stream` inside a handler of the scope the stream
-/// reads, once `before` has run outside one, and what it answers next.
+/// How a stream ends that `next` resumes inside a handler of the scope it
+/// reads, once `before` has run outside one: refused, then spent, and closed
+/// early after the page `before` left it in, if any, has ended as `page`.
 async fn resumed_in_a_handler<S: Send + 'static>(
     open: impl Fn(&ScopedDatabase) -> S,
     before: impl AsyncFn(&TestDatabase, &mut S),
     next: impl Fn(&mut S) -> Option<Error> + Clone + Send + Sync + 'static,
+    page: &str,
 ) {
     let database = database().await;
     let retained = Retained::<S>::default();
     let answers = Arc::new(Mutex::new(Vec::new()));
     let answered = Arc::clone(&answers);
-    let db = resuming(&database, &retained, move |stream| {
+    let (recorder, db) = resuming(&database, &retained, move |stream| {
         answered
             .lock()
             .unwrap()
@@ -363,40 +374,56 @@ async fn resumed_in_a_handler<S: Send + 'static>(
     };
     assert_eq!(refused.code(), "lifecycle-reentered");
     assert!(refused.edition().is_some());
+    let stream = &recorder.roots()[0];
+    let events = recorder.events();
+    let told: Vec<_> = events
+        .iter()
+        .filter(|event| event.execution_id == stream.id())
+        .map(ToString::to_string)
+        .collect();
+    let [batch, ended] = told.last_chunk().unwrap();
+    assert!(batch.starts_with(page), "{batch}");
+    assert_eq!(ended, "streamFinished 1 closedEarly");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_resumed_in_a_handler_hands_out_no_root_it_had_read() {
+    const HANDED_OUT: &str = "streamBatchFinished 2<1 completed";
     let ordinary = |db: &ScopedDatabase| db.stream(Wallet::all());
     let checked = |db: &ScopedDatabase| db.stream(Wallet::all()).checked();
     resumed_in_a_handler(
         ordinary,
         async |_, stream| drop(stream.try_next().await.unwrap().unwrap()),
         |stream| at_once(stream.try_next()).err(),
+        HANDED_OUT,
     )
     .await;
     resumed_in_a_handler(
         ordinary,
         async |_, stream| drop(stream.next().await.unwrap().unwrap()),
         |stream| at_once(stream.next()).and_then(Result::err),
+        HANDED_OUT,
     )
     .await;
     resumed_in_a_handler(
         checked,
         async |_, stream| drop(stream.try_next().await.unwrap().unwrap()),
         |stream| at_once(stream.try_next()).err(),
+        HANDED_OUT,
     )
     .await;
     resumed_in_a_handler(
         checked,
         async |_, stream| drop(stream.next().await.unwrap().unwrap()),
         |stream| at_once(stream.next()).and_then(Result::err),
+        HANDED_OUT,
     )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_resumed_in_a_handler_goes_on_with_no_page_it_was_reading() {
+    const CUT_OFF: &str = "streamBatchFinished 2<1 failed";
     let paused = async |database: &TestDatabase, stream: &mut SnapshotStream<'static, Reading>| {
         database.query("begin; lock table px.reading").await;
         let mut next = pin!(stream.next());
@@ -404,10 +431,19 @@ async fn a_stream_resumed_in_a_handler_goes_on_with_no_page_it_was_reading() {
         assert!(first.is_pending());
     };
     let open = |db: &ScopedDatabase| db.stream(Reading::all());
-    resumed_in_a_handler(open, paused, |stream| at_once(stream.try_next()).err()).await;
-    resumed_in_a_handler(open, paused, |stream| {
-        at_once(stream.next()).and_then(Result::err)
-    })
+    resumed_in_a_handler(
+        open,
+        paused,
+        |stream| at_once(stream.try_next()).err(),
+        CUT_OFF,
+    )
+    .await;
+    resumed_in_a_handler(
+        open,
+        paused,
+        |stream| at_once(stream.next()).and_then(Result::err),
+        CUT_OFF,
+    )
     .await;
 }
 
@@ -548,5 +584,256 @@ async fn a_commit_the_database_refuses_is_the_attempt_s_own_failure() {
     assert_eq!(
         last(&recorder).to_string(),
         "transactionInvocationFinished 1 failed caused by 2"
+    );
+}
+
+/// The events of the page of one statement that is the activity `batch` of a
+/// standalone stream.
+fn streamed_page(batch: u64) -> [String; 8] {
+    let [acquisition, call, release] = [1, 2, 3].map(|after| batch + after);
+    [
+        format!("streamBatchStarted {batch}<1"),
+        format!("acquisitionStarted {acquisition}<{batch}"),
+        format!("acquisitionFinished {acquisition}<{batch} acquired"),
+        format!("databaseCallStarted {call}<{batch}"),
+        format!("databaseCallFinished {call}<{batch} readCompleted"),
+        format!("releaseStarted {release}<{batch}"),
+        format!("releaseFinished {release}<{batch}"),
+        format!("streamBatchFinished {batch}<1 completed"),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_and_wire_streams_open_at_their_first_poll_and_report_each_page() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    let mut wallets = db.stream(Wallet::all()).page_size(1);
+    assert_eq!(recorder.roots(), []);
+    let (delivered, ended) = drained(&mut wallets).await;
+    assert_eq!((delivered.len(), ended.is_none()), (2, true));
+    let transcript = recorder.transcript();
+    assert_eq!(transcript[0], "streamStarted 1");
+    assert_eq!(transcript[1..9], streamed_page(2));
+    assert_eq!(transcript[9..17], streamed_page(6));
+    assert_eq!(transcript[17..], ["streamFinished 1 exhausted"]);
+    let started = &recorder.events()[0];
+    assert_eq!(
+        ["target", "purpose", "batchSize"].map(|name| started.field(name)),
+        [Some("Wallet"), Some("typed"), Some("1")]
+    );
+    assert_eq!(
+        started.field("edition"),
+        wallets.edition().map(ToString::to_string).as_deref()
+    );
+    drop(wallets);
+    assert_eq!(recorder.events().len(), 18);
+
+    drained(&mut db.stream(Wire::query("Wallet"))).await;
+    let wire = &recorder.events()[18];
+    assert_eq!(
+        ["purpose", "batchSize"].map(|name| wire.field(name)),
+        [Some("wire"), Some("1024")]
+    );
+    let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
+    assert_eq!(kinds, [RootExecutionKind::Stream; 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_refused_before_its_first_page_is_no_root() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    failure(db.stream(Wire::query("Nothing")).try_next().await);
+    failure(db.stream(Wallet::all()).page_size(0).try_next().await);
+    assert_eq!(recorder.roots(), []);
+
+    db.transact(async |tx| {
+        let mut stream = tx.stream(Wallet::all()).page_size(0);
+        let refused = stream.try_next().await.unwrap_err();
+        assert_eq!(refused.edition(), stream.edition());
+        assert!(refused.edition().is_some());
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let transcript = recorder.transcript();
+    assert_eq!(transcript[..4], BEGUN);
+    assert_eq!(transcript[4], "releaseStarted 4<2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_never_asked_for_more_than_its_last_root_is_closed_early() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    let mut wallets = db.stream(Wallet::all());
+    for _ in 0..2 {
+        assert!(wallets.try_next().await.unwrap().is_some());
+    }
+    assert_eq!(recorder.transcript()[1..], streamed_page(2));
+    drop(wallets);
+    assert_eq!(last(&recorder).to_string(), "streamFinished 1 closedEarly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_that_cannot_be_published_fails_its_stream_once_the_page_completed() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    common::store_null(&database, "wallet", "owner", 2).await;
+    let mut wallets = db.stream(Wallet::all());
+    assert!(wallets.try_next().await.unwrap().is_some());
+    let error = wallets.try_next().await.unwrap_err();
+    assert_eq!(recorder.transcript()[1..9], streamed_page(2));
+    let ended = last(&recorder);
+    assert_eq!(ended.to_string(), "streamFinished 1 failed");
+    assert_eq!(ended.field("code"), Some(error.code()));
+
+    let (roots, ended) = drained_checked(&mut db.stream(Wallet::all()).checked()).await;
+    assert_eq!((roots.len(), ended.is_none()), (2, true));
+    assert_eq!(last(&recorder).to_string(), "streamFinished 1 exhausted");
+
+    let error = db
+        .transact(async |tx| {
+            let (_, ended) = drained(&mut tx.stream(Wallet::all())).await;
+            Err::<(), AppError>(ended.unwrap().into())
+        })
+        .await;
+    assert_eq!(app_failure(error).0, ErrorKind::InvalidData);
+    let transcript = recorder.transcript();
+    assert!(transcript.contains(&"streamFinished 4<2 failed".to_owned()));
+    assert_eq!(
+        transcript[transcript.len() - 2],
+        "transactionAttemptFinished 2<1 rolledBack caused by 4"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_cannot_go_past_a_page_fails_once_its_roots_are_handed_out() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    database
+        .query(
+            "alter table px.wallet drop constraint wallet_pkey; \
+             insert into px.wallet (id, owner, balance) values (2, 'joan', 1)",
+        )
+        .await;
+    let mut wallets = db.stream(Wallet::all());
+    assert_eq!(wallets.try_next().await.unwrap().unwrap().id, 1);
+    assert_eq!(recorder.transcript()[1..], streamed_page(2));
+    let error = wallets.try_next().await.unwrap_err();
+    let ended = last(&recorder);
+    assert_eq!(ended.to_string(), "streamFinished 1 failed");
+    assert_eq!(ended.field("code"), Some(error.code()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_the_database_refuses_fails_and_the_stream_with_it() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    let mut wallets = db.stream(Wallet::all()).page_size(1);
+    assert!(wallets.try_next().await.unwrap().is_some());
+    database.query("drop table px.wallet").await;
+    let error = wallets.try_next().await.unwrap_err();
+    let events = recorder.events();
+    let [.., batch, stream] = &events[..] else {
+        unreachable!("a stream reports more than two events");
+    };
+    assert_eq!(
+        batch.to_string(),
+        "streamBatchFinished 6<1 failed caused by 8"
+    );
+    assert_eq!(stream.to_string(), "streamFinished 1 failed caused by 6");
+    for ended in [batch, stream] {
+        assert_eq!(ended.field("code"), Some(error.code()));
+    }
+}
+
+/// Runs `next` until it waits on a lock the control session holds on the
+/// wallets, then drops it.
+async fn dropped_in_its_statement(recorder: &LifecycleRecorder, next: impl Future) {
+    let statement = || async {
+        let events = recorder.events();
+        events
+            .last()
+            .is_some_and(|event| event.transition == "databaseCallStarted")
+    };
+    tokio::select! {
+        _ = next => unreachable!("the page waits on a lock"),
+        () = eventually("the page's statement", statement) => {}
+    }
+}
+
+const PAGE_CUT_OFF: [&str; 5] = [
+    "databaseCallFinished 4<2 failed",
+    "releaseStarted 5<2",
+    "releaseFinished 5<2",
+    "streamBatchFinished 2<1 failed caused by 4",
+    "streamFinished 1 closedEarly",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_try_next_ends_its_page_and_stream_at_once() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    database.query("begin; lock table px.wallet").await;
+    let mut wallets = db.stream(Wallet::all());
+    dropped_in_its_statement(&recorder, wallets.try_next()).await;
+    assert_eq!(recorder.transcript()[5..], PAGE_CUT_OFF);
+    let abandoned = wallets.try_next().await.unwrap_err();
+    assert_eq!(abandoned.code(), "stream-abandoned");
+    let events = recorder.events();
+    assert_eq!(events.len(), 10);
+    assert_eq!(events[8].field("code"), Some("stream-abandoned"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_poll_leaves_its_page_open_until_the_stream_goes_on_or_is_dropped() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    database.query("begin; lock table px.wallet").await;
+    let mut resumed = db.stream(Wallet::all());
+    dropped_in_its_statement(&recorder, resumed.next()).await;
+    assert_eq!(recorder.events().len(), 5);
+    database.query("rollback").await;
+    assert_eq!(resumed.next().await.unwrap().unwrap().id, 1);
+    assert_eq!(recorder.transcript()[1..], streamed_page(2));
+    drop(resumed);
+
+    database.query("begin; lock table px.wallet").await;
+    let mut dropped = db.stream(Wallet::all());
+    dropped_in_its_statement(&recorder, dropped.next()).await;
+    assert_eq!(recorder.events().len(), 15);
+    drop(dropped);
+    assert_eq!(recorder.transcript()[15..], PAGE_CUT_OFF);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_transition_of_the_nine_activities_reaches_a_handler() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    drained(&mut db.stream(Wallet::all())).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        tx.amend(ada.edit(|w| w.balance.set(7))).await
+    })
+    .await
+    .unwrap();
+    let events = recorder.events();
+    let received: BTreeSet<_> = events.iter().map(|event| event.transition).collect();
+    let activities = [
+        "acquisition",
+        "databaseCall",
+        "flush",
+        "read",
+        "release",
+        "stream",
+        "streamBatch",
+        "transactionAttempt",
+        "transactionInvocation",
+    ];
+    let transitions = activities.map(|name| [format!("{name}Finished"), format!("{name}Started")]);
+    assert_eq!(
+        received.into_iter().collect::<Vec<_>>(),
+        BTreeSet::from_iter(transitions.as_flattened())
+            .into_iter()
+            .collect::<Vec<_>>()
     );
 }

@@ -25,6 +25,10 @@ pub enum ExecutionEvent<'a> {
     TransactionInvocationFinished(TransactionInvocationFinished<'a>),
     TransactionAttemptStarted(TransactionAttemptStarted<'a>),
     TransactionAttemptFinished(TransactionAttemptFinished<'a>),
+    StreamStarted(StreamStarted<'a>),
+    StreamFinished(StreamFinished<'a>),
+    StreamBatchStarted(StreamBatchStarted),
+    StreamBatchFinished(StreamBatchFinished<'a>),
     AcquisitionStarted(AcquisitionStarted),
     AcquisitionFinished(AcquisitionFinished<'a>),
     ReleaseStarted(ReleaseStarted),
@@ -44,6 +48,10 @@ impl ExecutionEvent<'_> {
             Self::TransactionInvocationFinished(event) => &event.envelope,
             Self::TransactionAttemptStarted(event) => &event.envelope,
             Self::TransactionAttemptFinished(event) => &event.envelope,
+            Self::StreamStarted(event) => &event.envelope,
+            Self::StreamFinished(event) => &event.envelope,
+            Self::StreamBatchStarted(event) => &event.envelope,
+            Self::StreamBatchFinished(event) => &event.envelope,
             Self::AcquisitionStarted(event) => &event.envelope,
             Self::AcquisitionFinished(event) => &event.envelope,
             Self::ReleaseStarted(event) => &event.envelope,
@@ -116,7 +124,7 @@ impl<'a> ActivityFailure<'a> {
     }
 }
 
-/// What a Read is for.
+/// What a Read or a stream is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReadPurpose {
     /// It publishes an entity's structs.
@@ -503,6 +511,94 @@ impl AttemptPhase {
             Self::Commit => "commit",
         }
     }
+}
+
+/// A stream was first polled and its query planned, and no page of it is read.
+#[derive(Debug)]
+pub struct StreamStarted<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) target: &'a EntityIdentity,
+    pub(super) purpose: ReadPurpose,
+    pub(super) batch_size: u64,
+    pub(super) edition: Option<&'a Edition>,
+}
+
+impl<'a> StreamStarted<'a> {
+    #[must_use]
+    pub fn target(&self) -> &'a EntityIdentity {
+        self.target
+    }
+
+    /// [`ReadPurpose::Typed`] or [`ReadPurpose::Wire`], as what it publishes.
+    #[must_use]
+    pub fn purpose(&self) -> ReadPurpose {
+        self.purpose
+    }
+
+    /// The most roots one of its pages holds, at least one.
+    #[must_use]
+    pub fn batch_size(&self) -> u64 {
+        self.batch_size
+    }
+
+    /// The edition of the model a stream that is a root adopted for all its
+    /// pages.
+    #[must_use]
+    pub fn edition(&self) -> Option<&'a Edition> {
+        self.edition
+    }
+}
+
+/// A stream ended, or its caller let go of it.
+#[derive(Debug)]
+pub struct StreamFinished<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) outcome: StreamOutcome<'a>,
+}
+
+impl<'a> StreamFinished<'a> {
+    #[must_use]
+    pub fn outcome(&self) -> StreamOutcome<'a> {
+        self.outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum StreamOutcome<'a> {
+    /// It was asked for a root after its last.
+    Exhausted,
+    /// Its caller stopped before it was exhausted or had failed.
+    ClosedEarly,
+    /// A page of it could not be read, or a root of one not published.
+    Failed(ActivityFailure<'a>),
+}
+
+/// A page of a stream is about to be read, and nothing has been acquired for
+/// it.
+#[derive(Debug)]
+pub struct StreamBatchStarted {
+    pub(super) envelope: Envelope,
+}
+
+/// A page of a stream was read, and none of its roots is published. A root that
+/// then fails is the stream's own failure.
+#[derive(Debug)]
+pub struct StreamBatchFinished<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) outcome: StreamBatchOutcome<'a>,
+}
+
+impl<'a> StreamBatchFinished<'a> {
+    #[must_use]
+    pub fn outcome(&self) -> StreamBatchOutcome<'a> {
+        self.outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum StreamBatchOutcome<'a> {
+    Completed,
+    Failed(ActivityFailure<'a>),
 }
 
 /// A connection is about to be asked for.

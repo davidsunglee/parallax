@@ -4,7 +4,7 @@ use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use super::activity::{InvocationActivity, ReadActivity};
+use super::activity::{InvocationActivity, ReadActivity, StreamActivity};
 use super::diagnostic::FailureDiagnostic;
 use super::dispatcher::{LiveHandler, ObservedRoot};
 use super::event::{ExecutionEvent, ReadPurpose};
@@ -318,6 +318,23 @@ impl InstalledProviders {
         let root = self.open_root(RootExecutionKind::Read, read_abandoned)?;
         Ok(root.map_or(ReadActivity::unobserved(), |root| {
             ReadActivity::root(&root, target, purpose, edition)
+        }))
+    }
+
+    /// As [`Self::open_read`], the stream that is a root of its own, in pages of
+    /// `batch_size` roots. Its dropped activities fail with what `abandonment`
+    /// makes.
+    pub(crate) fn open_stream(
+        &self,
+        target: &EntityIdentity,
+        purpose: ReadPurpose,
+        batch_size: u64,
+        edition: &Edition,
+        abandonment: fn() -> Error,
+    ) -> Result<StreamActivity, Error> {
+        let root = self.open_root(RootExecutionKind::Stream, abandonment)?;
+        Ok(root.map_or(StreamActivity::unobserved(), |root| {
+            StreamActivity::root(&root, target, purpose, batch_size, edition)
         }))
     }
 

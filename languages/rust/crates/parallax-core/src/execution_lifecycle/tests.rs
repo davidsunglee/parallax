@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::activity::{AttemptActivity, CallEnd, InvocationActivity, ReadActivity};
+use super::activity::{AttemptActivity, CallEnd, FetchActivity, InvocationActivity, ReadActivity};
 use super::provider::InstalledProviders;
 use super::{
     ActivityFailure, AttemptPhase, BoxError, DatabaseCallOutcome, ExecutionEvent, LifecycleHandler,

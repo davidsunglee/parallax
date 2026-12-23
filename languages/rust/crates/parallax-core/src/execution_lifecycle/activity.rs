@@ -5,6 +5,7 @@
 mod connection;
 mod database_call;
 mod statement_owner;
+mod stream;
 mod transaction;
 
 use std::sync::Arc;
@@ -20,7 +21,8 @@ pub(crate) use connection::{
     AcquisitionActivity, ConnectionHold, ConnectionOwner, ReleaseActivity, Unacquired,
 };
 pub(crate) use database_call::{CallEnd, CallParent, FinishedCall, FinishedCalls};
-pub(crate) use statement_owner::{FlushActivity, ReadActivity};
+pub(crate) use statement_owner::{FetchActivity, FlushActivity, ReadActivity, StreamBatchActivity};
+pub(crate) use stream::StreamActivity;
 pub(crate) use transaction::{AttemptActivity, InvocationActivity};
 
 #[expect(
@@ -69,6 +71,15 @@ enum Ending<'e, T> {
     /// With the failure a child of it last reported, or abandoned where none
     /// did.
     AsReported,
+}
+
+impl<'e> Ending<'e, ()> {
+    fn of<T>(result: &'e Result<T, Error>) -> Self {
+        match result {
+            Ok(_) => Self::Completed(()),
+            Err(failure) => Self::Failed(failure),
+        }
+    }
 }
 
 /// A started activity of a root some handler is live on.
@@ -148,15 +159,15 @@ impl ObservedActivity {
     }
 
     /// Finishes an activity that came to nothing beyond how it ended.
-    fn finish(
+    fn finish<T: Copy>(
         &self,
-        ending: Ending<'_, ()>,
-        event: impl for<'e> FnOnce(Envelope, Result<(), ActivityFailure<'e>>) -> ExecutionEvent<'e>,
+        ending: Ending<'_, T>,
+        event: impl for<'e> FnOnce(Envelope, Result<T, ActivityFailure<'e>>) -> ExecutionEvent<'e>,
     ) {
         if let Some(mut finishing) = self.finishing() {
             let ended = finishing.attributed(ending);
             let outcome = match &ended {
-                Ok(()) => Ok(()),
+                Ok(completed) => Ok(*completed),
                 Err(failure) => Err(failure.as_failure()),
             };
             finishing.deliver(|envelope| event(envelope, outcome), &mut false);
