@@ -173,7 +173,10 @@ async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
     let idle = "parallax.connection_pool.idle";
 
     db.find(Badge::all()).await.unwrap();
-    assert_eq!(gauge("db.client.connection.max", "application"), [3.0; 2]);
+    assert_eq!(
+        gauge("parallax.connection_pool.max_size", "application"),
+        [3.0; 2]
+    );
     assert_eq!(gauge(managed, "reservation"), [0.0; 0]);
     let [held, returned] = gauge(idle, "application")[..] else {
         panic!("an acquisition and a release each sample the pool");
@@ -339,7 +342,7 @@ async fn a_success_is_one_record_that_sums_the_root() {
         let of_kind = format!("parallax.database=default,parallax.call_kind={kind}");
         let calls = format!("parallax.database_calls{{{of_kind},parallax.outcome=completed}}");
         assert_eq!(metrics.values(&calls), vec![1.0; statements]);
-        let timed = format!("db.client.operation.duration{{{of_kind}}}");
+        let timed = format!("parallax.database_invocation.duration{{{of_kind}}}");
         assert_eq!(metrics.values(&timed).len(), 1);
     }
 }
@@ -480,11 +483,11 @@ async fn a_connection_is_measured_as_it_is_waited_for_and_held() {
     let metrics = MetricsCapture::default();
     let _recorder = metrics.install();
     db.find(Wallet::all()).await.unwrap();
-    let waited = "db.client.connection.wait_time\
+    let waited = "parallax.connection_pool.wait_time\
         {parallax.database=default,parallax.route=writer,parallax.pool_purpose=application,\
         parallax.outcome=acquired}";
     assert_eq!(metrics.values(waited).len(), 1);
-    let held = "db.client.connection.use_time\
+    let held = "parallax.connection_pool.use_time\
         {parallax.database=default,parallax.route=writer,parallax.pool_purpose=application}";
     assert_eq!(metrics.values(held).len(), 1);
 

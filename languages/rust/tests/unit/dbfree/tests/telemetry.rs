@@ -588,9 +588,9 @@ fn a_connection_s_events_refresh_the_gauges_of_the_pool_it_came_from() {
     assert_eq!(idle(&metrics), [vec![1.0, 2.0], vec![], vec![]]);
     let gauges = [
         ("parallax.connection_pool.min_size", 1.0),
-        ("db.client.connection.max", 8.0),
+        ("parallax.connection_pool.max_size", 8.0),
         ("parallax.connection_pool.managed", 4.0),
-        ("db.client.connection.pending_requests", 2.0),
+        ("parallax.connection_pool.waiting", 2.0),
     ];
     for (gauge, value) in gauges {
         let pool = labels("default", "writer", "application");
@@ -626,7 +626,7 @@ fn two_databases_in_one_process_report_pools_of_their_own() {
         let pool = labels(name, "writer", "application");
         let idle = metrics.values(&format!("parallax.connection_pool.idle{{{pool}}}"));
         assert_eq!(idle, [1.0, 2.0], "{name}");
-        let held = metrics.values(&format!("db.client.connection.use_time{{{pool}}}"));
+        let held = metrics.values(&format!("parallax.connection_pool.use_time{{{pool}}}"));
         assert_eq!(held.len(), 1, "{name}");
     }
 }
@@ -639,7 +639,7 @@ fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
     });
     assert_eq!(idle(&metrics), [vec![1.0], vec![1.0], vec![]]);
     let waited = format!(
-        "db.client.connection.wait_time\
+        "parallax.connection_pool.wait_time\
         {{{},parallax.outcome=failed,parallax.acquisition_reason=preparation-failed}}",
         labels("default", "unknown", "application")
     );
@@ -659,8 +659,9 @@ fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
         {parallax.database=default,parallax.call_kind=read,parallax.outcome=failed}",
     );
     assert_eq!(failed, [1.0; 2]);
-    let timed = metrics
-        .values("db.client.operation.duration{parallax.database=default,parallax.call_kind=read}");
+    let timed = metrics.values(
+        "parallax.database_invocation.duration{parallax.database=default,parallax.call_kind=read}",
+    );
     assert_eq!(
         timed.len(),
         2,
