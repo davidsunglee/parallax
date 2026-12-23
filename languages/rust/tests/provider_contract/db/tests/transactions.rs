@@ -110,7 +110,9 @@ async fn a_repeatable_read_snapshot_is_taken_by_the_first_statement_not_the_begi
 #[tokio::test]
 async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_reused() {
     let database = database().await;
-    let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
+    // The budget bounds the leases around the late one too, so it leaves them room.
+    let budget = Duration::from_secs(2);
+    let runtime = open_within(database.endpoint().max_size(1), budget)
         .await
         .unwrap();
     let source = runtime.login_source();
@@ -121,7 +123,7 @@ async fn a_transaction_opened_after_the_budget_is_spent_is_a_timeout_and_never_r
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the transaction's opening awaits the server");
     // The server answers in time, and the acquisition sees it too late.
-    sleep(Duration::from_millis(400)).await;
+    sleep(budget + Duration::from_millis(100)).await;
     let refused = acquiring.await.err();
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
