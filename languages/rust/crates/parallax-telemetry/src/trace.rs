@@ -68,10 +68,10 @@ impl Drop for HeldSpan {
     }
 }
 
-/// The span of one open activity, or where one would stand.
+/// The span of one open activity, which has one where spans are on.
 pub(crate) struct ActivityTrace {
-    /// Disabled where spans are off or the subscriber refused it. A disabled one
-    /// may still tell a `log` logger what is recorded on it.
+    /// Disabled where the subscriber refused it. A disabled one may still tell a
+    /// `log` logger what is recorded on it.
     span: HeldSpan,
     /// What encloses the activity: the nearest activity whose span is enabled,
     /// or the caller.
@@ -184,15 +184,15 @@ impl RootTrace {
         }
     }
 
+    /// The trace of the activity that `event` starts under `parent`.
     pub(crate) fn started(
         &mut self,
         event: &ExecutionEvent<'_>,
         parent: Option<&ActivityTrace>,
-    ) -> ActivityTrace {
+    ) -> Option<ActivityTrace> {
         self.totals.count_started(event);
-        let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
-        self.on_its_subscriber(|| {
-            self.trace_under(enclosing, || spans::open(&self.settings, event, enclosing))
+        self.trace_under(parent, |enclosing| {
+            spans::open(&self.settings, event, enclosing)
         })
     }
 
@@ -202,15 +202,13 @@ impl RootTrace {
         event: &ExecutionEvent<'_>,
         call: &DatabaseCallStarted<'_>,
         parent: Option<&ActivityTrace>,
-    ) -> InvocationTrace {
-        let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
+    ) -> Option<InvocationTrace> {
         let settings = &self.settings;
-        InvocationTrace {
-            activity: self.on_its_subscriber(|| {
-                self.trace_under(enclosing, || {
-                    spans::open_invocation(settings, event, call.kind(), enclosing)
-                })
-            }),
+        let activity = self.trace_under(parent, |enclosing| {
+            spans::open_invocation(settings, event, call.kind(), enclosing)
+        })?;
+        Some(InvocationTrace {
+            activity,
             target: Some(call.target().clone()),
             text: settings
                 .disclosure
@@ -218,63 +216,77 @@ impl RootTrace {
                 .then(|| QueryText::of(call.statement().sql())),
             returned_rows: None,
             affected_rows: None,
-        }
+        })
     }
 
     pub(crate) fn call_finished(
         &mut self,
         event: &ExecutionEvent<'_>,
         finished: &FinishedCall<'_>,
-        invocation: &mut InvocationTrace,
+        invocation: Option<&mut InvocationTrace>,
     ) {
         self.totals.count_call(finished);
+        let ending = Ending::of(event);
+        let Some(invocation) = invocation else {
+            self.finish_untraced(event, &ending);
+            return;
+        };
         invocation.count_rows(finished);
         self.on_its_subscriber(|| {
-            let ending = Ending::of(event);
             let span = &invocation.activity.span.0;
             if let Some(position) = finished.first_shortfall {
                 spans::record_shortfall(span, position, &ending, self.settings.disclosure);
             }
-            self.write_records(event, &ending, &invocation.activity);
+            self.write_records(event, &ending, invocation.activity.context());
             if let Some(ended) = finished.ended {
                 spans::record_invocation(span, ended, finished.call.duration(), invocation);
             }
         });
     }
 
-    pub(crate) fn finished(&self, event: &ExecutionEvent<'_>, activity: &ActivityTrace) {
+    pub(crate) fn finished(&self, event: &ExecutionEvent<'_>, activity: Option<&ActivityTrace>) {
+        let ending = Ending::of(event);
+        let Some(activity) = activity else {
+            self.finish_untraced(event, &ending);
+            return;
+        };
         self.on_its_subscriber(|| {
-            let ending = Ending::of(event);
             spans::record_ending(&activity.span.0, event, &ending, self.settings.disclosure);
-            self.write_records(event, &ending, activity);
+            self.write_records(event, &ending, activity.context());
         });
     }
 
-    /// The trace of an activity under `enclosing`, with the span `open` answers
-    /// where spans are on.
-    fn trace_under(&self, enclosing: &Span, open: impl FnOnce() -> Span) -> ActivityTrace {
-        let span = if self.settings.spans {
-            open()
-        } else {
-            Span::none()
-        };
-        ActivityTrace {
-            span: HeldSpan(span),
-            enclosing: HeldSpan(enclosing.clone()),
+    /// Writes what the log says of an activity without a span. Most end with
+    /// nothing to say, and those leave the current subscriber as it is.
+    fn finish_untraced(&self, event: &ExecutionEvent<'_>, ending: &Ending<'_>) {
+        let is_root = event.parent_activity_id().is_none();
+        let has_problems = || cleanup_of(event).is_some_and(|it| it.problems().next().is_some());
+        if is_root || ending.failure.is_some() || has_problems() {
+            self.on_its_subscriber(|| self.write_records(event, ending, &self.caller.0));
         }
     }
 
-    /// Writes what the log says of `event`, which finishes with `ending` under
-    /// `activity`.
-    fn write_records(
+    /// The trace of an activity under `parent`, with the span `open` answers for
+    /// what encloses it, or `None` where spans are off.
+    fn trace_under(
         &self,
-        event: &ExecutionEvent<'_>,
-        ending: &Ending<'_>,
-        activity: &ActivityTrace,
-    ) {
+        parent: Option<&ActivityTrace>,
+        open: impl FnOnce(&Span) -> Span,
+    ) -> Option<ActivityTrace> {
+        let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
+        self.settings.spans.then(|| {
+            self.on_its_subscriber(|| ActivityTrace {
+                span: HeldSpan(open(enclosing)),
+                enclosing: HeldSpan(enclosing.clone()),
+            })
+        })
+    }
+
+    /// Writes under `context` what the log says of `event`, which finishes with
+    /// `ending`.
+    fn write_records(&self, event: &ExecutionEvent<'_>, ending: &Ending<'_>, context: &Span) {
         let settings = &self.settings;
         if settings.logs {
-            let context = activity.context();
             if event.parent_activity_id().is_none() {
                 logs::write_summary(settings, context, event, ending, &self.totals);
             } else if let Some(failure) = &ending.failure {

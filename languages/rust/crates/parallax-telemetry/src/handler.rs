@@ -69,7 +69,7 @@ impl RootHandler {
             let parent = parent.and_then(|parent| parent.trace.as_ref());
             self.trace
                 .as_mut()
-                .map(|trace| trace.started(event, parent))
+                .and_then(|trace| trace.started(event, parent))
         };
         self.open.push(OpenActivity {
             id: event.activity_id(),
@@ -102,7 +102,7 @@ impl RootHandler {
                 #[cfg(feature = "tracing")]
                 self.trace
                     .as_ref()
-                    .map(|trace| trace.invocation_started(event, call, parent.trace.as_ref())),
+                    .and_then(|trace| trace.invocation_started(event, call, parent.trace.as_ref())),
             ));
         }
         Some(())
@@ -123,8 +123,8 @@ impl RootHandler {
             measurements.call_finished(invocation.kind, &finished);
         }
         #[cfg(feature = "tracing")]
-        if let Some((root, trace)) = self.trace.as_mut().zip(invocation.trace.as_mut()) {
-            root.call_finished(event, &finished, trace);
+        if let Some(root) = &mut self.trace {
+            root.call_finished(event, &finished, invocation.trace.as_mut());
         }
         if finished.ended.is_some() {
             parent.invocation = None;
@@ -136,12 +136,9 @@ impl RootHandler {
         #[cfg(feature = "metrics")]
         self.measure_connection(event);
         #[cfg(feature = "tracing")]
-        {
+        if let Some(root) = &self.trace {
             let activity = entry(&mut self.open, Some(event.activity_id()));
-            let activity = activity.and_then(|activity| activity.trace.as_ref());
-            if let Some((root, activity)) = self.trace.as_ref().zip(activity) {
-                root.finished(event, activity);
-            }
+            root.finished(event, activity.and_then(|activity| activity.trace.as_ref()));
         }
         self.open
             .retain(|activity| activity.id != event.activity_id());
