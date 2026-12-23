@@ -621,7 +621,7 @@ pub(crate) async fn replay(
                         .iter()
                         .flatten()
                         .map(|(_, step)| step.statements.len())
-                        .sum(),
+                        .sum::<usize>(),
                 ),
             ),
         ],
