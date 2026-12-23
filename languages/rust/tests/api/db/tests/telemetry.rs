@@ -165,7 +165,9 @@ async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
         .unwrap()
         .using_database_login();
     let gauge = |name: &str, purpose: &str| {
-        metrics.values(&format!("{name}{{route=writer,purpose={purpose}}}"))
+        metrics.values(&format!(
+            "{name}{{parallax.database=default,parallax.route=writer,parallax.pool_purpose={purpose}}}"
+        ))
     };
     let managed = "parallax.connection_pool.managed";
     let idle = "parallax.connection_pool.idle";
@@ -279,7 +281,7 @@ async fn each_span_holds_what_its_activity_states() {
         assert_eq!(second.fields[told], first.fields[of_first]);
     }
     let facts = [
-        "parallax.kind",
+        "parallax.call_kind",
         "parallax.returned_rows",
         "parallax.affected_rows",
     ];
@@ -334,9 +336,10 @@ async fn a_success_is_one_record_that_sums_the_root() {
         "the two writes are one invocation, whose duration is counted once"
     );
     for (kind, statements) in [("read", 1), ("write", 2)] {
-        let calls = format!("parallax.database_calls{{kind={kind},outcome=completed}}");
+        let of_kind = format!("parallax.database=default,parallax.call_kind={kind}");
+        let calls = format!("parallax.database_calls{{{of_kind},parallax.outcome=completed}}");
         assert_eq!(metrics.values(&calls), vec![1.0; statements]);
-        let timed = format!("db.client.operation.duration{{kind={kind}}}");
+        let timed = format!("db.client.operation.duration{{{of_kind}}}");
         assert_eq!(metrics.values(&timed).len(), 1);
     }
 }
@@ -478,9 +481,11 @@ async fn a_connection_is_measured_as_it_is_waited_for_and_held() {
     let _recorder = metrics.install();
     db.find(Wallet::all()).await.unwrap();
     let waited = "db.client.connection.wait_time\
-        {route=writer,purpose=application,outcome=acquired}";
+        {parallax.database=default,parallax.route=writer,parallax.pool_purpose=application,\
+        parallax.outcome=acquired}";
     assert_eq!(metrics.values(waited).len(), 1);
-    let held = "db.client.connection.use_time{route=writer,purpose=application}";
+    let held = "db.client.connection.use_time\
+        {parallax.database=default,parallax.route=writer,parallax.pool_purpose=application}";
     assert_eq!(metrics.values(held).len(), 1);
 
     let units = metrics.units();

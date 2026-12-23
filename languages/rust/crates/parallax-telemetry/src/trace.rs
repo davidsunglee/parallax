@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use parallax::{AcquisitionOutcome, ExecutionEvent, ReleaseOutcome};
@@ -9,9 +10,12 @@ use crate::ending::Ending;
 use crate::handler::FinishedCall;
 use crate::{logs, spans};
 
-/// Which of the `tracing` signals to give, and what the text in them may say.
+/// Which of the `tracing` signals to give, of which Database, and what the text
+/// in them may say.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
+    /// What the application calls the Database.
+    pub(crate) database: Arc<str>,
     pub(crate) logs: bool,
     pub(crate) spans: bool,
     pub(crate) disclosure: Disclosure,
@@ -21,19 +25,6 @@ pub(crate) struct Settings {
 pub(crate) struct Disclosure {
     pub(crate) statement_text: bool,
     pub(crate) failure_text: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            logs: true,
-            spans: true,
-            disclosure: Disclosure {
-                statement_text: true,
-                failure_text: false,
-            },
-        }
-    }
 }
 
 impl Settings {
@@ -167,7 +158,9 @@ impl RootTrace {
     ) -> ActivityTrace {
         self.totals.count_started(event);
         let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
-        self.on_its_subscriber(|| self.trace_under(enclosing, || spans::open(event, enclosing)))
+        self.on_its_subscriber(|| {
+            self.trace_under(enclosing, || spans::open(&self.settings, event, enclosing))
+        })
     }
 
     /// Opens and closes the call's span here, so that none is held for the
@@ -182,7 +175,7 @@ impl RootTrace {
         let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
         self.on_its_subscriber(|| {
             let call = self.trace_under(enclosing, || {
-                spans::open_call(event, finished, enclosing, self.settings.disclosure)
+                spans::open_call(&self.settings, event, finished, enclosing)
             });
             self.write_ending(event, &call);
         });
@@ -208,20 +201,20 @@ impl RootTrace {
 
     fn write_ending(&self, event: &ExecutionEvent<'_>, activity: &ActivityTrace) {
         let ending = Ending::of(event);
-        let disclosure = self.settings.disclosure;
-        spans::record_ending(&activity.span.0, event, &ending, disclosure);
-        if self.settings.logs {
+        let settings = &self.settings;
+        spans::record_ending(&activity.span.0, event, &ending, settings.disclosure);
+        if settings.logs {
             let context = activity.context();
             if event.parent_activity_id().is_none() {
-                logs::write_summary(context, event, &ending, &self.totals, disclosure);
+                logs::write_summary(settings, context, event, &ending, &self.totals);
             } else if let Some(failure) = &ending.failure {
-                logs::write_failure(context, event, &ending, failure, disclosure);
+                logs::write_failure(settings, context, event, &ending, failure);
             }
             for code in cleanup_of(event)
                 .into_iter()
                 .flat_map(ReleaseOutcome::problems)
             {
-                logs::write_cleanup(context, event, code);
+                logs::write_cleanup(settings, context, event, code);
             }
         }
     }

@@ -23,6 +23,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_telemetry::Telemetry
 pub struct parallax_telemetry::TelemetryBuilder
 impl parallax_telemetry::TelemetryBuilder
 pub fn parallax_telemetry::TelemetryBuilder::build(self) -> parallax_telemetry::Telemetry
+pub fn parallax_telemetry::TelemetryBuilder::database(self, &str) -> Self
 pub fn parallax_telemetry::TelemetryBuilder::failure_text(self, bool) -> Self
 pub fn parallax_telemetry::TelemetryBuilder::logs(self, bool) -> Self
 pub fn parallax_telemetry::TelemetryBuilder::metrics(self, bool) -> Self

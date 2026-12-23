@@ -13,10 +13,10 @@ use observed_reads::{
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, BoxError, Error, ExecutionEvent,
     LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMeasurements, PoolMetricsSource,
-    PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution, Route,
-    RouteReadiness, Runtime, StandaloneRead, StatementOutcome, TxnOptions,
+    PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, ResourceReport, RetryPolicy,
+    RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome, TxnOptions,
 };
-use parallax_telemetry::{RESOURCES_TARGET, Telemetry};
+use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
 use parallax_telemetry_capture::{CapturedSpan, MetricsCapture, TraceCapture, fields};
 use scripted_port::{
     Answer, SUSPECT, ScriptedPort, database_failure, database_failure_saying, dropped_after, run,
@@ -384,6 +384,47 @@ fn a_release_no_longer_awaited_is_no_problem_until_it_meets_one() {
     assert_eq!(told, [(None, SUSPECT.to_string())]);
 }
 
+#[test]
+fn every_signal_names_its_database_which_is_default_until_named() {
+    let named = || Telemetry::builder().database("orders").build();
+    for (telemetry, name) in [(Telemetry::new(), "default"), (named(), "orders")] {
+        let metrics = MetricsCapture::default();
+        let _recorder = metrics.install();
+        let port = ScriptedPort::answering([
+            Answer::Proceed,
+            Answer::Proceed,
+            sqlstate("40P01"),
+            Answer::Proceed,
+        ])
+        .releasing([Some(suspect())]);
+        let capture = TraceCapture::default();
+        let _installed = capture.install();
+        telemetry.report_resource(&ResourceReport::Readiness {
+            route: Route::Reader,
+            readiness: RouteReadiness::Pending,
+        });
+        let runtime = runtime(&port, vec![Box::new(telemetry)]);
+        run(writing(&runtime, 1, 0)).unwrap_err();
+
+        let targets = capture.records().into_iter().map(|record| record.target);
+        let targets: Vec<_> = targets.collect();
+        assert_eq!(targets[0], RESOURCES_TARGET, "the reader's readiness");
+        assert!(targets[1..].contains(&RESOURCES_TARGET), "{targets:?}");
+        assert!(targets.contains(&LIFECYCLE_TARGET), "{targets:?}");
+        let spans = capture.spans().into_iter().map(|span| span.fields);
+        let records = capture.records().into_iter().map(|record| record.fields);
+        for held in spans.chain(records) {
+            assert_eq!(held["parallax.database"], name, "{held:?}");
+        }
+        let label = format!("{{parallax.database={name},");
+        let recorded = metrics.names();
+        assert_eq!(recorded.len(), 4, "{recorded:?}");
+        for metric in recorded {
+            assert!(metric.contains(&label), "{metric}");
+        }
+    }
+}
+
 /// A provider that adds up the bytes `Telemetry` holds on to as it handles
 /// each event of a Database Call.
 struct Weighing {
@@ -526,11 +567,16 @@ fn measured(
 
 fn idle(metrics: &MetricsCapture) -> [Vec<f64>; 3] {
     [
-        "{route=writer,purpose=application}",
-        "{route=reader,purpose=application}",
-        "{route=writer,purpose=reservation}",
+        labels("default", "writer", "application"),
+        labels("default", "reader", "application"),
+        labels("default", "writer", "reservation"),
     ]
-    .map(|pool| metrics.values(&format!("parallax.connection_pool.idle{pool}")))
+    .map(|pool| metrics.values(&format!("parallax.connection_pool.idle{{{pool}}}")))
+}
+
+/// The labels every metric of a pool of `database` has.
+fn labels(database: &str, route: &str, purpose: &str) -> String {
+    format!("parallax.database={database},parallax.route={route},parallax.pool_purpose={purpose}")
 }
 
 #[test]
@@ -547,7 +593,8 @@ fn a_connection_s_events_refresh_the_gauges_of_the_pool_it_came_from() {
         ("db.client.connection.pending_requests", 2.0),
     ];
     for (gauge, value) in gauges {
-        let name = format!("{gauge}{{route=writer,purpose=application}}");
+        let pool = labels("default", "writer", "application");
+        let name = format!("{gauge}{{{pool}}}");
         assert_eq!(metrics.values(&name), [value; 2], "{name}");
     }
 
@@ -559,15 +606,44 @@ fn a_connection_s_events_refresh_the_gauges_of_the_pool_it_came_from() {
 }
 
 #[test]
+fn two_databases_in_one_process_report_pools_of_their_own() {
+    let metrics = MetricsCapture::default();
+    let _recorder = metrics.install();
+    let databases = ["orders", "ledger"];
+    let _observations = databases.map(|name| {
+        let telemetry = Telemetry::builder().database(name).build();
+        let pool = CountingPool {
+            route: Route::Writer,
+            purpose: PoolPurpose::Application,
+            samples: Mutex::new(0),
+        };
+        let observation = telemetry.observe_pool(Arc::new(pool)).unwrap();
+        let port = ScriptedPort::answering([answering([&[&[1]]])]);
+        run(read_orders(&runtime(&port, vec![Box::new(telemetry)]))).unwrap();
+        observation
+    });
+    for name in databases {
+        let pool = labels(name, "writer", "application");
+        let idle = metrics.values(&format!("parallax.connection_pool.idle{{{pool}}}"));
+        assert_eq!(idle, [1.0, 2.0], "{name}");
+        let held = metrics.values(&format!("db.client.connection.use_time{{{pool}}}"));
+        assert_eq!(held.len(), 1, "{name}");
+    }
+}
+
+#[test]
 fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
     let port = ScriptedPort::answering([Answer::Never]);
     let metrics = measured(&port, None, async |runtime| {
         dropped_after(1, read_orders(runtime));
     });
     assert_eq!(idle(&metrics), [vec![1.0], vec![1.0], vec![]]);
-    let waited = "db.client.connection.wait_time\
-        {route=unknown,purpose=application,outcome=preparation-failed}";
-    assert_eq!(metrics.values(waited).len(), 1);
+    let waited = format!(
+        "db.client.connection.wait_time\
+        {{{},parallax.outcome=failed,parallax.acquisition_reason=preparation-failed}}",
+        labels("default", "unknown", "application")
+    );
+    assert_eq!(metrics.values(&waited).len(), 1);
 }
 
 #[test]
@@ -578,9 +654,13 @@ fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
             .await
             .unwrap_err();
     });
-    let failed = metrics.values("parallax.database_calls{kind=read,outcome=failed}");
+    let failed = metrics.values(
+        "parallax.database_calls\
+        {parallax.database=default,parallax.call_kind=read,parallax.outcome=failed}",
+    );
     assert_eq!(failed, [1.0; 2]);
-    let timed = metrics.values("db.client.operation.duration{kind=read}");
+    let timed = metrics
+        .values("db.client.operation.duration{parallax.database=default,parallax.call_kind=read}");
     assert_eq!(
         timed.len(),
         2,

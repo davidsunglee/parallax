@@ -9,7 +9,7 @@ use parallax::{
 };
 
 #[cfg(feature = "metrics")]
-use crate::measurements::{self, Measurements, PoolKey};
+use crate::measurements::{Measurements, PoolKey};
 #[cfg(feature = "tracing")]
 use crate::trace::{ActivityTrace, RootTrace};
 
@@ -106,8 +106,8 @@ impl RootHandler {
             root.call_finished(event, &finished, parent);
         }
         #[cfg(feature = "metrics")]
-        if self.measurements.is_some() {
-            measurements::call_finished(&finished);
+        if let Some(measurements) = &self.measurements {
+            measurements.call_finished(&finished);
         }
     }
 
