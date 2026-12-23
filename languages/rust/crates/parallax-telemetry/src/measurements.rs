@@ -5,11 +5,12 @@ use metrics::{
     describe_counter, describe_gauge, describe_histogram, histogram, labels, with_recorder,
 };
 use parallax::{
-    AcquisitionFinished, AcquisitionOutcome, ExecutionEvent, PoolMeasurements, PoolMetricsSource,
-    PoolObservation, PoolPurpose, PoolSample, ReadPurpose, ReleaseFinished, Route,
+    AcquisitionFinished, AcquisitionOutcome, DatabaseCallKind, ExecutionEvent, PoolMeasurements,
+    PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadPurpose, ReleaseFinished,
+    Route,
 };
 
-use crate::handler::{FinishedCall, call_outcome};
+use crate::invocation::{FinishedCall, call_outcome};
 
 const DATABASE_CALLS: &str = "parallax.database_calls";
 const INVOCATION_DURATION: &str = "parallax.database_invocation.duration";
@@ -228,10 +229,9 @@ impl Measurements {
         histogram_of(&self.pool(pool).use_time).record(release.hold_duration());
     }
 
-    /// Counts a Database Call, and times its invocation with the first of its
-    /// calls.
-    pub(crate) fn call_finished(&self, finished: &FinishedCall<'_>) {
-        let kind = finished.kind.name();
+    /// Counts a Database Call, and times its invocation where it is the last one.
+    pub(crate) fn call_finished(&self, kind: DatabaseCallKind, finished: &FinishedCall<'_>) {
+        let kind = kind.name();
         counter!(
             DATABASE_CALLS,
             "parallax.database" => self.database.clone(),
@@ -239,11 +239,12 @@ impl Measurements {
             "parallax.outcome" => call_outcome(finished.call.outcome())
         )
         .increment(1);
-        if finished.times_invocation {
+        if let Some(invocation) = finished.ended {
             histogram!(
                 INVOCATION_DURATION,
                 "parallax.database" => self.database.clone(),
-                "parallax.call_kind" => kind
+                "parallax.call_kind" => kind,
+                "parallax.outcome" => invocation.outcome
             )
             .record(finished.call.duration());
         }

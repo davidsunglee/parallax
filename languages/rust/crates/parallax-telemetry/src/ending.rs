@@ -4,7 +4,7 @@ use parallax::{
     StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
 };
 
-use crate::handler::call_outcome;
+use crate::invocation::call_outcome;
 
 /// How an activity ended, as its span and its log record both tell it.
 #[derive(Clone, Copy)]

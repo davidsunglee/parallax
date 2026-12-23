@@ -1,13 +1,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use parallax::{AcquisitionOutcome, ExecutionEvent, ReleaseOutcome};
+use parallax::{
+    AcquisitionOutcome, DatabaseCallStarted, EntityIdentity, ExecutionEvent, ReleaseOutcome,
+};
 use tracing::Span;
 use tracing::dispatcher::{Dispatch, get_default, with_default};
 use tracing::subscriber::NoSubscriber;
 
 use crate::ending::Ending;
-use crate::handler::FinishedCall;
+use crate::invocation::FinishedCall;
+use crate::query_text::QueryText;
 use crate::{logs, spans};
 
 /// Which of the `tracing` signals to give, of which Database, and what the text
@@ -86,6 +89,36 @@ impl ActivityTrace {
     }
 }
 
+/// The span of an open invocation, and what its calls so far leave to say on it.
+pub(crate) struct InvocationTrace {
+    activity: ActivityTrace,
+    /// The entity every call named, or `None` once two differed.
+    pub(crate) target: Option<EntityIdentity>,
+    /// `None` where statements are not shown.
+    pub(crate) text: Option<QueryText>,
+    pub(crate) returned_rows: Option<u64>,
+    pub(crate) affected_rows: Option<u64>,
+}
+
+impl InvocationTrace {
+    pub(crate) fn another_started(&mut self, call: &DatabaseCallStarted<'_>) {
+        if self.target.as_ref() != Some(call.target()) {
+            self.target = None;
+        }
+        if let Some(text) = &mut self.text {
+            text.add(call.statement().sql());
+        }
+    }
+
+    fn count_rows(&mut self, finished: &FinishedCall<'_>) {
+        let more = |rows: Option<u64>, of_call: Option<u64>| {
+            of_call.map_or(rows, |of_call| Some(rows.unwrap_or(0) + of_call))
+        };
+        self.returned_rows = more(self.returned_rows, finished.returned_rows());
+        self.affected_rows = more(self.affected_rows, finished.affected_rows());
+    }
+}
+
 /// What one root did, which its summary states.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Totals {
@@ -112,7 +145,7 @@ impl Totals {
 
     fn count_call(&mut self, finished: &FinishedCall<'_>) {
         self.database_calls += 1;
-        if finished.times_invocation {
+        if finished.ended.is_some() {
             self.database_duration_ns += nanoseconds(finished.call.duration());
         }
         self.returned_rows += finished.returned_rows().unwrap_or(0);
@@ -163,26 +196,58 @@ impl RootTrace {
         })
     }
 
-    /// Opens and closes the call's span here, so that none is held for the
-    /// calls of an invocation still to finish.
+    /// The trace of the invocation `call` is the first of.
+    pub(crate) fn invocation_started(
+        &self,
+        event: &ExecutionEvent<'_>,
+        call: &DatabaseCallStarted<'_>,
+        parent: Option<&ActivityTrace>,
+    ) -> InvocationTrace {
+        let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
+        let settings = &self.settings;
+        InvocationTrace {
+            activity: self.on_its_subscriber(|| {
+                self.trace_under(enclosing, || {
+                    spans::open_invocation(settings, event, call.kind(), enclosing)
+                })
+            }),
+            target: Some(call.target().clone()),
+            text: settings
+                .disclosure
+                .statement_text
+                .then(|| QueryText::of(call.statement().sql())),
+            returned_rows: None,
+            affected_rows: None,
+        }
+    }
+
     pub(crate) fn call_finished(
         &mut self,
         event: &ExecutionEvent<'_>,
         finished: &FinishedCall<'_>,
-        parent: Option<&ActivityTrace>,
+        invocation: &mut InvocationTrace,
     ) {
         self.totals.count_call(finished);
-        let enclosing = parent.map_or(&self.caller.0, ActivityTrace::context);
+        invocation.count_rows(finished);
         self.on_its_subscriber(|| {
-            let call = self.trace_under(enclosing, || {
-                spans::open_call(&self.settings, event, finished, enclosing)
-            });
-            self.write_ending(event, &call);
+            let ending = Ending::of(event);
+            let span = &invocation.activity.span.0;
+            if let Some(position) = finished.first_shortfall {
+                spans::record_shortfall(span, position, &ending, self.settings.disclosure);
+            }
+            self.write_records(event, &ending, &invocation.activity);
+            if let Some(ended) = finished.ended {
+                spans::record_invocation(span, ended, finished.call.duration(), invocation);
+            }
         });
     }
 
     pub(crate) fn finished(&self, event: &ExecutionEvent<'_>, activity: &ActivityTrace) {
-        self.on_its_subscriber(|| self.write_ending(event, activity));
+        self.on_its_subscriber(|| {
+            let ending = Ending::of(event);
+            spans::record_ending(&activity.span.0, event, &ending, self.settings.disclosure);
+            self.write_records(event, &ending, activity);
+        });
     }
 
     /// The trace of an activity under `enclosing`, with the span `open` answers
@@ -199,16 +264,21 @@ impl RootTrace {
         }
     }
 
-    fn write_ending(&self, event: &ExecutionEvent<'_>, activity: &ActivityTrace) {
-        let ending = Ending::of(event);
+    /// Writes what the log says of `event`, which finishes with `ending` under
+    /// `activity`.
+    fn write_records(
+        &self,
+        event: &ExecutionEvent<'_>,
+        ending: &Ending<'_>,
+        activity: &ActivityTrace,
+    ) {
         let settings = &self.settings;
-        spans::record_ending(&activity.span.0, event, &ending, settings.disclosure);
         if settings.logs {
             let context = activity.context();
             if event.parent_activity_id().is_none() {
-                logs::write_summary(settings, context, event, &ending, &self.totals);
+                logs::write_summary(settings, context, event, ending, &self.totals);
             } else if let Some(failure) = &ending.failure {
-                logs::write_failure(settings, context, event, &ending, failure);
+                logs::write_failure(settings, context, event, ending, failure);
             }
             for code in cleanup_of(event)
                 .into_iter()

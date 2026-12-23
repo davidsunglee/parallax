@@ -9,10 +9,14 @@
 mod ending;
 #[cfg(any(feature = "metrics", feature = "tracing"))]
 mod handler;
+#[cfg(any(feature = "metrics", feature = "tracing"))]
+mod invocation;
 #[cfg(feature = "tracing")]
 mod logs;
 #[cfg(feature = "metrics")]
 mod measurements;
+#[cfg(feature = "tracing")]
+mod query_text;
 #[cfg(feature = "tracing")]
 mod spans;
 #[cfg(feature = "tracing")]
@@ -187,7 +191,7 @@ impl TelemetryBuilder {
         self
     }
 
-    /// Whether the span of a Database Call holds its SQL, `true` unless set. A
+    /// Whether the span of an invocation holds its SQL, `true` unless set. A
     /// value stands in it as a placeholder, and its names are those of the
     /// schema.
     #[cfg(feature = "tracing")]
