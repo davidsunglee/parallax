@@ -127,6 +127,11 @@ named `replication`, which is what that scheduling selects.
   serde_json without the feature carries
   `#[cfg(not(feature = "arbitrary-precision"))]`. Like any focused selector it
   is in no aggregate, so CI runs it in a job of its own.
+- `just rust-test-log-bridge` runs the telemetry tests that need the `log`
+  feature of `parallax-telemetry`, and the others of the same packages beside
+  them, through those packages' `log-bridge` feature. Every other test builds
+  without it, as an application does by default. It needs Docker, and CI runs it
+  in a job of its own too.
 - `just rust-check-coverage` grades changed lines and the production line
   floor from both reports, so run it after both classes on the same tree.
   Stage every new source, ignored or not, before any of them: diff-cover's

@@ -1,5 +1,6 @@
 //! What `Telemetry` tells a `log` logger in a process that has set no `tracing`
 //! subscriber.
+#![cfg(feature = "log-bridge")]
 
 mod common;
 

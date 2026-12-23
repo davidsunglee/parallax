@@ -1,5 +1,6 @@
 //! What `Telemetry` tells a `log` logger of what a scripted port alone meets, in
 //! a process that has set no `tracing` subscriber.
+#![cfg(feature = "log-bridge")]
 
 mod observed_reads;
 mod scripted_port;
