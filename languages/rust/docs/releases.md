@@ -36,6 +36,6 @@ records, spans and metrics, on the application's own `tracing` subscriber and `m
 recorder. Add `Telemetry::new()` with `.add_lifecycle_provider(..)`. By default the span of
 a database call holds its SQL with placeholders, and the text of failures is left out.
 Every signal names its `Database`, and an application with several names each with
-`Telemetry::builder().database(..)`.
+`Telemetry::builder().database(..)`. Every metric is named `parallax.*`.
 [Logs, spans and metrics](../spec/execution-lifecycle.md#logs-spans-and-metrics) says what
 each signal holds and how to switch it off.

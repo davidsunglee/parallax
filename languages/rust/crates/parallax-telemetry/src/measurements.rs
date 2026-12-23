@@ -12,9 +12,9 @@ use parallax::{
 use crate::handler::{FinishedCall, call_outcome};
 
 const DATABASE_CALLS: &str = "parallax.database_calls";
-const INVOCATION_DURATION: &str = "db.client.operation.duration";
-const WAIT_TIME: &str = "db.client.connection.wait_time";
-const USE_TIME: &str = "db.client.connection.use_time";
+const INVOCATION_DURATION: &str = "parallax.database_invocation.duration";
+const WAIT_TIME: &str = "parallax.connection_pool.wait_time";
+const USE_TIME: &str = "parallax.connection_pool.use_time";
 
 struct PoolGauge {
     name: &'static str,
@@ -29,7 +29,7 @@ const POOL_GAUGES: [PoolGauge; 5] = [
         reads: |pool| pool.min_size,
     },
     PoolGauge {
-        name: "db.client.connection.max",
+        name: "parallax.connection_pool.max_size",
         meaning: "Connections the pool is configured to hold at most",
         reads: |pool| pool.max_size,
     },
@@ -44,7 +44,7 @@ const POOL_GAUGES: [PoolGauge; 5] = [
         reads: |pool| pool.idle,
     },
     PoolGauge {
-        name: "db.client.connection.pending_requests",
+        name: "parallax.connection_pool.waiting",
         meaning: "Callers waiting for a connection",
         reads: |pool| pool.waiting,
     },

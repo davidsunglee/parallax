@@ -312,24 +312,22 @@ Records of a [resource report](#resource-reports) have the target
 `WARN`, save that of a verified reader, which is `INFO`. A problem a Release or a
 failed Acquisition carries is one too, under that activity's span.
 
-**Metrics** use OpenTelemetry's name where it has one. None has
-`db.client.connection.pool.name`, which would repeat three labels in one:
+**Metrics** are all named `parallax.*`. None borrows a name of OpenTelemetry's, since
+none carries the attributes OpenTelemetry gives it:
 
 | Metric | Kind | Labels |
 |---|---|---|
 | `parallax.database_calls` | counter | `parallax.call_kind`, `parallax.outcome` |
-| `db.client.operation.duration` | histogram, seconds, once for each invocation | `parallax.call_kind` |
-| `db.client.connection.wait_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose`, `parallax.outcome`, and on a failure `parallax.acquisition_reason` |
-| `db.client.connection.use_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.database_invocation.duration` | histogram, seconds, once for each invocation | `parallax.call_kind` |
+| `parallax.connection_pool.wait_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose`, `parallax.outcome`, and on a failure `parallax.acquisition_reason` |
+| `parallax.connection_pool.use_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose` |
 | `parallax.connection_pool.min_size` | gauge | `parallax.route`, `parallax.pool_purpose` |
-| `db.client.connection.max` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.connection_pool.max_size` | gauge | `parallax.route`, `parallax.pool_purpose` |
 | `parallax.connection_pool.managed` | gauge | `parallax.route`, `parallax.pool_purpose` |
 | `parallax.connection_pool.idle` | gauge | `parallax.route`, `parallax.pool_purpose` |
-| `db.client.connection.pending_requests` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.connection_pool.waiting` | gauge | `parallax.route`, `parallax.pool_purpose` |
 
 - Each has the label `parallax.database` too.
-- A pool's minimum and maximum are named apart because OpenTelemetry names a maximum and
-  has no minimum of the same meaning.
 - An acquisition's `parallax.outcome` is `acquired` or `failed`, as its span's is.
 - The gauges of a pool are set as an Acquisition from it finishes and again as the
   Release does. Between those events, and once traffic stops, they stand as they
