@@ -202,12 +202,14 @@ impl AttemptActivity {
         }
     }
 
-    /// Records that rolling back after the failure failed with `failure`.
+    /// Records that rolling back after the failure failed with `failure`, where
+    /// a handler is left to be told.
     pub(crate) fn rollback_failed(&mut self, failure: &Error) {
         if let Some(ObservedAttempt {
+            activity,
             standing: Standing::Failed(failed),
-            ..
         }) = &mut self.0
+            && activity.root.is_live()
         {
             failed.rollback = Some(FailureDiagnostic::of(failure));
         }

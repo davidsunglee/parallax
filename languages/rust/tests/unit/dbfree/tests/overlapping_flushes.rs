@@ -17,7 +17,7 @@ use parallax_core::{
     Statement, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
     WriteIntent, form_model,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run, run_woken, yielded};
+use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
 
 const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
 const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
@@ -94,31 +94,6 @@ impl Txn<'_> {
             .read(self.runtime, &plan, ReadPurpose::Wire, |_, _| Ok(()))
             .await
     }
-}
-
-/// Both futures run in one task, the first polled before the second.
-async fn both<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
-    let (mut first, mut second) = (pin!(first), pin!(second));
-    let (mut left, mut right) = (None, None);
-    poll_fn(|context| {
-        if left.is_none()
-            && let Poll::Ready(output) = first.as_mut().poll(context)
-        {
-            left = Some(output);
-        }
-        if right.is_none()
-            && let Poll::Ready(output) = second.as_mut().poll(context)
-        {
-            right = Some(output);
-        }
-        if left.is_some() && right.is_some() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-    (left.unwrap(), right.unwrap())
 }
 
 /// What one poll of `future` answers, as its caller then turns elsewhere.

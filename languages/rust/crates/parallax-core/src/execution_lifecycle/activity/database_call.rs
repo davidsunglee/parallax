@@ -182,6 +182,9 @@ impl<'r> ObservedCalls<'r> {
         let mut delivery = parent.root.delivery()?;
         let first = delivery.start(statements.len());
         for ((index, statement), call) in statements.iter().enumerate().zip(first..) {
+            if !delivery.is_live() {
+                break;
+            }
             let started = |envelope| {
                 ExecutionEvent::DatabaseCallStarted(DatabaseCallStarted {
                     envelope,
@@ -215,6 +218,9 @@ impl<'r> ObservedCalls<'r> {
         let shared_timing_id = (!alone).then_some(self.first);
         let mut rendered = None;
         for ((index, statement), call) in self.statements.iter().enumerate().zip(self.first..) {
+            if !delivery.is_live() {
+                break;
+            }
             let outcome = match end(index) {
                 CallEnd::Settled(outcome) => outcome,
                 CallEnd::Failed(failure) => {

@@ -8,6 +8,7 @@ mod statement_owner;
 mod transaction;
 
 use std::sync::Arc;
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use super::diagnostic::FailureDiagnostic;
@@ -124,6 +125,16 @@ impl ObservedActivity {
 
     fn start_child<'e>(&self, event: impl FnOnce(Envelope) -> ExecutionEvent<'e>) -> Option<Self> {
         Self::start(&self.root, Some(self.id), event)
+    }
+
+    /// Ready once no handler of the root is left, for which `waker` is woken.
+    fn poll_unheard(&self, waker: &Waker) -> Poll<()> {
+        self.root
+            .delivery()
+            .map_or(Poll::Ready(()), |mut delivery| {
+                delivery.wake_unheard(self.id, waker);
+                Poll::Pending
+            })
     }
 
     fn finishing(&self) -> Option<Finishing<'_>> {

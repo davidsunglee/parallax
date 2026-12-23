@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::task::Waker;
 
 use super::diagnostic::FailureDiagnostic;
 use super::event::{Envelope, ExecutionEvent};
@@ -34,10 +35,11 @@ struct Dispatcher {
 }
 
 /// An activity started and not finished, with the last failure a child of it
-/// reported.
+/// reported and the task that waits only while a handler is left.
 struct OpenActivity {
     id: u64,
     held: Option<Attribution>,
+    waiting: Option<Waker>,
 }
 
 /// A failure an activity's child reported, which the activity names that child
@@ -110,7 +112,22 @@ impl Delivery<'_> {
         self.dispatcher.open.push(OpenActivity {
             id: activity,
             held: None,
+            waiting: None,
         });
+    }
+
+    /// Whether a handler is left, which an earlier event of this turn may have
+    /// been the last to reach.
+    pub(super) fn is_live(&self) -> bool {
+        !self.dispatcher.handlers.is_empty()
+    }
+
+    /// Has `waker` woken if the last handler is dropped while `activity` is
+    /// open.
+    pub(super) fn wake_unheard(&mut self, activity: u64, waker: &Waker) {
+        let open = self.dispatcher.open.iter_mut();
+        open.filter(|entry| entry.id == activity)
+            .for_each(|entry| entry.waiting = Some(waker.clone()));
     }
 
     /// The last failure a child of `activity`, which has finished, reported.
@@ -181,7 +198,11 @@ impl Delivery<'_> {
                 false
             });
         });
-        let live = !self.dispatcher.handlers.is_empty();
+        let live = self.is_live();
         root.live.store(live, Ordering::Release);
+        if !live {
+            let open = self.dispatcher.open.drain(..);
+            open.filter_map(|entry| entry.waiting).for_each(Waker::wake);
+        }
     }
 }

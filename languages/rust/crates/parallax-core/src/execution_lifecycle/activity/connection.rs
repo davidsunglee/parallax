@@ -273,8 +273,9 @@ fn not_awaited() -> ReleaseOutcome {
     ReleaseOutcome::unconfirmed(CleanupCode::NotAwaited.into())
 }
 
-/// A release under way, which awaiting finishes with its outcome. Dropping it
-/// first finishes it with the outcome already there, or as not awaited.
+/// A release under way, which awaiting finishes with its outcome, or leaves to
+/// the sink once no handler is left to be told of it. Dropping it first
+/// finishes it with the outcome already there, or as not awaited.
 #[must_use = "an observed release is awaited"]
 pub(crate) struct ReleaseActivity(Option<(ObservedRelease, PendingRelease)>);
 
@@ -290,11 +291,12 @@ impl Future for ReleaseActivity {
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
         if let Some((release, mut pending)) = self.0.take() {
-            let Poll::Ready(outcome) = Pin::new(&mut pending).poll(context) else {
+            if let Poll::Ready(outcome) = Pin::new(&mut pending).poll(context) {
+                release.finish(&outcome);
+            } else if release.activity.poll_unheard(context.waker()).is_pending() {
                 self.0 = Some((release, pending));
                 return Poll::Pending;
-            };
-            release.finish(&outcome);
+            }
         }
         Poll::Ready(())
     }

@@ -23,7 +23,7 @@ use parallax_core::{
     WriteIntent,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
+use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
 
 /// A root over a scripted port, and what one provider of it recorded.
 struct Observed {
@@ -1090,6 +1090,76 @@ fn a_panic_at_any_event_gives_the_connection_back_and_ends_delivery() {
             .any(|call| matches!(call, PortCall::Finish(_) | PortCall::Release));
         assert_eq!(given_back, begun, "panicking at {panicking}");
         observed.runtime.refuse_reentry().unwrap();
+    }
+}
+
+/// A recorder whose handlers fail on the event at the sequence it holds, once
+/// they recorded it.
+struct FailingAt(u64, LifecycleRecorder);
+
+impl LifecycleProvider for FailingAt {
+    fn open(&self, root: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        let sequence = self.0;
+        let recording = self.1.open(root)?;
+        Ok(recording.map(|mut recording| {
+            Box::new(move |event: &ExecutionEvent<'_>| {
+                recording.handle(event)?;
+                if event.sequence() == sequence {
+                    return Err("scripted".into());
+                }
+                Ok(())
+            }) as Box<dyn LifecycleHandler>
+        }))
+    }
+
+    fn report_resource(&self, report: &ResourceReport) {
+        self.1.report_resource(report);
+    }
+}
+
+#[test]
+fn a_reservation_s_release_under_way_as_the_last_handler_fails_is_waited_on_no_longer() {
+    let events_before_the_read = 10;
+    let events_of_the_read = [
+        "readStarted 8<2",
+        "databaseCallStarted 9<8",
+        "databaseCallFinished 9<8 readCompleted",
+        "readFinished 8<2 completed",
+    ];
+    for (sequence, received) in (events_before_the_read + 1..).zip(1..=events_of_the_read.len()) {
+        let port = ScriptedPort::answering([
+            Answer::Proceed,
+            Answer::Proceed,
+            Answer::Proceed,
+            reserved(1),
+            one_order(),
+        ])
+        .releasing([None]);
+        let recorder = LifecycleRecorder::default();
+        let failing = FailingAt(sequence, recorder.clone());
+        let observed = Observed {
+            runtime: runtime(&port, vec![Box::new(failing)]),
+            port,
+            recorder,
+        };
+        run_woken(observed.writing(0, async |txn| {
+            let reading = async {
+                while !txn.observed.port.has_running_release() {
+                    yielded().await;
+                }
+                txn.read().await
+            };
+            let (key, read) = both(txn.next_ticket(), reading).await;
+            assert_eq!(key?, Value::Int64(1));
+            read
+        }))
+        .unwrap();
+        let transcript = observed.recorder.transcript();
+        assert_eq!(transcript[9], "releaseStarted 7<4");
+        assert_eq!(transcript[10..], events_of_the_read[..received]);
+        assert_eq!(observed.recorder.resource_reports(), []);
+        observed.port.settle(suspect());
+        assert_eq!(observed.recorder.resource_reports(), [SUSPECT]);
     }
 }
 
