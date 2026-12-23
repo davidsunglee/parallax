@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use common::{
-    AppError, Reading, TestDatabase, Wallet, adapter, app_failure, binding, database, drained,
-    drained_checked, eventually, failure, model,
+    AppError, Order, OrderFields, Reading, TestDatabase, Wallet, adapter, app_failure, binding,
+    database, drained, drained_checked, eventually, failure, model, order_database, order_model,
 };
 use futures_util::StreamExt as _;
 use parallax::prelude::*;
@@ -661,16 +661,124 @@ async fn a_stream_refused_before_its_first_page_is_no_root() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stream_never_asked_for_more_than_its_last_root_is_closed_early() {
+async fn a_page_reports_a_statement_for_its_roots_and_one_for_what_they_include() {
+    let database = order_database().await;
+    let recorder = LifecycleRecorder::default();
+    let db = Database::connect(adapter(&database), order_model(), binding())
+        .add_lifecycle_provider(recorder.clone())
+        .await
+        .unwrap()
+        .using_database_login();
+    let mut orders = db
+        .stream(Order::filter(|o| o.id.le(4)).include(OrderFields::items))
+        .page_size(3);
+    let (delivered, ended) = drained(&mut orders).await;
+    assert_eq!((delivered.len(), ended.is_none()), (4, true));
+    let page = |batch: u64| {
+        let [acquisition, roots, included, release] = [1, 2, 3, 4].map(|after| batch + after);
+        [
+            format!("streamBatchStarted {batch}<1"),
+            format!("acquisitionStarted {acquisition}<{batch}"),
+            format!("acquisitionFinished {acquisition}<{batch} acquired"),
+            format!("databaseCallStarted {roots}<{batch}"),
+            format!("databaseCallFinished {roots}<{batch} readCompleted"),
+            format!("databaseCallStarted {included}<{batch}"),
+            format!("databaseCallFinished {included}<{batch} readCompleted"),
+            format!("releaseStarted {release}<{batch}"),
+            format!("releaseFinished {release}<{batch}"),
+            format!("streamBatchFinished {batch}<1 completed"),
+        ]
+    };
+    let transcript = recorder.transcript();
+    assert_eq!(transcript[1..11], page(2));
+    assert_eq!(transcript[11..21], page(7));
+    assert_eq!(transcript[21..], ["streamFinished 1 exhausted"]);
+    let events = recorder.events();
+    assert_eq!(events[2].field("policy"), Some("WriterOnly"));
+    let returned: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.field("returnedRows"))
+        .collect();
+    assert_eq!(returned, ["4", "4", "1", "0"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_with_no_root_is_a_completed_batch() {
     let database = database().await;
     let (recorder, db) = recorded(&database).await;
-    let mut wallets = db.stream(Wallet::all());
-    for _ in 0..2 {
-        assert!(wallets.try_next().await.unwrap().is_some());
+    let (delivered, ended) = drained(&mut db.stream(Wallet::filter(|w| w.id.eq(9)))).await;
+    assert_eq!((delivered.len(), ended.is_none()), (0, true));
+    let transcript = recorder.transcript();
+    assert_eq!(transcript[1..9], streamed_page(2));
+    assert_eq!(transcript[9..], ["streamFinished 1 exhausted"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_let_go_after_a_root_is_closed_early_whether_or_not_a_page_is_left() {
+    let database = database().await;
+    for (page_size, taken) in [(1, 1), (2, 2)] {
+        let (recorder, db) = recorded(&database).await;
+        let mut wallets = db.stream(Wallet::all()).page_size(page_size);
+        for _ in 0..taken {
+            assert!(wallets.try_next().await.unwrap().is_some());
+        }
+        assert_eq!(recorder.transcript()[1..], streamed_page(2));
+        drop(wallets);
+        assert_eq!(recorder.transcript()[9..], ["streamFinished 1 closedEarly"]);
     }
-    assert_eq!(recorder.transcript()[1..], streamed_page(2));
-    drop(wallets);
-    assert_eq!(last(&recorder).to_string(), "streamFinished 1 closedEarly");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_page_of_a_transaction_s_stream_follows_a_flush_beside_the_stream() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        let grace = tx.find(Wallet::filter(|w| w.id.eq(2))).one().await?;
+        let mut wallets = tx.stream(Wallet::all()).page_size(1);
+        for wallet in [ada, grace] {
+            tx.amend(wallet.edit(|w| w.balance.set(7))).await?;
+            assert_eq!(wallets.try_next().await?.unwrap().balance, 7);
+        }
+        assert!(wallets.try_next().await?.is_none());
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let flushed_page = |flush: u64| {
+        let [write, batch, read] = [1, 2, 3].map(|after| flush + after);
+        [
+            format!("flushStarted {flush}<2"),
+            format!("databaseCallStarted {write}<{flush}"),
+            format!("databaseCallFinished {write}<{flush} writeCompleted"),
+            format!("flushFinished {flush}<2 completed"),
+            format!("streamBatchStarted {batch}<8"),
+            format!("databaseCallStarted {read}<{batch}"),
+            format!("databaseCallFinished {read}<{batch} readCompleted"),
+            format!("streamBatchFinished {batch}<8 completed"),
+        ]
+    };
+    let transcript = recorder.transcript();
+    assert_eq!(transcript[..4], BEGUN);
+    assert_eq!(transcript[12], "streamStarted 8<2");
+    assert_eq!(transcript[13..21], flushed_page(9));
+    assert_eq!(transcript[21..29], flushed_page(13));
+    assert_eq!(
+        transcript[29..],
+        [
+            "streamFinished 8<2 exhausted",
+            "releaseStarted 17<2",
+            "releaseFinished 17<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    let started = &recorder.events()[12];
+    assert_eq!(
+        ["target", "purpose", "batchSize", "edition"].map(|name| started.field(name)),
+        [Some("Wallet"), Some("typed"), Some("1"), None]
+    );
+    assert_eq!(recorder.roots().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

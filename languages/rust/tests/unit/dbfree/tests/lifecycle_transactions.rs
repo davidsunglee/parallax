@@ -12,15 +12,15 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use observed_reads::{ACCOUNT, TICKET, answering, drained, held, orders, page_of, runtime};
+use observed_reads::{ACCOUNT, TICKET, answering, drained, held, orders, runtime};
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AuthoredPayload, BoxError, CleanupCode,
     CleanupOccasion, Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel,
     KeySequence, LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError,
     ReadPlan, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
-    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, StreamAfterPage,
-    StreamRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value, Version,
-    WireInputs, WriteEvidence, WriteIntent,
+    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, StreamRead,
+    TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs,
+    WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
@@ -1168,65 +1168,6 @@ fn a_reservation_s_release_under_way_as_the_last_handler_fails_is_waited_on_no_l
         observed.port.settle(suspect());
         assert_eq!(observed.recorder.resource_reports(), [SUSPECT]);
     }
-}
-
-#[test]
-fn each_page_of_a_transaction_s_stream_follows_a_flush_beside_the_stream() {
-    let observed = Observed::answering([
-        Answer::Proceed,
-        Answer::Proceed,
-        Answer::Count(1),
-        page_of(&[1, 2]),
-        Answer::Count(1),
-        page_of(&[2]),
-    ]);
-    run(observed.writing(0, async |txn| {
-        let (stream, first) = txn.stream()?;
-        txn.amend(1, "owner").await?;
-        let (fetched, _) = stream.page(&first).await?;
-        let StreamAfterPage::Continues(second) = fetched.after_page(first) else {
-            unreachable!("a page follows the first");
-        };
-        txn.amend(2, "owner").await?;
-        drained(stream, second).await
-    }))
-    .unwrap();
-    let flushed_page = |[flush, write, batch, read]: [u64; 4]| {
-        [
-            format!("flushStarted {flush}<2"),
-            format!("databaseCallStarted {write}<{flush}"),
-            format!("databaseCallFinished {write}<{flush} writeCompleted"),
-            format!("flushFinished {flush}<2 completed"),
-            format!("streamBatchStarted {batch}<4"),
-            format!("databaseCallStarted {read}<{batch}"),
-            format!("databaseCallFinished {read}<{batch} readCompleted"),
-            format!("streamBatchFinished {batch}<4 completed"),
-        ]
-    };
-    let mut transcript = observed.transcript_after(&BEGUN);
-    let ended = transcript.split_off(17);
-    assert_eq!(transcript[0], "streamStarted 4<2");
-    assert_eq!(transcript[1..9], flushed_page([5, 6, 7, 8]));
-    assert_eq!(transcript[9..], flushed_page([9, 10, 11, 12]));
-    assert_eq!(
-        ended,
-        [
-            "streamFinished 4<2 exhausted",
-            "releaseStarted 13<2",
-            "releaseFinished 13<2",
-            "transactionAttemptFinished 2<1 committed",
-            "transactionInvocationFinished 1 committed",
-        ]
-    );
-    let events = observed.recorder.events();
-    assert_eq!(
-        fields(
-            event(&events, "streamStarted"),
-            ["target", "purpose", "batchSize", "edition"]
-        ),
-        [Some("sales.Order"), Some("typed"), Some("1"), None]
-    );
-    assert_eq!(observed.recorder.roots().len(), 1);
 }
 
 /// What a transaction streaming every order told its handlers once it had
