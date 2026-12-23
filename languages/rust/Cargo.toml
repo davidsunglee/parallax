@@ -23,6 +23,7 @@ bytes = "1.12.2"
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 jiff = { version = "1.1.0", default-features = false }
+log = { version = "0.4.35", default-features = false }
 metrics = "0.25.1"
 parallax = { path = "crates/parallax" }
 parallax-conformance = { path = "crates/parallax-conformance" }

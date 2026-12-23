@@ -273,6 +273,8 @@ activity:
 - A root's span stands under the span that is current as the operation is first
   polled, and holds that span open until the root ends. Every other stands under
   its parent activity's, or the nearest one the subscriber took.
+- All of a root's spans and log records go to the subscriber that is current then,
+  whichever is current where the operation goes on or is dropped.
 - A Database Call's span opens and closes as its Finished event is handled, so an
   invocation of any width has one of them open at a time. Its own start and end
   therefore say nothing of the database. `parallax.duration_ns` holds how long the

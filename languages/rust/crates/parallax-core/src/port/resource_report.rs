@@ -4,7 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use super::{CleanupCode, CleanupIssue, ReleaseOutcome, Route, RouteReadiness};
+use super::{CleanupCode, ReleaseOutcome, Route, RouteReadiness};
 
 /// One classified fact about a runtime's resources, displayed as one fixed
 /// sentence. It carries no server's text and names no endpoint.
@@ -116,12 +116,11 @@ impl ResourceReportSink {
         Self(None)
     }
 
-    /// Reports each problem `release` met, in order, and nothing where it met
-    /// none. [`CleanupCode::NotAwaited`] is no problem.
+    /// Reports each of the [problems](ReleaseOutcome::problems) `release` met,
+    /// in order.
     pub fn report_cleanup(&self, occasion: CleanupOccasion, release: &ReleaseOutcome) {
         if let Some(report) = &self.0 {
-            let codes = release.issues().iter().map(CleanupIssue::code);
-            for code in codes.filter(|code| *code != CleanupCode::NotAwaited) {
+            for code in release.problems() {
                 report(&ResourceReport::Cleanup { occasion, code });
             }
         }

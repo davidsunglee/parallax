@@ -62,6 +62,13 @@ impl ReleaseOutcome {
     pub fn issues(&self) -> &[CleanupIssue] {
         &self.issues
     }
+
+    /// The code of each condition met that is a problem, in the order met.
+    /// [`CleanupCode::NotAwaited`] is none.
+    pub fn problems(&self) -> impl Iterator<Item = CleanupCode> {
+        let codes = self.issues.iter().map(CleanupIssue::code);
+        codes.filter(|code| *code != CleanupCode::NotAwaited)
+    }
 }
 
 /// How a release ended.

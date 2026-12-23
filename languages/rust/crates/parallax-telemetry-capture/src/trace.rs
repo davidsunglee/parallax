@@ -46,6 +46,15 @@ pub struct CapturedRecord {
     pub fields: Fields,
 }
 
+/// The values `held` has under `names`.
+#[must_use]
+pub fn fields<'f, const N: usize>(
+    held: &'f BTreeMap<&'static str, String>,
+    names: [&str; N],
+) -> [Option<&'f str>; N] {
+    names.map(|name| held.get(name).map(String::as_str))
+}
+
 impl TraceCapture {
     /// Makes this the current thread's subscriber until the guard is dropped.
     /// `tracing` remembers for the whole process which spans and records anything
@@ -81,6 +90,59 @@ impl TraceCapture {
     #[must_use]
     pub fn records(&self) -> Vec<CapturedRecord> {
         self.captured().records.clone()
+    }
+
+    /// Each span named `name`, in the order opened.
+    #[must_use]
+    pub fn spans_named(&self, name: &str) -> Vec<CapturedSpan> {
+        let mut spans = self.spans();
+        spans.retain(|span| span.name == name);
+        spans
+    }
+
+    /// The span named `name`.
+    ///
+    /// # Panics
+    ///
+    /// Unless one span alone has that name.
+    #[must_use]
+    pub fn span(&self, name: &str) -> CapturedSpan {
+        let spans = self.spans_named(name);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        spans[0].clone()
+    }
+
+    /// Each span's name and the outcome it states, indented under its parent.
+    ///
+    /// # Panics
+    ///
+    /// When a span is still open.
+    #[must_use]
+    pub fn outline(&self) -> Vec<String> {
+        let spans = self.spans();
+        let depth = |span: &CapturedSpan| {
+            let parent = |span: &CapturedSpan| span.parent.map(|parent| spans[parent].clone());
+            std::iter::successors(parent(span), parent).count()
+        };
+        let line = |span: &CapturedSpan| {
+            assert!(span.closed, "{span:?}");
+            let outcome = span.fields.get("parallax.outcome").map_or("", |told| told);
+            let name = format!("{}{} {outcome}", "  ".repeat(depth(span)), span.name);
+            name.trim_end().to_owned()
+        };
+        spans.iter().map(line).collect()
+    }
+
+    /// Each record's level, the name of the span it stands under, or `none`, and
+    /// its message.
+    #[must_use]
+    pub fn written(&self) -> Vec<(Level, &'static str, String)> {
+        let spans = self.spans();
+        let summary = |record: CapturedRecord| {
+            let span = record.span.map_or("none", |span| spans[span].name);
+            (record.level, span, record.message)
+        };
+        self.records().into_iter().map(summary).collect()
     }
 
     /// The most spans that were open at once.
