@@ -4354,6 +4354,7 @@ impl parallax_core::ReleaseOutcome
 pub fn parallax_core::ReleaseOutcome::disposition(&self) -> parallax_core::ReleaseDisposition
 pub fn parallax_core::ReleaseOutcome::invalidated(parallax_core::CleanupIssue) -> Self
 pub fn parallax_core::ReleaseOutcome::issues(&self) -> &[parallax_core::CleanupIssue]
+pub fn parallax_core::ReleaseOutcome::problems(&self) -> impl core::iter::traits::iterator::Iterator<Item = parallax_core::CleanupCode>
 pub const fn parallax_core::ReleaseOutcome::returned() -> Self
 pub fn parallax_core::ReleaseOutcome::unconfirmed(parallax_core::CleanupIssue) -> Self
 pub fn parallax_core::ReleaseOutcome::with_issue(self, parallax_core::CleanupIssue) -> Self

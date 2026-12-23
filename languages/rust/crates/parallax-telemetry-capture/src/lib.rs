@@ -5,4 +5,4 @@ mod metrics;
 mod trace;
 
 pub use metrics::MetricsCapture;
-pub use trace::{CapturedRecord, CapturedSpan, TraceCapture};
+pub use trace::{CapturedRecord, CapturedSpan, TraceCapture, fields};

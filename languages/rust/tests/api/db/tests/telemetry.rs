@@ -3,14 +3,17 @@
 
 mod common;
 
-use common::{TestDatabase, Wallet, adapter, binding, database, failure, model};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::IntoFuture as _;
+
+use common::{TestDatabase, Wallet, adapter, binding, database, drained, failure, model};
 use futures_util::StreamExt as _;
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, ScopedDatabase, Wire};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use parallax_postgres::PostgresAdapter;
 use parallax_telemetry::{LIFECYCLE_TARGET, Telemetry};
-use parallax_telemetry_capture::{CapturedSpan, MetricsCapture, TraceCapture};
+use parallax_telemetry_capture::{CapturedSpan, MetricsCapture, TraceCapture, fields};
 use tracing::{Instrument as _, Level, info_span};
 
 async fn told(database: &TestDatabase, telemetry: Telemetry) -> ScopedDatabase {
@@ -21,14 +24,22 @@ async fn told(database: &TestDatabase, telemetry: Telemetry) -> ScopedDatabase {
         .using_database_login()
 }
 
-/// The names of the spans `capture` holds, each after its parent's.
-fn paths(capture: &TraceCapture) -> Vec<String> {
-    let spans = capture.spans();
-    let path = |span: &CapturedSpan| {
-        let parent = span.parent.map_or("", |parent| spans[parent].name);
-        format!("{parent}/{}", span.name)
-    };
-    spans.iter().map(path).collect()
+/// Reads two wallets, then amends each in a field of its own, which one
+/// invocation of two statements stores, in a transaction of its caller's span.
+async fn amending(telemetry: Telemetry) {
+    let database = database().await;
+    let db = told(&database, telemetry).await;
+    let work = db.transact(async |tx| {
+        let wallets = tx.find(Wallet::all().order_by(|w| w.id.asc())).await?;
+        let [ada, grace] = [0, 1].map(|at| wallets.iter().nth(at).unwrap());
+        tx.amend(ada.edit(|w| w.balance.set(7))).await?;
+        tx.amend(grace.edit(|w| w.note.set("spent".to_owned())))
+            .await
+    });
+    work.into_future()
+        .instrument(info_span!("caller"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -45,13 +56,13 @@ async fn a_read_is_traced_in_its_caller_s_span_with_the_statement_it_ran() {
         .unwrap();
     assert_eq!(found.iter().count(), 1);
     assert_eq!(
-        paths(&capture),
+        capture.outline(),
         [
-            "/request",
-            "request/parallax.read",
-            "parallax.read/parallax.acquisition",
-            "parallax.read/parallax.database_call",
-            "parallax.read/parallax.release",
+            "request",
+            "  parallax.read completed",
+            "    parallax.acquisition acquired",
+            "    parallax.database_call completed",
+            "    parallax.release returned",
         ]
     );
     let spans = capture.spans();
@@ -94,7 +105,19 @@ async fn a_refused_write_is_told_without_what_it_bound() {
             .unwrap();
         assert_eq!(call.fields["db.response.status_code"], "23505");
         assert_eq!(call.fields["parallax.outcome"], "failed");
-        assert_eq!(call.fields.contains_key("exception.message"), shown);
+        let failed = capture.spans().into_iter().map(|span| span.fields);
+        let failed = failed.filter(|fields| fields.contains_key("error.type"));
+        let failed: Vec<_> = failed
+            .chain(capture.records().into_iter().map(|record| record.fields))
+            .collect();
+        assert!(failed.len() > 2, "{failed:?}");
+        for told in &failed {
+            let texts = ["exception.message", "exception.stacktrace"];
+            let [message, chain] = fields(told, texts);
+            assert_eq!(message.is_some_and(|text| !text.is_empty()), shown);
+            let of_the_database = chain.is_some_and(|text| text.contains("duplicate key"));
+            assert_eq!(of_the_database, shown, "{told:?}");
+        }
         let everything = format!("{:?}{:?}", capture.spans(), capture.records());
         assert!(!everything.contains("eve-the-owner"), "{everything}");
         assert_eq!(everything.contains("exception"), shown, "{everything}");
@@ -112,10 +135,10 @@ async fn a_stream_dropped_after_its_caller_returned_still_ends_under_the_caller(
     first.unwrap().unwrap();
     assert!(!capture.spans()[0].closed);
     drop(stream);
-    let spans = capture.spans();
-    assert!(spans.iter().all(|span| span.closed));
-    assert_eq!(paths(&capture)[1], "request/parallax.stream");
-    assert_eq!(spans[1].fields["parallax.outcome"], "closed-early");
+    assert_eq!(
+        capture.outline()[..2],
+        ["request", "  parallax.stream closed-early"]
+    );
 }
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -163,4 +186,309 @@ async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
     .unwrap();
     assert_eq!(gauge(managed, "reservation").len(), 2);
     assert_eq!(gauge(managed, "application").len(), 4);
+}
+
+#[tokio::test]
+async fn each_activity_has_a_span_under_the_one_it_runs_in() {
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    amending(Telemetry::new()).await;
+    assert_eq!(
+        capture.outline(),
+        [
+            "caller",
+            "  parallax.transaction_invocation committed",
+            "    parallax.transaction_attempt committed",
+            "      parallax.acquisition acquired",
+            "      parallax.read completed",
+            "        parallax.database_call completed",
+            "      parallax.flush completed",
+            "        parallax.database_call completed",
+            "        parallax.database_call completed",
+            "      parallax.release returned",
+        ]
+    );
+    let spans = &capture.spans()[1..];
+    let execution = |span: &CapturedSpan| span.fields["parallax.execution_id"].clone();
+    for span in spans {
+        assert_eq!(span.target, LIFECYCLE_TARGET);
+        assert_eq!(execution(span), execution(&spans[0]));
+    }
+}
+
+#[tokio::test]
+async fn each_span_holds_what_its_activity_states() {
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    amending(Telemetry::new()).await;
+    let invocation = capture.span("parallax.transaction_invocation");
+    assert_eq!(
+        fields(
+            &invocation.fields,
+            [
+                "parallax.activity_id",
+                "parallax.access_mode",
+                "parallax.isolation",
+                "parallax.concurrency",
+                "parallax.max_retries",
+                "otel.status_code",
+            ]
+        ),
+        [
+            Some("1"),
+            Some("read-write"),
+            Some("read-committed"),
+            Some("optimistic"),
+            Some("10"),
+            None
+        ]
+    );
+    let attempt = capture.span("parallax.transaction_attempt");
+    assert!(attempt.fields.contains_key("parallax.edition"));
+    let acquisition = capture.span("parallax.acquisition");
+    assert_eq!(
+        fields(
+            &acquisition.fields,
+            [
+                "parallax.read_policy",
+                "parallax.route",
+                "parallax.fallback"
+            ]
+        ),
+        [Some("writer-only"), Some("writer"), None]
+    );
+    assert!(acquisition.fields.contains_key("parallax.duration_ns"));
+    let flush = capture.span("parallax.flush");
+    assert_eq!(flush.fields["parallax.trigger"], "pre-commit");
+    let release = capture.span("parallax.release");
+    assert!(release.fields.contains_key("parallax.hold_duration_ns"));
+
+    let calls = capture.spans_named("parallax.database_call");
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.fields["otel.kind"] == "client")
+    );
+    let [_, first, second] = &calls[..] else {
+        panic!("a read and two writes: {calls:?}");
+    };
+    for (told, of_first) in [
+        ("parallax.shared_timing_id", "parallax.activity_id"),
+        ("parallax.duration_ns", "parallax.duration_ns"),
+    ] {
+        assert_eq!(second.fields[told], first.fields[of_first]);
+    }
+    let facts = [
+        "parallax.kind",
+        "parallax.returned_rows",
+        "parallax.affected_rows",
+    ];
+    let facts: Vec<_> = calls
+        .iter()
+        .map(|call| fields(&call.fields, facts))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            [Some("read"), Some("2"), None],
+            [Some("write"), None, Some("1")],
+            [Some("write"), None, Some("1")],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_success_is_one_record_that_sums_the_root() {
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    let metrics = MetricsCapture::default();
+    let _recorder = metrics.install();
+    amending(Telemetry::new()).await;
+    let invocation = "parallax.transaction_invocation";
+    let message = "transaction committed".to_owned();
+    assert_eq!(capture.written(), [(Level::INFO, invocation, message)]);
+    let summary = &capture.records()[0];
+    assert_eq!(summary.target, LIFECYCLE_TARGET);
+    let totals = [
+        "parallax.attempts",
+        "parallax.reads",
+        "parallax.flushes",
+        "parallax.stream_batches",
+        "parallax.database_calls",
+        "parallax.returned_rows",
+        "parallax.affected_rows",
+    ];
+    assert_eq!(
+        fields(&summary.fields, totals),
+        ["1", "1", "1", "0", "3", "2", "2"].map(Some)
+    );
+    let nanoseconds = |fields: &BTreeMap<_, String>, name| fields[name].parse::<u64>().unwrap();
+    let calls = capture.spans_named("parallax.database_call");
+    let spent = calls[..2]
+        .iter()
+        .map(|call| nanoseconds(&call.fields, "parallax.duration_ns"))
+        .sum::<u64>();
+    assert_eq!(
+        nanoseconds(&summary.fields, "parallax.database_duration_ns"),
+        spent,
+        "the two writes are one invocation, whose duration is counted once"
+    );
+    for (kind, statements) in [("read", 1), ("write", 2)] {
+        let calls = format!("parallax.database_calls{{kind={kind},outcome=completed}}");
+        assert_eq!(metrics.values(&calls), vec![1.0; statements]);
+        let timed = format!("db.client.operation.duration{{kind={kind}}}");
+        assert_eq!(metrics.values(&timed).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_stream_s_span_holds_each_page_s() {
+    let database = database().await;
+    let db = told(&database, Telemetry::new()).await;
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    let mut wallets = db.stream(Wallet::all()).page_size(1);
+    let (delivered, ended) = drained(&mut wallets).await;
+    assert_eq!((delivered.len(), ended.is_none()), (2, true));
+    let page = [
+        "  parallax.stream_batch completed",
+        "    parallax.acquisition acquired",
+        "    parallax.database_call completed",
+        "    parallax.release returned",
+    ];
+    let outline = capture.outline();
+    assert_eq!(outline[0], "parallax.stream exhausted");
+    assert_eq!(outline[1..], [page, page].concat());
+    let stream = capture.span("parallax.stream");
+    let edition = wallets.edition().map(ToString::to_string);
+    assert_eq!(
+        fields(
+            &stream.fields,
+            [
+                "parallax.target",
+                "parallax.purpose",
+                "parallax.batch_size",
+                "parallax.edition"
+            ]
+        ),
+        [Some("Wallet"), Some("typed"), Some("1"), edition.as_deref()]
+    );
+}
+
+#[tokio::test]
+async fn the_span_a_subscriber_refuses_leaves_its_children_to_its_own_parent() {
+    let database = database().await;
+    let db = told(&database, Telemetry::new()).await;
+    let capture = TraceCapture::default();
+    let _installed = capture.install_refusing("parallax.read");
+    db.find(Wallet::all())
+        .into_future()
+        .instrument(info_span!("caller"))
+        .await
+        .unwrap();
+    assert_eq!(
+        capture.outline(),
+        [
+            "caller",
+            "  parallax.acquisition acquired",
+            "  parallax.database_call completed",
+            "  parallax.release returned",
+        ]
+    );
+    let summary = (Level::INFO, "caller", "read completed".to_owned());
+    assert_eq!(capture.written(), [summary]);
+}
+
+#[tokio::test]
+async fn a_root_stays_with_the_subscriber_it_opened_under() {
+    let database = database().await;
+    for spans in [true, false] {
+        let telemetry = Telemetry::builder().spans(spans).build();
+        let db = told(&database, telemetry).await;
+        let (first, second) = (TraceCapture::default(), TraceCapture::default());
+        let mut wallets = Box::pin(db.stream(Wallet::all()).page_size(1));
+        let opened = first.install();
+        let read = wallets.next().instrument(info_span!("request")).await;
+        read.unwrap().unwrap();
+        drop(opened);
+        let resumed = second.install();
+        wallets.next().await.unwrap().unwrap();
+        drop(resumed);
+        drop(wallets);
+
+        assert_eq!((second.spans().len(), second.records().len()), (0, 0));
+        let batches = first.spans_named("parallax.stream_batch").len();
+        assert_eq!(batches, if spans { 2 } else { 0 });
+        assert!(first.outline().len() > batches);
+        let under = if spans { "parallax.stream" } else { "request" };
+        let summary = (Level::INFO, under, "stream closed-early".to_owned());
+        assert_eq!(first.written(), [summary]);
+    }
+}
+
+#[tokio::test]
+async fn each_signal_is_switched_off_alone() {
+    let database = database().await;
+    let recorded = async |telemetry: Telemetry| {
+        let db = told(&database, telemetry).await;
+        let metrics = MetricsCapture::default();
+        let _recorder = metrics.install();
+        let capture = TraceCapture::default();
+        let _installed = capture.install();
+        db.find(Wallet::all()).await.unwrap();
+        [
+            !capture.spans().is_empty(),
+            !capture.records().is_empty(),
+            !metrics.names().is_empty(),
+        ]
+    };
+    let builder = Telemetry::builder;
+    let untraced = || builder().spans(false).logs(false);
+    for (telemetry, signals) in [
+        (builder(), [true, true, true]),
+        (builder().spans(false), [false, true, true]),
+        (builder().logs(false), [true, false, true]),
+        (builder().metrics(false), [true, true, false]),
+        (untraced(), [false, false, true]),
+        (untraced().metrics(false), [false, false, false]),
+    ] {
+        assert_eq!(recorded(telemetry.build()).await, signals);
+    }
+}
+
+#[tokio::test]
+async fn the_text_of_a_statement_is_left_out_on_request() {
+    let database = database().await;
+    let telemetry = Telemetry::builder().statement_text(false).build();
+    let db = told(&database, telemetry).await;
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    db.find(Wallet::all()).await.unwrap();
+    let call = capture.span("parallax.database_call");
+    assert!(!call.fields.contains_key("db.query.text"));
+    let everything = format!("{:?}{:?}", capture.spans(), capture.records());
+    assert!(!everything.contains("select"), "{everything}");
+}
+
+#[tokio::test]
+async fn a_connection_is_measured_as_it_is_waited_for_and_held() {
+    let database = database().await;
+    let db = told(&database, Telemetry::new()).await;
+    let metrics = MetricsCapture::default();
+    let _recorder = metrics.install();
+    db.find(Wallet::all()).await.unwrap();
+    let waited = "db.client.connection.wait_time\
+        {route=writer,purpose=application,outcome=acquired}";
+    assert_eq!(metrics.values(waited).len(), 1);
+    let held = "db.client.connection.use_time{route=writer,purpose=application}";
+    assert_eq!(metrics.values(held).len(), 1);
+
+    let units = metrics.units();
+    let recorded = metrics.names();
+    let recorded: BTreeSet<_> = recorded
+        .iter()
+        .map(|name| name.split('{').next().unwrap())
+        .collect();
+    let described: BTreeSet<_> = units.keys().map(String::as_str).collect();
+    assert_eq!(recorded, described);
 }

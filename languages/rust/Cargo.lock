@@ -656,6 +656,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "jiff",
+ "log",
  "parallax",
  "parallax-descriptor",
  "parallax-fixture-db",
@@ -679,9 +680,12 @@ dependencies = [
  "parallax",
  "parallax-descriptor",
  "parallax-postgres",
+ "parallax-telemetry",
+ "parallax-telemetry-capture",
  "rust_decimal",
  "serde",
  "serde_json",
+ "tracing",
  "trybuild",
  "uuid",
 ]
@@ -734,6 +738,7 @@ version = "0.0.0"
 dependencies = [
  "allocation-counter",
  "jiff",
+ "log",
  "parallax-core",
  "parallax-lifecycle-recorder",
  "parallax-telemetry",

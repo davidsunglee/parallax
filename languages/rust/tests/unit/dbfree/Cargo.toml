@@ -11,9 +11,10 @@ arbitrary-precision = ["serde_json/arbitrary_precision"]
 [dev-dependencies]
 allocation-counter.workspace = true
 jiff.workspace = true
+log.workspace = true
 parallax-core = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-lifecycle-recorder.workspace = true
-parallax-telemetry.workspace = true
+parallax-telemetry = { workspace = true, features = ["log"] }
 parallax-telemetry-capture.workspace = true
 parallax-yaml-json.workspace = true
 proptest.workspace = true
