@@ -10,40 +10,15 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Bind, Binding, Concurrency, Dialect,
-    DomainModel, EntityDeclaration, EntityIdentity, Error, IndexDeclaration, Location,
-    ModelSelection, NeutralType, ObjectQuery, Predicate, PrimaryKeyGeneration, ReadPlan,
-    ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision,
-    Statement, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
-    WriteIntent, form_model,
+    AccessMode, AuthoredPayload, Bind, Binding, Concurrency, Dialect, EntityIdentity, Error,
+    Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
+    RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
+    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
-
-const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
-const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
-
-/// Versioned accounts, whose code is unique, and unversioned wallets.
-fn model() -> DomainModel {
-    let key = || {
-        AttributeDeclaration::new("id", NeutralType::Int64, None)
-            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
-    };
-    form_model(vec![
-        EntityDeclaration::new(ACCOUNT)
-            .table(Some("account"))
-            .attributes([
-                key(),
-                AttributeDeclaration::new("code", NeutralType::String, None).nullable(true),
-                AttributeDeclaration::new("version", NeutralType::Int64, None)
-                    .optimistic_locking(true),
-            ])
-            .indices([IndexDeclaration::new("account_code", ["code"], true)]),
-        EntityDeclaration::new(WALLET)
-            .table(Some("wallet"))
-            .attributes([key()]),
-    ])
-    .unwrap()
-}
+use scripted_port::{
+    ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, WALLET, both, model, run, run_woken,
+    yielded,
+};
 
 /// The operations of one attempt, which share its unit of work.
 #[derive(Clone, Copy)]
@@ -112,7 +87,7 @@ fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), 
         [],
         [],
     );
-    let selection = ModelSelection::prepare(model(), &binding, "scripted", ()).unwrap();
+    let selection = ModelSelection::prepare(model(&["code"]), &binding, "scripted", ()).unwrap();
     let runtime = run(Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),

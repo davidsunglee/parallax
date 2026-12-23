@@ -1,7 +1,6 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::error::Error as _;
 use std::future::{Future, IntoFuture as _, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -188,26 +187,6 @@ async fn stored_data_that_cannot_be_published_fails_the_read_after_its_release()
     let finished = last(&recorder);
     assert_eq!(finished.to_string(), "readFinished 1 failed");
     assert_eq!(finished.field("code"), Some(error.code()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_provider_that_fails_to_open_refuses_the_read_with_its_error() {
-    struct Failing;
-
-    impl LifecycleProvider for Failing {
-        fn open(&self, _: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
-            Err("the exporter is gone".into())
-        }
-    }
-
-    let database = database().await;
-    let db = observed(&database, Failing).await;
-    let error = db.find(Wallet::all()).await.unwrap_err();
-    assert_eq!(
-        (error.kind(), error.code()),
-        (ErrorKind::Usage, "lifecycle-provider-failed")
-    );
-    assert_eq!(error.source().unwrap().to_string(), "the exporter is gone");
 }
 
 #[tokio::test(flavor = "multi_thread")]

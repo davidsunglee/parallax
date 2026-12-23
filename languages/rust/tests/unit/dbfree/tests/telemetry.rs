@@ -4,25 +4,24 @@
 mod observed_reads;
 mod scripted_port;
 
-use std::future::Future;
-use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Waker};
 
 use allocation_counter::measure;
 use observed_reads::{
     amend, answering, orders, read, read_orders, runtime, stream_orders, transact,
 };
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, CleanupOccasion,
-    DatabaseError, Dialect, Error, ExecutionEvent, LifecycleHandler, LifecycleProvider,
-    NativeFailure, OrderedWriteResult, PoolMeasurements, PoolMetricsSource, PoolPurpose,
-    PoolSample, PortError, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy,
-    RootExecution, Route, RouteReadiness, Runtime, StandaloneRead, StatementOutcome, TxnOptions,
+    AccessMode, AcquisitionError, AcquisitionReason, BoxError, Error, ExecutionEvent,
+    LifecycleHandler, LifecycleProvider, OrderedWriteResult, PoolMeasurements, PoolMetricsSource,
+    PoolPurpose, PoolSample, PortError, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution, Route,
+    RouteReadiness, Runtime, StandaloneRead, StatementOutcome, TxnOptions,
 };
 use parallax_telemetry::{RESOURCES_TARGET, Telemetry};
 use parallax_telemetry_capture::{CapturedSpan, MetricsCapture, TraceCapture, fields};
-use scripted_port::{Answer, ScriptedPort, run};
+use scripted_port::{
+    Answer, SUSPECT, ScriptedPort, database_failure, database_failure_saying, dropped_after, run,
+    sqlstate, suspect,
+};
 use tracing::{Level, info_span};
 
 type Observed = Arc<Runtime<()>>;
@@ -74,23 +73,6 @@ async fn writing(runtime: &Observed, count: i64, retries: u32) -> Result<(), Err
     .await
 }
 
-fn database_failure(code: &str) -> PortError {
-    PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some(code),
-            message: "Key (id)=(secret) already exists",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    ))
-}
-
-fn deadlock() -> Answer {
-    Answer::Failure(database_failure("40P01"))
-}
-
 fn all_affected(count: usize) -> Answer {
     let outcomes = vec![StatementOutcome::Affected(1); count];
     Answer::OrderedWrites(OrderedWriteResult::Complete(outcomes))
@@ -98,21 +80,6 @@ fn all_affected(count: usize) -> Answer {
 
 fn unavailable() -> PortError {
     PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
-}
-
-fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
-}
-
-const SUSPECT: ResourceReport = ResourceReport::Cleanup {
-    occasion: CleanupOccasion::Operation,
-    code: CleanupCode::Suspect,
-};
-
-/// Polls `future` once and drops it unfinished.
-fn dropped<F: Future>(future: F) {
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(pin!(future).poll(&mut context).is_pending());
 }
 
 const FAILURE: [&str; 5] = [
@@ -125,7 +92,8 @@ const FAILURE: [&str; 5] = [
 
 #[test]
 fn a_failure_is_told_by_its_type_and_codes_and_by_no_text() {
-    let port = ScriptedPort::answering([Answer::Proceed, deadlock()]);
+    let deadlock = database_failure_saying("40P01", "Key (id)=(secret) already exists");
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Failure(deadlock)]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
         read_orders(runtime).await.unwrap_err();
     });
@@ -210,7 +178,7 @@ fn a_retry_hides_a_failure_its_record_warns_of() {
     let port = ScriptedPort::answering([
         Answer::Proceed,
         Answer::Proceed,
-        deadlock(),
+        sqlstate("40P01"),
         Answer::Proceed,
         Answer::Proceed,
         Answer::Proceed,
@@ -248,8 +216,8 @@ fn a_failed_rollback_is_an_error_told_beside_what_it_followed() {
         let port = ScriptedPort::answering([
             Answer::Proceed,
             Answer::Proceed,
-            deadlock(),
-            Answer::Failure(database_failure("08006")),
+            sqlstate("40P01"),
+            sqlstate("08006"),
         ]);
         let capture = traced(telemetry, &port, async |runtime| {
             writing(runtime, 1, 3).await.unwrap_err();
@@ -348,7 +316,7 @@ fn a_transaction_that_cannot_begin_fails_with_its_acquisition() {
 
 #[test]
 fn failed_pages_and_streams_and_a_stream_let_go_of_say_so() {
-    let port = ScriptedPort::answering([Answer::Proceed, deadlock()]);
+    let port = ScriptedPort::answering([Answer::Proceed, sqlstate("40P01")]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
         stream_orders(runtime, 1).await.unwrap_err();
     });
@@ -363,7 +331,7 @@ fn failed_pages_and_streams_and_a_stream_let_go_of_say_so() {
     );
     let port = ScriptedPort::answering([Answer::Proceed, Answer::Never]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
-        dropped(stream_orders(runtime, 1));
+        dropped_after(1, stream_orders(runtime, 1));
     });
     let stream = capture.span("parallax.stream");
     assert_eq!(stream.fields["parallax.outcome"], "closed-early");
@@ -400,7 +368,7 @@ fn a_problem_in_releasing_a_connection_is_a_warning_of_its_own_target() {
 fn a_release_no_longer_awaited_is_no_problem_until_it_meets_one() {
     let port = ScriptedPort::answering([answering([&[&[1]]])]).releasing([None]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
-        dropped(read_orders(runtime));
+        dropped_after(1, read_orders(runtime));
         port.settle(suspect());
     });
     assert_eq!(
@@ -594,7 +562,7 @@ fn a_connection_s_events_refresh_the_gauges_of_the_pool_it_came_from() {
 fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
     let port = ScriptedPort::answering([Answer::Never]);
     let metrics = measured(&port, None, async |runtime| {
-        dropped(read_orders(runtime));
+        dropped_after(1, read_orders(runtime));
     });
     assert_eq!(idle(&metrics), [vec![1.0], vec![1.0], vec![]]);
     let waited = "db.client.connection.wait_time\
@@ -604,7 +572,7 @@ fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
 
 #[test]
 fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
-    let failing = ScriptedPort::answering([answering([&[&[1]]]), deadlock()]);
+    let failing = ScriptedPort::answering([answering([&[&[1]]]), sqlstate("40P01")]);
     let metrics = measured(&failing, None, async |runtime| {
         read(runtime, &["items", "notes"], || Ok(()))
             .await

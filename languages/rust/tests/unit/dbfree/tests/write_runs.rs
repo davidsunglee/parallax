@@ -7,44 +7,15 @@ mod scripted_port;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Bind, Binding, Concurrency, DatabaseError,
-    Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityRow, Error, ErrorKind,
-    IndexDeclaration, Location, ModelSelection, NativeFailure, NeutralType, ObjectQuery,
-    OrderedWriteResult, Origin, PortError, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy,
-    ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, Source, StatedKey, StatedRevision,
-    Statement, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
-    WireInputs, WriteEvidence, WriteIntent, form_model,
+    AccessMode, AuthoredPayload, Bind, Binding, Concurrency, DatabaseError, Dialect, EntityRow,
+    Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery, OrderedWriteResult,
+    Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime,
+    ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome, TransactionEnd,
+    TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
-
-const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
-const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
-
-/// Versioned accounts, whose code is unique, and unversioned wallets.
-fn model() -> DomainModel {
-    let key = || {
-        AttributeDeclaration::new("id", NeutralType::Int64, None)
-            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
-    };
-    let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
-    form_model(vec![
-        EntityDeclaration::new(ACCOUNT)
-            .table(Some("account"))
-            .attributes([
-                key(),
-                text("owner"),
-                text("note"),
-                text("code"),
-                AttributeDeclaration::new("version", NeutralType::Int64, None)
-                    .optimistic_locking(true),
-            ])
-            .indices([IndexDeclaration::new("account_code", ["code"], true)]),
-        EntityDeclaration::new(WALLET)
-            .table(Some("wallet"))
-            .attributes([key()]),
-    ])
-    .unwrap()
-}
+use scripted_port::{
+    ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model, run,
+};
 
 /// A write of a transaction, in the order it is buffered.
 #[derive(Debug, Clone, Copy)]
@@ -67,7 +38,9 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
         [],
         [],
     );
-    let selection = ModelSelection::prepare(model(), &binding, "scripted", ()).unwrap();
+    let selection =
+        ModelSelection::prepare(model(&["owner", "note", "code"]), &binding, "scripted", ())
+            .unwrap();
     let runtime = run(Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
@@ -408,20 +381,6 @@ fn failing(result: OrderedWriteResult) -> Error {
     failure
 }
 
-/// A database failure with this SQLSTATE.
-fn sqlstate(code: &str) -> PortError {
-    PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some(code),
-            message: "scripted",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    ))
-}
-
 /// An invocation interrupted after `confirmed`.
 fn interrupted(
     confirmed: Vec<StatementOutcome>,
@@ -432,7 +391,7 @@ fn interrupted(
         confirmed,
         unconfirmed_count,
         unsent_count,
-        error: sqlstate("08006"),
+        error: database_failure("08006"),
     }
 }
 
@@ -486,7 +445,7 @@ fn a_result_that_contradicts_the_statements_presented_outranks_the_shortfall_it_
 
 #[test]
 fn the_first_outcome_that_fails_its_step_is_the_run_s_and_an_interruption_comes_last() {
-    let refused = || StatementOutcome::Failed(sqlstate("23505"));
+    let refused = || StatementOutcome::Failed(database_failure("23505"));
     let shortfall = "write-precondition-failed";
     let failed = "database-statement-failed";
     for (result, code, native_code) in [

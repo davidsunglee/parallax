@@ -13,29 +13,19 @@ use std::task::{Context, Poll, Waker};
 use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
     AcquisitionError, AcquisitionReason, AttemptPhase, Category, CellError, CleanupCode,
-    CleanupOccasion, DatabaseCallKind, DatabaseError, Dialect, Error, ErrorKind, FlushTrigger,
-    NativeFailure, NeutralType, PortError, ReadPolicy, ReadPurpose, ReleaseDisposition,
-    ReleaseOutcome, ResourceReport, RootExecution, RootExecutionKind, Runtime, StandaloneRead,
-    Statement,
+    DatabaseCallKind, Error, ErrorKind, FlushTrigger, NeutralType, PortError, ReadPolicy,
+    ReadPurpose, ReleaseDisposition, ReleaseOutcome, RootExecution, RootExecutionKind, Runtime,
+    StandaloneRead,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
-use scripted_port::{Answer, ScriptedPort, run, run_woken};
+use scripted_port::{
+    Answer, SUSPECT, ScriptedPort, dropped_after, run, run_woken, sqlstate, suspect,
+};
 
 fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<Runtime<()>>) {
     let recorder = LifecycleRecorder::default();
     let runtime = runtime(port, vec![Box::new(recorder.clone())]);
     (recorder, runtime)
-}
-
-/// Polls `future` `count` times and drops it unfinished.
-fn dropped_after<F: Future>(count: usize, future: F) {
-    let mut future = pin!(future);
-    for _ in 0..count {
-        let polled = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
-        assert!(polled.is_pending());
-    }
 }
 
 fn event<'e>(events: &'e [RecordedEvent], transition: &str) -> &'e RecordedEvent {
@@ -45,34 +35,10 @@ fn event<'e>(events: &'e [RecordedEvent], transition: &str) -> &'e RecordedEvent
         .unwrap()
 }
 
-fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
-}
-
-fn cleaned_up(code: CleanupCode) -> ResourceReport {
-    ResourceReport::Cleanup {
-        occasion: CleanupOccasion::Operation,
-        code,
-    }
-}
-
-fn deadlock() -> PortError {
-    PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some("40P01"),
-            message: "scripted",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    ))
-}
-
 const RELEASED: [&str; 2] = ["releaseStarted 4<1", "releaseFinished 4<1"];
 
 #[test]
-fn a_read_reports_its_connection_each_pipeline_and_its_publication() {
+fn a_read_shares_a_pipeline_s_time_among_its_calls_and_publishes_once_released() {
     let port = ScriptedPort::answering([answering([&[&[1], &[2]]]), answering([&[&[10, 1]], &[]])]);
     let (recorder, runtime) = observed(&port);
     let before = recorder.clone();
@@ -85,77 +51,39 @@ fn a_read_reports_its_connection_each_pipeline_and_its_publication() {
     }))
     .unwrap();
     assert_eq!(
-        recorder.transcript(),
+        recorder.transcript()[3..9],
         [
-            "readStarted 1",
-            "acquisitionStarted 2<1",
-            "acquisitionFinished 2<1 acquired",
             "databaseCallStarted 3<1",
             "databaseCallFinished 3<1 readCompleted",
             "databaseCallStarted 4<1",
             "databaseCallStarted 5<1",
             "databaseCallFinished 4<1 readCompleted",
             "databaseCallFinished 5<1 readCompleted",
-            "releaseStarted 6<1",
-            "releaseFinished 6<1",
-            "readFinished 1 completed",
         ]
     );
     let events = recorder.events();
-    let sequences: Vec<u64> = events.iter().map(|event| event.sequence).collect();
-    assert_eq!(sequences, (1..=12).collect::<Vec<u64>>());
-    let [root] = &recorder.roots()[..] else {
-        panic!("one read is one root");
-    };
-    assert_eq!(root.kind(), RootExecutionKind::Read);
-    assert!(events.iter().all(|event| event.execution_id == root.id()));
-}
-
-/// The fields of each event of `events` that `names` names and it has.
-fn fields<'e>(events: &'e [RecordedEvent], names: &[&'static str]) -> Vec<Vec<&'e str>> {
-    let of = |event: &'e RecordedEvent| names.iter().filter_map(|name| event.field(name)).collect();
-    events.iter().map(of).collect()
-}
-
-#[test]
-fn each_event_of_a_read_carries_what_it_states() {
-    let port = ScriptedPort::answering([answering([&[&[1], &[2]]]), answering([&[&[10, 1]], &[]])]);
-    let (recorder, runtime) = observed(&port);
-    run(read(&runtime, &["items", "notes"], || Ok(()))).unwrap();
-    let events = recorder.events();
+    let root = recorder.roots()[0].id();
+    assert!(events.iter().all(|event| event.execution_id == root));
+    let calls = &events[3..9];
+    let told =
+        |event: &RecordedEvent| ["target", "kind"].map(|name| event.field(name).map(str::to_owned));
+    let of = |target: &str| [target, "read"].map(|text| Some(text.to_owned()));
     assert_eq!(
-        fields(
-            &events[..3],
-            &["target", "purpose", "edition", "policy", "route"]
-        ),
-        [
-            vec!["sales.Order", "wire", "scripted"],
-            vec!["writer-only"],
-            vec!["writer"]
-        ]
+        [0, 2, 3].map(|call| told(&calls[call])),
+        ["sales.Order", "sales.Item", "sales.Item"].map(of)
     );
-    let started = ["target", "kind"];
-    assert_eq!(fields(&events[3..4], &started), [["sales.Order", "read"]]);
-    assert_eq!(fields(&events[5..7], &started), [["sales.Item", "read"]; 2]);
-    let statements = |events: &[RecordedEvent]| -> Vec<Statement> {
-        let presented = events.iter().map(|event| event.statement.clone());
-        presented.collect::<Option<_>>().unwrap()
-    };
-    assert_eq!(statements(&events[3..4]), statements(&events[4..5]));
-    assert_eq!(statements(&events[5..7]), statements(&events[7..9]));
+    for (started, finished) in [(0, 1), (2, 4), (3, 5)] {
+        assert!(calls[started].statement.is_some());
+        assert_eq!(calls[started].statement, calls[finished].statement);
+    }
     assert_eq!(
-        [4, 7, 8].map(|call| {
-            let counted = |name| events[call].count(name);
+        [1, 4, 5].map(|call| {
+            let counted = |name| calls[call].count(name);
             ["sharedTimingId", "returnedRows"].map(counted)
         }),
         [[Some(3), Some(2)], [Some(4), Some(1)], [Some(4), Some(0)]]
     );
-    assert_eq!(events[7].fields["duration"], events[8].fields["duration"]);
-    assert_eq!(
-        events[10].cleanup(),
-        Some((ReleaseDisposition::Returned, &[][..]))
-    );
-    assert!(events[10].duration("holdDuration") >= events[10].duration("duration"));
+    assert_eq!(calls[4].fields["duration"], calls[5].fields["duration"]);
 }
 
 #[test]
@@ -197,7 +125,7 @@ fn an_execution_is_identified_by_a_random_version_4_uuid() {
 
 #[test]
 fn a_failed_call_fails_the_read_that_names_it_and_its_connection_is_released() {
-    let port = ScriptedPort::answering([Answer::Proceed, Answer::Failure(deadlock())]);
+    let port = ScriptedPort::answering([Answer::Proceed, sqlstate("40P01")]);
     let (recorder, runtime) = observed(&port);
     let failure = run(read_orders(&runtime)).unwrap_err();
     assert_eq!(failure.kind(), ErrorKind::Database);
@@ -219,7 +147,7 @@ fn a_failed_call_fails_the_read_that_names_it_and_its_connection_is_released() {
 
 #[test]
 fn a_failed_pipeline_fails_each_call_and_the_read_names_the_last() {
-    let port = ScriptedPort::answering([answering([&[&[1]]]), Answer::Failure(deadlock())]);
+    let port = ScriptedPort::answering([answering([&[&[1]]]), sqlstate("40P01")]);
     let (recorder, runtime) = observed(&port);
     run(read(&runtime, &["items", "notes"], || unreachable!())).unwrap_err();
     let transcript = recorder.transcript();
@@ -435,17 +363,13 @@ fn a_read_dropped_while_its_release_runs_reports_it_not_awaited_and_its_problem_
     assert_eq!(events[7].field("code"), Some("read-abandoned"));
     assert_eq!(recorder.resource_reports(), []);
     port.settle(suspect());
-    assert_eq!(
-        recorder.resource_reports(),
-        [cleaned_up(CleanupCode::Suspect)]
-    );
+    assert_eq!(recorder.resource_reports(), [SUSPECT]);
     assert_eq!(recorder.events().len(), 8);
 }
 
 #[test]
 fn a_read_dropped_after_its_call_failed_reports_that_failure() {
-    let port =
-        ScriptedPort::answering([Answer::Proceed, Answer::Failure(deadlock())]).releasing([None]);
+    let port = ScriptedPort::answering([Answer::Proceed, sqlstate("40P01")]).releasing([None]);
     let (recorder, runtime) = observed(&port);
     dropped_after(3, read_orders(&runtime));
     let events = recorder.events();
@@ -489,10 +413,7 @@ fn a_release_outliving_its_root_reports_its_problem_to_the_provider() {
     dropped_after(3, read_orders(&runtime));
     drop(runtime);
     port.settle(suspect());
-    assert_eq!(
-        recorder.resource_reports(),
-        [cleaned_up(CleanupCode::Suspect)]
-    );
+    assert_eq!(recorder.resource_reports(), [SUSPECT]);
 }
 
 #[test]

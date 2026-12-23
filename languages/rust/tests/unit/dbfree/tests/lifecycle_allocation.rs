@@ -13,20 +13,16 @@ use std::sync::{Arc, Mutex};
 use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{drained, page_of};
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, BoxError, Concurrency,
-    DatabaseError, Dialect, DomainModel, EntityDeclaration, EntityIdentity, Error,
-    ExecutionAuthority, ExecutionEvent, KeySequence, LifecycleHandler, LifecycleProvider, Location,
-    ModelSelection, NativeFailure, NeutralType, ObjectQuery, OrderedWriteResult, PortError,
-    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution,
-    Route, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision, StatementOutcome,
-    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
-    form_model,
+    AccessMode, AuthoredPayload, Binding, BoxError, Concurrency, Dialect, Error,
+    ExecutionAuthority, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location,
+    ModelSelection, ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
+    RetryPolicy, RootExecution, Route, Runtime, ServingModel, StandaloneRead, StatedKey,
+    StatedRevision, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
-
-const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
-const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
-const TICKET: EntityIdentity = EntityIdentity::new(None, "Ticket");
+use scripted_port::{
+    ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, TICKET, WALLET, model, run, sqlstate,
+};
 
 const UNOBSERVED_READ_ALLOCATIONS: u64 = 28;
 const UNOBSERVED_STREAM_ALLOCATIONS: u64 = 109;
@@ -59,43 +55,6 @@ fn allocations(port: &ScriptedPort, operation: impl Fn()) -> (Vec<PortCall>, u64
     (calls, measure(operation).count_total)
 }
 
-/// Versioned accounts, unversioned wallets, and tickets, each of whose keys is
-/// reserved alone.
-fn model() -> DomainModel {
-    let key = || {
-        AttributeDeclaration::new("id", NeutralType::Int64, None)
-            .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
-    };
-    let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
-    form_model(vec![
-        EntityDeclaration::new(ACCOUNT)
-            .table(Some("account"))
-            .attributes([
-                key(),
-                text("owner"),
-                text("note"),
-                AttributeDeclaration::new("version", NeutralType::Int64, None)
-                    .optimistic_locking(true),
-            ]),
-        EntityDeclaration::new(WALLET)
-            .table(Some("wallet"))
-            .attributes([key()]),
-        EntityDeclaration::new(TICKET)
-            .table(Some("ticket"))
-            .attributes([
-                AttributeDeclaration::new("id", NeutralType::Int64, None).primary_key(Some(
-                    PrimaryKeyGeneration::KeySequence(KeySequence::new(
-                        "ticket_ids",
-                        Some(1),
-                        None,
-                        None,
-                    )),
-                )),
-            ]),
-    ])
-    .unwrap()
-}
-
 fn runtime(port: &ScriptedPort) -> Arc<Runtime<()>> {
     observed_runtime(port, Vec::new())
 }
@@ -112,7 +71,8 @@ fn observed_runtime(
         [],
         [],
     );
-    let selection = ModelSelection::prepare(model(), &binding, "scripted", ()).unwrap();
+    let selection =
+        ModelSelection::prepare(model(&["owner", "note"]), &binding, "scripted", ()).unwrap();
     let opening = Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
@@ -309,19 +269,6 @@ fn an_unobserved_transaction_flushing_for_a_read_and_its_commit_allocates_its_ba
     );
 }
 
-fn serialization_failure() -> Answer {
-    Answer::Failure(PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some("40001"),
-            message: "scripted",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    )))
-}
-
 /// The answers to an attempt that locks two accounts to amend them alike and
 /// reserves a key, and whose commit ends as `committed`.
 fn locking_answers(committed: Answer) -> [Answer; 8] {
@@ -354,7 +301,7 @@ fn locking_answers(committed: Answer) -> [Answer; 8] {
 fn an_unobserved_transaction_locking_reserving_and_running_again_allocates_its_baseline() {
     let script = [true, false, true, false].map(|fails| {
         locking_answers(if fails {
-            serialization_failure()
+            sqlstate("40001")
         } else {
             Answer::Proceed
         })
@@ -451,7 +398,7 @@ fn retried(attempts: u32, providers: Vec<Box<dyn LifecycleProvider>>) -> [Alloca
         let committed = if attempt.is_multiple_of(attempts) {
             Answer::Proceed
         } else {
-            serialization_failure()
+            sqlstate("40001")
         };
         [
             Answer::Proceed,
