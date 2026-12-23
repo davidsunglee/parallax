@@ -327,13 +327,13 @@ fn two_pages() -> ScriptedPort {
 fn a_stream_waits_on_no_release_once_its_last_handler_failed() {
     let recorder = LifecycleRecorder::default();
     let whole = runtime(&two_pages(), vec![Box::new(recorder.clone())]);
-    run(stream_orders(&whole, &[], 1)).unwrap();
+    run(stream_orders(&whole, 1)).unwrap();
     assert_eq!(recorder.events().len() as u64, EVENTS_OF_A_STREAM);
     for sequence in 1..=7 {
         let port = two_pages().releasing([None, None]);
         let failing = Scripted::failing_at(sequence);
         let runtime = runtime(&port, vec![Box::new(failing.clone())]);
-        run(stream_orders(&runtime, &[], 1)).unwrap();
+        run(stream_orders(&runtime, 1)).unwrap();
         assert_eq!(failing.errors().len(), 1);
         for reported in 1..=2 {
             port.settle(suspect());
@@ -349,7 +349,7 @@ fn a_handler_s_panic_at_any_event_of_a_stream_gives_back_each_connection() {
         let recorder = LifecycleRecorder::default();
         let panicking = Scripted::acting_at(sequence, || panic!("scripted"));
         let runtime = runtime(&port, vec![Box::new(panicking), Box::new(recorder.clone())]);
-        catch_unwind(AssertUnwindSafe(|| run(stream_orders(&runtime, &[], 1)))).unwrap_err();
+        catch_unwind(AssertUnwindSafe(|| run(stream_orders(&runtime, 1)))).unwrap_err();
         assert_eq!(recorder.events().len() as u64, sequence - 1);
         let calls = port.calls();
         let counted =

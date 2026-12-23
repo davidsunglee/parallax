@@ -134,16 +134,11 @@ pub async fn read(
         .await
 }
 
-/// Streams every order with what `included` reaches, in pages of `size`, to
-/// the stream's end.
-pub async fn stream_orders(
-    runtime: &Arc<Runtime<()>>,
-    included: &[&'static str],
-    size: u64,
-) -> Result<(), Error> {
+/// Streams every order alone, in pages of `size`, to the stream's end.
+pub async fn stream_orders(runtime: &Arc<Runtime<()>>, size: u64) -> Result<(), Error> {
     let authority = runtime.database_login_authority();
     let read = StandaloneRead::begin(runtime, &authority, ReadPolicy::WriterOnly)?;
-    let (stream, first) = read.stream(orders(runtime, included), size, ReadPurpose::Wire)?;
+    let (stream, first) = read.stream(orders(runtime, &[]), size, ReadPurpose::Wire)?;
     drained(stream, first).await
 }
 
