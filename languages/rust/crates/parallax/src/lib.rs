@@ -35,7 +35,7 @@ pub use parallax_core::{
     CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, DatabaseCallFinished,
     DatabaseCallKind, DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic,
     ExecutionEvent, ExecutionId, FailureDiagnostic, FallbackReason, FlushFinished, FlushOutcome,
-    FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider,
+    FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, NativeCell,
     PoolMeasurements, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadFinished,
     ReadOutcome, ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome,
     ReleaseStarted, ResourceReport, RootExecution, RootExecutionKind, Route, RouteReadiness,

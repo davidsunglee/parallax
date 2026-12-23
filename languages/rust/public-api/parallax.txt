@@ -81,6 +81,7 @@ pub use parallax::ModelIssue
 pub use parallax::ModelIssues
 pub use parallax::ModelLocation
 pub use parallax::Multiplicity
+pub use parallax::NativeCell
 pub use parallax::NestedValueObjectMetadata
 pub use parallax::NeutralType
 pub use parallax::NullPlacement
