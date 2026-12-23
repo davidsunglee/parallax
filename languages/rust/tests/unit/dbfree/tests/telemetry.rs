@@ -82,6 +82,8 @@ fn unavailable() -> PortError {
     PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
 }
 
+const INVOCATION: &str = "parallax.database_invocation";
+
 const FAILURE: [&str; 5] = [
     "error.type",
     "parallax.error_code",
@@ -106,8 +108,7 @@ fn a_failure_is_told_by_its_type_and_codes_and_by_no_text() {
         None,
     ];
     let of_read = [Some("parallax::Error"), code, None, None, Some("3")];
-    let [call, read] =
-        ["parallax.database_call", "parallax.read"].map(|name| capture.span(name).fields);
+    let [call, read] = [INVOCATION, "parallax.read"].map(|name| capture.span(name).fields);
     assert_eq!(fields(&call, FAILURE), of_call);
     assert_eq!(fields(&read, FAILURE), of_read);
     for failed in [&call, &read] {
@@ -117,11 +118,7 @@ fn a_failure_is_told_by_its_type_and_codes_and_by_no_text() {
     assert_eq!(
         capture.written(),
         [
-            (
-                Level::DEBUG,
-                "parallax.database_call",
-                "database call failed".to_owned()
-            ),
+            (Level::DEBUG, INVOCATION, "database call failed".to_owned()),
             (Level::ERROR, "parallax.read", "read failed".to_owned()),
         ]
     );
@@ -150,26 +147,102 @@ fn a_call_that_did_not_run_has_not_failed_and_one_in_doubt_has() {
     let capture = traced(Telemetry::new(), &port, async |runtime| {
         writing(runtime, 3, 0).await.unwrap_err();
     });
-    let calls = capture.spans_named("parallax.database_call");
-    let told = |span: &CapturedSpan| {
-        let names = [
-            "parallax.outcome",
-            "otel.status_code",
-            "db.response.status_code",
-        ];
-        fields(&span.fields, names).map(|value| value.unwrap_or("").to_owned())
-    };
+    let invocation = capture.span(INVOCATION);
+    let told = [
+        "parallax.outcome",
+        "parallax.failed_call",
+        "otel.status_code",
+        "db.response.status_code",
+        "db.operation.batch.size",
+        "parallax.affected_rows",
+    ];
     assert_eq!(
-        calls.iter().map(told).collect::<Vec<_>>(),
+        fields(&invocation.fields, told),
+        ["unconfirmed", "2", "ERROR", "08006", "3", "1"].map(Some)
+    );
+    let written = capture.written();
+    let in_doubt = "database call unconfirmed".to_owned();
+    assert_eq!(written[0], (Level::DEBUG, INVOCATION, in_doubt));
+    let first: u64 = invocation.fields["parallax.activity_id"].parse().unwrap();
+    let in_doubt = capture.records()[0].fields["parallax.activity_id"].clone();
+    assert_eq!(in_doubt, (first + 1).to_string());
+    assert_eq!(written[1].2, "flush failed");
+}
+
+/// The invocation that fetches both `lists` of one order, holding one row and two.
+fn fetching(telemetry: Telemetry, lists: [&'static str; 2]) -> CapturedSpan {
+    let port = ScriptedPort::answering([
+        answering([&[&[1]]]),
+        answering([&[&[1, 1, 1, 1]], &[&[2, 1, 1, 1], &[3, 1, 1, 1]]]),
+    ]);
+    let capture = traced(telemetry, &port, async |runtime| {
+        read(runtime, &lists, || Ok(())).await.unwrap();
+    });
+    capture.spans_named(INVOCATION).pop().unwrap()
+}
+
+#[test]
+fn an_invocation_of_several_statements_is_told_as_a_batch() {
+    let told = [
+        "otel.kind",
+        "db.operation.batch.size",
+        "parallax.call_kind",
+        "parallax.target",
+        "parallax.outcome",
+        "parallax.returned_rows",
+        "parallax.affected_rows",
+        "parallax.failed_call",
+    ];
+    let lists = fetching(Telemetry::new(), ["items", "notes"]);
+    assert_eq!(
+        fields(&lists.fields, told),
         [
-            ["completed", "", ""],
-            ["unconfirmed", "ERROR", "08006"],
-            ["not-executed", "", ""],
+            Some("client"),
+            Some("2"),
+            Some("read"),
+            Some("sales.Item"),
+            Some("completed"),
+            Some("3"),
+            None,
+            None
         ]
     );
-    let messages: Vec<String> = capture.written().into_iter().map(|told| told.2).collect();
-    assert_eq!(messages[0], "database call unconfirmed");
-    assert_eq!(messages[1], "flush failed");
+    assert!(lists.fields.contains_key("parallax.duration_ns"));
+    assert!(lists.fields["db.query.text"].contains("item"));
+    let quiet = Telemetry::builder().statement_text(false).build();
+    let quiet = fetching(quiet, ["items", "notes"]).fields;
+    assert!(!quiet.contains_key("db.query.text"));
+
+    let port = ScriptedPort::answering([answering([&[&[1]]])]);
+    let capture = traced(Telemetry::new(), &port, async |runtime| {
+        read_orders(runtime).await.unwrap();
+    });
+    let alone = capture.span(INVOCATION).fields;
+    assert_eq!(
+        fields(&alone, told)[1..4],
+        [None, Some("read"), Some("sales.Order")]
+    );
+}
+
+#[test]
+fn each_run_of_statements_is_told_once_and_an_entity_only_where_all_share_it() {
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, all_affected(3)]);
+    let capture = traced(Telemetry::new(), &port, async |runtime| {
+        writing(runtime, 3, 0).await.unwrap();
+    });
+    let alternating = capture.span(INVOCATION);
+    assert_eq!(alternating.fields["parallax.target"], "sales.Account");
+    let text = &alternating.fields["db.query.text"];
+    let statements: Vec<&str> = text.split("; ").collect();
+    let [first, second, third] = statements[..] else {
+        panic!("three runs of one statement each: {text}");
+    };
+    assert_eq!(first, third);
+    assert_ne!(first, second);
+
+    let told = ["db.operation.batch.size", "parallax.target"];
+    let of_two_entities = fetching(Telemetry::new(), ["items", "accounts"]);
+    assert_eq!(fields(&of_two_entities.fields, told), [Some("2"), None]);
 }
 
 #[test]
@@ -425,17 +498,17 @@ fn every_signal_names_its_database_which_is_default_until_named() {
     }
 }
 
-/// A provider that adds up the bytes `Telemetry` holds on to as it handles
-/// each event of a Database Call.
-struct Weighing {
+/// A provider that shows `seen` each event of a Database Call once `Telemetry` has
+/// handled it, and the bytes that handling it left held.
+struct Watched<F> {
     telemetry: Telemetry,
-    retained: Arc<Mutex<i64>>,
+    seen: Arc<F>,
 }
 
-impl LifecycleProvider for Weighing {
+impl<F: Fn(&ExecutionEvent<'_>, i64) + Send + Sync + 'static> LifecycleProvider for Watched<F> {
     fn open(&self, root: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
         let mut handler = self.telemetry.open(root)?.unwrap();
-        let retained = Arc::clone(&self.retained);
+        let seen = Arc::clone(&self.seen);
         Ok(Some(Box::new(move |event: &ExecutionEvent<'_>| {
             let mut returned = Ok(());
             let weight = measure(|| returned = handler.handle(event));
@@ -443,42 +516,83 @@ impl LifecycleProvider for Weighing {
                 event,
                 ExecutionEvent::DatabaseCallStarted(_) | ExecutionEvent::DatabaseCallFinished(_)
             ) {
-                *retained.lock().unwrap() += weight.bytes_current;
+                seen(event, weight.bytes_current);
             }
             returned
         })))
     }
 }
 
+/// Writes `width` accounts in one invocation, showing `seen` its calls' events.
+fn writing_watched(
+    telemetry: Telemetry,
+    width: i64,
+    seen: impl Fn(&ExecutionEvent<'_>, i64) + Send + Sync + 'static,
+) {
+    let port = ScriptedPort::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        all_affected(usize::try_from(width).unwrap()),
+    ]);
+    let seen = Arc::new(seen);
+    let runtime = runtime(&port, vec![Box::new(Watched { telemetry, seen })]);
+    run(writing(&runtime, width, 0)).unwrap();
+}
+
+#[test]
+fn an_invocation_s_span_is_open_from_its_first_call_s_start_to_its_last_one_s_finish() {
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let (watching, noted) = (capture.clone(), Arc::clone(&states));
+    writing_watched(Telemetry::new(), 3, move |event, _| {
+        let started = matches!(event, ExecutionEvent::DatabaseCallStarted(_));
+        let closed = watching.span(INVOCATION).closed;
+        noted.lock().unwrap().push((started, closed));
+    });
+    let open = |started| (started, false);
+    assert_eq!(
+        *states.lock().unwrap(),
+        [
+            open(true),
+            open(true),
+            open(true),
+            open(false),
+            open(false),
+            (false, true)
+        ]
+    );
+}
+
 #[test]
 fn a_wide_invocation_holds_no_more_than_a_narrow_one() {
     for width in [2, 64] {
-        let port = ScriptedPort::answering([
-            Answer::Proceed,
-            Answer::Proceed,
-            all_affected(usize::try_from(width).unwrap()),
-        ]);
-        let capture = traced(Telemetry::new(), &port, async |runtime| {
-            writing(runtime, width, 0).await.unwrap();
-        });
-        let calls = capture.spans_named("parallax.database_call");
-        assert_eq!(i64::try_from(calls.len()).unwrap(), width);
+        let capture = TraceCapture::default();
+        let _installed = capture.install();
+        writing_watched(Telemetry::new(), width, |_, _| {});
+        let invocation = capture.span(INVOCATION).fields;
+        assert_eq!(invocation["db.operation.batch.size"], width.to_string());
         assert_eq!(
             capture.most_open(),
-            5,
-            "the caller, the invocation, its attempt, its flush and one call"
+            4,
+            "the transaction, its attempt, its flush and their invocation"
         );
     }
 
-    let retained = Arc::new(Mutex::new(0));
-    let weighing = Weighing {
-        telemetry: Telemetry::new(),
-        retained: Arc::clone(&retained),
-    };
-    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, all_affected(64)]);
-    let runtime = runtime(&port, vec![Box::new(weighing)]);
-    run(writing(&runtime, 64, 0)).unwrap();
-    assert_eq!(*retained.lock().unwrap(), 0);
+    let held = [2, 64].map(|width| {
+        let held = Arc::new(Mutex::new((0, 0)));
+        let holding = Arc::clone(&held);
+        let telemetry = Telemetry::builder().statement_text(false).build();
+        writing_watched(telemetry, width, move |_, retained| {
+            let mut held = holding.lock().unwrap();
+            held.0 += retained;
+            held.1 = held.1.max(held.0);
+        });
+        let (left, most) = *held.lock().unwrap();
+        assert_eq!(left, 0, "{width}");
+        most
+    });
+    assert_eq!(held[0], held[1]);
 }
 
 /// A pool whose idle connections are as many as it has been sampled times.
@@ -530,11 +644,12 @@ impl PoolMetricsSource for UnreadablePool {
     }
 }
 
-/// The metrics of `operation` over `port`.
+/// The metrics of `operation` over `port`, which are the one signal wanted.
 fn measured(port: &ScriptedPort, operation: impl AsyncFnOnce(&Observed)) -> MetricsCapture {
     let metrics = MetricsCapture::default();
     let recorder = metrics.install();
-    run(operation(&runtime(port, vec![Box::new(Telemetry::new())])));
+    let telemetry = Telemetry::builder().spans(false).logs(false).build();
+    run(operation(&runtime(port, vec![Box::new(telemetry)])));
     drop(recorder);
     metrics
 }
@@ -666,12 +781,11 @@ fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
         {parallax.database=default,parallax.call_kind=read,parallax.outcome=failed}",
     );
     assert_eq!(failed, [1.0; 2]);
-    let timed = metrics.values(
-        "parallax.database_invocation.duration{parallax.database=default,parallax.call_kind=read}",
-    );
-    assert_eq!(
-        timed.len(),
-        2,
-        "the orders alone, then what they hold together"
-    );
+    for (outcome, invocation) in [("completed", "the orders"), ("failed", "both their lists")] {
+        let timed = format!(
+            "parallax.database_invocation.duration\
+            {{parallax.database=default,parallax.call_kind=read,parallax.outcome={outcome}}}"
+        );
+        assert_eq!(metrics.values(&timed).len(), 1, "{invocation}");
+    }
 }

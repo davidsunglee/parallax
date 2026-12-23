@@ -281,31 +281,40 @@ What a signal may say:
 | The name of the `Database` | every signal | always |
 | Kinds, entities, routes, outcomes, row counts and durations | every signal, as far as it has them | always |
 | A failure's type and code, and the database's category and native code | spans and log records | always |
-| SQL, each value a placeholder | the span of a Database Call, as `db.query.text` | shown, `statement_text` |
+| SQL, each value a placeholder | the span of an invocation, as `db.query.text` | shown, `statement_text` |
 | A failure's message and cause chain | spans and log records | hidden, `failure_text` |
 | Bind values | nowhere | never |
 
 **Spans** have the target `parallax::lifecycle` and the level `INFO`, one for each
-activity:
+activity but a Database Call:
 
 - A root's span stands under the span that is current as the operation is first
   polled, and holds that span open until the root ends. Every other stands under
   its parent activity's, or the nearest one the subscriber took.
 - All of a root's spans and log records go to the subscriber that is current then,
   whichever is current where the operation goes on or is dropped.
-- A Database Call's span opens and closes as its Finished event is handled, so an
-  invocation of any width has one of them open at a time. Its own start and end
-  therefore say nothing of the database. `parallax.duration_ns` holds how long the
-  database took to answer the invocation, and calls with one
-  `parallax.shared_timing_id` hold the same duration, which is to be counted once.
-- That span names the call's kind and not its entity, which the Finished event does
-  not repeat.
+- `parallax.database_invocation` is one for each invocation of the database, whatever
+  number of Database Calls it presents, so none stands for a call. It opens at the first
+  one's Started event and closes at the last one's Finished, and its activity id is the
+  first one's. Why it is not one for each call is in
+  [ADR 0006](../docs/adr/0006-a-span-covers-an-invocation-and-not-a-database-call.md).
+- `parallax.duration_ns` on it is how long the database took to answer. The span itself
+  also lasts while the handlers of the calls' events run.
+- `parallax.target` is the entity its calls name, and is absent where two differ.
+  `parallax.returned_rows` and `parallax.affected_rows` are their sums.
+- `parallax.outcome` and the fields of a failure are those of the first call that did not
+  complete, and `parallax.failed_call` is that call's position, counted from 1.
+
+An invocation of two or more statements follows OpenTelemetry's convention for a batch.
+`db.operation.batch.size` is how many there are, and is absent for one. `db.query.text` is
+the text they share. Where they differ it has each run of identical statements once, joined
+by a semicolon and a space, and cut off at 4 KiB, which a trailing `...` marks.
 
 **Log records** of what an operation did have the target `parallax::lifecycle`. A
 root that ends writes one, at `INFO` or, where it failed, `ERROR`, with the totals of
-what it ran. A failure within a root is `DEBUG`, a rollback the retry policy admits
-another attempt after `WARN`, and a rollback that failed `ERROR`. An activity that
-succeeds within a root writes none.
+what it ran. A failure within a root is `DEBUG`, that of each Database Call included, a
+rollback the retry policy admits another attempt after `WARN`, and a rollback that failed
+`ERROR`. An activity that succeeds within a root writes none.
 
 Records of a [resource report](#resource-reports) have the target
 `parallax::resources`, so that they can be routed or silenced alone. They are
@@ -318,7 +327,7 @@ none carries the attributes OpenTelemetry gives it:
 | Metric | Kind | Labels |
 |---|---|---|
 | `parallax.database_calls` | counter | `parallax.call_kind`, `parallax.outcome` |
-| `parallax.database_invocation.duration` | histogram, seconds, once for each invocation | `parallax.call_kind` |
+| `parallax.database_invocation.duration` | histogram, seconds, once for each invocation | `parallax.call_kind`, `parallax.outcome` |
 | `parallax.connection_pool.wait_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose`, `parallax.outcome`, and on a failure `parallax.acquisition_reason` |
 | `parallax.connection_pool.use_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose` |
 | `parallax.connection_pool.min_size` | gauge | `parallax.route`, `parallax.pool_purpose` |
@@ -328,6 +337,8 @@ none carries the attributes OpenTelemetry gives it:
 | `parallax.connection_pool.waiting` | gauge | `parallax.route`, `parallax.pool_purpose` |
 
 - Each has the label `parallax.database` too.
+- An invocation is timed as its last call finishes, and its `parallax.outcome` is its
+  span's.
 - An acquisition's `parallax.outcome` is `acquired` or `failed`, as its span's is.
 - An acquisition that was dropped names no route, so its `parallax.route` is `unknown`.
 - `parallax.pool_purpose` is that of the [pool](#what-a-pools-source-answers), `application` or

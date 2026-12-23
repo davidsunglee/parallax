@@ -88,7 +88,7 @@ async fn a_failed_read_ends(database: &TestDatabase, db: &ScopedDatabase) {
     for (span, field) in [
         ("parallax.acquisition", "parallax.route"),
         ("parallax.acquisition", "parallax.duration_ns"),
-        ("parallax.database_call", "db.response.status_code"),
+        ("parallax.database_invocation", "db.response.status_code"),
         ("parallax.release", "parallax.hold_duration_ns"),
         ("parallax.read", "parallax.outcome"),
         ("parallax.read", "exception.message"),

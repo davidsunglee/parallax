@@ -4,18 +4,18 @@ use std::sync::Arc;
 #[cfg(feature = "metrics")]
 use parallax::AcquisitionOutcome;
 use parallax::{
-    BoxError, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome, ExecutionEvent,
-    LifecycleHandler,
+    BoxError, DatabaseCallFinished, DatabaseCallStarted, ExecutionEvent, LifecycleHandler,
 };
 
+use crate::invocation::OpenInvocation;
 #[cfg(feature = "metrics")]
 use crate::measurements::{Measurements, PoolKey};
 #[cfg(feature = "tracing")]
 use crate::trace::{ActivityTrace, RootTrace};
 
 /// What turns one root's events into signals. It keeps an entry for each
-/// activity that is open, and none for a Database Call, since one invocation
-/// starts any number of those.
+/// activity that is open, a Database Call excepted, whose invocation its parent's
+/// entry holds.
 pub(crate) struct RootHandler {
     open: Vec<OpenActivity>,
     #[cfg(feature = "tracing")]
@@ -26,9 +26,9 @@ pub(crate) struct RootHandler {
 
 struct OpenActivity {
     id: u64,
-    /// What the Database Calls last started under it do. An activity makes one
-    /// invocation at a time, whose calls all do the same.
-    calls: DatabaseCallKind,
+    /// The invocation whose Database Calls run under it. An activity makes one at
+    /// a time.
+    invocation: Option<OpenInvocation>,
     /// The pool of the connection acquired under it.
     #[cfg(feature = "metrics")]
     pool: PoolKey,
@@ -73,7 +73,7 @@ impl RootHandler {
         };
         self.open.push(OpenActivity {
             id: event.activity_id(),
-            calls: DatabaseCallKind::Read,
+            invocation: None,
             #[cfg(feature = "metrics")]
             pool: PoolKey::opened_by(event),
             #[cfg(feature = "tracing")]
@@ -81,34 +81,55 @@ impl RootHandler {
         });
     }
 
-    fn calls_started(&mut self, event: &ExecutionEvent<'_>, kind: DatabaseCallKind) {
-        let parent = event.parent_activity_id();
-        self.open
-            .iter_mut()
-            .filter(|activity| Some(activity.id) == parent)
-            .for_each(|activity| activity.calls = kind);
+    /// Counts `call` in the invocation its parent has open, or opens one. It
+    /// answers `None` for a call under no open activity.
+    fn call_started(
+        &mut self,
+        event: &ExecutionEvent<'_>,
+        call: &DatabaseCallStarted<'_>,
+    ) -> Option<()> {
+        let parent = entry(&mut self.open, event.parent_activity_id())?;
+        if let Some(invocation) = &mut parent.invocation {
+            invocation.another_started();
+            #[cfg(feature = "tracing")]
+            if let Some(trace) = &mut invocation.trace {
+                trace.another_started(call);
+            }
+        } else {
+            parent.invocation = Some(OpenInvocation::new(
+                #[cfg(feature = "metrics")]
+                call.kind(),
+                #[cfg(feature = "tracing")]
+                self.trace
+                    .as_ref()
+                    .map(|trace| trace.invocation_started(event, call, parent.trace.as_ref())),
+            ));
+        }
+        Some(())
     }
 
-    fn call_finished(&mut self, event: &ExecutionEvent<'_>, call: &DatabaseCallFinished<'_>) {
-        let parent = entry(&mut self.open, event.parent_activity_id());
-        let finished = FinishedCall {
-            call,
-            kind: parent
-                .as_ref()
-                .map_or(DatabaseCallKind::Read, |parent| parent.calls),
-            times_invocation: call
-                .shared_timing_id()
-                .is_none_or(|first| first == event.activity_id()),
-        };
-        #[cfg(feature = "tracing")]
-        if let Some(root) = &mut self.trace {
-            let parent = parent.and_then(|parent| parent.trace.as_ref());
-            root.call_finished(event, &finished, parent);
-        }
+    /// Finishes `call`, and its invocation where it is the last one. It answers
+    /// `None` for a call of no open invocation.
+    fn call_finished(
+        &mut self,
+        event: &ExecutionEvent<'_>,
+        call: &DatabaseCallFinished<'_>,
+    ) -> Option<()> {
+        let parent = entry(&mut self.open, event.parent_activity_id())?;
+        let invocation = parent.invocation.as_mut()?;
+        let finished = invocation.finish(call);
         #[cfg(feature = "metrics")]
         if let Some(measurements) = &self.measurements {
-            measurements.call_finished(&finished);
+            measurements.call_finished(invocation.kind, &finished);
         }
+        #[cfg(feature = "tracing")]
+        if let Some((root, trace)) = self.trace.as_mut().zip(invocation.trace.as_mut()) {
+            root.call_finished(event, &finished, trace);
+        }
+        if finished.ended.is_some() {
+            parent.invocation = None;
+        }
+        Some(())
     }
 
     fn finished(&mut self, event: &ExecutionEvent<'_>) {
@@ -150,51 +171,15 @@ impl RootHandler {
     }
 }
 
-/// A Database Call that finished, and what its Finished event leaves to the
-/// events before it.
-pub(crate) struct FinishedCall<'e> {
-    pub(crate) call: &'e DatabaseCallFinished<'e>,
-    pub(crate) kind: DatabaseCallKind,
-    /// Whether it is the one call of its invocation that the invocation's
-    /// duration is counted for.
-    pub(crate) times_invocation: bool,
-}
-
-#[cfg(feature = "tracing")]
-impl FinishedCall<'_> {
-    pub(crate) fn returned_rows(&self) -> Option<u64> {
-        match self.call.outcome() {
-            DatabaseCallOutcome::ReadCompleted { returned_rows }
-            | DatabaseCallOutcome::WriteRowsCompleted { returned_rows } => Some(returned_rows),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn affected_rows(&self) -> Option<u64> {
-        match self.call.outcome() {
-            DatabaseCallOutcome::WriteCompleted { affected_rows } => Some(affected_rows),
-            _ => None,
-        }
-    }
-}
-
-/// How a Database Call ended, as every signal names it.
-pub(crate) fn call_outcome(outcome: DatabaseCallOutcome<'_>) -> &'static str {
-    match outcome {
-        DatabaseCallOutcome::ReadCompleted { .. }
-        | DatabaseCallOutcome::WriteCompleted { .. }
-        | DatabaseCallOutcome::WriteRowsCompleted { .. } => "completed",
-        DatabaseCallOutcome::Failed(_) => "failed",
-        DatabaseCallOutcome::NotExecuted => "not-executed",
-        DatabaseCallOutcome::Unconfirmed(_) => "unconfirmed",
-    }
-}
-
 impl LifecycleHandler for RootHandler {
     fn handle(&mut self, event: &ExecutionEvent<'_>) -> Result<(), BoxError> {
         match event {
-            ExecutionEvent::DatabaseCallStarted(call) => self.calls_started(event, call.kind()),
-            ExecutionEvent::DatabaseCallFinished(call) => self.call_finished(event, call),
+            ExecutionEvent::DatabaseCallStarted(call) => {
+                self.call_started(event, call);
+            }
+            ExecutionEvent::DatabaseCallFinished(call) => {
+                self.call_finished(event, call);
+            }
             ExecutionEvent::ReadStarted(_)
             | ExecutionEvent::FlushStarted(_)
             | ExecutionEvent::TransactionInvocationStarted(_)

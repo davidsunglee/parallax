@@ -22,22 +22,22 @@ const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
 pub const TICKET: EntityIdentity = EntityIdentity::new(Some("sales"), "Ticket");
 pub const ACCOUNT: EntityIdentity = EntityIdentity::new(Some("sales"), "Account");
 
-/// Orders holding items and notes, each of which is an item, tickets, whose
-/// keys a sequence allocates, and versioned accounts.
+/// Orders holding items and notes, each of which is an item, and accounts that
+/// share an order's key, tickets, whose keys a sequence allocates, and versioned
+/// accounts.
 fn model() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
             .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
     };
     let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
-    let held = |name| {
-        let item = EntityReference::Exact(ITEM);
+    let held = |name, entity, key| {
         RelationshipDeclaration::defining(
             name,
             Cardinality::OneToMany,
             "id",
-            item,
-            "orderId",
+            EntityReference::Exact(entity),
+            key,
             false,
         )
     };
@@ -45,7 +45,11 @@ fn model() -> DomainModel {
         EntityDeclaration::new(ORDER)
             .table(Some("orders"))
             .attributes([key()])
-            .relationships([held("items"), held("notes")]),
+            .relationships([
+                held("items", ITEM, "orderId"),
+                held("notes", ITEM, "orderId"),
+                held("accounts", ACCOUNT, "id"),
+            ]),
         EntityDeclaration::new(ITEM)
             .table(Some("item"))
             .attributes([

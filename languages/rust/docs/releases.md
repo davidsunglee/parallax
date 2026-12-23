@@ -33,9 +33,10 @@ describes both.
 
 The new optional crate `parallax-telemetry` turns what a provider observes into log
 records, spans and metrics, on the application's own `tracing` subscriber and `metrics`
-recorder. Add `Telemetry::new()` with `.add_lifecycle_provider(..)`. By default the span of
-a database call holds its SQL with placeholders, and the text of failures is left out.
-Every signal names its `Database`, and an application with several names each with
+recorder. Add `Telemetry::new()` with `.add_lifecycle_provider(..)`. An invocation of the
+database has one span, however many statements it carries. By default that span holds
+their SQL with placeholders, and the text of failures is left out. Every signal names its
+`Database`, and an application with several names each with
 `Telemetry::builder().database(..)`. The gauges of the connection pools are set only when
 the application calls `record()` on what `Telemetry::pool_gauges()` returned, from its
 scrape handler or on an interval. Every metric is named `parallax.*`.

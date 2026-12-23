@@ -1,14 +1,17 @@
+use std::time::Duration;
+
 use parallax::{
-    AcquisitionOutcome, Category, Concurrency, Edition, ExecutionEvent, FailureDiagnostic,
-    FallbackReason, ReadPolicy, RouteSelection,
+    AcquisitionOutcome, Category, Concurrency, DatabaseCallKind, Edition, ExecutionEvent,
+    FailureDiagnostic, FallbackReason, ReadPolicy, RouteSelection,
 };
-use tracing::field::Empty;
+use tracing::field::{Empty, display};
 use tracing::{Level, Span, span};
 
 use crate::LIFECYCLE_TARGET;
 use crate::ending::{Ending, EndingFailure};
-use crate::handler::FinishedCall;
-use crate::trace::{Disclosure, Settings, nanoseconds};
+use crate::invocation::EndedInvocation;
+use crate::query_text::QueryText;
+use crate::trace::{Disclosure, InvocationTrace, Settings, nanoseconds};
 
 /// A span of the activity `$event` is of, under `$parent`, which has the fields
 /// every activity's has beside its own. `$settings` names the Database.
@@ -110,35 +113,64 @@ fn open_operation(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span
     }
 }
 
-/// The span of the Database Call `event` finishes, which `finished` tells of.
-/// It is open for as long as this event is handled, so it is the duration it
-/// holds, and not its own, that says how long the database took.
-pub(crate) fn open_call(
+/// The span of the invocation whose first Database Call `event` starts. It is
+/// open until the last of its calls finishes, so it lasts as long as the database
+/// took and the handlers of its calls' events with it.
+pub(crate) fn open_invocation(
     settings: &Settings,
     event: &ExecutionEvent<'_>,
-    finished: &FinishedCall<'_>,
+    kind: DatabaseCallKind,
     parent: &Span,
 ) -> Span {
-    let call = finished.call;
-    let sql = settings
-        .disclosure
-        .statement_text
-        .then(|| &**call.statement().sql());
     activity_span!(
-        "parallax.database_call",
+        "parallax.database_invocation",
         settings,
         event,
         parent,
         "otel.kind" = "client",
-        "db.query.text" = sql,
+        "db.query.text" = Empty,
+        "db.operation.batch.size" = Empty,
         "db.response.status_code" = Empty,
         "parallax.database_category" = Empty,
-        "parallax.call_kind" = finished.kind.name(),
-        "parallax.duration_ns" = nanoseconds(call.duration()),
-        "parallax.shared_timing_id" = call.shared_timing_id(),
-        "parallax.returned_rows" = finished.returned_rows(),
-        "parallax.affected_rows" = finished.affected_rows(),
+        "parallax.target" = Empty,
+        "parallax.call_kind" = kind.name(),
+        "parallax.duration_ns" = Empty,
+        "parallax.failed_call" = Empty,
+        "parallax.returned_rows" = Empty,
+        "parallax.affected_rows" = Empty,
     )
+}
+
+/// Records on the span of an invocation the `ending` of its call at `position`,
+/// the first that did not complete.
+pub(crate) fn record_shortfall(
+    span: &Span,
+    position: u64,
+    ending: &Ending<'_>,
+    disclosure: Disclosure,
+) {
+    span.record("parallax.failed_call", position);
+    let failure = ending.failure.iter();
+    failure.for_each(|failure| record_failure(span, failure, disclosure));
+}
+
+/// Records on `span` what the whole of its invocation came to.
+pub(crate) fn record_invocation(
+    span: &Span,
+    ended: EndedInvocation,
+    duration: Duration,
+    invocation: &InvocationTrace,
+) {
+    span.record("parallax.outcome", ended.outcome);
+    span.record("parallax.duration_ns", nanoseconds(duration));
+    let batch = (ended.calls > 1).then_some(ended.calls);
+    span.record("db.operation.batch.size", batch);
+    let text = invocation.text.as_ref().map(QueryText::as_str);
+    span.record("db.query.text", text);
+    let target = invocation.target.as_ref().map(display);
+    span.record("parallax.target", target);
+    span.record("parallax.returned_rows", invocation.returned_rows);
+    span.record("parallax.affected_rows", invocation.affected_rows);
 }
 
 /// Records on `span` how its activity ended, which `event` finishes.

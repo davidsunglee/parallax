@@ -61,7 +61,7 @@ async fn a_read_is_traced_in_its_caller_s_span_with_the_statement_it_ran() {
             "request",
             "  parallax.read completed",
             "    parallax.acquisition acquired",
-            "    parallax.database_call completed",
+            "    parallax.database_invocation completed",
             "    parallax.release returned",
         ]
     );
@@ -101,7 +101,7 @@ async fn a_refused_write_is_told_without_what_it_bound() {
         let call = capture
             .spans()
             .into_iter()
-            .find(|span| span.name == "parallax.database_call")
+            .find(|span| span.name == "parallax.database_invocation")
             .unwrap();
         assert_eq!(call.fields["db.response.status_code"], "23505");
         assert_eq!(call.fields["parallax.outcome"], "failed");
@@ -216,10 +216,9 @@ async fn each_activity_has_a_span_under_the_one_it_runs_in() {
             "    parallax.transaction_attempt committed",
             "      parallax.acquisition acquired",
             "      parallax.read completed",
-            "        parallax.database_call completed",
+            "        parallax.database_invocation completed",
             "      parallax.flush completed",
-            "        parallax.database_call completed",
-            "        parallax.database_call completed",
+            "        parallax.database_invocation completed",
             "      parallax.release returned",
         ]
     );
@@ -278,36 +277,25 @@ async fn each_span_holds_what_its_activity_states() {
     let release = capture.span("parallax.release");
     assert!(release.fields.contains_key("parallax.hold_duration_ns"));
 
-    let calls = capture.spans_named("parallax.database_call");
-    assert!(
-        calls
-            .iter()
-            .all(|call| call.fields["otel.kind"] == "client")
-    );
-    let [_, first, second] = &calls[..] else {
-        panic!("a read and two writes: {calls:?}");
-    };
-    for (told, of_first) in [
-        ("parallax.shared_timing_id", "parallax.activity_id"),
-        ("parallax.duration_ns", "parallax.duration_ns"),
-    ] {
-        assert_eq!(second.fields[told], first.fields[of_first]);
-    }
+    let invocations = capture.spans_named("parallax.database_invocation");
     let facts = [
+        "otel.kind",
         "parallax.call_kind",
+        "parallax.target",
+        "db.operation.batch.size",
         "parallax.returned_rows",
         "parallax.affected_rows",
     ];
-    let facts: Vec<_> = calls
+    let facts: Vec<_> = invocations
         .iter()
-        .map(|call| fields(&call.fields, facts))
+        .map(|invocation| fields(&invocation.fields, facts))
         .collect();
+    let [client, wallet, two] = ["client", "Wallet", "2"].map(Some);
     assert_eq!(
         facts,
         [
-            [Some("read"), Some("2"), None],
-            [Some("write"), None, Some("1")],
-            [Some("write"), None, Some("1")],
+            [client, Some("read"), wallet, None, two, None],
+            [client, Some("write"), wallet, two, None, two],
         ]
     );
 }
@@ -338,10 +326,10 @@ async fn a_success_is_one_record_that_sums_the_root() {
         ["1", "1", "1", "0", "3", "2", "2"].map(Some)
     );
     let nanoseconds = |fields: &BTreeMap<_, String>, name| fields[name].parse::<u64>().unwrap();
-    let calls = capture.spans_named("parallax.database_call");
-    let spent = calls[..2]
+    let invocations = capture.spans_named("parallax.database_invocation");
+    let spent = invocations
         .iter()
-        .map(|call| nanoseconds(&call.fields, "parallax.duration_ns"))
+        .map(|invocation| nanoseconds(&invocation.fields, "parallax.duration_ns"))
         .sum::<u64>();
     assert_eq!(
         nanoseconds(&summary.fields, "parallax.database_duration_ns"),
@@ -352,7 +340,9 @@ async fn a_success_is_one_record_that_sums_the_root() {
         let of_kind = format!("parallax.database=default,parallax.call_kind={kind}");
         let calls = format!("parallax.database_calls{{{of_kind},parallax.outcome=completed}}");
         assert_eq!(metrics.values(&calls), vec![1.0; statements]);
-        let timed = format!("parallax.database_invocation.duration{{{of_kind}}}");
+        let timed = format!(
+            "parallax.database_invocation.duration{{{of_kind},parallax.outcome=completed}}"
+        );
         assert_eq!(metrics.values(&timed).len(), 1);
     }
 }
@@ -369,7 +359,7 @@ async fn a_stream_s_span_holds_each_page_s() {
     let page = [
         "  parallax.stream_batch completed",
         "    parallax.acquisition acquired",
-        "    parallax.database_call completed",
+        "    parallax.database_invocation completed",
         "    parallax.release returned",
     ];
     let outline = capture.outline();
@@ -407,7 +397,7 @@ async fn the_span_a_subscriber_refuses_leaves_its_children_to_its_own_parent() {
         [
             "caller",
             "  parallax.acquisition acquired",
-            "  parallax.database_call completed",
+            "  parallax.database_invocation completed",
             "  parallax.release returned",
         ]
     );
@@ -480,7 +470,7 @@ async fn the_text_of_a_statement_is_left_out_on_request() {
     let capture = TraceCapture::default();
     let _installed = capture.install();
     db.find(Wallet::all()).await.unwrap();
-    let call = capture.span("parallax.database_call");
+    let call = capture.span("parallax.database_invocation");
     assert!(!call.fields.contains_key("db.query.text"));
     let everything = format!("{:?}{:?}", capture.spans(), capture.records());
     assert!(!everything.contains("select"), "{everything}");
