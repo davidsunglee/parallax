@@ -195,17 +195,20 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     /// The failure of a page's read, after every root of the pages before
     /// it. The failure of the first root that fails, such as one reaching
     /// unequal observations of one logical row, after every root before it.
-    /// An [`parallax_core::ErrorKind::InvalidData`] error at a root whose stored data
+    /// An [`ErrorKind::InvalidData`] error at a root whose stored data
     /// contradicts the model, after every root before it. An
-    /// [`parallax_core::ErrorKind::InvalidData`] error coded
+    /// [`ErrorKind::InvalidData`] error coded
     /// `snapshot-stream-continuation-order-not-total` where two roots stand
     /// at one Continuation Order coordinate, after every root before them.
-    /// An [`parallax_core::ErrorKind::Usage`] error coded `stream-abandoned` from the call
+    /// An [`ErrorKind::Usage`] error coded `stream-abandoned` from the call
     /// after one that was dropped while it read a page, and one coded
     /// `lifecycle-reentered` from a call inside a lifecycle callback of the
     /// stream's own Database. Each is reported once, and every call after it
     /// answers `None`. Each reports the stream's edition where the stream
     /// adopted a selection.
+    ///
+    /// [`ErrorKind::InvalidData`]: parallax_core::ErrorKind::InvalidData
+    /// [`ErrorKind::Usage`]: parallax_core::ErrorKind::Usage
     pub async fn try_next(&mut self) -> Result<Option<Node<R>>, Error> {
         self.0.refuse_reentry()?;
         let armed = Armed(&mut self.0);

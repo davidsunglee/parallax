@@ -192,9 +192,9 @@ included. An application decides where such text may go.
   dropped. A panic there does the same and unwinds through the request.
 - An error from a handler ends delivery to that handler for that root. The
   operation and the other handlers go on. Once no handler is left, the root
-  waits on no release, one already under way included. Its provider's `report_handler_error`
-  is given a `HandlerError`, which names the event by its position and never
-  holds it.
+  waits on no release, one already under way included. Its provider's
+  `report_handler_error` is given a `HandlerError`, which names the event by its
+  position and never holds it.
 - **A panic is not caught.** From `open`, a handler or `report_handler_error` it
   unwinds through the operation, which releases its connection, and nothing more
   of that root is delivered to any handler.
