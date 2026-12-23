@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::{Future, pending, poll_fn};
+use std::iter;
 use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,13 +12,15 @@ use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionFuture, CellError, CleanupOccasion, ConnectionSource, DatabaseAdapter,
-    DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture,
-    IsolationLevel, NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult,
-    OrderedWriteTransport, PendingRelease, PoolMetricsSource, PortConnection, PortError,
-    PortFuture, ReadPolicy, ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet,
-    ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound,
-    TransactionEnd, TxnOpening, Value, acquire_routed,
+    AcquisitionFuture, AttributeDeclaration, CellError, CleanupCode, CleanupOccasion,
+    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort,
+    DeclaredRoutes, Dialect, DomainModel, EndedTransaction, EndingFuture, EntityDeclaration,
+    EntityIdentity, IndexDeclaration, IsolationLevel, KeySequence, NativeCell, NativeFailure,
+    NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease,
+    PoolMetricsSource, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, ReadPolicy,
+    ReleaseOutcome, ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet, ResultSetRow,
+    Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd,
+    TxnOpening, Value, acquire_routed, form_model,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -59,6 +62,17 @@ pub fn run_woken<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// Polls `future` `count` times and drops it unfinished.
+pub fn dropped_after<F: Future>(count: usize, future: F) {
+    let mut future = pin!(future);
+    for _ in 0..count {
+        let polled = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(polled.is_pending());
+    }
+}
+
 /// Both futures run in one task, the first polled before the second.
 pub async fn both<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
     let (mut first, mut second) = (pin!(first), pin!(second));
@@ -82,6 +96,76 @@ pub async fn both<A, B>(first: impl Future<Output = A>, second: impl Future<Outp
     })
     .await;
     (left.unwrap(), right.unwrap())
+}
+
+/// A database failure with this SQLSTATE.
+pub fn database_failure(code: &str) -> PortError {
+    database_failure_saying(code, "scripted")
+}
+
+/// A database failure with this SQLSTATE and the server's `message`.
+pub fn database_failure_saying(code: &str, message: &str) -> PortError {
+    PortError::Database(DatabaseError::classify(
+        &Dialect::POSTGRES,
+        NativeFailure {
+            code: Some(code),
+            message,
+            constraint: None,
+            schema: None,
+            table: None,
+        },
+    ))
+}
+
+/// A call the database fails with this SQLSTATE.
+pub fn sqlstate(code: &str) -> Answer {
+    Answer::Failure(database_failure(code))
+}
+
+/// A release that found its connection suspect, and so closed it.
+pub fn suspect() -> ReleaseOutcome {
+    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
+}
+
+/// The report of a [`suspect`] release that no handler received.
+pub const SUSPECT: ResourceReport = ResourceReport::Cleanup {
+    occasion: CleanupOccasion::Operation,
+    code: CleanupCode::Suspect,
+};
+
+pub const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
+pub const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
+pub const TICKET: EntityIdentity = EntityIdentity::new(None, "Ticket");
+
+/// Versioned accounts holding `texts`, of which a `code` is unique,
+/// unversioned wallets, and tickets, each of whose keys is reserved alone.
+pub fn model(texts: &[&'static str]) -> DomainModel {
+    let key = |generation| {
+        AttributeDeclaration::new("id", NeutralType::Int64, None).primary_key(Some(generation))
+    };
+    let assigned = || key(PrimaryKeyGeneration::ApplicationAssigned);
+    let reserved = KeySequence::new("ticket_ids", Some(1), None, None);
+    let texts_held = texts
+        .iter()
+        .map(|name| AttributeDeclaration::new(*name, NeutralType::String, None).nullable(true));
+    let version =
+        AttributeDeclaration::new("version", NeutralType::Int64, None).optimistic_locking(true);
+    let unique_code = texts
+        .contains(&"code")
+        .then(|| IndexDeclaration::new("account_code", ["code"], true));
+    form_model(vec![
+        EntityDeclaration::new(ACCOUNT)
+            .table(Some("account"))
+            .attributes(iter::once(assigned()).chain(texts_held).chain([version]))
+            .indices(unique_code),
+        EntityDeclaration::new(WALLET)
+            .table(Some("wallet"))
+            .attributes([assigned()]),
+        EntityDeclaration::new(TICKET)
+            .table(Some("ticket"))
+            .attributes([key(PrimaryKeyGeneration::KeySequence(reserved))]),
+    ])
+    .unwrap()
 }
 
 /// A row of values in projection order, each read as a provider reads a

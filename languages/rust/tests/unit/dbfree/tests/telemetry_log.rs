@@ -9,12 +9,9 @@ use std::sync::Mutex;
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use observed_reads::{amend, answering, read_orders, runtime, transact};
-use parallax_core::{
-    AccessMode, CleanupCode, DatabaseError, Dialect, NativeFailure, PortError, ReleaseOutcome,
-    TxnOptions,
-};
+use parallax_core::{AccessMode, TxnOptions};
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
-use scripted_port::{Answer, ScriptedPort, run};
+use scripted_port::{Answer, ScriptedPort, run, sqlstate, suspect};
 
 /// Keeps the level and the text of what is written with either target.
 struct Lines(Mutex<Vec<(Level, String)>>);
@@ -46,19 +43,6 @@ fn told(level: Level, start: &str, held: &[&str]) {
     assert!(lines.iter().any(matches), "{start}: {lines:#?}");
 }
 
-fn failure(code: &str) -> Answer {
-    Answer::Failure(PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some(code),
-            message: "the server's words",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    )))
-}
-
 #[test]
 fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
     log::set_logger(&LINES).unwrap();
@@ -68,8 +52,8 @@ fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
     let port = ScriptedPort::answering([
         Answer::Proceed,
         Answer::Proceed,
-        failure("40P01"),
-        failure("08006"),
+        sqlstate("40P01"),
+        sqlstate("08006"),
     ]);
     let writing = runtime(&port, vec![Box::new(telemetry())]);
     let options = TxnOptions::default();
@@ -89,8 +73,7 @@ fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
         &rollback,
     );
 
-    let suspect = ReleaseOutcome::invalidated(CleanupCode::Suspect.into());
-    let port = ScriptedPort::answering([answering([&[&[1]]])]).releasing([Some(suspect)]);
+    let port = ScriptedPort::answering([answering([&[&[1]]])]).releasing([Some(suspect())]);
     let reading = runtime(&port, vec![Box::new(telemetry())]);
     run(read_orders(&reading)).unwrap();
     let cleanup = [

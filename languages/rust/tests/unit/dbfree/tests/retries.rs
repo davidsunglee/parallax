@@ -11,28 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
-    DatabaseError, Dialect, Edition, EntityDeclaration, EntityIdentity, Error, ErrorKind,
-    FailedAcquisition, IsolationLevel, Location, ModelSelection, NativeFailure, NeutralType,
-    ObjectQuery, PortError, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose,
-    RetryPolicy, Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError,
-    TxnAttempt, TxnOptions, form_model,
+    AccessMode, AcquisitionError, AcquisitionReason, Binding, Category, Dialect, Edition, Error,
+    ErrorKind, FailedAcquisition, IsolationLevel, Location, ModelSelection, ObjectQuery, PortError,
+    Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime, ServingModel,
+    StandaloneRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, run};
-
-/// A database failure with this SQLSTATE.
-fn sqlstate(code: &str) -> Answer {
-    Answer::Failure(PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some(code),
-            message: "scripted",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    )))
-}
+use scripted_port::{Answer, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
 /// No connection could be had in time.
 fn starved() -> Answer {
@@ -54,16 +38,7 @@ fn failing_at_commit(code: &str) -> [Answer; 3] {
     [Answer::Proceed, Answer::Proceed, sqlstate(code)]
 }
 
-const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
-
 fn runtime(port: &ScriptedPort) -> Runtime<()> {
-    let model = form_model(vec![
-        EntityDeclaration::new(WALLET)
-            .table(Some("wallet"))
-            .attributes([AttributeDeclaration::new("id", NeutralType::Int64, None)
-                .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))]),
-    ])
-    .unwrap();
     let binding = Binding::new(
         &Dialect::POSTGRES,
         "schema",
@@ -72,7 +47,7 @@ fn runtime(port: &ScriptedPort) -> Runtime<()> {
         [],
         [],
     );
-    let selection = ModelSelection::prepare(model, &binding, "scripted", ()).unwrap();
+    let selection = ModelSelection::prepare(model(&[]), &binding, "scripted", ()).unwrap();
     run(Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),

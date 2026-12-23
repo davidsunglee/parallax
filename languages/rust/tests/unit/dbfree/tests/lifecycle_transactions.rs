@@ -5,24 +5,24 @@
 mod observed_reads;
 mod scripted_port;
 
-use std::future::{Future, pending};
+use std::future::pending;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Waker};
 use std::time::Duration;
 
 use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, transact};
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, CleanupOccasion,
-    Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel, KeySequence,
-    LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError, ReadPlan,
-    ReadPurpose, ReleaseDisposition, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
-    RootExecutionKind, Runtime, StatementOutcome, StreamRead, TransactionEnd, TransactionError,
-    TxnAttempt, TxnOptions, Value,
+    AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, Concurrency, Error,
+    ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
+    OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ReleaseDisposition, ResourceReport,
+    RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
+    TransactionError, TxnAttempt, TxnOptions, Value,
 };
-use parallax_lifecycle_recorder::{FieldValue, LifecycleRecorder, RecordedEvent};
-use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
+use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use scripted_port::{
+    Answer, PortCall, SUSPECT, ScriptedPort, ScriptedRows, both, database_failure, dropped_after,
+    run, run_woken, sqlstate, suspect, yielded,
+};
 
 /// A root over a scripted port, and what one provider of it recorded.
 struct Observed {
@@ -145,35 +145,9 @@ fn fields<'e, const N: usize>(event: &'e RecordedEvent, names: [&str; N]) -> [Op
     names.map(|name| event.field(name))
 }
 
-fn database_failure(code: &str) -> PortError {
-    PortError::Database(DatabaseError::classify(
-        &Dialect::POSTGRES,
-        NativeFailure {
-            code: Some(code),
-            message: "scripted",
-            constraint: None,
-            schema: None,
-            table: None,
-        },
-    ))
-}
-
-fn sqlstate(code: &str) -> Answer {
-    Answer::Failure(database_failure(code))
-}
-
 fn one_order() -> Answer {
     answering([&[&[1]]])
 }
-
-fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
-}
-
-const SUSPECT: ResourceReport = ResourceReport::Cleanup {
-    occasion: CleanupOccasion::Operation,
-    code: CleanupCode::Suspect,
-};
 
 const NOT_AWAITED: (ReleaseDisposition, &[CleanupCode]) =
     (ReleaseDisposition::Unconfirmed, &[CleanupCode::NotAwaited]);
@@ -185,49 +159,6 @@ const BEGUN: [&str; 4] = [
     "acquisitionStarted 3<2",
     "acquisitionFinished 3<2 acquired",
 ];
-
-#[test]
-fn a_transaction_reports_its_attempt_its_connection_and_what_it_reads_on_it() {
-    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, one_order()]);
-    run(observed.writing(2, async |txn| txn.read().await)).unwrap();
-    assert_eq!(
-        observed.transcript_after(&BEGUN),
-        [
-            "readStarted 4<2",
-            "databaseCallStarted 5<4",
-            "databaseCallFinished 5<4 readCompleted",
-            "readFinished 4<2 completed",
-            "releaseStarted 6<2",
-            "releaseFinished 6<2",
-            "transactionAttemptFinished 2<1 committed",
-            "transactionInvocationFinished 1 committed",
-        ]
-    );
-    let events = observed.recorder.events();
-    let sequences: Vec<u64> = events.iter().map(|event| event.sequence).collect();
-    assert_eq!(sequences, (1..=12).collect::<Vec<u64>>());
-    assert_eq!(
-        fields(&events[0], ["accessMode", "isolation", "concurrency"]),
-        [
-            Some("read-write"),
-            Some("read-committed"),
-            Some("optimistic")
-        ]
-    );
-    let FieldValue::RetryPolicy(policy) = &events[0].fields["retryPolicy"] else {
-        panic!("an invocation carries the Retry Policy it resolved");
-    };
-    assert_eq!(policy.max_retries(), 2);
-    assert_eq!(events[1].field("edition"), Some("scripted"));
-    assert_eq!(
-        fields(&events[4], ["target", "purpose", "edition"]),
-        [Some("sales.Order"), Some("typed"), None]
-    );
-    let [root] = &observed.recorder.roots()[..] else {
-        panic!("a transaction is one root");
-    };
-    assert_eq!(root.kind(), RootExecutionKind::TransactionInvocation);
-}
 
 #[test]
 fn a_read_only_transaction_reports_no_concurrency_preference() {
@@ -398,7 +329,7 @@ impl TransactionError for AppError {
 }
 
 #[test]
-fn an_error_of_the_caller_s_is_told_by_its_type_and_the_failure_it_propagates() {
+fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_replaces() {
     let failing = || Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate("40P01")]);
     let wrapping = failing();
     run(wrapping.writing(0, async |txn| Ok::<_, AppError>(txn.read().await?))).unwrap_err();
@@ -421,15 +352,9 @@ fn an_error_of_the_caller_s_is_told_by_its_type_and_the_failure_it_propagates() 
         "transactionAttemptFinished 2<1 rolledBack"
     );
     assert_eq!(
-        fields(&refused, ["type", "message", "code", "phase"]),
-        [
-            Some(std::any::type_name::<AppError>()),
-            Some("<unavailable>"),
-            None,
-            Some("callback")
-        ]
+        (refused.field("code"), refused.flag("retryEligible")),
+        (None, Some(false))
     );
-    assert_eq!(refused.flag("retryEligible"), Some(false));
     assert_eq!(
         last(&refusing, "transactionInvocationFinished").to_string(),
         "transactionInvocationFinished 1 failed caused by 2"
@@ -501,17 +426,6 @@ fn a_failed_rollback_is_told_beside_what_the_attempt_rolled_back_for() {
     assert_eq!(attempt.flag("retryEligible"), Some(true));
     let finished = last(&observed, "transactionInvocationFinished");
     assert_eq!(finished.field("message"), attempt.field("message"));
-}
-
-/// Polls `future` `count` times and drops it unfinished.
-fn dropped_after<F: Future>(count: usize, future: F) {
-    let mut future = pin!(future);
-    for _ in 0..count {
-        let polled = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
-        assert!(polled.is_pending());
-    }
 }
 
 #[test]

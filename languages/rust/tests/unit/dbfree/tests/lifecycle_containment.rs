@@ -18,12 +18,12 @@ use observed_reads::{
 use parallax_core::{
     AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, Error, ErrorKind,
     ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler, LifecycleProvider,
-    ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution, Route, Runtime,
-    StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd, TxnAttempt, TxnOptions,
-    Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime, StandaloneRead,
+    StatedKey, StatedRevision, StreamRead, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::LifecycleRecorder;
-use scripted_port::{Answer, PortCall, ScriptedPort, run};
+use scripted_port::{Answer, PortCall, SUSPECT, ScriptedPort, run, suspect};
 
 type Handle = Box<dyn FnMut(&ExecutionEvent<'_>) -> Result<(), BoxError> + Send>;
 type Open = dyn Fn() -> Result<Option<Handle>, BoxError> + Send + Sync;
@@ -113,15 +113,6 @@ impl<P: LifecycleProvider> LifecycleProvider for OpensOnly<P> {
 fn one_order() -> ScriptedPort {
     ScriptedPort::answering([answering([&[&[1]]])])
 }
-
-fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
-}
-
-const SUSPECT: ResourceReport = ResourceReport::Cleanup {
-    occasion: CleanupOccasion::Operation,
-    code: CleanupCode::Suspect,
-};
 
 const EVENTS_OF_A_READ: usize = 8;
 

@@ -4,34 +4,22 @@
 mod observed_reads;
 mod scripted_port;
 
-use std::future::Future;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Waker};
 
 use observed_reads::{page_of, runtime, stream_orders};
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, CellError, CleanupCode, CleanupOccasion, NeutralType,
-    PortError, ReleaseDisposition, ReleaseOutcome, ResourceReport, Runtime,
+    AcquisitionError, AcquisitionReason, CellError, CleanupCode, NeutralType, PortError,
+    ReleaseDisposition, ReleaseOutcome, Runtime,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
-use scripted_port::{Answer, PortCall, ScriptedPort, run, run_woken};
+use scripted_port::{
+    Answer, PortCall, SUSPECT, ScriptedPort, dropped_after, run, run_woken, suspect,
+};
 
 fn observed(port: &ScriptedPort) -> (LifecycleRecorder, Arc<Runtime<()>>) {
     let recorder = LifecycleRecorder::default();
     let runtime = runtime(port, vec![Box::new(recorder.clone())]);
     (recorder, runtime)
-}
-
-/// Polls `future` `count` times and drops it unfinished.
-fn dropped_after<F: Future>(count: usize, future: F) {
-    let mut future = pin!(future);
-    for _ in 0..count {
-        let polled = future
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
-        assert!(polled.is_pending());
-    }
 }
 
 fn unreadable() -> Answer {
@@ -40,10 +28,6 @@ fn unreadable() -> Answer {
         NeutralType::Int64,
         "scripted",
     )))
-}
-
-fn suspect() -> ReleaseOutcome {
-    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
 }
 
 /// The last event, and that before it.
@@ -185,13 +169,7 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
     );
     assert_eq!(recorder.resource_reports(), []);
     releasing.settle(suspect());
-    assert_eq!(
-        recorder.resource_reports(),
-        [ResourceReport::Cleanup {
-            occasion: CleanupOccasion::Operation,
-            code: CleanupCode::Suspect,
-        }]
-    );
+    assert_eq!(recorder.resource_reports(), [SUSPECT]);
 }
 
 #[test]
