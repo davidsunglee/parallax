@@ -1,23 +1,26 @@
 mod common;
 
 use std::error::Error as _;
-use std::future::{Future, IntoFuture as _};
-use std::pin::pin;
+use std::future::{Future, IntoFuture as _, poll_fn};
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use common::{
-    AppError, TestDatabase, Wallet, adapter, app_failure, binding, database, failure, model,
+    AppError, Reading, TestDatabase, Wallet, adapter, app_failure, binding, database, failure,
+    model,
 };
 use futures_util::StreamExt as _;
 use parallax::prelude::*;
 use parallax::{
     BoxError, Database, Error, ErrorKind, ExecutionEvent, LifecycleHandler, LifecycleProvider,
-    RootExecution, RootExecutionKind, ScopedDatabase, Wire,
+    Node, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream, TxnContext, Wire,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::yield_now;
 
 async fn observed(database: &TestDatabase, provider: impl LifecycleProvider) -> ScopedDatabase {
     Database::connect(adapter(database), model(), binding())
@@ -203,7 +206,7 @@ async fn a_handler_may_begin_nothing_on_the_database_it_observes() {
         let (slot, codes) = (Arc::clone(&slot), Arc::clone(&codes));
         OnStart(move || {
             let db = slot.get().unwrap();
-            let read = at_once(db.find(Wallet::all()).into_future());
+            let read = at_once(db.find(Wire::query("Nothing")).into_future());
             let ran = at_once(db.transact(async |_| Ok::<_, AppError>(())));
             let viewed = at_once(db.read_only(async |_| Ok::<_, AppError>(())));
             let paged = at_once(async {
@@ -226,6 +229,178 @@ async fn a_handler_may_begin_nothing_on_the_database_it_observes() {
         .await
         .unwrap();
     assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 4]);
+}
+
+/// An operation begun outside a callback, for a handler to go on with.
+type Retained<T> = Arc<Mutex<Option<T>>>;
+
+/// A scope whose handlers each do `inside` to what `retained` holds, once.
+async fn resuming<T: Send + 'static>(
+    database: &TestDatabase,
+    retained: &Retained<T>,
+    inside: impl Fn(&mut T) + Clone + Send + Sync + 'static,
+) -> ScopedDatabase {
+    let retained = Arc::clone(retained);
+    let provider = OnStart(move || {
+        if let Some(operation) = &mut *retained.lock().unwrap() {
+            inside(operation);
+        }
+        Ok(())
+    });
+    observed(database, provider).await
+}
+
+/// What each kind of operation of `tx` fails with. Those that are invalid
+/// besides show what is judged first.
+async fn refusals(tx: &TxnContext, stored: &Node<Wallet>) -> [Error; 6] {
+    [
+        tx.find(Wire::query("Nothing")).await.unwrap_err(),
+        tx.page(Wallet::all(), 0).await.unwrap_err(),
+        tx.stream(Wallet::all())
+            .page_size(0)
+            .try_next()
+            .await
+            .unwrap_err(),
+        tx.insert(Wire::object("Nothing")).await.unwrap_err(),
+        tx.amend(stored.edit(|w| w.balance.set(7)))
+            .await
+            .unwrap_err(),
+        tx.delete(stored).await.unwrap_err(),
+    ]
+}
+
+/// A transaction that attempts each operation in the poll that finds it
+/// resumed, and amends a wallet in one after it.
+async fn refused_as_resumed(
+    db: ScopedDatabase,
+    [started, resume]: [Arc<Notify>; 2],
+    refused: Arc<Mutex<Vec<Error>>>,
+) -> Result<(), AppError> {
+    db.transact(async move |tx| {
+        let stored = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        started.notify_one();
+        resume.notified().await;
+        let errors = refusals(tx, &stored).await;
+        refused.lock().unwrap().extend(errors);
+        yield_now().await;
+        tx.amend(stored.edit(|w| w.balance.set(8))).await?;
+        Ok(())
+    })
+    .await
+}
+
+type Transacting = Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_resumed_in_a_handler_begins_no_operation_and_stays_usable() {
+    let database = database().await;
+    let retained = Retained::<Transacting>::default();
+    let db = resuming(&database, &retained, |transaction| {
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(transaction.as_mut().poll(&mut context).is_pending());
+    })
+    .await;
+    let (started, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let refused = Arc::default();
+    let mut transaction: Transacting = Box::pin(refused_as_resumed(
+        db.clone(),
+        [Arc::clone(&started), Arc::clone(&resume)],
+        Arc::clone(&refused),
+    ));
+    tokio::select! {
+        _ = &mut transaction => unreachable!("the transaction waits to be resumed"),
+        () = started.notified() => {}
+    }
+    *retained.lock().unwrap() = Some(transaction);
+    resume.notify_one();
+    db.find(Wallet::all()).await.unwrap();
+    let transaction = retained.lock().unwrap().take().unwrap();
+    transaction.await.unwrap();
+    let ada = db.find(Wallet::filter(|w| w.id.eq(1))).one().await.unwrap();
+    assert_eq!(ada.balance, 8);
+    assert_eq!(db.find(Wallet::all()).await.unwrap().len(), 2);
+    let refused = refused.lock().unwrap();
+    assert_eq!(
+        refused.iter().map(Error::code).collect::<Vec<_>>(),
+        ["lifecycle-reentered"; 6]
+    );
+    assert!(refused.iter().all(|error| error.edition().is_some()));
+}
+
+/// What `next` answers for `stream` inside a handler of the scope the stream
+/// reads, once `before` has run outside one, and what it answers next.
+async fn resumed_in_a_handler<S: Send + 'static>(
+    open: impl Fn(&ScopedDatabase) -> S,
+    before: impl AsyncFn(&TestDatabase, &mut S),
+    next: impl Fn(&mut S) -> Option<Error> + Clone + Send + Sync + 'static,
+) {
+    let database = database().await;
+    let retained = Retained::<S>::default();
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let answered = Arc::clone(&answers);
+    let db = resuming(&database, &retained, move |stream| {
+        answered
+            .lock()
+            .unwrap()
+            .extend([next(stream), next(stream)]);
+    })
+    .await;
+    let mut stream = open(&db);
+    before(&database, &mut stream).await;
+    *retained.lock().unwrap() = Some(stream);
+    db.find(Wallet::all()).await.unwrap();
+    let answers = answers.lock().unwrap();
+    let [Some(refused), None] = &answers[..] else {
+        panic!("the stream refuses once and ends: {answers:?}");
+    };
+    assert_eq!(refused.code(), "lifecycle-reentered");
+    assert!(refused.edition().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_resumed_in_a_handler_hands_out_no_root_it_had_read() {
+    let ordinary = |db: &ScopedDatabase| db.stream(Wallet::all());
+    let checked = |db: &ScopedDatabase| db.stream(Wallet::all()).checked();
+    resumed_in_a_handler(
+        ordinary,
+        async |_, stream| drop(stream.try_next().await.unwrap().unwrap()),
+        |stream| at_once(stream.try_next()).err(),
+    )
+    .await;
+    resumed_in_a_handler(
+        ordinary,
+        async |_, stream| drop(stream.next().await.unwrap().unwrap()),
+        |stream| at_once(stream.next()).and_then(Result::err),
+    )
+    .await;
+    resumed_in_a_handler(
+        checked,
+        async |_, stream| drop(stream.try_next().await.unwrap().unwrap()),
+        |stream| at_once(stream.try_next()).err(),
+    )
+    .await;
+    resumed_in_a_handler(
+        checked,
+        async |_, stream| drop(stream.next().await.unwrap().unwrap()),
+        |stream| at_once(stream.next()).and_then(Result::err),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_resumed_in_a_handler_goes_on_with_no_page_it_was_reading() {
+    let paused = async |database: &TestDatabase, stream: &mut SnapshotStream<'static, Reading>| {
+        database.query("begin; lock table px.reading").await;
+        let mut next = pin!(stream.next());
+        let first = poll_fn(|context| Poll::Ready(next.as_mut().poll(context))).await;
+        assert!(first.is_pending());
+    };
+    let open = |db: &ScopedDatabase| db.stream(Reading::all());
+    resumed_in_a_handler(open, paused, |stream| at_once(stream.try_next()).err()).await;
+    resumed_in_a_handler(open, paused, |stream| {
+        at_once(stream.next()).and_then(Result::err)
+    })
+    .await;
 }
 
 /// Sends the number of wallets `db` reads.

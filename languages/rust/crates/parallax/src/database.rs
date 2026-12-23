@@ -371,6 +371,10 @@ impl fmt::Debug for ScopedDatabase {
 }
 
 impl ReadSource for ScopedDatabase {
+    fn refuse_reentry(&self) -> Result<(), Error> {
+        self.0.root.runtime.refuse_reentry()
+    }
+
     fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
         self.standalone_read().map(ReadOperation::Standalone)
     }
@@ -385,6 +389,10 @@ pub struct Txn {
 }
 
 impl Txn {
+    pub(crate) fn runtime(&self) -> &Arc<Runtime<StructIndex>> {
+        &self.runtime
+    }
+
     /// The selection the attempt adopted, which every read and write of the
     /// attempt runs under.
     pub(crate) fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
@@ -526,7 +534,15 @@ impl ReadOnlyTxnContext {
 }
 
 impl<C: Context> ReadSource for C {
+    fn refuse_reentry(&self) -> Result<(), Error> {
+        let txn = self.txn();
+        txn.runtime
+            .refuse_reentry()
+            .map_err(|refusal| txn.adopted_selection().stamped(refusal))
+    }
+
     fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
+        self.refuse_reentry()?;
         Ok(ReadOperation::Transaction(self.txn()))
     }
 }

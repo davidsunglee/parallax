@@ -131,6 +131,14 @@ impl<X> TxnAttempt<X> {
         self.adopted.stamped(failure)
     }
 
+    /// Refuses an operation as [`Runtime::refuse_reentry`] does, reporting
+    /// the attempt's edition and leaving the attempt as it stood.
+    fn refuse_reentry(&self, runtime: &Runtime<X>) -> Result<(), Error> {
+        runtime
+            .refuse_reentry()
+            .map_err(|refusal| self.stamped(refusal))
+    }
+
     /// The concurrency preference the attempt's reads and writes take,
     /// which only a writable attempt carries.
     fn preference(&self) -> Option<Concurrency> {
@@ -210,12 +218,14 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// The flush's or the read's failure, or why the attempt is doomed.
+    /// As [`Runtime::refuse_reentry`], the flush's or the read's failure, or
+    /// why the attempt is doomed.
     pub async fn read(
         &self,
         runtime: &Runtime<X>,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
+        self.refuse_reentry(runtime)?;
         self.flush(runtime).await?;
         let origin = match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,
@@ -269,14 +279,16 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// A [`ErrorKind::Usage`] error for an object this attempt already
-    /// inserted, the allocation's failure, or why the attempt is doomed.
+    /// As [`Runtime::refuse_reentry`], a [`ErrorKind::Usage`] error for an
+    /// object this attempt already inserted, the allocation's failure, or why
+    /// the attempt is doomed.
     pub async fn insert(
         &self,
         runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,
         opening: Opening,
     ) -> Result<(EntityRow, Origin), Error> {
+        self.refuse_reentry(runtime)?;
         let opening = match opening.omitted_key(entity) {
             None => opening,
             Some(key) => {
@@ -296,12 +308,14 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// As an insert's allocation, or why the attempt is doomed.
+    /// As [`Runtime::refuse_reentry`], as an insert's allocation, or why the
+    /// attempt is doomed.
     pub async fn next_key(
         &self,
         runtime: &Runtime<X>,
         key: SequencedKey<'_>,
     ) -> Result<Value, Error> {
+        self.refuse_reentry(runtime)?;
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
@@ -359,11 +373,11 @@ impl<X> TxnAttempt<X> {
     ///
     /// # Errors
     ///
-    /// A [`ErrorKind::Usage`] error for a write the attempt does not admit
-    /// or whose payload holds a value Parallax cannot store, a
-    /// [`ErrorKind::Precondition`] error for a Locking stated target whose
-    /// row does not stand at the version its caller states, the read's
-    /// failure, or why the attempt is doomed.
+    /// As [`Runtime::refuse_reentry`], a [`ErrorKind::Usage`] error for a
+    /// write the attempt does not admit or whose payload holds a value
+    /// Parallax cannot store, a [`ErrorKind::Precondition`] error for a
+    /// Locking stated target whose row does not stand at the version its
+    /// caller states, the read's failure, or why the attempt is doomed.
     pub async fn write(
         &self,
         runtime: &Runtime<X>,
@@ -371,6 +385,7 @@ impl<X> TxnAttempt<X> {
         window: (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
+        self.refuse_reentry(runtime)?;
         self.admitted(runtime, evidence, window, intent)
             .await
             .map_err(|failure| self.stamped(failure))

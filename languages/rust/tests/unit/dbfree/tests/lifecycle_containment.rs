@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Waker};
 use std::thread;
 
-use observed_reads::{answering, read, read_orders, runtime};
+use observed_reads::{ORDER, TICKET, answering, orders, read, read_orders, runtime};
 use parallax_core::{
-    BoxError, CleanupCode, CleanupOccasion, Error, ErrorKind, ExecutionEvent, FailureDiagnostic,
-    HandlerError, LifecycleHandler, LifecycleProvider, ReleaseOutcome, ResourceReport,
-    RootExecution, Runtime,
+    AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, Error, ErrorKind,
+    ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler, LifecycleProvider,
+    ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution, Route, Runtime,
+    StandaloneRead, StatedKey, StatedRevision, TransactionEnd, TxnAttempt, TxnOptions, Value,
+    Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::LifecycleRecorder;
 use scripted_port::{Answer, PortCall, ScriptedPort, run};
@@ -430,6 +432,114 @@ fn a_handler_reading_its_own_database_is_refused_and_quarantined_if_it_fails_wit
     assert_eq!(error.diagnostic().code(), Some("lifecycle-reentered"));
     let acquired = |call: &&PortCall| matches!(call, PortCall::Acquire(_));
     assert_eq!(port.calls().iter().filter(acquired).count(), 1);
+}
+
+/// What is begun on a root outside its callbacks and kept where one finds it.
+struct Begun {
+    runtime: Arc<Runtime<()>>,
+    read: StandaloneRead<()>,
+    attempt: Arc<TxnAttempt<()>>,
+}
+
+impl Begun {
+    /// What each operation that begins here fails with.
+    fn refusals(&self) -> [Error; 7] {
+        let Self {
+            runtime,
+            read,
+            attempt,
+        } = self;
+        let authority = runtime.database_login_authority();
+        let plan = orders(runtime, &[]);
+        let model = attempt.adopted_selection().model();
+        let tickets = model.entity(&TICKET).unwrap();
+        let opening = attempt
+            .open(tickets, (None, None), || {
+                AuthoredPayload::Wire(WireInputs::default())
+            })
+            .unwrap();
+        let stated = WriteEvidence::Stated {
+            entity: model.entity(&ORDER).unwrap(),
+            key: StatedKey::Wire(Value::Int64(1)),
+            revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
+        };
+        [
+            run(read.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
+            run(read.page(&plan)).map(drop).unwrap_err(),
+            run(runtime.run_txn(
+                &authority,
+                AccessMode::ReadWrite,
+                ReadPolicy::WriterOnly,
+                &TxnOptions::default(),
+                async |attempt| (attempt, Ok::<_, Error>(())),
+            ))
+            .unwrap_err(),
+            run(attempt.read(runtime, &plan)).map(drop).unwrap_err(),
+            run(attempt.insert(runtime, tickets, opening))
+                .map(drop)
+                .unwrap_err(),
+            run(attempt.next_key(runtime, tickets.sequenced_key().unwrap())).unwrap_err(),
+            run(attempt.write(runtime, stated, (None, None), WriteIntent::Delete)).unwrap_err(),
+        ]
+    }
+}
+
+#[test]
+fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
+    let slot = Arc::new(Mutex::new(None::<Begun>));
+    let codes = Arc::new(Mutex::new(Vec::new()));
+    let (begun, refused) = (Arc::clone(&slot), Arc::clone(&codes));
+    let reentering = Scripted::acting_at(1, move || {
+        let taken = begun.lock().unwrap().take();
+        if let Some(begun) = taken {
+            let refusals = begun.refusals().map(|error| error.code());
+            refused.lock().unwrap().extend(refusals);
+        }
+        Ok(())
+    });
+    let port = ScriptedPort::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Proceed,
+        answering([&[&[1]]]),
+        Answer::Proceed,
+    ]);
+    let runtime = runtime(&port, vec![Box::new(reentering)]);
+    let authority = runtime.database_login_authority();
+    run(runtime.run_txn(
+        &authority,
+        AccessMode::ReadWrite,
+        ReadPolicy::WriterOnly,
+        &TxnOptions::default(),
+        async |attempt| {
+            let attempt = Arc::new(attempt);
+            *slot.lock().unwrap() = Some(Begun {
+                runtime: Arc::clone(&runtime),
+                read: StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap(),
+                attempt: Arc::clone(&attempt),
+            });
+            read_orders(&runtime).await.unwrap();
+            (Arc::into_inner(attempt).unwrap(), Ok::<_, Error>(()))
+        },
+    ))
+    .unwrap();
+    assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 7]);
+    let calls = port.calls();
+    assert!(
+        matches!(
+            calls[..],
+            [
+                PortCall::Acquire(Route::Writer),
+                PortCall::Begin,
+                PortCall::Acquire(Route::Writer),
+                PortCall::Pipeline(_),
+                PortCall::Release,
+                PortCall::Finish(TransactionEnd::Commit),
+                PortCall::Release,
+            ]
+        ),
+        "{calls:?}"
+    );
 }
 
 #[test]
