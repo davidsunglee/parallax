@@ -118,6 +118,12 @@ pub use parallax::SortDirection
 pub use parallax::Statement
 pub use parallax::StorageLayout
 pub use parallax::StoredDataIssue
+pub use parallax::StreamBatchFinished
+pub use parallax::StreamBatchOutcome
+pub use parallax::StreamBatchStarted
+pub use parallax::StreamFinished
+pub use parallax::StreamOutcome
+pub use parallax::StreamStarted
 pub use parallax::Table
 pub use parallax::TableRelocated
 pub use parallax::TemporalBound

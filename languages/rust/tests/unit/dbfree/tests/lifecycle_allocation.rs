@@ -4,12 +4,14 @@
 //! allocate too, so a change to either, or to the engine, that adds or removes an
 //! allocation on purpose updates them. What observing adds is counted apart.
 
+mod observed_reads;
 mod scripted_port;
 
 use std::iter;
 use std::sync::{Arc, Mutex};
 
 use allocation_counter::{AllocationInfo, measure};
+use observed_reads::{drained, page_of};
 use parallax_core::{
     AccessMode, AttributeDeclaration, AuthoredPayload, Binding, BoxError, Concurrency,
     DatabaseError, Dialect, DomainModel, EntityDeclaration, EntityIdentity, Error,
@@ -27,12 +29,14 @@ const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
 const TICKET: EntityIdentity = EntityIdentity::new(None, "Ticket");
 
 const UNOBSERVED_READ_ALLOCATIONS: u64 = 28;
+const UNOBSERVED_STREAM_ALLOCATIONS: u64 = 109;
 const UNOBSERVED_TRANSACTION_ALLOCATIONS: u64 = 30;
+const UNOBSERVED_TRANSACTION_STREAM_ALLOCATIONS: u64 = 107;
 const UNOBSERVED_FLUSH_ALLOCATIONS: u64 = 191;
 const UNOBSERVED_RETRIED_ALLOCATIONS: u64 = 506;
 
-/// What observing a read allocates for a handler that allocates nothing: its
-/// root, that root's handlers and its open activities. It locks one mutex too.
+/// What observing a read or a stream allocates for a handler that allocates
+/// nothing: its root, that root's handlers and its open activities. It locks one mutex too.
 const OBSERVING_ALLOCATIONS: u64 = 3;
 
 /// The mutexes a writable attempt makes and locks: over its unit of work, and
@@ -503,4 +507,93 @@ fn observing_a_transaction_allocates_alike_for_each_attempt_and_keeps_none() {
     let each = twice - once;
     assert_eq!((thrice, often), (once + 2 * each, once + 8 * each));
     assert_eq!(peak, peak_often);
+}
+
+/// The answers to a stream of `pages` wallets in as many pages.
+fn wallet_pages(pages: i64) -> impl Iterator<Item = Answer> {
+    (1..pages)
+        .map(|wallet| page_of(&[wallet, wallet + 1]))
+        .chain([page_of(&[pages])])
+}
+
+/// Streams every wallet in pages of one, outside any transaction.
+fn stream_wallets(runtime: &Arc<Runtime<()>>, authority: &ExecutionAuthority, plan: &ReadPlan) {
+    let read = StandaloneRead::begin(runtime, authority, ReadPolicy::WriterOnly).unwrap();
+    let (stream, first) = read.stream(plan.clone(), 1, ReadPurpose::Wire).unwrap();
+    run(drained(stream, first)).unwrap();
+}
+
+#[test]
+fn an_unobserved_stream_of_three_pages_allocates_its_baseline() {
+    let pages = || wallet_pages(3);
+    let port = ScriptedPort::answering(pages().chain(pages()));
+    let runtime = runtime(&port);
+    let authority = runtime.database_login_authority();
+    let plan = every_wallet(&runtime);
+    let (calls, allocated) = allocations(&port, || stream_wallets(&runtime, &authority, &plan));
+    let leased = |call: &&PortCall| matches!(call, PortCall::Acquire(Route::Writer));
+    assert_eq!(calls.iter().filter(leased).count(), 3);
+    assert_eq!(allocated, UNOBSERVED_STREAM_ALLOCATIONS);
+}
+
+#[test]
+fn an_unobserved_transaction_streaming_three_pages_allocates_its_baseline() {
+    let pages = || wallet_pages(3);
+    let port = ScriptedPort::answering(pages().chain(pages()));
+    let runtime = runtime(&port);
+    let authority = runtime.database_login_authority();
+    let plan = every_wallet(&runtime);
+    let (_, allocated) = allocations(&port, || {
+        transact(&runtime, &authority, &async |attempt| {
+            let (stream, first) = attempt
+                .stream(&runtime, plan.clone(), 1, ReadPurpose::Wire)
+                .unwrap();
+            drained(stream, first).await.unwrap();
+        });
+    });
+    assert_eq!(
+        allocated,
+        UNOBSERVED_TRANSACTION_STREAM_ALLOCATIONS + ATTEMPT_MUTEXES * mutex_allocations()
+    );
+}
+
+/// What the second and the third stream of `pages` pages allocate, where
+/// `providers` observe them.
+fn streamed_twice(pages: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [AllocationInfo; 2] {
+    let port = ScriptedPort::answering((0..3).flat_map(|_| wallet_pages(pages)));
+    let runtime = observed_runtime(&port, providers);
+    let authority = runtime.database_login_authority();
+    let plan = every_wallet(&runtime);
+    let streaming = || stream_wallets(&runtime, &authority, &plan);
+    port.stop_recording();
+    streaming();
+    [measure(streaming), measure(streaming)]
+}
+
+#[test]
+fn a_stream_every_provider_declines_allocates_as_one_nobody_observes() {
+    for allocated in streamed_twice(3, vec![Box::new(Accepting(false))]) {
+        assert_eq!(allocated.count_total, UNOBSERVED_STREAM_ALLOCATIONS);
+    }
+}
+
+#[test]
+fn observing_a_stream_allocates_the_same_however_many_pages_it_reads_and_keeps_nothing() {
+    let peaks = [2, 10, 200].map(|pages| {
+        let unobserved = streamed_twice(pages, Vec::new());
+        let observed = streamed_twice(pages, vec![Box::new(Accepting(true))]);
+        let [peak, again] = [0, 1].map(|index| {
+            let (observed, unobserved) = (&observed[index], &unobserved[index]);
+            assert_eq!(
+                observed.count_total - unobserved.count_total,
+                OBSERVING_ALLOCATIONS + mutex_allocations(),
+                "{pages} pages"
+            );
+            assert_eq!(observed.bytes_current, unobserved.bytes_current);
+            observed.bytes_max.checked_signed_diff(unobserved.bytes_max)
+        });
+        assert_eq!(peak, again);
+        peak
+    });
+    assert_eq!(peaks, [peaks[0]; 3]);
 }

@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use super::{AdoptedSelection, OperationRouting, ReadConnection, Runtime};
+use super::{AdoptedSelection, OperationRouting, ReadConnection, Runtime, StreamRead};
 use crate::error::Error;
 use crate::execution_authority::ExecutionAuthority;
-use crate::execution_lifecycle::{ReadActivity, ReadPurpose};
+use crate::execution_lifecycle::{FetchActivity, ReadPurpose, StreamActivity};
 use crate::port::ReadPolicy;
 use crate::provenance::{Origin, RootId};
 use crate::read_delivery::FetchedGraph;
@@ -49,8 +49,7 @@ impl<X> StandaloneRead<X> {
     }
 
     /// The runtime the read runs on.
-    #[must_use]
-    pub fn runtime(&self) -> &Arc<Runtime<X>> {
+    pub(super) fn runtime(&self) -> &Arc<Runtime<X>> {
         &self.runtime
     }
 
@@ -76,9 +75,8 @@ impl<X> StandaloneRead<X> {
         publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.runtime.refuse_reentry()?;
-        let target = plan.includes().entity(0);
         let read = self.runtime.lifecycle.open_read(
-            self.adopted.model().entity_by_id(target).identity(),
+            plan.target(self.adopted.model()),
             purpose,
             self.adopted.edition(),
         )?;
@@ -86,16 +84,41 @@ impl<X> StandaloneRead<X> {
             .await
     }
 
-    /// Runs `plan`, a page of a stream, on a connection leased for it, whose
-    /// release starts before this answers.
+    /// Opens the stream of what `plan` reads in pages of `batch_size` roots, for
+    /// `purpose`, as a root execution of its own, and answers it with the plan of
+    /// its first page. It acquires nothing.
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], and when no connection could be
-    /// acquired or a statement fails.
-    pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+    /// As [`Runtime::refuse_reentry`] and [`ReadPlan::streamed`], and when a
+    /// lifecycle provider refuses the root.
+    pub fn stream(
+        self,
+        plan: ReadPlan,
+        batch_size: u64,
+        purpose: ReadPurpose,
+    ) -> Result<(StreamRead<'static, X>, ReadPlan), Error> {
         self.runtime.refuse_reentry()?;
-        self.run(ReadActivity::unobserved(), plan, |fetched| {
+        let first = plan.streamed(batch_size)?;
+        let activity = self.runtime.lifecycle.open_stream(
+            first.target(self.adopted.model()),
+            purpose,
+            batch_size,
+            self.adopted.edition(),
+            StreamRead::<X>::abandonment,
+        )?;
+        Ok((StreamRead::standalone(self, activity), first))
+    }
+
+    /// Runs `plan`, a page of `stream`, on a connection leased for it, and
+    /// answers what it fetched once that connection is released.
+    pub(super) async fn page(
+        &self,
+        stream: &StreamActivity,
+        plan: &ReadPlan,
+    ) -> Result<(FetchedGraph, Origin), Error> {
+        self.runtime.refuse_reentry()?;
+        self.run(stream.batch(), plan, |fetched| {
             Ok((fetched, Origin::Standalone))
         })
         .await
@@ -103,13 +126,13 @@ impl<X> StandaloneRead<X> {
 
     async fn run<T>(
         &self,
-        read: ReadActivity,
+        activity: impl FetchActivity,
         plan: &ReadPlan,
         publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let connection = ReadConnection::Leased(&self.routing);
         self.runtime
-            .run_read(read, connection, plan, None, &self.adopted, publish)
+            .run_fetch(activity, connection, plan, None, &self.adopted, publish)
             .await
     }
 }

@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use parallax_core::{
-    Edition, Error, ErrorKind, InvalidRoot, ModelSelection, ReadPlan, Runtime, StreamAfterPage,
+    Edition, Error, InvalidRoot, ModelSelection, ReadPlan, Runtime, StreamAfterPage, StreamRead,
 };
 
 use crate::checked::{CheckedIter, CheckedSnapshot};
 use crate::database::ScopedDatabase;
 use crate::read::sealed::ReadSource;
 use crate::read::{Query, ReadOperation};
-use crate::snapshot::{Node, Representation};
+use crate::snapshot::{Node, Publisher, Representation};
 use crate::typed_model::StructIndex;
 
 /// How many roots a stream's page holds when `page_size` sets none.
@@ -48,20 +48,28 @@ impl<'r> StreamReadSource<'r> {
 /// A page read: its roots before the first that fails, and what follows it.
 type ReadPage<R> = (CheckedSnapshot<R>, Box<StreamAfterPage<ReadPlan>>);
 
-/// One page in flight, which hands back the operation that reads it.
-type PendingPage<'r, R> =
-    Pin<Box<dyn Future<Output = (Result<ReadPage<R>, Error>, ReadOperation<'r>)> + Send + 'r>>;
+/// One page in flight, which hands back the stream it is of.
+type PendingPage<'r, R> = Pin<
+    Box<dyn Future<Output = (Result<ReadPage<R>, Error>, StreamRead<'r, StructIndex>)> + Send + 'r>,
+>;
 
-/// The page `plan` reads as `operation`.
-fn page<R: Representation>(operation: ReadOperation<'_>, plan: ReadPlan) -> PendingPage<'_, R> {
+/// The page `plan` reads of `stream`.
+fn page<R: Representation>(
+    stream: StreamRead<'_, StructIndex>,
+    plan: ReadPlan,
+) -> PendingPage<'_, R> {
     Box::pin(async move {
-        let page = operation.page(&plan).await.map(|(fetched, origin)| {
+        let page = stream.page(&plan).await.map(|(fetched, origin)| {
             let after_page = fetched.after_page(plan);
-            let (roots, failure) = CheckedSnapshot::prefix(operation.publisher(), fetched, origin);
+            let publisher = Publisher {
+                root: stream.runtime().id(),
+                selection: stream.adopted_selection().selection(),
+            };
+            let (roots, failure) = CheckedSnapshot::prefix(publisher, fetched, origin);
             let after_page = failure.map_or(after_page, StreamAfterPage::Fails);
             (roots, Box::new(after_page))
         });
-        (page, operation)
+        (page, stream)
     })
 }
 
@@ -93,7 +101,7 @@ struct PagedRoots<'r, R: Representation> {
     state: State<'r, R>,
 }
 
-/// Where a stream's delivery stands. The read operation, with the selection
+/// Where a stream's delivery stands. The engine's stream, with the selection
 /// it adopted and the statements rendered for it, lives in the states that
 /// may still read a page, so an ended or abandoned stream holds none.
 enum State<'r, R: Representation> {
@@ -106,7 +114,7 @@ enum State<'r, R: Representation> {
     Ready {
         roots: CheckedIter<R>,
         after_page: Box<StreamAfterPage<ReadPlan>>,
-        operation: ReadOperation<'r>,
+        stream: StreamRead<'r, StructIndex>,
     },
     /// A page being read on `runtime`.
     Fetching {
@@ -119,11 +127,11 @@ enum State<'r, R: Representation> {
 }
 
 impl<'r, R: Representation> State<'r, R> {
-    /// The page `plan` reads as `operation`, being read.
-    fn fetching(operation: ReadOperation<'r>, plan: ReadPlan) -> Self {
+    /// The page `plan` reads of `stream`, being read.
+    fn fetching(stream: StreamRead<'r, StructIndex>, plan: ReadPlan) -> Self {
         Self::Fetching {
-            runtime: Arc::clone(operation.runtime()),
-            page: page(operation, plan),
+            runtime: Arc::clone(stream.runtime()),
+            page: page(stream, plan),
         }
     }
 
@@ -132,16 +140,16 @@ impl<'r, R: Representation> State<'r, R> {
     fn refuse_reentry(&self) -> Result<(), Error> {
         match self {
             Self::Unread { source, .. } => source.refuse_reentry(),
-            Self::Ready { operation, .. } => operation.runtime().refuse_reentry(),
+            Self::Ready { stream, .. } => stream.runtime().refuse_reentry(),
             Self::Fetching { runtime, .. } => runtime.refuse_reentry(),
             Self::Abandoned | Self::Ended => Ok(()),
         }
     }
 }
 
-/// What a stream's poll answers: the next root, invalid or not, `None` once
-/// the stream is spent, or the failure that ends it.
-type Polled<R> = Poll<Result<Option<Result<Node<R>, InvalidRoot>>, Error>>;
+/// What a stream's poll answers: the next root, `None` once the stream is
+/// spent, or the failure that ends it.
+type Polled<T> = Poll<Result<Option<T>, Error>>;
 
 impl<'r, R: Representation> SnapshotStream<'r, R> {
     pub(crate) fn new<Q: Query<Target = R> + 'r>(source: StreamReadSource<'r>, query: Q) -> Self {
@@ -187,12 +195,12 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     /// The failure of a page's read, after every root of the pages before
     /// it. The failure of the first root that fails, such as one reaching
     /// unequal observations of one logical row, after every root before it.
-    /// An [`ErrorKind::InvalidData`] error at a root whose stored data
+    /// An [`parallax_core::ErrorKind::InvalidData`] error at a root whose stored data
     /// contradicts the model, after every root before it. An
-    /// [`ErrorKind::InvalidData`] error coded
+    /// [`parallax_core::ErrorKind::InvalidData`] error coded
     /// `snapshot-stream-continuation-order-not-total` where two roots stand
     /// at one Continuation Order coordinate, after every root before them.
-    /// An [`ErrorKind::Usage`] error coded `stream-abandoned` from the call
+    /// An [`parallax_core::ErrorKind::Usage`] error coded `stream-abandoned` from the call
     /// after one that was dropped while it read a page, and one coded
     /// `lifecycle-reentered` from a call inside a lifecycle callback of the
     /// stream's own Database. Each is reported once, and every call after it
@@ -201,24 +209,13 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     pub async fn try_next(&mut self) -> Result<Option<Node<R>>, Error> {
         self.0.refuse_reentry()?;
         let armed = Armed(&mut self.0);
-        poll_fn(|context| refusing(armed.0, context)).await
+        poll_fn(|context| armed.0.next_root(context, valid)).await
     }
 }
 
-/// The next root `paged` delivers, a stream refusing an invalid root ending
-/// at it.
-fn refusing<R: Representation>(
-    paged: &mut PagedRoots<'_, R>,
-    context: &mut Context<'_>,
-) -> Poll<Result<Option<Node<R>>, Error>> {
-    paged.next_root(context).map(|polled| match polled? {
-        Some(Ok(node)) => Ok(Some(node)),
-        Some(Err(invalid)) => {
-            paged.state = State::Ended;
-            Err(invalid.into())
-        }
-        None => Ok(None),
-    })
+/// What an ordinary stream hands out of a root: an invalid one ends it.
+fn valid<R: Representation>(root: Result<Node<R>, InvalidRoot>) -> Result<Node<R>, Error> {
+    root.map_err(Error::from)
 }
 
 impl<R: Representation> CheckedSnapshotStream<'_, R> {
@@ -240,13 +237,13 @@ impl<R: Representation> CheckedSnapshotStream<'_, R> {
     pub async fn try_next(&mut self) -> Result<Option<Result<Node<R>, InvalidRoot>>, Error> {
         self.0.refuse_reentry()?;
         let armed = Armed(&mut self.0);
-        poll_fn(|context| armed.0.next_root(context)).await
+        poll_fn(|context| armed.0.next_root(context, Ok)).await
     }
 }
 
-impl<R: Representation> PagedRoots<'_, R> {
+impl<'r, R: Representation> PagedRoots<'r, R> {
     /// Refuses a call inside a lifecycle callback of the stream's own
-    /// Database, which ends the stream as any other failure does.
+    /// Database, which closes the stream.
     fn refuse_reentry(&mut self) -> Result<(), Error> {
         self.state.refuse_reentry().map_err(|refusal| {
             self.state = State::Ended;
@@ -259,64 +256,83 @@ impl<R: Representation> PagedRoots<'_, R> {
         self.edition.iter().fold(failure, Error::with_edition)
     }
 
-    /// Hands out the next root, reading pages until one holds a root or the
-    /// stream ends. The first page's operation reads every page. A failure
-    /// reports the stream's edition.
-    fn next_root(&mut self, context: &mut Context<'_>) -> Polled<R> {
+    /// Ends `stream` with `failure`, which then reports the stream's edition.
+    fn failed(&self, stream: StreamRead<'r, StructIndex>, failure: Error) -> Error {
+        let failure = self.stamped(failure);
+        stream.failed(&failure);
+        failure
+    }
+
+    /// Hands out what `accept` makes of the next root, reading pages until one
+    /// holds a root or the stream ends. A root it refuses ends the stream. A
+    /// failure reports the stream's edition.
+    fn next_root<T>(
+        &mut self,
+        context: &mut Context<'_>,
+        accept: impl Fn(Result<Node<R>, InvalidRoot>) -> Result<T, Error>,
+    ) -> Polled<T> {
         loop {
             match std::mem::replace(&mut self.state, State::Ended) {
                 State::Unread { source, unplanned } => {
                     let operation = source.begin_read()?;
                     self.edition = Some(operation.edition().clone());
                     let size = u64::try_from(self.page_size).unwrap_or(u64::MAX);
-                    let plan = operation.plan(|selection| {
-                        unplanned(selection).and_then(|plan| plan.streamed(size))
-                    })?;
-                    self.state = State::fetching(operation, plan);
+                    let plan = operation.plan(unplanned)?;
+                    let (stream, first) = operation
+                        .stream(plan, size, R::PURPOSE)
+                        .map_err(|refusal| self.stamped(refusal))?;
+                    self.state = State::fetching(stream, first);
                 }
                 State::Ready {
                     mut roots,
                     after_page,
-                    operation,
+                    stream,
                 } => {
-                    if let Some(root) = roots.next() {
-                        self.state = State::Ready {
-                            roots,
-                            after_page,
-                            operation,
-                        };
-                        return Poll::Ready(Ok(Some(root)));
+                    match roots.next().map(&accept) {
+                        Some(Ok(accepted)) => {
+                            self.state = State::Ready {
+                                roots,
+                                after_page,
+                                stream,
+                            };
+                            return Poll::Ready(Ok(Some(accepted)));
+                        }
+                        Some(Err(refusal)) => {
+                            return Poll::Ready(Err(self.failed(stream, refusal)));
+                        }
+                        None => {}
                     }
                     drop(roots);
                     match *after_page {
                         StreamAfterPage::Continues(plan) => {
-                            self.state = State::fetching(operation, plan);
+                            self.state = State::fetching(stream, plan);
                         }
-                        StreamAfterPage::Exhausted => return Poll::Ready(Ok(None)),
+                        StreamAfterPage::Exhausted => {
+                            stream.exhausted();
+                            return Poll::Ready(Ok(None));
+                        }
                         StreamAfterPage::Fails(failure) => {
-                            return Poll::Ready(Err(operation.stamped(failure)));
+                            return Poll::Ready(Err(self.failed(stream, failure)));
                         }
                     }
                 }
                 State::Fetching { mut page, runtime } => {
-                    let Poll::Ready((read, operation)) = page.as_mut().poll(context) else {
+                    let Poll::Ready((read, stream)) = page.as_mut().poll(context) else {
                         self.state = State::Fetching { page, runtime };
                         return Poll::Pending;
                     };
-                    let (roots, after_page) = read?;
+                    let (roots, after_page) = match read {
+                        Ok(read) => read,
+                        Err(failure) => return Poll::Ready(Err(self.failed(stream, failure))),
+                    };
                     self.state = State::Ready {
                         roots: roots.iter(),
                         after_page,
-                        operation,
+                        stream,
                     };
                 }
                 State::Abandoned => {
-                    let abandoned = Error::new(
-                        ErrorKind::Usage,
-                        "stream-abandoned",
-                        "a try_next() of this stream was dropped while it read a page, so the \
-                         stream ended before its last root",
-                    );
+                    let abandoned = StreamRead::<StructIndex>::abandonment();
                     return Poll::Ready(Err(self.stamped(abandoned)));
                 }
                 State::Ended => return Poll::Ready(Ok(None)),
@@ -366,7 +382,7 @@ impl<R: Representation> futures_core::Stream for SnapshotStream<'_, R> {
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let paged = &mut self.get_mut().0;
         paged.refuse_reentry()?;
-        refusing(paged, context).map(Result::transpose)
+        paged.next_root(context, valid).map(Result::transpose)
     }
 }
 
@@ -389,7 +405,7 @@ impl<R: Representation> futures_core::Stream for CheckedSnapshotStream<'_, R> {
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let paged = &mut self.get_mut().0;
         paged.refuse_reentry()?;
-        paged.next_root(context).map(Result::transpose)
+        paged.next_root(context, Ok).map(Result::transpose)
     }
 }
 

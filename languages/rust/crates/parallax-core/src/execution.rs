@@ -8,6 +8,7 @@ mod operation_routing;
 mod selection;
 mod serving_model;
 mod standalone_read;
+mod stream_read;
 mod txn_attempt;
 
 use std::future::Future;
@@ -21,8 +22,8 @@ use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{
-    CallParent, ConnectionOwner, InstalledProviders, InvocationActivity, LifecycleProvider,
-    ReadActivity, Unacquired,
+    CallParent, ConnectionOwner, FetchActivity, InstalledProviders, InvocationActivity,
+    LifecycleProvider, Unacquired,
 };
 use crate::port::{
     AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
@@ -40,6 +41,7 @@ use operation_routing::OperationRouting;
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
 pub use standalone_read::StandaloneRead;
+pub use stream_read::StreamRead;
 pub use txn_attempt::TxnAttempt;
 
 /// The clock a database root reads Transaction Instants from.
@@ -136,12 +138,12 @@ impl<X> Runtime<X> {
         .await
     }
 
-    /// Runs `plan` as `read` on `connection`, as [`Self::read`] does, and
+    /// Runs `plan` as `activity` on `connection`, as [`Self::read`] does, and
     /// answers what `publish` makes of what it fetched. A connection leased for
-    /// the read is released before that, and the Read finishes after it.
-    async fn run_read<T>(
+    /// the plan is released before that, and `activity` finishes after it.
+    async fn run_fetch<T>(
         &self,
-        read: ReadActivity,
+        activity: impl FetchActivity,
         connection: ReadConnection<'_>,
         plan: &ReadPlan,
         preference: Option<Concurrency>,
@@ -149,16 +151,16 @@ impl<X> Runtime<X> {
         publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let published = self
-            .fetch(&read, connection, plan, preference, adopted)
+            .fetch(&activity, connection, plan, preference, adopted)
             .await
             .and_then(publish);
-        read.finished(&published);
+        activity.finished(&published);
         published
     }
 
     async fn fetch(
         &self,
-        read: &ReadActivity,
+        activity: &impl FetchActivity,
         connection: ReadConnection<'_>,
         plan: &ReadPlan,
         preference: Option<Concurrency>,
@@ -167,16 +169,22 @@ impl<X> Runtime<X> {
         let leased = match connection {
             ReadConnection::Held(connection) => {
                 return self
-                    .read(read.call_parent(), connection, plan, preference, adopted)
+                    .read(
+                        activity.call_parent(),
+                        connection,
+                        plan,
+                        preference,
+                        adopted,
+                    )
                     .await;
             }
             ReadConnection::Leased(routing) => {
-                routing.acquire(read.connection_owner(), None).await?
+                routing.acquire(activity.connection_owner(), None).await?
             }
         };
         let fetched = self
             .read(
-                read.call_parent(),
+                activity.call_parent(),
                 leased.connection(),
                 plan,
                 preference,
@@ -439,9 +447,9 @@ impl<X> Runtime<X> {
     }
 }
 
-/// What a read runs on.
+/// What a plan runs on.
 enum ReadConnection<'r> {
-    /// A connection leased of this routing for the read alone.
+    /// A connection leased of this routing for the plan alone.
     Leased(&'r OperationRouting),
     Held(&'r dyn PortConnection),
 }

@@ -454,6 +454,12 @@ impl ReadPlan {
         &self.includes
     }
 
+    /// The entity of `model`, which the plan was built against, that its roots
+    /// are of.
+    pub(crate) fn target<'m>(&self, model: &'m DomainModel) -> &'m EntityIdentity {
+        model.entity_by_id(self.includes.entity(0)).identity()
+    }
+
     /// Each fetch, the root's first, each after its parent, and the
     /// fetches of one depth together.
     pub(crate) fn fetches(&self) -> &[Fetch] {

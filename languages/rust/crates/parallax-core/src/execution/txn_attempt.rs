@@ -8,7 +8,7 @@ use std::task::Poll;
 
 use super::key_allocation::Allocation;
 use super::{
-    AdoptedSelection, LeasedConnection, OperationRouting, ReadConnection, Runtime,
+    AdoptedSelection, LeasedConnection, OperationRouting, ReadConnection, Runtime, StreamRead,
     TransactionError, TxnOptions,
 };
 use crate::auto_retry::{Attempted, Failure};
@@ -17,8 +17,8 @@ use crate::database_binding::TemporalConstraintNames;
 use crate::database_call::{AnsweredCall, call, call_run, integrity_violation};
 use crate::error::{Error, ErrorKind};
 use crate::execution_lifecycle::{
-    AttemptActivity, AttemptPhase, CallParent, DatabaseCallKind, FinishedCall, FlushTrigger,
-    InvocationActivity, ReadActivity, ReadPurpose, ReleaseActivity,
+    AttemptActivity, AttemptPhase, CallParent, DatabaseCallKind, FetchActivity, FinishedCall,
+    FlushTrigger, InvocationActivity, ReadActivity, ReadPurpose, ReleaseActivity, StreamActivity,
 };
 use crate::model::{EntityIdentity, EntityMetadata, SequencedKey, Temporality};
 use crate::planned_step::{PlannedStep, StatementSpan};
@@ -242,28 +242,50 @@ impl<X> TxnAttempt<X> {
     ) -> Result<T, Error> {
         self.refuse_reentry(runtime)?;
         self.flush(runtime, FlushTrigger::ReadDependency).await?;
-        let target = self.adopted.model().entity_by_id(plan.includes().entity(0));
-        let read = self.activity.read(target.identity(), purpose);
+        let target = plan.target(self.adopted.model());
+        let read = self.activity.read(target, purpose);
         let origin = self.read_origin();
-        self.run_read(runtime, read, plan, |fetched| publish(fetched, origin))
+        self.run_fetch(runtime, read, plan, |fetched| publish(fetched, origin))
             .await
     }
 
-    /// Runs `plan`, a page of a stream, as [`Self::read`] runs a read, and
-    /// answers what it fetched.
+    /// Opens the stream of what `plan` reads in pages of `batch_size` roots, for
+    /// `purpose`, and answers it with the plan of its first page. It flushes and
+    /// reads nothing.
     ///
     /// # Errors
     ///
-    /// As [`Self::read`].
-    pub async fn page(
+    /// As [`Runtime::refuse_reentry`] and [`ReadPlan::streamed`], or why the
+    /// attempt is doomed.
+    pub fn stream<'r>(
+        &'r self,
+        runtime: &'r Arc<Runtime<X>>,
+        plan: ReadPlan,
+        batch_size: u64,
+        purpose: ReadPurpose,
+    ) -> Result<(StreamRead<'r, X>, ReadPlan), Error> {
+        self.refuse_reentry(runtime)?;
+        if let Some(doomed) = self.doomed() {
+            return Err(doomed);
+        }
+        let first = plan.streamed(batch_size)?;
+        let target = first.target(self.adopted.model());
+        let activity = self.activity.stream(target, purpose, batch_size);
+        Ok((StreamRead::of_attempt(self, runtime, activity), first))
+    }
+
+    /// Runs `plan`, a page of `stream`, as [`Self::read`] runs a read, and
+    /// answers what it fetched.
+    pub(super) async fn page(
         &self,
         runtime: &Runtime<X>,
+        stream: &StreamActivity,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
         self.refuse_reentry(runtime)?;
         self.flush(runtime, FlushTrigger::ReadDependency).await?;
         let origin = self.read_origin();
-        self.run_read(runtime, ReadActivity::unobserved(), plan, |fetched| {
+        self.run_fetch(runtime, stream.batch(), plan, |fetched| {
             Ok((fetched, origin))
         })
         .await
@@ -277,19 +299,26 @@ impl<X> TxnAttempt<X> {
         }
     }
 
-    /// Runs `plan` as `read` on the attempt's connection, flushing nothing. A
-    /// statement failure dooms the attempt.
-    async fn run_read<T>(
+    /// Runs `plan` as `activity` on the attempt's connection, flushing nothing.
+    /// A statement failure dooms the attempt.
+    async fn run_fetch<T>(
         &self,
         runtime: &Runtime<X>,
-        read: ReadActivity,
+        activity: impl FetchActivity,
         plan: &ReadPlan,
         publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let connection = ReadConnection::Held(self.connection());
         let preference = self.preference();
         self.in_flight(
-            runtime.run_read(read, connection, plan, preference, &self.adopted, publish),
+            runtime.run_fetch(
+                activity,
+                connection,
+                plan,
+                preference,
+                &self.adopted,
+                publish,
+            ),
             |failure| failure.kind() == ErrorKind::Database,
         )
         .await
@@ -491,7 +520,7 @@ impl<X> TxnAttempt<X> {
         let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let purpose = ReadPurpose::RowAcquisition;
         let read = self.activity.read(entity.identity(), purpose);
-        self.run_read(runtime, read, &plan, |fetched| {
+        self.run_fetch(runtime, read, &plan, |fetched| {
             stored_row(entity, key, &fetched)
         })
         .await

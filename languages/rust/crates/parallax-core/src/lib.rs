@@ -56,7 +56,7 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
-    AdoptedSelection, Clock, ModelSelection, Runtime, ServingModel, StandaloneRead,
+    AdoptedSelection, Clock, ModelSelection, Runtime, ServingModel, StandaloneRead, StreamRead,
     TransactionError, TxnAttempt, TxnOptions,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
@@ -67,8 +67,10 @@ pub use execution_lifecycle::{
     ExecutionEvent, ExecutionId, FailureDiagnostic, FlushFinished, FlushOutcome, FlushStarted,
     FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome,
     ReadPurpose, ReadStarted, ReleaseFinished, ReleaseStarted, RootExecution, RootExecutionKind,
-    TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
-    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
+    StreamBatchFinished, StreamBatchOutcome, StreamBatchStarted, StreamFinished, StreamOutcome,
+    StreamStarted, TransactionAttemptFinished, TransactionAttemptOutcome,
+    TransactionAttemptStarted, TransactionInvocationFinished, TransactionInvocationOutcome,
+    TransactionInvocationStarted,
 };
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{

@@ -12,8 +12,8 @@ use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
     DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
     ExecutionAuthority, FetchedGraph, IsolationLevel, LifecycleProvider, ModelSelection, Origin,
-    ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp,
-    TransactionError, TxnAttempt, TxnOptions, entity_named,
+    ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Runtime, StandaloneRead, StreamRead, TaskId,
+    Timestamp, TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
 use crate::Pending;
@@ -389,10 +389,6 @@ pub struct Txn {
 }
 
 impl Txn {
-    pub(crate) fn runtime(&self) -> &Arc<Runtime<StructIndex>> {
-        &self.runtime
-    }
-
     /// The selection the attempt adopted, which every read and write of the
     /// attempt runs under.
     pub(crate) fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
@@ -411,9 +407,15 @@ impl Txn {
             .await
     }
 
-    /// Runs `plan`, a page of a stream, on the attempt's connection.
-    pub(crate) async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
-        self.attempt.page(&self.runtime, plan).await
+    /// The stream of what `plan` reads in pages of `size` roots, for `purpose`,
+    /// on the attempt's connection, and the plan of its first page.
+    pub(crate) fn stream(
+        &self,
+        plan: ReadPlan,
+        size: u64,
+        purpose: ReadPurpose,
+    ) -> Result<(StreamRead<'_, StructIndex>, ReadPlan), Error> {
+        self.attempt.stream(&self.runtime, plan, size, purpose)
     }
 
     /// What publishes the objects the attempt reads or inserts.

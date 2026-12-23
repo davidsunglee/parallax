@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
-    ConnectionOwner, Ending, Finishing, FlushActivity, ObservedActivity, ObservedRoot, ReadActivity,
+    ConnectionOwner, Ending, Finishing, FlushActivity, ObservedActivity, ObservedRoot,
+    ReadActivity, StreamActivity,
 };
 use crate::auto_retry::RetryPolicy;
 use crate::concurrency::Concurrency;
@@ -154,6 +155,15 @@ impl AttemptActivity {
 
     pub(crate) fn read(&self, target: &EntityIdentity, purpose: ReadPurpose) -> ReadActivity {
         ReadActivity::under(self.observed(), target, purpose)
+    }
+
+    pub(crate) fn stream(
+        &self,
+        target: &EntityIdentity,
+        purpose: ReadPurpose,
+        batch_size: u64,
+    ) -> StreamActivity {
+        StreamActivity::under(self.observed(), target, purpose, batch_size)
     }
 
     pub(crate) fn flush(&self, trigger: FlushTrigger) -> FlushActivity {

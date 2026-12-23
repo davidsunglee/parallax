@@ -6,10 +6,6 @@ events, their order, their attribution and what each field means. The
 [binding](rust.md) fixes Rust's spellings, including those for unclaimed
 features.
 
-Rust observes standalone reads and transactions so far. A standalone stream
-opens no root yet, and a transaction's pages report the flush they wait on but
-not the reading of the page.
-
 ## Installing a provider
 
 ```rust
@@ -110,6 +106,35 @@ activity it had started, innermost first, with the code
   `inspect / not-awaited` and what it later meets goes to `report_resource`.
 - Ordered writes in flight finish as `Unconfirmed`.
 
+## What a stream reports
+
+- A stream starts at its first poll, once its query is planned, and adopts one
+  selection for all its pages. One never polled opens no root, and neither does
+  one whose query or page size is refused.
+- `batch_size()` is the stream's `page_size`, 1024 unless the application set
+  it. A stream's `purpose()` is `Typed` or `Wire`.
+- A page is read when the stream is asked for a root and has none left, and its
+  roots are handed out after its `StreamBatchFinished`. An observed page of a
+  standalone stream waits for its connection's release first, as an observed
+  read does.
+- A stream in a transaction is a child of the attempt. The flush a page waits on
+  is the attempt's too, so it starts after the stream and beside it. A stream
+  opened on an attempt that can only roll back is refused and reports nothing.
+- `Exhausted` is reported by the call that answers `None`. A stream dropped after
+  its last root and before that call is `ClosedEarly`.
+- An ordinary stream fails at an invalid root, and a checked one hands it out and
+  goes on. That failure, any other of a root, and
+  `snapshot-stream-continuation-order-not-total` are the stream's own, reported
+  after the roots before it. Its page has completed by then.
+
+A stream that is dropped, or whose `try_next()` is dropped while it reads a page,
+finishes at once as `ClosedEarly`. The page it was reading fails first, with each
+activity under it, as a dropped read's do. The code is `stream-abandoned`, or
+`attempt-rollback-only` in a transaction, whose attempt is then
+rolled back for a failure of its own and not the stream's. A dropped poll through
+`futures_core::Stream`, as `next()` makes, finishes nothing: the page stays open
+until the stream is [polled again or dropped](execution.md#dropping-and-deadlines).
+
 ## Failures
 
 A `FailureDiagnostic` describes an error without holding it. Its `type_name()`
@@ -149,7 +174,8 @@ included. An application decides where such text may go.
   task the callback spawns.
 - A transaction refuses each of its reads and writes there too, and is left as
   it stood. A stream refuses a `try_next()` first polled there and every poll
-  through `futures_core::Stream`, and ends, whatever it had already read.
+  through `futures_core::Stream`, and ends, whatever it had already read. It
+  finishes as `ClosedEarly`.
 
 ## Resource reports
 
@@ -157,4 +183,3 @@ included. An application decides where such text may go.
 returned from an event carrying it: at startup, for a root every provider
 declined, or once the handlers of a root failed. Each fact arrives once, at a
 handler or here. Every provider is told, whichever roots it accepted.
-Streams report theirs here too.
