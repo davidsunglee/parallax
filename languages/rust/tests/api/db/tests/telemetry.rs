@@ -150,7 +150,7 @@ struct Badge {
 }
 
 #[tokio::test]
-async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
+async fn each_pool_s_gauges_say_what_it_held_as_they_were_last_asked_for() {
     let metrics = MetricsCapture::default();
     let _recorder = metrics.install();
     let model = TypedModel::builder().entity::<Badge>().build().unwrap();
@@ -159,11 +159,13 @@ async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
         .create_tables(model.domain_model(), binding())
         .await;
     let adapter = PostgresAdapter::builder(database.endpoint().max_size(3)).build();
-    let db = Database::connect(adapter, model, binding())
-        .add_lifecycle_provider(Telemetry::new())
+    let telemetry = Telemetry::new();
+    let gauges = telemetry.pool_gauges();
+    let database = Database::connect(adapter, model, binding())
+        .add_lifecycle_provider(telemetry)
         .await
-        .unwrap()
-        .using_database_login();
+        .unwrap();
+    let db = database.using_database_login();
     let gauge = |name: &str, purpose: &str| {
         metrics.values(&format!(
             "{name}{{parallax.database=default,parallax.route=writer,parallax.pool_purpose={purpose}}}"
@@ -173,24 +175,32 @@ async fn each_pool_s_gauges_stand_as_its_last_connection_left_them() {
     let idle = "parallax.connection_pool.idle";
 
     db.find(Badge::all()).await.unwrap();
+    assert_eq!(gauge(managed, "application"), [0.0; 0]);
+    gauges.record();
     assert_eq!(
         gauge("parallax.connection_pool.max_size", "application"),
-        [3.0; 2]
+        [3.0]
     );
-    assert_eq!(gauge(managed, "reservation"), [0.0; 0]);
-    let [held, returned] = gauge(idle, "application")[..] else {
-        panic!("an acquisition and a release each sample the pool");
-    };
-    assert!(held < returned, "{held} {returned}");
+    assert_eq!(gauge(idle, "application"), [1.0]);
+    assert_eq!(gauge(managed, "reservation"), [0.0]);
 
     db.transact(async |tx| {
         let badge = Wire::object("Badge").set("holder", "Bo".to_owned());
-        tx.insert(badge).await.map(drop)
+        tx.insert(badge).await?;
+        gauges.record();
+        Ok::<_, parallax::Error>(())
     })
     .await
     .unwrap();
-    assert_eq!(gauge(managed, "reservation").len(), 2);
-    assert_eq!(gauge(managed, "application").len(), 4);
+    let [open, leased] = gauge(idle, "application")[..] else {
+        panic!("one sample beside the transaction's connection, and one before it");
+    };
+    assert!(leased < open, "{leased} {open}");
+    assert_eq!(gauge(managed, "reservation"), [0.0, 1.0]);
+
+    drop((db, database));
+    gauges.record();
+    assert_eq!(gauge(managed, "application").len(), 2);
 }
 
 #[tokio::test]
@@ -479,7 +489,9 @@ async fn the_text_of_a_statement_is_left_out_on_request() {
 #[tokio::test]
 async fn a_connection_is_measured_as_it_is_waited_for_and_held() {
     let database = database().await;
-    let db = told(&database, Telemetry::new()).await;
+    let telemetry = Telemetry::new();
+    let gauges = telemetry.pool_gauges();
+    let db = told(&database, telemetry).await;
     let metrics = MetricsCapture::default();
     let _recorder = metrics.install();
     db.find(Wallet::all()).await.unwrap();
@@ -491,6 +503,7 @@ async fn a_connection_is_measured_as_it_is_waited_for_and_held() {
         {parallax.database=default,parallax.route=writer,parallax.pool_purpose=application}";
     assert_eq!(metrics.values(held).len(), 1);
 
+    gauges.record();
     let units = metrics.units();
     let recorded = metrics.names();
     let recorded: BTreeSet<_> = recorded

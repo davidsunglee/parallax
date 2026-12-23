@@ -329,12 +329,44 @@ none carries the attributes OpenTelemetry gives it:
 
 - Each has the label `parallax.database` too.
 - An acquisition's `parallax.outcome` is `acquired` or `failed`, as its span's is.
-- The gauges of a pool are set as an Acquisition from it finishes and again as the
-  Release does. Between those events, and once traffic stops, they stand as they
-  were last set. A sample that is not `Available` changes none.
-- An acquisition that was dropped names no route. Its `parallax.route` is `unknown`, and it
-  refreshes the application pool of each route.
+- An acquisition that was dropped names no route, so its `parallax.route` is `unknown`.
 - `parallax.pool_purpose` is that of the [pool](#what-a-pools-source-answers), `application` or
   `reservation`.
-- A recorder is given the units and descriptions once, as the first root opens, so
-  one installed later has the values without them.
+- A recorder is given the units and descriptions once, as the first root opens or the
+  gauges are first set, so one installed later has the values without them.
+
+**The gauges of a pool are set when the application asks, and never otherwise.** No
+operation samples a pool, and the crate has no timer. `Telemetry::pool_gauges()` answers a
+`PoolGauges`, to be taken before the `Database` consumes the provider, and its `record()`
+sets the five gauges of each pool of that `Database`. An application calls it as it
+answers a scrape:
+
+```rust
+let telemetry = Telemetry::builder().database("orders").build();
+let gauges = telemetry.pool_gauges();
+let database = Database::connect(adapter, model, binding)
+    .add_lifecycle_provider(telemetry)
+    .await?;
+
+async fn scraped(State((gauges, exporter)): State<(PoolGauges, PrometheusHandle)>) -> String {
+    gauges.record();
+    exporter.render()
+}
+```
+
+or, where metrics are pushed, on an interval of its own:
+
+```rust
+tokio::spawn(async move {
+    let mut ticks = tokio::time::interval(Duration::from_secs(15));
+    loop {
+        ticks.tick().await;
+        gauges.record();
+    }
+});
+```
+
+- Between two calls the gauges stand as they were last set. An application that never
+  calls has none, which is easier to notice than a stale one.
+- A pool whose sample is not `Available` keeps the values it had. Once the `Database` has
+  closed, or with `metrics(false)`, `record()` does nothing.

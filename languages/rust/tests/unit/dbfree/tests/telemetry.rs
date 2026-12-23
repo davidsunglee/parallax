@@ -530,48 +530,13 @@ impl PoolMetricsSource for UnreadablePool {
     }
 }
 
-/// The metrics of `operation` over `port`, whose telemetry observes a pool of
-/// each route and purpose, less the one `let_go`.
-fn measured(
-    port: &ScriptedPort,
-    let_go: Option<usize>,
-    operation: impl AsyncFnOnce(&Observed),
-) -> MetricsCapture {
+/// The metrics of `operation` over `port`.
+fn measured(port: &ScriptedPort, operation: impl AsyncFnOnce(&Observed)) -> MetricsCapture {
     let metrics = MetricsCapture::default();
     let recorder = metrics.install();
-    let telemetry = Telemetry::new();
-    let mut observations: Vec<_> = [
-        (Route::Writer, PoolPurpose::Application),
-        (Route::Reader, PoolPurpose::Application),
-        (Route::Writer, PoolPurpose::Reservation),
-    ]
-    .map(|(route, purpose)| {
-        let samples = Mutex::new(0);
-        let pool = CountingPool {
-            route,
-            purpose,
-            samples,
-        };
-        telemetry.observe_pool(Arc::new(pool)).unwrap().unwrap()
-    })
-    .into();
-    let _unreadable = telemetry.observe_pool(Arc::new(UnreadablePool)).unwrap();
-    if let Some(index) = let_go {
-        observations.remove(index);
-    }
-    let runtime = runtime(port, vec![Box::new(telemetry)]);
-    run(operation(&runtime));
+    run(operation(&runtime(port, vec![Box::new(Telemetry::new())])));
     drop(recorder);
     metrics
-}
-
-fn idle(metrics: &MetricsCapture) -> [Vec<f64>; 3] {
-    [
-        labels("default", "writer", "application"),
-        labels("default", "reader", "application"),
-        labels("default", "writer", "reservation"),
-    ]
-    .map(|pool| metrics.values(&format!("parallax.connection_pool.idle{{{pool}}}")))
 }
 
 /// The labels every metric of a pool of `database` has.
@@ -579,30 +544,75 @@ fn labels(database: &str, route: &str, purpose: &str) -> String {
     format!("parallax.database={database},parallax.route={route},parallax.pool_purpose={purpose}")
 }
 
+const GAUGES: [&str; 5] = [
+    "parallax.connection_pool.min_size",
+    "parallax.connection_pool.max_size",
+    "parallax.connection_pool.managed",
+    "parallax.connection_pool.idle",
+    "parallax.connection_pool.waiting",
+];
+
+/// Every value each gauge of `pool` was set to.
+fn gauges(metrics: &MetricsCapture, pool: &str) -> [Vec<f64>; 5] {
+    GAUGES.map(|gauge| metrics.values(&format!("{gauge}{{{pool}}}")))
+}
+
+fn counting_pool(route: Route, purpose: PoolPurpose) -> Arc<CountingPool> {
+    Arc::new(CountingPool {
+        route,
+        purpose,
+        samples: Mutex::new(0),
+    })
+}
+
 #[test]
-fn a_connection_s_events_refresh_the_gauges_of_the_pool_it_came_from() {
-    let port = ScriptedPort::answering([answering([&[&[1]]])]);
-    let metrics = measured(&port, None, async |runtime| {
-        read_orders(runtime).await.unwrap();
-    });
-    assert_eq!(idle(&metrics), [vec![1.0, 2.0], vec![], vec![]]);
-    let gauges = [
-        ("parallax.connection_pool.min_size", 1.0),
-        ("parallax.connection_pool.max_size", 8.0),
-        ("parallax.connection_pool.managed", 4.0),
-        ("parallax.connection_pool.waiting", 2.0),
+fn a_pool_is_sampled_when_the_application_asks_and_never_otherwise() {
+    let metrics = MetricsCapture::default();
+    let _recorder = metrics.install();
+    let telemetry = Telemetry::new();
+    let asked = telemetry.pool_gauges();
+    let pools = [
+        (Route::Writer, PoolPurpose::Application),
+        (Route::Reader, PoolPurpose::Application),
+        (Route::Writer, PoolPurpose::Reservation),
     ];
-    for (gauge, value) in gauges {
-        let pool = labels("default", "writer", "application");
-        let name = format!("{gauge}{{{pool}}}");
-        assert_eq!(metrics.values(&name), [value; 2], "{name}");
+    let mut observations = pools.map(|(route, purpose)| {
+        let pool = counting_pool(route, purpose);
+        telemetry.observe_pool(pool).unwrap()
+    });
+    let held = pools.map(|(route, purpose)| labels("default", route.name(), purpose.name()));
+    let port = ScriptedPort::answering([answering([&[&[1]]])]);
+    run(read_orders(&runtime(&port, vec![Box::new(telemetry)]))).unwrap();
+    for pool in &held {
+        assert_eq!(gauges(&metrics, pool), [const { Vec::new() }; 5], "{pool}");
     }
 
-    let port = ScriptedPort::answering([answering([&[&[1]]])]);
-    let let_go = measured(&port, Some(0), async |runtime| {
-        read_orders(runtime).await.unwrap();
-    });
-    assert_eq!(idle(&let_go), [vec![], vec![], vec![]]);
+    asked.record();
+    for pool in &held {
+        let sampled = [1.0, 8.0, 4.0, 1.0, 2.0].map(|value| vec![value]);
+        assert_eq!(gauges(&metrics, pool), sampled, "{pool}");
+    }
+
+    observations[1] = None;
+    asked.clone().record();
+    let samples = held
+        .each_ref()
+        .map(|pool| gauges(&metrics, pool)[3].clone());
+    assert_eq!(samples, [vec![1.0, 2.0], vec![1.0], vec![1.0, 2.0]]);
+}
+
+#[test]
+fn a_pool_that_cannot_be_read_sets_no_gauge_and_neither_does_one_unmeasured() {
+    let metrics = MetricsCapture::default();
+    let _recorder = metrics.install();
+    let measuring = Telemetry::new();
+    let _unreadable = measuring.observe_pool(Arc::new(UnreadablePool)).unwrap();
+    measuring.pool_gauges().record();
+    let unmeasured = Telemetry::builder().metrics(false).build();
+    let pool = counting_pool(Route::Writer, PoolPurpose::Application);
+    assert!(unmeasured.observe_pool(pool).unwrap().is_none());
+    unmeasured.pool_gauges().record();
+    assert_eq!(metrics.names(), [""; 0]);
 }
 
 #[test]
@@ -612,32 +622,29 @@ fn two_databases_in_one_process_report_pools_of_their_own() {
     let databases = ["orders", "ledger"];
     let _observations = databases.map(|name| {
         let telemetry = Telemetry::builder().database(name).build();
-        let pool = CountingPool {
-            route: Route::Writer,
-            purpose: PoolPurpose::Application,
-            samples: Mutex::new(0),
-        };
-        let observation = telemetry.observe_pool(Arc::new(pool)).unwrap();
+        let asked = telemetry.pool_gauges();
+        let pool = counting_pool(Route::Writer, PoolPurpose::Application);
+        let observation = telemetry.observe_pool(pool).unwrap();
         let port = ScriptedPort::answering([answering([&[&[1]]])]);
         run(read_orders(&runtime(&port, vec![Box::new(telemetry)]))).unwrap();
+        asked.record();
         observation
     });
     for name in databases {
         let pool = labels(name, "writer", "application");
         let idle = metrics.values(&format!("parallax.connection_pool.idle{{{pool}}}"));
-        assert_eq!(idle, [1.0, 2.0], "{name}");
+        assert_eq!(idle, [1.0], "{name}");
         let held = metrics.values(&format!("parallax.connection_pool.use_time{{{pool}}}"));
         assert_eq!(held.len(), 1, "{name}");
     }
 }
 
 #[test]
-fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
+fn an_acquisition_that_names_no_route_is_timed_under_an_unknown_one() {
     let port = ScriptedPort::answering([Answer::Never]);
-    let metrics = measured(&port, None, async |runtime| {
+    let metrics = measured(&port, async |runtime| {
         dropped_after(1, read_orders(runtime));
     });
-    assert_eq!(idle(&metrics), [vec![1.0], vec![1.0], vec![]]);
     let waited = format!(
         "parallax.connection_pool.wait_time\
         {{{},parallax.outcome=failed,parallax.acquisition_reason=preparation-failed}}",
@@ -649,7 +656,7 @@ fn an_acquisition_that_names_no_route_refreshes_each_it_may_have_asked() {
 #[test]
 fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
     let failing = ScriptedPort::answering([answering([&[&[1]]]), sqlstate("40P01")]);
-    let metrics = measured(&failing, None, async |runtime| {
+    let metrics = measured(&failing, async |runtime| {
         read(runtime, &["items", "notes"], || Ok(()))
             .await
             .unwrap_err();
