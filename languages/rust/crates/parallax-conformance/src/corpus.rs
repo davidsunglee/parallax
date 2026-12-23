@@ -28,13 +28,18 @@ pub(crate) fn model(root: &Path, path: &str) -> Result<DomainModel, Unassembled>
     parallax_descriptor::from_yaml(&text).map_err(|error| format!("{path} forms no model: {error}"))
 }
 
+/// The file stem of the descriptor at `path`, which names the model's fixtures
+/// and the edition a case's model is prepared under.
+pub(crate) fn stem(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned())
+}
+
 /// The fixture rows of the model at `path`, by entity: its sibling fixture
 /// document, or none where the model has no fixtures.
 pub(crate) fn fixtures(root: &Path, path: &str) -> Result<Mapping, Unassembled> {
-    let stem = Path::new(path)
-        .file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let fixtures = format!("fixtures/{stem}.yaml");
+    let fixtures = format!("fixtures/{}.yaml", stem(path));
     if !root.join(COMPATIBILITY).join(&fixtures).exists() {
         return Ok(Mapping::default());
     }

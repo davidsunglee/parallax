@@ -568,6 +568,7 @@ dependencies = [
  "parallax-core",
  "parallax-descriptor",
  "parallax-fixture-db",
+ "parallax-lifecycle-recorder",
  "parallax-postgres",
  "parallax-yaml-json",
  "tokio",

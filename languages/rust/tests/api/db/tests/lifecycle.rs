@@ -93,13 +93,13 @@ async fn typed_and_wire_reads_report_what_they_ran() {
     assert_eq!(events[0].field("purpose"), Some("typed"));
     assert_eq!(events[0].field("target"), Some("Wallet"));
     assert_eq!(events[2].field("route"), Some("writer"));
-    let sql = events[3].field("sql").unwrap();
+    let sql = events[3].statement.as_ref().unwrap().sql();
     assert!(
         sql.starts_with("select") && sql.contains("px.wallet"),
         "{sql}"
     );
     assert_eq!(events[4].field("returnedRows"), Some("1"));
-    assert_eq!(events[6].field("cleanup"), Some("Returned"));
+    assert_eq!(events[6].field("cleanup"), Some("returned"));
     assert!(events[2].nanos("durationNs") > Some(0));
     assert!(events[4].nanos("durationNs") > Some(0));
     assert!(events[6].nanos("holdDurationNs") > events[4].nanos("durationNs"));
@@ -527,7 +527,7 @@ async fn a_transaction_reports_its_reads_and_flushes_beside_each_other() {
     };
     assert_eq!(named("purpose"), ["typed", "wire", "typed"]);
     assert_eq!(named("trigger"), ["read-dependency", "pre-commit"]);
-    assert_eq!(named("cleanup"), ["Returned"]);
+    assert_eq!(named("cleanup"), ["returned"]);
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::TransactionInvocation]);
 }
@@ -540,7 +540,7 @@ async fn a_caller_s_refusal_rolls_back_and_is_told_by_its_type_alone() {
         .await
         .unwrap_err();
     let events = recorder.events();
-    assert_eq!(events[0].field("accessMode"), Some("ReadOnly"));
+    assert_eq!(events[0].field("accessMode"), Some("read-only"));
     let attempt = &events[events.len() - 2];
     assert_eq!(
         attempt.to_string(),
@@ -694,7 +694,7 @@ async fn a_page_reports_a_statement_for_its_roots_and_one_for_what_they_include(
     assert_eq!(transcript[11..21], page(7));
     assert_eq!(transcript[21..], ["streamFinished 1 exhausted"]);
     let events = recorder.events();
-    assert_eq!(events[2].field("policy"), Some("WriterOnly"));
+    assert_eq!(events[2].field("policy"), Some("writer-only"));
     let returned: Vec<_> = events
         .iter()
         .filter_map(|event| event.field("returnedRows"))

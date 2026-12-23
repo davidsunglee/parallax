@@ -632,14 +632,12 @@ fn disagreements(path: &Path, case: &JsonValue, envelope: &JsonValue) -> Vec<Str
             );
         }
     }
-    let issues = |stated: Option<&JsonValue>| stated.map(canonical);
-    check(
-        issues(observed("storedDataIssues")) == issues(get(&then, "storedDataIssues")),
-        &format!(
-            "storedDataIssues: observed {:?}",
-            observed("storedDataIssues")
-        ),
-    );
+    for key in ["storedDataIssues", "executionLifecycle"] {
+        check(
+            observed(key).map(canonical) == get(&then, key).map(canonical),
+            &format!("{key}: observed {:?}", observed(key)),
+        );
+    }
     if let Some(page) = get(&then, "page") {
         check(
             observed("page") == Some(page),
@@ -870,10 +868,12 @@ fn check_claimed_runs(prefix: &str) {
     assert!(graded > 0, "the claim selects a case");
 }
 
-#[test]
-fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
+/// What `case` answers when run from a corpus of its own, holding the claim,
+/// the default binding and `files`, each a path under `core/compatibility` and
+/// its text.
+fn run_from_scratch(name: &str, files: &[(&str, &str)], case: &str) -> JsonValue {
     let scratch = std::env::temp_dir().join(format!(
-        "parallax-compatibility-unpinned-{}",
+        "parallax-compatibility-{name}-{}",
         std::process::id()
     ));
     let claim_and_binding = [
@@ -881,10 +881,33 @@ fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
         "languages/rust/spec/rust.md",
         "core/compatibility/bindings/default.yaml",
     ]
-    .map(|path| (path, fs::read_to_string(root().join(path)).unwrap()));
-    let stated = [
+    .map(|path| {
+        let text = fs::read_to_string(root().join(path)).unwrap();
+        (path.to_owned(), text)
+    });
+    let corpus = |path: &str| format!("core/compatibility/{path}");
+    let case_path = corpus(&format!("cases/{name}.yaml"));
+    let files = files
+        .iter()
+        .map(|(path, text)| (corpus(path), (*text).to_owned()))
+        .chain([(case_path.clone(), case.to_owned())]);
+    for (path, text) in claim_and_binding.into_iter().chain(files) {
+        let path = scratch.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let adapter = Adapter::load(&scratch)
+        .unwrap()
+        .with_provisioner(provisioner());
+    let envelope = adapter.run(&scratch.join(case_path), "pg-full").unwrap();
+    parse_json(&envelope.to_json()).unwrap()
+}
+
+#[test]
+fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
+    let files = [
         (
-            "core/compatibility/models/provisioning.yaml",
+            "models/provisioning.yaml",
             "entity:
   name: Logbook
   namespace: parallax.compatibility
@@ -893,18 +916,16 @@ fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
     - { name: id, type: int64, primaryKey: true }
     - { name: inZ, column: in_z, type: timestamp, nullable: true }
     - { name: outZ, column: out_z, type: timestamp }
-"
-            .to_owned(),
+",
         ),
         (
-            "core/compatibility/fixtures/provisioning.yaml",
+            "fixtures/provisioning.yaml",
             "parallax.compatibility.Logbook:
   - { id: 1, inZ: null, outZ: '2024-02-01T00:00:00.000000Z' }
-"
-            .to_owned(),
+",
         ),
         (
-            "core/compatibility/models/reader.yaml",
+            "models/reader.yaml",
             "entity:
   name: Logbook
   namespace: parallax.compatibility
@@ -912,12 +933,10 @@ fn a_milestone_set_read_refuses_an_invalid_root_that_decoded_no_milestone() {
   temporality: transaction-time
   attributes:
     - { name: id, type: int64, primaryKey: true }
-"
-            .to_owned(),
+",
         ),
-        (
-            "core/compatibility/cases/unpinned.yaml",
-            "model: models/reader.yaml
+    ];
+    let case = "model: models/reader.yaml
 tags: [m-read-delivery, slice-snapshot-1]
 shape: read
 given:
@@ -929,28 +948,8 @@ when:
     temporal: { transaction-time: { history: {} } }
 then:
   graphs: []
-"
-            .to_owned(),
-        ),
-    ];
-    for (path, text) in claim_and_binding.into_iter().chain(stated) {
-        let path = scratch.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    let adapter = Adapter::load(&scratch)
-        .unwrap()
-        .with_provisioner(provisioner());
-    let envelope = parse_json(
-        &adapter
-            .run(
-                &scratch.join("core/compatibility/cases/unpinned.yaml"),
-                "pg-full",
-            )
-            .unwrap()
-            .to_json(),
-    )
-    .unwrap();
+";
+    let envelope = run_from_scratch("unpinned", &files, case);
     let message = text(
         sequence(get(&envelope, "diagnostics"))
             .first()
@@ -958,6 +957,84 @@ then:
     );
     assert_eq!(text(get(&envelope, "status")), "error", "{envelope:?}");
     assert!(message.contains("decoded no milestone"), "{message}");
+}
+
+/// A Locking unit observing every head at March, then amending what
+/// `CORRECTIONS` names before each of its finds.
+const SETTLED_COVERAGE: &str = "model: models/shared-coverage-layout-twin-columns.yaml
+tags: [m-unit-work, m-temporal-write, slice-snapshot-1]
+shape: scenario
+compileEligibility: { mode: run-only, reason: query-result-dependent }
+given: { fixtures: true }
+when:
+  uow: { concurrency: locking }
+  scenario:
+    - uow: correct
+      objectQuery: &spans
+        target: parallax.compatibility.CoverageSpan
+        predicate: { lessThan: { path: parallax.compatibility.CoverageSpan.id, value: 3 } }
+        temporal: { transaction-time: { asOf: latest }, valid-time: { asOf: '2024-03-01T00:00:00.000000Z' } }
+    - uow: correct
+      objectQuery: &ledgers
+        target: parallax.compatibility.CoverageLedger
+        predicate: { eq: { path: parallax.compatibility.CoverageLedger.id, value: 1 } }
+        temporal: { transaction-time: { asOf: latest }, valid-time: { asOf: '2024-03-01T00:00:00.000000Z' } }
+    - uow: correct
+      write:
+        - { mutation: amend, 'on': 0, entity: parallax.compatibility.CoverageSpan, row: { id: 2, label: b }, validFrom: '2024-03-01T00:00:00.000000Z', at: '2024-10-01T00:00:00.000000Z' }
+    - uow: correct
+      objectQuery: *spans
+    - uow: correct
+      write:
+        - { mutation: amend, 'on': 0, entity: parallax.compatibility.CoverageSpan, row: { id: 1, amount: 150 }, validFrom: '2024-03-01T00:00:00.000000Z', at: '2024-10-01T00:00:00.000000Z' }
+        - { mutation: amend, 'on': 1, entity: parallax.compatibility.CoverageLedger, row: { id: 1, label: l }, validFrom: '2024-03-01T00:00:00.000000Z', at: '2024-10-01T00:00:00.000000Z' }
+    - uow: correct
+      objectQuery: *ledgers
+then: {}
+";
+
+#[test]
+fn coverage_a_flush_reads_last_or_without_dml_is_the_flushs_and_not_the_finds() {
+    let twin = "shared-coverage-layout-twin-columns.yaml";
+    let files = ["models", "fixtures"].map(|folder| {
+        let path = format!("{folder}/{twin}");
+        let text = fs::read_to_string(root().join("core/compatibility").join(&path)).unwrap();
+        (path, text)
+    });
+    let files = files
+        .each_ref()
+        .map(|(path, text)| (path.as_str(), text.as_str()));
+    let envelope = run_from_scratch("settled-coverage", &files, SETTLED_COVERAGE);
+    let emitted: Vec<(&str, &str)> = sequence(get(&envelope, "emissions"))
+        .iter()
+        .map(|emission| {
+            let sql = text(get(emission, "sql"));
+            let pointer = text(get(emission, "casePointer"));
+            (pointer, sql.split(' ').next().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        emitted,
+        [
+            ("/scenario/0/objectQuery", "select"),
+            ("/scenario/1/objectQuery", "select"),
+            ("/scenario/3/objectQuery", "select"),
+            ("/scenario/5/flush", "update"),
+            ("/scenario/5/flush", "insert"),
+            ("/scenario/5/objectQuery", "select"),
+        ],
+        "{envelope:?}"
+    );
+    let calls: Vec<_> = sequence(
+        get(&envelope, "observations").and_then(|observed| get(observed, "stepDatabaseCalls")),
+    )
+    .iter()
+    .map(|step| get(step, "databaseCalls").cloned().unwrap())
+    .collect();
+    assert_eq!(
+        calls,
+        [1, 1, 0, 2, 0, 5].map(|calls| JsonValue::Integer(Integer::from(calls)))
+    );
 }
 
 /// A replay of the case whose file name starts with `prefix`, reporting
@@ -1313,5 +1390,54 @@ fn a_rectangle_split_disagrees_with_a_golden_whose_end_or_history_differs() {
             found.iter().any(|found| found.starts_with(what)),
             "{what}: {found:?}"
         );
+    }
+}
+
+#[test]
+fn a_run_agrees_only_with_the_lifecycle_it_observed_and_must_report_one_stated() {
+    let path = cases_starting_with("m-execution-lifecycle-001-")
+        .next()
+        .unwrap();
+    let authored = fs::read_to_string(&path).unwrap();
+    let adapter = Adapter::load(root())
+        .unwrap()
+        .with_provisioner(provisioner());
+    let answered = adapter.run(&path, "pg-full").unwrap().to_json();
+    let disagree = |authored: &str, answered: &str| {
+        disagreements(
+            &path,
+            &parse_yaml(authored).unwrap(),
+            &parse_json(answered).unwrap(),
+        )
+    };
+    let once = |text: &str, stated: &str, changed: &str| {
+        assert_eq!(text.matches(stated).count(), 1, "{stated} in {text}");
+        text.replacen(stated, changed, 1)
+    };
+    let key = "\"executionLifecycle\"";
+    let unreported = once(&answered, key, "\"unreported\"");
+    let unstated = once(&authored, "executionLifecycle:", "unstated:");
+    assert_eq!(disagree(&authored, &answered), Vec::<String>::new());
+    assert_eq!(disagree(&unstated, &unreported), Vec::<String>::new());
+    let wrong = [
+        ("returnedRows: 1", "returnedRows: 2"),
+        (
+            "activity: 3\n            parent: 1\n            databaseCallStarted",
+            "activity: 3\n            parent: 2\n            databaseCallStarted",
+        ),
+        ("statement: 0", "kindred: 0"),
+        ("edition: account", "edition: static-1"),
+        ("policy: writer-only", "policy: reader-only"),
+    ]
+    .map(|(stated, changed)| (once(&authored, stated, changed), answered.clone()));
+    for (authored, answered) in wrong
+        .into_iter()
+        .chain([(authored.clone(), unreported), (unstated, answered.clone())])
+    {
+        let found = disagree(&authored, &answered);
+        let [only] = &found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(only.starts_with("executionLifecycle"), "{only}");
     }
 }

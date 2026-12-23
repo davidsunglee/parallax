@@ -324,10 +324,10 @@ async fn a_root_opens_without_its_reader_and_reads_there_once_it_can_be_reached(
     );
     assert_eq!(
         acquired(&recorder),
-        [("reader".to_owned(), Some("Unavailable".to_owned()), None)]
+        [("reader".to_owned(), Some("unavailable".to_owned()), None)]
     );
     assert_eq!(reading_sessions(&preferred).await, [writer.as_str()]);
-    let moved = ("writer".to_owned(), None, Some("Unavailable".to_owned()));
+    let moved = ("writer".to_owned(), None, Some("unavailable".to_owned()));
     assert_eq!(acquired(&recorder)[1], moved);
     assert_eq!(writing_session(&strict).await, writer);
     assert_eq!(recorder.resource_reports(), [deferred]);

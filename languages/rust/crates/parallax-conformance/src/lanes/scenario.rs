@@ -24,9 +24,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use super::fixtures;
 use super::options::optimistic_retries;
 use super::reads::{Delivered, Delivery};
-use super::recording::Purpose;
 use super::writes::{self, Evidence, Write};
-use super::{Call, Context, Emission, Failure, Ran, concrete_of, count, object};
+use super::{Call, Context, Emission, Failure, Purpose, Ran, concrete_of, count, object};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 
@@ -379,34 +378,22 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
 /// The statements step `index` presented, under the pointer each golden is
 /// authored at: a find's read and the Flush before it, and a write's DML,
 /// less the reads that resolve its sources, acquire its targets or read a
-/// flush's coverage, which are counted and never authored. A find's own
-/// reads follow everything its Flush presented.
-///
-/// The port reports no Flush boundary, so the Flush is taken to end at its
-/// last non-read call. A Flush that ends in coverage reads, or presents no
-/// DML at all, has those reads attributed to the find.
+/// flush's coverage, which are counted and never authored.
 fn step_emissions<'s>(
     index: usize,
     fields: &Mapping,
     calls: &'s [Call],
 ) -> impl Iterator<Item = Emission> + 's {
     let finds = fields.get("objectQuery").is_some();
-    let flushed = calls
-        .iter()
-        .rposition(|call| call.purpose != Purpose::Read)
-        .map_or(0, |last| last + 1);
-    calls
-        .iter()
-        .enumerate()
-        .filter_map(move |(position, call)| {
-            let member = match (finds, call.purpose) {
-                (true, Purpose::Read) if position >= flushed => "objectQuery",
-                (_, Purpose::Read) => return None,
-                (true, _) => "flush",
-                (false, _) => "write",
-            };
-            Some(Emission::of(format!("/scenario/{index}/{member}"), call))
-        })
+    calls.iter().filter_map(move |call| {
+        let member = match (finds, call.purpose) {
+            (true, Purpose::Read) => "objectQuery",
+            (_, Purpose::Read | Purpose::Owed) => return None,
+            (true, Purpose::Write | Purpose::Reservation) => "flush",
+            (false, Purpose::Write | Purpose::Reservation) => "write",
+        };
+        Some(Emission::of(format!("/scenario/{index}/{member}"), call))
+    })
 }
 
 /// A step outside every group: a read on the scope, or a write in an

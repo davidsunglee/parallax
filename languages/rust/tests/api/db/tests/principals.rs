@@ -222,7 +222,7 @@ async fn an_observed_principal_s_read_waits_until_its_role_is_reset() {
     let [.., released, finished] = &events[..] else {
         panic!("a read releases its connection and finishes");
     };
-    assert_eq!(released.field("cleanup"), Some("Returned"));
+    assert_eq!(released.field("cleanup"), Some("returned"));
     assert_eq!(finished.to_string(), "readFinished 1 completed");
 }
 

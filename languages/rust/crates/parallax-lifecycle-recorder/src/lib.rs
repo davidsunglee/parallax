@@ -86,18 +86,20 @@ impl LifecycleProvider for LifecycleRecorder {
 }
 
 /// One event, detached from what it borrowed: its transition, where it stands
-/// in its root, and what else it carried as text by name.
+/// in its root, the statement of a Database Call, and what else it carried as
+/// text by name, each value of core's vocabularies in core's spelling.
 ///
 /// It displays as `acquisitionStarted 2<1`: its transition, its activity and
 /// that one's parent, then its outcome where it has one, and the activity
 /// that caused it to fail where one did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecordedEvent {
     pub transition: &'static str,
     pub execution_id: ExecutionId,
     pub sequence: u64,
     pub activity_id: u64,
     pub parent_activity_id: Option<u64>,
+    pub statement: Option<Statement>,
     pub fields: BTreeMap<&'static str, String>,
 }
 
@@ -129,6 +131,7 @@ impl RecordedEvent {
             sequence: event.sequence(),
             activity_id: event.activity_id(),
             parent_activity_id: event.parent_activity_id(),
+            statement: statement(event).cloned(),
             fields: fields.into_iter().collect(),
         }
     }
@@ -145,7 +148,16 @@ impl RecordedEvent {
     }
 }
 
-/// The transition of `event`, and what it carries beyond where it stands.
+fn statement<'a>(event: &ExecutionEvent<'a>) -> Option<&'a Statement> {
+    match event {
+        ExecutionEvent::DatabaseCallStarted(event) => Some(event.statement()),
+        ExecutionEvent::DatabaseCallFinished(event) => Some(event.statement()),
+        _ => None,
+    }
+}
+
+/// The transition of `event`, and what it carries beyond where it stands and
+/// its statement.
 fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
     match event {
         ExecutionEvent::ReadStarted(event) => (
@@ -170,16 +182,13 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
                 FlushOutcome::Failed(failure) => activity_failure("failed", failure),
             },
         ),
-        ExecutionEvent::DatabaseCallStarted(event) => {
-            let fields = [
+        ExecutionEvent::DatabaseCallStarted(event) => (
+            "databaseCallStarted",
+            vec![
                 ("target", event.target().to_string()),
                 ("kind", event.kind().name().to_owned()),
-            ];
-            (
-                "databaseCallStarted",
-                with(fields, statement(event.statement())),
-            )
-        }
+            ],
+        ),
         ExecutionEvent::DatabaseCallFinished(event) => ("databaseCallFinished", answered(event)),
         ExecutionEvent::TransactionInvocationStarted(event) => {
             ("transactionInvocationStarted", invoked(event))
@@ -224,7 +233,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             },
         ),
         ExecutionEvent::AcquisitionStarted(event) => {
-            let policy = event.policy().map(|policy| format!("{policy:?}"));
+            let policy = event.policy().map(|policy| policy.name().to_owned());
             (
                 "acquisitionStarted",
                 with([], policy.map(|policy| ("policy", policy))),
@@ -264,12 +273,27 @@ fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&Edition
 fn invoked(invocation: &TransactionInvocationStarted) -> Fields {
     let preferred = invocation
         .concurrency()
-        .map(|preferred| ("concurrency", format!("{preferred:?}")));
-    let retries = invocation.retry_policy().max_retries();
+        .map(|preferred| ("concurrency", preferred.name().to_owned()));
+    let retry = invocation.retry_policy();
     let fields = [
-        ("accessMode", format!("{:?}", invocation.access_mode())),
-        ("isolation", format!("{:?}", invocation.isolation())),
-        ("maxRetries", retries.to_string()),
+        ("accessMode", invocation.access_mode().name().to_owned()),
+        ("isolation", invocation.isolation().name().to_owned()),
+        ("maxRetries", retry.max_retries().to_string()),
+        ("retryDeadlocks", retry.retry_deadlocks().to_string()),
+        (
+            "retryOptimisticConflicts",
+            retry.retry_optimistic_conflicts().to_string(),
+        ),
+        (
+            "retryTemporalConflicts",
+            retry.retry_temporal_conflicts().to_string(),
+        ),
+        (
+            "retryExclusionConflicts",
+            retry.retry_exclusion_conflicts().to_string(),
+        ),
+        ("baseDelayNs", nanos(retry.backoff().base_delay())),
+        ("maxDelayNs", nanos(retry.backoff().max_delay())),
     ];
     with(fields, preferred)
 }
@@ -290,9 +314,8 @@ fn answered(call: &DatabaseCallFinished<'_>) -> Fields {
         DatabaseCallOutcome::Unconfirmed(failure) => call_failure("unconfirmed", failure),
     };
     let shared = call.shared_timing_id().map(|id| id.to_string());
-    with(answer, statement(call.statement()))
+    with(answer, [("durationNs", nanos(call.duration()))])
         .into_iter()
-        .chain([("durationNs", nanos(call.duration()))])
         .chain(shared.map(|id| ("sharedTimingId", id)))
         .collect()
 }
@@ -316,7 +339,7 @@ fn acquired(answer: AcquisitionOutcome<'_>) -> Fields {
         AcquisitionOutcome::Acquired(route) => with(outcome("acquired"), selection(route)),
         AcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
             .into_iter()
-            .chain([("reason", format!("{:?}", failure.reason()))])
+            .chain([("reason", failure.reason().name().to_owned())])
             .chain(failure.selection().into_iter().flat_map(selection))
             .chain(failure.cleanup().map(cleanup))
             .collect(),
@@ -338,15 +361,8 @@ fn outcome(name: &str) -> Fields {
     vec![("outcome", name.to_owned())]
 }
 
-fn statement(statement: &Statement) -> [(&'static str, String); 2] {
-    [
-        ("sql", statement.sql().to_string()),
-        ("binds", format!("{:?}", statement.binds())),
-    ]
-}
-
 fn selection(route: RouteSelection) -> Fields {
-    let fallback = route.fallback.map(|reason| format!("{reason:?}"));
+    let fallback = route.fallback.map(|reason| reason.name().to_owned());
     [("route", route.route.to_string())]
         .into_iter()
         .chain(fallback.map(|reason| ("fallback", reason)))
@@ -359,7 +375,7 @@ fn cleanup(release: &ReleaseOutcome) -> (&'static str, String) {
         .issues()
         .iter()
         .map(|issue| format!(" {}/{}", issue.code().phase().name(), issue.code().name()));
-    let text = std::iter::once(format!("{:?}", release.disposition()))
+    let text = std::iter::once(release.disposition().name().to_owned())
         .chain(conditions)
         .collect();
     ("cleanup", text)

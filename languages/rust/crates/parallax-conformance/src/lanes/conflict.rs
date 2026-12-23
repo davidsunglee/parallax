@@ -6,15 +6,14 @@
 //! commits on the control connection once, between the first attempt's read
 //! and its write, so every replay reads the state it left.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use parallax::{Concurrency, EntityMetadata, IsolationLevel, RetryPolicy};
 use parallax_yaml_json::JsonValue;
 
 use super::options::optimistic_retries;
-use super::recording::Purpose;
 use super::writes::{self, Mutation, Write};
-use super::{Context, Emission, Failure, Ran, count};
+use super::{Context, Emission, Failure, Purpose, Ran, count};
 use crate::corpus::Unassembled;
 
 /// One authored attempt: its write, and the rows that write must affect.
@@ -34,21 +33,18 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         .ok_or_else(|| "the model declares no entity".to_owned())?;
     let attempts = attempts(context, target)?;
     refuse(context, target, &attempts)?;
-    let starts = RefCell::new(Vec::new());
     let interfered = Cell::new(false);
     let invoked = context
         .scoped
         .transact(async |tx| -> Result<(), Failure> {
-            let index = starts.borrow().len();
-            let attempt = attempts.get(index).ok_or_else(|| {
+            let started = context.ledger.attempts().len();
+            let attempt = attempts.get(started - 1).ok_or_else(|| {
                 Failure::Case(format!(
-                    "the invocation ran attempt {} of a case authoring {}. Its policy \
+                    "the invocation ran attempt {started} of a case authoring {}. Its policy \
                      must leave its last attempt unreplayed",
-                    index + 1,
                     attempts.len()
                 ))
             })?;
-            starts.borrow_mut().push(context.ledger.mark());
             context.clock.set(attempt.write.at);
             let unit = std::slice::from_ref(&attempt.write);
             let mut evidence = writes::resolving_reads(context, tx, 0, unit).await?;
@@ -65,24 +61,23 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         Err(Failure::Case(message)) => return Err(Failure::Case(message)),
         Ok(()) | Err(Failure::Parallax(_)) => {}
     }
-    let starts = starts.into_inner();
-    if starts.len() != attempts.len() {
+    let started = context.ledger.attempts();
+    if started.len() != attempts.len() {
         return Err(Failure::Case(format!(
             "the invocation ended after {} attempt(s) of a case authoring {}",
-            starts.len(),
+            started.len(),
             attempts.len()
         )));
     }
     let calls = context.ledger.since(0);
-    let ends = starts.iter().skip(1).copied().chain([calls.len()]);
     let mut emissions = Vec::new();
     let mut affected = 0;
-    for (index, (start, end)) in starts.iter().copied().zip(ends).enumerate() {
-        let written: Vec<_> = calls[start..end]
+    for (index, attempt) in started.into_iter().enumerate() {
+        let written: Vec<_> = calls
             .iter()
-            .filter(|call| call.purpose == Purpose::Write)
+            .filter(|call| call.attempt == Some(attempt) && call.purpose == Purpose::Write)
             .collect();
-        affected = written.iter().filter_map(|call| call.rows).sum();
+        affected = written.iter().filter_map(|call| call.affected).sum();
         if affected != attempts[index].affected {
             return Err(Failure::Case(format!(
                 "attempt {index}'s write affected {affected} row(s), and the case states {}",

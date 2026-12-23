@@ -174,6 +174,7 @@ trait OfflineConnection: PortConnection + Clone + 'static {
 }
 
 /// The adapter whose every connection is a clone of `C`.
+#[derive(Clone)]
 pub(crate) struct OfflineAdapter<C>(pub(crate) C);
 
 impl<C: OfflineConnection> DatabaseAdapter for OfflineAdapter<C> {

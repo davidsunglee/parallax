@@ -175,7 +175,7 @@ const SUSPECT: ResourceReport = ResourceReport::Cleanup {
     code: CleanupCode::Suspect,
 };
 
-const NOT_AWAITED: &str = "Unconfirmed inspect/not-awaited";
+const NOT_AWAITED: &str = "release-unconfirmed inspect/not-awaited";
 
 /// How every transaction that begins opens its transcript.
 const BEGUN: [&str; 4] = [
@@ -211,10 +211,10 @@ fn a_transaction_reports_its_attempt_its_connection_and_what_it_reads_on_it() {
             ["accessMode", "isolation", "maxRetries", "concurrency"]
         ),
         [
-            Some("ReadWrite"),
-            Some("ReadCommitted"),
+            Some("read-write"),
+            Some("read-committed"),
             Some("2"),
-            Some("Optimistic")
+            Some("optimistic")
         ]
     );
     assert_eq!(events[1].field("edition"), Some("scripted"));
@@ -236,7 +236,7 @@ fn a_read_only_transaction_reports_no_concurrency_preference() {
     let events = observed.recorder.events();
     assert_eq!(
         fields(&events[0], ["accessMode", "isolation", "concurrency"]),
-        [Some("ReadOnly"), Some("Serializable"), None]
+        [Some("read-only"), Some("serializable"), None]
     );
 }
 
@@ -446,11 +446,11 @@ fn an_attempt_that_cannot_begin_is_caused_by_its_acquisition_and_has_no_verdict(
                 PortError::Acquisition(unavailable),
                 suspect(),
             )],
-            "Unavailable",
+            "unavailable",
         ),
         (
             vec![Answer::Proceed, sqlstate("08006")],
-            "PreparationFailed",
+            "preparation-failed",
         ),
     ];
     for (script, reason) in cases {

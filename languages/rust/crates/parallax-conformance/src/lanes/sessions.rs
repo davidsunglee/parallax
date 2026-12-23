@@ -92,6 +92,7 @@ impl Authored {
             purpose: None,
             sql: self.sql.clone(),
             binds: self.binds.clone(),
+            call: None,
         }
     }
 

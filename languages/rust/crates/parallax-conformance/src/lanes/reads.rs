@@ -280,6 +280,7 @@ pub(super) async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
                         bind => bind.clone(),
                     })
                     .collect(),
+                call: None,
                 ..emission.clone()
             })
             .collect()
