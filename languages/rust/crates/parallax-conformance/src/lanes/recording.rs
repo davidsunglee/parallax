@@ -11,8 +11,9 @@ use std::time::Duration;
 use parallax_core::{
     AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
     DeclaredRoutes, Dialect, EndingFuture, OrderedWriteFuture, OrderedWriteTransport,
-    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
-    ResultSet, RoutedConnection, Statement, StatementOutcome, TaskId, TransactionEnd, TxnOpening,
+    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
+    ResourceReportSink, ResultSet, RoutedConnection, Statement, StatementOutcome, TaskId,
+    TransactionEnd, TxnOpening,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -160,6 +161,10 @@ impl DatabasePort for RecordingPort {
 
     fn declared_routes(&self) -> DeclaredRoutes {
         self.port.declared_routes()
+    }
+
+    fn pool_metrics_sources(&self) -> Vec<Arc<dyn PoolMetricsSource>> {
+        self.port.pool_metrics_sources()
     }
 
     fn login_identity(&self) -> Arc<str> {

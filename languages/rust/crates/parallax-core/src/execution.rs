@@ -23,7 +23,7 @@ use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{
     CallParent, ConnectionOwner, FetchActivity, InstalledProviders, InvocationActivity,
-    LifecycleProvider, Unacquired,
+    LifecycleProvider, PoolObservation, Unacquired,
 };
 use crate::port::{
     AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
@@ -86,7 +86,8 @@ impl<F: Fn() -> Timestamp + Send + Sync + 'static> Clock for F {
 /// with the statements rendered for it, the keys it reserved from its key
 /// sequences, the clock its attempts read their Transaction Instants from,
 /// and the providers that observe it. `X` is what the lifecycle extension
-/// attaches to each selection.
+/// attaches to each selection. Dropping it closes the port, and only then lets
+/// go of what observes the port's pools.
 pub struct Runtime<X> {
     id: RootId,
     port: Box<dyn DatabasePort>,
@@ -98,6 +99,15 @@ pub struct Runtime<X> {
     lifecycle: InstalledProviders,
     /// Where a release no handler was told of is reported.
     resource_reports: ResourceReportSink,
+    /// Under a lock only because a registration need not be `Sync`, and the
+    /// scopes that share this are.
+    pool_observations: Mutex<Vec<PoolObservation>>,
+}
+
+impl<X> Drop for Runtime<X> {
+    fn drop(&mut self) {
+        self.port.close();
+    }
 }
 
 impl<X> std::fmt::Debug for Runtime<X> {
@@ -201,13 +211,14 @@ impl<X> Runtime<X> {
     /// statements. Nothing is opened for a capacity of zero or where the
     /// current selection's binding is for another backend than the
     /// adapter's. `providers` observe the root, in order, from before the
-    /// adapter opens.
+    /// adapter opens, and are offered its pools once it has.
     ///
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error coded `statement-cache-capacity-invalid`
     /// for a zero capacity, then `connect-backend-mismatch` for a binding of
-    /// another backend, and the adapter's failure to open.
+    /// another backend, the adapter's failure to open, and then one coded
+    /// `lifecycle-provider-failed` for a provider that fails to observe a pool.
     pub async fn open(
         adapter: &dyn DatabaseAdapter,
         serving_model: Arc<ServingModel<X>>,
@@ -239,7 +250,7 @@ impl<X> Runtime<X> {
         let lifecycle = InstalledProviders::new(id, providers);
         let resource_reports = lifecycle.resource_report_sink();
         let port = open_port(adapter, capacity, resource_reports.clone()).await?;
-        Ok(Self {
+        let mut runtime = Self {
             id,
             port,
             serving_model,
@@ -249,7 +260,14 @@ impl<X> Runtime<X> {
             clock,
             lifecycle,
             resource_reports,
-        })
+            pool_observations: Mutex::default(),
+        };
+        let observations = runtime.pool_observations.get_mut();
+        runtime.lifecycle.observe_pools(
+            runtime.port.as_ref(),
+            observations.unwrap_or_else(PoisonError::into_inner),
+        )?;
+        Ok(runtime)
     }
 
     /// Refuses an operation of this root that starts inside one of its own

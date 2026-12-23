@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use parallax_core::{
     CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, PendingRelease, ReleaseDisposition,
-    ReleaseOutcome, ResourceReport, ResourceReportSink,
+    ReleaseOutcome, ResourceReport, ResourceReportSink, Route, RouteReadiness,
 };
 
 type Reports = Arc<Mutex<Vec<ResourceReport>>>;
@@ -239,6 +239,44 @@ fn each_occasion_and_each_condition_reads_as_a_text_of_its_own() {
         condition.to_owned()
     });
     assert_eq!(BTreeSet::from(conditions).len(), 7);
+}
+
+#[test]
+fn a_readiness_names_its_route_and_what_becomes_of_its_work() {
+    let (sink, reports) = reporting();
+    for readiness in [
+        RouteReadiness::Pending,
+        RouteReadiness::Verified,
+        RouteReadiness::Refused,
+    ] {
+        sink.report_readiness(Route::Reader, readiness);
+    }
+    assert_eq!(
+        made(&reports)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [
+            "the database runtime's reader route started unverified because it was unavailable, \
+             so work that requires it fails until one of its connections is verified",
+            "the database runtime's reader route was verified and now serves its work",
+            "the database runtime's reader route was refused when one of its connections was \
+             verified, so work that asks for it fails for the rest of the runtime's life",
+        ]
+    );
+}
+
+#[test]
+fn a_readiness_is_spelled_as_core_spells_it() {
+    let readinesses = [
+        RouteReadiness::Pending,
+        RouteReadiness::Verified,
+        RouteReadiness::Refused,
+    ];
+    assert_eq!(
+        readinesses.map(RouteReadiness::name),
+        ["pending", "verified", "refused"]
+    );
 }
 
 #[test]

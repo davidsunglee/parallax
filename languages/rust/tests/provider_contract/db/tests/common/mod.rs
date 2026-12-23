@@ -14,9 +14,10 @@ use parallax_core::NeutralType;
 use parallax_core::{
     AcquisitionReason, Bind, CleanupCode, CleanupOccasion, ConfigurationError, ConnectionSource,
     CredentialSource, DatabaseAdapter, DatabasePort, EndedTransaction, FailedAcquisition,
-    FallbackReason, Password, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
-    ReleaseDisposition, ReleaseOutcome, ResourceReport, ResourceReportSink, ResultSet, Route,
-    RouteSelection, RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
+    FallbackReason, Password, PendingRelease, PoolMeasurements, PoolPurpose, PoolSample,
+    PortConnection, PortError, PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome,
+    ResourceReport, ResourceReportSink, ResultSet, Route, RouteReadiness, RouteSelection,
+    RoutedConnection, Statement, TransactionEnd, TxnMode, Value,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
@@ -41,7 +42,8 @@ pub async fn open_within(
     open_adapter(PostgresAdapter::builder(endpoint), acquire_timeout).await
 }
 
-/// A runtime that declares a reader at `reader` beside its writer.
+/// A runtime that declares a reader at `reader` beside its writer, and opens
+/// only once both are ready.
 pub async fn open_routes(
     writer: PostgresEndpoint,
     reader: PostgresEndpoint,
@@ -54,7 +56,9 @@ pub async fn open_routes_within(
     reader: PostgresEndpoint,
     acquire_timeout: Duration,
 ) -> Result<Box<dyn DatabasePort>, PortError> {
-    let adapter = PostgresAdapter::builder(writer).reader(reader);
+    let adapter = PostgresAdapter::builder(writer)
+        .reader(reader)
+        .reader_startup(ReaderStartup::Required);
     open_adapter(adapter, acquire_timeout).await
 }
 
@@ -89,21 +93,60 @@ pub async fn open_reporting(
         .await
 }
 
-/// The cleanup conditions a runtime reported, in order.
+/// What a runtime reported, in order.
 #[derive(Clone, Default)]
-pub struct Reports(Arc<Mutex<Vec<(CleanupOccasion, CleanupCode)>>>);
+pub struct Reports(Arc<Mutex<Vec<ResourceReport>>>);
 
 impl Reports {
     pub fn sink(&self) -> ResourceReportSink {
         let reports = Arc::clone(&self.0);
-        ResourceReportSink::new(move |report| {
-            let ResourceReport::Cleanup { occasion, code } = *report;
-            reports.lock().unwrap().push((occasion, code));
-        })
+        ResourceReportSink::new(move |report| reports.lock().unwrap().push(*report))
     }
 
-    pub fn made(&self) -> Vec<(CleanupOccasion, CleanupCode)> {
+    pub fn made(&self) -> Vec<ResourceReport> {
         self.0.lock().unwrap().clone()
+    }
+
+    /// Each readiness of a route, and nothing a release met.
+    pub fn reached(&self) -> Vec<(Route, RouteReadiness)> {
+        let readiness = |report| match report {
+            ResourceReport::Readiness { route, readiness } => Some((route, readiness)),
+            ResourceReport::Cleanup { .. } => None,
+        };
+        self.made().into_iter().filter_map(readiness).collect()
+    }
+}
+
+pub const fn met(occasion: CleanupOccasion, code: CleanupCode) -> ResourceReport {
+    ResourceReport::Cleanup { occasion, code }
+}
+
+/// That the runtime opened with its reader's proof pending.
+pub const DEFERRED: ResourceReport = ResourceReport::Readiness {
+    route: Route::Reader,
+    readiness: RouteReadiness::Pending,
+};
+
+/// What `runtime`'s pool of `route` for `purpose` measures, and the readiness of
+/// its route, or nothing where its source is detached.
+pub fn sampled(
+    runtime: &dyn DatabasePort,
+    route: Route,
+    purpose: PoolPurpose,
+) -> Option<(PoolMeasurements, RouteReadiness)> {
+    let sources = runtime.pool_metrics_sources();
+    let mut serving = sources
+        .iter()
+        .filter(|source| (source.route(), source.purpose()) == (route, purpose));
+    let sample = serving.next().unwrap().sample();
+    assert!(serving.next().is_none(), "each pool has one source");
+    match sample {
+        PoolSample::Available {
+            measurements,
+            readiness,
+        } => Some((measurements, readiness)),
+        PoolSample::Detached => None,
+        PoolSample::Unavailable(error) => panic!("the pool can be read: {error}"),
     }
 }
 

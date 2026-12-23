@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     Acquired, Counted, ON_THE_READER, RETURNED, Reports, database, ended, ended_on_the_reader,
-    finished, invalidated, lease_on, lose_stalled_reader, moved_for, open_reporting, released,
+    finished, invalidated, lease_on, lose_stalled_reader, met, moved_for, open_reporting, released,
     served, session,
 };
 use parallax_core::{
@@ -430,7 +430,7 @@ async fn a_reader_lost_at_the_first_set_up_command_moves_the_acquisition_with_it
         };
         assert_eq!(release, RETURNED);
     }
-    let left = (CleanupOccasion::Operation, CleanupCode::StateUnreadable);
+    let left = met(CleanupOccasion::Operation, CleanupCode::StateUnreadable);
     assert_eq!(routed.reports.made(), [left; 3]);
 }
 

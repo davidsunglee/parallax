@@ -89,6 +89,11 @@ pub use parallax::NumericParameters
 pub use parallax::ObjectKey
 pub use parallax::PathStep
 pub use parallax::PersistenceMode
+pub use parallax::PoolMeasurements
+pub use parallax::PoolMetricsSource
+pub use parallax::PoolObservation
+pub use parallax::PoolPurpose
+pub use parallax::PoolSample
 pub use parallax::PrimaryKeyGeneration
 pub use parallax::PublicationConflict
 pub use parallax::ReadFinished
@@ -111,6 +116,7 @@ pub use parallax::RetryPolicy
 pub use parallax::RootExecution
 pub use parallax::RootExecutionKind
 pub use parallax::Route
+pub use parallax::RouteReadiness
 pub use parallax::RouteSelection
 pub use parallax::ScalarInput
 pub use parallax::SequenceRelocated

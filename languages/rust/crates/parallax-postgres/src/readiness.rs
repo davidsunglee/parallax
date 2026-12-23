@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use parallax_core::{
     AcquisitionError, AcquisitionReason, Bind, CellError, NeutralType, PortConnection, PortError,
-    ResultSet, Statement, Value,
+    ResultSet, Route, RouteReadiness, Statement, Value,
 };
 
 use crate::pool::{Pool, PostgresConnection};
@@ -96,6 +96,20 @@ impl ReaderRoute {
         &self.pool
     }
 
+    pub(crate) fn readiness(&self) -> RouteReadiness {
+        match self.verdict.get() {
+            None => RouteReadiness::Pending,
+            Some(Ok(())) => RouteReadiness::Verified,
+            Some(Err(_)) => RouteReadiness::Refused,
+        }
+    }
+
+    /// Reports the readiness the reader has just reached.
+    pub(crate) fn report_readiness(&self) {
+        let sink = self.pool.sink();
+        sink.report_readiness(Route::Reader, self.readiness());
+    }
+
     /// Records the proof that held as the runtime opened.
     pub(crate) fn verified(&self) {
         self.verdict.get_or_init(|| Ok(()));
@@ -134,7 +148,8 @@ impl ReaderProof<'_> {
     /// Proves the reader through `connection`. The first proof to hold or to
     /// positively mismatch settles the reader for good, so one that holds
     /// after a refusal admits nothing, and a mismatch after one that held
-    /// fails `connection` alone. Any other failure leaves the proof owed.
+    /// fails `connection` alone. The one that settles it is reported. Any other
+    /// failure leaves the proof owed.
     pub(crate) async fn run(self, connection: &PostgresConnection) -> Result<(), PortError> {
         let proved = match prove(connection, Some(self.login)).await {
             Ok(_) => Ok(()),
@@ -144,8 +159,14 @@ impl ReaderProof<'_> {
             )),
             Err(inconclusive) => return Err(inconclusive),
         };
-        let settled = self.reader.verdict.get_or_init(|| proved.clone());
-        proved.and(settled.clone()).map_err(PortError::Acquisition)
+        let verdict = &self.reader.verdict;
+        if verdict.set(proved.clone()).is_ok() {
+            self.reader.report_readiness();
+        }
+        let settled = verdict.get().cloned();
+        proved
+            .and(settled.unwrap_or_else(|| unreachable!()))
+            .map_err(PortError::Acquisition)
     }
 }
 

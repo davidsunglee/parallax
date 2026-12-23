@@ -171,7 +171,9 @@ fn left_the_reader(last: Option<RouteFailure>) -> (Option<Vec<CleanupCode>>, Vec
     let sink = {
         let reports = Arc::clone(&reports);
         ResourceReportSink::new(move |report| {
-            let ResourceReport::Cleanup { occasion, code } = *report;
+            let ResourceReport::Cleanup { occasion, code } = *report else {
+                panic!("a selection proves no route, so not {report}");
+            };
             assert_eq!(occasion, CleanupOccasion::Operation);
             reports.lock().unwrap().push(code);
         })

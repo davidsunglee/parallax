@@ -3,15 +3,15 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    Acquired, Counted, Delayed, Established, ON_THE_READER, RETURNED, Reports, acquisition_reason,
-    database, ended, ended_on_the_reader, established, eventually, finished, invalidated, lease_on,
-    lose_stalled_reader, moved_for, open_adapter, open_deferring, open_reporting, released, served,
-    session, told,
+    Acquired, Counted, DEFERRED, Delayed, Established, ON_THE_READER, RETURNED, Reports,
+    acquisition_reason, database, ended, ended_on_the_reader, established, eventually, finished,
+    invalidated, lease_on, lose_stalled_reader, met, moved_for, open_adapter, open_deferring,
+    open_reporting, released, sampled, served, session, told,
 };
 use parallax_core::{
     AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, Credentials, DatabasePort,
-    FailedAcquisition, FallbackReason, IsolationLevel, Password, PortError, ReadPolicy, Route,
-    StartupError, StartupPhase, TransactionEnd, TxnMode,
+    FailedAcquisition, FallbackReason, IsolationLevel, Password, PoolPurpose, PortError,
+    ReadPolicy, Route, RouteReadiness, StartupError, StartupPhase, TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole, ReaderStartup};
@@ -51,6 +51,7 @@ struct Deferred {
     relay: TcpRelay,
     /// Asked for the reader's password once for each connection dialed.
     reading: Counted,
+    reports: Reports,
     runtime: Box<dyn DatabasePort>,
 }
 
@@ -64,13 +65,17 @@ async fn deferred_with(
     let reading = Counted::new(database.password());
     let reader = reader_through(&database, &relay, reading.clone());
     relay.refuse();
-    let runtime = open_deferring(writer(&database), reader, budget)
+    let adapter = PostgresAdapter::builder(writer(&database)).reader(reader);
+    let reports = Reports::default();
+    let runtime = open_reporting(adapter, budget, reports.sink())
         .await
         .unwrap();
+    assert_eq!(reports.made(), [DEFERRED]);
     Deferred {
         database,
         relay,
         reading,
+        reports,
         runtime,
     }
 }
@@ -88,6 +93,17 @@ impl Deferred {
         let role = PostgresRole::new(TENANT_ROLE).unwrap();
         let source = self.runtime.principal_source(role.into()).unwrap();
         source.acquire(policy, mode.map(Into::into)).await
+    }
+
+    /// Asserts that the reader's pool reads `readiness`, and that it alone was
+    /// reported after the deferral.
+    fn assert_settled(&self, readiness: RouteReadiness) {
+        assert_eq!(self.readiness(), readiness);
+        assert_reached(&self.reports, readiness);
+    }
+
+    fn readiness(&self) -> RouteReadiness {
+        reader_readiness(self.runtime.as_ref())
     }
 
     /// Asserts that the reader's next connection still runs the proof, and
@@ -117,6 +133,17 @@ impl Deferred {
         assert_eq!(selection, ON_THE_READER);
         self.relay.resume();
     }
+}
+
+fn reader_readiness(runtime: &dyn DatabasePort) -> RouteReadiness {
+    let sampled = sampled(runtime, Route::Reader, PoolPurpose::Application);
+    sampled.unwrap().1
+}
+
+/// Asserts that `reports` hold one deferral of the reader and then `readiness`.
+fn assert_reached(reports: &Reports, readiness: RouteReadiness) {
+    let reached = [RouteReadiness::Pending, readiness].map(|reached| (Route::Reader, reached));
+    assert_eq!(reports.reached(), reached);
 }
 
 /// Asserts that `failed` met a reader refused for the login it authenticated.
@@ -174,6 +201,7 @@ async fn a_deferred_reader_serves_once_it_can_be_reached() {
         RETURNED
     );
     opened.assert_proved().await;
+    opened.assert_settled(RouteReadiness::Verified);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -211,14 +239,20 @@ async fn a_reader_proved_as_the_adapter_opens_owes_no_proof_later() {
         let adapter = PostgresAdapter::builder(database.application_endpoint())
             .reader(reader)
             .reader_startup(startup);
-        let runtime = open_adapter(adapter, AMPLE).await.unwrap();
+        let reports = Reports::default();
+        let runtime = open_reporting(adapter, AMPLE, reports.sink())
+            .await
+            .unwrap();
         let opened = Deferred {
             database,
             relay,
             reading,
+            reports,
             runtime,
         };
         opened.assert_proved().await;
+        assert_eq!(opened.readiness(), RouteReadiness::Verified);
+        assert_eq!(opened.reports.made(), []);
     }
 }
 
@@ -233,6 +267,22 @@ async fn a_required_reader_that_is_unavailable_fails_the_open() {
         (startup.route(), acquisition_reason(startup.cause())),
         (Route::Reader, Some(AcquisitionReason::Unavailable))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_dropped_during_a_proof_reports_its_release_as_the_startup_s() {
+    let database = database().await;
+    let relay = database.relay().await;
+    relay.stall_at(PROOF);
+    let adapter = PostgresAdapter::builder(database.application_endpoint_through(&relay));
+    let reports = Reports::default();
+    tokio::select! {
+        _ = open_reporting(adapter, AMPLE, reports.sink()) => panic!("the proof is stalled"),
+        () = relay.stalled() => {}
+    }
+    let left = met(CleanupOccasion::Startup, CleanupCode::Suspect);
+    assert_eq!(reports.made(), [left]);
+    relay.resume();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -252,8 +302,8 @@ async fn a_proof_unanswered_within_the_budget_fails_the_open_or_defers_the_reade
         assert!(waited >= SHORT && waited < SHORT * 2, "{waited:?}");
         relay.resume();
         if startup == ReaderStartup::Deferrable {
-            let deferred = (CleanupOccasion::Startup, CleanupCode::Suspect);
-            assert_eq!(reports.made(), [deferred]);
+            let left = met(CleanupOccasion::Startup, CleanupCode::Suspect);
+            assert_eq!(reports.made(), [left, DEFERRED]);
             lease_on(opened.unwrap().as_ref(), Route::Reader)
                 .await
                 .unwrap();
@@ -309,8 +359,8 @@ async fn deferral_waits_out_a_spent_budget_and_a_connection_lost_at_the_proof() 
         open_reporting(adapter, AMPLE, reports.sink()),
         lose_stalled_reader(&database, &relay)
     );
-    let lost = (CleanupOccasion::Startup, CleanupCode::StateUnreadable);
-    assert_eq!(reports.made(), [lost]);
+    let lost = met(CleanupOccasion::Startup, CleanupCode::StateUnreadable);
+    assert_eq!(reports.made(), [lost, DEFERRED]);
     lease_on(opened.unwrap().as_ref(), Route::Reader)
         .await
         .unwrap();
@@ -380,6 +430,7 @@ async fn a_pending_reader_that_authenticates_another_login_is_refused_for_good()
         dialed,
         "a refused reader is not asked"
     );
+    opened.assert_settled(RouteReadiness::Refused);
     lease_on(opened.runtime.as_ref(), Route::Writer)
         .await
         .unwrap();
@@ -422,6 +473,7 @@ async fn an_acquisition_that_waits_as_the_reader_is_refused_ends_as_refused() {
 struct TwoProofs {
     database: TestDatabase,
     relays: [TcpRelay; 2],
+    reports: Reports,
     runtime: Box<dyn DatabasePort>,
 }
 
@@ -434,16 +486,16 @@ impl TwoProofs {
         let reader =
             database.own_login_reader_endpoint_through([first, second], Password::new("own"));
         relays.iter().for_each(TcpRelay::refuse);
-        let runtime = open_deferring(
-            database.own_login_endpoint(Route::Writer, Password::new("own")),
-            reader.min_size(0),
-            AMPLE,
-        )
-        .await
-        .unwrap();
+        let writer = database.own_login_endpoint(Route::Writer, Password::new("own"));
+        let adapter = PostgresAdapter::builder(writer).reader(reader.min_size(0));
+        let reports = Reports::default();
+        let runtime = open_reporting(adapter, AMPLE, reports.sink())
+            .await
+            .unwrap();
         Self {
             database,
             relays,
+            reports,
             runtime,
         }
     }
@@ -494,6 +546,7 @@ async fn a_proof_that_holds_after_a_refusal_admits_nothing() {
     assert_refused(&held.await.err().unwrap(), DISPOSED);
     let later = lease_on(proofs.runtime.as_ref(), Route::Reader).await;
     assert_refused(&later.err().unwrap(), None);
+    assert_reached(&proofs.reports, RouteReadiness::Refused);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -525,6 +578,11 @@ async fn a_mismatch_after_a_proof_that_held_fails_its_own_acquisition_alone() {
     lease_on(proofs.runtime.as_ref(), Route::Reader)
         .await
         .unwrap();
+    assert_eq!(
+        reader_readiness(proofs.runtime.as_ref()),
+        RouteReadiness::Verified
+    );
+    assert_reached(&proofs.reports, RouteReadiness::Verified);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -615,10 +673,13 @@ async fn a_proof_the_server_refuses_or_leaves_unanswered_leaves_the_reader_pendi
     );
     opened.relay.resume();
     opened.assert_proof_owed().await;
+    assert_eq!(opened.readiness(), RouteReadiness::Pending);
+    assert_eq!(opened.reports.reached().len(), 1);
     lease_on(opened.runtime.as_ref(), Route::Reader)
         .await
         .unwrap();
     opened.assert_proved().await;
+    opened.assert_settled(RouteReadiness::Verified);
 }
 
 #[tokio::test(flavor = "multi_thread")]

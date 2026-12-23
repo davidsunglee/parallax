@@ -305,6 +305,11 @@ impl<A, M> Connect<A, M> {
 
     /// Adds a provider observing the root, beside those added before it. Each
     /// event reaches their handlers in the order the providers were added.
+    ///
+    /// The provider is offered the root's connection pools as it opens.
+    /// Awaiting the request fails with a [`ErrorKind::Usage`] error coded
+    /// `lifecycle-provider-failed` where
+    /// [`observe_pool`](LifecycleProvider::observe_pool) does.
     pub fn add_lifecycle_provider(mut self, provider: impl LifecycleProvider) -> Self {
         self.lifecycle_providers.push(Box::new(provider));
         self

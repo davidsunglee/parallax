@@ -135,6 +135,37 @@ rolled back for a failure of its own and not the stream's. A dropped poll throug
 `futures_core::Stream`, as `next()` makes, finishes nothing: the page stays open
 until the stream is [polled again or dropped](execution.md#dropping-and-deadlines).
 
+## What a pool's source answers
+
+```rust
+fn observe_pool(
+    &self,
+    source: Arc<dyn PoolMetricsSource>,
+) -> Result<Option<PoolObservation>, BoxError> {
+    let sampler = self.runtime.spawn(sampled_every(self.period, source));
+    Ok(Some(PoolObservation::new(AbortOnDrop(sampler))))
+}
+```
+
+- Awaiting `Database::connect` offers each provider the
+  [source](../../../core/spec/m-db-port.md#a-pooling-runtime-publishes-what-it-measures-about-itself)
+  of each pool once the adapter is open: on Postgres the writer's, then the
+  reader's where there is one, then that of the writer's reservations. Every
+  provider is offered a source before the next one, and a provider that does
+  not implement `observe_pool` declines them all.
+- `sample()` may be called from any thread, a callback included, and never
+  blocks on the database. Parallax itself samples nothing.
+- An `Available` sample has the five gauges core requires and no counters,
+  since the Postgres pool keeps none. It says the route's readiness beside them.
+  The writer's covers its reservations.
+- A `PoolObservation` holds any `Send` value, and dropping that value is how an
+  interest ends. The `Database` and everything derived from it share one set.
+  When the last of them is dropped the pools close, every source answers
+  `Detached`, and then the observations are dropped, in the order they were
+  made. A drop reports no failure, so nothing says that an observation would
+  not close.
+- A source kept for longer keeps nothing of the `Database` alive.
+
 ## Failures
 
 A `FailureDiagnostic` describes an error without holding it. Its `type_name()`
@@ -156,6 +187,9 @@ included. An application decides where such text may go.
 - An error from `open` refuses the operation before any of its work, with the
   kind `Usage` and the code `lifecycle-provider-failed`. Its `source()` is the
   provider's error.
+- An error from `observe_pool` fails the connecting with the same kind, code and
+  `source()`. The pools close, and then the observations already made are
+  dropped. A panic there does the same and unwinds through the request.
 - An error from a handler ends delivery to that handler for that root. The
   operation and the other handlers go on. Once no handler is left, the root
   waits on no release, one already under way included. Its provider's `report_handler_error`
@@ -179,7 +213,20 @@ included. An application decides where such text may go.
 
 ## Resource reports
 
-`report_resource` receives what releasing a connection met when no handler
-returned from an event carrying it: at startup, for a root every provider
-declined, or once the handlers of a root failed. Each fact arrives once, at a
-handler or here. Every provider is told, whichever roots it accepted.
+`report_resource` receives two kinds of fact. Every provider is told of each,
+whichever roots it accepted, and its `Display` is one fixed sentence without
+the server's text.
+
+- `Cleanup` is what releasing a connection met when no handler returned from an
+  event carrying it: at startup, for a root every provider declined, or once
+  the handlers of a root failed. Each arrives once, at a handler or here. Its
+  occasion is `Startup` until the adapter is open, and `Operation` after. The
+  Postgres adapter learns of no failure as it closes, so it makes no report of
+  the occasion `Shutdown`.
+- `Readiness` is a reader's
+  [deferred proof](execution.md#connecting): `Pending` as the root opens, before
+  any pool is offered, and later `Verified` or `Refused`, from within the
+  acquisition that settled it. Each is reported once. A reader proved as the
+  root opened is not reported. A `ReaderPreferred` read that ran on the writer
+  meanwhile says so in its own events, whose `AcquisitionFinished` has the route
+  `Writer` and the fallback `Unavailable`.

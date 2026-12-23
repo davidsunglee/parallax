@@ -11,13 +11,13 @@ use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionFuture, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
-    DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, IsolationLevel,
-    NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
-    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
-    ReleaseSettlement, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
-    RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnOpening, Value,
-    acquire_routed,
+    AcquisitionFuture, CellError, CleanupOccasion, ConnectionSource, DatabaseAdapter,
+    DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture,
+    IsolationLevel, NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult,
+    OrderedWriteTransport, PendingRelease, PoolMetricsSource, PortConnection, PortError,
+    PortFuture, ReadPolicy, ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet,
+    ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound,
+    TransactionEnd, TxnOpening, Value, acquire_routed,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -236,6 +236,7 @@ pub struct ScriptedPort {
     sink: Arc<Mutex<ResourceReportSink>>,
     releases: Arc<Mutex<VecDeque<Option<ReleaseOutcome>>>>,
     settlements: Arc<Mutex<VecDeque<ReleaseSettlement>>>,
+    closes_to: ReleaseOutcome,
     reader: Option<RouteCapabilities>,
     begins_in: Duration,
     waits_forever: bool,
@@ -255,6 +256,7 @@ impl ScriptedPort {
             sink: Arc::new(Mutex::new(ResourceReportSink::inert())),
             releases: Arc::default(),
             settlements: Arc::default(),
+            closes_to: ReleaseOutcome::returned(),
             reader: None,
             begins_in: Duration::ZERO,
             waits_forever: false,
@@ -277,6 +279,11 @@ impl ScriptedPort {
     pub fn releasing(self, releases: impl IntoIterator<Item = Option<ReleaseOutcome>>) -> Self {
         self.releases.lock().unwrap().extend(releases);
         self
+    }
+
+    /// The port whose closing releases a connection it held to `closes_to`.
+    pub fn closing_to(self, closes_to: ReleaseOutcome) -> Self {
+        Self { closes_to, ..self }
     }
 
     /// The port with ordered write transport, whatever its script answers.
@@ -414,6 +421,10 @@ impl DatabasePort for ScriptedPort {
         }
     }
 
+    fn pool_metrics_sources(&self) -> Vec<Arc<dyn PoolMetricsSource>> {
+        Vec::new()
+    }
+
     fn login_identity(&self) -> Arc<str> {
         "scripted".into()
     }
@@ -453,7 +464,10 @@ impl DatabasePort for ScriptedPort {
         })
     }
 
-    fn close(&self) {}
+    fn close(&self) {
+        let sink = self.sink.lock().unwrap().clone();
+        sink.report_cleanup(CleanupOccasion::Shutdown, &self.closes_to);
+    }
 }
 
 impl ConnectionSource for ScriptedPort {

@@ -608,6 +608,22 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
 }
 
 #[test]
+fn what_a_port_meets_as_it_closes_is_reported_once_the_last_holder_lets_go() {
+    let provider = Scripted::opening(|| Ok(None));
+    let port = ScriptedPort::answering([]).closing_to(suspect());
+    let observed = runtime(&port, vec![Box::new(provider.clone())]);
+    let shared = Arc::clone(&observed);
+    drop(observed);
+    assert_eq!(provider.reports(), []);
+    drop(shared);
+    let met = ResourceReport::Cleanup {
+        occasion: CleanupOccasion::Shutdown,
+        code: CleanupCode::Suspect,
+    };
+    assert_eq!(provider.reports(), [met]);
+}
+
+#[test]
 fn a_provider_reading_its_own_database_as_it_opens_fails_with_that_as_its_cause() {
     let slot = Arc::new(OnceLock::new());
     let inside = Arc::clone(&slot);

@@ -5,10 +5,13 @@ use std::time::Duration;
 
 use common::{AppError, TestDatabase, app_failure, binding, failure};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, IsolationLevel, ReadPolicy, ScopedDatabase};
+use parallax::{
+    Database, ErrorKind, IsolationLevel, ReadPolicy, ResourceReport, RouteReadiness, ScopedDatabase,
+};
 use parallax_fixture_db::{
     DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, TcpRelay, provisioner,
 };
+use parallax_lifecycle_recorder::LifecycleRecorder;
 use parallax_postgres::{PostgresAdapter, PostgresRole, ReaderStartup};
 
 /// An object of a view that answers what each session reading it is.
@@ -273,10 +276,11 @@ async fn a_stream_that_moved_to_the_writer_reads_its_later_pages_there() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_root_whose_reader_cannot_be_reached_does_not_open() {
+async fn a_root_that_requires_a_reader_it_cannot_reach_does_not_open() {
     let database = database().await;
     let adapter = PostgresAdapter::builder(database.endpoint())
         .reader(database.unreachable_reader_endpoint())
+        .reader_startup(ReaderStartup::Required)
         .build();
     let error = Database::connect(adapter, model(), binding())
         .await
@@ -289,7 +293,7 @@ async fn a_root_whose_reader_cannot_be_reached_does_not_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_root_opened_without_its_reader_reads_there_once_it_can_be_reached() {
+async fn a_root_opens_without_its_reader_and_reads_there_once_it_can_be_reached() {
     let database = database().await;
     let [writer, reader] =
         [Route::Writer, Route::Reader].map(|route| database.application_name(route));
@@ -298,22 +302,53 @@ async fn a_root_opened_without_its_reader_reads_there_once_it_can_be_reached() {
     let endpoint = database.application_reader_endpoint_through(&relay, database.password());
     let adapter = PostgresAdapter::builder(database.application_endpoint())
         .reader(endpoint.min_size(0))
-        .reader_startup(ReaderStartup::Deferrable)
         .build();
+    let recorder = LifecycleRecorder::default();
     let strict = Database::connect(adapter, model(), binding())
+        .add_lifecycle_provider(recorder.clone())
         .await
         .unwrap()
         .using_database_login();
     let preferred = strict
         .with_read_policy(ReadPolicy::ReaderPreferred)
         .unwrap();
+    let reached = |readiness| ResourceReport::Readiness {
+        route: Route::Reader,
+        readiness,
+    };
+    let deferred = reached(RouteReadiness::Pending);
+    assert_eq!(recorder.resource_reports(), [deferred]);
     assert_eq!(
         failure(strict.find(Witness::all()).await),
         (ErrorKind::Unavailable, "connection-unavailable")
     );
+    assert_eq!(
+        acquired(&recorder),
+        [("reader".to_owned(), Some("Unavailable".to_owned()), None)]
+    );
     assert_eq!(reading_sessions(&preferred).await, [writer.as_str()]);
+    let moved = ("writer".to_owned(), None, Some("Unavailable".to_owned()));
+    assert_eq!(acquired(&recorder)[1], moved);
     assert_eq!(writing_session(&strict).await, writer);
+    assert_eq!(recorder.resource_reports(), [deferred]);
     relay.resume();
     assert_eq!(reading_sessions(&preferred).await, [reader.as_str()]);
     assert_eq!(reading_sessions(&strict).await, [reader.as_str()]);
+    let verified = reached(RouteReadiness::Verified);
+    assert_eq!(recorder.resource_reports(), [deferred, verified]);
+}
+
+/// The route of each acquisition a handler was told the end of, why it failed
+/// where it did, and why it moved to the writer where it had.
+fn acquired(recorder: &LifecycleRecorder) -> Vec<(String, Option<String>, Option<String>)> {
+    recorder
+        .events()
+        .iter()
+        .filter(|event| event.transition == "acquisitionFinished")
+        .map(|event| {
+            let [route, reason, fallback] =
+                ["route", "reason", "fallback"].map(|name| event.field(name).map(str::to_owned));
+            (route.unwrap(), reason, fallback)
+        })
+        .collect()
 }

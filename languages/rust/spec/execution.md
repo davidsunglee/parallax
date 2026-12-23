@@ -107,9 +107,9 @@ let database = Database::connect(adapter, model, binding).await?;
   `.reader(endpoint)` on the adapter builder. The reader has a pool and
   credentials of its own and authenticates the writer's login. Awaiting the
   request proves the writer and then the reader, within one
-  `acquire_timeout`. A reader that cannot be reached, unless its proof is
-  deferred as below, or that authenticates another login fails it as a writer
-  that is not ready does, with the kind `Unavailable` and the code
+  `acquire_timeout`. A reader that authenticates another login, or that cannot
+  be reached and is required as below, fails it as a writer that is not ready
+  does, with the kind `Unavailable` and the code
   `database-not-ready`, in a text that names the route. A scope's
   [`ReadPolicy`](#identity-and-options) picks the route. The reader's share of a
   [preferred acquisition](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time)
@@ -118,20 +118,22 @@ let database = Database::connect(adapter, model, binding).await?;
   as a timeout. A `connect_timeout` in the reader's connection string, shorter
   than the half, has an address that accepts no connection count as
   unavailable instead.
-- `.reader_startup(ReaderStartup::Deferrable)` on the adapter builder opens a
-  root whose reader is unavailable, or used up the budget with no other
-  failure on record, and leaves the reader's proof
+- A root opens while its reader is unavailable, or used up the budget with no
+  other failure on record, and leaves the reader's proof
   [pending](../../../core/spec/m-db-port.md#configuration-runtime-and-one-connection-at-a-time).
-  `Required` is the default, and stating either without a reader is refused
-  as `database-configuration-invalid`. Any other failure of the reader still
-  fails the request. While the proof is pending, each acquisition on the
-  reader runs it before taking its role, within its own budget. The first
-  proof that holds verifies the reader. The first that finds another login
-  refuses it for good, so every later acquisition on it fails with the code
-  `connection-unavailable`, and `ReaderPreferred` does not move to the writer.
-  Rust does not yet report a deferral, or the verification or refusal that
-  ends it, which core requires. An application that defers learns of a pending
-  or refused reader only from its reads.
+  `.reader_startup(ReaderStartup::Required)` on the adapter builder fails the
+  request instead. `Deferrable` is the default, and stating either without a
+  reader is refused as `database-configuration-invalid`. Any other failure of
+  the reader still fails the request. While the proof is pending, each
+  acquisition on the reader runs it before taking its role, within its own
+  budget. The first proof that holds verifies the reader. The first that finds
+  another login refuses it for good, so every later acquisition on it fails
+  with the code `connection-unavailable`, and `ReaderPreferred` does not move
+  to the writer. A mistyped address looks like an outage and never heals, so a
+  deployment that relies on its reader requires it or watches the reader's
+  readiness. An installed lifecycle provider is [told of the deferral and of
+  how it ends](execution-lifecycle.md#resource-reports). Without one, only the
+  reads that ask for the reader show it.
 - While a route is proved, an endpoint whose `min_size` is above zero retries
   a refused credential or a connection the server would not prepare until the
   budget is spent, and then reports the last refusal. An endpoint with

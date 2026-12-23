@@ -7,8 +7,9 @@ use std::time::Duration;
 use parallax_core::{
     AcquisitionReason, AuthorizationError, CleanupOccasion, ConfigurationError, ConnectionSource,
     DatabaseAdapter, DatabaseAuthorization, DatabasePort, DeclaredRoutes, Dialect, IsolationLevel,
-    PortConnection, PortError, PortFuture, ResourceReportSink, Route, RouteCapabilities,
-    RouteFailure, StartupError, StartupPhase, TaskId,
+    PoolMetricsSource, PoolPurpose, PoolSample, PortConnection, PortError, PortFuture,
+    ResourceReportSink, Route, RouteCapabilities, RouteFailure, RouteReadiness, StartupError,
+    StartupPhase, TaskId,
 };
 use tokio::task;
 use tokio::time::Instant;
@@ -16,7 +17,8 @@ use tokio::time::Instant;
 use crate::DIALECT;
 use crate::connection_source::PostgresConnectionSource;
 use crate::endpoint::PostgresEndpoint;
-use crate::pool::Pool;
+use crate::pool::{Pool, PostgresConnection};
+use crate::pool_metrics::PooledSource;
 use crate::readiness::{ReaderProof, ReaderRoute, prove};
 use crate::role::PostgresRole;
 
@@ -24,15 +26,16 @@ use crate::role::PostgresRole;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ReaderStartup {
     /// Fails, naming the reader.
-    #[default]
     Required,
     /// Opens with the reader's proof pending, and each connection the reader
     /// gives runs it before serving until one holds. One that finds another
-    /// login than the writer's refuses the reader for good. Nothing reports
-    /// that a proof is pending or how it ended. A reader that is reached as the
-    /// adapter opens, and refuses the credential, lacks the database,
-    /// authenticates another login or cannot be verified by its root
+    /// login than the writer's refuses the reader for good. A
+    /// [`ResourceReport::Readiness`](parallax_core::ResourceReport::Readiness)
+    /// says that the proof is pending, and another how it ended. A reader that
+    /// is reached as the adapter opens, and refuses the credential, lacks the
+    /// database, authenticates another login or cannot be verified by its root
     /// certificates, still fails the open.
+    #[default]
     Deferrable,
 }
 
@@ -70,9 +73,9 @@ impl PostgresAdapter {
 impl PostgresAdapterBuilder {
     /// The endpoint reads run on unless their
     /// [`ReadPolicy`](parallax_core::ReadPolicy) says otherwise, with a pool
-    /// and credentials of its own. It authenticates the writer's login, and
-    /// the adapter does not open while it cannot be reached unless
-    /// [`Self::reader_startup`] defers it.
+    /// and credentials of its own. It authenticates the writer's login. The
+    /// adapter opens while it cannot be reached unless
+    /// [`Self::reader_startup`] requires it.
     #[must_use]
     pub fn reader(self, reader: PostgresEndpoint) -> Self {
         Self {
@@ -82,7 +85,7 @@ impl PostgresAdapterBuilder {
     }
 
     /// Whether the adapter opens while its reader is unavailable;
-    /// [`ReaderStartup::Required`] by default. Without a
+    /// [`ReaderStartup::Deferrable`] by default. Without a
     /// [reader](Self::reader), stating either refuses the adapter as it opens.
     #[must_use]
     pub fn reader_startup(self, reader_startup: ReaderStartup) -> Self {
@@ -119,10 +122,39 @@ impl PostgresAdapterBuilder {
     }
 }
 
+/// A connection a route is proved on as its runtime opens. What its release
+/// meets is reported as the startup's, a proof that is dropped included, but
+/// for a failed proof's, which the failure carries.
+struct Proving<'p> {
+    pool: &'p Arc<Pool>,
+    lease: Option<PostgresConnection>,
+}
+
+impl Proving<'_> {
+    async fn run(mut self, expected: Option<&str>) -> Result<Arc<str>, RouteFailure> {
+        let lease = self.lease.as_ref().unwrap_or_else(|| unreachable!());
+        let proved = prove(lease, expected).await;
+        proved.map_err(|error| RouteFailure {
+            error,
+            release: self.lease.take().map(PostgresConnection::release_at_once),
+            lost_unused: false,
+        })
+    }
+}
+
+impl Drop for Proving<'_> {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            let release = lease.release_at_once();
+            let sink = self.pool.sink();
+            sink.report_cleanup(CleanupOccasion::Startup, &release);
+        }
+    }
+}
+
 /// Acquires a connection of `pool`, proves it and releases it, all by
 /// `deadline`, answering the login it proved, which is `expected` where that
-/// states one. A proof that answers after the deadline proves nothing. A
-/// failure carries what its release met, and a proof that held reports it.
+/// states one. A proof that answers after the deadline proves nothing.
 async fn readiness(
     pool: &Arc<Pool>,
     deadline: Instant,
@@ -132,23 +164,14 @@ async fn readiness(
         .acquire_first(deadline)
         .await
         .map_err(|failure| (StartupPhase::Acquire, failure))?;
-    let proved = prove(&lease, expected).await;
-    let release = Box::new(lease).release().await;
-    match proved {
-        Ok(login) => {
-            pool.sink()
-                .report_cleanup(CleanupOccasion::Startup, &release);
-            Ok(login)
-        }
-        Err(error) => {
-            let failure = RouteFailure {
-                error,
-                release: Some(release),
-                lost_unused: false,
-            };
-            Err((StartupPhase::Probe, failure))
-        }
-    }
+    let proving = Proving {
+        pool,
+        lease: Some(lease),
+    };
+    proving
+        .run(expected)
+        .await
+        .map_err(|failure| (StartupPhase::Probe, failure))
 }
 
 /// Whether a route failed its readiness only because no connection of it
@@ -221,8 +244,10 @@ impl PostgresAdapter {
         match pools.prove(self.reader_startup.unwrap_or_default()).await {
             Ok(login_identity) => {
                 pools.each(Pool::start_upkeep);
+                let pools = Arc::new(pools);
                 Ok(Box::new(PostgresRuntime {
-                    pools: Arc::new(pools),
+                    metrics: Pools::metrics_sources(&pools),
+                    pools,
                     login_identity,
                 }))
             }
@@ -250,6 +275,51 @@ impl Pools {
             .for_each(act);
     }
 
+    /// The source of each pool: each route's, then the reservations'.
+    fn metrics_sources(pools: &Arc<Self>) -> Vec<Arc<dyn PoolMetricsSource>> {
+        let application = |route| (route, PoolPurpose::Application);
+        let reader = pools.reader.as_ref().map(|_| application(Route::Reader));
+        [application(Route::Writer)]
+            .into_iter()
+            .chain(reader)
+            .chain([(Route::Writer, PoolPurpose::Reservation)])
+            .map(|(route, purpose)| {
+                let pools = Arc::downgrade(pools);
+                Arc::new(PooledSource {
+                    pools,
+                    route,
+                    purpose,
+                }) as Arc<dyn PoolMetricsSource>
+            })
+            .collect()
+    }
+
+    /// What the pool of `route` for `purpose`, which the runtime keeps, reads
+    /// now. The writer's proof stands for its reservations, which dial the same
+    /// endpoint under the same login.
+    pub(crate) fn sample(&self, route: Route, purpose: PoolPurpose) -> PoolSample {
+        let (pool, readiness) = match (route, purpose) {
+            (Route::Writer, PoolPurpose::Application) => (&self.writer, RouteReadiness::Verified),
+            (Route::Writer, PoolPurpose::Reservation) => {
+                (&self.reservations, RouteReadiness::Verified)
+            }
+            (Route::Reader, _) => {
+                let reader = self.declared_reader();
+                (reader.pool(), reader.readiness())
+            }
+        };
+        pool.measurements()
+            .map_or(PoolSample::Detached, |measurements| PoolSample::Available {
+                measurements,
+                readiness,
+            })
+    }
+
+    /// The reader of a runtime that declares one.
+    fn declared_reader(&self) -> &ReaderRoute {
+        self.reader.as_ref().unwrap_or_else(|| unreachable!())
+    }
+
     /// The budget of one acquisition, which every pool shares.
     pub(crate) fn acquire_timeout(&self) -> Duration {
         self.writer.acquire_timeout()
@@ -270,7 +340,7 @@ impl Pools {
         match route {
             Route::Writer => (&self.writer, None),
             Route::Reader => {
-                let reader = self.reader.as_ref().unwrap_or_else(|| unreachable!());
+                let reader = self.declared_reader();
                 (reader.pool(), Some(reader.proof(login)))
             }
         }
@@ -278,8 +348,8 @@ impl Pools {
 
     /// Proves the writer and then the reader, within one budget, answering the
     /// login both authenticate. A reader in an outage keeps its proof pending
-    /// where `reader_startup` defers it, and what its release met is reported,
-    /// since no failure is left to carry it.
+    /// where `reader_startup` defers it, and that is reported, after what its
+    /// release met, since no failure is left to carry it.
     async fn prove(&self, reader_startup: ReaderStartup) -> Result<Arc<str>, StartupError> {
         let deadline = self.writer.deadline();
         let unready = |route| move |(phase, failure)| StartupError::new(route, phase, failure);
@@ -296,6 +366,7 @@ impl Pools {
                         self.sink()
                             .report_cleanup(CleanupOccasion::Startup, release);
                     }
+                    reader.report_readiness();
                 }
                 Err(failure) => return Err(unready(Route::Reader)(failure)),
             }
@@ -321,6 +392,7 @@ impl DatabaseAdapter for PostgresAdapter {
 /// An open runtime over its pools. Dropping it closes them.
 struct PostgresRuntime {
     pools: Arc<Pools>,
+    metrics: Vec<Arc<dyn PoolMetricsSource>>,
     /// The login the writer's readiness read back.
     login_identity: Arc<str>,
 }
@@ -344,6 +416,10 @@ impl DatabasePort for PostgresRuntime {
         DeclaredRoutes {
             reader: self.pools.reader.as_ref().map(|_| READER),
         }
+    }
+
+    fn pool_metrics_sources(&self) -> Vec<Arc<dyn PoolMetricsSource>> {
+        self.metrics.clone()
     }
 
     fn login_identity(&self) -> Arc<str> {

@@ -3,11 +3,12 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Reports, WriterLeases, backend, database, eventually, invalidated, open, open_reporting,
+    Reports, WriterLeases, backend, database, eventually, invalidated, met, open, open_reporting,
     refused_end, released, statement,
 };
 use parallax_core::{
-    AccessMode, CleanupCode, CleanupOccasion, DatabasePort, IsolationLevel, TransactionEnd, TxnMode,
+    AccessMode, CleanupCode, CleanupOccasion, DatabasePort, IsolationLevel, ResourceReport,
+    TransactionEnd, TxnMode,
 };
 use parallax_fixture_db::{TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresRole};
@@ -116,8 +117,8 @@ async fn reporting(
     (runtime, reports)
 }
 
-fn in_operation(code: CleanupCode) -> (CleanupOccasion, CleanupCode) {
-    (CleanupOccasion::Operation, code)
+fn in_operation(code: CleanupCode) -> ResourceReport {
+    met(CleanupOccasion::Operation, code)
 }
 
 #[tokio::test(flavor = "multi_thread")]

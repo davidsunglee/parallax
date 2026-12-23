@@ -7,6 +7,7 @@ mod codec;
 mod connection_source;
 mod endpoint;
 mod pool;
+mod pool_metrics;
 mod readiness;
 mod role;
 mod tls;
