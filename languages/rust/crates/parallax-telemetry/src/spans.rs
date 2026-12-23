@@ -8,17 +8,18 @@ use tracing::{Level, Span, span};
 use crate::LIFECYCLE_TARGET;
 use crate::ending::{Ending, EndingFailure};
 use crate::handler::FinishedCall;
-use crate::trace::{Disclosure, nanoseconds};
+use crate::trace::{Disclosure, Settings, nanoseconds};
 
 /// A span of the activity `$event` is of, under `$parent`, which has the fields
-/// every activity's has beside its own.
+/// every activity's has beside its own. `$settings` names the Database.
 macro_rules! activity_span {
-    ($name:literal, $event:expr, $parent:expr, $($fields:tt)*) => {
+    ($name:literal, $settings:expr, $event:expr, $parent:expr, $($fields:tt)*) => {
         span!(
             target: LIFECYCLE_TARGET,
             parent: $parent,
             Level::INFO,
             $name,
+            "parallax.database" = &*$settings.database,
             "parallax.execution_id" = %$event.execution_id(),
             "parallax.activity_id" = $event.activity_id(),
             "parallax.outcome" = Empty,
@@ -34,10 +35,11 @@ macro_rules! activity_span {
 }
 
 /// The span of the activity `event` starts, which is no Database Call.
-pub(crate) fn open(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
+pub(crate) fn open(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span) -> Span {
     match event {
         ExecutionEvent::TransactionInvocationStarted(transaction) => activity_span!(
             "parallax.transaction_invocation",
+            settings,
             event,
             parent,
             "parallax.access_mode" = transaction.access_mode().name(),
@@ -47,6 +49,7 @@ pub(crate) fn open(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
         ),
         ExecutionEvent::TransactionAttemptStarted(attempt) => activity_span!(
             "parallax.transaction_attempt",
+            settings,
             event,
             parent,
             "parallax.edition" = attempt.edition().as_str(),
@@ -59,6 +62,7 @@ pub(crate) fn open(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
         ),
         ExecutionEvent::AcquisitionStarted(acquisition) => activity_span!(
             "parallax.acquisition",
+            settings,
             event,
             parent,
             "parallax.read_policy" = acquisition.policy().map(ReadPolicy::name),
@@ -69,38 +73,40 @@ pub(crate) fn open(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
         ),
         ExecutionEvent::ReleaseStarted(_) => activity_span!(
             "parallax.release",
+            settings,
             event,
             parent,
             "parallax.duration_ns" = Empty,
             "parallax.hold_duration_ns" = Empty,
         ),
-        _ => open_operation(event, parent),
+        _ => open_operation(settings, event, parent),
     }
 }
 
 /// The span of a Read, a Flush, a stream or a page of one.
-fn open_operation(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
+fn open_operation(settings: &Settings, event: &ExecutionEvent<'_>, parent: &Span) -> Span {
     match event {
         ExecutionEvent::ReadStarted(read) => activity_span!(
-            "parallax.read", event, parent,
+            "parallax.read", settings, event, parent,
             "parallax.target" = %read.target(),
             "parallax.purpose" = read.purpose().name(),
             "parallax.edition" = read.edition().map(Edition::as_str),
         ),
         ExecutionEvent::FlushStarted(flush) => activity_span!(
             "parallax.flush",
+            settings,
             event,
             parent,
             "parallax.trigger" = flush.trigger().name(),
         ),
         ExecutionEvent::StreamStarted(stream) => activity_span!(
-            "parallax.stream", event, parent,
+            "parallax.stream", settings, event, parent,
             "parallax.target" = %stream.target(),
             "parallax.purpose" = stream.purpose().name(),
             "parallax.batch_size" = stream.batch_size(),
             "parallax.edition" = stream.edition().map(Edition::as_str),
         ),
-        _ => activity_span!("parallax.stream_batch", event, parent,),
+        _ => activity_span!("parallax.stream_batch", settings, event, parent,),
     }
 }
 
@@ -108,22 +114,26 @@ fn open_operation(event: &ExecutionEvent<'_>, parent: &Span) -> Span {
 /// It is open for as long as this event is handled, so it is the duration it
 /// holds, and not its own, that says how long the database took.
 pub(crate) fn open_call(
+    settings: &Settings,
     event: &ExecutionEvent<'_>,
     finished: &FinishedCall<'_>,
     parent: &Span,
-    disclosure: Disclosure,
 ) -> Span {
     let call = finished.call;
-    let sql = disclosure.statement_text.then(|| &**call.statement().sql());
+    let sql = settings
+        .disclosure
+        .statement_text
+        .then(|| &**call.statement().sql());
     activity_span!(
         "parallax.database_call",
+        settings,
         event,
         parent,
         "otel.kind" = "client",
         "db.query.text" = sql,
         "db.response.status_code" = Empty,
         "parallax.database_category" = Empty,
-        "parallax.kind" = finished.kind.name(),
+        "parallax.call_kind" = finished.kind.name(),
         "parallax.duration_ns" = nanoseconds(call.duration()),
         "parallax.shared_timing_id" = call.shared_timing_id(),
         "parallax.returned_rows" = finished.returned_rows(),

@@ -237,7 +237,7 @@ the server's text.
 use parallax_telemetry::Telemetry;
 
 let database = Database::connect(adapter, model, binding)
-    .add_lifecycle_provider(Telemetry::new())
+    .add_lifecycle_provider(Telemetry::builder().database("orders").build())
     .await?;
 ```
 
@@ -257,10 +257,28 @@ which are on unless set. With `log`, `tracing` also writes there as each span
 opens, is added to and closes, so an application that wants the records alone sets
 `spans(false)`.
 
+`database(name)` on the builder names the `Database`. Every span, log record and metric
+carries the name as `parallax.database`, resource reports included, so two `Database`s in
+one process are told apart. It is `default` unless set, on every signal.
+
+- The name is a role the application chooses, such as `orders`. Every process of a fleet
+  gives the same one, and the exporter tells the instances apart.
+- It is not the name Postgres has for the database, which is OpenTelemetry's
+  `db.namespace` and stands on no signal.
+- Each name is a series of its own of every metric, so one made for each tenant
+  multiplies them all.
+- An application with several `Database`s names each. Two that share a name are not
+  detected: they add to the same counters and histograms and set the same gauges, the
+  last one winning.
+
+A fact has one key on every signal: OpenTelemetry's where that means exactly the same
+thing, and otherwise one that starts `parallax.`.
+
 What a signal may say:
 
 | Fact | Where | Unless set |
 |---|---|---|
+| The name of the `Database` | every signal | always |
 | Kinds, entities, routes, outcomes, row counts and durations | every signal, as far as it has them | always |
 | A failure's type and code, and the database's category and native code | spans and log records | always |
 | SQL, each value a placeholder | the span of a Database Call, as `db.query.text` | shown, `statement_text` |
@@ -294,27 +312,31 @@ Records of a [resource report](#resource-reports) have the target
 `WARN`, save that of a verified reader, which is `INFO`. A problem a Release or a
 failed Acquisition carries is one too, under that activity's span.
 
-**Metrics** use OpenTelemetry's name where it has one:
+**Metrics** use OpenTelemetry's name where it has one. None has
+`db.client.connection.pool.name`, which would repeat three labels in one:
 
 | Metric | Kind | Labels |
 |---|---|---|
-| `parallax.database_calls` | counter | `kind`, `outcome` |
-| `db.client.operation.duration` | histogram, seconds, once for each invocation | `kind` |
-| `db.client.connection.wait_time` | histogram, seconds | `route`, `purpose`, `outcome` |
-| `db.client.connection.use_time` | histogram, seconds | `route`, `purpose` |
-| `parallax.connection_pool.min_size` | gauge | `route`, `purpose` |
-| `db.client.connection.max` | gauge | `route`, `purpose` |
-| `parallax.connection_pool.managed` | gauge | `route`, `purpose` |
-| `parallax.connection_pool.idle` | gauge | `route`, `purpose` |
-| `db.client.connection.pending_requests` | gauge | `route`, `purpose` |
+| `parallax.database_calls` | counter | `parallax.call_kind`, `parallax.outcome` |
+| `db.client.operation.duration` | histogram, seconds, once for each invocation | `parallax.call_kind` |
+| `db.client.connection.wait_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose`, `parallax.outcome`, and on a failure `parallax.acquisition_reason` |
+| `db.client.connection.use_time` | histogram, seconds | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.connection_pool.min_size` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `db.client.connection.max` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.connection_pool.managed` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `parallax.connection_pool.idle` | gauge | `parallax.route`, `parallax.pool_purpose` |
+| `db.client.connection.pending_requests` | gauge | `parallax.route`, `parallax.pool_purpose` |
 
+- Each has the label `parallax.database` too.
+- A pool's minimum and maximum are named apart because OpenTelemetry names a maximum and
+  has no minimum of the same meaning.
+- An acquisition's `parallax.outcome` is `acquired` or `failed`, as its span's is.
 - The gauges of a pool are set as an Acquisition from it finishes and again as the
   Release does. Between those events, and once traffic stops, they stand as they
   were last set. A sample that is not `Available` changes none.
-- An acquisition that was dropped names no route. Its `route` is `unknown`, and it
+- An acquisition that was dropped names no route. Its `parallax.route` is `unknown`, and it
   refreshes the application pool of each route.
-- `purpose` is that of the [pool](#what-a-pools-source-answers), `application` or
+- `parallax.pool_purpose` is that of the [pool](#what-a-pools-source-answers), `application` or
   `reservation`.
 - A recorder is given the units and descriptions once, as the first root opens, so
   one installed later has the values without them.
-- Two `Database`s in one process set the same gauges, the last one winning.

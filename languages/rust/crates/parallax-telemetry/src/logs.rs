@@ -5,7 +5,7 @@ use parallax::{
 use tracing::{Level, Span, event};
 
 use crate::ending::{Ending, EndingFailure};
-use crate::trace::{Disclosure, Totals};
+use crate::trace::{Settings, Totals};
 use crate::{LIFECYCLE_TARGET, RESOURCES_TARGET};
 
 /// Writes one record at `$level`, which is one of those listed. `tracing` fixes
@@ -24,19 +24,20 @@ macro_rules! record_at {
 
 /// Writes what a root came to, as `event` finishes it.
 pub(crate) fn write_summary(
+    settings: &Settings,
     span: &Span,
     event: &ExecutionEvent<'_>,
     ending: &Ending<'_>,
     totals: &Totals,
-    disclosure: Disclosure,
 ) {
     let failure = ending.failure.as_ref();
     let diagnostic = failure.map(|failure| failure.diagnostic);
-    let text = diagnostic.filter(|_| disclosure.failure_text);
+    let text = diagnostic.filter(|_| settings.disclosure.failure_text);
     let level = failure.map_or(Level::INFO, |_| Level::ERROR);
     record_at!(level, [ERROR] or INFO, {
         target: LIFECYCLE_TARGET,
         parent: span,
+        "parallax.database" = &*settings.database,
         "parallax.execution_id" = %event.execution_id(),
         "parallax.activity_id" = event.activity_id(),
         "parallax.outcome" = ending.outcome,
@@ -61,14 +62,15 @@ pub(crate) fn write_summary(
 /// with, which has the fields every such record has beside its own.
 macro_rules! failure_record {
     (
-        $level:expr, $span:expr, $event:expr, $ending:expr, $failure:expr, $disclosure:expr,
+        $level:expr, $settings:expr, $span:expr, $event:expr, $ending:expr, $failure:expr,
         { $($fields:tt)* }
     ) => {{
-        let text = $disclosure.failure_text.then_some($failure.diagnostic);
+        let text = $settings.disclosure.failure_text.then_some($failure.diagnostic);
         event!(
             target: LIFECYCLE_TARGET,
             parent: $span,
             $level,
+            "parallax.database" = &*$settings.database,
             "parallax.execution_id" = %$event.execution_id(),
             "parallax.activity_id" = $event.activity_id(),
             "parallax.parent_activity_id" = $event.parent_activity_id(),
@@ -89,21 +91,21 @@ macro_rules! failure_record {
 /// Writes the failure `event` finishes an activity within a root with. The
 /// root's summary tells of most again, but a retry may hide the one it follows.
 pub(crate) fn write_failure(
+    settings: &Settings,
     span: &Span,
     event: &ExecutionEvent<'_>,
     ending: &Ending<'_>,
     failure: &EndingFailure<'_>,
-    disclosure: Disclosure,
 ) {
     let database = failure.database;
     match (failure.rollback, failure.attempt) {
         (Some(rollback), _) => {
-            write_failed_rollback(span, event, ending, (failure, rollback), disclosure);
+            write_failed_rollback(settings, span, event, ending, (failure, rollback));
         }
         (None, Some(attempt)) if attempt.retry_eligible() => {
-            failure_record!(Level::WARN, span, event, ending, failure, disclosure, {});
+            failure_record!(Level::WARN, settings, span, event, ending, failure, {});
         }
-        _ => failure_record!(Level::DEBUG, span, event, ending, failure, disclosure, {
+        _ => failure_record!(Level::DEBUG, settings, span, event, ending, failure, {
             "db.response.status_code" = database.and_then(|database| database.native_code()),
             "parallax.database_category" =
                 database.and_then(|database| database.category()).map(Category::name),
@@ -114,14 +116,14 @@ pub(crate) fn write_failure(
 /// As [`write_failure`], of an attempt whose rollback failed as well, which no
 /// caller learns of.
 fn write_failed_rollback(
+    settings: &Settings,
     span: &Span,
     event: &ExecutionEvent<'_>,
     ending: &Ending<'_>,
     (failure, rollback): (&EndingFailure<'_>, &FailureDiagnostic),
-    disclosure: Disclosure,
 ) {
-    let rollback_text = disclosure.failure_text.then_some(rollback);
-    failure_record!(Level::ERROR, span, event, ending, failure, disclosure, {
+    let rollback_text = settings.disclosure.failure_text.then_some(rollback);
+    failure_record!(Level::ERROR, settings, span, event, ending, failure, {
         "parallax.rollback_error_type" = rollback.type_name(),
         "parallax.rollback_error_code" = rollback.code(),
         "parallax.rollback_message" = rollback_text.map(FailureDiagnostic::message),
@@ -130,7 +132,12 @@ fn write_failed_rollback(
 }
 
 /// Writes that a release met `code`, as `event` told.
-pub(crate) fn write_cleanup(span: &Span, event: &ExecutionEvent<'_>, code: CleanupCode) {
+pub(crate) fn write_cleanup(
+    settings: &Settings,
+    span: &Span,
+    event: &ExecutionEvent<'_>,
+    code: CleanupCode,
+) {
     let report = ResourceReport::Cleanup {
         occasion: CleanupOccasion::Operation,
         code,
@@ -139,6 +146,7 @@ pub(crate) fn write_cleanup(span: &Span, event: &ExecutionEvent<'_>, code: Clean
         target: RESOURCES_TARGET,
         parent: span,
         Level::WARN,
+        "parallax.database" = &*settings.database,
         "parallax.execution_id" = %event.execution_id(),
         "parallax.activity_id" = event.activity_id(),
         "parallax.cleanup_code" = code.name(),
@@ -146,9 +154,9 @@ pub(crate) fn write_cleanup(span: &Span, event: &ExecutionEvent<'_>, code: Clean
     );
 }
 
-/// Writes what no handler was told, which stands under no span: an operation
-/// it may be reported during has no more to do with it than any other.
-pub(crate) fn write_report(report: ResourceReport) {
+/// Writes what no handler was told of `database`, which stands under no span: an
+/// operation it may be reported during has no more to do with it than any other.
+pub(crate) fn write_report(database: &str, report: ResourceReport) {
     let (level, code, route, readiness) = match report {
         ResourceReport::Cleanup { code, .. } => (Level::WARN, Some(code.name()), None, None),
         ResourceReport::Readiness { route, readiness } => {
@@ -162,6 +170,7 @@ pub(crate) fn write_report(report: ResourceReport) {
     record_at!(level, [WARN] or INFO, {
         target: RESOURCES_TARGET,
         parent: None,
+        "parallax.database" = database,
         "parallax.cleanup_code" = code,
         "parallax.route" = route,
         "parallax.readiness" = readiness,

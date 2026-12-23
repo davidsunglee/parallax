@@ -18,7 +18,7 @@ mod spans;
 #[cfg(feature = "tracing")]
 mod trace;
 
-#[cfg(feature = "metrics")]
+#[cfg(any(feature = "metrics", feature = "tracing"))]
 use std::sync::Arc;
 
 #[cfg(feature = "tracing")]
@@ -45,7 +45,11 @@ pub const RESOURCES_TARGET: &str = "parallax::resources";
 /// use parallax_telemetry::Telemetry;
 ///
 /// let everything = Telemetry::new();
-/// let quieter = Telemetry::builder().logs(false).statement_text(false).build();
+/// let quieter = Telemetry::builder()
+///     .database("orders")
+///     .logs(false)
+///     .statement_text(false)
+///     .build();
 /// ```
 #[derive(Debug)]
 pub struct Telemetry {
@@ -56,7 +60,8 @@ pub struct Telemetry {
 }
 
 impl Telemetry {
-    /// Every signal, showing the text of statements and not that of failures.
+    /// Every signal of a Database named `default`, showing the text of
+    /// statements and not that of failures.
     #[must_use]
     pub fn new() -> Self {
         Self::builder().build()
@@ -65,8 +70,17 @@ impl Telemetry {
     #[must_use]
     pub fn builder() -> TelemetryBuilder {
         TelemetryBuilder {
+            #[cfg(any(feature = "metrics", feature = "tracing"))]
+            database: Arc::from("default"),
             #[cfg(feature = "tracing")]
-            trace: trace::Settings::default(),
+            logs: true,
+            #[cfg(feature = "tracing")]
+            spans: true,
+            #[cfg(feature = "tracing")]
+            disclosure: trace::Disclosure {
+                statement_text: true,
+                failure_text: false,
+            },
             #[cfg(feature = "metrics")]
             metrics: true,
         }
@@ -82,18 +96,38 @@ impl Default for Telemetry {
 /// Which signals a [`Telemetry`] gives, and what the text in them may say.
 #[derive(Debug, Clone)]
 pub struct TelemetryBuilder {
+    #[cfg(any(feature = "metrics", feature = "tracing"))]
+    database: Arc<str>,
     #[cfg(feature = "tracing")]
-    trace: trace::Settings,
+    logs: bool,
+    #[cfg(feature = "tracing")]
+    spans: bool,
+    #[cfg(feature = "tracing")]
+    disclosure: trace::Disclosure,
     #[cfg(feature = "metrics")]
     metrics: bool,
 }
 
 impl TelemetryBuilder {
+    /// The name every signal gives the Database as `parallax.database`,
+    /// `default` unless set. It is a role the application chooses, such as
+    /// `orders`, which every process that plays it shares, and not what Postgres
+    /// calls the database. An application with several `Database`s names each:
+    /// two that share a name share their metrics, and the last to set a gauge
+    /// wins. Each name is a series of its own of every metric, so one made for
+    /// each tenant multiplies them.
+    #[cfg(any(feature = "metrics", feature = "tracing"))]
+    #[must_use]
+    pub fn database(mut self, name: &str) -> Self {
+        self.database = Arc::from(name);
+        self
+    }
+
     /// Whether to write log records, `true` unless set.
     #[cfg(feature = "tracing")]
     #[must_use]
     pub fn logs(mut self, on: bool) -> Self {
-        self.trace.logs = on;
+        self.logs = on;
         self
     }
 
@@ -101,7 +135,7 @@ impl TelemetryBuilder {
     #[cfg(feature = "tracing")]
     #[must_use]
     pub fn spans(mut self, on: bool) -> Self {
-        self.trace.spans = on;
+        self.spans = on;
         self
     }
 
@@ -119,7 +153,7 @@ impl TelemetryBuilder {
     #[cfg(feature = "tracing")]
     #[must_use]
     pub fn statement_text(mut self, shown: bool) -> Self {
-        self.trace.disclosure.statement_text = shown;
+        self.disclosure.statement_text = shown;
         self
     }
 
@@ -129,7 +163,7 @@ impl TelemetryBuilder {
     #[cfg(feature = "tracing")]
     #[must_use]
     pub fn failure_text(mut self, shown: bool) -> Self {
-        self.trace.disclosure.failure_text = shown;
+        self.disclosure.failure_text = shown;
         self
     }
 
@@ -137,9 +171,16 @@ impl TelemetryBuilder {
     pub fn build(self) -> Telemetry {
         Telemetry {
             #[cfg(feature = "tracing")]
-            trace: self.trace,
+            trace: trace::Settings {
+                database: Arc::clone(&self.database),
+                logs: self.logs,
+                spans: self.spans,
+                disclosure: self.disclosure,
+            },
             #[cfg(feature = "metrics")]
-            measurements: self.metrics.then(Arc::default),
+            measurements: self
+                .metrics
+                .then(|| Arc::new(measurements::Measurements::of(self.database))),
         }
     }
 }
@@ -161,7 +202,7 @@ impl LifecycleProvider for Telemetry {
     #[cfg(feature = "tracing")]
     fn report_resource(&self, report: &ResourceReport) {
         if self.trace.logs {
-            logs::write_report(*report);
+            logs::write_report(&self.trace.database, *report);
         }
     }
 
