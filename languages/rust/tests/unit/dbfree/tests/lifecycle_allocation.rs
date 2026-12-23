@@ -20,6 +20,7 @@ use parallax_core::{
     StatedRevision, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
     WireInputs, WriteEvidence, WriteIntent,
 };
+use parallax_telemetry::Telemetry;
 use scripted_port::{
     ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, TICKET, WALLET, model, run, sqlstate,
 };
@@ -34,6 +35,10 @@ const UNOBSERVED_RETRIED_ALLOCATIONS: u64 = 506;
 /// What observing a read or a stream allocates for a handler that allocates
 /// nothing: its root, that root's handlers and its open activities. It locks one mutex too.
 const OBSERVING_ALLOCATIONS: u64 = 3;
+
+/// What `Telemetry` allocates for a root it only logs, beside what observing one
+/// takes: its handler, and the entries of the activities that are open.
+const LOGGING_ALLOCATIONS: u64 = 2;
 
 /// The mutexes a writable attempt makes and locks: over its unit of work, and
 /// over what doomed it.
@@ -543,4 +548,43 @@ fn observing_a_stream_allocates_the_same_however_many_pages_it_reads_and_keeps_n
         peak
     });
     assert_eq!(peaks, [peaks[0]; 3]);
+}
+
+/// What the second and the third transaction that amends `width` accounts in one
+/// invocation allocate, where `providers` observe them.
+fn amended_twice(width: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [AllocationInfo; 2] {
+    let outcomes = vec![StatementOutcome::Affected(1); usize::try_from(width).unwrap()];
+    let answers =
+        iter::repeat_with(|| Answer::OrderedWrites(OrderedWriteResult::Complete(outcomes.clone())));
+    let port = ScriptedPort::answering(answers.take(3));
+    let runtime = observed_runtime(&port, providers);
+    let authority = runtime.database_login_authority();
+    let amending = || {
+        transact(&runtime, &authority, &async |attempt| {
+            for id in 1..=width {
+                let field = if id % 2 == 0 { "owner" } else { "note" };
+                amend(attempt, &runtime, id, field).await;
+            }
+        });
+    };
+    port.stop_recording();
+    amending();
+    [measure(amending), measure(amending)]
+}
+
+#[test]
+fn logging_a_transaction_allocates_the_same_however_many_statements_it_writes() {
+    let logging = || Telemetry::builder().spans(false).metrics(false).build();
+    for width in [2, 64] {
+        let observed = amended_twice(width, vec![Box::new(Accepting(true))]);
+        let logged = amended_twice(width, vec![Box::new(logging())]);
+        for (logged, observed) in logged.iter().zip(&observed) {
+            assert_eq!(
+                logged.count_total - observed.count_total,
+                LOGGING_ALLOCATIONS,
+                "{width} statements"
+            );
+            assert_eq!(logged.bytes_current, observed.bytes_current);
+        }
+    }
 }

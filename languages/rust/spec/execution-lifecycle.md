@@ -257,6 +257,10 @@ which are on unless set. With `log`, `tracing` also writes there as each span
 opens, is added to and closes, so an application that wants the records alone sets
 `spans(false)`.
 
+A signal that is off costs nothing for each event. With all three off no root is
+handled, with metrics off the recorder is never called, and with spans off an activity
+that ends with nothing to log asks nothing of the subscriber.
+
 `database(name)` on the builder names the `Database`. Every span, log record and metric
 carries the name as `parallax.database`, resource reports included, so two `Database`s in
 one process are told apart. It is `default` unless set, on every signal.

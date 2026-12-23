@@ -4,6 +4,7 @@
 mod observed_reads;
 mod scripted_port;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use allocation_counter::measure;
@@ -22,7 +23,9 @@ use scripted_port::{
     Answer, SUSPECT, ScriptedPort, database_failure, database_failure_saying, dropped_after, run,
     sqlstate, suspect,
 };
-use tracing::{Level, info_span};
+use tracing::span::{Attributes, Id, Record};
+use tracing::subscriber::set_default;
+use tracing::{Event, Level, Metadata, Subscriber, info_span};
 
 type Observed = Arc<Runtime<()>>;
 
@@ -412,13 +415,16 @@ fn failed_pages_and_streams_and_a_stream_let_go_of_say_so() {
 
 #[test]
 fn a_problem_in_releasing_a_connection_is_a_warning_of_its_own_target() {
-    let kept = ScriptedPort::answering([answering([&[&[1]]])]).releasing([Some(suspect())]);
-    let refused = ScriptedPort::answering([Answer::Unacquired(unavailable(), suspect())]);
-    for (port, name) in [
-        (kept, "parallax.release"),
-        (refused, "parallax.acquisition"),
+    let kept = || ScriptedPort::answering([answering([&[&[1]]])]).releasing([Some(suspect())]);
+    let refused = || ScriptedPort::answering([Answer::Unacquired(unavailable(), suspect())]);
+    for (port, spans, name) in [
+        (kept(), true, "parallax.release"),
+        (refused(), true, "parallax.acquisition"),
+        (kept(), false, "caller"),
+        (refused(), false, "caller"),
     ] {
-        let capture = traced(Telemetry::new(), &port, async |runtime| {
+        let telemetry = Telemetry::builder().spans(spans).build();
+        let capture = traced(telemetry, &port, async |runtime| {
             let _ = read_orders(runtime).await;
         });
         let records = capture.records();
@@ -593,6 +599,157 @@ fn a_wide_invocation_holds_no_more_than_a_narrow_one() {
         most
     });
     assert_eq!(held[0], held[1]);
+}
+
+/// A provider that notes whether `Telemetry` took each root.
+struct Opened {
+    telemetry: Telemetry,
+    taken: Arc<Mutex<Vec<bool>>>,
+}
+
+impl LifecycleProvider for Opened {
+    fn open(&self, root: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        let handler = self.telemetry.open(root)?;
+        self.taken.lock().unwrap().push(handler.is_some());
+        Ok(handler)
+    }
+}
+
+#[test]
+fn no_root_is_handled_where_every_signal_is_off() {
+    let off = || Telemetry::builder().spans(false).logs(false).metrics(false);
+    for (builder, taken) in [
+        (off(), false),
+        (off().spans(true), true),
+        (off().logs(true), true),
+        (off().metrics(true), true),
+    ] {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let opened = Opened {
+            telemetry: builder.clone().build(),
+            taken: Arc::clone(&told),
+        };
+        let port = ScriptedPort::answering([answering([&[&[1]]])]);
+        run(read_orders(&runtime(&port, vec![Box::new(opened)]))).unwrap();
+        assert_eq!(*told.lock().unwrap(), [taken], "{builder:?}");
+    }
+}
+
+/// What a subscriber was asked while it was `counting`.
+#[derive(Default)]
+struct Asked {
+    counting: AtomicBool,
+    spans: AtomicU64,
+    events: AtomicU64,
+}
+
+impl Asked {
+    fn count(&self, asked: &AtomicU64) {
+        if self.counting.load(Ordering::Relaxed) {
+            asked.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A subscriber that takes everything and counts what it is asked of a span,
+/// which holding another handle to one or letting go of it is too.
+struct Counting(Arc<Asked>);
+
+impl Subscriber for Counting {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        self.0.count(&self.0.spans);
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {
+        self.0.count(&self.0.spans);
+    }
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, _: &Event<'_>) {
+        self.0.count(&self.0.events);
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+
+    fn clone_span(&self, id: &Id) -> Id {
+        self.0.count(&self.0.spans);
+        id.clone()
+    }
+
+    fn try_close(&self, _: Id) -> bool {
+        self.0.count(&self.0.spans);
+        false
+    }
+}
+
+/// A provider whose handlers count what `Telemetry` asks of the subscriber for
+/// every event but those of the root itself.
+struct Within {
+    telemetry: Telemetry,
+    asked: Arc<Asked>,
+}
+
+impl LifecycleProvider for Within {
+    fn open(&self, root: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        let mut telling = self.telemetry.open(root)?.unwrap();
+        let asked = Arc::clone(&self.asked);
+        Ok(Some(Box::new(move |event: &ExecutionEvent<'_>| {
+            let within = event.parent_activity_id().is_some();
+            asked.counting.store(within, Ordering::Relaxed);
+            let handled = telling.handle(event);
+            asked.counting.store(false, Ordering::Relaxed);
+            handled
+        })))
+    }
+}
+
+/// How often `telemetry` asks a subscriber about a span, and gives it a record,
+/// while a transaction that is running writes three accounts.
+fn asked_within(telemetry: Telemetry, written: Answer) -> [u64; 2] {
+    let asked = Arc::new(Asked::default());
+    let _installed = set_default(Counting(Arc::clone(&asked)));
+    let within = Within {
+        telemetry,
+        asked: Arc::clone(&asked),
+    };
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, written]);
+    let runtime = runtime(&port, vec![Box::new(within)]);
+    let _ended = info_span!("caller").in_scope(|| run(writing(&runtime, 3, 0)));
+    [&asked.spans, &asked.events].map(|count| count.load(Ordering::Relaxed))
+}
+
+#[test]
+fn an_activity_with_nothing_to_log_asks_no_subscriber_where_spans_are_off() {
+    let logging = || Telemetry::builder().spans(false).metrics(false).build();
+    assert_eq!(asked_within(logging(), all_affected(3)), [0, 0]);
+    let [spans, records] = asked_within(logging(), sqlstate("40P01"));
+    assert_eq!(spans, 0);
+    assert!(records > 0, "the failures are told");
+    let [spans, _] = asked_within(Telemetry::new(), all_affected(3));
+    assert!(spans > 0, "the count sees a span");
+}
+
+#[test]
+fn no_recorder_is_called_where_metrics_are_off() {
+    let metrics = MetricsCapture::default();
+    let _recording = metrics.install();
+    let telemetry = Telemetry::builder().metrics(false).build();
+    let gauges = telemetry.pool_gauges();
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, all_affected(2)]);
+    traced(telemetry, &port, async |runtime| {
+        writing(runtime, 2, 0).await.unwrap();
+    });
+    gauges.record();
+    assert_eq!(metrics.names(), Vec::<String>::new());
+    assert!(metrics.units().is_empty());
 }
 
 /// A pool whose idle connections are as many as it has been sampled times.
