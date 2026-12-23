@@ -12,7 +12,7 @@ use std::task::{Context, Waker};
 use observed_reads::{page_of, runtime, stream_orders};
 use parallax_core::{
     AcquisitionError, AcquisitionReason, CellError, CleanupCode, CleanupOccasion, NeutralType,
-    PortError, ReleaseOutcome, ResourceReport, Runtime,
+    PortError, ReleaseDisposition, ReleaseOutcome, ResourceReport, Runtime,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, PortCall, ScriptedPort, run, run_woken};
@@ -111,8 +111,8 @@ fn a_page_that_gets_no_connection_fails_on_its_acquisition_and_releases_nothing(
     );
     let acquisition = &recorder.events()[3];
     assert_eq!(
-        acquisition.field("cleanup"),
-        Some("invalidated inspect/suspect")
+        acquisition.cleanup(),
+        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
     );
     assert_eq!(recorder.resource_reports(), []);
 }
@@ -177,8 +177,11 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
         ]
     );
     assert_eq!(
-        recorder.events()[7].field("cleanup"),
-        Some("release-unconfirmed inspect/not-awaited")
+        recorder.events()[7].cleanup(),
+        Some((
+            ReleaseDisposition::Unconfirmed,
+            &[CleanupCode::NotAwaited][..]
+        ))
     );
     assert_eq!(recorder.resource_reports(), []);
     releasing.settle(suspect());

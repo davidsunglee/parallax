@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{AppError, TestDatabase, Wallet, binding, failure, stored_rows};
 use parallax::prelude::*;
-use parallax::{Database, ErrorKind, ScopedDatabase, Snapshot};
+use parallax::{Database, ErrorKind, ReleaseDisposition, ScopedDatabase, Snapshot};
 use parallax_fixture_db::{
     DEFAULT_ROLE, PINNED_POSTGRES, REFUSED_ROLE, TENANT_ROLE, TcpRelay, provisioner,
 };
@@ -222,7 +222,10 @@ async fn an_observed_principal_s_read_waits_until_its_role_is_reset() {
     let [.., released, finished] = &events[..] else {
         panic!("a read releases its connection and finishes");
     };
-    assert_eq!(released.field("cleanup"), Some("returned"));
+    assert_eq!(
+        released.cleanup(),
+        Some((ReleaseDisposition::Returned, &[][..]))
+    );
     assert_eq!(finished.to_string(), "readFinished 1 completed");
 }
 

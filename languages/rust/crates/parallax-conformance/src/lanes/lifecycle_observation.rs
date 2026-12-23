@@ -8,9 +8,9 @@ use std::iter::successors;
 use std::time::Duration;
 
 use parallax::{ExecutionId, LifecycleProvider};
-use parallax_core::Statement;
-use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
-use parallax_yaml_json::{Float, JsonValue, parse_json};
+use parallax_core::{CleanupCode, ReleaseDisposition, RetryPolicy, Statement};
+use parallax_lifecycle_recorder::{FieldValue, LifecycleRecorder, RecordedEvent};
+use parallax_yaml_json::{Float, JsonValue};
 
 use super::{Emission, count, object};
 use crate::corpus::Unassembled;
@@ -89,10 +89,7 @@ impl Ledger {
             .collect();
         let affected: HashMap<Activity, u64> = events
             .iter()
-            .filter_map(|event| {
-                let rows = event.field("affectedRows")?.parse().ok()?;
-                Some((activity(event), rows))
-            })
+            .filter_map(|event| Some((activity(event), event.count("affectedRows")?)))
             .collect();
         let parent = |event: &RecordedEvent| {
             let parent = event.parent_activity_id?;
@@ -179,25 +176,19 @@ fn string(text: &str) -> JsonValue {
     JsonValue::String(text.to_owned())
 }
 
-/// The number or boolean `text` spells.
-fn literal(text: &str) -> Result<JsonValue, Unassembled> {
-    parse_json(text).map_err(|error| format!("an event holds {text:?}: {error}"))
-}
-
 /// `event` as a case authors it, a call's start naming the statement at index
 /// `statement` where the envelope emits it.
 fn portable(event: &RecordedEvent, statement: Option<usize>) -> Result<JsonValue, Unassembled> {
-    let id = |id: u64| literal(&id.to_string());
     let statement = statement
         .filter(|_| calls(event))
         .map(|index| ("statement", count(index)));
     let payload = payload(event.transition, &event.fields)?;
     Ok(object([
-        ("sequence", id(event.sequence)?),
-        ("activity", id(event.activity_id)?),
+        ("sequence", count(event.sequence)),
+        ("activity", count(event.activity_id)),
         (
             "parent",
-            event.parent_activity_id.map_or(Ok(JsonValue::Null), id)?,
+            event.parent_activity_id.map_or(JsonValue::Null, count),
         ),
         (
             event.transition,
@@ -211,29 +202,37 @@ type Payload = Vec<(&'static str, JsonValue)>;
 /// The portable half of what a `transition` carries as `fields`.
 fn payload(
     transition: &str,
-    fields: &BTreeMap<&'static str, String>,
+    fields: &BTreeMap<&'static str, FieldValue>,
 ) -> Result<Payload, Unassembled> {
     let mut payload = Vec::new();
-    for (&name, text) in fields {
-        match name {
-            "accessMode" | "category" | "concurrency" | "edition" | "fallback" | "isolation"
-            | "kind" | "outcome" | "phase" | "policy" | "purpose" | "reason" | "route"
-            | "target" | "trigger" => payload.push((name, string(text))),
-            "affectedRows" | "batchSize" | "retryEligible" | "returnedRows" => {
-                payload.push((name, literal(text)?));
+    for (&name, value) in fields {
+        match (name, value) {
+            (
+                "accessMode" | "category" | "concurrency" | "edition" | "fallback" | "isolation"
+                | "kind" | "outcome" | "phase" | "policy" | "purpose" | "reason" | "route"
+                | "target" | "trigger",
+                FieldValue::Text(text),
+            ) => payload.push((name, string(text))),
+            ("affectedRows" | "batchSize" | "returnedRows", FieldValue::Count(rows)) => {
+                payload.push((name, count(*rows)));
             }
-            "causeActivityId" => payload.push(("cause", literal(text)?)),
-            "cleanup" => payload.extend(cleanup(text)?),
-            "code" | "rollbackCode" => {
-                if envelope::names_a_raised_error(text)? {
-                    payload.push((name, string(text)));
+            ("retryEligible", FieldValue::Flag(eligible)) => {
+                payload.push((name, JsonValue::Bool(*eligible)));
+            }
+            ("causeActivityId", FieldValue::Count(id)) => payload.push(("cause", count(*id))),
+            ("cleanup", FieldValue::Cleanup(disposition, issues)) => {
+                payload.extend(cleanup(*disposition, issues));
+            }
+            ("code" | "rollbackCode", FieldValue::Text(code)) => {
+                if envelope::names_a_raised_error(code)? {
+                    payload.push((name, string(code)));
                 }
             }
-            "maxRetries" => {
-                payload.extend([("invocation", string("outer")), ("retry", retry(fields)?)]);
+            ("retryPolicy", FieldValue::RetryPolicy(policy)) => {
+                payload.extend([("invocation", string("outer")), ("retry", retry(policy))]);
             }
             // The diagnostic every failure carries.
-            "type" => payload.extend(match (transition, fields.contains_key("category")) {
+            ("type", _) => payload.extend(match (transition, fields.contains_key("category")) {
                 ("databaseCallFinished", true) => None,
                 ("databaseCallFinished", false) => Some(("category", JsonValue::Null)),
                 _ if fields.contains_key("causeActivityId") => {
@@ -241,67 +240,67 @@ fn payload(
                 }
                 _ => Some(("attribution", string("direct"))),
             }),
-            // Read by `retry`, or never portable.
-            "baseDelayNs"
-            | "maxDelayNs"
-            | "retryDeadlocks"
-            | "retryExclusionConflicts"
-            | "retryOptimisticConflicts"
-            | "retryTemporalConflicts"
-            | "causeChain"
-            | "durationNs"
-            | "holdDurationNs"
-            | "message"
-            | "nativeCode"
-            | "sharedTimingId" => {}
-            _ => return Err(format!("{transition} holds {name}, which no oracle states")),
+            // Never portable.
+            (
+                "causeChain" | "duration" | "holdDuration" | "message" | "nativeCode"
+                | "sharedTimingId",
+                _,
+            ) => {}
+            _ => {
+                return Err(format!(
+                    "{transition} holds {name} as {value:?}, which no oracle states"
+                ));
+            }
         }
     }
     Ok(payload)
 }
 
 /// The disposition a cleanup established, and each issue it met.
-fn cleanup(text: &str) -> Result<Payload, Unassembled> {
-    let mut words = text.split(' ');
-    let disposition = words.next().map(|word| ("cleanup", string(word)));
-    let issues: Vec<JsonValue> = words
-        .map(|issue| {
-            issue
-                .split_once('/')
-                .map(|(phase, code)| object([("phase", string(phase)), ("code", string(code))]))
-                .ok_or_else(|| format!("a cleanup met {issue:?}, which is no issue"))
-        })
-        .collect::<Result<_, _>>()?;
-    let issues = (!issues.is_empty()).then_some(("issues", JsonValue::Sequence(issues)));
-    Ok(disposition.into_iter().chain(issues).collect())
+fn cleanup(disposition: ReleaseDisposition, issues: &[CleanupCode]) -> Payload {
+    let issue = |code: &CleanupCode| {
+        object([
+            ("phase", string(code.phase().name())),
+            ("code", string(code.name())),
+        ])
+    };
+    let issues = (!issues.is_empty()).then(|| {
+        let issues = issues.iter().map(issue).collect();
+        ("issues", JsonValue::Sequence(issues))
+    });
+    [("cleanup", string(disposition.name()))]
+        .into_iter()
+        .chain(issues)
+        .collect()
 }
 
 /// The Retry Policy an invocation resolved.
-fn retry(fields: &BTreeMap<&'static str, String>) -> Result<JsonValue, Unassembled> {
-    let stated = |name: &str| {
-        let text = fields.get(name);
-        text.ok_or_else(|| format!("an invocation states no {name}"))
-    };
-    let seconds = |name: &str| {
-        let nanos = stated(name)?.parse().map_err(|_| format!("no {name}"))?;
-        let seconds = Duration::from_nanos(nanos).as_secs_f64();
-        Ok::<_, Unassembled>(JsonValue::Float(Float::from(seconds)))
-    };
-    let settings = [
-        "maxRetries",
-        "retryDeadlocks",
-        "retryExclusionConflicts",
-        "retryOptimisticConflicts",
-        "retryTemporalConflicts",
-    ]
-    .into_iter()
-    .map(|name| Ok((name, literal(stated(name)?)?)))
-    .collect::<Result<Vec<_>, Unassembled>>()?;
-    let backoff = object([
-        ("baseDelay", seconds("baseDelayNs")?),
-        ("maxDelay", seconds("maxDelayNs")?),
-    ]);
-    Ok(object(settings.into_iter().chain([("backoff", backoff)])))
+fn retry(policy: &RetryPolicy) -> JsonValue {
+    let seconds = |delay: Duration| JsonValue::Float(Float::from(delay.as_secs_f64()));
+    let backoff = policy.backoff();
+    object([
+        ("maxRetries", count(policy.max_retries())),
+        ("retryDeadlocks", JsonValue::Bool(policy.retry_deadlocks())),
+        (
+            "retryExclusionConflicts",
+            JsonValue::Bool(policy.retry_exclusion_conflicts()),
+        ),
+        (
+            "retryOptimisticConflicts",
+            JsonValue::Bool(policy.retry_optimistic_conflicts()),
+        ),
+        (
+            "retryTemporalConflicts",
+            JsonValue::Bool(policy.retry_temporal_conflicts()),
+        ),
+        (
+            "backoff",
+            object([
+                ("baseDelay", seconds(backoff.base_delay())),
+                ("maxDelay", seconds(backoff.max_delay())),
+            ]),
+        ),
+    ])
 }
 
 #[cfg(test)]

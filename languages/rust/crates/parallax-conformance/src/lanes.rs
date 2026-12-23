@@ -678,8 +678,8 @@ fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
     }
 }
 
-fn count(calls: usize) -> JsonValue {
-    JsonValue::Integer(Integer::from(i64::try_from(calls).unwrap_or(i64::MAX)))
+fn count(counted: impl TryInto<i64>) -> JsonValue {
+    JsonValue::Integer(Integer::from(counted.try_into().unwrap_or(i64::MAX)))
 }
 
 #[expect(

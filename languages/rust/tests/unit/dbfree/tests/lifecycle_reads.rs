@@ -14,8 +14,9 @@ use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
     AcquisitionError, AcquisitionReason, AttemptPhase, Category, CellError, CleanupCode,
     CleanupOccasion, DatabaseCallKind, DatabaseError, Dialect, Error, ErrorKind, FlushTrigger,
-    NativeFailure, NeutralType, PortError, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport,
-    RootExecution, RootExecutionKind, Runtime, StandaloneRead, Statement,
+    NativeFailure, NeutralType, PortError, ReadPolicy, ReadPurpose, ReleaseDisposition,
+    ReleaseOutcome, ResourceReport, RootExecution, RootExecutionKind, Runtime, StandaloneRead,
+    Statement,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, ScriptedPort, run, run_woken};
@@ -142,16 +143,19 @@ fn each_event_of_a_read_carries_what_it_states() {
     };
     assert_eq!(statements(&events[3..4]), statements(&events[4..5]));
     assert_eq!(statements(&events[5..7]), statements(&events[7..9]));
-    let finished = ["sharedTimingId", "returnedRows"];
-    assert_eq!(fields(&events[4..5], &finished), [["3", "2"]]);
-    assert_eq!(fields(&events[7..9], &finished), [["4", "1"], ["4", "0"]]);
-    let duration = ["durationNs"];
     assert_eq!(
-        fields(&events[7..8], &duration),
-        fields(&events[8..9], &duration)
+        [4, 7, 8].map(|call| {
+            let counted = |name| events[call].count(name);
+            ["sharedTimingId", "returnedRows"].map(counted)
+        }),
+        [[Some(3), Some(2)], [Some(4), Some(1)], [Some(4), Some(0)]]
     );
-    assert_eq!(events[10].field("cleanup"), Some("returned"));
-    assert!(events[10].nanos("holdDurationNs") >= events[10].nanos("durationNs"));
+    assert_eq!(events[7].fields["duration"], events[8].fields["duration"]);
+    assert_eq!(
+        events[10].cleanup(),
+        Some((ReleaseDisposition::Returned, &[][..]))
+    );
+    assert!(events[10].duration("holdDuration") >= events[10].duration("duration"));
 }
 
 #[test]
@@ -294,7 +298,10 @@ fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once()
         let failed = event(&events, "acquisitionFinished");
         assert_eq!(failed.field("reason"), Some(reason));
         assert_eq!(failed.field("route"), Some("writer"));
-        assert_eq!(failed.field("cleanup"), Some("invalidated inspect/suspect"));
+        assert_eq!(
+            failed.cleanup(),
+            Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
+        );
         assert_eq!(recorder.resource_reports(), []);
     }
 }
@@ -324,8 +331,8 @@ fn an_observed_read_waits_for_its_release_before_it_publishes() {
     assert!(published);
     let events = recorder.events();
     assert_eq!(
-        event(&events, "releaseFinished").field("cleanup"),
-        Some("invalidated inspect/suspect")
+        event(&events, "releaseFinished").cleanup(),
+        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
     );
     assert_eq!(
         events.last().unwrap().to_string(),
@@ -383,8 +390,8 @@ fn a_read_dropped_while_its_statements_run_finishes_each_activity() {
         assert_eq!(abandoned.field("code"), Some("read-abandoned"));
     }
     assert_eq!(
-        event(&events, "releaseFinished").field("cleanup"),
-        Some("returned")
+        event(&events, "releaseFinished").cleanup(),
+        Some((ReleaseDisposition::Returned, &[][..]))
     );
 }
 
@@ -406,10 +413,7 @@ fn a_read_dropped_while_it_acquires_finishes_the_acquisition_and_releases_nothin
     let failed = event(&events, "acquisitionFinished");
     assert_eq!(failed.field("reason"), Some("preparation-failed"));
     assert_eq!(failed.field("code"), Some("read-abandoned"));
-    assert_eq!(
-        (failed.field("route"), failed.field("cleanup")),
-        (None, None)
-    );
+    assert_eq!((failed.field("route"), failed.cleanup()), (None, None));
 }
 
 #[test]
@@ -422,8 +426,11 @@ fn a_read_dropped_while_its_release_runs_reports_it_not_awaited_and_its_problem_
     assert_eq!(transcript[7], "readFinished 1 failed");
     let events = recorder.events();
     assert_eq!(
-        events[6].field("cleanup"),
-        Some("release-unconfirmed inspect/not-awaited")
+        events[6].cleanup(),
+        Some((
+            ReleaseDisposition::Unconfirmed,
+            &[CleanupCode::NotAwaited][..]
+        ))
     );
     assert_eq!(events[7].field("code"), Some("read-abandoned"));
     assert_eq!(recorder.resource_reports(), []);
@@ -461,8 +468,8 @@ fn a_dropped_read_s_release_that_settled_reports_its_outcome() {
     }
     let events = recorder.events();
     assert_eq!(
-        event(&events, "releaseFinished").field("cleanup"),
-        Some("invalidated inspect/suspect")
+        event(&events, "releaseFinished").cleanup(),
+        Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
     );
     assert_eq!(recorder.resource_reports(), []);
 }

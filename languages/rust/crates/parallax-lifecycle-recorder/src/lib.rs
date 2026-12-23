@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, DatabaseCallFinished,
-    DatabaseCallOutcome, DatabaseFailureDiagnostic, Edition, EntityIdentity, ExecutionEvent,
-    ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError, LifecycleHandler,
-    LifecycleProvider, ReadOutcome, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution,
-    RouteSelection, Statement, StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome,
-    TransactionInvocationOutcome, TransactionInvocationStarted,
+    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, CleanupCode,
+    CleanupIssue, DatabaseCallFinished, DatabaseCallOutcome, DatabaseFailureDiagnostic, Edition,
+    EntityIdentity, ExecutionEvent, ExecutionId, FailureDiagnostic, FlushOutcome, HandlerError,
+    LifecycleHandler, LifecycleProvider, ReadOutcome, ReadPurpose, ReleaseDisposition,
+    ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RouteSelection, Statement,
+    StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
+    TransactionInvocationStarted,
 };
 
 /// A provider that accepts every root and records each event, handler failure
@@ -86,8 +87,8 @@ impl LifecycleProvider for LifecycleRecorder {
 }
 
 /// One event, detached from what it borrowed: its transition, where it stands
-/// in its root, the statement of a Database Call, and what else it carried as
-/// text by name, each value of core's vocabularies in core's spelling.
+/// in its root, the statement of a Database Call, and what else it carried by
+/// name.
 ///
 /// It displays as `acquisitionStarted 2<1`: its transition, its activity and
 /// that one's parent, then its outcome where it has one, and the activity
@@ -100,7 +101,21 @@ pub struct RecordedEvent {
     pub activity_id: u64,
     pub parent_activity_id: Option<u64>,
     pub statement: Option<Statement>,
-    pub fields: BTreeMap<&'static str, String>,
+    pub fields: BTreeMap<&'static str, FieldValue>,
+}
+
+/// What an event carried under one name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldValue {
+    /// A text, or a value of one of core's vocabularies in core's spelling.
+    Text(String),
+    /// An amount, or the ID of an activity or of a shared timing.
+    Count(u64),
+    Flag(bool),
+    Duration(Duration),
+    RetryPolicy(RetryPolicy),
+    /// How a release ended, and each condition it met, in the order met.
+    Cleanup(ReleaseDisposition, Vec<CleanupCode>),
 }
 
 impl fmt::Display for RecordedEvent {
@@ -112,14 +127,15 @@ impl fmt::Display for RecordedEvent {
         if let Some(outcome) = self.field("outcome") {
             write!(formatter, " {outcome}")?;
         }
-        match self.field("causeActivityId") {
+        match self.count("causeActivityId") {
             Some(cause) => write!(formatter, " caused by {cause}"),
             None => Ok(()),
         }
     }
 }
 
-type Fields = Vec<(&'static str, String)>;
+type Field = (&'static str, FieldValue);
+type Fields = Vec<Field>;
 
 impl RecordedEvent {
     #[must_use]
@@ -136,15 +152,49 @@ impl RecordedEvent {
         }
     }
 
+    /// The text of the field `name`, where it is one.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&str> {
-        self.fields.get(name).map(String::as_str)
+        match self.fields.get(name)? {
+            FieldValue::Text(text) => Some(text),
+            _ => None,
+        }
     }
 
-    /// The nanoseconds the field `name` counts.
+    /// The count of the field `name`, where it is one.
     #[must_use]
-    pub fn nanos(&self, name: &str) -> Option<u128> {
-        self.field(name).and_then(|text| text.parse().ok())
+    pub fn count(&self, name: &str) -> Option<u64> {
+        match self.fields.get(name)? {
+            FieldValue::Count(count) => Some(*count),
+            _ => None,
+        }
+    }
+
+    /// The flag of the field `name`, where it is one.
+    #[must_use]
+    pub fn flag(&self, name: &str) -> Option<bool> {
+        match self.fields.get(name)? {
+            FieldValue::Flag(flag) => Some(*flag),
+            _ => None,
+        }
+    }
+
+    /// The duration of the field `name`, where it is one.
+    #[must_use]
+    pub fn duration(&self, name: &str) -> Option<Duration> {
+        match self.fields.get(name)? {
+            FieldValue::Duration(duration) => Some(*duration),
+            _ => None,
+        }
+    }
+
+    /// How the release the event tells of ended, and each condition it met.
+    #[must_use]
+    pub fn cleanup(&self) -> Option<(ReleaseDisposition, &[CleanupCode])> {
+        match self.fields.get("cleanup")? {
+            FieldValue::Cleanup(disposition, issues) => Some((*disposition, issues)),
+            _ => None,
+        }
     }
 }
 
@@ -173,7 +223,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ),
         ExecutionEvent::FlushStarted(event) => (
             "flushStarted",
-            vec![("trigger", event.trigger().name().to_owned())],
+            vec![("trigger", text(event.trigger().name()))],
         ),
         ExecutionEvent::FlushFinished(event) => (
             "flushFinished",
@@ -185,8 +235,8 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ExecutionEvent::DatabaseCallStarted(event) => (
             "databaseCallStarted",
             vec![
-                ("target", event.target().to_string()),
-                ("kind", event.kind().name().to_owned()),
+                ("target", text(event.target().to_string())),
+                ("kind", text(event.kind().name())),
             ],
         ),
         ExecutionEvent::DatabaseCallFinished(event) => ("databaseCallFinished", answered(event)),
@@ -204,7 +254,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ),
         ExecutionEvent::TransactionAttemptStarted(event) => (
             "transactionAttemptStarted",
-            vec![("edition", event.edition().to_string())],
+            vec![("edition", text(event.edition().to_string()))],
         ),
         ExecutionEvent::TransactionAttemptFinished(event) => {
             ("transactionAttemptFinished", attempted(event.outcome()))
@@ -213,7 +263,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "streamStarted",
             with(
                 asked(event.target(), event.purpose(), event.edition()),
-                [("batchSize", event.batch_size().to_string())],
+                [("batchSize", FieldValue::Count(event.batch_size()))],
             ),
         ),
         ExecutionEvent::StreamFinished(event) => (
@@ -233,7 +283,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             },
         ),
         ExecutionEvent::AcquisitionStarted(event) => {
-            let policy = event.policy().map(|policy| policy.name().to_owned());
+            let policy = event.policy().map(|policy| text(policy.name()));
             (
                 "acquisitionStarted",
                 with([], policy.map(|policy| ("policy", policy))),
@@ -243,7 +293,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "acquisitionFinished",
             with(
                 acquired(event.outcome()),
-                [("durationNs", nanos(event.duration()))],
+                [("duration", FieldValue::Duration(event.duration()))],
             ),
         ),
         ExecutionEvent::ReleaseStarted(_) => ("releaseStarted", Vec::new()),
@@ -251,8 +301,8 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "releaseFinished",
             vec![
                 cleanup(event.cleanup()),
-                ("durationNs", nanos(event.duration())),
-                ("holdDurationNs", nanos(event.hold_duration())),
+                ("duration", FieldValue::Duration(event.duration())),
+                ("holdDuration", FieldValue::Duration(event.hold_duration())),
             ],
         ),
     }
@@ -261,39 +311,26 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
 /// What a read or a stream asks for, and the edition of one that is a root.
 fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&Edition>) -> Fields {
     let fields = [
-        ("target", target.to_string()),
-        ("purpose", purpose.name().to_owned()),
+        ("target", text(target.to_string())),
+        ("purpose", text(purpose.name())),
     ];
     with(
         fields,
-        edition.map(|edition| ("edition", edition.to_string())),
+        edition.map(|edition| ("edition", text(edition.to_string()))),
     )
 }
 
 fn invoked(invocation: &TransactionInvocationStarted) -> Fields {
     let preferred = invocation
         .concurrency()
-        .map(|preferred| ("concurrency", preferred.name().to_owned()));
-    let retry = invocation.retry_policy();
+        .map(|preferred| ("concurrency", text(preferred.name())));
     let fields = [
-        ("accessMode", invocation.access_mode().name().to_owned()),
-        ("isolation", invocation.isolation().name().to_owned()),
-        ("maxRetries", retry.max_retries().to_string()),
-        ("retryDeadlocks", retry.retry_deadlocks().to_string()),
+        ("accessMode", text(invocation.access_mode().name())),
+        ("isolation", text(invocation.isolation().name())),
         (
-            "retryOptimisticConflicts",
-            retry.retry_optimistic_conflicts().to_string(),
+            "retryPolicy",
+            FieldValue::RetryPolicy(invocation.retry_policy()),
         ),
-        (
-            "retryTemporalConflicts",
-            retry.retry_temporal_conflicts().to_string(),
-        ),
-        (
-            "retryExclusionConflicts",
-            retry.retry_exclusion_conflicts().to_string(),
-        ),
-        ("baseDelayNs", nanos(retry.backoff().base_delay())),
-        ("maxDelayNs", nanos(retry.backoff().max_delay())),
     ];
     with(fields, preferred)
 }
@@ -313,11 +350,14 @@ fn answered(call: &DatabaseCallFinished<'_>) -> Fields {
         DatabaseCallOutcome::NotExecuted => outcome("notExecuted"),
         DatabaseCallOutcome::Unconfirmed(failure) => call_failure("unconfirmed", failure),
     };
-    let shared = call.shared_timing_id().map(|id| id.to_string());
-    with(answer, [("durationNs", nanos(call.duration()))])
-        .into_iter()
-        .chain(shared.map(|id| ("sharedTimingId", id)))
-        .collect()
+    let shared = call.shared_timing_id().map(FieldValue::Count);
+    with(
+        answer,
+        [("duration", FieldValue::Duration(call.duration()))],
+    )
+    .into_iter()
+    .chain(shared.map(|id| ("sharedTimingId", id)))
+    .collect()
 }
 
 fn attempted(ended: TransactionAttemptOutcome<'_>) -> Fields {
@@ -325,9 +365,7 @@ fn attempted(ended: TransactionAttemptOutcome<'_>) -> Fields {
         TransactionAttemptOutcome::Committed => outcome("committed"),
         TransactionAttemptOutcome::RolledBack(failure) => attempt_failure("rolledBack", failure),
         TransactionAttemptOutcome::RollbackFailed { trigger, rollback } => {
-            let code = rollback
-                .code()
-                .map(|code| ("rollbackCode", code.to_owned()));
+            let code = rollback.code().map(|code| ("rollbackCode", text(code)));
             with(attempt_failure("rollbackFailed", trigger), code)
         }
         TransactionAttemptOutcome::BeginFailed(failure) => activity_failure("beginFailed", failure),
@@ -339,61 +377,54 @@ fn acquired(answer: AcquisitionOutcome<'_>) -> Fields {
         AcquisitionOutcome::Acquired(route) => with(outcome("acquired"), selection(route)),
         AcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
             .into_iter()
-            .chain([("reason", failure.reason().name().to_owned())])
+            .chain([("reason", text(failure.reason().name()))])
             .chain(failure.selection().into_iter().flat_map(selection))
             .chain(failure.cleanup().map(cleanup))
             .collect(),
     }
 }
 
-fn with(
-    fields: impl IntoIterator<Item = (&'static str, String)>,
-    more: impl IntoIterator<Item = (&'static str, String)>,
-) -> Fields {
+fn with(fields: impl IntoIterator<Item = Field>, more: impl IntoIterator<Item = Field>) -> Fields {
     fields.into_iter().chain(more).collect()
 }
 
-fn nanos(duration: Duration) -> String {
-    duration.as_nanos().to_string()
+fn text(text: impl Into<String>) -> FieldValue {
+    FieldValue::Text(text.into())
 }
 
 fn outcome(name: &str) -> Fields {
-    vec![("outcome", name.to_owned())]
+    vec![("outcome", text(name))]
 }
 
 fn selection(route: RouteSelection) -> Fields {
-    let fallback = route.fallback.map(|reason| reason.name().to_owned());
-    [("route", route.route.to_string())]
+    let fallback = route.fallback.map(|reason| text(reason.name()));
+    [("route", text(route.route.to_string()))]
         .into_iter()
         .chain(fallback.map(|reason| ("fallback", reason)))
         .collect()
 }
 
-/// How a release ended, then each condition it met as `phase/code`.
-fn cleanup(release: &ReleaseOutcome) -> (&'static str, String) {
-    let conditions = release
-        .issues()
-        .iter()
-        .map(|issue| format!(" {}/{}", issue.code().phase().name(), issue.code().name()));
-    let text = std::iter::once(release.disposition().name().to_owned())
-        .chain(conditions)
-        .collect();
-    ("cleanup", text)
+fn cleanup(release: &ReleaseOutcome) -> Field {
+    let issues = release.issues().iter().map(CleanupIssue::code).collect();
+    (
+        "cleanup",
+        FieldValue::Cleanup(release.disposition(), issues),
+    )
 }
 
 fn counted(name: &str, (rows, count): (&'static str, u64)) -> Fields {
-    with(outcome(name), [(rows, count.to_string())])
+    with(outcome(name), [(rows, FieldValue::Count(count))])
 }
 
 fn failed(outcome: &str, diagnostic: &FailureDiagnostic) -> Fields {
     [
-        ("outcome", outcome.to_owned()),
-        ("type", diagnostic.type_name().to_owned()),
-        ("message", diagnostic.message().to_owned()),
-        ("causeChain", diagnostic.cause_chain().to_owned()),
+        ("outcome", text(outcome)),
+        ("type", text(diagnostic.type_name())),
+        ("message", text(diagnostic.message())),
+        ("causeChain", text(diagnostic.cause_chain())),
     ]
     .into_iter()
-    .chain(diagnostic.code().map(|code| ("code", code.to_owned())))
+    .chain(diagnostic.code().map(|code| ("code", text(code))))
     .collect()
 }
 
@@ -402,13 +433,13 @@ fn call_failure(outcome: &str, failure: DatabaseFailureDiagnostic<'_>) -> Fields
     let code = failure.native_code();
     failed(outcome, failure.failure())
         .into_iter()
-        .chain(category.map(|category| ("category", category.to_owned())))
-        .chain(code.map(|code| ("nativeCode", code.to_owned())))
+        .chain(category.map(|category| ("category", text(category))))
+        .chain(code.map(|code| ("nativeCode", text(code))))
         .collect()
 }
 
 fn activity_failure(outcome: &str, failure: ActivityFailure<'_>) -> Fields {
-    let cause = failure.cause_activity_id().map(|id| id.to_string());
+    let cause = failure.cause_activity_id().map(FieldValue::Count);
     failed(outcome, failure.diagnostic())
         .into_iter()
         .chain(cause.map(|id| ("causeActivityId", id)))
@@ -419,8 +450,8 @@ fn attempt_failure(outcome: &str, failure: AttemptFailure<'_>) -> Fields {
     activity_failure(outcome, failure.failure())
         .into_iter()
         .chain([
-            ("phase", failure.phase().name().to_owned()),
-            ("retryEligible", failure.retry_eligible().to_string()),
+            ("phase", text(failure.phase().name())),
+            ("retryEligible", FieldValue::Flag(failure.retry_eligible())),
         ])
         .collect()
 }

@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use common::{
     AppError, Order, OrderFields, Reading, TestDatabase, Wallet, adapter, app_failure, binding,
@@ -16,7 +17,8 @@ use futures_util::StreamExt as _;
 use parallax::prelude::*;
 use parallax::{
     BoxError, Database, Error, ErrorKind, ExecutionEvent, LifecycleHandler, LifecycleProvider,
-    Node, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream, TxnContext, Wire,
+    Node, ReleaseDisposition, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream,
+    TxnContext, Wire,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use tokio::sync::Notify;
@@ -98,16 +100,19 @@ async fn typed_and_wire_reads_report_what_they_ran() {
         sql.starts_with("select") && sql.contains("px.wallet"),
         "{sql}"
     );
-    assert_eq!(events[4].field("returnedRows"), Some("1"));
-    assert_eq!(events[6].field("cleanup"), Some("returned"));
-    assert!(events[2].nanos("durationNs") > Some(0));
-    assert!(events[4].nanos("durationNs") > Some(0));
-    assert!(events[6].nanos("holdDurationNs") > events[4].nanos("durationNs"));
+    assert_eq!(events[4].count("returnedRows"), Some(1));
+    assert_eq!(
+        events[6].cleanup(),
+        Some((ReleaseDisposition::Returned, &[][..]))
+    );
+    assert!(events[2].duration("duration") > Some(Duration::ZERO));
+    assert!(events[4].duration("duration") > Some(Duration::ZERO));
+    assert!(events[6].duration("holdDuration") > events[4].duration("duration"));
 
     db.find(Wire::query("Wallet")).await.unwrap();
     let wire = &recorder.events()[8..];
     assert_eq!(wire[0].field("purpose"), Some("wire"));
-    assert_eq!(wire[4].field("returnedRows"), Some("2"));
+    assert_eq!(wire[4].count("returnedRows"), Some(2));
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::Read; 2]);
 }
@@ -527,7 +532,8 @@ async fn a_transaction_reports_its_reads_and_flushes_beside_each_other() {
     };
     assert_eq!(named("purpose"), ["typed", "wire", "typed"]);
     assert_eq!(named("trigger"), ["read-dependency", "pre-commit"]);
-    assert_eq!(named("cleanup"), ["returned"]);
+    let released: Vec<_> = events.iter().filter_map(RecordedEvent::cleanup).collect();
+    assert_eq!(released, [(ReleaseDisposition::Returned, &[][..])]);
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::TransactionInvocation]);
 }
@@ -618,9 +624,10 @@ async fn typed_and_wire_streams_open_at_their_first_poll_and_report_each_page() 
     assert_eq!(transcript[17..], ["streamFinished 1 exhausted"]);
     let started = &recorder.events()[0];
     assert_eq!(
-        ["target", "purpose", "batchSize"].map(|name| started.field(name)),
-        [Some("Wallet"), Some("typed"), Some("1")]
+        ["target", "purpose"].map(|name| started.field(name)),
+        [Some("Wallet"), Some("typed")]
     );
+    assert_eq!(started.count("batchSize"), Some(1));
     assert_eq!(
         started.field("edition"),
         wallets.edition().map(ToString::to_string).as_deref()
@@ -630,10 +637,8 @@ async fn typed_and_wire_streams_open_at_their_first_poll_and_report_each_page() 
 
     drained(&mut db.stream(Wire::query("Wallet"))).await;
     let wire = &recorder.events()[18];
-    assert_eq!(
-        ["purpose", "batchSize"].map(|name| wire.field(name)),
-        [Some("wire"), Some("1024")]
-    );
+    assert_eq!(wire.field("purpose"), Some("wire"));
+    assert_eq!(wire.count("batchSize"), Some(1024));
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::Stream; 2]);
 }
@@ -697,9 +702,9 @@ async fn a_page_reports_a_statement_for_its_roots_and_one_for_what_they_include(
     assert_eq!(events[2].field("policy"), Some("writer-only"));
     let returned: Vec<_> = events
         .iter()
-        .filter_map(|event| event.field("returnedRows"))
+        .filter_map(|event| event.count("returnedRows"))
         .collect();
-    assert_eq!(returned, ["4", "4", "1", "0"]);
+    assert_eq!(returned, [4, 4, 1, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -775,9 +780,10 @@ async fn each_page_of_a_transaction_s_stream_follows_a_flush_beside_the_stream()
     );
     let started = &recorder.events()[12];
     assert_eq!(
-        ["target", "purpose", "batchSize", "edition"].map(|name| started.field(name)),
-        [Some("Wallet"), Some("typed"), Some("1"), None]
+        ["target", "purpose", "edition"].map(|name| started.field(name)),
+        [Some("Wallet"), Some("typed"), None]
     );
+    assert_eq!(started.count("batchSize"), Some(1));
     assert_eq!(recorder.roots().len(), 1);
 }
 
