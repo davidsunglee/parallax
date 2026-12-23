@@ -4482,6 +4482,7 @@ pub fn parallax_core::StandaloneRead<X>::begin(&alloc::rcs::arc::Arc<parallax_co
 pub async fn parallax_core::StandaloneRead<X>::page(&self, &parallax_core::ReadPlan) -> core::result::Result<(parallax_core::FetchedGraph, parallax_core::Origin), parallax_core::Error>
 pub async fn parallax_core::StandaloneRead<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::StandaloneRead<X>::root(&self) -> parallax_core::RootId
+pub fn parallax_core::StandaloneRead<X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::Runtime<X>>
 impl<X> core::marker::Forget for parallax_core::StandaloneRead<X>
 impl<X> !core::marker::Freeze for parallax_core::StandaloneRead<X>
 impl<X> core::marker::Move for parallax_core::StandaloneRead<X>

@@ -48,6 +48,12 @@ impl<X> StandaloneRead<X> {
         self.runtime.id()
     }
 
+    /// The runtime the read runs on.
+    #[must_use]
+    pub fn runtime(&self) -> &Arc<Runtime<X>> {
+        &self.runtime
+    }
+
     /// The selection the read adopted, with its statements.
     #[must_use]
     pub fn adopted_selection(&self) -> &Arc<AdoptedSelection<X>> {
@@ -60,14 +66,16 @@ impl<X> StandaloneRead<X> {
     ///
     /// # Errors
     ///
-    /// When a lifecycle provider refuses the root, no connection could be
-    /// acquired, or a statement fails, and as `publish` does.
+    /// As [`Runtime::refuse_reentry`], when a lifecycle provider refuses the
+    /// root, no connection could be acquired, or a statement fails, and as
+    /// `publish` does.
     pub async fn read<T>(
         &self,
         plan: &ReadPlan,
         purpose: ReadPurpose,
         publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.runtime.refuse_reentry()?;
         let target = plan.includes().entity(0);
         let read = self.runtime.lifecycle.open_read(
             self.adopted.model().entity_by_id(target).identity(),

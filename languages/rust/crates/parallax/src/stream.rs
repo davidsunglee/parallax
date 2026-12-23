@@ -4,10 +4,11 @@
 use std::fmt;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use parallax_core::{
-    Edition, Error, ErrorKind, InvalidRoot, ModelSelection, ReadPlan, StreamAfterPage,
+    Edition, Error, ErrorKind, InvalidRoot, ModelSelection, ReadPlan, Runtime, StreamAfterPage,
 };
 
 use crate::checked::{CheckedIter, CheckedSnapshot};
@@ -29,6 +30,13 @@ pub enum StreamReadSource<'r> {
 }
 
 impl<'r> StreamReadSource<'r> {
+    fn refuse_reentry(&self) -> Result<(), Error> {
+        match self {
+            Self::Scope(scope) => scope.refuse_reentry(),
+            Self::Borrowed(reader) => reader.refuse_reentry(),
+        }
+    }
+
     fn begin_read(self) -> Result<ReadOperation<'r>, Error> {
         match self {
             Self::Scope(scope) => scope.standalone_read().map(ReadOperation::Standalone),
@@ -100,11 +108,35 @@ enum State<'r, R: Representation> {
         after_page: Box<StreamAfterPage<ReadPlan>>,
         operation: ReadOperation<'r>,
     },
-    /// A page being read.
-    Fetching(PendingPage<'r, R>),
+    /// A page being read on `runtime`.
+    Fetching {
+        page: PendingPage<'r, R>,
+        runtime: Arc<Runtime<StructIndex>>,
+    },
     /// A `try_next()` was dropped while its page was read.
     Abandoned,
     Ended,
+}
+
+impl<'r, R: Representation> State<'r, R> {
+    /// The page `plan` reads as `operation`, being read.
+    fn fetching(operation: ReadOperation<'r>, plan: ReadPlan) -> Self {
+        Self::Fetching {
+            runtime: Arc::clone(operation.runtime()),
+            page: page(operation, plan),
+        }
+    }
+
+    /// Refuses a call inside a lifecycle callback of the Database the stream
+    /// may still read.
+    fn refuse_reentry(&self) -> Result<(), Error> {
+        match self {
+            Self::Unread { source, .. } => source.refuse_reentry(),
+            Self::Ready { operation, .. } => operation.runtime().refuse_reentry(),
+            Self::Fetching { runtime, .. } => runtime.refuse_reentry(),
+            Self::Abandoned | Self::Ended => Ok(()),
+        }
+    }
 }
 
 /// What a stream's poll answers: the next root, invalid or not, `None` once
@@ -161,10 +193,13 @@ impl<'r, R: Representation> SnapshotStream<'r, R> {
     /// `snapshot-stream-continuation-order-not-total` where two roots stand
     /// at one Continuation Order coordinate, after every root before them.
     /// An [`ErrorKind::Usage`] error coded `stream-abandoned` from the call
-    /// after one that was dropped while it read a page. Each is reported
-    /// once, and every call after it answers `None`. Each reports the
-    /// stream's edition where the stream adopted a selection.
+    /// after one that was dropped while it read a page, and one coded
+    /// `lifecycle-reentered` from a call inside a lifecycle callback of the
+    /// stream's own Database. Each is reported once, and every call after it
+    /// answers `None`. Each reports the stream's edition where the stream
+    /// adopted a selection.
     pub async fn try_next(&mut self) -> Result<Option<Node<R>>, Error> {
+        self.0.refuse_reentry()?;
         let armed = Armed(&mut self.0);
         poll_fn(|context| refusing(armed.0, context)).await
     }
@@ -203,12 +238,27 @@ impl<R: Representation> CheckedSnapshotStream<'_, R> {
     /// As [`SnapshotStream::try_next`], but for an invalid root, which ends
     /// nothing.
     pub async fn try_next(&mut self) -> Result<Option<Result<Node<R>, InvalidRoot>>, Error> {
+        self.0.refuse_reentry()?;
         let armed = Armed(&mut self.0);
         poll_fn(|context| armed.0.next_root(context)).await
     }
 }
 
 impl<R: Representation> PagedRoots<'_, R> {
+    /// Refuses a call inside a lifecycle callback of the stream's own
+    /// Database, which ends the stream as any other failure does.
+    fn refuse_reentry(&mut self) -> Result<(), Error> {
+        self.state.refuse_reentry().map_err(|refusal| {
+            self.state = State::Ended;
+            self.stamped(refusal)
+        })
+    }
+
+    /// `failure` reporting the stream's edition, where it adopted one.
+    fn stamped(&self, failure: Error) -> Error {
+        self.edition.iter().fold(failure, Error::with_edition)
+    }
+
     /// Hands out the next root, reading pages until one holds a root or the
     /// stream ends. The first page's operation reads every page. A failure
     /// reports the stream's edition.
@@ -222,7 +272,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                     let plan = operation.plan(|selection| {
                         unplanned(selection).and_then(|plan| plan.streamed(size))
                     })?;
-                    self.state = State::Fetching(page(operation, plan));
+                    self.state = State::fetching(operation, plan);
                 }
                 State::Ready {
                     mut roots,
@@ -240,7 +290,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                     drop(roots);
                     match *after_page {
                         StreamAfterPage::Continues(plan) => {
-                            self.state = State::Fetching(page(operation, plan));
+                            self.state = State::fetching(operation, plan);
                         }
                         StreamAfterPage::Exhausted => return Poll::Ready(Ok(None)),
                         StreamAfterPage::Fails(failure) => {
@@ -248,9 +298,9 @@ impl<R: Representation> PagedRoots<'_, R> {
                         }
                     }
                 }
-                State::Fetching(mut page) => {
+                State::Fetching { mut page, runtime } => {
                     let Poll::Ready((read, operation)) = page.as_mut().poll(context) else {
-                        self.state = State::Fetching(page);
+                        self.state = State::Fetching { page, runtime };
                         return Poll::Pending;
                     };
                     let (roots, after_page) = read?;
@@ -267,10 +317,7 @@ impl<R: Representation> PagedRoots<'_, R> {
                         "a try_next() of this stream was dropped while it read a page, so the \
                          stream ended before its last root",
                     );
-                    return Poll::Ready(Err(self
-                        .edition
-                        .iter()
-                        .fold(abandoned, Error::with_edition)));
+                    return Poll::Ready(Err(self.stamped(abandoned)));
                 }
                 State::Ended => return Poll::Ready(Ok(None)),
             }
@@ -285,7 +332,7 @@ impl<R: Representation> PagedRoots<'_, R> {
         let state = match &self.state {
             State::Unread { .. } => "unread",
             State::Ready { .. } => "ready",
-            State::Fetching(_) => "reading",
+            State::Fetching { .. } => "reading",
             State::Abandoned => "abandoned",
             State::Ended => "ended",
         };
@@ -305,7 +352,7 @@ struct Armed<'s, 'r, R: Representation>(&'s mut PagedRoots<'r, R>);
 
 impl<R: Representation> Drop for Armed<'_, '_, R> {
     fn drop(&mut self) {
-        if matches!(self.0.state, State::Fetching(_)) {
+        if matches!(self.0.state, State::Fetching { .. }) {
             self.0.state = State::Abandoned;
         }
     }
@@ -317,7 +364,9 @@ impl<R: Representation> futures_core::Stream for SnapshotStream<'_, R> {
     type Item = Result<Node<R>, Error>;
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        refusing(&mut self.get_mut().0, context).map(Result::transpose)
+        let paged = &mut self.get_mut().0;
+        paged.refuse_reentry()?;
+        refusing(paged, context).map(Result::transpose)
     }
 }
 
@@ -338,7 +387,9 @@ impl<R: Representation> futures_core::Stream for CheckedSnapshotStream<'_, R> {
     type Item = Result<Result<Node<R>, InvalidRoot>, Error>;
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.get_mut().0.next_root(context).map(Result::transpose)
+        let paged = &mut self.get_mut().0;
+        paged.refuse_reentry()?;
+        paged.next_root(context).map(Result::transpose)
     }
 }
 

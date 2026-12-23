@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use parallax_core::{
     AttributeDeclaration, Binding, Cardinality, Dialect, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityReference, Error, IncludePath, LifecycleProvider, Location,
+    EntityIdentity, EntityReference, Error, IncludePath, KeySequence, LifecycleProvider, Location,
     ModelSelection, NeutralType, ObjectQuery, Path, Predicate, PrimaryKeyGeneration, ReadPlan,
     ReadPolicy, ReadPurpose, RelationshipDeclaration, Runtime, ServingModel, StandaloneRead,
     Timestamp, Value, form_model,
@@ -15,10 +15,12 @@ use parallax_core::{
 
 use crate::scripted_port::{Answer, ScriptedPort, ScriptedRows, run};
 
-const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
+pub const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
+pub const TICKET: EntityIdentity = EntityIdentity::new(Some("sales"), "Ticket");
 
-/// Orders holding items and notes, each of which is an item.
+/// Orders holding items and notes, each of which is an item, and tickets,
+/// whose keys a sequence allocates.
 fn model() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -45,6 +47,18 @@ fn model() -> DomainModel {
             .attributes([
                 key(),
                 AttributeDeclaration::new("orderId", NeutralType::Int64, None),
+            ]),
+        EntityDeclaration::new(TICKET)
+            .table(Some("ticket"))
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None).primary_key(Some(
+                    PrimaryKeyGeneration::KeySequence(KeySequence::new(
+                        "ticket_ids",
+                        None,
+                        None,
+                        None,
+                    )),
+                )),
             ]),
     ])
     .unwrap()

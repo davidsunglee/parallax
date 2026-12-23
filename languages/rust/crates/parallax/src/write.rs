@@ -22,6 +22,7 @@ use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
 use crate::key_generation::Sequenced;
 use crate::read::FieldWriter;
+use crate::read::sealed::ReadSource;
 use crate::snapshot::{Node, Representation, TypedObject, Wire, WireObject};
 use crate::typed_model::StructIndex;
 
@@ -1022,11 +1023,15 @@ impl<'t, R: Representation> IntoFuture for Terminate<'t, R> {
     }
 }
 
-/// The request `write` runs on `context`'s attempt, its failure reporting
-/// the attempt's edition.
+/// The request `write` runs on `context`'s attempt, refused inside a
+/// lifecycle callback of the same Database before `write` is polled, and its
+/// failure reporting the attempt's edition.
 fn stamped<'t, T>(
     context: &'t TxnContext,
     write: impl Future<Output = Result<T, Error>> + Send + 't,
 ) -> Pending<'t, T> {
-    Box::pin(async move { write.await.map_err(|failure| context.stamped(failure)) })
+    Box::pin(async move {
+        context.refuse_reentry()?;
+        write.await.map_err(|failure| context.stamped(failure))
+    })
 }

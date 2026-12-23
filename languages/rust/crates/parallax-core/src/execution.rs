@@ -301,9 +301,10 @@ impl<X> Runtime<X> {
     /// one, and otherwise the failure that ended the attempt, a failure to
     /// acquire a connection or begin included, reporting the edition the
     /// attempt adopted. A spent bound's failure of Parallax's own notes how
-    /// many attempts ran. Before any attempt, a [`ErrorKind::Usage`] error
-    /// coded `reader-isolation-unsupported` where `read_policy` requests a
-    /// reader that begins no read-only transaction at the options' isolation.
+    /// many attempts ran. Before any attempt, as [`Runtime::refuse_reentry`],
+    /// and then a [`ErrorKind::Usage`] error coded
+    /// `reader-isolation-unsupported` where `read_policy` requests a reader
+    /// that begins no read-only transaction at the options' isolation.
     pub async fn run_txn<T, E: TransactionError, B>(
         &self,
         authority: &ExecutionAuthority,
@@ -315,6 +316,7 @@ impl<X> Runtime<X> {
     where
         B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
+        self.refuse_reentry()?;
         let policy =
             self.declared_routes()
                 .transaction_policy(access, read_policy, options.isolation())?;

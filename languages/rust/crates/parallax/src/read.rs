@@ -2,12 +2,14 @@
 
 use std::future::IntoFuture;
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use parallax_core::{
     AdoptedSelection, AuthoredPayload, Comparison, ConversionError, Edition, EntityMetadata,
     EntityRow, Error, ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath,
-    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead,
-    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, Value,
+    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, Runtime, ScalarInput,
+    StandaloneRead, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections,
+    Timestamp, Value,
 };
 
 use crate::Pending;
@@ -803,6 +805,10 @@ pub(crate) mod sealed {
 
     /// What a read begins on: a scope, or a transaction's context.
     pub trait ReadSource: Sync {
+        /// Refuses an operation inside a lifecycle callback of the same
+        /// Database, reporting a transaction's edition.
+        fn refuse_reentry(&self) -> Result<(), parallax_core::Error>;
+
         /// Begins one read operation: a scope's adopts the selection its
         /// root serves now, and a transaction's takes its attempt's. It is
         /// refused inside a lifecycle callback of the same Database.
@@ -822,6 +828,13 @@ pub enum ReadOperation<'r> {
 }
 
 impl ReadOperation<'_> {
+    pub(crate) fn runtime(&self) -> &Arc<Runtime<StructIndex>> {
+        match self {
+            Self::Standalone(read) => read.runtime(),
+            Self::Transaction(txn) => txn.runtime(),
+        }
+    }
+
     fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
         match self {
             Self::Standalone(read) => read.adopted_selection(),

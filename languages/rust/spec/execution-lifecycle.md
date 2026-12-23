@@ -103,6 +103,9 @@ included. An application decides where such text may go.
   callbacks is refused with the kind `Usage` and the code `lifecycle-reentered`,
   ahead of `transaction-nested`. Another `Database` is usable there, and so is a
   task the callback spawns.
+- A transaction refuses each of its reads and writes there too, and is left as
+  it stood. A stream refuses a `try_next()` first polled there and every poll
+  through `futures_core::Stream`, and ends, whatever it had already read.
 
 ## Resource reports
 
