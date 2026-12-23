@@ -2,8 +2,8 @@ use std::future::Future;
 use std::mem;
 
 use crate::error::Error;
-use crate::execution_lifecycle::{ConnectionHold, ReleaseActivity};
-use crate::port::{PortConnection, TransactionEnd};
+use crate::execution_lifecycle::{AcquisitionActivity, ConnectionHold, ReleaseActivity};
+use crate::port::{PortConnection, RoutedConnection, TransactionEnd};
 
 /// A connection the engine leased for one use, and its hold. Dropping it
 /// releases it.
@@ -31,11 +31,14 @@ impl Drop for HeldConnection {
 }
 
 impl LeasedConnection {
-    pub(super) fn new(connection: Box<dyn PortConnection>, hold: ConnectionHold) -> Self {
-        Self {
-            connection: HeldConnection(Some(connection)),
-            hold,
-        }
+    /// The lease of `routed`, which `acquisition` was granted.
+    pub(super) fn granted(mut acquisition: AcquisitionActivity, routed: RoutedConnection) -> Self {
+        let leased = Self {
+            connection: HeldConnection(Some(routed.connection)),
+            hold: acquisition.hold(),
+        };
+        acquisition.acquired(routed.selection);
+        leased
     }
 
     pub(super) fn connection(&self) -> &dyn PortConnection {
@@ -58,13 +61,19 @@ impl LeasedConnection {
     /// Ends the open transaction as `end` asks and releases the connection,
     /// which starts now and completes whether or not the future is polled.
     /// The future answers how the transaction ended, without waiting on the
-    /// release.
+    /// release. A connection whose future is dropped is still given back, and
+    /// its release is then told as one not awaited.
     pub(super) fn finish(
         mut self,
         end: TransactionEnd,
-    ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
+    ) -> impl Future<Output = (Result<(), Error>, ReleaseActivity)> + Send + 'static {
+        let hold = mem::replace(&mut self.hold, ConnectionHold::unobserved());
         let finishing = self.connection.take().finish(end);
-        async move { finishing.await.result.map_err(Error::from) }
+        async move {
+            let ended = finishing.await;
+            let release = hold.release(|| ended.release);
+            (ended.result.map_err(Error::from), release)
+        }
     }
 }
 

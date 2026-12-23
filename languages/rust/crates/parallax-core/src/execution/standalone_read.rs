@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{AdoptedSelection, OperationRouting, Runtime};
+use super::{AdoptedSelection, OperationRouting, ReadConnection, Runtime};
 use crate::error::Error;
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{ReadActivity, ReadPurpose};
@@ -82,12 +82,8 @@ impl<X> StandaloneRead<X> {
             purpose,
             self.adopted.edition(),
         )?;
-        let published = self
-            .fetch(&read, plan)
+        self.run(read, plan, |fetched| publish(fetched, Origin::Standalone))
             .await
-            .and_then(|fetched| publish(fetched, Origin::Standalone));
-        read.finished(&published);
-        published
     }
 
     /// Runs `plan`, a page of a stream, on a connection leased for it, whose
@@ -99,24 +95,21 @@ impl<X> StandaloneRead<X> {
     /// acquired or a statement fails.
     pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
         self.runtime.refuse_reentry()?;
-        let fetched = self.fetch(&ReadActivity::unobserved(), plan).await?;
-        Ok((fetched, Origin::Standalone))
+        self.run(ReadActivity::unobserved(), plan, |fetched| {
+            Ok((fetched, Origin::Standalone))
+        })
+        .await
     }
 
-    /// What `plan` fetches as `read`, on a connection released by then.
-    async fn fetch(&self, read: &ReadActivity, plan: &ReadPlan) -> Result<FetchedGraph, Error> {
-        let leased = self.routing.acquire(read.connection_owner(), None).await?;
-        let fetched = self
-            .runtime
-            .read(
-                read.call_parent(),
-                leased.connection(),
-                plan,
-                None,
-                &self.adopted,
-            )
-            .await;
-        leased.release().await;
-        fetched
+    async fn run<T>(
+        &self,
+        read: ReadActivity,
+        plan: &ReadPlan,
+        publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let connection = ReadConnection::Leased(&self.routing);
+        self.runtime
+            .run_read(read, connection, plan, None, &self.adopted, publish)
+            .await
     }
 }

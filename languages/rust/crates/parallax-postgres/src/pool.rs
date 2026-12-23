@@ -17,7 +17,7 @@ use parallax_core::{
     Credentials, DatabaseError, EndedTransaction, EndingFuture, IsolationLevel, LruCache,
     NativeFailure, OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture,
     ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet, RouteFailure, Statement,
-    TransactionEnd, TxnMode,
+    TransactionEnd, TxnMode, TxnOpening,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
@@ -386,7 +386,7 @@ impl Pool {
         deadline: Instant,
         proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
-        transaction: Option<TxnMode>,
+        transaction: Option<TxnOpening<'_>>,
     ) -> Result<PostgresConnection, RouteFailure> {
         let mut connection = self.acquire_until(deadline).await?;
         let set_up = connection.set_up(deadline, proof, set_role, transaction);
@@ -1031,7 +1031,7 @@ impl PostgresConnection {
         deadline: Instant,
         proof: Option<ReaderProof<'_>>,
         set_role: Option<&str>,
-        transaction: Option<TxnMode>,
+        transaction: Option<TxnOpening<'_>>,
     ) -> Result<(), RouteFailure> {
         let proof = proof.map(ReaderProof::owed).transpose()?.flatten();
         if let Some(proof) = proof {
@@ -1044,9 +1044,10 @@ impl PostgresConnection {
             let taken = self.set_role(set_role).await;
             taken.map_err(|error| failed_command(error, proof.is_none()))?;
         }
-        if let Some(mode) = transaction {
+        if let Some(opening) = transaction {
             let first = proof.is_none() && set_role.is_none();
-            let opened = self.begin(mode).await;
+            (opening.checked_out)();
+            let opened = self.begin(opening.mode).await;
             opened.map_err(|error| failed_command(error, first))?;
         }
         Ok(self.checkout().pool.admission(deadline)?)

@@ -60,6 +60,13 @@ fn at_once<T>(operation: impl Future<Output = T>) -> T {
     }
 }
 
+const BEGUN: [&str; 4] = [
+    "transactionInvocationStarted 1",
+    "transactionAttemptStarted 2<1",
+    "acquisitionStarted 3<2",
+    "acquisitionFinished 3<2 acquired",
+];
+
 /// A provider each of whose handlers does what it holds on its first event.
 struct OnStart<F>(F);
 
@@ -228,7 +235,8 @@ async fn a_handler_may_begin_nothing_on_the_database_it_observes() {
     db.transact(async |_| Ok::<_, AppError>(db.find(Wallet::all()).await?.len()))
         .await
         .unwrap();
-    assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 4]);
+    // By the handler of the transaction, and by that of the read.
+    assert_eq!(*codes.lock().unwrap(), ["lifecycle-reentered"; 8]);
 }
 
 /// An operation begun outside a callback, for a handler to go on with.
@@ -428,4 +436,117 @@ async fn a_handler_s_task_reads_the_database_it_observes() {
     assert!(slot.set(db.clone()).is_ok());
     db.find(Wallet::all()).await.unwrap();
     assert_eq!(read.recv().await.unwrap().unwrap(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_reports_its_reads_and_flushes_beside_each_other() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    db.transact(async |tx| {
+        let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+        tx.amend(ada.edit(|w| w.balance.set(7))).await?;
+        tx.find(Wire::query("Wallet")).await?;
+        tx.delete(&tx.find(Wallet::filter(|w| w.id.eq(2))).one().await?)
+            .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(recorder.transcript()[..4], BEGUN);
+    assert_eq!(
+        recorder.transcript()[4..],
+        [
+            "readStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallFinished 5<4 readCompleted",
+            "readFinished 4<2 completed",
+            "flushStarted 6<2",
+            "databaseCallStarted 7<6",
+            "databaseCallFinished 7<6 writeCompleted",
+            "flushFinished 6<2 completed",
+            "readStarted 8<2",
+            "databaseCallStarted 9<8",
+            "databaseCallFinished 9<8 readCompleted",
+            "readFinished 8<2 completed",
+            "readStarted 10<2",
+            "databaseCallStarted 11<10",
+            "databaseCallFinished 11<10 readCompleted",
+            "readFinished 10<2 completed",
+            "flushStarted 12<2",
+            "databaseCallStarted 13<12",
+            "databaseCallFinished 13<12 writeCompleted",
+            "flushFinished 12<2 completed",
+            "releaseStarted 14<2",
+            "releaseFinished 14<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    let events = recorder.events();
+    let named = |name| {
+        let named: Vec<_> = events
+            .iter()
+            .filter_map(|event| event.field(name))
+            .collect();
+        named
+    };
+    assert_eq!(named("purpose"), ["typed", "wire", "typed"]);
+    assert_eq!(named("trigger"), ["read-dependency", "pre-commit"]);
+    assert_eq!(named("cleanup"), ["Returned"]);
+    let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
+    assert_eq!(kinds, [RootExecutionKind::TransactionInvocation]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_s_refusal_rolls_back_and_is_told_by_its_type_alone() {
+    let database = database().await;
+    let (recorder, db) = recorded(&database).await;
+    db.read_only(async |_| Err::<(), _>(AppError::Declined))
+        .await
+        .unwrap_err();
+    let events = recorder.events();
+    assert_eq!(events[0].field("accessMode"), Some("ReadOnly"));
+    let attempt = &events[events.len() - 2];
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack"
+    );
+    assert_eq!(attempt.field("phase"), Some("callback"));
+    assert_eq!(
+        attempt.field("type"),
+        Some(std::any::type_name::<AppError>())
+    );
+    assert_eq!(attempt.field("message"), Some("<unavailable>"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_the_database_refuses_is_the_attempt_s_own_failure() {
+    let database = database().await;
+    database
+        .query(
+            "alter table px.wallet add constraint wallet_owner unique (owner) \
+             deferrable initially deferred",
+        )
+        .await;
+    let (recorder, db) = recorded(&database).await;
+    let error = db
+        .transact(async |tx| {
+            let ada = tx.find(Wallet::filter(|w| w.id.eq(1))).one().await?;
+            tx.amend(ada.edit(|w| w.owner.set("grace"))).await
+        })
+        .await
+        .unwrap_err();
+    let events = recorder.events();
+    let attempt = &events[events.len() - 2];
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack"
+    );
+    assert_eq!(
+        [attempt.field("phase"), attempt.field("code")],
+        [Some("commit"), Some(error.code())]
+    );
+    assert_eq!(
+        last(&recorder).to_string(),
+        "transactionInvocationFinished 1 failed caused by 2"
+    );
 }

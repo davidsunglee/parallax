@@ -8,6 +8,7 @@ use common::{TestDatabase, binding, eventually, failure, log_writes, logged_writ
 use parallax::prelude::*;
 use parallax::{AsOf, Concurrency, Database, ErrorKind, RetryPolicy, ScopedDatabase, Timestamp};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+use parallax_lifecycle_recorder::LifecycleRecorder;
 use parallax_postgres::PostgresAdapter;
 
 #[derive(Entity, Debug, Clone, PartialEq)]
@@ -238,6 +239,56 @@ async fn writes_missing_coverage_share_one_locking_read_and_complete_as_one_grou
             ]
         );
     }
+}
+
+/// How the one flush of a locking transaction that assigns span `id`, read in
+/// March, the amount `amount` is told, from its start to its end.
+async fn flush_assigning(id: i64, amount: i64) -> Vec<String> {
+    let database = database().await;
+    let recorder = LifecycleRecorder::default();
+    let adapter = PostgresAdapter::builder(database.endpoint().max_size(2)).build();
+    let db = Database::connect(adapter, model(), binding())
+        .add_lifecycle_provider(recorder.clone())
+        .await
+        .unwrap()
+        .using_database_login()
+        .with_concurrency_preference(Concurrency::Locking);
+    db.transact(async |tx| {
+        let span = tx.find(span_at(id, month(3))).one().await?;
+        tx.amend(span.edit(|s| s.amount.set(amount))).await
+    })
+    .await
+    .unwrap();
+    let transcript = recorder.transcript().into_iter();
+    transcript
+        .skip_while(|event| !event.starts_with("flushStarted"))
+        .take_while(|event| !event.starts_with("releaseStarted"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flush_owns_the_call_that_reads_the_coverage_it_writes_from() {
+    assert_eq!(
+        flush_assigning(1, 150).await,
+        [
+            "flushStarted 6<2",
+            "databaseCallStarted 7<6",
+            "databaseCallFinished 7<6 readCompleted",
+            "databaseCallStarted 8<6",
+            "databaseCallFinished 8<6 writeCompleted",
+            "databaseCallStarted 9<6",
+            "databaseCallFinished 9<6 writeCompleted",
+            "flushFinished 6<2 completed",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flush_whose_writes_change_nothing_makes_no_call() {
+    assert_eq!(
+        flush_assigning(3, 100).await,
+        ["flushStarted 6<2", "flushFinished 6<2 completed"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

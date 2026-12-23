@@ -4,11 +4,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use parallax_core::{
-    AcquisitionOutcome, ActivityFailure, BoxError, Category, DatabaseCallOutcome, ExecutionEvent,
-    ExecutionId, FailureDiagnostic, HandlerError, LifecycleHandler, LifecycleProvider, ReadOutcome,
-    ReleaseOutcome, ResourceReport, RootExecution, RouteSelection, Statement,
+    AcquisitionOutcome, ActivityFailure, AttemptFailure, BoxError, Category, DatabaseCallFinished,
+    DatabaseCallOutcome, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
+    FlushOutcome, HandlerError, LifecycleHandler, LifecycleProvider, ReadOutcome, ReleaseOutcome,
+    ResourceReport, RootExecution, RouteSelection, Statement, TransactionAttemptOutcome,
+    TransactionInvocationOutcome,
 };
 
 /// A provider that accepts every root and records each event, handler failure
@@ -144,105 +147,164 @@ impl RecordedEvent {
 /// The transition of `event`, and what it carries beyond where it stands.
 fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
     match event {
-        ExecutionEvent::ReadStarted(event) => (
-            "readStarted",
-            [
+        ExecutionEvent::ReadStarted(event) => {
+            let edition = event.edition().map(ToString::to_string);
+            let fields = [
                 ("target", event.target().to_string()),
                 ("purpose", event.purpose().name().to_owned()),
-            ]
-            .into_iter()
-            .chain(
-                event
-                    .edition()
-                    .map(|edition| ("edition", edition.to_string())),
+            ];
+            (
+                "readStarted",
+                with(fields, edition.map(|edition| ("edition", edition))),
             )
-            .collect(),
-        ),
+        }
         ExecutionEvent::ReadFinished(event) => (
             "readFinished",
             match event.outcome() {
                 ReadOutcome::Completed => outcome("completed"),
-                ReadOutcome::Failed(failure) => activity_failure(failure),
+                ReadOutcome::Failed(failure) => activity_failure("failed", failure),
             },
         ),
-        ExecutionEvent::DatabaseCallStarted(event) => (
-            "databaseCallStarted",
-            [
+        ExecutionEvent::FlushStarted(event) => (
+            "flushStarted",
+            vec![("trigger", event.trigger().name().to_owned())],
+        ),
+        ExecutionEvent::FlushFinished(event) => (
+            "flushFinished",
+            match event.outcome() {
+                FlushOutcome::Completed => outcome("completed"),
+                FlushOutcome::Failed(failure) => activity_failure("failed", failure),
+            },
+        ),
+        ExecutionEvent::DatabaseCallStarted(event) => {
+            let fields = [
                 ("target", event.target().to_string()),
                 ("kind", event.kind().name().to_owned()),
-            ]
-            .into_iter()
-            .chain(statement(event.statement()))
-            .collect(),
-        ),
-        ExecutionEvent::DatabaseCallFinished(event) => {
-            let answer = match event.outcome() {
-                DatabaseCallOutcome::ReadCompleted { returned_rows } => [
-                    outcome("readCompleted"),
-                    vec![("returnedRows", returned_rows.to_string())],
-                ]
-                .concat(),
-                DatabaseCallOutcome::Failed(failure) => {
-                    let category = failure.category().map(Category::name);
-                    let code = failure.native_code();
-                    failed(failure.failure())
-                        .into_iter()
-                        .chain(category.map(|category| ("category", category.to_owned())))
-                        .chain(code.map(|code| ("nativeCode", code.to_owned())))
-                        .collect()
-                }
-            };
-            let shared = event.shared_timing_id().map(|id| id.to_string());
-            let timing = [("durationNs", event.duration().as_nanos().to_string())];
+            ];
             (
-                "databaseCallFinished",
-                answer
-                    .into_iter()
-                    .chain(statement(event.statement()))
-                    .chain(timing)
-                    .chain(shared.map(|id| ("sharedTimingId", id)))
-                    .collect(),
+                "databaseCallStarted",
+                with(fields, statement(event.statement())),
             )
         }
-        ExecutionEvent::AcquisitionStarted(event) => (
-            "acquisitionStarted",
-            event
-                .policy()
-                .map(|policy| ("policy", format!("{policy:?}")))
-                .into_iter()
-                .collect(),
-        ),
-        ExecutionEvent::AcquisitionFinished(event) => {
-            let answer: Fields = match event.outcome() {
-                AcquisitionOutcome::Acquired(route) => {
-                    [outcome("acquired"), selection(route)].concat()
-                }
-                AcquisitionOutcome::Failed(failure) => failed(failure.diagnostic())
-                    .into_iter()
-                    .chain([("reason", format!("{:?}", failure.reason()))])
-                    .chain(failure.selection().into_iter().flat_map(selection))
-                    .chain(failure.cleanup().map(cleanup))
-                    .collect(),
-            };
-            let timing = [("durationNs", event.duration().as_nanos().to_string())];
+        ExecutionEvent::DatabaseCallFinished(event) => ("databaseCallFinished", answered(event)),
+        ExecutionEvent::TransactionInvocationStarted(event) => {
+            let preferred = event
+                .concurrency()
+                .map(|preferred| format!("{preferred:?}"));
+            let retries = event.retry_policy().max_retries();
+            let fields = [
+                ("accessMode", format!("{:?}", event.access_mode())),
+                ("isolation", format!("{:?}", event.isolation())),
+                ("maxRetries", retries.to_string()),
+            ];
             (
-                "acquisitionFinished",
-                answer.into_iter().chain(timing).collect(),
+                "transactionInvocationStarted",
+                with(
+                    fields,
+                    preferred.map(|preferred| ("concurrency", preferred)),
+                ),
             )
         }
+        ExecutionEvent::TransactionInvocationFinished(event) => (
+            "transactionInvocationFinished",
+            match event.outcome() {
+                TransactionInvocationOutcome::Committed => outcome("committed"),
+                TransactionInvocationOutcome::Failed(failure) => {
+                    activity_failure("failed", failure)
+                }
+            },
+        ),
+        ExecutionEvent::TransactionAttemptStarted(event) => (
+            "transactionAttemptStarted",
+            vec![("edition", event.edition().to_string())],
+        ),
+        ExecutionEvent::TransactionAttemptFinished(event) => {
+            ("transactionAttemptFinished", attempted(event.outcome()))
+        }
+        ExecutionEvent::AcquisitionStarted(event) => {
+            let policy = event.policy().map(|policy| format!("{policy:?}"));
+            (
+                "acquisitionStarted",
+                with([], policy.map(|policy| ("policy", policy))),
+            )
+        }
+        ExecutionEvent::AcquisitionFinished(event) => (
+            "acquisitionFinished",
+            with(
+                acquired(event.outcome()),
+                [("durationNs", nanos(event.duration()))],
+            ),
+        ),
         ExecutionEvent::ReleaseStarted(_) => ("releaseStarted", Vec::new()),
         ExecutionEvent::ReleaseFinished(event) => (
             "releaseFinished",
             vec![
                 cleanup(event.cleanup()),
-                ("durationNs", event.duration().as_nanos().to_string()),
-                (
-                    "holdDurationNs",
-                    event.hold_duration().as_nanos().to_string(),
-                ),
+                ("durationNs", nanos(event.duration())),
+                ("holdDurationNs", nanos(event.hold_duration())),
             ],
         ),
     }
+}
+
+fn answered(call: &DatabaseCallFinished<'_>) -> Fields {
+    let answer = match call.outcome() {
+        DatabaseCallOutcome::ReadCompleted { returned_rows } => {
+            counted("readCompleted", ("returnedRows", returned_rows))
+        }
+        DatabaseCallOutcome::WriteCompleted { affected_rows } => {
+            counted("writeCompleted", ("affectedRows", affected_rows))
+        }
+        DatabaseCallOutcome::WriteRowsCompleted { returned_rows } => {
+            counted("writeRowsCompleted", ("returnedRows", returned_rows))
+        }
+        DatabaseCallOutcome::Failed(failure) => call_failure("failed", failure),
+        DatabaseCallOutcome::NotExecuted => outcome("notExecuted"),
+        DatabaseCallOutcome::Unconfirmed(failure) => call_failure("unconfirmed", failure),
+    };
+    let shared = call.shared_timing_id().map(|id| id.to_string());
+    with(answer, statement(call.statement()))
+        .into_iter()
+        .chain([("durationNs", nanos(call.duration()))])
+        .chain(shared.map(|id| ("sharedTimingId", id)))
+        .collect()
+}
+
+fn attempted(ended: TransactionAttemptOutcome<'_>) -> Fields {
+    match ended {
+        TransactionAttemptOutcome::Committed => outcome("committed"),
+        TransactionAttemptOutcome::RolledBack(failure) => attempt_failure("rolledBack", failure),
+        TransactionAttemptOutcome::RollbackFailed { trigger, rollback } => {
+            let code = rollback
+                .code()
+                .map(|code| ("rollbackCode", code.to_owned()));
+            with(attempt_failure("rollbackFailed", trigger), code)
+        }
+        TransactionAttemptOutcome::BeginFailed(failure) => activity_failure("beginFailed", failure),
+    }
+}
+
+fn acquired(answer: AcquisitionOutcome<'_>) -> Fields {
+    match answer {
+        AcquisitionOutcome::Acquired(route) => with(outcome("acquired"), selection(route)),
+        AcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
+            .into_iter()
+            .chain([("reason", format!("{:?}", failure.reason()))])
+            .chain(failure.selection().into_iter().flat_map(selection))
+            .chain(failure.cleanup().map(cleanup))
+            .collect(),
+    }
+}
+
+fn with(
+    fields: impl IntoIterator<Item = (&'static str, String)>,
+    more: impl IntoIterator<Item = (&'static str, String)>,
+) -> Fields {
+    fields.into_iter().chain(more).collect()
+}
+
+fn nanos(duration: Duration) -> String {
+    duration.as_nanos().to_string()
 }
 
 fn outcome(name: &str) -> Fields {
@@ -276,9 +338,13 @@ fn cleanup(release: &ReleaseOutcome) -> (&'static str, String) {
     ("cleanup", text)
 }
 
-fn failed(diagnostic: &FailureDiagnostic) -> Fields {
+fn counted(name: &str, (rows, count): (&'static str, u64)) -> Fields {
+    with(outcome(name), [(rows, count.to_string())])
+}
+
+fn failed(outcome: &str, diagnostic: &FailureDiagnostic) -> Fields {
     [
-        ("outcome", "failed".to_owned()),
+        ("outcome", outcome.to_owned()),
         ("type", diagnostic.type_name().to_owned()),
         ("message", diagnostic.message().to_owned()),
         ("causeChain", diagnostic.cause_chain().to_owned()),
@@ -288,10 +354,30 @@ fn failed(diagnostic: &FailureDiagnostic) -> Fields {
     .collect()
 }
 
-fn activity_failure(failure: ActivityFailure<'_>) -> Fields {
+fn call_failure(outcome: &str, failure: DatabaseFailureDiagnostic<'_>) -> Fields {
+    let category = failure.category().map(Category::name);
+    let code = failure.native_code();
+    failed(outcome, failure.failure())
+        .into_iter()
+        .chain(category.map(|category| ("category", category.to_owned())))
+        .chain(code.map(|code| ("nativeCode", code.to_owned())))
+        .collect()
+}
+
+fn activity_failure(outcome: &str, failure: ActivityFailure<'_>) -> Fields {
     let cause = failure.cause_activity_id().map(|id| id.to_string());
-    failed(failure.diagnostic())
+    failed(outcome, failure.diagnostic())
         .into_iter()
         .chain(cause.map(|id| ("causeActivityId", id)))
+        .collect()
+}
+
+fn attempt_failure(outcome: &str, failure: AttemptFailure<'_>) -> Fields {
+    activity_failure(outcome, failure.failure())
+        .into_iter()
+        .chain([
+            ("phase", failure.phase().name().to_owned()),
+            ("retryEligible", failure.retry_eligible().to_string()),
+        ])
         .collect()
 }

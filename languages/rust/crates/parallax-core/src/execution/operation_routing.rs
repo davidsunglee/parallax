@@ -6,8 +6,7 @@ use crate::error::Error;
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{ConnectionOwner, Unacquired};
 use crate::port::{
-    AcquisitionReason, ConnectionSource, FailedAcquisition, PortError, ReadPolicy,
-    ResourceReportSink, RouteSelection, TxnMode,
+    ConnectionSource, ReadPolicy, ResourceReportSink, RouteSelection, TxnMode, TxnOpening,
 };
 
 /// Where one operation acquires its connections, and the policy it requests
@@ -49,22 +48,27 @@ impl OperationRouting {
             self.policy
         };
         let mut acquisition = owner.acquisition(Some(policy), &self.resource_reports);
-        let acquired = self.source.acquire(policy, transaction).await;
+        let acquired = {
+            let checked_out = || acquisition.checked_out();
+            let opening = transaction.map(|mode| TxnOpening {
+                mode,
+                checked_out: &checked_out,
+            });
+            self.source.acquire(policy, opening).await
+        };
         acquisition.answered();
         match acquired {
             Ok(routed) => {
                 self.record(routed.selection);
-                let leased = LeasedConnection::new(routed.connection, acquisition.hold());
-                acquisition.acquired(routed.selection);
-                Ok(leased)
+                Ok(LeasedConnection::granted(acquisition, routed))
             }
             Err(failed) => {
                 self.record(failed.selection);
-                let unacquired = Unacquired {
-                    reason: reason(&failed),
-                    release: failed.failure.release.clone(),
-                    selection: failed.selection,
-                };
+                let unacquired = Unacquired::of(
+                    failed.selection,
+                    &failed.failure.error,
+                    failed.failure.release.clone(),
+                );
                 let failure = Error::from(failed);
                 acquisition.failed(&failure, &unacquired);
                 Err(failure)
@@ -76,15 +80,5 @@ impl OperationRouting {
         if selection.fallback.is_some() {
             self.fell_back.store(true, Ordering::SeqCst);
         }
-    }
-}
-
-/// Why `failed` gave no connection: its own reason where it states one, and
-/// otherwise that preparing the connection failed, as beginning its
-/// transaction may.
-fn reason(failed: &FailedAcquisition) -> AcquisitionReason {
-    match &failed.failure.error {
-        PortError::Acquisition(refused) => refused.reason(),
-        _ => AcquisitionReason::PreparationFailed,
     }
 }

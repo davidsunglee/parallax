@@ -13,9 +13,9 @@ use parallax_core::{
     AccessMode, AttributeDeclaration, AuthoredPayload, Bind, Binding, Concurrency, Dialect,
     DomainModel, EntityDeclaration, EntityIdentity, Error, IndexDeclaration, Location,
     ModelSelection, NeutralType, ObjectQuery, Predicate, PrimaryKeyGeneration, ReadPlan,
-    ReadPolicy, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
-    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
-    form_model,
+    ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision,
+    Statement, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
+    WriteIntent, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run, run_woken, yielded};
 
@@ -90,7 +90,9 @@ impl Txn<'_> {
         let adopted = Arc::clone(self.attempt.adopted_selection());
         let every = ObjectQuery::filtered(Predicate::Constant(true));
         let plan = ReadPlan::new(adopted.model().entity(&entity).unwrap(), every).unwrap();
-        self.attempt.read(self.runtime, &plan).await.map(drop)
+        self.attempt
+            .read(self.runtime, &plan, ReadPurpose::Wire, |_, _| Ok(()))
+            .await
     }
 }
 

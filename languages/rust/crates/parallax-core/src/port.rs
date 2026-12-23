@@ -152,11 +152,10 @@ impl fmt::Debug for DatabaseAuthorization {
 /// holds no connection, and acquires none once its runtime has closed.
 pub trait ConnectionSource: Send + Sync {
     /// One single-use lease on a connection of a route `policy` requests,
-    /// each of which the runtime declares, with a transaction open on it in
-    /// `transaction`'s access mode and at its isolation level where one is
-    /// asked for, which only [`PortConnection::finish`] ends. Applying the
-    /// mode acquires no snapshot. [`acquire_routed`] says which route serves
-    /// it.
+    /// each of which the runtime declares, with a transaction open on it as
+    /// `transaction` asks where one is asked for, which only
+    /// [`PortConnection::finish`] ends. Applying its mode acquires no snapshot.
+    /// [`acquire_routed`] says which route serves it.
     ///
     /// The source's authority holds from before the transaction opens until
     /// the lease is released. An acquisition under an authorization the server
@@ -169,7 +168,11 @@ pub trait ConnectionSource: Send + Sync {
     /// acquisition that fails, or whose future is dropped, leaves nothing
     /// leased, no transaction open and no authority behind; a failure reports
     /// its route and what releasing the connection it had taken established.
-    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_>;
+    fn acquire<'a>(
+        &'a self,
+        policy: ReadPolicy,
+        transaction: Option<TxnOpening<'a>>,
+    ) -> AcquisitionFuture<'a>;
 }
 
 /// One lease's execution access. Dropping it takes the same release path
@@ -317,6 +320,26 @@ pub enum IsolationLevel {
 pub struct TxnMode {
     pub access: AccessMode,
     pub isolation: IsolationLevel,
+}
+
+/// A transaction an acquisition opens on the connection it leases.
+#[derive(Clone, Copy)]
+pub struct TxnOpening<'a> {
+    pub mode: TxnMode,
+    /// Called on each route tried, once its connection is ready but for the
+    /// transaction and before the transaction is asked for. It never blocks.
+    pub checked_out: &'a (dyn Fn() + Sync),
+}
+
+impl From<TxnMode> for TxnOpening<'_> {
+    /// The opening of a transaction in `mode` that tells nobody when its
+    /// connection was checked out.
+    fn from(mode: TxnMode) -> Self {
+        Self {
+            mode,
+            checked_out: &|| {},
+        }
+    }
 }
 
 /// How a transaction ends.

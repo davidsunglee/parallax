@@ -62,10 +62,13 @@ pub use execution::{
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use execution_lifecycle::{
     AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionStarted,
-    ActivityFailure, BoxError, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome,
-    DatabaseCallStarted, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
-    HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome, ReadPurpose,
-    ReadStarted, ReleaseFinished, ReleaseStarted, RootExecution, RootExecutionKind,
+    ActivityFailure, AttemptFailure, AttemptPhase, BoxError, DatabaseCallFinished,
+    DatabaseCallKind, DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic,
+    ExecutionEvent, ExecutionId, FailureDiagnostic, FlushFinished, FlushOutcome, FlushStarted,
+    FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome,
+    ReadPurpose, ReadStarted, ReleaseFinished, ReleaseStarted, RootExecution, RootExecutionKind,
+    TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
+    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use inheritance::{SubtypeSelection, WIRE_TYPE_KEY};
 pub use object_query::{
@@ -120,7 +123,7 @@ pub use port::{
     PortError, PortFuture, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ReleaseSettlement,
     ResourceReport, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
     RouteFailure, RouteSelection, RouteStep, RoutedConnection, StartupError, StartupPhase,
-    Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode, acquire_routed,
+    Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode, TxnOpening, acquire_routed,
 };
 pub use row::{EntityRow, RowValue};
 pub use value::{

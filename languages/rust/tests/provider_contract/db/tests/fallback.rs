@@ -2,6 +2,7 @@ mod common;
 
 use std::future::poll_fn;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,7 @@ use common::{
 use parallax_core::{
     AccessMode, AcquisitionReason, CleanupCode, CleanupOccasion, ConnectionSource, DatabasePort,
     FallbackReason, IsolationLevel, Password, PortConnection, ReadPolicy, Route, RouteSelection,
-    RoutedConnection, TransactionEnd, TxnMode,
+    RoutedConnection, TransactionEnd, TxnMode, TxnOpening,
 };
 use parallax_fixture_db::{DEFAULT_ROLE, REFUSED_ROLE, TENANT_ROLE, TcpRelay, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole};
@@ -122,7 +123,7 @@ async fn assert_served(routed: &Relayed, selection: RouteSelection) {
         (routed.tenant(), TENANT_ROLE),
     ] {
         for transaction in [None, Some(READING)] {
-            let acquired = source.acquire(ReadPolicy::ReaderPreferred, transaction);
+            let acquired = source.acquire(ReadPolicy::ReaderPreferred, transaction.map(Into::into));
             let expected = (selection, (sessions.clone(), role.to_owned()));
             assert_eq!(served(acquired.await).await, expected, "{transaction:?}");
         }
@@ -383,7 +384,7 @@ async fn a_set_up_past_the_reader_s_half_is_a_timeout_though_an_outage_is_on_rec
 async fn a_transaction_opened_past_the_reader_s_half_is_a_timeout() {
     let routed = relayed(SHORT).await;
     let source = routed.login();
-    let mut acquiring = source.acquire(ReadPolicy::ReaderPreferred, Some(READING));
+    let mut acquiring = source.acquire(ReadPolicy::ReaderPreferred, Some(READING.into()));
     let first = poll_fn(|context| Poll::Ready(acquiring.as_mut().poll(context).is_ready())).await;
     assert!(!first, "the transaction awaits the server");
     tokio::time::sleep(SHORT / 2).await;
@@ -414,7 +415,7 @@ async fn a_reader_lost_at_the_first_set_up_command_moves_the_acquisition_with_it
         (routed.tenant(), TENANT_ROLE, Some(READING), "set role"),
     ] {
         routed.relay.stall_at(first);
-        let acquiring = source.acquire(ReadPolicy::ReaderPreferred, transaction);
+        let acquiring = source.acquire(ReadPolicy::ReaderPreferred, transaction.map(Into::into));
         let (acquired, ()) = tokio::join!(acquiring, routed.lose_stalled_session());
         let RoutedConnection {
             connection,
@@ -434,6 +435,33 @@ async fn a_reader_lost_at_the_first_set_up_command_moves_the_acquisition_with_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_checkout_is_told_on_each_route_before_the_transaction_begins_there() {
+    let routed = relayed(AMPLE).await;
+    let checkouts = AtomicUsize::new(0);
+    let checked_out = || {
+        checkouts.fetch_add(1, Ordering::SeqCst);
+    };
+    let opening = TxnOpening {
+        mode: READING,
+        checked_out: &checked_out,
+    };
+    let source = routed.login();
+    routed.relay.stall_at("start transaction");
+    let acquiring = source.acquire(ReadPolicy::ReaderPreferred, Some(opening));
+    let losing = async {
+        routed.relay.stalled().await;
+        let before_begin = checkouts.load(Ordering::SeqCst);
+        routed.lose_stalled_session().await;
+        before_begin
+    };
+    let (acquired, on_the_reader) = tokio::join!(acquiring, losing);
+    let routed = acquired.unwrap();
+    assert_eq!(routed.selection, moved_for(FallbackReason::ConnectionLost));
+    assert_eq!((on_the_reader, checkouts.load(Ordering::SeqCst)), (1, 2));
+    finished(routed.connection, TransactionEnd::Commit).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reader_lost_later_or_asked_for_strictly_ends_the_acquisition_there() {
     let routed = relayed(AMPLE).await;
     for (source, policy, lost_at) in [
@@ -446,7 +474,7 @@ async fn a_reader_lost_later_or_asked_for_strictly_ends_the_acquisition_there() 
         (routed.login(), ReadPolicy::ReaderOnly, "start transaction"),
     ] {
         routed.relay.stall_at(lost_at);
-        let acquiring = source.acquire(policy, Some(READING));
+        let acquiring = source.acquire(policy, Some(READING.into()));
         let (refused, ()) = tokio::join!(acquiring, routed.lose_stalled_session());
         let failed = refused.err().unwrap();
         assert_eq!(failed.selection, ON_THE_READER, "{policy:?} at {lost_at}");
@@ -475,7 +503,7 @@ async fn a_writer_that_gives_nothing_leaves_the_lost_reader_s_disposal_on_the_fa
         .unwrap();
     let source = routed.login();
     routed.relay.stall_at("start transaction");
-    let acquiring = source.acquire(ReadPolicy::ReaderPreferred, Some(READING));
+    let acquiring = source.acquire(ReadPolicy::ReaderPreferred, Some(READING.into()));
     let (refused, ()) = tokio::join!(acquiring, routed.lose_stalled_session());
     let failed = refused.err().unwrap();
     assert_eq!(failed.selection, moved_for(FallbackReason::ConnectionLost));

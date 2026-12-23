@@ -12,10 +12,10 @@ use std::task::{Context, Poll, Waker};
 
 use observed_reads::{answering, held, orders, read, read_orders, runtime};
 use parallax_core::{
-    AcquisitionError, AcquisitionReason, Category, CellError, CleanupCode, CleanupOccasion,
-    DatabaseCallKind, DatabaseError, Dialect, Error, ErrorKind, NativeFailure, NeutralType,
-    PortError, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RootExecution,
-    RootExecutionKind, Runtime, StandaloneRead,
+    AcquisitionError, AcquisitionReason, AttemptPhase, Category, CellError, CleanupCode,
+    CleanupOccasion, DatabaseCallKind, DatabaseError, Dialect, Error, ErrorKind, FlushTrigger,
+    NativeFailure, NeutralType, PortError, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport,
+    RootExecution, RootExecutionKind, Runtime, StandaloneRead,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, ScriptedPort, run, run_woken};
@@ -515,5 +515,23 @@ fn each_vocabulary_is_spelled_as_core_spells_it() {
     assert_eq!(
         [DatabaseCallKind::Read, DatabaseCallKind::Write].map(DatabaseCallKind::name),
         ["read", "write"]
+    );
+    assert_eq!(
+        [
+            FlushTrigger::ReadDependency,
+            FlushTrigger::PredicateWrite,
+            FlushTrigger::PreCommit
+        ]
+        .map(FlushTrigger::name),
+        ["read-dependency", "predicate-write", "pre-commit"]
+    );
+    assert_eq!(
+        [
+            AttemptPhase::Callback,
+            AttemptPhase::PreCommit,
+            AttemptPhase::Commit
+        ]
+        .map(AttemptPhase::name),
+        ["callback", "pre-commit", "commit"]
     );
 }

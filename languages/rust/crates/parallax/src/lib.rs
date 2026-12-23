@@ -30,13 +30,16 @@ pub use entity::{
 pub use family::{AbstractEntity, ConcreteEntity, IsA, StatedTargets};
 pub use field_type::FieldType;
 pub use parallax_core::{
-    AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionReason,
-    AcquisitionStarted, ActivityFailure, Bind, BoxError, Category, CleanupCode, CleanupIssue,
-    CleanupOccasion, CleanupPhase, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome,
-    DatabaseCallStarted, DatabaseFailureDiagnostic, ExecutionEvent, ExecutionId, FailureDiagnostic,
-    FallbackReason, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished, ReadOutcome,
-    ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome, ReleaseStarted,
-    ResourceReport, RootExecution, RootExecutionKind, Route, RouteSelection, Statement,
+    AccessMode, AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionReason,
+    AcquisitionStarted, ActivityFailure, AttemptFailure, AttemptPhase, Bind, BoxError, Category,
+    CleanupCode, CleanupIssue, CleanupOccasion, CleanupPhase, DatabaseCallFinished,
+    DatabaseCallKind, DatabaseCallOutcome, DatabaseCallStarted, DatabaseFailureDiagnostic,
+    ExecutionEvent, ExecutionId, FailureDiagnostic, FallbackReason, FlushFinished, FlushOutcome,
+    FlushStarted, FlushTrigger, HandlerError, LifecycleHandler, LifecycleProvider, ReadFinished,
+    ReadOutcome, ReadPurpose, ReadStarted, ReleaseDisposition, ReleaseFinished, ReleaseOutcome,
+    ReleaseStarted, ResourceReport, RootExecution, RootExecutionKind, Route, RouteSelection,
+    Statement, TransactionAttemptFinished, TransactionAttemptOutcome, TransactionAttemptStarted,
+    TransactionInvocationFinished, TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use parallax_core::{
     AdaptiveBackoff, AllocatorSettingsChanged, AsOfAxisMetadata, AttributeMetadata, Binding,

@@ -21,12 +21,13 @@ use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{
-    CallParent, ConnectionHold, InstalledProviders, LifecycleProvider,
+    CallParent, ConnectionOwner, InstalledProviders, InvocationActivity, LifecycleProvider,
+    ReadActivity, Unacquired,
 };
 use crate::port::{
     AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
     DeclaredRoutes, IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink,
-    TaskId,
+    Route, RouteSelection, RoutedConnection, TaskId,
 };
 use crate::provenance::RootId;
 use crate::read_delivery::{self, FetchedGraph};
@@ -133,6 +134,57 @@ impl<X> Runtime<X> {
             ),
         )
         .await
+    }
+
+    /// Runs `plan` as `read` on `connection`, as [`Self::read`] does, and
+    /// answers what `publish` makes of what it fetched. A connection leased for
+    /// the read is released before that, and the Read finishes after it.
+    async fn run_read<T>(
+        &self,
+        read: ReadActivity,
+        connection: ReadConnection<'_>,
+        plan: &ReadPlan,
+        preference: Option<Concurrency>,
+        adopted: &AdoptedSelection<X>,
+        publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let published = self
+            .fetch(&read, connection, plan, preference, adopted)
+            .await
+            .and_then(publish);
+        read.finished(&published);
+        published
+    }
+
+    async fn fetch(
+        &self,
+        read: &ReadActivity,
+        connection: ReadConnection<'_>,
+        plan: &ReadPlan,
+        preference: Option<Concurrency>,
+        adopted: &AdoptedSelection<X>,
+    ) -> Result<FetchedGraph, Error> {
+        let leased = match connection {
+            ReadConnection::Held(connection) => {
+                return self
+                    .read(read.call_parent(), connection, plan, preference, adopted)
+                    .await;
+            }
+            ReadConnection::Leased(routing) => {
+                routing.acquire(read.connection_owner(), None).await?
+            }
+        };
+        let fetched = self
+            .read(
+                read.call_parent(),
+                leased.connection(),
+                plan,
+                preference,
+                adopted,
+            )
+            .await;
+        leased.release().await;
+        fetched
     }
 
     /// Opens `adapter` to serve the selections `serving_model` holds,
@@ -265,12 +317,34 @@ impl<X> Runtime<X> {
     }
 
     /// The connection key reservations run on, under the deployment's login
-    /// whatever authority the work needing a key runs under.
-    async fn acquire_for_reservation(&self) -> Result<LeasedConnection, Error> {
-        Ok(LeasedConnection::new(
-            self.port.acquire_for_reservation().await?,
-            ConnectionHold::unobserved(),
-        ))
+    /// whatever authority the work needing a key runs under. It is acquired, and
+    /// later released, under `owner`.
+    async fn acquire_for_reservation(
+        &self,
+        owner: ConnectionOwner,
+    ) -> Result<LeasedConnection, Error> {
+        let mut acquisition = owner.acquisition(None, &self.resource_reports);
+        let acquired = self.port.acquire_for_reservation().await;
+        acquisition.answered();
+        let selection = RouteSelection {
+            route: Route::Writer,
+            fallback: None,
+        };
+        match acquired {
+            Ok(connection) => {
+                let routed = RoutedConnection {
+                    connection,
+                    selection,
+                };
+                Ok(LeasedConnection::granted(acquisition, routed))
+            }
+            Err(error) => {
+                let unacquired = Unacquired::of(selection, &error, None);
+                let failure = Error::from(error);
+                acquisition.failed(&failure, &unacquired);
+                Err(failure)
+            }
+        }
     }
 
     /// The task being polled on the calling thread, as the adapter names it.
@@ -302,9 +376,10 @@ impl<X> Runtime<X> {
     /// acquire a connection or begin included, reporting the edition the
     /// attempt adopted. A spent bound's failure of Parallax's own notes how
     /// many attempts ran. Before any attempt, as [`Runtime::refuse_reentry`],
-    /// and then a [`ErrorKind::Usage`] error coded
-    /// `reader-isolation-unsupported` where `read_policy` requests a reader
-    /// that begins no read-only transaction at the options' isolation.
+    /// then a [`ErrorKind::Usage`] error coded `reader-isolation-unsupported`
+    /// where `read_policy` requests a reader that begins no read-only
+    /// transaction at the options' isolation, and then where a lifecycle
+    /// provider refuses the root.
     pub async fn run_txn<T, E: TransactionError, B>(
         &self,
         authority: &ExecutionAuthority,
@@ -320,19 +395,31 @@ impl<X> Runtime<X> {
         let policy =
             self.declared_routes()
                 .transaction_policy(access, read_policy, options.isolation())?;
+        let invocation = self.lifecycle.open_invocation(
+            access,
+            options.isolation,
+            options.retry_policy,
+            options.preference_in(access),
+            txn_attempt::abandoned,
+        )?;
         let routing = OperationRouting::new(authority, policy, &self.resource_reports);
-        run_with_retry(
+        let finished = run_with_retry(
             &options.retry_policy,
             |delay| self.wait(delay),
-            || self.run_attempt(&routing, access, options, &body),
+            || self.run_attempt(&invocation, &routing, access, options, &body),
         )
-        .await
+        .await;
+        if finished.is_err() {
+            invocation.failed();
+        }
+        finished
     }
 
     /// One attempt, from its adoption to its end: the one place an
     /// attempt's outcome is made.
     async fn run_attempt<T, E: TransactionError, B>(
         &self,
+        invocation: &InvocationActivity,
         routing: &OperationRouting,
         access: AccessMode,
         options: &TxnOptions,
@@ -341,13 +428,22 @@ impl<X> Runtime<X> {
     where
         B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
     {
-        let attempt = match TxnAttempt::begin(routing, self.adopt(), access, options).await {
+        let adopted = self.adopt();
+        let activity = invocation.attempt(adopted.edition());
+        let attempt = match TxnAttempt::begin(routing, adopted, access, options, activity).await {
             Err(failure) => return Attempted::Finished(Err(failure.into())),
             Ok(attempt) => attempt,
         };
         let (attempt, returned) = body(attempt).await;
-        attempt.end(self, returned).await
+        attempt.end(self, invocation, returned).await
     }
+}
+
+/// What a read runs on.
+enum ReadConnection<'r> {
+    /// A connection leased of this routing for the read alone.
+    Leased(&'r OperationRouting),
+    Held(&'r dyn PortConnection),
 }
 
 /// The port `adapter` opens, having reported to `sink` what releasing the
@@ -413,6 +509,15 @@ impl TxnOptions {
     #[must_use]
     pub fn concurrency_preference(&self) -> Concurrency {
         self.concurrency_preference
+    }
+
+    /// The strategy a transaction in `access` mode prefers, which a read-only
+    /// one has none of.
+    fn preference_in(&self, access: AccessMode) -> Option<Concurrency> {
+        match access {
+            AccessMode::ReadOnly => None,
+            AccessMode::ReadWrite => Some(self.concurrency_preference),
+        }
     }
 
     #[must_use]

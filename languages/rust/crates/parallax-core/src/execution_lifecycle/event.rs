@@ -2,8 +2,13 @@ use std::time::Duration;
 
 use super::diagnostic::{DatabaseFailureDiagnostic, FailureDiagnostic};
 use super::provider::ExecutionId;
+use crate::auto_retry::RetryPolicy;
+use crate::concurrency::Concurrency;
 use crate::model::EntityIdentity;
-use crate::port::{AcquisitionReason, ReadPolicy, ReleaseOutcome, RouteSelection, Statement};
+use crate::port::{
+    AccessMode, AcquisitionReason, IsolationLevel, ReadPolicy, ReleaseOutcome, RouteSelection,
+    Statement,
+};
 use crate::provenance::Edition;
 
 /// A transition of one activity of a root execution: it started, or it
@@ -12,8 +17,14 @@ use crate::provenance::Edition;
 pub enum ExecutionEvent<'a> {
     ReadStarted(ReadStarted<'a>),
     ReadFinished(ReadFinished<'a>),
+    FlushStarted(FlushStarted),
+    FlushFinished(FlushFinished<'a>),
     DatabaseCallStarted(DatabaseCallStarted<'a>),
     DatabaseCallFinished(DatabaseCallFinished<'a>),
+    TransactionInvocationStarted(TransactionInvocationStarted),
+    TransactionInvocationFinished(TransactionInvocationFinished<'a>),
+    TransactionAttemptStarted(TransactionAttemptStarted<'a>),
+    TransactionAttemptFinished(TransactionAttemptFinished<'a>),
     AcquisitionStarted(AcquisitionStarted),
     AcquisitionFinished(AcquisitionFinished<'a>),
     ReleaseStarted(ReleaseStarted),
@@ -25,8 +36,14 @@ impl ExecutionEvent<'_> {
         match self {
             Self::ReadStarted(event) => &event.envelope,
             Self::ReadFinished(event) => &event.envelope,
+            Self::FlushStarted(event) => &event.envelope,
+            Self::FlushFinished(event) => &event.envelope,
             Self::DatabaseCallStarted(event) => &event.envelope,
             Self::DatabaseCallFinished(event) => &event.envelope,
+            Self::TransactionInvocationStarted(event) => &event.envelope,
+            Self::TransactionInvocationFinished(event) => &event.envelope,
+            Self::TransactionAttemptStarted(event) => &event.envelope,
+            Self::TransactionAttemptFinished(event) => &event.envelope,
             Self::AcquisitionStarted(event) => &event.envelope,
             Self::AcquisitionFinished(event) => &event.envelope,
             Self::ReleaseStarted(event) => &event.envelope,
@@ -172,6 +189,65 @@ pub enum ReadOutcome<'a> {
     Failed(ActivityFailure<'a>),
 }
 
+/// Why a transaction writes what it buffered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlushTrigger {
+    /// A read of the transaction sees every write buffered before it.
+    ReadDependency,
+    /// A predicate write runs after every write buffered before it.
+    PredicateWrite,
+    /// The transaction is about to commit.
+    PreCommit,
+}
+
+impl FlushTrigger {
+    /// The trigger as `m-execution-lifecycle` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadDependency => "read-dependency",
+            Self::PredicateWrite => "predicate-write",
+            Self::PreCommit => "pre-commit",
+        }
+    }
+}
+
+/// A Flush of one or more buffered writes started, and nothing of it is
+/// planned.
+#[derive(Debug)]
+pub struct FlushStarted {
+    pub(super) envelope: Envelope,
+    pub(super) trigger: FlushTrigger,
+}
+
+impl FlushStarted {
+    #[must_use]
+    pub fn trigger(&self) -> FlushTrigger {
+        self.trigger
+    }
+}
+
+/// A Flush finished: each of its writes affected the rows it must, or it
+/// failed.
+#[derive(Debug)]
+pub struct FlushFinished<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) outcome: FlushOutcome<'a>,
+}
+
+impl<'a> FlushFinished<'a> {
+    #[must_use]
+    pub fn outcome(&self) -> FlushOutcome<'a> {
+        self.outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FlushOutcome<'a> {
+    Completed,
+    Failed(ActivityFailure<'a>),
+}
+
 /// Whether a Database Call reads or writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DatabaseCallKind {
@@ -259,9 +335,174 @@ pub enum DatabaseCallOutcome<'a> {
     ReadCompleted {
         returned_rows: u64,
     },
-    /// The call failed, or the invocation that carried it did, which says of
+    WriteCompleted {
+        affected_rows: u64,
+    },
+    /// A write that returns rows completed. How many it returned is no count of
+    /// the rows it affected.
+    WriteRowsCompleted {
+        returned_rows: u64,
+    },
+    /// The call failed, or the read pipeline that carried it did, which says of
     /// no one statement that it was the one to fail.
     Failed(DatabaseFailureDiagnostic<'a>),
+    /// The statement did not run, because an earlier one of its invocation
+    /// failed or because it was never sent.
+    NotExecuted,
+    /// Whether the statement ran is not known. The diagnostic is that of what
+    /// ended its invocation, and says nothing of the statement.
+    Unconfirmed(DatabaseFailureDiagnostic<'a>),
+}
+
+/// A transaction was asked for, and no attempt of it has begun.
+#[derive(Debug)]
+pub struct TransactionInvocationStarted {
+    pub(super) envelope: Envelope,
+    pub(super) access_mode: AccessMode,
+    pub(super) isolation: IsolationLevel,
+    pub(super) retry_policy: RetryPolicy,
+    pub(super) concurrency: Option<Concurrency>,
+}
+
+impl TransactionInvocationStarted {
+    #[must_use]
+    pub fn access_mode(&self) -> AccessMode {
+        self.access_mode
+    }
+
+    #[must_use]
+    pub fn isolation(&self) -> IsolationLevel {
+        self.isolation
+    }
+
+    #[must_use]
+    pub fn retry_policy(&self) -> RetryPolicy {
+        self.retry_policy
+    }
+
+    /// The strategy a writable transaction prefers, none for a read-only one.
+    #[must_use]
+    pub fn concurrency(&self) -> Option<Concurrency> {
+        self.concurrency
+    }
+}
+
+/// A transaction finished, after its last attempt.
+#[derive(Debug)]
+pub struct TransactionInvocationFinished<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) outcome: TransactionInvocationOutcome<'a>,
+}
+
+impl<'a> TransactionInvocationFinished<'a> {
+    #[must_use]
+    pub fn outcome(&self) -> TransactionInvocationOutcome<'a> {
+        self.outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TransactionInvocationOutcome<'a> {
+    Committed,
+    Failed(ActivityFailure<'a>),
+}
+
+/// An attempt of a transaction started, and nothing has been acquired for it.
+#[derive(Debug)]
+pub struct TransactionAttemptStarted<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) edition: &'a Edition,
+}
+
+impl<'a> TransactionAttemptStarted<'a> {
+    /// The edition of the model the attempt adopted, which a later attempt may
+    /// not share.
+    #[must_use]
+    pub fn edition(&self) -> &'a Edition {
+        self.edition
+    }
+}
+
+/// An attempt of a transaction finished, its connection given back.
+#[derive(Debug)]
+pub struct TransactionAttemptFinished<'a> {
+    pub(super) envelope: Envelope,
+    pub(super) outcome: TransactionAttemptOutcome<'a>,
+}
+
+impl<'a> TransactionAttemptFinished<'a> {
+    #[must_use]
+    pub fn outcome(&self) -> TransactionAttemptOutcome<'a> {
+        self.outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum TransactionAttemptOutcome<'a> {
+    Committed,
+    /// The attempt ended without a confirmed commit because of this failure. A
+    /// transaction dropped while its commit ran ends so too, and that commit
+    /// may still succeed.
+    RolledBack(AttemptFailure<'a>),
+    /// The attempt failed, and then so did its rollback. The caller receives
+    /// the first failure alone.
+    RollbackFailed {
+        trigger: AttemptFailure<'a>,
+        rollback: &'a FailureDiagnostic,
+    },
+    /// No transaction was opened, so the closure never ran and nothing retries.
+    BeginFailed(ActivityFailure<'a>),
+}
+
+/// What an attempt that had begun failed with.
+#[derive(Debug, Clone, Copy)]
+pub struct AttemptFailure<'a> {
+    pub(super) phase: AttemptPhase,
+    pub(super) failure: ActivityFailure<'a>,
+    pub(super) retry_eligible: bool,
+}
+
+impl<'a> AttemptFailure<'a> {
+    /// What the attempt was doing as it failed.
+    #[must_use]
+    pub fn phase(&self) -> AttemptPhase {
+        self.phase
+    }
+
+    #[must_use]
+    pub fn failure(&self) -> ActivityFailure<'a> {
+        self.failure
+    }
+
+    /// Whether the retry policy admits another attempt after this failure,
+    /// whether or not its bound is spent and whether or not the attempt could
+    /// roll back.
+    #[must_use]
+    pub fn retry_eligible(&self) -> bool {
+        self.retry_eligible
+    }
+}
+
+/// How far an attempt that had begun came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptPhase {
+    /// The closure ran, or had doomed the attempt as it returned.
+    Callback,
+    /// What the closure left buffered was being written.
+    PreCommit,
+    Commit,
+}
+
+impl AttemptPhase {
+    /// The phase as `m-execution-lifecycle` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Callback => "callback",
+            Self::PreCommit => "pre-commit",
+            Self::Commit => "commit",
+        }
+    }
 }
 
 /// A connection is about to be asked for.
@@ -369,8 +610,10 @@ impl<'a> ReleaseFinished<'a> {
         self.duration
     }
 
-    /// How long the operation held the connection, from the acquisition's
-    /// answer to the end of the release.
+    /// How long the operation held the connection, to the end of the release.
+    /// It starts at the acquisition's answer, or for a transaction's connection
+    /// as its transaction is about to begin, so that the acquisition and the
+    /// hold both span the beginning.
     #[must_use]
     pub fn hold_duration(&self) -> Duration {
         self.hold_duration

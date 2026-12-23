@@ -18,14 +18,16 @@ use crate::scripted_port::{Answer, ScriptedPort, ScriptedRows, run};
 pub const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
 pub const TICKET: EntityIdentity = EntityIdentity::new(Some("sales"), "Ticket");
+pub const ACCOUNT: EntityIdentity = EntityIdentity::new(Some("sales"), "Account");
 
-/// Orders holding items and notes, each of which is an item, and tickets,
-/// whose keys a sequence allocates.
+/// Orders holding items and notes, each of which is an item, tickets, whose
+/// keys a sequence allocates, and versioned accounts.
 fn model() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
             .primary_key(Some(PrimaryKeyGeneration::ApplicationAssigned))
     };
+    let text = |name| AttributeDeclaration::new(name, NeutralType::String, None).nullable(true);
     let held = |name| {
         let item = EntityReference::Exact(ITEM);
         RelationshipDeclaration::defining(
@@ -59,6 +61,15 @@ fn model() -> DomainModel {
                         None,
                     )),
                 )),
+            ]),
+        EntityDeclaration::new(ACCOUNT)
+            .table(Some("account"))
+            .attributes([
+                key(),
+                text("owner"),
+                text("note"),
+                AttributeDeclaration::new("version", NeutralType::Int64, None)
+                    .optimistic_locking(true),
             ]),
     ])
     .unwrap()

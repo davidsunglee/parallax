@@ -11,22 +11,25 @@ use std::sync::{Arc, Mutex};
 
 use allocation_counter::{AllocationInfo, measure};
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, BoxError, Concurrency, Dialect,
-    DomainModel, EntityDeclaration, EntityIdentity, Error, ExecutionAuthority, ExecutionEvent,
-    LifecycleHandler, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery,
-    OrderedWriteResult, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose,
-    RootExecution, Route, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
-    StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs,
-    WriteEvidence, WriteIntent, form_model,
+    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, BoxError, Concurrency,
+    DatabaseError, Dialect, DomainModel, EntityDeclaration, EntityIdentity, Error,
+    ExecutionAuthority, ExecutionEvent, KeySequence, LifecycleHandler, LifecycleProvider, Location,
+    ModelSelection, NativeFailure, NeutralType, ObjectQuery, OrderedWriteResult, PortError,
+    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution,
+    Route, Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision, StatementOutcome,
+    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
 
 const ACCOUNT: EntityIdentity = EntityIdentity::new(None, "Account");
 const WALLET: EntityIdentity = EntityIdentity::new(None, "Wallet");
+const TICKET: EntityIdentity = EntityIdentity::new(None, "Ticket");
 
 const UNOBSERVED_READ_ALLOCATIONS: u64 = 28;
 const UNOBSERVED_TRANSACTION_ALLOCATIONS: u64 = 30;
 const UNOBSERVED_FLUSH_ALLOCATIONS: u64 = 191;
+const UNOBSERVED_RETRIED_ALLOCATIONS: u64 = 506;
 
 /// What observing a read allocates for a handler that allocates nothing: its
 /// root, that root's handlers and its open activities. It locks one mutex too.
@@ -52,7 +55,8 @@ fn allocations(port: &ScriptedPort, operation: impl Fn()) -> (Vec<PortCall>, u64
     (calls, measure(operation).count_total)
 }
 
-/// Versioned accounts and unversioned wallets.
+/// Versioned accounts, unversioned wallets, and tickets, each of whose keys is
+/// reserved alone.
 fn model() -> DomainModel {
     let key = || {
         AttributeDeclaration::new("id", NeutralType::Int64, None)
@@ -72,6 +76,18 @@ fn model() -> DomainModel {
         EntityDeclaration::new(WALLET)
             .table(Some("wallet"))
             .attributes([key()]),
+        EntityDeclaration::new(TICKET)
+            .table(Some("ticket"))
+            .attributes([
+                AttributeDeclaration::new("id", NeutralType::Int64, None).primary_key(Some(
+                    PrimaryKeyGeneration::KeySequence(KeySequence::new(
+                        "ticket_ids",
+                        Some(1),
+                        None,
+                        None,
+                    )),
+                )),
+            ]),
     ])
     .unwrap()
 }
@@ -128,11 +144,21 @@ fn transact(
     body: &impl AsyncFn(&TxnAttempt<()>),
 ) {
     let options = TxnOptions::default().with_concurrency_preference(Concurrency::Optimistic);
+    transact_with(&options, runtime, authority, body);
+}
+
+/// As [`transact`], with these `options`.
+fn transact_with(
+    options: &TxnOptions,
+    runtime: &Runtime<()>,
+    authority: &ExecutionAuthority,
+    body: &impl AsyncFn(&TxnAttempt<()>),
+) {
     run(runtime.run_txn(
         authority,
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
-        &options,
+        options,
         |attempt: TxnAttempt<()>| async move {
             body(&attempt).await;
             (attempt, Ok::<_, Error>(()))
@@ -149,6 +175,15 @@ async fn insert_wallet(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, id: i64)
         .open(wallets, (None, None), || AuthoredPayload::Wire(row))
         .unwrap();
     attempt.insert(runtime, wallets, opening).await.unwrap();
+}
+
+/// Reads `plan` in `attempt`.
+async fn read_wallets(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, plan: &ReadPlan) {
+    attempt
+        .read(runtime, plan, ReadPurpose::Wire, |fetched, _| Ok(fetched))
+        .await
+        .map(drop)
+        .unwrap();
 }
 
 /// Assigns `field` of account `id`, stated at version 1.
@@ -206,7 +241,7 @@ fn an_unobserved_transaction_without_a_flush_allocates_its_baseline() {
     let plan = every_wallet(&runtime);
     let (calls, allocated) = allocations(&port, || {
         transact(&runtime, &authority, &async |attempt| {
-            attempt.read(&runtime, &plan).await.map(drop).unwrap();
+            read_wallets(attempt, &runtime, &plan).await;
         });
     });
     assert!(
@@ -244,7 +279,7 @@ fn an_unobserved_transaction_flushing_for_a_read_and_its_commit_allocates_its_ba
     let (calls, allocated) = allocations(&port, || {
         transact(&runtime, &authority, &async |attempt| {
             insert_wallet(attempt, &runtime, 9).await;
-            attempt.read(&runtime, &plan).await.map(drop).unwrap();
+            read_wallets(attempt, &runtime, &plan).await;
             amend(attempt, &runtime, 1, "owner").await;
             amend(attempt, &runtime, 2, "note").await;
         });
@@ -267,6 +302,79 @@ fn an_unobserved_transaction_flushing_for_a_read_and_its_commit_allocates_its_ba
     assert_eq!(
         allocated,
         UNOBSERVED_FLUSH_ALLOCATIONS + ATTEMPT_MUTEXES * mutex_allocations()
+    );
+}
+
+fn serialization_failure() -> Answer {
+    Answer::Failure(PortError::Database(DatabaseError::classify(
+        &Dialect::POSTGRES,
+        NativeFailure {
+            code: Some("40001"),
+            message: "scripted",
+            constraint: None,
+            schema: None,
+            table: None,
+        },
+    )))
+}
+
+/// The answers to an attempt that locks two accounts to amend them alike and
+/// reserves a key, and whose commit ends as `committed`.
+fn locking_answers(committed: Answer) -> [Answer; 8] {
+    let account = |id| {
+        let row = vec![Value::Int64(id), Value::Null, Value::Null, Value::Int64(1)];
+        Answer::Pipeline(vec![ScriptedRows::Held(vec![row])])
+    };
+    let reserved = vec![
+        Value::Int64(1),
+        Value::Int64(1),
+        Value::Int64(1),
+        Value::Int64(i64::MAX),
+        Value::Boolean(false),
+        Value::String("bigint".to_owned()),
+    ];
+    let ordinals = [1, 2].map(|ordinal| vec![Value::Int64(ordinal)]).to_vec();
+    [
+        Answer::Proceed,
+        Answer::Proceed,
+        account(1),
+        account(2),
+        Answer::Proceed,
+        Answer::Rows(ScriptedRows::Held(vec![reserved])),
+        Answer::Rows(ScriptedRows::Held(ordinals)),
+        committed,
+    ]
+}
+
+#[test]
+fn an_unobserved_transaction_locking_reserving_and_running_again_allocates_its_baseline() {
+    let script = [true, false, true, false].map(|fails| {
+        locking_answers(if fails {
+            serialization_failure()
+        } else {
+            Answer::Proceed
+        })
+    });
+    let port = ScriptedPort::answering(script.into_iter().flatten());
+    let runtime = runtime(&port);
+    let authority = runtime.database_login_authority();
+    let options = TxnOptions::default().with_concurrency_preference(Concurrency::Locking);
+    let (calls, allocated) = allocations(&port, || {
+        transact_with(&options, &runtime, &authority, &async |attempt| {
+            amend(attempt, &runtime, 1, "owner").await;
+            amend(attempt, &runtime, 2, "owner").await;
+            let model = attempt.adopted_selection().model();
+            let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
+            attempt.next_key(&runtime, key).await.unwrap();
+        });
+    });
+    let counted = |wanted: fn(&PortCall) -> bool| calls.iter().filter(|call| wanted(call)).count();
+    assert_eq!(counted(|call| matches!(call, PortCall::Begin)), 2);
+    assert_eq!(counted(|call| matches!(call, PortCall::Pipeline(_))), 4);
+    assert_eq!(counted(|call| matches!(call, PortCall::Rows(_))), 4);
+    assert_eq!(
+        allocated,
+        UNOBSERVED_RETRIED_ALLOCATIONS + 2 * ATTEMPT_MUTEXES * mutex_allocations()
     );
 }
 
@@ -328,4 +436,71 @@ fn observing_a_read_allocates_the_same_whatever_it_returns_and_keeps_nothing() {
             assert_eq!(observed.bytes_current, unobserved.bytes_current);
         }
     }
+}
+
+/// What the second and the third of these transactions allocate, where
+/// `providers` observe them: one that commits at its attempt numbered
+/// `attempts`, each of which inserts a wallet, reads the wallets and keeps a
+/// kilobyte. Memory held grows with each attempt, so its peak is in the last.
+fn retried(attempts: u32, providers: Vec<Box<dyn LifecycleProvider>>) -> [AllocationInfo; 2] {
+    let answers = |attempt: u32| {
+        let committed = if attempt.is_multiple_of(attempts) {
+            Answer::Proceed
+        } else {
+            serialization_failure()
+        };
+        [
+            Answer::Proceed,
+            Answer::Proceed,
+            Answer::Count(1),
+            two_wallets(),
+            committed,
+        ]
+    };
+    let port = ScriptedPort::answering((1..=3 * attempts).flat_map(answers));
+    let runtime = observed_runtime(&port, providers);
+    let authority = runtime.database_login_authority();
+    let plan = every_wallet(&runtime);
+    let options = TxnOptions::default()
+        .with_retry_policy(RetryPolicy::new(attempts))
+        .with_concurrency_preference(Concurrency::Optimistic);
+    let transacting = || {
+        let kept = Mutex::new(Vec::with_capacity(attempts as usize));
+        transact_with(&options, &runtime, &authority, &async |attempt| {
+            kept.lock().unwrap().push([0_u8; 1024].to_vec());
+            insert_wallet(attempt, &runtime, 9).await;
+            read_wallets(attempt, &runtime, &plan).await;
+        });
+        assert_eq!(kept.lock().unwrap().len(), attempts as usize);
+    };
+    port.stop_recording();
+    transacting();
+    [measure(transacting), measure(transacting)]
+}
+
+#[test]
+fn a_transaction_every_provider_declines_allocates_as_one_nobody_observes() {
+    let totals = |allocated: [AllocationInfo; 2]| allocated.map(|info| info.count_total);
+    let declining = retried(2, vec![Box::new(Accepting(false))]);
+    assert_eq!(totals(declining), totals(retried(2, Vec::new())));
+}
+
+#[test]
+fn observing_a_transaction_allocates_alike_for_each_attempt_and_keeps_none() {
+    let added = |attempts| {
+        let unobserved = retried(attempts, Vec::new());
+        let observed = retried(attempts, vec![Box::new(Accepting(true))]);
+        let [added, again] = [0, 1].map(|index| {
+            let (observed, unobserved) = (&observed[index], &unobserved[index]);
+            assert_eq!(observed.bytes_current, unobserved.bytes_current);
+            let peak = observed.bytes_max.checked_signed_diff(unobserved.bytes_max);
+            (observed.count_total - unobserved.count_total, peak)
+        });
+        assert_eq!(added, again);
+        added
+    };
+    let [(once, _), (twice, peak), (thrice, _), (often, peak_often)] = [1, 2, 3, 9].map(added);
+    let each = twice - once;
+    assert_eq!((thrice, often), (once + 2 * each, once + 8 * each));
+    assert_eq!(peak, peak_often);
 }

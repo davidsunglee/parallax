@@ -1,4 +1,5 @@
 pub mod parallax
+pub use parallax::AccessMode
 pub use parallax::AcquisitionFailure
 pub use parallax::AcquisitionFinished
 pub use parallax::AcquisitionOutcome
@@ -8,6 +9,8 @@ pub use parallax::ActivityFailure
 pub use parallax::AdaptiveBackoff
 pub use parallax::AllocatorSettingsChanged
 pub use parallax::AsOfAxisMetadata
+pub use parallax::AttemptFailure
+pub use parallax::AttemptPhase
 pub use parallax::AttributeMetadata
 pub use parallax::Bind
 pub use parallax::Binding
@@ -57,6 +60,10 @@ pub use parallax::FieldPlacement
 pub use parallax::FieldPosition
 pub use parallax::FieldShape
 pub use parallax::FieldValue
+pub use parallax::FlushFinished
+pub use parallax::FlushOutcome
+pub use parallax::FlushStarted
+pub use parallax::FlushTrigger
 pub use parallax::HandlerError
 pub use parallax::IndexMetadata
 pub use parallax::InheritanceMetadata
@@ -123,7 +130,13 @@ pub use parallax::TemporalPin
 pub use parallax::Temporality
 pub use parallax::Time
 pub use parallax::Timestamp
+pub use parallax::TransactionAttemptFinished
+pub use parallax::TransactionAttemptOutcome
+pub use parallax::TransactionAttemptStarted
 pub use parallax::TransactionError
+pub use parallax::TransactionInvocationFinished
+pub use parallax::TransactionInvocationOutcome
+pub use parallax::TransactionInvocationStarted
 pub use parallax::TxnOptions
 pub use parallax::Uuid
 pub use parallax::Value

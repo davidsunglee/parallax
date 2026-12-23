@@ -11,9 +11,9 @@ use parallax_core::{
     Dialect, DomainModel, EntityDeclaration, EntityIdentity, EntityRow, Error, ErrorKind,
     IndexDeclaration, Location, ModelSelection, NativeFailure, NeutralType, ObjectQuery,
     OrderedWriteResult, Origin, PortError, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy,
-    RetryPolicy, Route, Runtime, ServingModel, Source, StatedKey, StatedRevision, Statement,
-    StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs,
-    WriteEvidence, WriteIntent, form_model,
+    ReadPurpose, RetryPolicy, Route, Runtime, ServingModel, Source, StatedKey, StatedRevision,
+    Statement, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
+    WireInputs, WriteEvidence, WriteIntent, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
 
@@ -105,7 +105,10 @@ async fn read_wallets(attempt: &TxnAttempt<()>, runtime: &Runtime<()>) -> Origin
     let adopted = attempt.adopted_selection();
     let every = ObjectQuery::filtered(Predicate::Constant(true));
     let plan = ReadPlan::new(adopted.model().entity(&WALLET).unwrap(), every).unwrap();
-    attempt.read(runtime, &plan).await.unwrap().1
+    attempt
+        .read(runtime, &plan, ReadPurpose::Wire, |_, origin| Ok(origin))
+        .await
+        .unwrap()
 }
 
 async fn buffer(

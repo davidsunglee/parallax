@@ -14,9 +14,9 @@ use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, AttributeDeclaration, Binding, Category,
     DatabaseError, Dialect, Edition, EntityDeclaration, EntityIdentity, Error, ErrorKind,
     FailedAcquisition, IsolationLevel, Location, ModelSelection, NativeFailure, NeutralType,
-    ObjectQuery, PortError, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, RetryPolicy,
-    Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError, TxnAttempt,
-    TxnOptions, form_model,
+    ObjectQuery, PortError, Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose,
+    RetryPolicy, Route, Runtime, ServingModel, StandaloneRead, TransactionEnd, TransactionError,
+    TxnAttempt, TxnOptions, form_model,
 };
 use scripted_port::{Answer, PortCall, ScriptedPort, run};
 
@@ -117,6 +117,18 @@ fn committing_under(
         },
     ));
     (runs.into_inner(), outcome)
+}
+
+/// Reads `plan` in `attempt`, publishing nothing.
+async fn read(
+    attempt: &TxnAttempt<()>,
+    runtime: &Runtime<()>,
+    plan: &ReadPlan,
+) -> Result<(), Error> {
+    let publish = |_, _| Ok(());
+    attempt
+        .read(runtime, plan, ReadPurpose::Wire, publish)
+        .await
 }
 
 /// The edition `error` reports, which a scripted root serves as `scripted`.
@@ -399,7 +411,7 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
         |attempt: TxnAttempt<()>| {
             runs.fetch_add(1, Ordering::SeqCst);
             async move {
-                let read = attempt.read(runtime, plan).await.map(drop);
+                let read = read(&attempt, runtime, plan).await;
                 (attempt, read)
             }
         },
@@ -480,7 +492,7 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
             runs.fetch_add(1, Ordering::SeqCst);
             async move {
                 let (first, second) =
-                    both(attempt.read(runtime, plan), attempt.read(runtime, plan)).await;
+                    both(read(&attempt, runtime, plan), read(&attempt, runtime, plan)).await;
                 let read = first.and(second).map(drop);
                 (attempt, read)
             }
@@ -540,7 +552,7 @@ fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() 
         ReadPolicy::WriterOnly,
         &retrying(3),
         |attempt: TxnAttempt<()>| async {
-            let read = attempt.read(runtime, plan).await.map(drop).map_err(Wrapped);
+            let read = read(&attempt, runtime, plan).await.map_err(Wrapped);
             if let Err(Wrapped(failure)) = &read {
                 editions
                     .lock()

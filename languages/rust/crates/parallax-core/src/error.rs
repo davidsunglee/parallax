@@ -45,7 +45,7 @@ pub enum ErrorKind {
 pub(crate) struct FailureId(u64);
 
 impl FailureId {
-    fn next() -> Self {
+    pub(crate) fn next() -> Self {
         static FAILURES: AtomicU64 = AtomicU64::new(1);
         Self(FAILURES.fetch_add(1, Ordering::Relaxed))
     }

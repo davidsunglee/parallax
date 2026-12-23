@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::activity::ReadActivity;
+use super::activity::{CallEnd, ReadActivity};
 use super::provider::InstalledProviders;
 use super::{
     ActivityFailure, BoxError, DatabaseCallOutcome, ExecutionEvent, LifecycleHandler,
@@ -64,7 +64,7 @@ fn described(event: &ExecutionEvent<'_>) -> String {
     let ended = match event {
         ExecutionEvent::DatabaseCallFinished(call) => match call.outcome() {
             DatabaseCallOutcome::Failed(_) => "failed",
-            DatabaseCallOutcome::ReadCompleted { .. } => "completed",
+            _ => "completed",
         }
         .to_owned(),
         ExecutionEvent::ReadFinished(read) => match read.outcome() {
@@ -96,8 +96,8 @@ fn ended_by(later: &Error, earlier: &Error, ended: &Error) -> String {
     let statements = statements();
     let first = read.call_parent().pipeline(&statements, |_| &ORDER);
     let second = read.call_parent().pipeline(&statements, |_| &ORDER);
-    second.finished(&Err(later.clone()));
-    first.finished(&Err(earlier.clone()));
+    second.finished(|_| CallEnd::Failed(later));
+    first.finished(|_| CallEnd::Failed(earlier));
     read.finished(&Err::<(), _>(ended.clone()));
     provider.noted().pop().unwrap()
 }
@@ -119,9 +119,10 @@ fn activities_outliving_the_last_handler_say_nothing() {
     let first = read.call_parent().pipeline(&statements, |_| &ORDER);
     let second = read.call_parent().pipeline(&statements, |_| &ORDER);
     let sink = ResourceReportSink::inert();
-    first.finished(&Err(failure()));
+    let failed = failure();
+    first.finished(|_| CallEnd::Failed(&failed));
     let acquisition = read.connection_owner().acquisition(None, &sink);
-    second.finished(&Err(failure()));
+    second.finished(|_| CallEnd::Failed(&failed));
     drop(acquisition);
     drop(read);
     assert_eq!(

@@ -4,14 +4,16 @@ use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
-use super::activity::ReadActivity;
+use super::activity::{InvocationActivity, ReadActivity};
 use super::diagnostic::FailureDiagnostic;
 use super::dispatcher::{LiveHandler, ObservedRoot};
 use super::event::{ExecutionEvent, ReadPurpose};
 use super::reentry::Delivering;
+use crate::auto_retry::RetryPolicy;
+use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::model::EntityIdentity;
-use crate::port::{ResourceReport, ResourceReportSink};
+use crate::port::{AccessMode, IsolationLevel, ResourceReport, ResourceReportSink};
 use crate::provenance::{Edition, RootId};
 use crate::value::Uuid;
 
@@ -214,6 +216,7 @@ impl Providers {
     fn open_root(
         self: &Arc<Self>,
         kind: RootExecutionKind,
+        abandonment: fn() -> Error,
     ) -> Result<Option<Arc<ObservedRoot>>, Error> {
         let root = RootExecution {
             id: ExecutionId::random(),
@@ -244,8 +247,10 @@ impl Providers {
             )
             .with_source(cause.into())
         })?;
-        Ok((!handlers.is_empty())
-            .then(|| Arc::new(ObservedRoot::new(root.id, Arc::clone(self), handlers))))
+        Ok((!handlers.is_empty()).then(|| {
+            let providers = Arc::clone(self);
+            Arc::new(ObservedRoot::new(root.id, providers, handlers, abandonment))
+        }))
     }
 }
 
@@ -289,6 +294,19 @@ impl InstalledProviders {
         }
     }
 
+    /// The root some provider accepts, each of whose dropped activities fails
+    /// with the one failure `abandonment` makes.
+    fn open_root(
+        &self,
+        kind: RootExecutionKind,
+        abandonment: fn() -> Error,
+    ) -> Result<Option<Arc<ObservedRoot>>, Error> {
+        match &self.0 {
+            Some(installed) => installed.open_root(kind, abandonment),
+            None => Ok(None),
+        }
+    }
+
     /// The Read that is a root of its own, of `target` for `purpose` under
     /// `edition`. It is unobserved where every provider declines the root.
     pub(crate) fn open_read(
@@ -297,12 +315,35 @@ impl InstalledProviders {
         purpose: ReadPurpose,
         edition: &Edition,
     ) -> Result<ReadActivity, Error> {
-        let root = match &self.0 {
-            Some(installed) => installed.open_root(RootExecutionKind::Read)?,
-            None => None,
-        };
+        let root = self.open_root(RootExecutionKind::Read, read_abandoned)?;
         Ok(root.map_or(ReadActivity::unobserved(), |root| {
             ReadActivity::root(&root, target, purpose, edition)
         }))
     }
+
+    /// As [`Self::open_read`], the invocation of a transaction in
+    /// `access_mode` at `isolation`, retried under `retry_policy`, which
+    /// prefers `concurrency` where it writes. Its dropped activities fail with
+    /// what `abandonment` makes.
+    pub(crate) fn open_invocation(
+        &self,
+        access_mode: AccessMode,
+        isolation: IsolationLevel,
+        retry_policy: RetryPolicy,
+        concurrency: Option<Concurrency>,
+        abandonment: fn() -> Error,
+    ) -> Result<InvocationActivity, Error> {
+        let root = self.open_root(RootExecutionKind::TransactionInvocation, abandonment)?;
+        Ok(root.map_or(InvocationActivity::unobserved(), |root| {
+            InvocationActivity::root(&root, access_mode, isolation, retry_policy, concurrency)
+        }))
+    }
+}
+
+fn read_abandoned() -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "read-abandoned",
+        "the read was dropped before it finished",
+    )
 }
