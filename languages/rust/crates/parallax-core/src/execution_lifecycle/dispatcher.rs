@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use super::diagnostic::FailureDiagnostic;
 use super::event::{Envelope, ExecutionEvent};
 use super::provider::{ExecutionId, HandlerError, LifecycleHandler, Providers};
-use crate::error::FailureId;
+use crate::error::{Error, FailureId};
 
 /// One root execution some handler accepted: who receives its events, and
 /// where its delivery stands.
@@ -14,6 +14,9 @@ pub(super) struct ObservedRoot {
     /// Whether a handler is left, read without waiting on a delivery so that
     /// no clock is read for nobody and none waits on a handler.
     live: AtomicBool,
+    /// What an activity of the root fails with where it is dropped unfinished,
+    /// one failure however many are.
+    abandonment: LazyLock<Error>,
     dispatcher: Mutex<Dispatcher>,
 }
 
@@ -50,11 +53,13 @@ impl ObservedRoot {
         execution_id: ExecutionId,
         providers: Arc<Providers>,
         handlers: Vec<LiveHandler>,
+        abandonment: fn() -> Error,
     ) -> Self {
         Self {
             execution_id,
             providers,
             live: AtomicBool::new(true),
+            abandonment: LazyLock::new(abandonment),
             dispatcher: Mutex::new(Dispatcher {
                 handlers,
                 sequence: 0,
@@ -66,6 +71,10 @@ impl ObservedRoot {
 
     pub(super) fn is_live(&self) -> bool {
         self.live.load(Ordering::Acquire) && !self.dispatcher.is_poisoned()
+    }
+
+    pub(super) fn abandonment(&self) -> &Error {
+        &self.abandonment
     }
 
     /// The root's turn to deliver, none once no handler is left. A callback
@@ -111,16 +120,28 @@ impl Delivery<'_> {
         open.swap_remove(index).held
     }
 
-    /// Has `activity` hold `reported` in place of a different failure, or of
-    /// the same one an earlier-started child reported.
-    pub(super) fn hold(&mut self, activity: Option<u64>, reported: Attribution) {
+    /// Has `activity` hold `failure` as its child `child` reported it, in place
+    /// of a different failure. The same one stays with its latest-started
+    /// reporter and the diagnostic first rendered of it.
+    pub(super) fn hold(
+        &mut self,
+        activity: Option<u64>,
+        failure: FailureId,
+        child: u64,
+        diagnostic: impl FnOnce() -> Arc<FailureDiagnostic>,
+    ) {
         let mut open = self.dispatcher.open.iter_mut();
-        if let Some(entry) = open.find(|entry| Some(entry.id) == activity) {
-            let later_child = entry.held.as_ref().is_some_and(|held| {
-                held.failure == reported.failure && held.child > reported.child
-            });
-            if !later_child {
-                entry.held = Some(reported);
+        let Some(entry) = open.find(|entry| Some(entry.id) == activity) else {
+            return;
+        };
+        match &mut entry.held {
+            Some(held) if held.failure == failure => held.child = held.child.max(child),
+            held => {
+                *held = Some(Attribution {
+                    failure,
+                    child,
+                    diagnostic: diagnostic(),
+                });
             }
         }
     }

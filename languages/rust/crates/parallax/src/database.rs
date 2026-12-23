@@ -12,7 +12,7 @@ use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
     DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
     ExecutionAuthority, FetchedGraph, IsolationLevel, LifecycleProvider, ModelSelection, Origin,
-    ReadPlan, ReadPolicy, RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp,
+    ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp,
     TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
@@ -399,9 +399,21 @@ impl Txn {
         self.attempt.adopted_selection()
     }
 
-    /// Runs `plan` on the attempt's connection.
-    pub(crate) async fn read(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
-        self.attempt.read(&self.runtime, plan).await
+    /// Runs `plan` on the attempt's connection, publishing as `publish` does.
+    pub(crate) async fn read<T>(
+        &self,
+        plan: &ReadPlan,
+        purpose: ReadPurpose,
+        publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.attempt
+            .read(&self.runtime, plan, purpose, publish)
+            .await
+    }
+
+    /// Runs `plan`, a page of a stream, on the attempt's connection.
+    pub(crate) async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+        self.attempt.page(&self.runtime, plan).await
     }
 
     /// What publishes the objects the attempt reads or inserts.

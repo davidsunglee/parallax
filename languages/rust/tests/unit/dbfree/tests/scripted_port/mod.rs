@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
+use std::thread;
 use std::time::Duration;
 
 use parallax_core::{
@@ -15,7 +16,8 @@ use parallax_core::{
     NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
     PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
     ReleaseSettlement, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
-    RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode, Value, acquire_routed,
+    RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnOpening, Value,
+    acquire_routed,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -71,6 +73,7 @@ impl ResultSetRow for Cells {
         let readable = matches!(
             (value, neutral_type),
             (Value::Null, _)
+                | (Value::Boolean(_), NeutralType::Boolean)
                 | (Value::Int64(_), NeutralType::Int64)
                 | (Value::Float64(_), NeutralType::Float64)
                 | (Value::String(_), NeutralType::String)
@@ -152,7 +155,8 @@ pub enum Answer {
     /// The acquisition at this position fails having taken a connection, whose
     /// release came to this.
     Unacquired(PortError, ReleaseOutcome),
-    /// The acquisition or pipeline at this position never answers.
+    /// The acquisition, begin, statement or finish at this position never
+    /// answers.
     Never,
     /// The rows the lone statement at this position answers.
     Rows(ScriptedRows),
@@ -208,6 +212,7 @@ pub struct ScriptedPort {
     releases: Arc<Mutex<VecDeque<Option<ReleaseOutcome>>>>,
     settlements: Arc<Mutex<VecDeque<ReleaseSettlement>>>,
     reader: Option<RouteCapabilities>,
+    begins_in: Duration,
     waits_forever: bool,
     holds_ordered_writes: bool,
 }
@@ -226,6 +231,7 @@ impl ScriptedPort {
             releases: Arc::default(),
             settlements: Arc::default(),
             reader: None,
+            begins_in: Duration::ZERO,
             waits_forever: false,
             holds_ordered_writes,
         }
@@ -248,6 +254,14 @@ impl ScriptedPort {
         self
     }
 
+    /// The port with ordered write transport, whatever its script answers.
+    pub fn with_ordered_writes(self) -> Self {
+        Self {
+            holds_ordered_writes: true,
+            ..self
+        }
+    }
+
     pub fn has_running_release(&self) -> bool {
         !self.settlements.lock().unwrap().is_empty()
     }
@@ -256,6 +270,11 @@ impl ScriptedPort {
     pub fn settle(&self, outcome: ReleaseOutcome) {
         let settlement = self.settlements.lock().unwrap().pop_front();
         settlement.unwrap().settle(outcome);
+    }
+
+    /// The port whose transactions each take `begins_in` to begin.
+    pub fn beginning_in(self, begins_in: Duration) -> Self {
+        Self { begins_in, ..self }
     }
 
     /// The port with waits that never complete.
@@ -323,15 +342,20 @@ impl ScriptedPort {
         Box::new(self.clone())
     }
 
-    fn acquired(
+    async fn acquired(
         &self,
         route: Route,
-        transaction: Option<TxnMode>,
+        transaction: Option<TxnOpening<'_>>,
     ) -> Result<Box<dyn PortConnection>, PortError> {
         self.record(|| PortCall::Acquire(route));
         self.proceed()?;
-        if transaction.is_some() {
+        if let Some(opening) = transaction {
+            (opening.checked_out)();
             self.record(|| PortCall::Begin);
+            thread::sleep(self.begins_in);
+            if self.stalls() {
+                pending::<()>().await;
+            }
             self.proceed()?;
         }
         Ok(self.connection())
@@ -408,7 +432,11 @@ impl DatabasePort for ScriptedPort {
 }
 
 impl ConnectionSource for ScriptedPort {
-    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
+    fn acquire<'a>(
+        &'a self,
+        policy: ReadPolicy,
+        transaction: Option<TxnOpening<'a>>,
+    ) -> AcquisitionFuture<'a> {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |step| async move {
@@ -421,6 +449,7 @@ impl ConnectionSource for ScriptedPort {
                     pending::<()>().await;
                 }
                 self.acquired(step.route, transaction)
+                    .await
                     .map_err(|error| RouteFailure {
                         error,
                         release: None,
@@ -437,6 +466,7 @@ impl PortConnection for ScriptedPort {
         self.record(|| PortCall::Rows(statement.clone()));
         let answered = match self.next_answer() {
             Some(Answer::Rows(rows)) => Ok(rows.into_result_set()),
+            Some(Answer::Never) => return Box::pin(pending()),
             Some(Answer::Failure(error)) => Err(error),
             answer => panic!("{answer:?} does not answer the rows of {statement:?}"),
         };
@@ -469,6 +499,7 @@ impl PortConnection for ScriptedPort {
         self.record(|| PortCall::Count(statement.clone()));
         let answered = match self.next_answer() {
             Some(Answer::Count(count)) => Ok(count),
+            Some(Answer::Never) => return Box::pin(pending()),
             Some(Answer::Failure(error)) => Err(error),
             answer => panic!("{answer:?} does not answer the count of {statement:?}"),
         };
@@ -497,6 +528,9 @@ impl PortConnection for ScriptedPort {
 
     fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture {
         self.record(|| PortCall::Finish(end));
+        if self.stalls() {
+            return Box::pin(pending());
+        }
         let result = self.proceed();
         Box::pin(async move {
             yielded().await;
@@ -513,6 +547,7 @@ impl OrderedWriteTransport for ScriptedPort {
         self.record(|| PortCall::OrderedWrites(statements.to_vec()));
         let answered = match self.next_answer() {
             Some(Answer::OrderedWrites(result)) => result,
+            Some(Answer::Never) => return Box::pin(pending()),
             answer => panic!("{answer:?} does not answer the ordered writes {statements:?}"),
         };
         Box::pin(async move { answered })

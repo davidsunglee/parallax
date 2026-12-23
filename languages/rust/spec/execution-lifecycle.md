@@ -6,8 +6,9 @@ events, their order, their attribution and what each field means. The
 [binding](rust.md) fixes Rust's spellings, including those for unclaimed
 features.
 
-Rust observes standalone reads so far. A transaction and a stream open no root
-yet, and neither do the reads inside them.
+Rust observes standalone reads and transactions so far. A standalone stream
+opens no root yet, and a transaction's pages report the flush they wait on but
+not the reading of the page.
 
 ## Installing a provider
 
@@ -46,8 +47,9 @@ let database = Database::connect(adapter, model, binding)
 - Callbacks run synchronously, on the task that runs the operation or wherever
   its future is dropped, and must not block. A handler that has to wait hands
   its work to a channel or a task.
-- `RootExecutionKind`, `ReadPurpose` and `DatabaseCallKind` give core's spelling
-  as `name()`. `ExecutionId` prints as its UUID.
+- `RootExecutionKind`, `ReadPurpose`, `DatabaseCallKind`, `FlushTrigger` and
+  `AttemptPhase` give core's spelling as `name()`. `ExecutionId` prints as its
+  UUID.
 - The application writes `parallax::BoxError` with its path, since axum exports
   the same name. No lifecycle name is in the prelude.
 
@@ -71,14 +73,55 @@ let database = Database::connect(adapter, model, binding)
   statements fails every one of its calls with the kind `Internal` and the code
   `read-result-integrity-violated`.
 
+## What a transaction reports
+
+- `transact` and `read_only` each open one root for all their attempts, once
+  nesting, the options and the read policy have been judged. One never polled
+  opens none.
+- An observed attempt waits for its connection's release before it finishes, so
+  a transaction answers, or backs off before its next attempt, after that.
+- An attempt that failed once it had begun says in which `AttemptPhase` it did,
+  and whether the retry policy admits another after it. `retry_eligible()` says
+  nothing of the retries that are left, so it is true of the last attempt too,
+  and of one whose failed rollback ended the transaction. An attempt that could
+  not begin has neither.
+- `RollbackFailed` carries what the attempt was rolling back for and what the
+  rollback failed with. The caller receives the first, with its type.
+- A reservation is a Read under the attempt that needed the key, with a
+  connection of its own. One that finds another task refilled the block while it
+  waited for that connection makes no Database Call. The Read of a spent sequence
+  fails with what the database said, and its caller receives
+  `key-sequence-exhausted`.
+- A connection's hold starts once it is ready but for its transaction, so it
+  overlaps the acquisition for as long as `BEGIN` takes.
+
+A transaction that is dropped, or an operation a closure drops, finishes each
+activity it had started, innermost first, with the code
+`attempt-rollback-only`:
+
+- What was running decides the outcome: an unfinished acquisition gives
+  `BeginFailed`, and an attempt that had begun gives `RolledBack` in the phase it
+  was in. An attempt that had already failed reports that failure.
+- One dropped while it commits gives `RolledBack` in the phase `Commit`, though
+  the commit runs on and may succeed. One dropped after its commit was
+  confirmed gives `Committed`.
+- One dropped while it backs off fails its invocation alone.
+- The connection is given back in the background, so its release finishes as
+  `inspect / not-awaited` and what it later meets goes to `report_resource`.
+- Ordered writes in flight finish as `Unconfirmed`.
+
 ## Failures
 
 A `FailureDiagnostic` describes an error without holding it. Its `type_name()`
 is `parallax::Error` for Parallax's own. Rust cannot name the type of a boxed
-error, so another that a callback returned is `dyn std::error::Error`. Rust
-errors carry no stack, so `cause_chain()` stands for core's stack trace: the
-error, then each `source()` on a line starting `caused by:`. It follows 128
-causes at most. Text that a formatter fails or panics on reads `<unavailable>`.
+error, so another that a callback returned is `dyn std::error::Error`. An error
+type of the caller's that a transaction's closure returned is named by its Rust
+path. It need not implement `std::error::Error`, so the rest describes the
+Parallax failure its `TransactionError` propagates, or reads `<unavailable>`
+where it propagates none. Rust errors carry no stack, so `cause_chain()` stands
+for core's stack trace: the error, then each `source()` on a line starting
+`caused by:`. It follows 128 causes at most. Text that a formatter fails or
+panics on reads `<unavailable>`.
 
 A message or a cause chain may hold what the database reported, stored values
 included. An application decides where such text may go.
@@ -113,4 +156,4 @@ included. An application decides where such text may go.
 returned from an event carrying it: at startup, for a root every provider
 declined, or once the handlers of a root failed. Each fact arrives once, at a
 handler or here. Every provider is told, whichever roots it accepted.
-Transactions and streams report theirs here too.
+Streams report theirs here too.

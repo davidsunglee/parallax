@@ -52,7 +52,10 @@ async fn a_strict_policy_leases_its_own_route_under_the_login_and_a_role_alike()
             assert_eq!(session(read.connection.as_ref()).await, on_route);
             assert_eq!(released(read.connection.release()).await, RETURNED);
 
-            let transaction = source.acquire(only(route), Some(READING)).await.unwrap();
+            let transaction = source
+                .acquire(only(route), Some(READING.into()))
+                .await
+                .unwrap();
             assert_eq!(transaction.selection.route, route);
             assert_eq!(session(transaction.connection.as_ref()).await, on_route);
             let ended = finished(transaction.connection, TransactionEnd::Commit).await;
@@ -105,7 +108,9 @@ async fn a_reader_is_declared_with_the_levels_it_begins() {
             ..READING
         };
         let source = runtime.login_source();
-        let lease = source.acquire(ReadPolicy::ReaderOnly, Some(mode)).await;
+        let lease = source
+            .acquire(ReadPolicy::ReaderOnly, Some(mode.into()))
+            .await;
         let lease = lease.unwrap().connection;
         let refused = lease
             .execute_count(&statement("create table written (id bigint)", []))

@@ -474,7 +474,7 @@ impl Begun {
                 async |attempt| (attempt, Ok::<_, Error>(())),
             ))
             .unwrap_err(),
-            run(attempt.read(runtime, &plan)).map(drop).unwrap_err(),
+            run(attempt.read(runtime, &plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
             run(attempt.insert(runtime, tickets, opening))
                 .map(drop)
                 .unwrap_err(),

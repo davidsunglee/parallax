@@ -262,9 +262,9 @@ impl Session {
             .login_source()
             .acquire(
                 ReadPolicy::WriterOnly,
-                isolation.map(|isolation| TxnMode {
-                    access: AccessMode::ReadWrite,
-                    isolation,
+                isolation.map(|isolation| {
+                    let access = AccessMode::ReadWrite;
+                    TxnMode { access, isolation }.into()
                 }),
             )
             .await

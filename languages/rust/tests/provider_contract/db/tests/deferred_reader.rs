@@ -87,7 +87,7 @@ impl Deferred {
     async fn acquire_as_tenant(&self, policy: ReadPolicy, mode: Option<TxnMode>) -> Acquired {
         let role = PostgresRole::new(TENANT_ROLE).unwrap();
         let source = self.runtime.principal_source(role.into()).unwrap();
-        source.acquire(policy, mode).await
+        source.acquire(policy, mode.map(Into::into)).await
     }
 
     /// Asserts that the reader's next connection still runs the proof, and
@@ -565,7 +565,7 @@ async fn a_connection_lost_after_the_proof_ends_a_preferred_acquisition_on_the_r
             } else {
                 let source = opened.runtime.login_source();
                 source
-                    .acquire(ReadPolicy::ReaderPreferred, Some(READING))
+                    .acquire(ReadPolicy::ReaderPreferred, Some(READING.into()))
                     .await
             }
         };

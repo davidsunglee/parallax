@@ -238,7 +238,7 @@ pub trait WriterLeases {
 impl WriterLeases for dyn ConnectionSource {
     fn lease(&self, transaction: Option<TxnMode>) -> PortFuture<'_, Box<dyn PortConnection>> {
         Box::pin(async move {
-            self.acquire(ReadPolicy::WriterOnly, transaction)
+            self.acquire(ReadPolicy::WriterOnly, transaction.map(Into::into))
                 .await
                 .map(|routed| routed.connection)
                 .map_err(|refused| refused.failure.error)

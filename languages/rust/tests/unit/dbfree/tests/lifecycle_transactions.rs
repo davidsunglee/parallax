@@ -1,0 +1,1101 @@
+//! What a transaction tells its handlers: its attempts, what each reads and
+//! flushes on its connection, and how each ends, failed and dropped ones
+//! included.
+
+mod observed_reads;
+mod scripted_port;
+
+use std::future::{Future, pending};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Waker};
+use std::time::Duration;
+
+use observed_reads::{ACCOUNT, TICKET, answering, held, orders, runtime};
+use parallax_core::{
+    AccessMode, AcquisitionError, AcquisitionReason, AuthoredPayload, BoxError, CleanupCode,
+    CleanupOccasion, Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel,
+    KeySequence, LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError,
+    ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
+    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, TransactionEnd,
+    TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
+    WriteIntent,
+};
+use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, run};
+
+/// A root over a scripted port, and what one provider of it recorded.
+struct Observed {
+    port: ScriptedPort,
+    recorder: LifecycleRecorder,
+    runtime: Arc<Runtime<()>>,
+}
+
+/// The work of one attempt of a transaction over `observed`.
+#[derive(Clone, Copy)]
+struct Txn<'a> {
+    observed: &'a Observed,
+    attempt: &'a TxnAttempt<()>,
+}
+
+impl Observed {
+    fn over(port: ScriptedPort) -> Self {
+        let recorder = LifecycleRecorder::default();
+        let runtime = runtime(&port, vec![Box::new(recorder.clone())]);
+        Self {
+            port,
+            recorder,
+            runtime,
+        }
+    }
+
+    fn answering(script: impl IntoIterator<Item = Answer>) -> Self {
+        Self::over(ScriptedPort::answering(script))
+    }
+
+    async fn transact<E: TransactionError>(
+        &self,
+        access: AccessMode,
+        options: &TxnOptions,
+        body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let body = &body;
+        let authority = self.runtime.database_login_authority();
+        let transaction = self.runtime.run_txn(
+            &authority,
+            access,
+            ReadPolicy::WriterOnly,
+            options,
+            |attempt: TxnAttempt<()>| async move {
+                let returned = body(Txn {
+                    observed: self,
+                    attempt: &attempt,
+                })
+                .await;
+                (attempt, returned)
+            },
+        );
+        transaction.await
+    }
+
+    /// Runs `body` in a writable transaction of at most `retries` retries.
+    async fn writing<E: TransactionError>(
+        &self,
+        retries: u32,
+        body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.transact(AccessMode::ReadWrite, &optimistic(retries), body)
+            .await
+    }
+
+    /// Everything the recorder received, less the `skipped` events that open
+    /// it.
+    fn transcript_after(&self, skipped: &[&str]) -> Vec<String> {
+        let mut transcript = self.recorder.transcript();
+        let rest = transcript.split_off(skipped.len());
+        assert_eq!(transcript, skipped);
+        rest
+    }
+}
+
+fn optimistic(retries: u32) -> TxnOptions {
+    TxnOptions::default()
+        .with_retry_policy(RetryPolicy::new(retries))
+        .with_concurrency_preference(Concurrency::Optimistic)
+}
+
+impl Txn<'_> {
+    /// Reads every order.
+    async fn read(self) -> Result<(), Error> {
+        let runtime = &self.observed.runtime;
+        self.attempt
+            .read(
+                runtime,
+                &orders(runtime, &[]),
+                ReadPurpose::Typed,
+                |_, _| Ok(()),
+            )
+            .await
+    }
+
+    /// Assigns `field` of account `id`, stated at version 1.
+    async fn amend(self, id: i64, field: &'static str) -> Result<(), Error> {
+        let adopted = self.attempt.adopted_selection();
+        let evidence = WriteEvidence::Stated {
+            entity: adopted.model().entity(&ACCOUNT).unwrap(),
+            key: StatedKey::Wire(Value::Int64(id)),
+            revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
+        };
+        let assigned = WireInputs::default().set(field, Value::String("x".to_owned()));
+        let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+        let runtime = &self.observed.runtime;
+        self.attempt
+            .write(runtime, evidence, (None, None), intent)
+            .await
+    }
+
+    /// The next key of a ticket.
+    async fn next_ticket(self) -> Result<Value, Error> {
+        let model = self.attempt.adopted_selection().model();
+        let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
+        self.attempt.next_key(&self.observed.runtime, key).await
+    }
+}
+
+fn event<'e>(events: &'e [RecordedEvent], transition: &str) -> &'e RecordedEvent {
+    events
+        .iter()
+        .find(|event| event.transition == transition)
+        .unwrap()
+}
+
+/// The last event of `transition` that `observed` recorded.
+fn last(observed: &Observed, transition: &str) -> RecordedEvent {
+    let mut events = observed.recorder.events().into_iter().rev();
+    events.find(|event| event.transition == transition).unwrap()
+}
+
+/// The fields of `event` that `names` names, where it has them.
+fn fields<'e, const N: usize>(event: &'e RecordedEvent, names: [&str; N]) -> [Option<&'e str>; N] {
+    names.map(|name| event.field(name))
+}
+
+fn database_failure(code: &str) -> PortError {
+    PortError::Database(DatabaseError::classify(
+        &Dialect::POSTGRES,
+        NativeFailure {
+            code: Some(code),
+            message: "scripted",
+            constraint: None,
+            schema: None,
+            table: None,
+        },
+    ))
+}
+
+fn sqlstate(code: &str) -> Answer {
+    Answer::Failure(database_failure(code))
+}
+
+fn one_order() -> Answer {
+    answering([&[&[1]]])
+}
+
+fn suspect() -> ReleaseOutcome {
+    ReleaseOutcome::invalidated(CleanupCode::Suspect.into())
+}
+
+const SUSPECT: ResourceReport = ResourceReport::Cleanup {
+    occasion: CleanupOccasion::Operation,
+    code: CleanupCode::Suspect,
+};
+
+const NOT_AWAITED: &str = "Unconfirmed inspect/not-awaited";
+
+/// How every transaction that begins opens its transcript.
+const BEGUN: [&str; 4] = [
+    "transactionInvocationStarted 1",
+    "transactionAttemptStarted 2<1",
+    "acquisitionStarted 3<2",
+    "acquisitionFinished 3<2 acquired",
+];
+
+#[test]
+fn a_transaction_reports_its_attempt_its_connection_and_what_it_reads_on_it() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, one_order()]);
+    run(observed.writing(2, async |txn| txn.read().await)).unwrap();
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "readStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallFinished 5<4 readCompleted",
+            "readFinished 4<2 completed",
+            "releaseStarted 6<2",
+            "releaseFinished 6<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    let events = observed.recorder.events();
+    let sequences: Vec<u64> = events.iter().map(|event| event.sequence).collect();
+    assert_eq!(sequences, (1..=12).collect::<Vec<u64>>());
+    assert_eq!(
+        fields(
+            &events[0],
+            ["accessMode", "isolation", "maxRetries", "concurrency"]
+        ),
+        [
+            Some("ReadWrite"),
+            Some("ReadCommitted"),
+            Some("2"),
+            Some("Optimistic")
+        ]
+    );
+    assert_eq!(events[1].field("edition"), Some("scripted"));
+    assert_eq!(
+        fields(&events[4], ["target", "purpose", "edition"]),
+        [Some("sales.Order"), Some("typed"), None]
+    );
+    let [root] = &observed.recorder.roots()[..] else {
+        panic!("a transaction is one root");
+    };
+    assert_eq!(root.kind(), RootExecutionKind::TransactionInvocation);
+}
+
+#[test]
+fn a_read_only_transaction_reports_no_concurrency_preference() {
+    let observed = Observed::answering([]);
+    let options = optimistic(0).with_isolation(IsolationLevel::Serializable);
+    run(observed.transact(AccessMode::ReadOnly, &options, async |_| Ok::<_, Error>(()))).unwrap();
+    let events = observed.recorder.events();
+    assert_eq!(
+        fields(&events[0], ["accessMode", "isolation", "concurrency"]),
+        [Some("ReadOnly"), Some("Serializable"), None]
+    );
+}
+
+#[test]
+fn each_flush_precedes_what_waits_on_it_and_holds_the_calls_it_makes() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Count(1),
+        one_order(),
+        Answer::OrderedWrites(OrderedWriteResult::Complete(vec![
+            StatementOutcome::Affected(1),
+            StatementOutcome::Affected(1),
+        ])),
+    ]);
+    run(observed.writing(0, async |txn| {
+        txn.amend(1, "owner").await?;
+        txn.read().await?;
+        txn.amend(2, "owner").await?;
+        txn.amend(3, "note").await
+    }))
+    .unwrap();
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "flushStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallFinished 5<4 writeCompleted",
+            "flushFinished 4<2 completed",
+            "readStarted 6<2",
+            "databaseCallStarted 7<6",
+            "databaseCallFinished 7<6 readCompleted",
+            "readFinished 6<2 completed",
+            "flushStarted 8<2",
+            "databaseCallStarted 9<8",
+            "databaseCallStarted 10<8",
+            "databaseCallFinished 9<8 writeCompleted",
+            "databaseCallFinished 10<8 writeCompleted",
+            "flushFinished 8<2 completed",
+            "releaseStarted 11<2",
+            "releaseFinished 11<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    let events = observed.recorder.events();
+    let triggers: Vec<_> = events.iter().filter_map(|e| e.field("trigger")).collect();
+    assert_eq!(triggers, ["read-dependency", "pre-commit"]);
+    let alone = &events[6];
+    assert_eq!(
+        fields(alone, ["affectedRows", "sharedTimingId"]),
+        [Some("1"), None]
+    );
+    let [first, second] = [&events[15], &events[16]];
+    for call in [first, second] {
+        assert_eq!(
+            fields(call, ["affectedRows", "sharedTimingId"]),
+            [Some("1"), Some("9")]
+        );
+    }
+    assert_eq!(first.field("durationNs"), second.field("durationNs"));
+    assert_eq!(
+        fields(&events[13], ["target", "kind"]),
+        [Some("sales.Account"), Some("write")]
+    );
+}
+
+#[test]
+fn each_attempt_reports_the_verdict_on_its_failure_whatever_retries_are_left() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        sqlstate("40001"),
+        Answer::Proceed,
+        Answer::Proceed,
+        sqlstate("40001"),
+    ]);
+    let failure = run(observed.writing(1, async |_| Ok::<_, Error>(()))).unwrap_err();
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "releaseStarted 4<2",
+            "releaseFinished 4<2",
+            "transactionAttemptFinished 2<1 rolledBack",
+            "transactionAttemptStarted 5<1",
+            "acquisitionStarted 6<5",
+            "acquisitionFinished 6<5 acquired",
+            "releaseStarted 7<5",
+            "releaseFinished 7<5",
+            "transactionAttemptFinished 5<1 rolledBack",
+            "transactionInvocationFinished 1 failed caused by 5",
+        ]
+    );
+    let events = observed.recorder.events();
+    for attempt in [&events[6], &events[12]] {
+        assert_eq!(
+            fields(attempt, ["phase", "retryEligible", "code"]),
+            [Some("commit"), Some("true"), Some(failure.code())]
+        );
+    }
+    assert_eq!(events[7].field("edition"), Some("scripted"));
+}
+
+#[test]
+fn a_failed_read_ends_its_attempt_in_the_callback_whatever_the_closure_returns() {
+    for (code, eligible) in [("40P01", "true"), ("22012", "false")] {
+        for returns_it in [true, false] {
+            let observed = Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate(code)]);
+            run(observed.writing(0, async |txn| {
+                let failed = txn.read().await;
+                if returns_it { failed } else { Ok(()) }
+            }))
+            .unwrap_err();
+            assert_eq!(
+                observed.transcript_after(&BEGUN),
+                [
+                    "readStarted 4<2",
+                    "databaseCallStarted 5<4",
+                    "databaseCallFinished 5<4 failed",
+                    "readFinished 4<2 failed caused by 5",
+                    "releaseStarted 6<2",
+                    "releaseFinished 6<2",
+                    "transactionAttemptFinished 2<1 rolledBack caused by 4",
+                    "transactionInvocationFinished 1 failed caused by 2",
+                ]
+            );
+            let attempt = last(&observed, "transactionAttemptFinished");
+            assert_eq!(
+                fields(&attempt, ["phase", "retryEligible"]),
+                [Some("callback"), Some(eligible)]
+            );
+        }
+    }
+}
+
+/// What a caller's closure fails with: a failure of Parallax's, wrapped, or
+/// one of its own.
+#[derive(Debug)]
+enum AppError {
+    Parallax(Error),
+    Refused,
+}
+
+impl From<Error> for AppError {
+    fn from(failure: Error) -> Self {
+        Self::Parallax(failure)
+    }
+}
+
+impl TransactionError for AppError {
+    fn parallax_error(&self) -> Option<&Error> {
+        match self {
+            Self::Parallax(failure) => Some(failure),
+            Self::Refused => None,
+        }
+    }
+}
+
+#[test]
+fn an_error_of_the_caller_s_is_told_by_its_type_and_the_failure_it_propagates() {
+    let failing = || Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate("40P01")]);
+    let wrapping = failing();
+    run(wrapping.writing(0, async |txn| Ok::<_, AppError>(txn.read().await?))).unwrap_err();
+    let wrapped = last(&wrapping, "transactionAttemptFinished");
+    assert_eq!(
+        wrapped.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack caused by 4"
+    );
+    assert_eq!(wrapped.field("retryEligible"), Some("true"));
+
+    let refusing = failing();
+    run(refusing.writing(0, async |txn| {
+        txn.read().await.unwrap_err();
+        Err(AppError::Refused)
+    }))
+    .unwrap_err();
+    let refused = last(&refusing, "transactionAttemptFinished");
+    assert_eq!(
+        refused.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack"
+    );
+    assert_eq!(
+        fields(
+            &refused,
+            ["type", "message", "code", "phase", "retryEligible"]
+        ),
+        [
+            Some(std::any::type_name::<AppError>()),
+            Some("<unavailable>"),
+            None,
+            Some("callback"),
+            Some("false")
+        ]
+    );
+    assert_eq!(
+        last(&refusing, "transactionInvocationFinished").to_string(),
+        "transactionInvocationFinished 1 failed caused by 2"
+    );
+}
+
+#[test]
+fn an_attempt_that_cannot_begin_is_caused_by_its_acquisition_and_has_no_verdict() {
+    let unavailable = AcquisitionError::new(AcquisitionReason::Unavailable, None);
+    let cases = [
+        (
+            vec![Answer::Unacquired(
+                PortError::Acquisition(unavailable),
+                suspect(),
+            )],
+            "Unavailable",
+        ),
+        (
+            vec![Answer::Proceed, sqlstate("08006")],
+            "PreparationFailed",
+        ),
+    ];
+    for (script, reason) in cases {
+        let observed = Observed::answering(script);
+        run(observed.writing(2, async |_| Ok::<_, Error>(()))).unwrap_err();
+        assert_eq!(
+            observed.transcript_after(&BEGUN[..3]),
+            [
+                "acquisitionFinished 3<2 failed",
+                "transactionAttemptFinished 2<1 beginFailed caused by 3",
+                "transactionInvocationFinished 1 failed caused by 2",
+            ]
+        );
+        assert_eq!(
+            last(&observed, "acquisitionFinished").field("reason"),
+            Some(reason)
+        );
+        let attempt = last(&observed, "transactionAttemptFinished");
+        assert_eq!(fields(&attempt, ["phase", "retryEligible"]), [None, None]);
+    }
+}
+
+#[test]
+fn a_failed_rollback_is_told_beside_what_the_attempt_rolled_back_for() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        sqlstate("40P01"),
+        sqlstate("08006"),
+    ]);
+    let failure = run(observed.writing(3, async |txn| txn.read().await)).unwrap_err();
+    let native_code = |error: &Error| {
+        let database = error.as_database_error().unwrap();
+        database.native_code().map(str::to_owned)
+    };
+    assert_eq!(native_code(&failure).as_deref(), Some("40P01"));
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rollbackFailed caused by 4"
+    );
+    assert_eq!(
+        fields(&attempt, ["phase", "retryEligible", "rollbackCode"]),
+        [
+            Some("callback"),
+            Some("true"),
+            Some("database-statement-failed")
+        ]
+    );
+    let finished = last(&observed, "transactionInvocationFinished");
+    assert_eq!(finished.field("message"), attempt.field("message"));
+}
+
+/// Polls `future` `count` times and drops it unfinished.
+fn dropped_after<F: Future>(count: usize, future: F) {
+    let mut future = pin!(future);
+    for _ in 0..count {
+        let polled = future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(polled.is_pending());
+    }
+}
+
+#[test]
+fn a_transaction_dropped_in_an_operation_finishes_it_first_and_blames_it() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
+    dropped_after(1, observed.writing(3, async |txn| txn.read().await));
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "readStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallFinished 5<4 failed",
+            "readFinished 4<2 failed caused by 5",
+            "releaseStarted 6<2",
+            "releaseFinished 6<2",
+            "transactionAttemptFinished 2<1 rolledBack caused by 4",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        fields(&attempt, ["phase", "retryEligible", "code"]),
+        [
+            Some("callback"),
+            Some("false"),
+            Some("attempt-rollback-only")
+        ]
+    );
+    assert_eq!(
+        last(&observed, "releaseFinished").field("cleanup"),
+        Some(NOT_AWAITED)
+    );
+    assert_eq!(
+        observed.port.calls().last(),
+        Some(&PortCall::Finish(TransactionEnd::Rollback))
+    );
+}
+
+#[test]
+fn a_transaction_dropped_between_operations_is_abandoned_in_its_callback() {
+    let observed = Observed::answering([]);
+    dropped_after(
+        1,
+        observed.writing(3, async |_| {
+            pending::<()>().await;
+            Ok::<_, Error>(())
+        }),
+    );
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack"
+    );
+    assert_eq!(attempt.field("phase"), Some("callback"));
+}
+
+#[test]
+fn an_operation_a_closure_drops_ends_its_attempt_with_the_failure_the_caller_sees() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
+    let failure = run(observed.writing(3, async |txn| {
+        dropped_after(1, txn.read());
+        Ok::<_, Error>(())
+    }))
+    .unwrap_err();
+    assert_eq!(failure.code(), "attempt-rollback-only");
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack caused by 4"
+    );
+    assert_eq!(attempt.field("message"), Some(&*failure.to_string()));
+}
+
+#[test]
+fn a_transaction_dropped_as_it_begins_fails_its_acquisition() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Never]);
+    dropped_after(1, observed.writing(3, async |_| Ok::<_, Error>(())));
+    assert_eq!(
+        observed.transcript_after(&BEGUN[..3]),
+        [
+            "acquisitionFinished 3<2 failed",
+            "transactionAttemptFinished 2<1 beginFailed caused by 3",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+}
+
+#[test]
+fn a_transaction_dropped_in_its_last_flush_leaves_its_ordered_calls_unconfirmed() {
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
+    let observed = Observed::over(port.with_ordered_writes());
+    dropped_after(
+        1,
+        observed.writing(3, async |txn| {
+            txn.amend(1, "owner").await?;
+            txn.amend(2, "note").await
+        }),
+    );
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "flushStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallStarted 6<4",
+            "databaseCallFinished 5<4 unconfirmed",
+            "databaseCallFinished 6<4 unconfirmed",
+            "flushFinished 4<2 failed",
+            "releaseStarted 7<2",
+            "releaseFinished 7<2",
+            "transactionAttemptFinished 2<1 rolledBack caused by 4",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "transactionAttemptFinished").field("phase"),
+        Some("pre-commit")
+    );
+}
+
+#[test]
+fn a_transaction_dropped_as_it_commits_reports_no_commit() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, Answer::Never]);
+    dropped_after(1, observed.writing(3, async |_| Ok::<_, Error>(())));
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "releaseStarted 4<2",
+            "releaseFinished 4<2",
+            "transactionAttemptFinished 2<1 rolledBack",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ]
+    );
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        fields(&attempt, ["phase", "code"]),
+        [Some("commit"), Some("attempt-rollback-only")]
+    );
+}
+
+#[test]
+fn a_transaction_dropped_once_it_committed_reports_the_commit() {
+    let port = ScriptedPort::answering([]).releasing([None]);
+    let observed = Observed::over(port);
+    dropped_after(2, observed.writing(3, async |_| Ok::<_, Error>(())));
+    assert_eq!(
+        observed.transcript_after(&BEGUN),
+        [
+            "releaseStarted 4<2",
+            "releaseFinished 4<2",
+            "transactionAttemptFinished 2<1 committed",
+            "transactionInvocationFinished 1 committed",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "releaseFinished").field("cleanup"),
+        Some(NOT_AWAITED)
+    );
+    assert_eq!(observed.recorder.resource_reports(), []);
+    observed.port.settle(suspect());
+    assert_eq!(observed.recorder.resource_reports(), [SUSPECT]);
+}
+
+#[test]
+fn a_transaction_dropped_as_it_rolls_back_reports_what_it_rolled_back_for() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        sqlstate("40P01"),
+        Answer::Never,
+    ]);
+    dropped_after(2, observed.writing(3, async |txn| txn.read().await));
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(
+        attempt.to_string(),
+        "transactionAttemptFinished 2<1 rolledBack caused by 4"
+    );
+    assert_eq!(
+        fields(&attempt, ["retryEligible", "code"]),
+        [Some("true"), Some("database-statement-failed")]
+    );
+}
+
+#[test]
+fn a_transaction_dropped_as_it_backs_off_is_abandoned_with_no_attempt_to_blame() {
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, sqlstate("40001")]);
+    let observed = Observed::over(port.waiting_forever());
+    dropped_after(3, observed.writing(3, async |_| Ok::<_, Error>(())));
+    assert_eq!(observed.port.calls().last(), Some(&PortCall::WaitDropped));
+    assert_eq!(
+        observed.transcript_after(&BEGUN)[2..],
+        [
+            "transactionAttemptFinished 2<1 rolledBack",
+            "transactionInvocationFinished 1 failed",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "transactionInvocationFinished").field("code"),
+        Some("attempt-rollback-only")
+    );
+}
+
+/// How a transaction flushing `amended` accounts at its commit reports its one
+/// flush, whose statements `answer` answers.
+fn flushed(amended: &[(i64, &'static str)], answer: Answer) -> (Vec<String>, Observed) {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, answer]);
+    let ended = run(observed.writing(0, async |txn| {
+        for (id, field) in amended {
+            txn.amend(*id, field).await?;
+        }
+        Ok::<_, Error>(())
+    }));
+    ended.unwrap_err();
+    let transcript = observed.recorder.transcript();
+    let of_flush = |event: &String| event.contains("<4") || event.contains("flushFinished");
+    let finished = |event: &String| event.contains("Finished") && of_flush(event);
+    let flush = transcript.into_iter().filter(finished).collect();
+    let attempt = last(&observed, "transactionAttemptFinished");
+    assert_eq!(attempt.field("phase"), Some("pre-commit"));
+    assert_eq!(attempt.field("causeActivityId"), Some("4"));
+    (flush, observed)
+}
+
+const UNLIKE: [(i64, &str); 2] = [(1, "owner"), (2, "note")];
+const ALIKE: [(i64, &str); 2] = [(1, "owner"), (2, "owner")];
+
+#[test]
+fn a_count_that_falls_short_is_blamed_on_the_completed_call_that_answered_it() {
+    let (flush, observed) = flushed(&UNLIKE[..1], Answer::Count(0));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 writeCompleted",
+            "flushFinished 4<2 failed caused by 5",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "databaseCallFinished").field("affectedRows"),
+        Some("0")
+    );
+
+    let short = OrderedWriteResult::Complete(vec![
+        StatementOutcome::Affected(0),
+        StatementOutcome::Failed(database_failure("40P01")),
+    ]);
+    let (flush, _) = flushed(&UNLIKE, Answer::OrderedWrites(short));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 writeCompleted",
+            "databaseCallFinished 6<4 failed",
+            "flushFinished 4<2 failed caused by 5",
+        ],
+        "the shortfall of the first statement outranks the failure of the second"
+    );
+}
+
+#[test]
+fn a_missing_ordinal_is_blamed_on_its_call_and_an_impossible_one_on_the_flush() {
+    let (flush, observed) = flushed(&ALIKE, Answer::Rows(held(&[&[2]])));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 writeRowsCompleted",
+            "flushFinished 4<2 failed caused by 5",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "databaseCallFinished").field("returnedRows"),
+        Some("1")
+    );
+
+    let (flush, observed) = flushed(&ALIKE, Answer::Rows(held(&[&[9]])));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 writeRowsCompleted",
+            "flushFinished 4<2 failed",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "flushFinished").field("code"),
+        Some("write-result-integrity-violated")
+    );
+}
+
+#[test]
+fn a_failed_write_is_blamed_on_its_call_and_what_follows_it_did_not_run() {
+    for alone in [&UNLIKE[..1], &ALIKE] {
+        let (flush, _) = flushed(alone, sqlstate("40P01"));
+        assert_eq!(
+            flush,
+            [
+                "databaseCallFinished 5<4 failed",
+                "flushFinished 4<2 failed caused by 5",
+            ]
+        );
+    }
+
+    let failed = OrderedWriteResult::Complete(vec![
+        StatementOutcome::Failed(database_failure("40P01")),
+        StatementOutcome::NotExecuted,
+    ]);
+    let (flush, observed) = flushed(&UNLIKE, Answer::OrderedWrites(failed));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 failed",
+            "databaseCallFinished 6<4 notExecuted",
+            "flushFinished 4<2 failed caused by 5",
+        ]
+    );
+    let not_executed = last(&observed, "databaseCallFinished");
+    assert_eq!(
+        fields(&not_executed, ["affectedRows", "message"]),
+        [None, None]
+    );
+}
+
+#[test]
+fn what_leaves_a_call_unconfirmed_is_the_flush_s_own_failure() {
+    let interrupted = OrderedWriteResult::Interrupted {
+        confirmed: vec![StatementOutcome::Affected(1)],
+        unconfirmed_count: 1,
+        unsent_count: 1,
+        error: database_failure("08006"),
+    };
+    let amended = [(1, "owner"), (2, "note"), (3, "owner")];
+    let (flush, observed) = flushed(&amended, Answer::OrderedWrites(interrupted));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 writeCompleted",
+            "databaseCallFinished 6<4 unconfirmed",
+            "databaseCallFinished 7<4 notExecuted",
+            "flushFinished 4<2 failed",
+        ]
+    );
+    let events = observed.recorder.events();
+    let unconfirmed = events
+        .iter()
+        .find(|event| event.field("outcome") == Some("unconfirmed"))
+        .unwrap();
+    assert_eq!(unconfirmed.field("nativeCode"), Some("08006"));
+    assert_eq!(
+        unconfirmed.field("message"),
+        event(&events, "flushFinished").field("message")
+    );
+
+    let malformed = OrderedWriteResult::Complete(vec![StatementOutcome::Affected(1)]);
+    let (flush, observed) = flushed(&UNLIKE, Answer::OrderedWrites(malformed));
+    assert_eq!(
+        flush,
+        [
+            "databaseCallFinished 5<4 unconfirmed",
+            "databaseCallFinished 6<4 unconfirmed",
+            "flushFinished 4<2 failed",
+        ]
+    );
+    assert_eq!(
+        last(&observed, "databaseCallFinished").field("code"),
+        Some("write-result-integrity-violated")
+    );
+}
+
+/// The answer to a reservation of the block that starts at `first`.
+fn reserved(first: i64) -> Answer {
+    Answer::Rows(ScriptedRows::Held(vec![vec![
+        Value::Int64(first),
+        Value::Int64(KeySequence::DEFAULT_BATCH_SIZE),
+        Value::Int64(1),
+        Value::Int64(i64::MAX),
+        Value::Boolean(false),
+        Value::String("bigint".to_owned()),
+    ]]))
+}
+
+#[test]
+fn only_a_spent_reservation_is_read_and_on_a_connection_of_its_own() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Proceed,
+        reserved(1),
+    ]);
+    run(observed.writing(0, async |txn| {
+        for key in 1..=KeySequence::DEFAULT_BATCH_SIZE {
+            assert_eq!(txn.next_ticket().await?, Value::Int64(key));
+        }
+        Ok::<_, Error>(())
+    }))
+    .unwrap();
+    assert_eq!(
+        observed.transcript_after(&BEGUN)[..8],
+        [
+            "readStarted 4<2",
+            "acquisitionStarted 5<4",
+            "acquisitionFinished 5<4 acquired",
+            "databaseCallStarted 6<4",
+            "databaseCallFinished 6<4 readCompleted",
+            "releaseStarted 7<4",
+            "releaseFinished 7<4",
+            "readFinished 4<2 completed",
+        ]
+    );
+    let events = observed.recorder.events();
+    assert_eq!(events.len(), 16);
+    assert_eq!(
+        fields(&events[4], ["target", "purpose"]),
+        [Some("sales.Ticket"), Some("reservation")]
+    );
+    assert_eq!(events[5].field("policy"), None);
+    assert_eq!(events[6].field("route"), Some("writer"));
+}
+
+#[test]
+fn a_reservation_reports_the_database_s_failure_and_its_caller_an_exhausted_sequence() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Proceed,
+        sqlstate("2200H"),
+    ]);
+    run(observed.writing(0, async |txn| {
+        let refused = txn.next_ticket().await.unwrap_err();
+        assert_eq!(refused.code(), "key-sequence-exhausted");
+        Ok::<_, Error>(())
+    }))
+    .unwrap();
+    let events = observed.recorder.events();
+    let read = event(&events, "readFinished");
+    assert_eq!(read.to_string(), "readFinished 4<2 failed caused by 6");
+    assert_eq!(read.field("code"), Some("database-statement-failed"));
+    assert_eq!(
+        last(&observed, "transactionAttemptFinished").to_string(),
+        "transactionAttemptFinished 2<1 committed"
+    );
+}
+
+#[test]
+fn a_reservation_with_no_connection_is_blamed_on_its_acquisition() {
+    let observed = Observed::answering([Answer::Proceed, Answer::Proceed, sqlstate("08006")]);
+    run(observed.writing(0, async |txn| {
+        txn.next_ticket().await.unwrap_err();
+        Ok::<_, Error>(())
+    }))
+    .unwrap();
+    assert_eq!(
+        observed.transcript_after(&BEGUN)[..4],
+        [
+            "readStarted 4<2",
+            "acquisitionStarted 5<4",
+            "acquisitionFinished 5<4 failed",
+            "readFinished 4<2 failed caused by 5",
+        ]
+    );
+}
+
+#[test]
+fn a_write_that_locks_its_row_reads_it_apart_from_any_flush() {
+    let row = ScriptedRows::Held(vec![vec![
+        Value::Int64(1),
+        Value::Null,
+        Value::Null,
+        Value::Int64(1),
+    ]]);
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Pipeline(vec![row]),
+        Answer::Count(1),
+    ]);
+    let locking = optimistic(0).with_concurrency_preference(Concurrency::Locking);
+    run(
+        observed.transact(AccessMode::ReadWrite, &locking, async |txn| {
+            txn.amend(1, "owner").await
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        observed.transcript_after(&BEGUN)[..8],
+        [
+            "readStarted 4<2",
+            "databaseCallStarted 5<4",
+            "databaseCallFinished 5<4 readCompleted",
+            "readFinished 4<2 completed",
+            "flushStarted 6<2",
+            "databaseCallStarted 7<6",
+            "databaseCallFinished 7<6 writeCompleted",
+            "flushFinished 6<2 completed",
+        ]
+    );
+    let events = observed.recorder.events();
+    assert_eq!(
+        fields(&events[4], ["target", "purpose"]),
+        [Some("sales.Account"), Some("row-acquisition")]
+    );
+}
+
+#[test]
+fn a_connection_is_held_from_before_its_transaction_begins() {
+    let begins_in = Duration::from_millis(20);
+    let observed = Observed::over(ScriptedPort::answering([]).beginning_in(begins_in));
+    run(observed.writing(0, async |_| Ok::<_, Error>(()))).unwrap();
+    let events = observed.recorder.events();
+    let least = Some(begins_in.as_nanos());
+    assert!(event(&events, "acquisitionFinished").nanos("durationNs") >= least);
+    assert!(event(&events, "releaseFinished").nanos("holdDurationNs") >= least);
+}
+
+/// A provider whose handlers panic on the event at the sequence it holds.
+struct PanickingAt(u64);
+
+impl LifecycleProvider for PanickingAt {
+    fn open(&self, _: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        let sequence = self.0;
+        Ok(Some(Box::new(move |event: &ExecutionEvent<'_>| {
+            assert!(event.sequence() != sequence, "scripted");
+            Ok(())
+        })))
+    }
+}
+
+#[test]
+fn a_panic_at_any_event_gives_the_connection_back_and_ends_delivery() {
+    let script = || {
+        [
+            Answer::Proceed,
+            Answer::Proceed,
+            Answer::Count(1),
+            one_order(),
+        ]
+    };
+    let work = async |txn: Txn<'_>| {
+        txn.amend(1, "owner").await?;
+        txn.read().await
+    };
+    let whole = Observed::answering(script());
+    run(whole.writing(0, work)).unwrap();
+    let events = whole.recorder.transcript();
+    assert_eq!(events.len(), 16);
+    for panicking in 1..=events.len() {
+        let port = ScriptedPort::answering(script());
+        let recorder = LifecycleRecorder::default();
+        let sequence = u64::try_from(panicking).unwrap();
+        let providers: Vec<Box<dyn LifecycleProvider>> =
+            vec![Box::new(recorder.clone()), Box::new(PanickingAt(sequence))];
+        let observed = Observed {
+            runtime: runtime(&port, providers),
+            port,
+            recorder,
+        };
+        let unwound = catch_unwind(AssertUnwindSafe(|| run(observed.writing(0, work))));
+        unwound.unwrap_err();
+        assert_eq!(observed.recorder.transcript(), events[..panicking]);
+        let calls = observed.port.calls();
+        let begun = calls.contains(&PortCall::Begin);
+        let given_back = calls
+            .iter()
+            .any(|call| matches!(call, PortCall::Finish(_) | PortCall::Release));
+        assert_eq!(given_back, begun, "panicking at {panicking}");
+        observed.runtime.refuse_reentry().unwrap();
+    }
+}
+
+#[test]
+fn a_transaction_never_polled_is_no_root() {
+    let observed = Observed::answering([]);
+    drop(observed.writing(0, async |_| Ok::<_, Error>(())));
+    assert_eq!(observed.recorder.roots(), []);
+}

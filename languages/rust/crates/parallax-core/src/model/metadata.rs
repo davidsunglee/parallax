@@ -914,6 +914,10 @@ pub struct SequencedKey<'m> {
 }
 
 impl<'m> SequencedKey<'m> {
+    pub(crate) fn entity(&self) -> EntityMetadata<'m> {
+        self.entity
+    }
+
     pub(crate) fn attribute(&self) -> AttributeMetadata<'m> {
         self.entity.field(self.field)
     }

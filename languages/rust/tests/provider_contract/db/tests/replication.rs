@@ -126,7 +126,7 @@ async fn the_standby_itself_refuses_a_write_and_each_level_the_reader_does_not_d
         };
         let begun = runtime
             .login_source()
-            .acquire(only(Route::Reader), Some(mode))
+            .acquire(only(Route::Reader), Some(mode.into()))
             .await;
         if declared.read_only_isolation.contains(&isolation) {
             finished(begun.unwrap().connection, TransactionEnd::Commit).await;

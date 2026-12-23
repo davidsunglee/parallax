@@ -7,6 +7,7 @@ use common::{AppError, TestDatabase, app_failure};
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, ScopedDatabase, Value, Wire, WireObjectInput};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+use parallax_lifecycle_recorder::LifecycleRecorder;
 use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint};
 use tokio::sync::Barrier;
 use tokio::time::timeout;
@@ -413,6 +414,35 @@ async fn keys_handed_out_ahead_are_supplied_keys_and_one_no_insert_states_is_a_g
         .collect();
     stored.sort_unstable();
     assert_eq!(stored, [(100, "Bo".to_owned()), (120, "Cy".to_owned())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_refilled_while_another_waited_for_its_connection_runs_no_statement() {
+    let database = database().await;
+    let recorder = LifecycleRecorder::default();
+    let adapter = PostgresAdapter::builder(database.endpoint()).build();
+    let db = Database::connect(adapter, model(), binding())
+        .add_lifecycle_provider(recorder.clone())
+        .await
+        .unwrap()
+        .using_database_login();
+    let mut keys = db
+        .transact(async |tx| {
+            let (first, second) = tokio::join!(tx.next_key::<Badge>(), tx.next_key::<Badge>());
+            Ok::<_, parallax::Error>([first?, second?])
+        })
+        .await
+        .unwrap();
+    keys.sort_unstable();
+    assert_eq!(keys, [1, 2]);
+    let count = |event: &str| {
+        let transcript = recorder.transcript();
+        transcript.iter().filter(|e| e.starts_with(event)).count()
+    };
+    assert_eq!(count("readStarted"), 2);
+    assert_eq!(count("acquisitionStarted"), 3);
+    assert_eq!(count("releaseFinished"), 3);
+    assert_eq!(count("databaseCallStarted"), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

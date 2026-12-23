@@ -28,7 +28,7 @@ use parallax_core::{
     DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, NativeCell,
     PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
     ResourceReportSink, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
-    TxnMode, acquire_routed,
+    TxnOpening, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -235,7 +235,11 @@ impl<C: OfflineConnection> DatabasePort for OfflinePort<C> {
 struct OfflineSource<C>(C);
 
 impl<C: OfflineConnection> ConnectionSource for OfflineSource<C> {
-    fn acquire(&self, policy: ReadPolicy, _: Option<TxnMode>) -> AcquisitionFuture<'_> {
+    fn acquire<'a>(
+        &'a self,
+        policy: ReadPolicy,
+        _: Option<TxnOpening<'a>>,
+    ) -> AcquisitionFuture<'a> {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |_| async {

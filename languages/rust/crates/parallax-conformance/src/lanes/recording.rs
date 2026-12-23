@@ -12,7 +12,7 @@ use parallax_core::{
     AcquisitionFuture, ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
     DeclaredRoutes, Dialect, EndingFuture, OrderedWriteFuture, OrderedWriteTransport,
     PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ResourceReportSink,
-    ResultSet, RoutedConnection, Statement, StatementOutcome, TaskId, TransactionEnd, TxnMode,
+    ResultSet, RoutedConnection, Statement, StatementOutcome, TaskId, TransactionEnd, TxnOpening,
 };
 
 /// One statement presented to the port, what it served, and how many rows
@@ -205,7 +205,11 @@ struct RecordingSource {
 }
 
 impl ConnectionSource for RecordingSource {
-    fn acquire(&self, policy: ReadPolicy, transaction: Option<TxnMode>) -> AcquisitionFuture<'_> {
+    fn acquire<'a>(
+        &'a self,
+        policy: ReadPolicy,
+        transaction: Option<TxnOpening<'a>>,
+    ) -> AcquisitionFuture<'a> {
         Box::pin(async move {
             let routed = self.source.acquire(policy, transaction).await?;
             Ok(RoutedConnection {

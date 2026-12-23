@@ -214,7 +214,7 @@ declares.
 | `parallax_core::document_codec` | `parallax_core` |
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
-| `parallax_core::execution_lifecycle` | `parallax_core::model`, `parallax_core::value` |
+| `parallax_core::execution_lifecycle` | `parallax_core::concurrency`, `parallax_core::model`, `parallax_core::value` |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value`, `parallax_core::value_object` |
 | `parallax_core::inheritance` | `parallax_core`, `parallax_core::value` |

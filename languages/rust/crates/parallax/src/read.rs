@@ -872,10 +872,7 @@ impl ReadOperation<'_> {
         let publish = |fetched, origin| publish(self.publisher(), fetched, origin);
         let published = match self {
             Self::Standalone(read) => read.read(plan, purpose, publish).await,
-            Self::Transaction(txn) => txn
-                .read(plan)
-                .await
-                .and_then(|(fetched, origin)| publish(fetched, origin)),
+            Self::Transaction(txn) => txn.read(plan, purpose, publish).await,
         };
         published.map_err(|failure| self.stamped(failure))
     }
@@ -885,7 +882,7 @@ impl ReadOperation<'_> {
     pub(crate) async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
         let fetched = match self {
             Self::Standalone(read) => read.page(plan).await,
-            Self::Transaction(txn) => txn.read(plan).await,
+            Self::Transaction(txn) => txn.page(plan).await,
         };
         fetched.map_err(|failure| self.stamped(failure))
     }

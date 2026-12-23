@@ -10,16 +10,20 @@ mod provider;
 mod reentry;
 
 pub(crate) use activity::{
-    CallParent, ConnectionHold, ConnectionOwner, ReadActivity, ReleaseActivity, Unacquired,
+    AcquisitionActivity, AttemptActivity, CallEnd, CallParent, ConnectionHold, ConnectionOwner,
+    FinishedCall, FinishedCalls, InvocationActivity, ReadActivity, ReleaseActivity, Unacquired,
 };
 pub(crate) use provider::InstalledProviders;
 
 pub use diagnostic::{DatabaseFailureDiagnostic, FailureDiagnostic};
 pub use event::{
     AcquisitionFailure, AcquisitionFinished, AcquisitionOutcome, AcquisitionStarted,
-    ActivityFailure, DatabaseCallFinished, DatabaseCallKind, DatabaseCallOutcome,
-    DatabaseCallStarted, ExecutionEvent, ReadFinished, ReadOutcome, ReadPurpose, ReadStarted,
-    ReleaseFinished, ReleaseStarted,
+    ActivityFailure, AttemptFailure, AttemptPhase, DatabaseCallFinished, DatabaseCallKind,
+    DatabaseCallOutcome, DatabaseCallStarted, ExecutionEvent, FlushFinished, FlushOutcome,
+    FlushStarted, FlushTrigger, ReadFinished, ReadOutcome, ReadPurpose, ReadStarted,
+    ReleaseFinished, ReleaseStarted, TransactionAttemptFinished, TransactionAttemptOutcome,
+    TransactionAttemptStarted, TransactionInvocationFinished, TransactionInvocationOutcome,
+    TransactionInvocationStarted,
 };
 pub use provider::{
     BoxError, ExecutionId, HandlerError, LifecycleHandler, LifecycleProvider, RootExecution,

@@ -30,9 +30,35 @@ pub struct FailureDiagnostic {
     cause_chain: Bounded,
 }
 
+/// How a diagnostic names Parallax's own error, by its public path.
+const PARALLAX_ERROR: &str = "parallax::Error";
+
 impl FailureDiagnostic {
     pub(super) fn of(failure: &Error) -> Self {
-        Self::rendered("parallax::Error", Some(failure.code()), failure)
+        Self::rendered(PARALLAX_ERROR, Some(failure.code()), failure)
+    }
+
+    /// The diagnostic of what a transaction's closure returned: an error of the
+    /// type `type_name`, which need not say anything of itself, so only the
+    /// Parallax failure it `propagated` does.
+    pub(super) fn of_returned(type_name: &'static str, propagated: Option<&Error>) -> Self {
+        let described = propagated.map_or_else(
+            || Self {
+                type_name,
+                code: None,
+                message: Bounded::unavailable(MESSAGE_LIMIT),
+                cause_chain: Bounded::unavailable(CAUSE_CHAIN_LIMIT),
+            },
+            Self::of,
+        );
+        if type_name == std::any::type_name::<Error>() {
+            described
+        } else {
+            Self {
+                type_name,
+                ..described
+            }
+        }
     }
 
     /// The diagnostic of what a lifecycle callback returned. Boxed, an error
@@ -59,8 +85,9 @@ impl FailureDiagnostic {
         }
     }
 
-    /// The failure's type: `parallax::Error` for Parallax's own, and
-    /// `dyn std::error::Error` for another a callback returned boxed.
+    /// The failure's type: `parallax::Error` for Parallax's own, the path of
+    /// the type a transaction's closure returned, and `dyn std::error::Error`
+    /// for another a lifecycle callback returned boxed.
     #[must_use]
     pub fn type_name(&self) -> &str {
         self.type_name
@@ -73,7 +100,9 @@ impl FailureDiagnostic {
     }
 
     /// The failure as it displays, in at most 8 KiB, or `<unavailable>` where
-    /// displaying it failed.
+    /// displaying it failed. An error a transaction's closure returned reads as
+    /// the Parallax failure it propagates, and `<unavailable>` where it
+    /// propagates none.
     #[must_use]
     pub fn message(&self) -> &str {
         &self.message.text
@@ -174,6 +203,13 @@ impl Bounded {
             text: String::new(),
             limit,
             truncated: false,
+        }
+    }
+
+    fn unavailable(limit: usize) -> Self {
+        Self {
+            text: UNAVAILABLE.to_owned(),
+            ..Self::of_at_most(limit)
         }
     }
 

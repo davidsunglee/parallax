@@ -161,16 +161,16 @@ than Postgres keeps whole, and another adapter's authorization are refused as
 `principal-invalid`, of kind `Usage`. A plain string as the role does not
 compile.
 
-Each transaction attempt and standalone read takes the role on the connection
-it leases, before `BEGIN`, and the connection resets it before other work has
-it. A result, a commit's included, is answered without waiting on the reset,
-which holds the connection's place in the pool until it ends. A read that a
-[lifecycle handler](execution-lifecycle.md) observes is the exception: it waits
-for its connection's release, the reset included, before it publishes. A connection
-whose reset fails or outlasts its bound is discarded. A role the server does
-not grant the login fails the work that would run as it with the kind
-`Unavailable` and the code `authorization-failed`, not transient, in a text
-that names no role. A key reservation always runs as the login.
+Each transaction attempt and standalone read takes the role on the connection it
+leases, before `BEGIN`, and the connection resets it before other work has it. A
+result, a commit's included, is answered without waiting on the reset, which
+holds the connection's place in the pool until it ends. Work that a [lifecycle
+handler](execution-lifecycle.md) observes is the exception: a read publishes,
+and a transaction answers, once its connection's release, the reset included,
+has ended. A connection whose reset fails or outlasts its bound is discarded. A
+role the server does not grant the login fails the work that would run as it
+with the kind `Unavailable` and the code `authorization-failed`, not transient,
+in a text that names no role. A key reservation always runs as the login.
 
 Both handles derive reusable values with `with_isolation`,
 `with_concurrency_preference` and `with_retry_policy`. For read routing
