@@ -426,15 +426,14 @@ impl<X> TxnAttempt<X> {
 
     /// Admits and buffers a write of an existing object, licensed by
     /// `evidence`, that does what `intent` says over the Valid-Time window
-    /// `[valid_from, until)` its author stated: a source's write starts
-    /// where its source stands, so it states no `valid_from`, and a window
-    /// open where `until` is absent. A source is admitted and
-    /// buffered only while no change a flush took is still to complete, so
-    /// its write starts from the state those changes leave. A stated target
-    /// under the Locking strategy first participates in its object's stored
-    /// state: unless a pending write of that state stands in, the row is
-    /// read under the shared lock, with nothing flushed and nothing
-    /// published.
+    /// `[valid_from, until)` its author stated: a source's write starts where
+    /// its source stands, so it states no `valid_from`, and a window open
+    /// where `until` is absent. A source is admitted and buffered only while
+    /// no flush is in flight, so its write starts from the state the flush
+    /// leaves. A stated target under the Locking strategy first participates
+    /// in its object's stored state: unless a pending write of that state
+    /// stands in, the row is read under the shared lock, with nothing flushed
+    /// and nothing published.
     ///
     /// # Errors
     ///
