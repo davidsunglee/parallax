@@ -59,6 +59,31 @@ pub fn run_woken<F: Future>(future: F) -> F::Output {
     }
 }
 
+/// Both futures run in one task, the first polled before the second.
+pub async fn both<A, B>(first: impl Future<Output = A>, second: impl Future<Output = B>) -> (A, B) {
+    let (mut first, mut second) = (pin!(first), pin!(second));
+    let (mut left, mut right) = (None, None);
+    poll_fn(|context| {
+        if left.is_none()
+            && let Poll::Ready(output) = first.as_mut().poll(context)
+        {
+            left = Some(output);
+        }
+        if right.is_none()
+            && let Poll::Ready(output) = second.as_mut().poll(context)
+        {
+            right = Some(output);
+        }
+        if left.is_some() && right.is_some() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    (left.unwrap(), right.unwrap())
+}
+
 /// A row of values in projection order, each read as a provider reads a
 /// cell: a value of another type than the one asked for cannot be read.
 struct Cells(Vec<Value>);

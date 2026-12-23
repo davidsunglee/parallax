@@ -132,7 +132,8 @@ included. An application decides where such text may go.
   kind `Usage` and the code `lifecycle-provider-failed`. Its `source()` is the
   provider's error.
 - An error from a handler ends delivery to that handler for that root. The
-  operation and the other handlers go on. Its provider's `report_handler_error`
+  operation and the other handlers go on. Once no handler is left, the root
+  waits on no release, one already under way included. Its provider's `report_handler_error`
   is given a `HandlerError`, which names the event by its position and never
   holds it.
 - **A panic is not caught.** From `open`, a handler or `report_handler_error` it

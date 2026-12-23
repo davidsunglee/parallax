@@ -1,18 +1,21 @@
 //! What activities of one root that overlap tell its handler.
 
+use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::activity::{CallEnd, ReadActivity};
+use super::activity::{AttemptActivity, CallEnd, InvocationActivity, ReadActivity};
 use super::provider::InstalledProviders;
 use super::{
-    ActivityFailure, BoxError, DatabaseCallOutcome, ExecutionEvent, LifecycleHandler,
+    ActivityFailure, AttemptPhase, BoxError, DatabaseCallOutcome, ExecutionEvent, LifecycleHandler,
     LifecycleProvider, ReadOutcome, ReadPurpose, RootExecution,
 };
+use crate::auto_retry::RetryPolicy;
 use crate::error::{Error, ErrorKind};
 use crate::model::EntityIdentity;
 use crate::port::{
-    CleanupCode, CleanupOccasion, PendingRelease, ReleaseOutcome, ResourceReport,
-    ResourceReportSink, Route, RouteSelection, Statement,
+    AccessMode, CleanupCode, CleanupOccasion, IsolationLevel, PendingRelease, ReleaseOutcome,
+    ResourceReport, ResourceReportSink, Route, RouteSelection, Statement,
 };
 use crate::provenance::{Edition, RootId};
 
@@ -43,6 +46,21 @@ impl Noting {
         InstalledProviders::new(RootId::next(), vec![Box::new(self.clone())])
             .open_read(&ORDER, ReadPurpose::Typed, &Edition::next_static())
             .unwrap()
+    }
+
+    /// A transaction this provider alone observes, and its first attempt.
+    fn attempt(&self) -> (InvocationActivity, AttemptActivity) {
+        let invocation = InstalledProviders::new(RootId::next(), vec![Box::new(self.clone())])
+            .open_invocation(
+                AccessMode::ReadWrite,
+                IsolationLevel::ReadCommitted,
+                RetryPolicy::new(0),
+                None,
+                failure,
+            )
+            .unwrap();
+        let attempt = invocation.attempt(&Edition::next_static());
+        (invocation, attempt)
     }
 }
 
@@ -172,6 +190,64 @@ fn a_release_under_way_as_the_last_handler_fails_is_reported_to_the_sink() {
             code: CleanupCode::Suspect,
         }]
     );
+}
+
+/// A cause that counts how often it is rendered.
+#[derive(Debug, Clone, Default)]
+struct Counted(Arc<AtomicUsize>);
+
+impl Counted {
+    fn rendered(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl fmt::Display for Counted {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+impl std::error::Error for Counted {}
+
+#[test]
+fn calls_left_as_the_last_handler_fails_are_not_described() {
+    let statements = [(); 3].map(|()| Statement::new("select 1", Vec::new()));
+    for (fails_at, rendered) in [(0, 1), (5, 0)] {
+        let cause = Counted::default();
+        let failed = &failure().caused_by(cause.clone());
+        let read = Noting::failing_at(fails_at).read();
+        let calls = read.call_parent().pipeline(&statements, |_| &ORDER);
+        calls.finished(|index| match index {
+            0 => CallEnd::Settled(DatabaseCallOutcome::ReadCompleted { returned_rows: 0 }),
+            1 => CallEnd::Failed(failed),
+            _ => CallEnd::Unconfirmed(failed),
+        });
+        assert_eq!(cause.rendered(), rendered, "failing at {fails_at}");
+    }
+
+    let targeted = AtomicUsize::new(0);
+    let read = Noting::failing_at(2).read();
+    drop(read.call_parent().pipeline(&statements, |_| {
+        targeted.fetch_add(1, Ordering::Relaxed);
+        &ORDER
+    }));
+    assert_eq!(targeted.into_inner(), 1);
+}
+
+#[test]
+fn a_failed_rollback_is_described_only_while_a_handler_is_left() {
+    for (fails_at, rendered) in [(0, 1), (3, 0)] {
+        let cause = Counted::default();
+        let (_invocation, mut attempt) = Noting::failing_at(fails_at).attempt();
+        attempt.entered(AttemptPhase::Callback);
+        drop(attempt.read(&ORDER, ReadPurpose::Typed));
+        attempt.failed("scripted", None, false);
+        attempt.rollback_failed(&failure().caused_by(cause.clone()));
+        drop(attempt);
+        assert_eq!(cause.rendered(), rendered, "failing at {fails_at}");
+    }
 }
 
 #[test]
