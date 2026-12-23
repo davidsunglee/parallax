@@ -182,7 +182,8 @@ impl Measurements {
         self.pools[pool.position()].get_or_init(|| PoolMetrics::of(&self.database, pool))
     }
 
-    /// Samples `source` from here on, for as long as the observation is held.
+    /// Has [`Self::record_pools`] read `source` for as long as the observation is
+    /// held.
     pub(crate) fn observe(&self, source: Arc<dyn PoolMetricsSource>) -> PoolObservation {
         self.pool(PoolKey::of(source.as_ref()));
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
@@ -221,12 +222,10 @@ impl Measurements {
         self.pool(pool)
             .wait_time(acquisition.outcome())
             .record(acquisition.duration());
-        self.refresh(pool);
     }
 
     pub(crate) fn released(&self, pool: PoolKey, release: &ReleaseFinished<'_>) {
         histogram_of(&self.pool(pool).use_time).record(release.hold_duration());
-        self.refresh(pool);
     }
 
     /// Counts a Database Call, and times its invocation with the first of its
@@ -250,15 +249,13 @@ impl Measurements {
         }
     }
 
-    /// Sets the gauges of `pool` as it stands, or of each route's pool that it
-    /// may have been where the route is not known.
-    fn refresh(&self, pool: PoolKey) {
+    /// Sets the gauges of every pool still observed.
+    pub(crate) fn record_pools(&self) {
+        self.describe();
         let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
         sources
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|source| source.purpose() == pool.purpose)
-            .filter(|source| pool.route.is_none_or(|route| source.route() == route))
             .for_each(|source| self.set_gauges(source.as_ref()));
     }
 

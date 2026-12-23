@@ -87,6 +87,46 @@ impl Telemetry {
     }
 }
 
+#[cfg(feature = "metrics")]
+impl Telemetry {
+    /// What sets the gauges of the connection pools, to be taken before the
+    /// `Database` consumes this provider.
+    #[must_use]
+    pub fn pool_gauges(&self) -> PoolGauges {
+        PoolGauges {
+            measurements: self.measurements.clone(),
+        }
+    }
+}
+
+/// Sets the gauges of a `Database`'s connection pools, whenever the application
+/// asks. Nothing else sets them, so an application that wants them calls
+/// [`record`](Self::record) as it answers a scrape or on an interval of its own.
+///
+/// ```
+/// # let telemetry = parallax_telemetry::Telemetry::new();
+/// let gauges = telemetry.pool_gauges();
+/// // Once the `Database` has the provider, each time the gauges are wanted:
+/// gauges.record();
+/// ```
+#[cfg(feature = "metrics")]
+#[derive(Debug, Clone)]
+pub struct PoolGauges {
+    measurements: Option<Arc<measurements::Measurements>>,
+}
+
+#[cfg(feature = "metrics")]
+impl PoolGauges {
+    /// Sets the five gauges of each pool to what it holds now. A pool that cannot
+    /// be read keeps the values it had. It does nothing once the `Database` has
+    /// closed, or where the [`Telemetry`] records no metrics.
+    pub fn record(&self) {
+        if let Some(measurements) = &self.measurements {
+            measurements.record_pools();
+        }
+    }
+}
+
 impl Default for Telemetry {
     fn default() -> Self {
         Self::new()
