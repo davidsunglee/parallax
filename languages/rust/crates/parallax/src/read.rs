@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use parallax_core::{
     AdoptedSelection, AuthoredPayload, Comparison, ConversionError, Edition, EntityMetadata,
     EntityRow, Error, ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath,
-    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ScalarInput, StandaloneRead,
+    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead,
     SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, Value,
 };
 
@@ -804,8 +804,9 @@ pub(crate) mod sealed {
     /// What a read begins on: a scope, or a transaction's context.
     pub trait ReadSource: Sync {
         /// Begins one read operation: a scope's adopts the selection its
-        /// root serves now, and a transaction's takes its attempt's.
-        fn begin_read(&self) -> ReadOperation<'_>;
+        /// root serves now, and a transaction's takes its attempt's. It is
+        /// refused inside a lifecycle callback of the same Database.
+        fn begin_read(&self) -> Result<ReadOperation<'_>, parallax_core::Error>;
     }
 }
 
@@ -847,24 +848,36 @@ impl ReadOperation<'_> {
         plan(self.adopted_selection().selection()).map_err(|refusal| self.stamped(refusal))
     }
 
-    /// Reads `plan` and publishes what it fetched as `publish` does, which
-    /// is handed the plan back since a stream continues from it. A failure
-    /// reports the operation's edition.
-    pub(crate) async fn read_and_publish<T>(
+    /// Reads `plan` for `purpose` and publishes what it fetched as `publish`
+    /// does. A failure reports the operation's edition.
+    async fn read_and_publish<T>(
         &self,
-        plan: ReadPlan,
-        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin, ReadPlan) -> Result<T, Error>,
+        plan: &ReadPlan,
+        purpose: ReadPurpose,
+        publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let fetched = match self {
-            Self::Standalone(read) => read.read(&plan).await,
-            Self::Transaction(txn) => txn.read(&plan).await,
+        let publish = |fetched, origin| publish(self.publisher(), fetched, origin);
+        let published = match self {
+            Self::Standalone(read) => read.read(plan, purpose, publish).await,
+            Self::Transaction(txn) => txn
+                .read(plan)
+                .await
+                .and_then(|(fetched, origin)| publish(fetched, origin)),
         };
-        fetched
-            .and_then(|(fetched, origin)| publish(self.publisher(), fetched, origin, plan))
-            .map_err(|failure| self.stamped(failure))
+        published.map_err(|failure| self.stamped(failure))
     }
 
-    fn publisher(&self) -> Publisher<'_> {
+    /// What `plan`, a page of a stream, fetches. A failure reports the
+    /// operation's edition.
+    pub(crate) async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+        let fetched = match self {
+            Self::Standalone(read) => read.page(plan).await,
+            Self::Transaction(txn) => txn.read(plan).await,
+        };
+        fetched.map_err(|failure| self.stamped(failure))
+    }
+
+    pub(crate) fn publisher(&self) -> Publisher<'_> {
         match self {
             Self::Standalone(read) => Publisher {
                 root: read.root(),
@@ -990,12 +1003,10 @@ async fn read<S: sealed::ReadSource, Q: Query, T>(
     delivery: impl FnOnce(ReadPlan) -> Result<ReadPlan, Error>,
     publish: impl FnOnce(Publisher<'_>, FetchedGraph, Origin) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let operation = reader.begin_read();
+    let operation = reader.begin_read()?;
     let plan = operation.plan(|selection| query.into_read_plan(selection).and_then(delivery))?;
     operation
-        .read_and_publish(plan, |publisher, fetched, origin, _| {
-            publish(publisher, fetched, origin)
-        })
+        .read_and_publish(&plan, Q::Target::PURPOSE, publish)
         .await
 }
 
@@ -1034,11 +1045,23 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> Find<'r, S, Q> {
         read(self.reader, self.query, Ok, Snapshot::publish).await
     }
 
-    /// The snapshot of the one root the query selects, if any: the read
-    /// refuses several before it fetches anything the roots include.
-    async fn at_most_one(self) -> Result<Snapshot<Q::Target>, Error> {
+    /// What `publish` makes of the one root the query selects, if any: the
+    /// read refuses several before it fetches anything the roots include.
+    async fn at_most_one<T>(
+        self,
+        publish: impl FnOnce(Option<Node<Q::Target>>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let delivery = |plan: ReadPlan| Ok(plan.at_most_one());
-        read(self.reader, self.query, delivery, Snapshot::publish).await
+        read(
+            self.reader,
+            self.query,
+            delivery,
+            |publisher, fetched, origin| {
+                Snapshot::publish(publisher, fetched, origin)
+                    .and_then(|snapshot| publish(snapshot.first()))
+            },
+        )
+        .await
     }
 }
 
@@ -1074,17 +1097,15 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOne<'r, S, Q> 
     type IntoFuture = Pending<'r, Node<Q::Target>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let snapshot = self.0.at_most_one().await?;
-            snapshot.first().ok_or_else(|| {
+        Box::pin(self.0.at_most_one(|root| {
+            root.ok_or_else(|| {
                 Error::new(
                     ErrorKind::NoResult,
                     "no-result-found",
                     "the query selected no row where it asked for one",
                 )
-                .with_edition(snapshot.edition())
             })
-        })
+        }))
     }
 }
 
@@ -1097,7 +1118,7 @@ impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for FindOptional<'r, S
     type IntoFuture = Pending<'r, Option<Node<Q::Target>>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move { Ok(self.0.at_most_one().await?.first()) })
+        Box::pin(self.0.at_most_one(Ok))
     }
 }
 

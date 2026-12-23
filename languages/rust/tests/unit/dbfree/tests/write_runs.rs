@@ -73,6 +73,7 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
         Arc::new(ServingModel::new(selection)),
         8,
         Box::new(parallax_core::Timestamp::now),
+        Vec::new(),
     ))
     .unwrap();
     let options = TxnOptions::default()

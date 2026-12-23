@@ -14,8 +14,8 @@ use parallax_core::{
     DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, IsolationLevel,
     NativeCell, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
     PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
-    ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement,
-    TaskId, TemporalBound, TransactionEnd, TxnMode, Value, acquire_routed,
+    ReleaseSettlement, ResourceReportSink, ResultSet, ResultSetRow, Route, RouteCapabilities,
+    RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd, TxnMode, Value, acquire_routed,
 };
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
@@ -149,6 +149,11 @@ pub enum Answer {
     /// The acquisition, begin or finish at this position succeeds.
     Proceed,
     Failure(PortError),
+    /// The acquisition at this position fails having taken a connection, whose
+    /// release came to this.
+    Unacquired(PortError, ReleaseOutcome),
+    /// The acquisition or pipeline at this position never answers.
+    Never,
     /// The rows the lone statement at this position answers.
     Rows(ScriptedRows),
     /// The rows the lone write at this position affects.
@@ -157,6 +162,9 @@ pub enum Answer {
     OrderedWrites(OrderedWriteResult),
     /// The rows each statement of the pipeline at this position answers.
     Pipeline(Vec<ScriptedRows>),
+    /// The rows the pipeline at this position answers whatever the number of
+    /// its statements.
+    Miscounted(Vec<ScriptedRows>),
 }
 
 /// A call the port received.
@@ -185,6 +193,10 @@ pub enum PortCall {
 /// statement must be answered: one the script does not reach, or whose answer
 /// is of another kind, fails the test.
 ///
+/// A release settles at once as returned, unless the port was given what the
+/// next one comes to. What none awaits is reported to the sink the port was
+/// opened with.
+///
 /// Its connections hold ordered write transport where the script it began with
 /// answers an ordered invocation.
 #[derive(Clone)]
@@ -192,6 +204,9 @@ pub struct ScriptedPort {
     script: Arc<Mutex<VecDeque<Answer>>>,
     calls: Arc<Mutex<Vec<PortCall>>>,
     recording: Arc<AtomicBool>,
+    sink: Arc<Mutex<ResourceReportSink>>,
+    releases: Arc<Mutex<VecDeque<Option<ReleaseOutcome>>>>,
+    settlements: Arc<Mutex<VecDeque<ReleaseSettlement>>>,
     reader: Option<RouteCapabilities>,
     waits_forever: bool,
     holds_ordered_writes: bool,
@@ -207,6 +222,9 @@ impl ScriptedPort {
             script: Arc::new(Mutex::new(script)),
             calls: Arc::default(),
             recording: Arc::new(AtomicBool::new(true)),
+            sink: Arc::new(Mutex::new(ResourceReportSink::inert())),
+            releases: Arc::default(),
+            settlements: Arc::default(),
             reader: None,
             waits_forever: false,
             holds_ordered_writes,
@@ -221,6 +239,23 @@ impl ScriptedPort {
             }),
             ..self
         }
+    }
+
+    /// The port with its next releases coming to `releases` in turn, each
+    /// settled at once, or left running where there is none.
+    pub fn releasing(self, releases: impl IntoIterator<Item = Option<ReleaseOutcome>>) -> Self {
+        self.releases.lock().unwrap().extend(releases);
+        self
+    }
+
+    pub fn has_running_release(&self) -> bool {
+        !self.settlements.lock().unwrap().is_empty()
+    }
+
+    /// Settles the first release left running with `outcome`.
+    pub fn settle(&self, outcome: ReleaseOutcome) {
+        let settlement = self.settlements.lock().unwrap().pop_front();
+        settlement.unwrap().settle(outcome);
     }
 
     /// The port with waits that never complete.
@@ -263,6 +298,27 @@ impl ScriptedPort {
         }
     }
 
+    /// Whether the call at this position never answers.
+    fn stalls(&self) -> bool {
+        let mut script = self.script.lock().unwrap();
+        script
+            .pop_front_if(|next| matches!(next, Answer::Never))
+            .is_some()
+    }
+
+    /// The failure, and its release, of an acquisition that took a connection.
+    fn unacquired(&self) -> Option<RouteFailure> {
+        let mut script = self.script.lock().unwrap();
+        match script.pop_front_if(|next| matches!(next, Answer::Unacquired(..))) {
+            Some(Answer::Unacquired(error, release)) => Some(RouteFailure {
+                error,
+                release: Some(release),
+                lost_unused: false,
+            }),
+            _ => None,
+        }
+    }
+
     fn connection(&self) -> Box<dyn PortConnection> {
         Box::new(self.clone())
     }
@@ -290,8 +346,9 @@ impl DatabaseAdapter for ScriptedPort {
     fn open(
         &self,
         _: NonZeroUsize,
-        _: ResourceReportSink,
+        sink: ResourceReportSink,
     ) -> PortFuture<'_, Box<dyn DatabasePort>> {
+        *self.sink.lock().unwrap() = sink;
         let port: Box<dyn DatabasePort> = Box::new(self.clone());
         Box::pin(async move { Ok(port) })
     }
@@ -355,6 +412,14 @@ impl ConnectionSource for ScriptedPort {
         Box::pin(async move {
             let nowhere = ResourceReportSink::inert();
             acquire_routed(policy, Duration::MAX, &nowhere, |step| async move {
+                if let Some(failure) = self.unacquired() {
+                    self.record(|| PortCall::Acquire(step.route));
+                    return Err(failure);
+                }
+                if self.stalls() {
+                    self.record(|| PortCall::Acquire(step.route));
+                    pending::<()>().await;
+                }
                 self.acquired(step.route, transaction)
                     .map_err(|error| RouteFailure {
                         error,
@@ -384,13 +449,16 @@ impl PortConnection for ScriptedPort {
     ) -> PortFuture<'a, Vec<Box<dyn ResultSet>>> {
         self.record(|| PortCall::Pipeline(statements.to_vec()));
         let answered = match self.next_answer() {
-            Some(Answer::Pipeline(answers)) if answers.len() == statements.len() => Ok(answers
-                .into_iter()
-                .map(ScriptedRows::into_result_set)
-                .collect()),
+            Some(Answer::Pipeline(answers)) if answers.len() == statements.len() => Ok(answers),
+            Some(Answer::Miscounted(answers)) => Ok(answers),
+            Some(Answer::Never) => return Box::pin(pending()),
             Some(Answer::Failure(error)) => Err(error),
             answer => panic!("{answer:?} does not answer the pipeline {statements:?}"),
         };
+        let answered = answered.map(|answers| {
+            let answers = answers.into_iter().map(ScriptedRows::into_result_set);
+            answers.collect()
+        });
         Box::pin(async move {
             yielded().await;
             answered
@@ -417,7 +485,14 @@ impl PortConnection for ScriptedPort {
 
     fn release(self: Box<Self>) -> PendingRelease {
         self.record(|| PortCall::Release);
-        PendingRelease::settled(ReleaseOutcome::returned(), &ResourceReportSink::inert())
+        let sink = self.sink.lock().unwrap().clone();
+        let release = self.releases.lock().unwrap().pop_front();
+        if let Some(outcome) = release.unwrap_or_else(|| Some(ReleaseOutcome::returned())) {
+            return PendingRelease::settled(outcome, &sink);
+        }
+        let (settlement, release) = PendingRelease::running(&sink);
+        self.settlements.lock().unwrap().push_back(settlement);
+        release
     }
 
     fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture {

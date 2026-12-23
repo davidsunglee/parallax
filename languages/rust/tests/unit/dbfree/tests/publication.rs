@@ -44,6 +44,7 @@ fn root(port: &ScriptedPort, serving_model: &Arc<ServingModel<()>>) -> Runtime<(
         Arc::clone(serving_model),
         8,
         Box::new(parallax_core::Timestamp::now),
+        Vec::new(),
     );
     match pin!(opening).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(opened) => opened.unwrap(),

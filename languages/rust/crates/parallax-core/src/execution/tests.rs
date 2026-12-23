@@ -8,6 +8,7 @@ use super::{ModelSelection, Runtime, ServingModel, open_port};
 use crate::database_binding::{Binding, Location};
 use crate::dialect::Dialect;
 use crate::error::Error;
+use crate::execution_lifecycle::{BoxError, LifecycleHandler, LifecycleProvider, RootExecution};
 use crate::form_model;
 use crate::model::{AttributeDeclaration, EntityDeclaration, EntityIdentity, PrimaryKeyGeneration};
 use crate::port::{
@@ -101,6 +102,48 @@ fn a_failed_proof_s_release_is_reported_once_and_stays_on_its_failure() {
     );
 }
 
+/// A provider that keeps the resource reports it is given.
+#[derive(Clone, Default)]
+struct Reported(Arc<Mutex<Vec<ResourceReport>>>);
+
+impl LifecycleProvider for Reported {
+    fn open(&self, _: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
+        unreachable!("opening a root runs no operation")
+    }
+
+    fn report_resource(&self, report: &ResourceReport) {
+        self.0.lock().unwrap().push(*report);
+    }
+}
+
+#[test]
+fn every_provider_hears_what_releasing_a_connection_met_before_the_root_opened() {
+    let adapter = Unready(ReleaseOutcome::invalidated(CleanupCode::Suspect.into()));
+    let providers = [Reported::default(), Reported::default()];
+    let selection = wallet_selection(&Dialect::POSTGRES, "wallet", "a");
+    let opening = pin!(Runtime::open(
+        &adapter,
+        Arc::new(ServingModel::new(selection)),
+        1,
+        Box::new(crate::value::Timestamp::now),
+        providers
+            .iter()
+            .map(|provider| Box::new(provider.clone()) as Box<dyn LifecycleProvider>)
+            .collect(),
+    ));
+    let opened = opening.poll(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(opened, Poll::Ready(Err(_))));
+    for provider in providers {
+        assert_eq!(
+            *provider.0.lock().unwrap(),
+            [ResourceReport::Cleanup {
+                occasion: CleanupOccasion::Startup,
+                code: CleanupCode::Suspect,
+            }]
+        );
+    }
+}
+
 /// What opening a root on `adapter` with `capacity` statements answers at
 /// its first poll, serving a model placed for Postgres.
 fn opened(adapter: &Recorded, capacity: usize) -> Result<Runtime<()>, Error> {
@@ -110,6 +153,7 @@ fn opened(adapter: &Recorded, capacity: usize) -> Result<Runtime<()>, Error> {
         Arc::new(ServingModel::new(selection)),
         capacity,
         Box::new(crate::value::Timestamp::now),
+        Vec::new(),
     );
     match pin!(opening).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(opened) => opened,

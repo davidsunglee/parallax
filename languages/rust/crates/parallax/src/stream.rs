@@ -29,9 +29,9 @@ pub enum StreamReadSource<'r> {
 }
 
 impl<'r> StreamReadSource<'r> {
-    fn begin_read(self) -> ReadOperation<'r> {
+    fn begin_read(self) -> Result<ReadOperation<'r>, Error> {
         match self {
-            Self::Scope(scope) => ReadOperation::Standalone(scope.standalone_read()),
+            Self::Scope(scope) => scope.standalone_read().map(ReadOperation::Standalone),
             Self::Borrowed(reader) => reader.begin_read(),
         }
     }
@@ -47,14 +47,12 @@ type PendingPage<'r, R> =
 /// The page `plan` reads as `operation`.
 fn page<R: Representation>(operation: ReadOperation<'_>, plan: ReadPlan) -> PendingPage<'_, R> {
     Box::pin(async move {
-        let page = operation
-            .read_and_publish(plan, |publisher, fetched, origin, plan| {
-                let after_page = fetched.after_page(plan);
-                let (roots, failure) = CheckedSnapshot::prefix(publisher, fetched, origin);
-                let after_page = failure.map_or(after_page, StreamAfterPage::Fails);
-                Ok((roots, Box::new(after_page)))
-            })
-            .await;
+        let page = operation.page(&plan).await.map(|(fetched, origin)| {
+            let after_page = fetched.after_page(plan);
+            let (roots, failure) = CheckedSnapshot::prefix(operation.publisher(), fetched, origin);
+            let after_page = failure.map_or(after_page, StreamAfterPage::Fails);
+            (roots, Box::new(after_page))
+        });
         (page, operation)
     })
 }
@@ -218,7 +216,7 @@ impl<R: Representation> PagedRoots<'_, R> {
         loop {
             match std::mem::replace(&mut self.state, State::Ended) {
                 State::Unread { source, unplanned } => {
-                    let operation = source.begin_read();
+                    let operation = source.begin_read()?;
                     self.edition = Some(operation.edition().clone());
                     let size = u64::try_from(self.page_size).unwrap_or(u64::MAX);
                     let plan = operation.plan(|selection| {

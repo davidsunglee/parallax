@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::{AdoptedSelection, OperationRouting, Runtime};
 use crate::error::Error;
 use crate::execution_authority::ExecutionAuthority;
+use crate::execution_lifecycle::{ReadActivity, ReadPurpose};
 use crate::port::ReadPolicy;
 use crate::provenance::{Origin, RootId};
 use crate::read_delivery::FetchedGraph;
@@ -24,17 +25,21 @@ impl<X> StandaloneRead<X> {
     /// declares that route, as
     /// [`DeclaredRoutes::require_route_for`](crate::port::DeclaredRoutes::require_route_for)
     /// does.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// As [`Runtime::refuse_reentry`], before anything is adopted.
     pub fn begin(
         runtime: &Arc<Runtime<X>>,
         authority: &ExecutionAuthority,
         policy: ReadPolicy,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        runtime.refuse_reentry()?;
+        Ok(Self {
             runtime: Arc::clone(runtime),
-            routing: OperationRouting::new(authority, policy),
+            routing: OperationRouting::new(authority, policy, &runtime.resource_reports),
             adopted: runtime.adopt(),
-        }
+        })
     }
 
     /// The root the read runs on.
@@ -49,19 +54,61 @@ impl<X> StandaloneRead<X> {
         &self.adopted
     }
 
-    /// Runs `plan` on a connection leased for it, whose release starts before
-    /// this answers, and answers the origin its rows carry.
+    /// Runs `plan` as a root execution of its own, on a connection leased for
+    /// it, and answers what `publish` makes of what it fetched. The connection
+    /// is released before that, and the root ends after it.
     ///
     /// # Errors
     ///
-    /// When no connection could be acquired, or the statement fails.
-    pub async fn read(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
-        let leased = self.routing.acquire(None).await?;
+    /// When a lifecycle provider refuses the root, no connection could be
+    /// acquired, or a statement fails, and as `publish` does.
+    pub async fn read<T>(
+        &self,
+        plan: &ReadPlan,
+        purpose: ReadPurpose,
+        publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let target = plan.includes().entity(0);
+        let read = self.runtime.lifecycle.open_read(
+            self.adopted.model().entity_by_id(target).identity(),
+            purpose,
+            self.adopted.edition(),
+        )?;
+        let published = self
+            .fetch(&read, plan)
+            .await
+            .and_then(|fetched| publish(fetched, Origin::Standalone));
+        read.finished(&published);
+        published
+    }
+
+    /// Runs `plan`, a page of a stream, on a connection leased for it, whose
+    /// release starts before this answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runtime::refuse_reentry`], and when no connection could be
+    /// acquired or a statement fails.
+    pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
+        self.runtime.refuse_reentry()?;
+        let fetched = self.fetch(&ReadActivity::unobserved(), plan).await?;
+        Ok((fetched, Origin::Standalone))
+    }
+
+    /// What `plan` fetches as `read`, on a connection released by then.
+    async fn fetch(&self, read: &ReadActivity, plan: &ReadPlan) -> Result<FetchedGraph, Error> {
+        let leased = self.routing.acquire(read.connection_owner(), None).await?;
         let fetched = self
             .runtime
-            .read(leased.connection(), plan, None, &self.adopted)
+            .read(
+                read.call_parent(),
+                leased.connection(),
+                plan,
+                None,
+                &self.adopted,
+            )
             .await;
-        leased.release();
-        fetched.map(|fetched| (fetched, Origin::Standalone))
+        leased.release().await;
+        fetched
     }
 }

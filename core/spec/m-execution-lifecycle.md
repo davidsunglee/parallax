@@ -21,7 +21,10 @@ Deterministic public preflight precedes Root Execution creation. Invalid
 arguments, invalid query shape, an invalid target, incompatible transaction
 options, or invalid stream context use therefore create no root, call no
 Provider, and emit no events. Planning, lowering, database work, conversion, and
-materialization happen after the root activity starts and are observable.
+materialization happen after the root activity starts and are observable. A
+binding whose read planning is deterministic and does no database work MAY
+complete that planning during preflight, and a query it refuses is then a
+preflight refusal.
 
 The composition root MAY install one **Execution Lifecycle Provider**. For each
 accepted public operation:
@@ -157,9 +160,9 @@ is a child of the attempt whose insert needed the key, holds its own Acquisition
 its one row-returning Database Call, and its own Release, and occurs only when the
 root's reservation is spent — a key handed out of a block the root already holds
 opens no activity at all. A Read starts after public
-preflight and any read-dependency Flush. It spans planning, lowering, all
-of its Database Calls, conversion, materialization, and publication until the
-public result is ready. It has no root-count or materialized-node count.
+preflight and any read-dependency Flush. It spans planning, unless preflight
+completed it, lowering, all of its Database Calls, conversion, materialization,
+and publication until the public result is ready. It has no root-count or materialized-node count.
 `edition` is the nonempty opaque token of the Model Edition a **standalone**
 Read adopted for itself before it started, and is present exactly where the
 Read is the root activity; a participating Read carries none, because the

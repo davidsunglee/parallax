@@ -20,6 +20,7 @@ use crate::database_binding::ResolvedBinding;
 use crate::database_call::call_pipeline;
 use crate::document_codec::{PathStep, extracted_type};
 use crate::error::{Error, ErrorKind};
+use crate::execution_lifecycle::CallParent;
 use crate::model::{DomainModel, EntityId, EntityIdentity, EntityMetadata, FieldPosition};
 use crate::object_key::KeyValue;
 use crate::port::{Bind, CellError, PortConnection, ResultSet, Statement};
@@ -668,10 +669,12 @@ fn read_index(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// What a read's statements are rendered and run with: the connection,
-/// the model, the statements rendered for it, the binding placing it, and
-/// the concurrency preference of the writable attempt reading, if one is.
+/// What a read's statements are rendered and run with: the activity its
+/// Database Calls run under, the connection, the model, the statements
+/// rendered for it, the binding placing it, and the concurrency preference
+/// of the writable attempt reading, if one is.
 struct Reading<'r> {
+    parent: CallParent<'r>,
     connection: &'r dyn PortConnection,
     model: &'r DomainModel,
     statements: &'r StatementCache,
@@ -686,29 +689,31 @@ impl Reading<'_> {
         self.statements.template(shape, self.model, self.binding)
     }
 
-    /// Runs the statement of each template with its binds, all of them in one
-    /// pipeline in the order given, refusing rows past what a snapshot
-    /// indexes, so that no arena of the read outgrows a `u32`. Without a
-    /// request it makes no Database Call.
+    /// Runs the statement of each entity's template with its binds, all of
+    /// them in one pipeline in the order given, refusing rows past what a
+    /// snapshot indexes, so that no arena of the read outgrows a `u32`.
+    /// Without a request it makes no Database Call.
     async fn run(
         &mut self,
-        requests: Vec<(Arc<StatementTemplate>, Vec<Bind>)>,
+        requests: Vec<(EntityId, Arc<StatementTemplate>, Vec<Bind>)>,
     ) -> Result<Vec<Answer>, Error> {
         if requests.is_empty() {
             return Ok(Vec::new());
         }
-        let (templates, statements): (Vec<_>, Vec<_>) = requests
+        let (sources, statements): (Vec<_>, Vec<_>) = requests
             .into_iter()
-            .map(|(template, binds)| {
+            .map(|(entity, template, binds)| {
                 let statement = Statement::new(Arc::clone(template.sql()), binds);
-                (template, statement)
+                ((entity, template), statement)
             })
             .unzip();
-        let answers = call_pipeline(self.connection, &statements).await?;
-        templates
+        let model = self.model;
+        let target = |index: usize| model.entity_by_id(sources[index].0).identity();
+        let answers = call_pipeline(self.parent, self.connection, &statements, target).await?;
+        sources
             .into_iter()
             .zip(answers)
-            .map(|(template, rows)| {
+            .map(|((_, template), rows)| {
                 self.fetched = self.fetched.saturating_add(rows.len());
                 if u32::try_from(self.fetched).is_err() {
                     return Err(Error::new(
@@ -751,11 +756,11 @@ impl EntrySources {
     }
 }
 
-/// Runs `plan` on `connection` under the selection of `edition`, with the
-/// statements `statements` renders for `model` placed by `binding`, each fetch locking where its entity's
-/// strategy under `preference`, which only a writable attempt's read
-/// carries, is Locking: the root's fetch, then the included fetches one
-/// depth at a time, the fetches of one depth in one pipeline. An included
+/// Runs `plan` on `connection` under the selection of `edition`, its Database
+/// Calls under `parent`, with the statements `statements` renders for `model`
+/// placed by `binding`, each fetch locking where its entity's strategy under
+/// `preference`, which only a writable attempt's read carries, is Locking: the
+/// root's fetch, then the included fetches one depth at a time, the fetches of one depth in one pipeline. An included
 /// fetch issues one statement over the distinct values its parent fetch's
 /// entries join on, and none where they join on none; one at a back
 /// reference issues none. A page drops its lookahead root before any fetch
@@ -763,6 +768,7 @@ impl EntrySources {
 /// statement. A stream page also drops every root from the first two its
 /// coordinates tie, and keeps where the next page resumes.
 pub(crate) async fn read(
+    parent: CallParent<'_>,
     connection: &dyn PortConnection,
     plan: &ReadPlan,
     preference: Option<Concurrency>,
@@ -774,6 +780,7 @@ pub(crate) async fn read(
     ),
 ) -> Result<FetchedGraph, Error> {
     let mut reading = Reading {
+        parent,
         connection,
         model,
         statements,
@@ -783,7 +790,8 @@ pub(crate) async fn read(
     };
     let tree = plan.includes();
     let answer = if plan.reads_roots() {
-        let lock = reading.lock(tree.entity(0));
+        let entity = tree.entity(0);
+        let lock = reading.lock(entity);
         let shape = StatementShape::read(plan, lock);
         let template = reading.template(&shape);
         let inputs = ReadInputs {
@@ -791,7 +799,7 @@ pub(crate) async fn read(
             parent_keys: &[],
         };
         let binds = binds(template.read_placeholders(), &inputs);
-        let mut answers = reading.run(vec![(template, binds)]).await?;
+        let mut answers = reading.run(vec![(entity, template, binds)]).await?;
         answers.pop()
     } else {
         None
@@ -961,7 +969,7 @@ impl FetchedGraphBuilder<'_> {
                     parent_keys: keys,
                 };
                 let binds = binds(template.read_placeholders(), &inputs);
-                (template, binds)
+                (entity, template, binds)
             })
             .collect();
         let mut answers = reading.run(requests).await?.into_iter();

@@ -11,9 +11,9 @@ use std::sync::Arc;
 use parallax_core::{
     AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
     DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
-    ExecutionAuthority, FetchedGraph, IsolationLevel, ModelSelection, Origin, ReadPlan, ReadPolicy,
-    RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt,
-    TxnOptions, entity_named,
+    ExecutionAuthority, FetchedGraph, IsolationLevel, LifecycleProvider, ModelSelection, Origin,
+    ReadPlan, ReadPolicy, RetryPolicy, Runtime, StandaloneRead, TaskId, Timestamp,
+    TransactionError, TxnAttempt, TxnOptions, entity_named,
 };
 
 use crate::Pending;
@@ -147,6 +147,7 @@ pub struct Connect<A, M> {
     served: Served<M>,
     statement_cache_capacity: usize,
     clock: Box<dyn Clock>,
+    lifecycle_providers: Vec<Box<dyn LifecycleProvider>>,
 }
 
 /// What a root opened by [`Connect`] serves.
@@ -180,6 +181,7 @@ impl Database {
             },
             statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
             clock: Box::new(Timestamp::now),
+            lifecycle_providers: Vec::new(),
         }
     }
 
@@ -202,6 +204,7 @@ impl Database {
             served: Served::Published(serving_model.held()),
             statement_cache_capacity: STATEMENT_CACHE_CAPACITY,
             clock: Box::new(Timestamp::now),
+            lifecycle_providers: Vec::new(),
         }
     }
 
@@ -299,6 +302,13 @@ impl<A, M> Connect<A, M> {
             ..self
         }
     }
+
+    /// Adds a provider observing the root, beside those added before it. Each
+    /// event reaches their handlers in the order the providers were added.
+    pub fn add_lifecycle_provider(mut self, provider: impl LifecycleProvider) -> Self {
+        self.lifecycle_providers.push(Box::new(provider));
+        self
+    }
 }
 
 impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for Connect<A, M> {
@@ -321,6 +331,7 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
                 serving_model,
                 self.statement_cache_capacity,
                 self.clock,
+                self.lifecycle_providers,
             )
             .await?;
             Ok(Database(DatabaseRoot {
@@ -360,8 +371,8 @@ impl fmt::Debug for ScopedDatabase {
 }
 
 impl ReadSource for ScopedDatabase {
-    fn begin_read(&self) -> ReadOperation<'_> {
-        ReadOperation::Standalone(self.standalone_read())
+    fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
+        self.standalone_read().map(ReadOperation::Standalone)
     }
 }
 
@@ -515,8 +526,8 @@ impl ReadOnlyTxnContext {
 }
 
 impl<C: Context> ReadSource for C {
-    fn begin_read(&self) -> ReadOperation<'_> {
-        ReadOperation::Transaction(self.txn())
+    fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
+        Ok(ReadOperation::Transaction(self.txn()))
     }
 }
 
@@ -548,16 +559,18 @@ impl Drop for Polling {
     }
 }
 
-/// Runs `transaction`, refusing it when its task already runs one: a
+/// Runs `transaction`, refusing it inside a lifecycle callback of its own
+/// Database, and then when its task already runs one: a
 /// transaction nested on the same task is polled inside its parent's poll,
 /// while another task polled there, as by a `LocalSet`, has an identity of
 /// its own. Each poll names its task afresh, since a `Send` transaction may
 /// move to another task between polls. The caller pins the transaction, so
 /// the application's future holds it once.
-async fn refusing_nested_transaction<T, E: TransactionError>(
+async fn refusing_reentry_and_nesting<T, E: TransactionError>(
     runtime: &Runtime<StructIndex>,
     mut transaction: Pin<&mut impl Future<Output = Result<T, E>>>,
 ) -> Result<T, E> {
+    runtime.refuse_reentry()?;
     let poller = || {
         runtime
             .current_task()
@@ -619,7 +632,7 @@ impl ScopedDatabase {
 
     /// One read operation of this scope, adopting the selection the root
     /// serves now.
-    pub(crate) fn standalone_read(&self) -> StandaloneRead<StructIndex> {
+    pub(crate) fn standalone_read(&self) -> Result<StandaloneRead<StructIndex>, Error> {
         let ExecutionScope { root, authority } = &self.0;
         StandaloneRead::begin(&root.runtime, authority, root.read_policy)
     }
@@ -652,7 +665,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_nested_transaction(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs `work` in a read-only transaction, on the route the scope's read
@@ -671,7 +684,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_nested_transaction(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(&self.0.root.runtime, pin!(self.run_txn(work))).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at

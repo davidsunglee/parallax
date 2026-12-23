@@ -18,7 +18,7 @@ use std::sync::Arc;
 use parallax_core::{
     AuthoredPayload, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
     Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelSelection,
-    ObjectLocation, Origin, RootId, RootOutcomes, TemporalBound, TemporalInterval,
+    ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound, TemporalInterval,
     TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
 };
 
@@ -57,6 +57,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
     /// framework-owned values beside it.
     #[doc(hidden)]
     type SnapshotObject: Send + Sync + 'static;
+
+    /// What a read publishing the representation is for.
+    #[doc(hidden)]
+    const PURPOSE: ReadPurpose;
 
     #[doc(hidden)]
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error>;
@@ -121,6 +125,7 @@ impl<T: Entity> Representation for T {
     type Row = T;
     type Draft = T::Draft;
     type SnapshotObject = TypedObject<T>;
+    const PURPOSE: ReadPurpose = ReadPurpose::Typed;
 
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error> {
         let mut reader = FieldReader::new(row);
@@ -188,6 +193,7 @@ impl Representation for Wire {
     type Row = EntityRow;
     type Draft = WireDraft;
     type SnapshotObject = EntityRow;
+    const PURPOSE: ReadPurpose = ReadPurpose::Wire;
 
     fn decode(row: FetchedRow<'_>) -> Result<EntityRow, Error> {
         row.entity_row()

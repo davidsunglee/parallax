@@ -588,6 +588,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "parallax-lifecycle-recorder"
+version = "0.0.0"
+dependencies = [
+ "parallax-core",
+]
+
+[[package]]
 name = "parallax-macros"
 version = "0.0.0"
 dependencies = [
@@ -618,6 +625,7 @@ dependencies = [
  "parallax",
  "parallax-descriptor",
  "parallax-fixture-db",
+ "parallax-lifecycle-recorder",
  "parallax-postgres",
  "rust_decimal",
  "serde_json",
@@ -690,6 +698,7 @@ dependencies = [
  "allocation-counter",
  "jiff",
  "parallax-core",
+ "parallax-lifecycle-recorder",
  "parallax-yaml-json",
  "proptest",
  "rust_decimal",

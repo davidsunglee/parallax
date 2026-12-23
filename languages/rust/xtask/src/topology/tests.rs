@@ -571,11 +571,9 @@ fn a_planned_scope_owning_a_claimed_module_fails() {
 #[test]
 fn a_scope_owning_two_claimed_modules_fails() {
     let mut repository = Fixture::repository();
-    replace_once(
-        &mut repository.page,
-        "\"m-execution-authority\", \"m-execution-lifecycle\", ",
-        "",
-    );
+    for unclaimed in ["\"m-execution-authority\", ", "\"m-predicate-write\", "] {
+        replace_once(&mut repository.page, unclaimed, "");
+    }
 
     assert_eq!(
         repository.violations(),
@@ -584,7 +582,7 @@ fn a_scope_owning_two_claimed_modules_fails() {
                 scope: scope("parallax_core"),
                 modules: vec![
                     "m-execution-authority".to_owned(),
-                    "m-execution-lifecycle".to_owned(),
+                    "m-predicate-write".to_owned(),
                 ],
             },
             Violation::ClaimedModuleOutsideChild {
@@ -592,7 +590,7 @@ fn a_scope_owning_two_claimed_modules_fails() {
                 scope: scope("parallax_core"),
             },
             Violation::ClaimedModuleOutsideChild {
-                module: "m-execution-lifecycle".to_owned(),
+                module: "m-predicate-write".to_owned(),
                 scope: scope("parallax_core"),
             },
         ]
@@ -800,8 +798,8 @@ fn a_fixture_crate_without_its_row_fails() {
     );
     replace_once(
         &mut repository.page,
-        "| `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres` |",
-        "| `parallax`, `parallax_descriptor`, `parallax_postgres` |",
+        "| `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres` |",
+        "| `parallax`, `parallax_descriptor`, `parallax_lifecycle_recorder`, `parallax_postgres` |",
     );
     replace_once(
         &mut repository.page,

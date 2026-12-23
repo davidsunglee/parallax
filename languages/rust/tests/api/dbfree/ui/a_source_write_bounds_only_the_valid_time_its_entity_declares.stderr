@@ -5,7 +5,7 @@ error[E0599]: no method named `valid_from` found for struct `Amend<'_, Price>` i
    |                                                      ^^^^^^^^^^ method not found in `Amend<'_, Price>`
    |
    = note: the method was found for
-           - `Amend<'_, Wire>`
+           - `Amend<'_, parallax::Wire>`
            - `Amend<'t, T, NeedsValidFrom>`
 
 error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Price>` in the current scope
@@ -15,7 +15,7 @@ error[E0599]: no method named `valid_from` found for struct `Terminate<'_, Price
    |                                    ^^^^^^^^^^ method not found in `Terminate<'_, Price>`
    |
    = note: the method was found for
-           - `Terminate<'_, Wire>`
+           - `Terminate<'_, parallax::Wire>`
            - `Terminate<'t, T, NeedsValidFrom>`
 
 error[E0599]: no method named `valid_from` found for struct `Replace<'_, Price>` in the current scope
@@ -25,7 +25,7 @@ error[E0599]: no method named `valid_from` found for struct `Replace<'_, Price>`
    |                                                        ^^^^^^^^^^ method not found in `Replace<'_, Price>`
    |
    = note: the method was found for
-           - `Replace<'_, Wire>`
+           - `Replace<'_, parallax::Wire>`
            - `Replace<'t, T, NeedsValidFrom>`
 
 error[E0599]: the method `until` exists for struct `Amend<'_, Balance>`, but its trait bounds were not satisfied

@@ -95,7 +95,7 @@ rust_nightly := "nightly-2026-12-07"
 
 # The crates under languages/rust/crates that spec/rust.md §8 makes development-only.
 # Every other crate there is a production crate with a public API listing.
-rust_development_crates := "parallax-conformance"
+rust_development_crates := "parallax-conformance parallax-lifecycle-recorder"
 
 # The environment every infrastructure command runs in: no AWS credential, profile,
 # or role can reach it, and the instance metadata service is never asked, so no

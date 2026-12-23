@@ -11,6 +11,7 @@ use parallax::{Database, ErrorKind, ScopedDatabase, Snapshot};
 use parallax_fixture_db::{
     DEFAULT_ROLE, PINNED_POSTGRES, REFUSED_ROLE, TENANT_ROLE, TcpRelay, provisioner,
 };
+use parallax_lifecycle_recorder::LifecycleRecorder;
 use parallax_postgres::{PostgresAdapter, PostgresEndpoint, PostgresRole};
 use tokio::time::timeout;
 
@@ -204,6 +205,25 @@ async fn a_subject_no_principal_can_have_is_refused() {
             "{subject:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_observed_principal_s_read_waits_until_its_role_is_reset() {
+    let database = database().await;
+    let recorder = LifecycleRecorder::default();
+    let adapter = PostgresAdapter::builder(database.endpoint().max_size(1)).build();
+    let root = Database::connect(adapter, model(), binding())
+        .add_lifecycle_provider(recorder.clone())
+        .await
+        .unwrap();
+    let read = tenant(&root).find(Wallet::all()).await.unwrap();
+    assert_eq!(owners(&read), ["ada"]);
+    let events = recorder.events();
+    let [.., released, finished] = &events[..] else {
+        panic!("a read releases its connection and finishes");
+    };
+    assert_eq!(released.field("cleanup"), Some("Returned"));
+    assert_eq!(finished.to_string(), "readFinished 1 completed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

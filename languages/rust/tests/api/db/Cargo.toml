@@ -11,6 +11,7 @@ jiff.workspace = true
 parallax = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-descriptor.workspace = true
 parallax-fixture-db.workspace = true
+parallax-lifecycle-recorder.workspace = true
 parallax-postgres.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true
