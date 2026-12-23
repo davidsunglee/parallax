@@ -2,10 +2,11 @@ use std::error::Error;
 use std::future::{self, Future};
 
 use parallax_core::{
-    Category, CellError, CleanupCode, ConfigurationError, CredentialSource, Credentials,
-    DatabaseAuthorization, DriverManaged, NeutralType, Password, PendingRelease, PoolObservation,
-    PortError, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route, RouteFailure,
-    StartupError, StartupPhase,
+    AccessMode, AcquisitionReason, Category, CellError, CleanupCode, Concurrency,
+    ConfigurationError, CredentialSource, Credentials, DatabaseAuthorization, DriverManaged,
+    FallbackReason, IsolationLevel, NeutralType, Password, PendingRelease, PoolObservation,
+    PortError, ReadPolicy, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route,
+    RouteFailure, StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -50,6 +51,76 @@ fn an_authorization_never_shows_its_content() {
 fn a_pool_observation_never_shows_what_the_provider_registered() {
     let observation = PoolObservation::new("tenant-secret");
     assert_eq!(format!("{observation:?}"), "PoolObservation(..)");
+}
+
+#[test]
+fn each_vocabulary_is_spelled_as_core_spells_it() {
+    assert_eq!(
+        [AccessMode::ReadOnly, AccessMode::ReadWrite].map(AccessMode::name),
+        ["read-only", "read-write"]
+    );
+    assert_eq!(
+        [
+            IsolationLevel::ReadCommitted,
+            IsolationLevel::RepeatableRead,
+            IsolationLevel::Serializable,
+        ]
+        .map(IsolationLevel::name),
+        ["read-committed", "repeatable-read", "serializable"]
+    );
+    assert_eq!(
+        [Concurrency::Optimistic, Concurrency::Locking].map(Concurrency::name),
+        ["optimistic", "locking"]
+    );
+    assert_eq!(
+        [
+            ReadPolicy::WriterOnly,
+            ReadPolicy::ReaderOnly,
+            ReadPolicy::ReaderPreferred,
+        ]
+        .map(ReadPolicy::name),
+        ["writer-only", "reader-only", "reader-preferred"]
+    );
+    assert_eq!(
+        [Route::Writer, Route::Reader].map(Route::name),
+        ["writer", "reader"]
+    );
+    assert_eq!(
+        [FallbackReason::Unavailable, FallbackReason::ConnectionLost].map(FallbackReason::name),
+        ["unavailable", "connection-lost"]
+    );
+    assert_eq!(
+        [
+            AcquisitionReason::Timeout,
+            AcquisitionReason::QueueRejected,
+            AcquisitionReason::Closed,
+            AcquisitionReason::Unavailable,
+            AcquisitionReason::PreparationFailed,
+            AcquisitionReason::AuthorizationFailed,
+            AcquisitionReason::AuthenticationRefused,
+            AcquisitionReason::CredentialsRefused,
+        ]
+        .map(AcquisitionReason::name),
+        [
+            "timeout",
+            "queue-rejected",
+            "closed",
+            "unavailable",
+            "preparation-failed",
+            "authorization-failed",
+            "authentication-refused",
+            "credentials-refused",
+        ]
+    );
+    assert_eq!(
+        [
+            ReleaseDisposition::Returned,
+            ReleaseDisposition::Invalidated,
+            ReleaseDisposition::Unconfirmed,
+        ]
+        .map(ReleaseDisposition::name),
+        ["returned", "invalidated", "release-unconfirmed"]
+    );
 }
 
 #[test]

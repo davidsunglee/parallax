@@ -26,7 +26,8 @@ slice, including unclaimed features. For available signatures see the
 - [Execution](execution.md): connecting, identity, transactions, the write
   verbs, and errors.
 - [Execution lifecycle](execution-lifecycle.md): the providers that observe a
-  database, and what their handlers receive.
+  database, what their handlers receive, and the ready-made one that writes
+  logs, spans and metrics.
 
 [Core](../../../core/spec/modules.md) owns portable behavior. Rust is
 asynchronous only, runs on tokio and shares the descriptor with Python
@@ -242,11 +243,13 @@ declares.
 | `parallax_lifecycle_recorder` | `parallax_core` |
 | `parallax_macros` | (none) |
 | `parallax_postgres` | `parallax_core` |
-| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres` |
+| `parallax_telemetry` | `parallax` |
+| `parallax_telemetry_capture` | (none) |
+| `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_telemetry`, `parallax_telemetry_capture` |
 | `parallax_test_compatibility` | `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
-| `parallax_test_unit` | `parallax_core`, `parallax_lifecycle_recorder`, `parallax_yaml_json` |
+| `parallax_test_unit` | `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 
@@ -382,8 +385,10 @@ application. Test packages under the test root are workspace members and no arti
 | `parallax-descriptor` (descriptor interchange) | production, optional | `parallax_descriptor` | `regex` | `parallax-core`, `parallax-yaml-json` | `parallax_descriptor`: descriptor ingestion and export |
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `rustls`, `tokio`, `tokio-postgres`, `tokio-postgres-rustls` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
+| `parallax-telemetry` (logs, spans and metrics) | production, optional | `parallax_telemetry` | `metrics`, `tracing` | `parallax` | `parallax_telemetry`: the ready-made lifecycle provider `Telemetry` |
 | `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `parallax-lifecycle-recorder` | development-only | `parallax_lifecycle_recorder` | (none) | `parallax-core` | `parallax_lifecycle_recorder`: the lifecycle provider that records events for tests |
+| `parallax-telemetry-capture` | development-only | `parallax_telemetry_capture` | `metrics`, `tracing`, `tracing-subscriber` | (none) | `parallax_telemetry_capture`: what a thread's spans, log records and metrics hold, for tests |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no

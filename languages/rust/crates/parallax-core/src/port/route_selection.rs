@@ -25,6 +25,18 @@ pub enum ReadPolicy {
     ReaderPreferred,
 }
 
+impl ReadPolicy {
+    /// The policy as `m-execution` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::WriterOnly => "writer-only",
+            Self::ReaderOnly => "reader-only",
+            Self::ReaderPreferred => "reader-preferred",
+        }
+    }
+}
+
 /// A role a runtime's connections serve, whatever server answers for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Route {
@@ -34,12 +46,20 @@ pub enum Route {
     Reader,
 }
 
-impl fmt::Display for Route {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
+impl Route {
+    /// The route as `m-db-port` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
             Self::Writer => "writer",
             Self::Reader => "reader",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Route {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
     }
 }
 
@@ -147,6 +167,17 @@ pub enum FallbackReason {
     /// The connection the reader gave was lost at the first command of its
     /// set-up.
     ConnectionLost,
+}
+
+impl FallbackReason {
+    /// The reason as `m-db-port` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::ConnectionLost => "connection-lost",
+        }
+    }
 }
 
 /// Which route an acquisition ended on, and why it moved there where it did

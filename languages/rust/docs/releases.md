@@ -30,3 +30,10 @@ reported where no provider is installed. Its `observe_pool` is offered a source 
 connection pool, whose samples hold the pool's size, idle connections and waiting callers
 beside the route's readiness. [Execution lifecycle](../spec/execution-lifecycle.md)
 describes both.
+
+The new optional crate `parallax-telemetry` turns what a provider observes into log
+records, spans and metrics, on the application's own `tracing` subscriber and `metrics`
+recorder. Add `Telemetry::new()` with `.add_lifecycle_provider(..)`. By default the span of
+a database call holds its SQL with placeholders, and the text of failures is left out.
+[Logs, spans and metrics](../spec/execution-lifecycle.md#logs-spans-and-metrics) says what
+each signal holds and how to switch it off.

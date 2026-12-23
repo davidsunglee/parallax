@@ -13,11 +13,14 @@ allocation-counter.workspace = true
 jiff.workspace = true
 parallax-core = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-lifecycle-recorder.workspace = true
+parallax-telemetry.workspace = true
+parallax-telemetry-capture.workspace = true
 parallax-yaml-json.workspace = true
 proptest.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [lints]

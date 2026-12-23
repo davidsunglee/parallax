@@ -116,6 +116,23 @@ pub enum AcquisitionReason {
     CredentialsRefused,
 }
 
+impl AcquisitionReason {
+    /// The reason as `m-execution-lifecycle` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::QueueRejected => "queue-rejected",
+            Self::Closed => "closed",
+            Self::Unavailable => "unavailable",
+            Self::PreparationFailed => "preparation-failed",
+            Self::AuthorizationFailed => "authorization-failed",
+            Self::AuthenticationRefused => "authentication-refused",
+            Self::CredentialsRefused => "credentials-refused",
+        }
+    }
+}
+
 /// An acquisition that produced no usable connection.
 #[derive(Debug, Clone)]
 pub struct AcquisitionError {
