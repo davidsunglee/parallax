@@ -43,6 +43,31 @@ impl fmt::Display for Route {
     }
 }
 
+/// Whether a route has been proved to serve the runtime's login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RouteReadiness {
+    /// The route was unavailable as the runtime opened, and each connection it
+    /// gives is proved before it serves.
+    Pending,
+    /// A proof held, so the route serves.
+    Verified,
+    /// A proof found another login or a value misread, so the route serves
+    /// nothing for as long as the runtime is open.
+    Refused,
+}
+
+impl RouteReadiness {
+    /// The readiness as `m-db-port` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Verified => "verified",
+            Self::Refused => "refused",
+        }
+    }
+}
+
 /// What a declared reader serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteCapabilities {

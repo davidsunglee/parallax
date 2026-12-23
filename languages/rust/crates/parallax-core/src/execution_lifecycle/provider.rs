@@ -13,7 +13,9 @@ use crate::auto_retry::RetryPolicy;
 use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::model::EntityIdentity;
-use crate::port::{AccessMode, IsolationLevel, ResourceReport, ResourceReportSink};
+use crate::port::{
+    AccessMode, DatabasePort, IsolationLevel, PoolMetricsSource, ResourceReport, ResourceReportSink,
+};
 use crate::provenance::{Edition, RootId};
 use crate::value::Uuid;
 
@@ -44,6 +46,43 @@ pub trait LifecycleProvider: Send + Sync + 'static {
     /// Told a fact about the Database's connections that no handler received.
     /// An adapter's own task may make the call, and so may a drop.
     fn report_resource(&self, _report: &ResourceReport) {}
+
+    /// Offered `source` once, as the Database opens, for each connection pool
+    /// it keeps. The Database holds the observation this answers until it
+    /// closes, and `None` declines the pool.
+    ///
+    /// # Errors
+    ///
+    /// Anything, which fails the opening with a [`ErrorKind::Usage`] error
+    /// coded `lifecycle-provider-failed`, whose source is this error.
+    fn observe_pool(
+        &self,
+        _source: Arc<dyn PoolMetricsSource>,
+    ) -> Result<Option<PoolObservation>, BoxError> {
+        Ok(None)
+    }
+}
+
+/// A provider's interest in one pool, which holds a value of the provider's
+/// own. A Database drops it once its pools have closed, when their sources
+/// answer [`PoolSample::Detached`](crate::port::PoolSample::Detached).
+pub struct PoolObservation {
+    _registration: Box<dyn Send>,
+}
+
+impl PoolObservation {
+    #[must_use]
+    pub fn new(registration: impl Send + 'static) -> Self {
+        Self {
+            _registration: Box::new(registration),
+        }
+    }
+}
+
+impl fmt::Debug for PoolObservation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PoolObservation(..)")
+    }
 }
 
 /// What receives the events of one root execution, one at a time and in order.
@@ -239,13 +278,11 @@ impl Providers {
                 .collect::<Result<Vec<_>, BoxError>>()
         });
         let handlers = opened.map_err(|cause| {
-            Error::new(
-                ErrorKind::Usage,
-                "lifecycle-provider-failed",
+            provider_failed(
                 "a lifecycle provider failed to open a root execution, so the operation was \
                  refused before any of its work began",
+                cause,
             )
-            .with_source(cause.into())
         })?;
         Ok((!handlers.is_empty()).then(|| {
             let providers = Arc::clone(self);
@@ -278,6 +315,36 @@ impl InstalledProviders {
             }
             None => ResourceReportSink::inert(),
         }
+    }
+
+    /// Offers each pool of `port` to each provider, in order, and adds what
+    /// they register to `observations` as they do, so that a provider that
+    /// fails or panics leaves there what those before it registered.
+    pub(crate) fn observe_pools(
+        &self,
+        port: &dyn DatabasePort,
+        observations: &mut Vec<PoolObservation>,
+    ) -> Result<(), Error> {
+        let Some(installed) = &self.0 else {
+            return Ok(());
+        };
+        let sources = port.pool_metrics_sources();
+        let observed = installed.calling(|providers| {
+            sources
+                .iter()
+                .flat_map(|source| providers.iter().map(move |provider| (provider, source)))
+                .try_for_each(|(provider, source)| {
+                    observations.extend(provider.observe_pool(Arc::clone(source))?);
+                    Ok(())
+                })
+        });
+        observed.map_err(|cause| {
+            provider_failed(
+                "a lifecycle provider failed to observe a connection pool, so the database was \
+                 not opened",
+                cause,
+            )
+        })
     }
 
     /// Refuses an operation that starts inside a callback of this Database's
@@ -355,6 +422,10 @@ impl InstalledProviders {
             InvocationActivity::root(&root, access_mode, isolation, retry_policy, concurrency)
         }))
     }
+}
+
+fn provider_failed(message: &'static str, cause: BoxError) -> Error {
+    Error::new(ErrorKind::Usage, "lifecycle-provider-failed", message).with_source(cause.into())
 }
 
 fn read_abandoned() -> Error {

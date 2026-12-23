@@ -371,7 +371,8 @@ published to crates.io: an application depends on each crate it uses as a Git
 dependency on this repository at a release tag `rust-v<version>`, and Cargo
 finds the crate there by name
 ([ADR 0002](../docs/adr/0002-crates-keep-the-parallax-names-and-ship-by-release-tag.md)).
-Test packages under the test root are workspace members and no artifact.
+The [release notes](../docs/releases.md) say what each release changes for an
+application. Test packages under the test root are workspace members and no artifact.
 
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|

@@ -2,6 +2,7 @@
 //! an adapter through. Only adapter crates implement it.
 
 mod error;
+mod pool_metrics;
 mod release;
 mod resource_report;
 mod route_selection;
@@ -22,6 +23,7 @@ pub use error::{
     AcquisitionError, AcquisitionReason, AuthorizationError, CellError, ConfigurationError,
     PortError, RouteFailure, StartupError, StartupPhase,
 };
+pub use pool_metrics::{PoolMeasurements, PoolMetricsSource, PoolPurpose, PoolSample};
 pub use release::{
     CleanupCode, CleanupIssue, CleanupPhase, EndedTransaction, EndingFuture, PendingRelease,
     ReleaseDisposition, ReleaseOutcome, ReleaseSettlement,
@@ -29,7 +31,7 @@ pub use release::{
 pub use resource_report::{CleanupOccasion, ResourceReport, ResourceReportSink};
 pub use route_selection::{
     DeclaredRoutes, FailedAcquisition, FallbackReason, ReadPolicy, Route, RouteCapabilities,
-    RouteSelection, RouteStep, RoutedConnection, acquire_routed,
+    RouteReadiness, RouteSelection, RouteStep, RoutedConnection, acquire_routed,
 };
 
 /// The future of a port call.
@@ -58,7 +60,8 @@ pub trait DatabaseAdapter: Send + Sync {
     /// `prepared_statements` statements prepared on the server.
     ///
     /// The runtime reports to `sink` what a release meets that no caller is
-    /// told of. What releasing the connection of a failed readiness proof met
+    /// told of, and that a route's proof was deferred and then how it ended,
+    /// each once. What releasing the connection of a failed readiness proof met
     /// is on the [`StartupError`] alone, which the caller reports. A reader
     /// whose proof is deferred fails no open, so the runtime reports its.
     fn open(
@@ -75,6 +78,10 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// The routes the runtime serves, answered without I/O and never
     /// changing.
     fn declared_routes(&self) -> DeclaredRoutes;
+
+    /// The source of each pool the runtime keeps, the same objects each time
+    /// and answered without I/O, or none where it keeps no pool.
+    fn pool_metrics_sources(&self) -> Vec<Arc<dyn PoolMetricsSource>>;
 
     /// The login the server authenticated the runtime's connections as, read
     /// back as the runtime opened and answered without I/O.
@@ -114,8 +121,11 @@ pub trait DatabasePort: Send + Sync + 'static {
     /// Dropping the future stops the wait.
     fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 
-    /// Stops admission and releases what the runtime holds idle; a lease
-    /// already handed out finishes its work. Closing twice changes nothing.
+    /// Stops admission, detaches the runtime's pool metrics sources and then
+    /// releases what it holds idle, reporting what that meets as
+    /// [`CleanupOccasion::Shutdown`]; a lease already handed out finishes its
+    /// work. Closing twice changes nothing. A database root closes its port as
+    /// it is dropped.
     fn close(&self);
 }
 

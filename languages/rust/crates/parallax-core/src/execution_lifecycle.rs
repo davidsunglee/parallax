@@ -28,8 +28,8 @@ pub use event::{
     TransactionInvocationOutcome, TransactionInvocationStarted,
 };
 pub use provider::{
-    BoxError, ExecutionId, HandlerError, LifecycleHandler, LifecycleProvider, RootExecution,
-    RootExecutionKind,
+    BoxError, ExecutionId, HandlerError, LifecycleHandler, LifecycleProvider, PoolObservation,
+    RootExecution, RootExecutionKind,
 };
 
 #[cfg(test)]

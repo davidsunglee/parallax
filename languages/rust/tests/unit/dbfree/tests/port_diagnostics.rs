@@ -3,9 +3,9 @@ use std::future::{self, Future};
 
 use parallax_core::{
     Category, CellError, CleanupCode, ConfigurationError, CredentialSource, Credentials,
-    DatabaseAuthorization, DriverManaged, NeutralType, Password, PendingRelease, PortError,
-    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route, RouteFailure, StartupError,
-    StartupPhase,
+    DatabaseAuthorization, DriverManaged, NeutralType, Password, PendingRelease, PoolObservation,
+    PortError, ReleaseDisposition, ReleaseOutcome, ResourceReportSink, Route, RouteFailure,
+    StartupError, StartupPhase,
 };
 
 struct Vault;
@@ -44,6 +44,12 @@ fn an_authorization_never_shows_its_content() {
     assert_eq!(format!("{authorization:?}"), "DatabaseAuthorization(..)");
     let refused = authorization.downcast::<u8>().unwrap_err();
     assert_eq!(refused.downcast::<&str>().unwrap(), "tenant-secret");
+}
+
+#[test]
+fn a_pool_observation_never_shows_what_the_provider_registered() {
+    let observation = PoolObservation::new("tenant-secret");
+    assert_eq!(format!("{observation:?}"), "PoolObservation(..)");
 }
 
 #[test]

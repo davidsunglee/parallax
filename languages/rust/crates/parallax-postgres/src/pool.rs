@@ -15,9 +15,9 @@ use std::time::Duration;
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, CleanupIssue, CredentialError,
     Credentials, DatabaseError, EndedTransaction, EndingFuture, IsolationLevel, LruCache,
-    NativeFailure, OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture,
-    ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet, RouteFailure, Statement,
-    TransactionEnd, TxnMode, TxnOpening,
+    NativeFailure, OrderedWriteTransport, PendingRelease, PoolMeasurements, PortConnection,
+    PortError, PortFuture, ReleaseOutcome, ReleaseSettlement, ResourceReportSink, ResultSet,
+    RouteFailure, Statement, TransactionEnd, TxnMode, TxnOpening,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError};
@@ -272,6 +272,18 @@ impl Pool {
         &self.sink
     }
 
+    /// The pool's bookkeeping as it stands, or none once it has closed.
+    pub(crate) fn measurements(&self) -> Option<PoolMeasurements> {
+        let state = self.state();
+        (!state.closed).then(|| PoolMeasurements {
+            min_size: self.options.min_size,
+            max_size: self.options.max_size,
+            managed: state.managed,
+            idle: state.idle.len(),
+            waiting: self.waiting.load(Ordering::SeqCst),
+        })
+    }
+
     pub(crate) fn acquire_timeout(&self) -> Duration {
         self.acquire_timeout
     }
@@ -396,7 +408,7 @@ impl Pool {
                 Ok(connection)
             }
             Err(failure) => Err(RouteFailure {
-                release: Some(connection.abandon_setup()),
+                release: Some(connection.release_at_once()),
                 ..failure
             }),
         }
@@ -1053,10 +1065,10 @@ impl PostgresConnection {
         Ok(self.checkout().pool.admission(deadline)?)
     }
 
-    /// Releases a connection whose setup failed, completing before this
+    /// Releases a connection that served no work, completing before this
     /// returns. A session already under the principal's role is disposed of,
-    /// because resetting it would keep the failure waiting on the server.
-    fn abandon_setup(mut self) -> ReleaseOutcome {
+    /// because resetting it would wait on the server.
+    pub(crate) fn release_at_once(mut self) -> ReleaseOutcome {
         let checkout = self.take_checkout();
         let code = self
             .inspect(&checkout)

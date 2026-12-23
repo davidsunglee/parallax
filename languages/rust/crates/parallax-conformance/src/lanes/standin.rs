@@ -26,9 +26,9 @@ use crate::wire::Cell;
 use parallax_core::{
     AcquisitionFuture, Bind, CellError, ConnectionSource, DatabaseAdapter, DatabaseAuthorization,
     DatabasePort, DeclaredRoutes, Dialect, EndedTransaction, EndingFuture, NativeCell,
-    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseOutcome,
-    ResourceReportSink, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound, TransactionEnd,
-    TxnOpening, acquire_routed,
+    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, ReadPolicy,
+    ReleaseOutcome, ResourceReportSink, ResultSet, ResultSetRow, Statement, TaskId, TemporalBound,
+    TransactionEnd, TxnOpening, acquire_routed,
 };
 
 /// One row a case states: each field's cell by its name.
@@ -200,6 +200,10 @@ impl<C: OfflineConnection> DatabasePort for OfflinePort<C> {
 
     fn declared_routes(&self) -> DeclaredRoutes {
         DeclaredRoutes { reader: None }
+    }
+
+    fn pool_metrics_sources(&self) -> Vec<Arc<dyn PoolMetricsSource>> {
+        Vec::new()
     }
 
     fn login_identity(&self) -> Arc<str> {

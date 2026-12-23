@@ -1,10 +1,10 @@
 //! The restricted reports of what a runtime's resources met where no operation
-//! was told of it.
+//! was told of it, and of whether a route has been proved.
 
 use std::fmt;
 use std::sync::Arc;
 
-use super::{CleanupCode, CleanupIssue, ReleaseOutcome};
+use super::{CleanupCode, CleanupIssue, ReleaseOutcome, Route, RouteReadiness};
 
 /// One classified fact about a runtime's resources, displayed as one fixed
 /// sentence. It carries no server's text and names no endpoint.
@@ -14,6 +14,11 @@ pub enum ResourceReport {
     Cleanup {
         occasion: CleanupOccasion,
         code: CleanupCode,
+    },
+    /// A route's proof was deferred as the runtime opened, or has ended since.
+    Readiness {
+        route: Route,
+        readiness: RouteReadiness,
     },
 }
 
@@ -31,7 +36,23 @@ pub enum CleanupOccasion {
 
 impl fmt::Display for ResourceReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self::Cleanup { occasion, code } = self;
+        let (occasion, code) = match self {
+            Self::Cleanup { occasion, code } => (occasion, code),
+            Self::Readiness { route, readiness } => {
+                let reached = match readiness {
+                    RouteReadiness::Pending => {
+                        "started unverified because it was unavailable, so work that requires it \
+                         fails until one of its connections is verified"
+                    }
+                    RouteReadiness::Verified => "was verified and now serves its work",
+                    RouteReadiness::Refused => {
+                        "was refused when one of its connections was verified, so work that asks \
+                         for it fails for the rest of the runtime's life"
+                    }
+                };
+                return write!(formatter, "the database runtime's {route} route {reached}");
+            }
+        };
         let release = match occasion {
             CleanupOccasion::Startup => {
                 "a database runtime could not cleanly release a connection it opened with"
@@ -103,6 +124,14 @@ impl ResourceReportSink {
             for code in codes.filter(|code| *code != CleanupCode::NotAwaited) {
                 report(&ResourceReport::Cleanup { occasion, code });
             }
+        }
+    }
+
+    /// Reports that `route` reached `readiness`, on the calling thread. An
+    /// adapter calls it once it has let go of every lock of its own.
+    pub fn report_readiness(&self, route: Route, readiness: RouteReadiness) {
+        if let Some(report) = &self.0 {
+            report(&ResourceReport::Readiness { route, readiness });
         }
     }
 }
