@@ -1,15 +1,15 @@
-//! A modeled case driven through the shipped Wire API and observed at the
-//! port: on a database the fixture crate provisions for `run`, on the
-//! stand-in for `compile`, and on a port that fails every statement for the
-//! run of a rejected write or query.
+//! A modeled case driven through the shipped Wire API and observed through a
+//! lifecycle provider: on a database the fixture crate provisions for `run`,
+//! on the stand-in for `compile`, and on a port that fails every statement for
+//! the run of a rejected write or query.
 
 mod clock;
 mod conflict;
 mod fixtures;
 mod given;
+mod lifecycle_observation;
 mod options;
 mod reads;
-mod recording;
 mod scenario;
 mod sessions;
 mod standin;
@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use parallax::{
     Cardinality, Column, ColumnType, Database, DomainModel, EntityMetadata, Readable,
-    RelationshipKind, RelationshipMetadata, ScopedDatabase, Value, WireQuery,
+    RelationshipKind, RelationshipMetadata, ScopedDatabase, ServingModel, Value, WireQuery,
+    prepare_model,
 };
 use parallax_core::{Bind, Binding, DatabaseAdapter, ResolvedBinding, WIRE_TYPE_KEY};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
@@ -33,10 +34,10 @@ use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 use clock::ScriptedClock;
+use lifecycle_observation::{Activity, Call, Ledger, Purpose};
 use options::Options;
 #[cfg(test)]
 pub(crate) use reads::{Delivery, MilestonePin, milestone_graphs, window};
-use recording::{Call, Ledger, Purpose, Recording};
 use standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
 
 /// One statement the run presented to the database, under the case pointer
@@ -48,6 +49,8 @@ pub(crate) struct Emission {
     pub(crate) purpose: Option<&'static str>,
     pub(crate) sql: String,
     pub(crate) binds: Vec<JsonValue>,
+    /// The Database Call that presented it, where a Database made one.
+    pub(crate) call: Option<Activity>,
 }
 
 impl Emission {
@@ -78,6 +81,7 @@ impl Emission {
                     ),
                 })
                 .collect(),
+            call: Some(call.activity),
         }
     }
 }
@@ -142,7 +146,8 @@ enum Store {
     Offline(Arc<Standin>),
 }
 
-/// Connects another root over the case's recorded store.
+/// Connects another root over the case's store, observed into its ledger and
+/// serving its one model selection.
 type Connector = Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Database, parallax::Error>>>>>;
 
 /// The model, binding and connected store a modeled case runs through.
@@ -151,7 +156,7 @@ pub(crate) struct Context<'c> {
     model: DomainModel,
     resolved: ResolvedBinding,
     store: Store,
-    ledger: Arc<Ledger>,
+    ledger: Ledger,
     options: Options,
     connector: Connector,
     scoped: ScopedDatabase,
@@ -606,7 +611,7 @@ async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure
     .await
 }
 
-async fn connect<A: DatabaseAdapter + 'static>(
+async fn connect<A: DatabaseAdapter + Clone + 'static>(
     case: &Case,
     model: DomainModel,
     binding: PostgresBinding,
@@ -614,16 +619,18 @@ async fn connect<A: DatabaseAdapter + 'static>(
     store: Store,
     adapter: A,
 ) -> Result<Context<'_>, Failure> {
-    let ledger = Arc::new(Ledger::default());
+    let ledger = Ledger::default();
     let options = Options::of(case)?;
-    let recording = Recording::new(adapter, Arc::clone(&ledger));
-    let connected = model.clone();
+    let edition = corpus::stem(case.model().unwrap_or_default());
+    let serving_model = ServingModel::new(prepare_model(model.clone(), binding, &edition)?);
+    let provided = ledger.clone();
     let clock = ScriptedClock::default();
     let read = clock.clone();
     let connector: Connector = Box::new(move || {
         let read = read.clone();
-        Database::connect(recording.clone(), connected.clone(), binding.clone())
+        Database::connect_serving_model(adapter.clone(), &serving_model)
             .clock(move || read.now())
+            .add_lifecycle_provider(provided.provider())
             .into_future()
     });
     let scoped = options.scope(connector().await?);
@@ -640,14 +647,21 @@ async fn connect<A: DatabaseAdapter + 'static>(
     })
 }
 
+/// Runs the case on the lane of its shape, and observes the lifecycle it
+/// delivered where the case states one.
 async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
-    match context.case.shape.as_str() {
-        "read" => reads::read(context).await,
-        "writeSequence" => writes::sequence(context).await,
-        "scenario" => scenario::run(context).await,
-        "conflict" => conflict::run(context).await,
-        shape => Err(Failure::Case(format!("Rust runs no {shape} case"))),
+    let mut ran = match context.case.shape.as_str() {
+        "read" => reads::read(context).await?,
+        "writeSequence" => writes::sequence(context).await?,
+        "scenario" => scenario::run(context).await?,
+        "conflict" => conflict::run(context).await?,
+        shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
+    };
+    if context.case.then().get("executionLifecycle").is_some() {
+        let observed = context.ledger.observation(&ran.emissions)?;
+        ran.observations.push(("executionLifecycle", observed));
     }
+    Ok(ran)
 }
 
 /// Whether `relationship` reaches many entities from one.

@@ -17,8 +17,7 @@ use parallax::{
 use parallax_core::{AuthoredPayload, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 
-use super::recording::Purpose;
-use super::{Context, Emission, Failure, Ran, count};
+use super::{Call, Context, Emission, Failure, Purpose, Ran, count};
 use crate::corpus::{self, Unassembled};
 use crate::wire;
 
@@ -413,12 +412,12 @@ pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
 /// The emissions of `calls` under `pointer`: what a flush wrote and each key
 /// reservation, less the reads a write owes, which no golden authors.
 pub(super) fn written<'c>(
-    calls: &'c [super::Call],
+    calls: &'c [Call],
     pointer: &'c str,
 ) -> impl Iterator<Item = Emission> + 'c {
     calls
         .iter()
-        .filter(|call| call.purpose != Purpose::Read)
+        .filter(|call| matches!(call.purpose, Purpose::Write | Purpose::Reservation))
         .map(move |call| Emission::of(pointer, call))
 }
 

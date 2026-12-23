@@ -108,6 +108,7 @@ fn describe_reports_the_effective_claim() {
             "m-document-codec",
             "m-edit",
             "m-execution",
+            "m-execution-lifecycle",
             "m-inheritance",
             "m-metamodel",
             "m-model-formation",

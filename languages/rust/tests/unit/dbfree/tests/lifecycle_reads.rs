@@ -15,7 +15,7 @@ use parallax_core::{
     AcquisitionError, AcquisitionReason, AttemptPhase, Category, CellError, CleanupCode,
     CleanupOccasion, DatabaseCallKind, DatabaseError, Dialect, Error, ErrorKind, FlushTrigger,
     NativeFailure, NeutralType, PortError, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport,
-    RootExecution, RootExecutionKind, Runtime, StandaloneRead,
+    RootExecution, RootExecutionKind, Runtime, StandaloneRead, Statement,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, ScriptedPort, run, run_woken};
@@ -129,22 +129,19 @@ fn each_event_of_a_read_carries_what_it_states() {
         ),
         [
             vec!["sales.Order", "wire", "scripted"],
-            vec!["WriterOnly"],
+            vec!["writer-only"],
             vec!["writer"]
         ]
     );
     let started = ["target", "kind"];
     assert_eq!(fields(&events[3..4], &started), [["sales.Order", "read"]]);
     assert_eq!(fields(&events[5..7], &started), [["sales.Item", "read"]; 2]);
-    let statement = ["sql", "binds"];
-    assert_eq!(
-        fields(&events[3..4], &statement),
-        fields(&events[4..5], &statement)
-    );
-    assert_eq!(
-        fields(&events[5..7], &statement),
-        fields(&events[7..9], &statement)
-    );
+    let statements = |events: &[RecordedEvent]| -> Vec<Statement> {
+        let presented = events.iter().map(|event| event.statement.clone());
+        presented.collect::<Option<_>>().unwrap()
+    };
+    assert_eq!(statements(&events[3..4]), statements(&events[4..5]));
+    assert_eq!(statements(&events[5..7]), statements(&events[7..9]));
     let finished = ["sharedTimingId", "returnedRows"];
     assert_eq!(fields(&events[4..5], &finished), [["3", "2"]]);
     assert_eq!(fields(&events[7..9], &finished), [["4", "1"], ["4", "0"]]);
@@ -153,7 +150,7 @@ fn each_event_of_a_read_carries_what_it_states() {
         fields(&events[7..8], &duration),
         fields(&events[8..9], &duration)
     );
-    assert_eq!(events[10].field("cleanup"), Some("Returned"));
+    assert_eq!(events[10].field("cleanup"), Some("returned"));
     assert!(events[10].nanos("holdDurationNs") >= events[10].nanos("durationNs"));
 }
 
@@ -274,10 +271,10 @@ fn a_failure_after_the_calls_is_the_read_s_own() {
 fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once() {
     let unavailable = AcquisitionError::new(AcquisitionReason::Unavailable, None);
     let cases = [
-        (PortError::Acquisition(unavailable), "Unavailable"),
+        (PortError::Acquisition(unavailable), "unavailable"),
         (
             PortError::Cell(CellError::new(0, NeutralType::Int64, "scripted")),
-            "PreparationFailed",
+            "preparation-failed",
         ),
     ];
     for (error, reason) in cases {
@@ -297,7 +294,7 @@ fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once()
         let failed = event(&events, "acquisitionFinished");
         assert_eq!(failed.field("reason"), Some(reason));
         assert_eq!(failed.field("route"), Some("writer"));
-        assert_eq!(failed.field("cleanup"), Some("Invalidated inspect/suspect"));
+        assert_eq!(failed.field("cleanup"), Some("invalidated inspect/suspect"));
         assert_eq!(recorder.resource_reports(), []);
     }
 }
@@ -328,7 +325,7 @@ fn an_observed_read_waits_for_its_release_before_it_publishes() {
     let events = recorder.events();
     assert_eq!(
         event(&events, "releaseFinished").field("cleanup"),
-        Some("Invalidated inspect/suspect")
+        Some("invalidated inspect/suspect")
     );
     assert_eq!(
         events.last().unwrap().to_string(),
@@ -387,7 +384,7 @@ fn a_read_dropped_while_its_statements_run_finishes_each_activity() {
     }
     assert_eq!(
         event(&events, "releaseFinished").field("cleanup"),
-        Some("Returned")
+        Some("returned")
     );
 }
 
@@ -407,7 +404,7 @@ fn a_read_dropped_while_it_acquires_finishes_the_acquisition_and_releases_nothin
     );
     let events = recorder.events();
     let failed = event(&events, "acquisitionFinished");
-    assert_eq!(failed.field("reason"), Some("PreparationFailed"));
+    assert_eq!(failed.field("reason"), Some("preparation-failed"));
     assert_eq!(failed.field("code"), Some("read-abandoned"));
     assert_eq!(
         (failed.field("route"), failed.field("cleanup")),
@@ -426,7 +423,7 @@ fn a_read_dropped_while_its_release_runs_reports_it_not_awaited_and_its_problem_
     let events = recorder.events();
     assert_eq!(
         events[6].field("cleanup"),
-        Some("Unconfirmed inspect/not-awaited")
+        Some("release-unconfirmed inspect/not-awaited")
     );
     assert_eq!(events[7].field("code"), Some("read-abandoned"));
     assert_eq!(recorder.resource_reports(), []);
@@ -465,7 +462,7 @@ fn a_dropped_read_s_release_that_settled_reports_its_outcome() {
     let events = recorder.events();
     assert_eq!(
         event(&events, "releaseFinished").field("cleanup"),
-        Some("Invalidated inspect/suspect")
+        Some("invalidated inspect/suspect")
     );
     assert_eq!(recorder.resource_reports(), []);
 }

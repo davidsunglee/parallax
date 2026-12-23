@@ -112,7 +112,7 @@ fn a_page_that_gets_no_connection_fails_on_its_acquisition_and_releases_nothing(
     let acquisition = &recorder.events()[3];
     assert_eq!(
         acquisition.field("cleanup"),
-        Some("Invalidated inspect/suspect")
+        Some("invalidated inspect/suspect")
     );
     assert_eq!(recorder.resource_reports(), []);
 }
@@ -162,7 +162,7 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
     );
     assert_eq!(
         recorder.events()[3].field("reason"),
-        Some("PreparationFailed")
+        Some("preparation-failed")
     );
 
     let releasing = ScriptedPort::answering([page_of(&[1, 2])]).releasing([None]);
@@ -178,7 +178,7 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
     );
     assert_eq!(
         recorder.events()[7].field("cleanup"),
-        Some("Unconfirmed inspect/not-awaited")
+        Some("release-unconfirmed inspect/not-awaited")
     );
     assert_eq!(recorder.resource_reports(), []);
     releasing.settle(suspect());
