@@ -317,12 +317,35 @@ pub enum AccessMode {
     ReadWrite,
 }
 
+impl AccessMode {
+    /// The mode as `m-db-port` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::ReadWrite => "read-write",
+        }
+    }
+}
+
 /// An Isolation Level of core's portable vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IsolationLevel {
     ReadCommitted,
     RepeatableRead,
     Serializable,
+}
+
+impl IsolationLevel {
+    /// The level as `m-db-port` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadCommitted => "read-committed",
+            Self::RepeatableRead => "repeatable-read",
+            Self::Serializable => "serializable",
+        }
+    }
 }
 
 /// What a transaction begins in: its access mode and its isolation level.

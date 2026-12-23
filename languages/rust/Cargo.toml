@@ -23,6 +23,7 @@ bytes = "1.12.2"
 futures-core = { version = "0.3.34", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 jiff = { version = "1.1.0", default-features = false }
+metrics = "0.25.1"
 parallax = { path = "crates/parallax" }
 parallax-conformance = { path = "crates/parallax-conformance" }
 parallax-core = { path = "crates/parallax-core" }
@@ -31,6 +32,8 @@ parallax-fixture-db = { path = "tests/_support/db" }
 parallax-lifecycle-recorder = { path = "crates/parallax-lifecycle-recorder" }
 parallax-macros = { path = "crates/parallax-macros" }
 parallax-postgres = { path = "crates/parallax-postgres" }
+parallax-telemetry = { path = "crates/parallax-telemetry" }
+parallax-telemetry-capture = { path = "crates/parallax-telemetry-capture" }
 parallax-yaml-json = { path = "crates/parallax-yaml-json" }
 prettyplease = "0.3.0"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
@@ -48,6 +51,8 @@ tokio = { version = "1.54.1", default-features = false }
 tokio-postgres = { version = "0.7.19", default-features = false, features = ["runtime"] }
 tokio-postgres-rustls = { version = "0.14.0", default-features = false }
 toml = "1.2.3"
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
 trybuild = "1.0.126"
 uuid = { version = "1.29.3", default-features = false }
 

@@ -2,6 +2,8 @@ pub mod parallax_core
 pub enum parallax_core::AccessMode
 pub parallax_core::AccessMode::ReadOnly
 pub parallax_core::AccessMode::ReadWrite
+impl parallax_core::AccessMode
+pub const fn parallax_core::AccessMode::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::AccessMode
 pub fn parallax_core::AccessMode::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::AccessMode
@@ -48,6 +50,8 @@ pub parallax_core::AcquisitionReason::PreparationFailed
 pub parallax_core::AcquisitionReason::QueueRejected
 pub parallax_core::AcquisitionReason::Timeout
 pub parallax_core::AcquisitionReason::Unavailable
+impl parallax_core::AcquisitionReason
+pub const fn parallax_core::AcquisitionReason::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::AcquisitionReason
 pub fn parallax_core::AcquisitionReason::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::AcquisitionReason
@@ -420,6 +424,8 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::Comparison
 pub enum parallax_core::Concurrency
 pub parallax_core::Concurrency::Locking
 pub parallax_core::Concurrency::Optimistic
+impl parallax_core::Concurrency
+pub const fn parallax_core::Concurrency::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::Concurrency
 pub fn parallax_core::Concurrency::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Concurrency
@@ -579,6 +585,8 @@ impl<'a> !core::panic::unwind_safe::UnwindSafe for parallax_core::ExecutionEvent
 pub enum parallax_core::FallbackReason
 pub parallax_core::FallbackReason::ConnectionLost
 pub parallax_core::FallbackReason::Unavailable
+impl parallax_core::FallbackReason
+pub const fn parallax_core::FallbackReason::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::FallbackReason
 pub fn parallax_core::FallbackReason::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::FallbackReason
@@ -784,6 +792,8 @@ pub enum parallax_core::IsolationLevel
 pub parallax_core::IsolationLevel::ReadCommitted
 pub parallax_core::IsolationLevel::RepeatableRead
 pub parallax_core::IsolationLevel::Serializable
+impl parallax_core::IsolationLevel
+pub const fn parallax_core::IsolationLevel::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::IsolationLevel
 pub fn parallax_core::IsolationLevel::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::IsolationLevel
@@ -1313,6 +1323,8 @@ pub enum parallax_core::ReadPolicy
 pub parallax_core::ReadPolicy::ReaderOnly
 pub parallax_core::ReadPolicy::ReaderPreferred
 pub parallax_core::ReadPolicy::WriterOnly
+impl parallax_core::ReadPolicy
+pub const fn parallax_core::ReadPolicy::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::ReadPolicy
 pub fn parallax_core::ReadPolicy::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::ReadPolicy
@@ -1406,6 +1418,8 @@ pub enum parallax_core::ReleaseDisposition
 pub parallax_core::ReleaseDisposition::Invalidated
 pub parallax_core::ReleaseDisposition::Returned
 pub parallax_core::ReleaseDisposition::Unconfirmed
+impl parallax_core::ReleaseDisposition
+pub const fn parallax_core::ReleaseDisposition::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::ReleaseDisposition
 pub fn parallax_core::ReleaseDisposition::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::ReleaseDisposition
@@ -1484,6 +1498,8 @@ impl core::panic::unwind_safe::UnwindSafe for parallax_core::RootExecutionKind
 pub enum parallax_core::Route
 pub parallax_core::Route::Reader
 pub parallax_core::Route::Writer
+impl parallax_core::Route
+pub const fn parallax_core::Route::name(self) -> &'static str
 impl core::clone::Clone for parallax_core::Route
 pub fn parallax_core::Route::clone(&self) -> Self
 impl core::cmp::Eq for parallax_core::Route

@@ -1,0 +1,45 @@
+pub mod parallax_telemetry
+pub struct parallax_telemetry::Telemetry
+impl parallax_telemetry::Telemetry
+pub fn parallax_telemetry::Telemetry::builder() -> parallax_telemetry::TelemetryBuilder
+pub fn parallax_telemetry::Telemetry::new() -> Self
+impl core::default::Default for parallax_telemetry::Telemetry
+pub fn parallax_telemetry::Telemetry::default() -> Self
+impl core::fmt::Debug for parallax_telemetry::Telemetry
+pub fn parallax_telemetry::Telemetry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl parallax_core::execution_lifecycle::provider::LifecycleProvider for parallax_telemetry::Telemetry
+pub fn parallax_telemetry::Telemetry::observe_pool(&self, alloc::rcs::arc::Arc<dyn parallax_core::port::pool_metrics::PoolMetricsSource>) -> core::result::Result<core::option::Option<parallax_core::execution_lifecycle::provider::PoolObservation>, parallax_core::execution_lifecycle::provider::BoxError>
+pub fn parallax_telemetry::Telemetry::open(&self, &parallax_core::execution_lifecycle::provider::RootExecution) -> core::result::Result<core::option::Option<alloc::boxed::Box<dyn parallax_core::execution_lifecycle::provider::LifecycleHandler>>, parallax_core::execution_lifecycle::provider::BoxError>
+pub fn parallax_telemetry::Telemetry::report_resource(&self, &parallax_core::port::resource_report::ResourceReport)
+impl core::marker::Forget for parallax_telemetry::Telemetry
+impl core::marker::Freeze for parallax_telemetry::Telemetry
+impl core::marker::Move for parallax_telemetry::Telemetry
+impl core::marker::Send for parallax_telemetry::Telemetry
+impl core::marker::Sync for parallax_telemetry::Telemetry
+impl core::marker::Unpin for parallax_telemetry::Telemetry
+impl core::marker::UnsafeUnpin for parallax_telemetry::Telemetry
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_telemetry::Telemetry
+impl core::panic::unwind_safe::UnwindSafe for parallax_telemetry::Telemetry
+pub struct parallax_telemetry::TelemetryBuilder
+impl parallax_telemetry::TelemetryBuilder
+pub fn parallax_telemetry::TelemetryBuilder::build(self) -> parallax_telemetry::Telemetry
+pub fn parallax_telemetry::TelemetryBuilder::failure_text(self, bool) -> Self
+pub fn parallax_telemetry::TelemetryBuilder::logs(self, bool) -> Self
+pub fn parallax_telemetry::TelemetryBuilder::metrics(self, bool) -> Self
+pub fn parallax_telemetry::TelemetryBuilder::spans(self, bool) -> Self
+pub fn parallax_telemetry::TelemetryBuilder::statement_text(self, bool) -> Self
+impl core::clone::Clone for parallax_telemetry::TelemetryBuilder
+pub fn parallax_telemetry::TelemetryBuilder::clone(&self) -> Self
+impl core::fmt::Debug for parallax_telemetry::TelemetryBuilder
+pub fn parallax_telemetry::TelemetryBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Forget for parallax_telemetry::TelemetryBuilder
+impl core::marker::Freeze for parallax_telemetry::TelemetryBuilder
+impl core::marker::Move for parallax_telemetry::TelemetryBuilder
+impl core::marker::Send for parallax_telemetry::TelemetryBuilder
+impl core::marker::Sync for parallax_telemetry::TelemetryBuilder
+impl core::marker::Unpin for parallax_telemetry::TelemetryBuilder
+impl core::marker::UnsafeUnpin for parallax_telemetry::TelemetryBuilder
+impl core::panic::unwind_safe::RefUnwindSafe for parallax_telemetry::TelemetryBuilder
+impl core::panic::unwind_safe::UnwindSafe for parallax_telemetry::TelemetryBuilder
+pub const parallax_telemetry::LIFECYCLE_TARGET: &str
+pub const parallax_telemetry::RESOURCES_TARGET: &str

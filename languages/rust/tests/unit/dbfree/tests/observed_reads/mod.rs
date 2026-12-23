@@ -6,11 +6,13 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AttributeDeclaration, Binding, Cardinality, Dialect, DomainModel, EntityDeclaration,
-    EntityIdentity, EntityReference, Error, IncludePath, KeySequence, LifecycleProvider, Location,
-    ModelSelection, NeutralType, ObjectQuery, Path, Predicate, PrimaryKeyGeneration, ReadPlan,
-    ReadPolicy, ReadPurpose, RelationshipDeclaration, Runtime, ServingModel, StandaloneRead,
-    StreamAfterPage, StreamRead, Timestamp, Value, form_model,
+    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, Cardinality, Dialect, DomainModel,
+    EntityDeclaration, EntityIdentity, EntityReference, Error, IncludePath, KeySequence,
+    LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path, Predicate,
+    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration, Runtime,
+    ServingModel, StandaloneRead, StatedKey, StatedRevision, StreamAfterPage, StreamRead,
+    Timestamp, TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
+    WriteIntent, form_model,
 };
 
 use crate::scripted_port::{Answer, ScriptedPort, ScriptedRows, run};
@@ -161,6 +163,49 @@ pub async fn drained(stream: StreamRead<'_, ()>, first: ReadPlan) -> Result<(), 
     };
     stream.failed(&failure);
     Err(failure)
+}
+
+/// Runs `body` in each attempt of a transaction in `access` mode.
+pub async fn transact<E: TransactionError>(
+    runtime: &Arc<Runtime<()>>,
+    access: AccessMode,
+    options: &TxnOptions,
+    body: impl AsyncFn(&TxnAttempt<()>) -> Result<(), E>,
+) -> Result<(), E> {
+    let body = &body;
+    let authority = runtime.database_login_authority();
+    let transaction = runtime.run_txn(
+        &authority,
+        access,
+        ReadPolicy::WriterOnly,
+        options,
+        |attempt: TxnAttempt<()>| async move {
+            let returned = body(&attempt).await;
+            (attempt, returned)
+        },
+    );
+    transaction.await
+}
+
+/// Assigns `field` of account `id`, stated at version 1, in `attempt`.
+pub async fn amend(
+    runtime: &Arc<Runtime<()>>,
+    attempt: &TxnAttempt<()>,
+    id: i64,
+    field: &'static str,
+) -> Result<(), Error> {
+    let evidence = WriteEvidence::Stated {
+        entity: attempt
+            .adopted_selection()
+            .model()
+            .entity(&ACCOUNT)
+            .unwrap(),
+        key: StatedKey::Wire(Value::Int64(id)),
+        revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
+    };
+    let assigned = WireInputs::default().set(field, Value::String("x".to_owned()));
+    let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+    attempt.write(runtime, evidence, (None, None), intent).await
 }
 
 /// The answer to a stream page's root statement, whose rows hold these keys and

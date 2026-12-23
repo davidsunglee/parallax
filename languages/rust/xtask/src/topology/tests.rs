@@ -798,8 +798,8 @@ fn a_fixture_crate_without_its_row_fails() {
     );
     replace_once(
         &mut repository.page,
-        "| `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres` |",
-        "| `parallax`, `parallax_descriptor`, `parallax_lifecycle_recorder`, `parallax_postgres` |",
+        "| `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_telemetry`, `parallax_telemetry_capture` |",
+        "| `parallax`, `parallax_descriptor`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_telemetry`, `parallax_telemetry_capture` |",
     );
     replace_once(
         &mut repository.page,

@@ -110,6 +110,17 @@ pub enum Concurrency {
     Locking,
 }
 
+impl Concurrency {
+    /// The strategy as `m-concurrency` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Optimistic => "optimistic",
+            Self::Locking => "locking",
+        }
+    }
+}
+
 impl EntityMetadata<'_, Accepted> {
     /// The entity's Effective Concurrency Strategy under `preference`: the
     /// preference where its version source supplies a version, and the

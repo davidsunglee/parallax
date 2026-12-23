@@ -12,15 +12,14 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use observed_reads::{ACCOUNT, TICKET, answering, drained, held, orders, runtime};
+use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, transact};
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, AuthoredPayload, BoxError, CleanupCode,
-    CleanupOccasion, Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel,
-    KeySequence, LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError,
-    ReadPlan, ReadPolicy, ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution,
-    RootExecutionKind, Runtime, StatedKey, StatedRevision, StatementOutcome, StreamRead,
-    TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs,
-    WriteEvidence, WriteIntent,
+    AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, CleanupOccasion,
+    Concurrency, DatabaseError, Dialect, Error, ExecutionEvent, IsolationLevel, KeySequence,
+    LifecycleHandler, LifecycleProvider, NativeFailure, OrderedWriteResult, PortError, ReadPlan,
+    ReadPurpose, ReleaseOutcome, ResourceReport, RetryPolicy, RootExecution, RootExecutionKind,
+    Runtime, StatementOutcome, StreamRead, TransactionEnd, TransactionError, TxnAttempt,
+    TxnOptions, Value,
 };
 use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
 use scripted_port::{Answer, PortCall, ScriptedPort, ScriptedRows, both, run, run_woken, yielded};
@@ -61,22 +60,11 @@ impl Observed {
         body: impl AsyncFn(Txn<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
         let body = &body;
-        let authority = self.runtime.database_login_authority();
-        let transaction = self.runtime.run_txn(
-            &authority,
-            access,
-            ReadPolicy::WriterOnly,
-            options,
-            |attempt: TxnAttempt<()>| async move {
-                let returned = body(Txn {
-                    observed: self,
-                    attempt: &attempt,
-                })
-                .await;
-                (attempt, returned)
-            },
-        );
-        transaction.await
+        transact(&self.runtime, access, options, async |attempt| {
+            let observed = self;
+            body(Txn { observed, attempt }).await
+        })
+        .await
     }
 
     /// Runs `body` in a writable transaction of at most `retries` retries.
@@ -128,18 +116,7 @@ impl<'a> Txn<'a> {
 
     /// Assigns `field` of account `id`, stated at version 1.
     async fn amend(self, id: i64, field: &'static str) -> Result<(), Error> {
-        let adopted = self.attempt.adopted_selection();
-        let evidence = WriteEvidence::Stated {
-            entity: adopted.model().entity(&ACCOUNT).unwrap(),
-            key: StatedKey::Wire(Value::Int64(id)),
-            revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
-        };
-        let assigned = WireInputs::default().set(field, Value::String("x".to_owned()));
-        let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
-        let runtime = &self.observed.runtime;
-        self.attempt
-            .write(runtime, evidence, (None, None), intent)
-            .await
+        amend(&self.observed.runtime, self.attempt, id, field).await
     }
 
     /// The next key of a ticket.

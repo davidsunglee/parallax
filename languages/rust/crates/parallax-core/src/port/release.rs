@@ -77,6 +77,18 @@ pub enum ReleaseDisposition {
     Unconfirmed,
 }
 
+impl ReleaseDisposition {
+    /// The disposition as `m-execution-lifecycle` spells it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Returned => "returned",
+            Self::Invalidated => "invalidated",
+            Self::Unconfirmed => "release-unconfirmed",
+        }
+    }
+}
+
 /// One condition a release met.
 #[derive(Debug, Clone)]
 pub struct CleanupIssue {
