@@ -831,6 +831,17 @@ rust-test-distribution:
 rust-test-arbitrary-precision:
     cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/arbitrary-precision" cargo nextest run --profile dbfree --locked --features parallax-test-unit-dbfree/arbitrary-precision,parallax-test-api-dbfree/arbitrary-precision
 
+# The telemetry crate's `log` feature turns on `tracing/log`, which Cargo would
+# unify into every test build, so the main build keeps the default features and
+# this one has a target directory of its own. It runs both packages' telemetry
+# tests: with the feature on, a logger is told where no subscriber is set, and a
+# subscriber is told as before. CI owns it in a job of its own, for the reason
+# rust-test-arbitrary-precision gives.
+[metadata("runtime:medium")]
+[doc("Focused: the Rust telemetry tests with parallax-telemetry's log feature on (Docker).")]
+rust-test-log-bridge:
+    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/log-bridge" cargo nextest run --locked --package parallax-test-unit-dbfree --package parallax-test-api-db --features parallax-test-unit-dbfree/log-bridge,parallax-test-api-db/log-bridge --filterset 'binary(/^telemetry/)'
+
 # Reads the reports the class commands left rather than depending on them, as
 # python-coverage-diff does: in CI each class runs as another job, whose report
 # lands in a directory of its own under the same root. Only the reports named for

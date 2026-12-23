@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+log-bridge = ["parallax-telemetry/log"]
+
 [dev-dependencies]
 futures-util.workspace = true
 jiff.workspace = true
@@ -14,7 +17,7 @@ parallax-descriptor.workspace = true
 parallax-fixture-db.workspace = true
 parallax-lifecycle-recorder.workspace = true
 parallax-postgres.workspace = true
-parallax-telemetry = { workspace = true, features = ["log"] }
+parallax-telemetry.workspace = true
 parallax-telemetry-capture.workspace = true
 rust_decimal.workspace = true
 serde_json.workspace = true

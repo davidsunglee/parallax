@@ -679,6 +679,31 @@ jobs:
       - name: just rust-test-arbitrary-precision
         run: just rust-test-arbitrary-precision
 
+  # The telemetry tests, built with parallax-telemetry's `log` feature on, which
+  # the class jobs leave off. A focused selector as the job above runs, whose
+  # fixture crate starts the pinned server on the runner's Docker.
+  rust-test-log-bridge:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-test-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-test-log-bridge
+        run: just rust-test-log-bridge
+
   # Every Rust test that reaches a database, instrumented once in a target
   # directory of its own. The fixture crate starts the pinned server on the
   # runner's Docker. Its lcov report is named for the tree it measured, as the
