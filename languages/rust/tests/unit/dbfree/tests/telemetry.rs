@@ -1084,3 +1084,48 @@ fn a_failed_invocation_is_timed_once_whatever_the_calls_it_carries() {
         assert_eq!(metrics.values(&timed).len(), 1, "{invocation}");
     }
 }
+
+#[test]
+fn an_invocation_whose_calls_end_differently_is_timed_once_by_how_it_ended() {
+    for (answer, invocation, calls) in [
+        (
+            second_failed(),
+            "failed",
+            ["completed", "failed", "not-executed"],
+        ),
+        (
+            interrupted(1, 1),
+            "unconfirmed",
+            ["completed", "not-executed", "unconfirmed"],
+        ),
+    ] {
+        let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, answer]);
+        let metrics = measured(&port, async |runtime| {
+            writing(runtime, 3, 0).await.unwrap_err();
+        });
+        let of_writes = |metric: &str, outcome: &str| {
+            format!(
+                "{metric}{{parallax.database=default,parallax.call_kind=write,\
+                parallax.outcome={outcome}}}"
+            )
+        };
+        let registered = metrics.registered();
+        let named = |metric: &str| -> Vec<String> {
+            let of_metric = registered.iter().filter(|name| name.starts_with(metric));
+            of_metric.cloned().collect()
+        };
+        let duration = "parallax.database_invocation.duration";
+        let timed = of_writes(duration, invocation);
+        assert_eq!(named(duration), [timed.as_str()]);
+        assert_eq!(metrics.values(&timed).len(), 1);
+
+        let counted = "parallax.database_calls";
+        assert_eq!(
+            named(counted),
+            calls.map(|outcome| of_writes(counted, outcome))
+        );
+        for call in named(counted) {
+            assert_eq!(metrics.values(&call), [1.0], "{call}");
+        }
+    }
+}
