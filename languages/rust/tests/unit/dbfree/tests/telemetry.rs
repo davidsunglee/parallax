@@ -82,6 +82,27 @@ fn all_affected(count: usize) -> Answer {
     Answer::OrderedWrites(OrderedWriteResult::Complete(outcomes))
 }
 
+/// A first statement that ran, a second that failed and a third that did not run
+/// for it.
+fn second_failed() -> Answer {
+    Answer::OrderedWrites(OrderedWriteResult::Complete(vec![
+        StatementOutcome::Affected(1),
+        StatementOutcome::Failed(database_failure("40P01")),
+        StatementOutcome::NotExecuted,
+    ]))
+}
+
+/// A first statement that ran, then a lost connection that left `unconfirmed` in
+/// doubt and `unsent` never sent.
+fn interrupted(unconfirmed: usize, unsent: usize) -> Answer {
+    Answer::OrderedWrites(OrderedWriteResult::Interrupted {
+        confirmed: vec![StatementOutcome::Affected(1)],
+        unconfirmed_count: unconfirmed,
+        unsent_count: unsent,
+        error: database_failure("08006"),
+    })
+}
+
 fn unavailable() -> PortError {
     PortError::Acquisition(AcquisitionError::new(AcquisitionReason::Unavailable, None))
 }
@@ -137,24 +158,13 @@ fn a_failure_is_told_by_its_type_and_codes_and_by_no_text() {
 
 #[test]
 fn a_call_that_did_not_run_has_not_failed_and_one_in_doubt_has() {
-    let interrupted = OrderedWriteResult::Interrupted {
-        confirmed: vec![StatementOutcome::Affected(1)],
-        unconfirmed_count: 1,
-        unsent_count: 1,
-        error: database_failure("08006"),
-    };
-    let port = ScriptedPort::answering([
-        Answer::Proceed,
-        Answer::Proceed,
-        Answer::OrderedWrites(interrupted),
-    ]);
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, interrupted(1, 1)]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
         writing(runtime, 3, 0).await.unwrap_err();
     });
     let invocation = capture.span(INVOCATION);
     let told = [
         "parallax.outcome",
-        "parallax.failed_call",
         "otel.status_code",
         "db.response.status_code",
         "db.operation.batch.size",
@@ -162,7 +172,7 @@ fn a_call_that_did_not_run_has_not_failed_and_one_in_doubt_has() {
     ];
     assert_eq!(
         fields(&invocation.fields, told),
-        ["unconfirmed", "2", "ERROR", "08006", "3", "1"].map(Some)
+        ["unconfirmed", "ERROR", "08006", "3", "1"].map(Some)
     );
     let written = capture.written();
     let in_doubt = "database call unconfirmed".to_owned();
@@ -171,6 +181,33 @@ fn a_call_that_did_not_run_has_not_failed_and_one_in_doubt_has() {
     let in_doubt = capture.records()[0].fields["parallax.activity_id"].clone();
     assert_eq!(in_doubt, (first + 1).to_string());
     assert_eq!(written[1].2, "flush failed");
+}
+
+#[test]
+fn an_invocation_names_the_call_that_failed_only_where_the_failure_is_that_call_s_own() {
+    let told = ["parallax.outcome", "parallax.failed_call", "error.type"];
+    let error = Some("parallax::Error");
+    for (count, answer, expected) in [
+        (3, second_failed(), [Some("failed"), Some("2"), error]),
+        (1, sqlstate("40P01"), [Some("failed"), None, error]),
+        (3, interrupted(1, 1), [Some("unconfirmed"), None, error]),
+        (3, interrupted(0, 2), [Some("not-executed"), None, None]),
+    ] {
+        let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, answer]);
+        let capture = traced(Telemetry::new(), &port, async |runtime| {
+            writing(runtime, count, 0).await.unwrap_err();
+        });
+        assert_eq!(fields(&capture.span(INVOCATION).fields, told), expected);
+    }
+
+    let port = ScriptedPort::answering([answering([&[&[1]]]), sqlstate("40P01")]);
+    let capture = traced(Telemetry::new(), &port, async |runtime| {
+        let lists = ["items", "notes"];
+        read(runtime, &lists, || Ok(())).await.unwrap_err();
+    });
+    let pipeline = capture.spans_named(INVOCATION).pop().unwrap().fields;
+    assert_eq!(pipeline["db.operation.batch.size"], "2");
+    assert_eq!(fields(&pipeline, told), [Some("failed"), None, error]);
 }
 
 /// The invocation that fetches both `lists` of one order, holding one row and two.

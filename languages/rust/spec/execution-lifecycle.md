@@ -309,7 +309,13 @@ activity but a Database Call:
 - `parallax.target` is the entity its calls name, and is absent where two differ.
   `parallax.returned_rows` and `parallax.affected_rows` are their sums.
 - `parallax.outcome` and the fields of a failure are those of the first call that did not
-  complete, and `parallax.failed_call` is that call's position, counted from 1.
+  complete.
+- `parallax.failed_call` is that call's position, counted from 1. It is there only where
+  the call finished failed and another finished otherwise, as in an ordered write one of
+  whose statements failed. A read pipeline that failed names none, since its calls share
+  [one failure that is no single call's](../../../core/spec/m-execution-lifecycle.md#calls-one-port-invocation-carries).
+  Neither does a call that failed alone, nor an invocation whose first call that did not
+  complete is unconfirmed or was not executed.
 
 An invocation of two or more statements follows OpenTelemetry's convention for a batch.
 `db.operation.batch.size` is how many there are, and is absent for one. `db.query.text` is

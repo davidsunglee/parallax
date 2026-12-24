@@ -10,7 +10,7 @@ use parallax::{
     ReleaseFinished, Route,
 };
 
-use crate::invocation::{FinishedCall, call_outcome};
+use crate::invocation::FinishedCall;
 
 const DATABASE_CALLS: &str = "parallax.database_calls";
 const INVOCATION_DURATION: &str = "parallax.database_invocation.duration";
@@ -264,7 +264,7 @@ impl Measurements {
             DATABASE_CALLS,
             "parallax.database" => self.database.clone(),
             "parallax.call_kind" => kind,
-            "parallax.outcome" => call_outcome(finished.call.outcome())
+            "parallax.outcome" => finished.outcome.name()
         )
         .increment(1);
         if let Some(invocation) = finished.ended {
@@ -272,7 +272,7 @@ impl Measurements {
                 INVOCATION_DURATION,
                 "parallax.database" => self.database.clone(),
                 "parallax.call_kind" => kind,
-                "parallax.outcome" => invocation.outcome
+                "parallax.outcome" => invocation.outcome.name()
             )
             .record(finished.call.duration());
         }

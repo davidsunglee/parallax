@@ -141,19 +141,6 @@ pub(crate) fn open_invocation(
     )
 }
 
-/// Records on the span of an invocation the `ending` of its call at `position`,
-/// the first that did not complete.
-pub(crate) fn record_shortfall(
-    span: &Span,
-    position: u64,
-    ending: &Ending<'_>,
-    disclosure: Disclosure,
-) {
-    span.record("parallax.failed_call", position);
-    let failure = ending.failure.iter();
-    failure.for_each(|failure| record_failure(span, failure, disclosure));
-}
-
 /// Records on `span` what the whole of its invocation came to.
 pub(crate) fn record_invocation(
     span: &Span,
@@ -161,7 +148,8 @@ pub(crate) fn record_invocation(
     duration: Duration,
     invocation: &InvocationTrace,
 ) {
-    span.record("parallax.outcome", ended.outcome);
+    span.record("parallax.outcome", ended.outcome.name());
+    span.record("parallax.failed_call", ended.failed_call);
     span.record("parallax.duration_ns", nanoseconds(duration));
     let batch = (ended.calls > 1).then_some(ended.calls);
     span.record("db.operation.batch.size", batch);
@@ -213,7 +201,8 @@ fn record_selection(span: &Span, selection: Option<RouteSelection>) {
     span.record("parallax.fallback", fallback.map(FallbackReason::name));
 }
 
-fn record_failure(span: &Span, failure: &EndingFailure<'_>, disclosure: Disclosure) {
+/// Records `failure` on `span`, whose activity or invocation it ended.
+pub(crate) fn record_failure(span: &Span, failure: &EndingFailure<'_>, disclosure: Disclosure) {
     let diagnostic = failure.diagnostic;
     span.record("otel.status_code", "ERROR");
     span.record("error.type", diagnostic.type_name());
