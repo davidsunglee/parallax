@@ -136,7 +136,7 @@
 - name: language-scope-without-a-merge-gate
   file: justfile
   old: |-
-    [doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
+    [doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes and the build variants.")]
     python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
 
     [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes and the build variants CI also runs.")]
@@ -260,6 +260,70 @@
   message: "`rust-test-db-log-bridge` selects dbfree rather than exactly db"
   problems: 1
 
+- name: variant-selecting-by-an-expression
+  file: justfile
+  old: "python -m pytest -m dbfree tests/unit/postgres"
+  new: "python -m pytest -m 'not dbfree' tests/unit/postgres"
+  code: scheduling-recipe-selection
+  message: "`python-test-dbfree-psycopg-c` selects not dbfree rather than exactly dbfree"
+  problems: 1
+
+- name: variant-discarding-the-class-partition
+  file: justfile
+  old: "cargo nextest run --profile db --locked --package parallax-test-api-db"
+  new: "cargo nextest run --profile db --ignore-default-filter --locked --package parallax-test-api-db"
+  code: scheduling-recipe-selection
+  message: "`rust-test-db-log-bridge` passes `--ignore-default-filter`"
+  problems: 1
+
+- name: variant-without-its-feature
+  file: justfile
+  old: " --features parallax-test-unit-dbfree/log-bridge"
+  new: ""
+  code: variant-of-no-build
+  message: "`rust-test-dbfree-log-bridge` builds what the command owning its class builds"
+  problems: 1
+
+- name: variant-without-its-resolution
+  file: justfile
+  old: "uv run --with 'pydantic=={{pydantic_floor}}' pytest"
+  new: "uv run pytest"
+  code: variant-of-no-build
+  message: "`python-test-dbfree-pydantic-floor` builds what the command owning its class builds"
+  problems: 1
+
+- name: variant-in-the-default-build-directory
+  file: justfile
+  old: 'CARGO_TARGET_DIR="$(pwd)/target/dbfree-log-bridge" '
+  new: ""
+  code: shared-build-directory
+  message: "`rust-test-dbfree-log-bridge` builds into the default one"
+  problems: 1
+
+- name: variant-in-another-variant-s-build-directory
+  file: justfile
+  old: "$(pwd)/target/dbfree-log-bridge"
+  new: "$(pwd)/target/dbfree-arbitrary-precision"
+  code: shared-build-directory
+  message: "`rust-test-dbfree-log-bridge` builds into the CARGO_TARGET_DIR of `rust-test-dbfree-arbitrary-precision`"
+  problems: 1
+
+- name: variant-in-its-class-command-s-build-directory
+  file: justfile
+  old: "$(pwd)/target/db-log-bridge"
+  new: "$(pwd)/target/db"
+  code: shared-build-directory
+  message: "`rust-test-db-log-bridge` builds into the CARGO_TARGET_DIR of `rust-test-db`"
+  problems: 1
+
+- name: variant-running-documentation-examples
+  file: justfile
+  old: "--features parallax-test-unit-dbfree/log-bridge --filterset 'binary(/^telemetry/)'"
+  new: "--features parallax-test-unit-dbfree/log-bridge --filterset 'binary(/^telemetry/)' && cargo test --doc --locked"
+  code: misplaced-documentation-examples
+  message: "`rust-test-dbfree-log-bridge` runs documentation examples"
+  problems: 1
+
 - name: variant-of-a-class-its-scope-does-not-own
   file: justfile
   old: |-
@@ -310,10 +374,18 @@
   code: incomplete-aggregate
   message: "`check-all` does not compose `check-variants`"
 
+- name: language-complete-aggregate-omitting-the-variants
+  file: justfile
+  old: "rust-check-all: rust-check rust-check-variants"
+  new: "rust-check-all: rust-check"
+  code: incomplete-aggregate
+  message: "`rust-check-all` does not compose `rust-check-variants`"
+  problems: 1
+
 - name: language-scope-with-variants-and-no-complete-aggregate
   file: justfile
   old: "rust-check-all: rust-check rust-check-variants"
-  new: "rust-check-most: rust-check rust-check-variants"
+  new: "rust-check-most: rust-check"
   code: missing-aggregate
   message: "`rust` declares variants, which `rust-check` omits, but exposes no `rust-check-all` aggregate"
   problems: 1
@@ -324,7 +396,6 @@
   new: "check: check-gates check-lanes check-variants"
   code: variant-in-merge-gate
   message: "`check` runs python-test-db-psycopg-c, "
-  problems: 1
 
 - name: language-merge-gate-running-variants
   file: justfile
@@ -332,7 +403,6 @@
   new: "rust-check: rust-check-variants rust-check-dbfree rust-check-db rust-check-coverage"
   code: variant-in-merge-gate
   message: "`rust-check` runs rust-test-db-log-bridge, "
-  problems: 1
 
 - name: variant-in-a-class-aggregate
   file: justfile
@@ -348,6 +418,51 @@
   code: foreign-test-in-aggregate
   message: "`rust-check-variants` composes `rust-test-db`"
   problems: 1
+
+- name: variants-aggregate-running-another-scope-s-variant
+  file: justfile
+  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision"
+  new: "rust-check-variants: python-test-db-psycopg-c rust-test-dbfree-arbitrary-precision"
+  code: misplaced-variant
+  message: "`rust-check-variants` composes `python-test-db-psycopg-c`, which only `python-check-variants` may compose"
+  problems: 1
+
+- name: repository-variants-aggregate-running-a-class
+  file: justfile
+  old: "check-variants: python-check-variants rust-check-variants"
+  new: "check-variants: python-check-variants rust-check-variants rust-check-db"
+  code: foreign-test-in-aggregate
+  message: "`check-variants` composes `rust-check-db`"
+  problems: 1
+
+- name: language-complete-aggregate-running-another-scope-s-variants
+  file: justfile
+  old: "rust-check-all: rust-check rust-check-variants"
+  new: "rust-check-all: rust-check rust-check-variants python-check-variants"
+  code: misplaced-variant
+  message: "`rust-check-all` composes `python-check-variants`"
+  problems: 1
+
+- name: variants-aggregate-in-a-class-aggregate
+  file: justfile
+  old: "check-cost: python-check-cost"
+  new: "check-cost: python-check-cost rust-check-variants"
+  code: misplaced-variant
+  message: "`check-cost` composes `rust-check-variants`"
+
+- name: repository-variants-aggregate-with-a-body
+  file: justfile
+  old: "check-variants: python-check-variants rust-check-variants"
+  new: "check-variants: python-check-variants rust-check-variants\n    @echo drift"
+  code: aggregate-with-body
+  message: "`check-variants` composes other commands and carries a command body"
+
+- name: language-variants-aggregate-with-a-body
+  file: justfile
+  old: "rust-test-dbfree-log-bridge rust-test-db-log-bridge\n"
+  new: "rust-test-dbfree-log-bridge rust-test-db-log-bridge\n    @echo drift\n"
+  code: aggregate-with-body
+  message: "`rust-check-variants` composes other commands and carries a command body"
 
 - name: variant-declared-before-its-class-command
   file: justfile
@@ -600,7 +715,7 @@
   old: "pnpm exec vitest run --project dbfree --coverage"
   new: "pnpm exec vitest run --project unit --coverage"
   code: scheduling-recipe-selection
-  message: "`infra-test-dbfree` selects no scheduling class rather than exactly dbfree"
+  message: "`infra-test-dbfree` selects unit rather than exactly dbfree"
 
 - name: vitest-catalog-missing-the-class
   file: infra/vitest.projects.json

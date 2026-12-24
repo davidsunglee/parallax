@@ -138,10 +138,10 @@ check-lanes: check-dbfree check-db
 [doc("Complete gate: the merge gate plus the cost and cloud classes and the build variants CI also runs.")]
 check-all: check check-cost check-cloud check-variants report-check-all-summary
 
-[doc("Every blocking check that needs no live database.")]
+[doc("Every merge-gating check that needs no live database.")]
 check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree rust-check-dbfree
 
-[doc("Every blocking check that needs a live database (Docker).")]
+[doc("Every merge-gating check that needs a live database (Docker).")]
 check-db: harness-check-db python-check-db rust-check-db
 
 [doc("Every blocking check needing a measurement process no other test shares, or the committed cost evidence.")]
@@ -449,7 +449,7 @@ infra-format:
 # languages/python/pyproject.toml and package metadata.
 # ===========================================================================
 
-[doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
+[doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes and the build variants.")]
 python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
 
 [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes and the build variants CI also runs.")]
@@ -458,10 +458,10 @@ python-check-all: python-check python-check-cost python-check-cloud python-check
 [doc("Checks outside Python's class aggregates that a change confined to it can fail.")]
 python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication harness-test-dbfree
 
-[doc("Every Python check that needs no live database.")]
+[doc("Every merge-gating Python check that needs no live database.")]
 python-check-dbfree: python-check-static python-check-imports python-test-dbfree
 
-[doc("Every Python check that needs a live database (Docker).")]
+[doc("Every merge-gating Python check that needs a live database (Docker).")]
 python-check-db shard="1/1": (python-test-db shard)
 
 [doc("Every Python check needing an interpreter no other test shares, or the committed cost evidence.")]
@@ -748,7 +748,7 @@ python-format:
 # into it via cargo, on the toolchain languages/rust/rust-toolchain.toml pins.
 # ===========================================================================
 
-[doc("Merge gate over the Rust implementation: every check a change confined to it can fail.")]
+[doc("Merge gate over the Rust implementation: every check a change confined to it can fail, less the build variants.")]
 rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared
 
 [doc("Complete gate over the Rust implementation: its merge gate plus the build variants CI also runs.")]
@@ -757,10 +757,10 @@ rust-check-all: rust-check rust-check-variants
 [doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
 rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools rust-lint-duplication harness-test-dbfree
 
-[doc("Every Rust check that needs no live database.")]
+[doc("Every merge-gating Rust check that needs no live database.")]
 rust-check-dbfree: rust-check-static rust-test-dbfree
 
-[doc("Every Rust check that needs a live database (Docker).")]
+[doc("Every merge-gating Rust check that needs a live database (Docker).")]
 rust-check-db: rust-test-db
 
 [doc("Every Rust build variant.")]
@@ -779,7 +779,7 @@ rust-check-coverage: rust-coverage-diff
 # second step the testing contract admits, and measuring them would need a nightly.
 # The line floor is graded once both classes have measured, by the coverage gate.
 [metadata("runtime:medium", "scheduling:dbfree")]
-[doc("Every Rust test that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
+[doc("Every Rust test of the default build that reaches no database, measuring the production crates' coverage, then the documentation examples.")]
 rust-test-dbfree:
     cd {{rust}} && rm -rf {{rust_coverage}}/dbfree && mkdir -p {{rust_coverage}}/dbfree && cargo llvm-cov nextest --profile dbfree --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/dbfree/$({{rust_tree_id}}).lcov
     cd {{rust}} && cargo test --doc --workspace --locked
@@ -788,7 +788,7 @@ rust-test-dbfree:
 # database-free class without either erasing the other's instrumentation. The
 # fixture crate finds or starts the shared server itself.
 [metadata("runtime:slow", "scheduling:db")]
-[doc("Every Rust test that reaches a database (Docker), measuring the production crates' coverage.")]
+[doc("Every Rust test of the default build that reaches a database (Docker), measuring the production crates' coverage.")]
 rust-test-db:
     cd {{rust}} && rm -rf {{rust_coverage}}/db && mkdir -p {{rust_coverage}}/db && CARGO_TARGET_DIR=target/db cargo llvm-cov nextest --profile db --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
 
