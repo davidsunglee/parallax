@@ -23,14 +23,25 @@
 A change to anything shared can break another language, which only
 `just check` shows before CI.
 
-The merge gates omit the `cost` and `cloud` classes. CI owns them and the
+The merge gates omit the `cost` and `cloud` classes and the
+[build variants](#build-variants). CI owns them and the
 complete aggregates, `just check-all` and `just <language>-check-all`; do not
-run the complete, cost, or cloud aggregates locally. The `cloud` class needs the
+run the complete, cost, cloud, or variant aggregates locally. The `cloud` class needs the
 deployed AWS environment and credentials only CI's runner holds, and its
 required `cloud-verdict` check fails, rather than passes, when that environment
 is missing.
 While changing memory instruments or a suite that reads a whole interpreter,
 `just python-check-cost` is the focused iteration command for that work.
+
+### Build variants
+
+A build variant runs tests of one class under a build or a resolution that the
+class command does not use, such as a dependency at its declared floor. A change
+can pass `just check` and fail a variant in CI, so a change that touches a
+variant's subject, or tests that only its build compiles, runs that variant's
+command by hand. `just show-gates check-variants` lists them, and
+[the testing contract](core/spec/language-testing.md#build-variants) defines the
+role.
 
 ## Finding a command
 

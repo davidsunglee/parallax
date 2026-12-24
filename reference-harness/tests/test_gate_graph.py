@@ -70,18 +70,20 @@ def test_a_recipe_composing_nothing_is_an_empty_aggregate(
     assert empty.body == ()
 
 
-def test_metadata_splits_into_runtime_and_scheduling_classes(
+def test_metadata_splits_into_runtime_classes_scheduling_classes_and_variants(
     gate_graph: Callable[[str], GateGraph],
 ) -> None:
     graph = gate_graph("roles.just")
 
     format_check = graph.recipe("harness-format-check")
-    assert format_check.metadata == ("runtime:fast", "scheduling:dbfree")
+    assert format_check.metadata == ("runtime:fast", "scheduling:dbfree", "variant:floor")
     assert format_check.declared_runtime_classes == frozenset({"fast"})
     assert format_check.declared_scheduling_classes == frozenset({"dbfree"})
+    assert format_check.declared_variants == frozenset({"floor"})
     assert graph.recipe("harness-lint").metadata == ()
     assert graph.recipe("harness-lint").declared_runtime_classes == frozenset()
     assert graph.recipe("harness-lint").declared_scheduling_classes == frozenset()
+    assert graph.recipe("harness-lint").declared_variants == frozenset()
 
 
 def test_a_group_declares_no_class(gate_graph: Callable[[str], GateGraph]) -> None:

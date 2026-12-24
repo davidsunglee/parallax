@@ -516,15 +516,10 @@ jobs:
           git show "$MERGE_SHA:languages/python/uv.lock" > "$RUNNER_TEMP/event-merge-uv.lock"
           uv run --project languages/python python languages/python/tools/cost_report.py --freshness-only languages/python/evidence/cost/current/portfolio.json --lock-file "$RUNNER_TEMP/event-merge-uv.lock" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The Pydantic parity corpus resolved against the minimum Pydantic release
-  # parallax-core declares, rather than against the locked one
-  # `python-check-dbfree` already grades it on. A published value presents its
-  # instance state to Pydantic's own readers, so the declared floor is the end of
-  # the supported range where that seam could behave differently. The recipe is a
-  # focused selector and is therefore no aggregate's dependency
-  # (core/spec/language-testing.md §3); this job is what runs it on every change,
-  # the same division that gives the prior interpreter minor its own leg above.
-  python-test-pydantic-floor:
+  # The Pydantic parity corpus on the minimum Pydantic release parallax-core
+  # declares, where python-test-dbfree grades it on the locked one. Each build
+  # variant (core/spec/language-testing.md §7) has a job of its own.
+  python-test-dbfree-pydantic-floor:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -543,16 +538,38 @@ jobs:
       - name: Sync Python workspace (frozen)
         working-directory: languages/python
         run: uv sync --frozen
-      - name: just python-test-pydantic-floor
-        run: just python-test-pydantic-floor
+      - name: just python-test-dbfree-pydantic-floor
+        run: just python-test-dbfree-pydantic-floor
 
   # The compiled loaders under psycopg's C build. The adapter compiles one loader
   # body against each psycopg build and imports the one psycopg selected, so the
-  # build the lock does not install is graded here: psycopg-c is compiled against
-  # the runner's system libpq and the differential tests run with it selected.
-  # A focused selector like the floor above, and for the same reason no
-  # aggregate's dependency.
-  python-test-psycopg-c:
+  # build the lock does not install is graded here and in the job after it:
+  # psycopg-c is compiled against the runner's system libpq.
+  python-test-dbfree-psycopg-c:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14.10", "3.15.2"]
+    env:
+      UV_FROZEN: "1"
+      UV_PYTHON: ${{ matrix.python-version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install libpq headers and pg_config
+        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+      - name: Sync Python workspace (frozen)
+        working-directory: languages/python
+        run: uv sync --frozen
+      - name: just python-test-dbfree-psycopg-c
+        run: just python-test-dbfree-psycopg-c
+
+  python-test-db-psycopg-c:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -574,8 +591,8 @@ jobs:
       - name: Sync Python workspace (frozen)
         working-directory: languages/python
         run: uv sync --frozen
-      - name: just python-test-psycopg-c
-        run: just python-test-psycopg-c
+      - name: just python-test-db-psycopg-c
+        run: just python-test-db-psycopg-c
 
   # Rust static validation runs beside the tests, on the toolchain
   # languages/rust/rust-toolchain.toml pins, the public API check and the
@@ -654,10 +671,8 @@ jobs:
 
   # Every Rust test that reaches no database, built with serde_json's
   # `arbitrary_precision` feature on, as an application enabling it builds
-  # Parallax. The recipe is a focused selector and is therefore no aggregate's
-  # dependency (core/spec/language-testing.md §3); this job is what runs it on
-  # every change, as python-test-pydantic-floor's runs the Pydantic floor.
-  rust-test-arbitrary-precision:
+  # Parallax.
+  rust-test-dbfree-arbitrary-precision:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -675,14 +690,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-arbitrary-precision-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
-      - name: just rust-test-arbitrary-precision
-        run: just rust-test-arbitrary-precision
+          key: rust-test-dbfree-arbitrary-precision-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-test-dbfree-arbitrary-precision
+        run: just rust-test-dbfree-arbitrary-precision
 
   # The telemetry tests, built with parallax-telemetry's `log` feature on, which
-  # the class jobs leave off. A focused selector as the job above runs, whose
-  # fixture crate starts the pinned server on the runner's Docker.
-  rust-test-log-bridge:
+  # the class jobs leave off.
+  rust-test-dbfree-log-bridge:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
@@ -700,9 +714,33 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             languages/rust/target
-          key: rust-test-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
-      - name: just rust-test-log-bridge
-        run: just rust-test-log-bridge
+          key: rust-test-dbfree-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-test-dbfree-log-bridge
+        run: just rust-test-dbfree-log-bridge
+
+  # As the job above, for the tests that reach a database, whose fixture crate
+  # starts the pinned server on the runner's Docker.
+  rust-test-db-log-bridge:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            languages/rust/target
+          key: rust-test-db-log-bridge-${{ runner.os }}-${{ hashFiles('languages/rust/Cargo.lock', 'languages/rust/rust-toolchain.toml') }}
+      - name: just rust-test-db-log-bridge
+        run: just rust-test-db-log-bridge
 
   # Every Rust test that reaches a database, instrumented once in a target
   # directory of its own. The fixture crate starts the pinned server on the

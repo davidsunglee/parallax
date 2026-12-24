@@ -50,7 +50,10 @@ def test_an_execution_recipe_reports_its_classes_prerequisites_and_command_count
     assert "  harness-coverage-diff\n    runtime: slow   understated (declared: fast)\n" in report
     assert "    prerequisites: harness-test-db\n" in report
     assert "    commands: 1\n" in report
-    assert "  harness-format-check\n    runtime: fast   scheduling: dbfree\n" in report
+    assert (
+        "  harness-format-check\n    runtime: fast   scheduling: dbfree   variant: floor\n"
+        in report
+    )
     assert "    doc: the description the resolver reports\n" in report
 
 

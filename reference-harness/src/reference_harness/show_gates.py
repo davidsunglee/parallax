@@ -45,6 +45,9 @@ def _classification_line(resolved: ResolvedRecipe) -> str:
     scheduling = sorted(resolved.recipe.declared_scheduling_classes)
     if scheduling:
         line += f"   scheduling: {', '.join(scheduling)}"
+    variants = sorted(resolved.recipe.declared_variants)
+    if variants:
+        line += f"   variant: {', '.join(variants)}"
     return line
 
 

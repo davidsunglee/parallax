@@ -120,18 +120,18 @@ named `replication`, which is what that scheduling selects.
 - `just rust-test-db` runs every test that reaches a database, in a target
   directory of its own so it can run beside the `dbfree` class, and leaves an
   lcov report named for the tree it measured.
-- `just rust-test-arbitrary-precision` runs the `dbfree` class again with
-  serde_json's `arbitrary_precision` feature on, as Cargo builds Parallax for
-  an application that enables it, through the `arbitrary-precision` feature of
-  the test packages that hold tests for that build. A test whose oracle is
-  serde_json without the feature carries
-  `#[cfg(not(feature = "arbitrary-precision"))]`. Like any focused selector it
-  is in no aggregate, so CI runs it in a job of its own.
-- `just rust-test-log-bridge` runs the telemetry tests that need the `log`
-  feature of `parallax-telemetry`, and the others of the same packages beside
-  them, through those packages' `log-bridge` feature. Every other test builds
-  without it, as an application does by default. It needs Docker, and CI runs it
-  in a job of its own too.
+- Three [build variants](../../TESTING.md#build-variants) build with a feature the
+  classes leave off, through a feature of the test packages that hold tests for that
+  build and into a target directory each has to itself. `just rust-check` runs none, so
+  a change to what one covers runs it by hand.
+  - `just rust-test-dbfree-arbitrary-precision` runs the `dbfree` class again with
+    serde_json's `arbitrary_precision` on, as Cargo builds Parallax for an application
+    that enables it. A test whose oracle is serde_json without the feature carries
+    `#[cfg(not(feature = "arbitrary-precision"))]`.
+  - `just rust-test-dbfree-log-bridge` and `just rust-test-db-log-bridge` run the
+    telemetry tests of one test package each with the `log` feature of
+    `parallax-telemetry` on, those that only this build compiles among them. The second
+    needs Docker.
 - `just rust-check-coverage` grades changed lines and the production line
   floor from both reports, so run it after both classes on the same tree.
   Stage every new source, ignored or not, before any of them: diff-cover's

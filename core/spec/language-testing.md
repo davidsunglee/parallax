@@ -21,7 +21,7 @@ Every public verification command MUST read:
   `infra`, or a language name.
 - **operation** — exactly one entry from the closed vocabulary in [§2](#2-operation-vocabulary).
 - **qualifier** — a scheduling class ([§5](#5-scheduling-classification)), a
-  semantic surface ([§3](#3-primary-semantic-surfaces)), or the subject the
+  class followed by a [build variant](#build-variants), a semantic surface ([§3](#3-primary-semantic-surfaces)), or the subject the
   operation acts on.
 
 Language scopes ship implementations. Tooling scopes (`core`, `harness`,
@@ -118,6 +118,9 @@ into exactly one class each. Scopes without tests declare no class.
 - Each class execution owner MUST declare its class as structured
   data in the [runtime carrier](#6-runtime-classification). Focused
   selectors MUST NOT declare one.
+- A [build variant](#build-variants) declares the class whose tests it
+  runs and does not own it. Tests that only its build compiles are outside
+  the class owner's collection, and the variant owns them.
 - A blocking check MUST confine each class's defining resource to the
   scope's designated entry points.
 
@@ -197,8 +200,8 @@ A language MUST expose `<scope>-check` as its merge gate for changes confined to
 directory. Aggregate the same local classes as `check`, their coverage
 commands and all other blocking checks reading the language's files,
 excluding the classes `check` omits. If the scope declares any excluded
-class, it MUST expose the aggregate `<scope>-check-all` composing `<scope>-check` and
-those class aggregates. Repository aggregates reach language classes
+class or any build variant, it MUST expose the aggregate `<scope>-check-all` composing
+`<scope>-check`, those class aggregates and `<scope>-check-variants`. Repository aggregates reach language classes
 through class aggregates, never through either language gate.
 Other scopes MAY expose `<scope>-check`.
 
@@ -214,18 +217,47 @@ is a dependency-only aggregate over each scope's aggregate for that class, the
 complete check aggregate of each scope that declares no class, and the
 repository-wide execution commands assigned to the class.
 
-`check-all` is the complete aggregate over every class aggregate plus
-repository-wide blocking commands outside any single class. The merge
-gate `check` composes the same commands except `cost` and `cloud`.
-Only this contract may exclude classes. CI covers both under
+`check-all` is the complete aggregate over every class aggregate and
+`check-variants`, plus repository-wide blocking commands outside any single
+class. The merge gate `check` composes the same commands except `cost`,
+`cloud` and the build variants. Only this contract may exclude anything
+from it. CI covers all three under
 [its own rules](#9-continuous-integration-contract).
 
-Never describe a gate omitting classes as complete. Explain the distinction
+Never describe a gate omitting classes or variants as complete. Explain the distinction
 once in the repository testing map. Other documents may link there.
 
 Composition rules cover blocking commands. Non-blocking commands may be
 unreachable or supply output to aggregates. Express ordering constraints
 as dependencies, never as adjacent lines in a body.
+
+### Build variants
+
+A **build variant** is a named build or dependency resolution that the class
+command does not use: a feature switched on, a dependency at its declared floor,
+another build of a driver. A variant command runs tests of exactly one scheduling
+class under one variant.
+
+- It is named `<scope>-test-<class>-<variant>`. The class vocabulary is closed, so
+  what follows a class in a `test` command's name is always a variant.
+- It declares its class and `variant:<name>` in the
+  [runtime carrier](#6-runtime-classification), which is what identifies it, and
+  its description starts `Variant:`.
+- Its scope declares a class command for the class. The variant MAY select a
+  subset of the class, MUST select no other class, and holds one test-runner
+  invocation.
+- It MAY own tests that only its build compiles.
+- It has a build directory of its own where the toolchain would otherwise rebuild
+  or overwrite what another command built.
+
+`<scope>-check-variants` is a dependency-only aggregate over every variant of the
+scope and nothing else, and `check-variants` one over every scope's. `check-all`
+and `<scope>-check-all` compose them. No other command composes a variant: the
+merge gates and the class aggregates leave variants out, since each costs another
+build of what the class command already ran. A change can therefore pass its merge
+gate and fail a variant in CI. A change to what a variant builds differently, or
+to tests that only it compiles, MUST run that variant directly before it is called
+ready.
 
 ### Declaration order
 
@@ -236,7 +268,8 @@ Enforce this declaration order in the command file:
   then one section per scope — the tooling scopes, then the language scopes, each
   kind alphabetically.
 - **Within a section.** Aggregates, the scheduling-class test commands
-  ([§5](#5-scheduling-classification)), the semantic-surface commands
+  ([§5](#5-scheduling-classification)), the [build variants](#build-variants), the
+  semantic-surface commands
   ([§3](#3-primary-semantic-surfaces)), the remaining focused selectors, the
   remaining execution commands, then the mutating helpers.
 
@@ -251,8 +284,8 @@ verification runs. A second gate manifest MUST NOT be introduced.
 - Inspection MUST read the orchestrator's own structured output, so the
   description cannot disagree with what executes.
 - The repository MUST provide a `show` command that displays the resolved
-  graph: dependencies, execution owners, scheduling classes, prerequisites, and
-  runtime classes.
+  graph: dependencies, execution owners, scheduling classes, build variants,
+  prerequisites, and runtime classes.
 - Display MUST flag violations that otherwise look ordinary, including
   empty aggregates and understated runtime. It does not gate them.
 - `check` MUST depend on a blocking graph `check` command that fails on naming,
