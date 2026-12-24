@@ -32,15 +32,26 @@ pub(crate) struct Disclosure {
 
 impl Settings {
     /// What traces a root, whose spans and records go to the subscriber that is
-    /// current here and stand under its current span.
+    /// current here and stand under its current span. Where none is, the root has
+    /// no spans: `tracing` may write to `log` a line for each field of one, which
+    /// names neither the Database nor the root.
     pub(crate) fn open(&self) -> Option<RootTrace> {
-        (self.logs || self.spans).then(|| RootTrace {
-            settings: self.clone(),
+        let spans = self.spans && !get_default(is_none);
+        (self.logs || spans).then(|| RootTrace {
+            settings: Self {
+                spans,
+                ..self.clone()
+            },
             subscriber: get_default(Dispatch::clone),
             caller: HeldSpan(Span::current()),
             totals: Totals::default(),
         })
     }
+}
+
+/// Whether `subscriber` stands for there being none.
+fn is_none(subscriber: &Dispatch) -> bool {
+    subscriber.is::<NoSubscriber>()
 }
 
 /// The spans and log records of one root.
@@ -68,10 +79,9 @@ impl Drop for HeldSpan {
     }
 }
 
-/// The span of one open activity, which has one where spans are on.
+/// The span of one open activity, which has one where its root has spans.
 pub(crate) struct ActivityTrace {
-    /// Disabled where the subscriber refused it. A disabled one may still tell a
-    /// `log` logger what is recorded on it.
+    /// Disabled where the subscriber refused it.
     span: HeldSpan,
     /// What encloses the activity: the nearest activity whose span is enabled,
     /// or the caller.
@@ -176,7 +186,6 @@ impl RootTrace {
     /// was as the root opened, it sets none, since `tracing` stops writing to
     /// `log` for good once a process has set one.
     fn on_its_subscriber<T>(&self, emit: impl FnOnce() -> T) -> T {
-        let is_none = |subscriber: &Dispatch| subscriber.is::<NoSubscriber>();
         if is_none(&self.subscriber) && get_default(is_none) {
             emit()
         } else {
@@ -267,7 +276,7 @@ impl RootTrace {
     }
 
     /// The trace of an activity under `parent`, with the span `open` answers for
-    /// what encloses it, or `None` where spans are off.
+    /// what encloses it, or `None` where the root has no spans.
     fn trace_under(
         &self,
         parent: Option<&ActivityTrace>,

@@ -625,14 +625,17 @@ impl LifecycleProvider for Opened {
 }
 
 #[test]
-fn no_root_is_handled_where_every_signal_is_off() {
+fn no_root_is_handled_where_every_signal_is_off_or_spans_have_no_subscriber() {
     let off = || Telemetry::builder().spans(false).logs(false).metrics(false);
-    for (builder, taken) in [
-        (off(), false),
-        (off().spans(true), true),
-        (off().logs(true), true),
-        (off().metrics(true), true),
+    for (builder, subscribed, taken) in [
+        (off(), true, false),
+        (off().spans(true), true, true),
+        (off().spans(true), false, false),
+        (off().logs(true), false, true),
+        (off().metrics(true), false, true),
     ] {
+        let capture = TraceCapture::default();
+        let _installed = subscribed.then(|| capture.install());
         let told = Arc::new(Mutex::new(Vec::new()));
         let opened = Opened {
             telemetry: builder.clone().build(),
@@ -640,7 +643,7 @@ fn no_root_is_handled_where_every_signal_is_off() {
         };
         let port = ScriptedPort::answering([answering([&[&[1]]])]);
         run(read_orders(&runtime(&port, vec![Box::new(opened)]))).unwrap();
-        assert_eq!(*told.lock().unwrap(), [taken], "{builder:?}");
+        assert_eq!(*told.lock().unwrap(), [taken], "{builder:?} {subscribed}");
     }
 }
 
