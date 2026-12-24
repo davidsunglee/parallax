@@ -8,7 +8,7 @@ harness-lint:
 # `[group("slow")]` contradicts the declared runtime class on purpose: groups
 # organize `just --list` and carry no classification.
 [group("slow")]
-[metadata("runtime:fast", "scheduling:dbfree")]
+[metadata("runtime:fast", "scheduling:dbfree", "variant:floor")]
 [doc("the description the resolver reports")]
 harness-format-check:
     cd {{module}} && echo format-check

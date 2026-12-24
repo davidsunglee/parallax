@@ -139,11 +139,11 @@
     [doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
     python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
 
-    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
-    python-check-all: python-check python-check-cost python-check-cloud
+    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes and the build variants CI also runs.")]
+    python-check-all: python-check python-check-cost python-check-cloud python-check-variants
   new: |-
     [doc("Complete gate over the Python implementation.")]
-    python-check-all: python-check-dbfree python-check-db python-check-coverage python-check-shared python-check-cost python-check-cloud
+    python-check-all: python-check-dbfree python-check-db python-check-coverage python-check-shared python-check-cost python-check-cloud python-check-variants
   code: missing-aggregate
   message: "`python` exposes no `python-check` aggregate; a language scope has a merge gate of its own"
   problems: 1
@@ -190,8 +190,8 @@
 
 - name: language-complete-aggregate-in-the-repository-complete-aggregate
   file: justfile
-  old: "check-all: check check-cost check-cloud report-check-all-summary"
-  new: "check-all: check python-check-all report-check-all-summary"
+  old: "check-all: check check-cost check-cloud check-variants report-check-all-summary"
+  new: "check-all: check python-check-all rust-check-variants report-check-all-summary"
   code: language-gate-in-repository-aggregate
   message: "`check-all` composes `python-check-all`"
 
@@ -205,12 +205,12 @@
 - name: language-scope-without-a-complete-aggregate
   file: justfile
   old: |-
-    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
-    python-check-all: python-check python-check-cost python-check-cloud
+    [doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes and the build variants CI also runs.")]
+    python-check-all: python-check python-check-cost python-check-cloud python-check-variants
 
   new: ""
   code: missing-aggregate
-  message: "`python` declares cloud, cost, which `python-check` omits, but exposes no `python-check-all` aggregate"
+  message: "`python` declares cloud, cost, variants, which `python-check` omits, but exposes no `python-check-all` aggregate"
   problems: 1
 
 - name: language-complete-aggregate-omitting-an-excluded-class
@@ -228,6 +228,140 @@
   code: incomplete-aggregate
   message: "`python-check-all` does not compose `python-check`"
   problems: 1
+
+- name: variant-without-its-metadata
+  file: justfile
+  old: '[metadata("runtime:medium", "scheduling:dbfree", "variant:log-bridge")]'
+  new: '[metadata("runtime:medium")]'
+  code: undeclared-variant
+  message: "`rust-test-dbfree-log-bridge` names the variant `log-bridge` of the class `dbfree`"
+
+- name: variant-named-for-another-class
+  file: justfile
+  old: '[metadata("runtime:medium", "scheduling:db", "variant:log-bridge")]'
+  new: '[metadata("runtime:medium", "scheduling:dbfree", "variant:log-bridge")]'
+  code: variant-name-mismatch
+  message: "`rust-test-db-log-bridge` declares the variant log-bridge of dbfree"
+  problems: 1
+
+- name: variant-of-two-classes
+  file: justfile
+  old: '[metadata("runtime:medium", "scheduling:db", "variant:log-bridge")]'
+  new: '[metadata("runtime:medium", "scheduling:db", "scheduling:dbfree", "variant:log-bridge")]'
+  code: variant-name-mismatch
+  message: "`rust-test-db-log-bridge` declares the variant log-bridge of db, dbfree"
+  problems: 1
+
+- name: variant-selecting-another-class
+  file: justfile
+  old: "cargo nextest run --profile db --locked --package parallax-test-api-db"
+  new: "cargo nextest run --profile dbfree --locked --package parallax-test-api-db"
+  code: scheduling-recipe-selection
+  message: "`rust-test-db-log-bridge` selects dbfree rather than exactly db"
+  problems: 1
+
+- name: variant-of-a-class-its-scope-does-not-own
+  file: justfile
+  old: |-
+    [metadata("runtime:medium")]
+    [doc("Focused: the language-contract diagnostics' own tests.")]
+    harness-test-contract-tools:
+  new: |-
+    [metadata("runtime:medium", "scheduling:cost", "variant:drift")]
+    [doc("Variant: drift.")]
+    harness-test-cost-drift:
+  code: variant-of-unowned-class
+  message: "`harness-test-cost-drift` runs a variant of `cost`"
+
+- name: variant-described-as-something-else
+  file: justfile
+  old: '[doc("Variant: every database-free Rust test'
+  new: '[doc("Focused: every database-free Rust test'
+  code: unmarked-variant
+  message: "`rust-test-dbfree-arbitrary-precision` has a doc line that does not start `Variant:`"
+  problems: 1
+
+- name: variant-running-its-tests-twice
+  file: justfile
+  old: "pytest -m dbfree tests/unit/core/entity/test_pydantic_parity.py"
+  new: "pytest -m dbfree tests/unit/core/entity/test_pydantic_parity.py && uv run pytest -m dbfree tests/unit"
+  code: multiple-test-invocations
+  message: "`python-test-dbfree-pydantic-floor` runs a variant of a scheduling class and makes 2 test-runner invocations"
+  problems: 1
+
+- name: variant-its-scope-aggregate-omits
+  file: justfile
+  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision"
+  new: "rust-check-variants:"
+  code: incomplete-aggregate
+  message: "`rust-check-variants` does not compose `rust-test-dbfree-arbitrary-precision`"
+
+- name: scope-variants-the-repository-aggregate-omits
+  file: justfile
+  old: "check-variants: python-check-variants rust-check-variants"
+  new: "check-variants: python-check-variants"
+  code: incomplete-aggregate
+  message: "`check-variants` does not compose `rust-check-variants`"
+
+- name: variants-outside-the-complete-aggregate
+  file: justfile
+  old: "check-all: check check-cost check-cloud check-variants"
+  new: "check-all: check check-cost check-cloud"
+  code: incomplete-aggregate
+  message: "`check-all` does not compose `check-variants`"
+
+- name: language-scope-with-variants-and-no-complete-aggregate
+  file: justfile
+  old: "rust-check-all: rust-check rust-check-variants"
+  new: "rust-check-most: rust-check rust-check-variants"
+  code: missing-aggregate
+  message: "`rust` declares variants, which `rust-check` omits, but exposes no `rust-check-all` aggregate"
+  problems: 1
+
+- name: merge-gate-running-variants
+  file: justfile
+  old: "check: check-gates check-lanes"
+  new: "check: check-gates check-lanes check-variants"
+  code: variant-in-merge-gate
+  message: "`check` runs python-test-db-psycopg-c, "
+  problems: 1
+
+- name: language-merge-gate-running-variants
+  file: justfile
+  old: "rust-check: rust-check-dbfree rust-check-db rust-check-coverage"
+  new: "rust-check: rust-check-variants rust-check-dbfree rust-check-db rust-check-coverage"
+  code: variant-in-merge-gate
+  message: "`rust-check` runs rust-test-db-log-bridge, "
+  problems: 1
+
+- name: variant-in-a-class-aggregate
+  file: justfile
+  old: "python-check-cloud: python-test-cloud\n"
+  new: "python-check-cloud: python-test-cloud python-test-db-psycopg-c\n"
+  code: misplaced-variant
+  message: "`python-check-cloud` composes `python-test-db-psycopg-c`"
+
+- name: variants-aggregate-running-a-class
+  file: justfile
+  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision"
+  new: "rust-check-variants: rust-test-db rust-test-dbfree-arbitrary-precision"
+  code: foreign-test-in-aggregate
+  message: "`rust-check-variants` composes `rust-test-db`"
+  problems: 1
+
+- name: variant-declared-before-its-class-command
+  file: justfile
+  old: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge\n"
+  new: "rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge rust-test-dbfree-early\n\n[metadata(\"runtime:fast\", \"scheduling:dbfree\", \"variant:early\")]\n[doc(\"Variant: early.\")]\nrust-test-dbfree-early:\n    cd {{rust}} && cargo nextest run --profile dbfree\n"
+  code: scope-order
+  message: "is declared after `rust-test-dbfree-early`"
+
+- name: variant-no-job-runs
+  file: .github/workflows/ci.yml
+  old: "        run: just rust-test-db-log-bridge"
+  new: "        run: echo skipped"
+  code: ci-uncovered-gate
+  message: "no job runs `rust-test-db-log-bridge`"
 
 - name: merge-gate-without-a-graph-check
   file: justfile

@@ -169,8 +169,12 @@ this directory with `uv run pytest tests/<surface>/<path>`.
 The focused selectors are intentionally outside aggregates. Inspect actual
 execution ownership with `just show-gates <command>`.
 
-`just python-test-pydantic-floor` tests the declared minimum Pydantic version;
-the normal environment uses the lock. CI owns supported-version and shard
+The normal environment uses the lock. Three
+[build variants](../../TESTING.md#build-variants) resolve something else, and a change
+to what one covers runs it by hand: `just python-test-dbfree-pydantic-floor` tests the
+declared minimum Pydantic version, and `just python-test-dbfree-psycopg-c` and
+`just python-test-db-psycopg-c` test the compiled loaders under psycopg's C build,
+which needs the host's libpq headers. CI owns supported-version and shard
 matrices in [ci.yml](../../.github/workflows/ci.yml).
 
 ## Expected failures and executable documentation

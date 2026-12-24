@@ -22,8 +22,9 @@
 # the `core-*` tools live in the harness, and `harness-*` is the harness's own
 # health.
 #
-# Runtime and scheduling classes are declared as `[metadata("runtime:<class>")]`
-# and `[metadata("scheduling:<class>")]`, which `just show-gates` reads.
+# Runtime classes, scheduling classes and build variants are declared as
+# `[metadata("runtime:<class>")]`, `[metadata("scheduling:<class>")]` and
+# `[metadata("variant:<name>")]`, which `just show-gates` reads.
 # `[group(...)]` is not a class carrier: `just` organizes `--list` by group, so
 # classifying that way would segregate this listing and repeat every recipe once
 # per class.
@@ -134,8 +135,8 @@ check: check-gates check-lanes python-check-coverage rust-check-coverage report-
 [parallel]
 check-lanes: check-dbfree check-db
 
-[doc("Complete gate: the merge gate plus the cost and cloud classes CI also runs.")]
-check-all: check check-cost check-cloud report-check-all-summary
+[doc("Complete gate: the merge gate plus the cost and cloud classes and the build variants CI also runs.")]
+check-all: check check-cost check-cloud check-variants report-check-all-summary
 
 [doc("Every blocking check that needs no live database.")]
 check-dbfree: core-check lint-markdown lint-duplication harness-check-dbfree infra-check-dbfree python-check-dbfree rust-check-dbfree
@@ -150,6 +151,9 @@ check-cost: python-check-cost
 # reach it, which no local run holds (core/spec/language-testing.md §7).
 [doc("Every blocking check needing resources a provider hosts.")]
 check-cloud: python-check-cloud
+
+[doc("Every build variant: tests of one class under a build or resolution its class command does not use.")]
+check-variants: python-check-variants rust-check-variants
 
 [doc("Duplicated-code scans, one per codebase, each against its own threshold.")]
 lint-duplication: harness-lint-duplication infra-lint-duplication python-lint-duplication rust-lint-duplication
@@ -183,7 +187,7 @@ report-matrix:
 [metadata("runtime:fast")]
 [doc("The line `just check` ends with when every gate it runs passed.")]
 report-check-summary:
-    @echo 'check OK: every merge-gating check in this repository passed. The cost and cloud classes are not among them: `just check-all` adds them, and CI runs them.'
+    @echo 'check OK: every merge-gating check in this repository passed. The cost and cloud classes and the build variants are not among them: `just check-all` adds them, and CI runs them.'
 
 [metadata("runtime:fast")]
 [doc("The line `just check-all` ends with when every gate passed.")]
@@ -448,8 +452,8 @@ infra-format:
 [doc("Merge gate over the Python implementation: every check a change confined to it can fail, less the cost and cloud classes.")]
 python-check: python-check-dbfree python-check-db python-check-coverage python-check-shared
 
-[doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes CI also runs.")]
-python-check-all: python-check python-check-cost python-check-cloud
+[doc("Complete gate over the Python implementation: its merge gate plus the cost and cloud classes and the build variants CI also runs.")]
+python-check-all: python-check python-check-cost python-check-cloud python-check-variants
 
 [doc("Checks outside Python's class aggregates that a change confined to it can fail.")]
 python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication harness-test-dbfree
@@ -465,6 +469,9 @@ python-check-cost shard="1/1": python-check-instrument-access python-check-evide
 
 [doc("Every Python check needing resources a provider hosts (CI only; credentials).")]
 python-check-cloud: python-test-cloud
+
+[doc("Every Python build variant.")]
+python-check-variants: python-test-dbfree-pydantic-floor python-test-dbfree-psycopg-c python-test-db-psycopg-c
 
 [doc("Independent Python source, packaging, and dependency validation.")]
 python-check-static: python-format-check python-lint python-typecheck python-check-database-access python-check-cloud-access python-check-dead-code python-check-distribution-metadata python-check-lock python-audit python-audit-dependencies
@@ -511,6 +518,29 @@ python-test-cost shard="1/1":
 python-test-cloud:
     cd {{python}} && uv run pytest -m cloud
 
+# `--with` overlays the declared floor onto the workspace resolution for one run and
+# leaves the lock alone, so the class command grades the parity corpus on the locked
+# release and this grades it on the other end of the supported range.
+[metadata("runtime:medium", "scheduling:dbfree", "variant:pydantic-floor")]
+[doc("Variant: the Pydantic parity corpus on the declared floor rather than the locked release.")]
+python-test-dbfree-pydantic-floor:
+    cd {{python}} && uv run --with 'pydantic=={{pydantic_floor}}' pytest -m dbfree tests/unit/core/entity/test_pydantic_parity.py
+
+# psycopg's C build is compiled against the host's own libpq, which is why it is an
+# overlay rather than a locked dependency, at exactly the locked psycopg release it
+# must match. `PSYCOPG_IMPL` makes psycopg refuse to start rather than quietly fall
+# back to the binary build. Each command selects the tests of what the build's own
+# transformer calls, since that is what differs between the two builds.
+[metadata("runtime:medium", "scheduling:dbfree", "variant:psycopg-c")]
+[doc("Variant: what psycopg's transformer calls without a database, under its C build (system libpq).")]
+python-test-dbfree-psycopg-c:
+    cd {{python}} && PSYCOPG_IMPL=c uv run --with "psycopg-c==$(uv run python -c 'import psycopg; print(psycopg.__version__)')" python -m pytest -m dbfree tests/unit/postgres/test_postgres_compiled_loaders.py tests/provider_contract/test_postgres_compiled_loaders.py
+
+[metadata("runtime:medium", "scheduling:db", "variant:psycopg-c")]
+[doc("Variant: what psycopg's transformer calls on a live database, under its C build (Docker; system libpq).")]
+python-test-db-psycopg-c:
+    cd {{python}} && PSYCOPG_IMPL=c uv run --with "psycopg-c==$(uv run python -c 'import psycopg; print(psycopg.__version__)')" python -m pytest -m db tests/provider_contract/test_postgres_compiled_loaders.py tests/provider_contract/test_postgres_timestamp_delivery.py tests/provider_contract/test_postgres_open_bound_bind.py
+
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
 # aggregate composing one would run part of it a second time.
@@ -543,34 +573,6 @@ python-test-provider-contract:
 [doc("Focused: built-wheel content and the clean-venv install topologies.")]
 python-test-distribution:
     cd {{python}} && uv run pytest tests/distribution
-
-# A focused selector like the six above it, differing in what it RESOLVES rather
-# than in what it selects. The lock pins one Pydantic release; what a published
-# object's serialization has to hold on is the whole supported range, and its
-# floor is the end where a behaviour this seam is built over could differ.
-# `--with` overlays that release onto the workspace resolution for one run and
-# leaves the lock alone, so `python-test-dbfree` grades the corpus on the lock and
-# this grades the same corpus on the floor. No aggregate composes it: the floor is
-# a verdict about the declared range rather than about a change, so CI owns it in
-# a job of its own, the same division that gives the prior interpreter minor its
-# own leg of the `python-check-dbfree` job.
-[metadata("runtime:medium")]
-[doc("Focused: the Pydantic parity corpus on the declared floor rather than the locked release.")]
-python-test-pydantic-floor:
-    cd {{python}} && uv run --with 'pydantic=={{pydantic_floor}}' pytest tests/unit/core/entity/test_pydantic_parity.py
-
-# The same shape as the floor above, resolving another driver build rather than
-# another release. psycopg-binary is what the lock installs; psycopg's C build is
-# compiled against the host's own libpq, which is why it is an overlay rather
-# than a locked dependency, at exactly the locked psycopg release it must match.
-# `PSYCOPG_IMPL` makes psycopg refuse to start rather than quietly fall back to
-# the binary build. It selects the tests of what the build's own transformer
-# calls, since that is what differs between the two builds. CI owns it in a job
-# of its own.
-[metadata("runtime:medium")]
-[doc("Focused: what psycopg's transformer calls, under its C build rather than its binary build (Docker; system libpq).")]
-python-test-psycopg-c:
-    cd {{python}} && PSYCOPG_IMPL=c uv run --with "psycopg-c==$(uv run python -c 'import psycopg; print(psycopg.__version__)')" python -m pytest tests/unit/postgres/test_postgres_compiled_loaders.py tests/provider_contract/test_postgres_compiled_loaders.py tests/provider_contract/test_postgres_timestamp_delivery.py tests/provider_contract/test_postgres_open_bound_bind.py
 
 # One subject of the provider surface, selected alone while iterating on the
 # standby proofs; `python-test-db` runs them.
@@ -749,6 +751,9 @@ python-format:
 [doc("Merge gate over the Rust implementation: every check a change confined to it can fail.")]
 rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-shared
 
+[doc("Complete gate over the Rust implementation: its merge gate plus the build variants CI also runs.")]
+rust-check-all: rust-check rust-check-variants
+
 [doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
 rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools rust-lint-duplication harness-test-dbfree
 
@@ -757,6 +762,9 @@ rust-check-dbfree: rust-check-static rust-test-dbfree
 
 [doc("Every Rust check that needs a live database (Docker).")]
 rust-check-db: rust-test-db
+
+[doc("Every Rust build variant.")]
+rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge
 
 [doc("Independent Rust source, dependency, and documentation validation.")]
 rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
@@ -783,6 +791,25 @@ rust-test-dbfree:
 [doc("Every Rust test that reaches a database (Docker), measuring the production crates' coverage.")]
 rust-test-db:
     cd {{rust}} && rm -rf {{rust_coverage}}/db && mkdir -p {{rust_coverage}}/db && CARGO_TARGET_DIR=target/db cargo llvm-cov nextest --profile db --locked $(printf -- '--exclude-from-report %s ' xtask {{rust_development_crates}})--ignore-filename-regex '/tests\.rs$' --lcov --output-path {{rust_coverage}}/db/$({{rust_tree_id}}).lcov
+
+# Cargo unifies a feature across an application's graph, so each variant forwards one
+# through a feature of the test packages and builds into a target directory of its own,
+# where it cannot change what the class commands build. The directory is absolute
+# because trybuild reads it from the package directory it runs in.
+[metadata("runtime:medium", "scheduling:dbfree", "variant:arbitrary-precision")]
+[doc("Variant: every database-free Rust test with serde_json's arbitrary_precision feature on.")]
+rust-test-dbfree-arbitrary-precision:
+    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/dbfree-arbitrary-precision" cargo nextest run --profile dbfree --locked --features parallax-test-unit-dbfree/arbitrary-precision,parallax-test-api-dbfree/arbitrary-precision
+
+[metadata("runtime:medium", "scheduling:dbfree", "variant:log-bridge")]
+[doc("Variant: the database-free Rust telemetry tests with parallax-telemetry's log feature on.")]
+rust-test-dbfree-log-bridge:
+    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/dbfree-log-bridge" cargo nextest run --profile dbfree --locked --package parallax-test-unit-dbfree --features parallax-test-unit-dbfree/log-bridge --filterset 'binary(/^telemetry/)'
+
+[metadata("runtime:medium", "scheduling:db", "variant:log-bridge")]
+[doc("Variant: the Rust telemetry tests that reach a database with parallax-telemetry's log feature on (Docker).")]
+rust-test-db-log-bridge:
+    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/db-log-bridge" cargo nextest run --profile db --locked --package parallax-test-api-db --features parallax-test-api-db/log-bridge --filterset 'binary(/^telemetry/)'
 
 # The six semantic surfaces are focused selectors for iteration, and deliberately
 # no gate's dependencies: each cuts across the scheduling partition, so an
@@ -817,30 +844,6 @@ rust-test-provider-contract:
 [doc("Focused: shipped and installed output.")]
 rust-test-distribution:
     cd {{rust}} && cargo xtask test-surface tests/distribution
-
-# A focused selector like python-test-pydantic-floor, differing in the features
-# it builds with rather than in what it selects. Cargo unifies a feature across
-# an application's graph, so one enabling serde_json's `arbitrary_precision`
-# builds Parallax with it too; the test packages' `arbitrary-precision` feature
-# forwards it, in a target directory of its own so the main build keeps its
-# features. The directory is absolute because trybuild reads it from the package
-# directory it runs in. No aggregate composes it: a scheduling class has one test
-# command (core/spec/language-testing.md §7), so CI owns it in a job of its own.
-[metadata("runtime:medium")]
-[doc("Focused: every database-free Rust test with serde_json's arbitrary_precision feature on.")]
-rust-test-arbitrary-precision:
-    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/arbitrary-precision" cargo nextest run --profile dbfree --locked --features parallax-test-unit-dbfree/arbitrary-precision,parallax-test-api-dbfree/arbitrary-precision
-
-# The telemetry crate's `log` feature turns on `tracing/log`, which Cargo would
-# unify into every test build, so the main build keeps the default features and
-# this one has a target directory of its own. It runs both packages' telemetry
-# tests: with the feature on, a logger is told where no subscriber is set, and a
-# subscriber is told as before. CI owns it in a job of its own, for the reason
-# rust-test-arbitrary-precision gives.
-[metadata("runtime:medium")]
-[doc("Focused: the Rust telemetry tests with parallax-telemetry's log feature on (Docker).")]
-rust-test-log-bridge:
-    cd {{rust}} && CARGO_TARGET_DIR="$(pwd)/target/log-bridge" cargo nextest run --locked --package parallax-test-unit-dbfree --package parallax-test-api-db --features parallax-test-unit-dbfree/log-bridge,parallax-test-api-db/log-bridge --filterset 'binary(/^telemetry/)'
 
 # Reads the reports the class commands left rather than depending on them, as
 # python-coverage-diff does: in CI each class runs as another job, whose report

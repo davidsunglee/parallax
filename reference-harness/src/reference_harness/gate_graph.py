@@ -5,8 +5,9 @@ tooling reads it rather than a second manifest. This module is that reader: it
 resolves ``just --dump --dump-format json``, which exposes each recipe's
 dependencies, body, parameters, and attributes structurally.
 
-Runtime and scheduling classes travel as ``[metadata(...)]`` values prefixed
-``runtime:`` and ``scheduling:``, and the human description as ``[doc(...)]``.
+Runtime classes, scheduling classes, and build variants travel as
+``[metadata(...)]`` values prefixed ``runtime:``, ``scheduling:``, and
+``variant:``, and the human description as ``[doc(...)]``.
 ``[group(...)]`` is deliberately NOT a class carrier: ``just`` also organizes
 ``--list`` by group, so classifying recipes that way would segregate the listing
 by class and repeat every recipe once per class it declares. A leading comment is
@@ -78,6 +79,7 @@ RUNTIME_CLASSES: tuple[RuntimeClass, ...] = ("fast", "medium", "slow")
 _JUSTFILE_NAME = "justfile"
 _RUNTIME_PREFIX = "runtime:"
 _SCHEDULING_PREFIX = "scheduling:"
+_VARIANT_PREFIX = "variant:"
 _INTERPOLATION_RE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 
 _OPERATION_TOKENS: tuple[tuple[str, ...], ...] = tuple(
@@ -188,9 +190,17 @@ class Recipe:
     @property
     def declared_scheduling_classes(self) -> frozenset[str]:
         """The scheduling classes this recipe declares. A test recipe declaring
-        one owns that class's execution; one declaring none is a focused
-        selector, which the name alone cannot distinguish."""
+        one owns that class's execution unless it declares a variant too; one
+        declaring neither is a focused selector, which the name alone cannot
+        distinguish."""
         return _declared_classes(self.metadata, _SCHEDULING_PREFIX)
+
+    @property
+    def declared_variants(self) -> frozenset[str]:
+        """The build variants this recipe declares. A test recipe declaring one
+        runs tests of its scheduling class under that build or resolution, and
+        does not own the class."""
+        return _declared_classes(self.metadata, _VARIANT_PREFIX)
 
 
 @dataclass(frozen=True)

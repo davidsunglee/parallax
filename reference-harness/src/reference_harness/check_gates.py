@@ -23,7 +23,7 @@ import itertools
 import re
 import shlex
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -129,6 +129,12 @@ reported rather than passed over. Where a guard itself looks — a fixture name,
 set of seams — stays in that guard; this command only requires that one exists
 and that a class aggregate runs it."""
 
+VARIANTS_AGGREGATE = "check-variants"
+"""§7's aggregate over every scope's build variants, which `check-all` composes
+and no merge gate does."""
+
+_VARIANT_DOC_PREFIX = "Variant:"
+
 CI_WORKFLOW = Path(".github/workflows/ci.yml")
 """The workflow whose jobs must cover the required repository check graph."""
 
@@ -189,10 +195,11 @@ _DOC_TEST_RE = re.compile(r"\bcargo (?:\+\S+ )?test(?: \S+)* --doc(?![\w-])")
 
 _AGGREGATE_RANK = 0
 _SCHEDULING_TEST_RANK = 1
-_SURFACE_TEST_RANK = 2
-_FOCUSED_TEST_RANK = 3
-_EXECUTION_RANK = 4
-_MUTATING_RANK = 5
+_VARIANT_TEST_RANK = 2
+_SURFACE_TEST_RANK = 3
+_FOCUSED_TEST_RANK = 4
+_EXECUTION_RANK = 5
+_MUTATING_RANK = 6
 
 
 def _module_dir(
@@ -233,13 +240,13 @@ class _Repository:
         return any(recipe.name == name for recipe in self.graph.recipes)
 
     def scope_classes(self, scope: str) -> tuple[str, ...]:
-        declared = {
-            scheduling_class
-            for recipe in self.public
-            if recipe.scope == scope
-            for scheduling_class in recipe.declared_scheduling_classes
-        }
-        return tuple(sorted(declared))
+        """The classes *scope* declares, which a build variant only borrows."""
+        return _declared_by_owners(recipe for recipe in self.public if recipe.scope == scope)
+
+    def scope_variants(self, scope: str) -> tuple[Recipe, ...]:
+        return tuple(
+            recipe for recipe in self.public if recipe.scope == scope and recipe.declared_variants
+        )
 
     def module_dir(self, scope: str) -> Path | None:
         return _module_dir(self.root, self.language_scopes, self.graph, scope)
@@ -296,11 +303,30 @@ def _shell_tokens(command: str) -> list[str]:
 
 
 def _is_scheduling_test(recipe: Recipe) -> bool:
-    return recipe.operation == "test" and bool(recipe.declared_scheduling_classes)
+    return (
+        recipe.operation == "test"
+        and bool(recipe.declared_scheduling_classes)
+        and not recipe.declared_variants
+    )
 
 
 def _is_focused_test(recipe: Recipe) -> bool:
-    return recipe.operation == "test" and not recipe.declared_scheduling_classes
+    return (
+        recipe.operation == "test"
+        and not recipe.declared_scheduling_classes
+        and not recipe.declared_variants
+    )
+
+
+def _declared_by_owners(recipes: Iterable[Recipe]) -> tuple[str, ...]:
+    """Every scheduling class *recipes* declare other than through a variant."""
+    declared = {
+        scheduling_class
+        for recipe in recipes
+        if not recipe.declared_variants
+        for scheduling_class in recipe.declared_scheduling_classes
+    }
+    return tuple(sorted(declared))
 
 
 def _load_repository(root: Path, graph: GateGraph) -> _Repository:
@@ -311,11 +337,6 @@ def _load_repository(root: Path, graph: GateGraph) -> _Repository:
         else ()
     )
     public = tuple(recipe for recipe in graph.recipes if not recipe.private)
-    classes = {
-        scheduling_class
-        for recipe in public
-        for scheduling_class in recipe.declared_scheduling_classes
-    }
     runners: dict[str, runner_config.RunnerConfiguration | None] = {}
     for scope in _TOOLING_SCOPES + language_scopes:
         directory = _module_dir(root, language_scopes, graph, scope)
@@ -328,7 +349,7 @@ def _load_repository(root: Path, graph: GateGraph) -> _Repository:
         graph=graph,
         public=public,
         language_scopes=language_scopes,
-        scheduling_classes=tuple(sorted(classes)),
+        scheduling_classes=_declared_by_owners(public),
         runners=runners,
         jobs=None if workflow is None else workflow.jobs,
         workflow=workflow,
@@ -370,6 +391,8 @@ def _within_section(recipe: Recipe) -> int:
         return _AGGREGATE_RANK
     if _is_scheduling_test(recipe):
         return _SCHEDULING_TEST_RANK
+    if recipe.operation == "test" and recipe.declared_variants:
+        return _VARIANT_TEST_RANK
     if recipe.operation == "test":
         return _SURFACE_TEST_RANK if recipe.qualifier in SURFACES else _FOCUSED_TEST_RANK
     return _MUTATING_RANK if recipe.operation == "format" else _EXECUTION_RANK
@@ -410,8 +433,8 @@ def _check_order(repository: _Repository) -> Iterator[Diagnostic]:
                     "scope-order",
                     f"`{recipe.name}` is declared after `{earlier.name}`, which belongs later "
                     f"in the same section: a section runs aggregates, scheduling-class test "
-                    f"commands, the semantic-surface commands, other focused selectors, other "
-                    f"execution commands, then mutating helpers",
+                    f"commands, their build variants, the semantic-surface commands, other "
+                    f"focused selectors, other execution commands, then mutating helpers",
                 )
         previous = (recipe, section, rank)
 
@@ -421,10 +444,11 @@ def _required_aggregates(repository: _Repository) -> tuple[str, ...]:
     required = [
         MERGE_AGGREGATE,
         COMPLETE_AGGREGATE,
+        VARIANTS_AGGREGATE,
         *(f"check-{cls}" for cls in repository.scheduling_classes),
     ]
     for scope in repository.scopes:
-        required.extend((f"{scope}-check", f"{scope}-check-all"))
+        required.extend((f"{scope}-check", f"{scope}-check-all", f"{scope}-{VARIANTS_AGGREGATE}"))
         required.extend(f"{scope}-check-{cls}" for cls in repository.scope_classes(scope))
     return tuple(name for name in required if repository.declares(name))
 
@@ -455,7 +479,7 @@ def _check_roles(repository: _Repository) -> Iterator[Diagnostic]:
                         f"`{recipe.name}` performs `{performed}` in `{line.strip()}`, which is "
                         f"an operation its name does not declare",
                     )
-        if _is_scheduling_test(recipe):
+        if recipe.operation == "test" and recipe.declared_scheduling_classes:
             yield from _check_class_invocations(repository, recipe)
 
 
@@ -474,14 +498,17 @@ def _check_class_invocations(repository: _Repository, recipe: Recipe) -> Iterato
     if runs != 1:
         yield Diagnostic(
             "multiple-test-invocations",
-            f"`{recipe.name}` owns a scheduling class and makes {runs} test-runner "
-            f"invocations; a class is one selection, run once",
+            f"`{recipe.name}` {'runs a variant of' if recipe.declared_variants else 'owns'} a "
+            f"scheduling class and makes {runs} test-runner invocations; a class is one "
+            f"selection, run once",
         )
     if not examples:
         return
-    if recipe.scope not in repository.language_scopes or recipe.declared_scheduling_classes != {
-        "dbfree"
-    }:
+    if (
+        recipe.scope not in repository.language_scopes
+        or recipe.declared_variants
+        or recipe.declared_scheduling_classes != {"dbfree"}
+    ):
         yield Diagnostic(
             "misplaced-documentation-examples",
             f"`{recipe.name}` runs documentation examples; only a language scope's `dbfree` "
@@ -500,6 +527,8 @@ def _check_scheduling(repository: _Repository) -> Iterator[Diagnostic]:
     off the names."""
     graph = repository.graph
     for recipe in repository.public:
+        if recipe.declared_variants:
+            continue
         declared = recipe.declared_scheduling_classes
         misplaced = [
             scheduling_class
@@ -529,6 +558,104 @@ def _check_scheduling(repository: _Repository) -> Iterator[Diagnostic]:
         yield from _check_scope_aggregates(repository, scope)
 
     yield from _check_repository_aggregates(repository)
+
+
+def _named_class_and_variant(recipe: Recipe) -> tuple[str, str] | None:
+    """The class and the variant *recipe*'s name spells, if it follows a class
+    of the closed vocabulary with anything."""
+    if recipe.operation != "test" or recipe.qualifier is None:
+        return None
+    for scheduling_class in _SCHEDULING_CLASSES:
+        prefix = f"{scheduling_class}-"
+        if recipe.qualifier.startswith(prefix):
+            return scheduling_class, recipe.qualifier.removeprefix(prefix)
+    return None
+
+
+def _check_variants(repository: _Repository) -> Iterator[Diagnostic]:
+    """§7's build variants: what each declares, and the aggregates that run it."""
+    for recipe in repository.public:
+        if recipe.declared_variants:
+            yield from _check_variant(repository, recipe)
+        elif (named := _named_class_and_variant(recipe)) is not None:
+            yield Diagnostic(
+                "undeclared-variant",
+                f"`{recipe.name}` names the variant `{named[1]}` of the class `{named[0]}` and "
+                f"declares no `variant:{named[1]}`",
+            )
+    composed = {f"{scope}-{VARIANTS_AGGREGATE}": scope for scope in repository.scopes}
+    for name, scope in composed.items():
+        if variants := repository.scope_variants(scope):
+            yield from _check_composed(repository, name, [recipe.name for recipe in variants])
+    if required := [name for name in composed if repository.declares(name)]:
+        yield from _check_composed(repository, VARIANTS_AGGREGATE, required)
+        if repository.declares(VARIANTS_AGGREGATE):
+            yield from _check_composed(repository, COMPLETE_AGGREGATE, [VARIANTS_AGGREGATE])
+    yield from _check_variant_composers(repository)
+
+
+def _check_variant(repository: _Repository, recipe: Recipe) -> Iterator[Diagnostic]:
+    declared = recipe.declared_scheduling_classes
+    names = {
+        f"{recipe.scope}-test-{scheduling_class}-{variant}"
+        for scheduling_class in declared
+        for variant in recipe.declared_variants
+    }
+    if names != {recipe.name}:
+        yield Diagnostic(
+            "variant-name-mismatch",
+            f"`{recipe.name}` declares the variant {', '.join(sorted(recipe.declared_variants))} "
+            f"of {', '.join(sorted(declared)) or 'no scheduling class'}; a variant command runs "
+            f"one variant of one class and is named `<scope>-test-<class>-<variant>`",
+        )
+    elif unowned := declared - set(repository.scope_classes(recipe.scope or "")):
+        yield Diagnostic(
+            "variant-of-unowned-class",
+            f"`{recipe.name}` runs a variant of `{', '.join(unowned)}`, a class no command of "
+            f"its scope owns",
+        )
+    else:
+        yield from _check_class_selection(repository, recipe, declared)
+    if not (recipe.doc or "").startswith(_VARIANT_DOC_PREFIX):
+        yield Diagnostic(
+            "unmarked-variant",
+            f"`{recipe.name}` has a doc line that does not start `{_VARIANT_DOC_PREFIX}`; the "
+            f"command listing is where a reader tells a variant from its class",
+        )
+
+
+def _check_composed(
+    repository: _Repository, aggregate: str, required: Sequence[str]
+) -> Iterator[Diagnostic]:
+    if not repository.declares(aggregate):
+        yield Diagnostic(
+            "missing-aggregate",
+            f"the graph exposes no `{aggregate}` aggregate over {', '.join(required)}",
+        )
+        return
+    reached = {recipe.name for recipe in repository.graph.closure(aggregate)}
+    for name in required:
+        if name not in reached:
+            yield Diagnostic(
+                "incomplete-aggregate",
+                f"`{aggregate}` does not compose `{name}`, so it gates less than its name claims",
+            )
+
+
+def _check_variant_composers(repository: _Repository) -> Iterator[Diagnostic]:
+    """A variant runs from its scope's variants aggregate, which holds nothing
+    else, and from no command beside it."""
+    graph = repository.graph
+    for recipe in repository.public:
+        holds_variants = recipe.name == f"{recipe.scope}-{VARIANTS_AGGREGATE}"
+        for dependency in recipe.dependencies:
+            if bool(graph.recipe(dependency).declared_variants) == holds_variants:
+                continue
+            yield Diagnostic(
+                "misplaced-variant" if not holds_variants else "foreign-test-in-aggregate",
+                f"`{recipe.name}` composes `{dependency}`; a scope's `-{VARIANTS_AGGREGATE}` "
+                f"aggregate composes its variants, and nothing else composes either",
+            )
 
 
 def _check_scope_aggregates(repository: _Repository, scope: str) -> Iterator[Diagnostic]:
@@ -604,6 +731,8 @@ def _check_scope_merge_gate(
             )
     yield from _check_merge_gate_runs(repository, scope)
     omitted = [cls for cls in known if not _SCHEDULING_CLASSES[cls].merge_gate]
+    if repository.scope_variants(scope):
+        omitted.append("variants")
     if omitted:
         yield from _check_scope_complete_aggregate(repository, scope, omitted)
 
@@ -641,7 +770,14 @@ def _check_merge_gate_runs(
     work directly, and coverage and graph checks can live outside all classes."""
     merge = MERGE_AGGREGATE if scope is None else f"{scope}-check"
     runs = repository.blocking_owners(merge)
-    excluded: set[str] = set()
+    variants = {recipe.name for recipe in repository.public if recipe.declared_variants}
+    excluded = set(variants)
+    if leaked := runs & variants:
+        yield Diagnostic(
+            "variant-in-merge-gate",
+            f"`{merge}` runs {', '.join(sorted(leaked))}; §7 excludes build variants from a "
+            f"merge gate",
+        )
     for scheduling_class in repository.scheduling_classes:
         aggregate = f"check-{scheduling_class}"
         known = _SCHEDULING_CLASSES.get(scheduling_class)
@@ -1381,6 +1517,7 @@ _RULES = (
     _check_order,
     _check_roles,
     _check_scheduling,
+    _check_variants,
     _check_gate_ownership,
     _check_runtime,
     _check_runner_config,
