@@ -406,6 +406,60 @@ async fn the_span_a_subscriber_refuses_leaves_its_children_to_its_own_parent() {
 }
 
 #[tokio::test]
+async fn a_call_that_failed_is_logged_under_its_parent_where_its_invocation_s_span_is_refused() {
+    let database = database().await;
+    database
+        .query("alter table px.wallet add check (balance >= 0)")
+        .await;
+    let db = told(&database, Telemetry::new()).await;
+    let capture = TraceCapture::default();
+    let _installed = capture.install_refusing("parallax.database_invocation");
+    let overdrawn = db.transact(async |tx| {
+        let wallets = tx.find(Wallet::all().order_by(|w| w.id.asc())).await?;
+        let [ada, grace] = [0, 1].map(|at| wallets.iter().nth(at).unwrap());
+        tx.amend(ada.edit(|w| w.balance.set(-1))).await?;
+        tx.amend(grace.edit(|w| w.note.set("spent".to_owned())))
+            .await
+    });
+    assert_eq!(failure(overdrawn.await).0, ErrorKind::Database);
+    assert!(
+        capture
+            .spans_named("parallax.database_invocation")
+            .is_empty()
+    );
+    let failed = "database call failed".to_owned();
+    assert_eq!(
+        capture.written()[0],
+        (Level::DEBUG, "parallax.flush", failed)
+    );
+}
+
+#[tokio::test]
+async fn an_activity_whose_span_is_refused_says_nothing_where_it_succeeds() {
+    let capture = TraceCapture::default();
+    let _installed = capture.install_refusing("parallax.flush");
+    amending(Telemetry::new()).await;
+    assert_eq!(
+        capture.outline(),
+        [
+            "caller",
+            "  parallax.transaction_invocation committed",
+            "    parallax.transaction_attempt committed",
+            "      parallax.acquisition acquired",
+            "      parallax.read completed",
+            "        parallax.database_invocation completed",
+            "      parallax.database_invocation completed",
+            "      parallax.release returned",
+        ]
+    );
+    let summary = "transaction committed".to_owned();
+    assert_eq!(
+        capture.written(),
+        [(Level::INFO, "parallax.transaction_invocation", summary)]
+    );
+}
+
+#[tokio::test]
 async fn a_root_stays_with_the_subscriber_it_opened_under() {
     let database = database().await;
     for spans in [true, false] {
