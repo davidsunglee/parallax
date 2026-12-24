@@ -241,10 +241,11 @@ impl RootTrace {
             return;
         };
         invocation.count_rows(finished);
+        let failure = ending.failure.filter(|_| finished.is_first_shortfall);
         self.on_its_subscriber(|| {
             let span = &invocation.activity.span.0;
-            if let Some(position) = finished.first_shortfall {
-                spans::record_shortfall(span, position, &ending, self.settings.disclosure);
+            if let Some(failure) = &failure {
+                spans::record_failure(span, failure, self.settings.disclosure);
             }
             self.write_records(event, &ending, invocation.activity.context());
             if let Some(ended) = finished.ended {

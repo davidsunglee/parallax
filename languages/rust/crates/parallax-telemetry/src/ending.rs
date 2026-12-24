@@ -4,7 +4,7 @@ use parallax::{
     StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
 };
 
-use crate::invocation::call_outcome;
+use crate::invocation::CallOutcome;
 
 /// How an activity ended, as its span and its log record both tell it.
 #[derive(Clone, Copy)]
@@ -66,7 +66,7 @@ impl<'e> Ending<'e> {
             _ => None,
         };
         Self {
-            outcome: call_outcome(outcome),
+            outcome: CallOutcome::of(outcome).name(),
             failure,
         }
     }
