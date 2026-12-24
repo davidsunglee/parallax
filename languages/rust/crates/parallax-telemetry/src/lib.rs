@@ -175,7 +175,8 @@ impl TelemetryBuilder {
         self
     }
 
-    /// Whether to open spans, `true` unless set.
+    /// Whether to open spans, `true` unless set. An operation that begins where no
+    /// `tracing` subscriber is current has none either way.
     #[cfg(feature = "tracing")]
     #[must_use]
     pub fn spans(mut self, on: bool) -> Self {

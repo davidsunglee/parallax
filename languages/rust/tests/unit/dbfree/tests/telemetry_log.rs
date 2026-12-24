@@ -13,12 +13,14 @@ use parallax_core::{AccessMode, TxnOptions};
 use parallax_telemetry::{LIFECYCLE_TARGET, RESOURCES_TARGET, Telemetry};
 use scripted_port::{Answer, ScriptedPort, run, sqlstate, suspect};
 
-/// Keeps the level and the text of what is written with either target.
+/// Keeps the level and the text of what is written with either target, or with one
+/// `tracing` itself writes of a span with.
 struct Lines(Mutex<Vec<(Level, String)>>);
 
 impl Log for Lines {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        [LIFECYCLE_TARGET, RESOURCES_TARGET].contains(&metadata.target())
+        let target = metadata.target();
+        [LIFECYCLE_TARGET, RESOURCES_TARGET].contains(&target) || target.starts_with("tracing")
     }
 
     fn log(&self, record: &Record<'_>) {
@@ -34,9 +36,16 @@ impl Log for Lines {
 static LINES: Lines = Lines(Mutex::new(Vec::new()));
 
 /// Asserts that a line was written at `level` that starts with `start` and
-/// holds each of `held`, and forgets the lines so far.
+/// holds each of `held`, and that every line names its Database and execution, and
+/// forgets the lines so far.
 fn told(level: Level, start: &str, held: &[&str]) {
     let lines = std::mem::take(&mut *LINES.0.lock().unwrap());
+    let named = |(_, line): &(Level, String)| {
+        ["parallax.database=\"default\"", "parallax.execution_id="]
+            .iter()
+            .all(|field| line.contains(field))
+    };
+    assert!(lines.iter().all(named), "{lines:#?}");
     let matches = |(at, line): &(Level, String)| {
         *at == level && line.starts_with(start) && held.iter().all(|part| line.contains(part))
     };
@@ -46,7 +55,7 @@ fn told(level: Level, start: &str, held: &[&str]) {
 #[test]
 fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
     log::set_logger(&LINES).unwrap();
-    log::set_max_level(LevelFilter::Info);
+    log::set_max_level(LevelFilter::Trace);
     let telemetry = || Telemetry::builder().failure_text(true).build();
 
     let port = ScriptedPort::answering([

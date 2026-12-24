@@ -253,9 +253,7 @@ the subscriber, the recorder and the exporters. Why it is a crate of its own is 
 | `log` | log records on `log`, where the process has set no `tracing` subscriber | off |
 
 `Telemetry::builder()` has a switch for each signal, `logs`, `spans` and `metrics`,
-which are on unless set. With `log`, `tracing` also writes there as each span
-opens, is added to and closes, so an application that wants the records alone sets
-`spans(false)`.
+which are on unless set.
 
 A signal that is off costs nothing for each event. With all three off no root is
 handled, with metrics off the recorder is never called, and with spans off an activity
@@ -297,6 +295,10 @@ activity but a Database Call:
   its parent activity's, or the nearest one the subscriber took.
 - All of a root's spans and log records go to the subscriber that is current then,
   whichever is current where the operation goes on or is dropped.
+- A root that begins where no subscriber is current has no spans, so a `log` logger is
+  given the log records alone. `tracing` would otherwise write it a line for each field a
+  span is given, which names neither the `Database` nor the execution. An application
+  that wants the SQL and the timing of each step installs a subscriber.
 - `parallax.database_invocation` is one for each invocation of the database, whatever
   number of Database Calls it presents, so none stands for a call. It opens at the first
   one's Started event and closes at the last one's Finished, and its activity id is the
