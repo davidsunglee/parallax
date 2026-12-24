@@ -242,16 +242,18 @@ impl RootTrace {
         };
         invocation.count_rows(finished);
         let failure = ending.failure.filter(|_| finished.is_first_shortfall);
-        self.on_its_subscriber(|| {
-            let span = &invocation.activity.span.0;
-            if let Some(failure) = &failure {
-                spans::record_failure(span, failure, self.settings.disclosure);
-            }
-            self.write_records(event, &ending, invocation.activity.context());
-            if let Some(ended) = finished.ended {
-                spans::record_invocation(span, ended, finished.call.duration(), invocation);
-            }
-        });
+        if failure.is_some() || finished.ended.is_some() || self.has_records(event, &ending) {
+            self.on_its_subscriber(|| {
+                let span = &invocation.activity.span.0;
+                if let Some(failure) = &failure {
+                    spans::record_failure(span, failure, self.settings.disclosure);
+                }
+                self.write_records(event, &ending, invocation.activity.context());
+                if let Some(ended) = finished.ended {
+                    spans::record_invocation(span, ended, finished.call.duration(), invocation);
+                }
+            });
+        }
     }
 
     pub(crate) fn finished(&self, event: &ExecutionEvent<'_>, activity: Option<&ActivityTrace>) {
@@ -269,11 +271,16 @@ impl RootTrace {
     /// Writes what the log says of an activity without a span. Most end with
     /// nothing to say, and those leave the current subscriber as it is.
     fn finish_untraced(&self, event: &ExecutionEvent<'_>, ending: &Ending<'_>) {
-        let is_root = event.parent_activity_id().is_none();
-        let has_problems = || cleanup_of(event).is_some_and(|it| it.problems().next().is_some());
-        if is_root || ending.failure.is_some() || has_problems() {
+        if self.has_records(event, ending) {
             self.on_its_subscriber(|| self.write_records(event, ending, &self.caller.0));
         }
+    }
+
+    /// Whether [`Self::write_records`] has any to write.
+    fn has_records(&self, event: &ExecutionEvent<'_>, ending: &Ending<'_>) -> bool {
+        let is_root = event.parent_activity_id().is_none();
+        let has_problems = || cleanup_of(event).is_some_and(|it| it.problems().next().is_some());
+        self.settings.logs && (is_root || ending.failure.is_some() || has_problems())
     }
 
     /// The trace of an activity under `parent`, with the span `open` answers for
