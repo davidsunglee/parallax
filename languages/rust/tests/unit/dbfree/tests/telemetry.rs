@@ -5,9 +5,9 @@ mod observed_reads;
 mod scripted_port;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use allocation_counter::measure;
+use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{
     amend, answering, orders, read, read_orders, runtime, stream_orders, transact,
 };
@@ -25,7 +25,8 @@ use scripted_port::{
 };
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::set_default;
-use tracing::{Event, Level, Metadata, Subscriber, info_span};
+use tracing::{Event, Level, Metadata, Span, Subscriber, info_span};
+use tracing_core::span::Current;
 
 type Observed = Arc<Runtime<()>>;
 
@@ -504,32 +505,31 @@ fn every_signal_names_its_database_which_is_default_until_named() {
     }
 }
 
-/// A provider that shows `seen` each event of a Database Call once `Telemetry` has
-/// handled it, and the bytes that handling it left held.
+/// A provider that shows `seen` each event once `Telemetry` has handled it, and
+/// what handling it allocated.
 struct Watched<F> {
     telemetry: Telemetry,
     seen: Arc<F>,
 }
 
-impl<F: Fn(&ExecutionEvent<'_>, i64) + Send + Sync + 'static> LifecycleProvider for Watched<F> {
+impl<F> LifecycleProvider for Watched<F>
+where
+    F: Fn(&ExecutionEvent<'_>, AllocationInfo) + Send + Sync + 'static,
+{
     fn open(&self, root: &RootExecution) -> Result<Option<Box<dyn LifecycleHandler>>, BoxError> {
         let mut handler = self.telemetry.open(root)?.unwrap();
         let seen = Arc::clone(&self.seen);
         Ok(Some(Box::new(move |event: &ExecutionEvent<'_>| {
             let mut returned = Ok(());
-            let weight = measure(|| returned = handler.handle(event));
-            if matches!(
-                event,
-                ExecutionEvent::DatabaseCallStarted(_) | ExecutionEvent::DatabaseCallFinished(_)
-            ) {
-                seen(event, weight.bytes_current);
-            }
+            let allocated = measure(|| returned = handler.handle(event));
+            seen(event, allocated);
             returned
         })))
     }
 }
 
-/// Writes `width` accounts in one invocation, showing `seen` its calls' events.
+/// Writes `width` accounts in one invocation, showing `seen` each event of its
+/// calls and the bytes that handling it left held.
 fn writing_watched(
     telemetry: Telemetry,
     width: i64,
@@ -540,7 +540,16 @@ fn writing_watched(
         Answer::Proceed,
         all_affected(usize::try_from(width).unwrap()),
     ]);
-    let seen = Arc::new(seen);
+    let seen = Arc::new(
+        move |event: &ExecutionEvent<'_>, allocated: AllocationInfo| {
+            if matches!(
+                event,
+                ExecutionEvent::DatabaseCallStarted(_) | ExecutionEvent::DatabaseCallFinished(_)
+            ) {
+                seen(event, allocated.bytes_current);
+            }
+        },
+    );
     let runtime = runtime(&port, vec![Box::new(Watched { telemetry, seen })]);
     run(writing(&runtime, width, 0)).unwrap();
 }
@@ -641,6 +650,8 @@ struct Asked {
     counting: AtomicBool,
     spans: AtomicU64,
     events: AtomicU64,
+    /// The span that is current, once there is one.
+    current: OnceLock<&'static Metadata<'static>>,
 }
 
 impl Asked {
@@ -652,7 +663,8 @@ impl Asked {
 }
 
 /// A subscriber that takes everything and counts what it is asked of a span,
-/// which holding another handle to one or letting go of it is too.
+/// which holding another handle to one or letting go of it is too. The first span
+/// it is given is the current one from then on.
 struct Counting(Arc<Asked>);
 
 impl Subscriber for Counting {
@@ -660,7 +672,8 @@ impl Subscriber for Counting {
         true
     }
 
-    fn new_span(&self, _: &Attributes<'_>) -> Id {
+    fn new_span(&self, opened: &Attributes<'_>) -> Id {
+        self.0.current.get_or_init(|| opened.metadata());
         self.0.count(&self.0.spans);
         Id::from_u64(1)
     }
@@ -687,6 +700,13 @@ impl Subscriber for Counting {
     fn try_close(&self, _: Id) -> bool {
         self.0.count(&self.0.spans);
         false
+    }
+
+    fn current_span(&self) -> Current {
+        let current = self.0.current.get();
+        current.map_or_else(Current::none, |caller| {
+            Current::new(Id::from_u64(1), caller)
+        })
     }
 }
 
@@ -727,6 +747,17 @@ fn asked_within(telemetry: Telemetry, written: Answer) -> [u64; 2] {
 }
 
 #[test]
+fn a_handle_to_the_caller_s_span_is_counted_as_it_is_made_and_let_go_of() {
+    let asked = Arc::new(Asked::default());
+    let _installed = set_default(Counting(Arc::clone(&asked)));
+    let _caller = info_span!("caller").entered();
+    asked.counting.store(true, Ordering::Relaxed);
+    drop(Span::current());
+    asked.counting.store(false, Ordering::Relaxed);
+    assert_eq!(asked.spans.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn an_activity_with_nothing_to_log_asks_no_subscriber_where_spans_are_off() {
     let logging = || Telemetry::builder().spans(false).metrics(false).build();
     assert_eq!(asked_within(logging(), all_affected(3)), [0, 0]);
@@ -748,7 +779,7 @@ fn no_recorder_is_called_where_metrics_are_off() {
         writing(runtime, 2, 0).await.unwrap();
     });
     gauges.record();
-    assert_eq!(metrics.names(), Vec::<String>::new());
+    assert!(metrics.registered().is_empty());
     assert!(metrics.units().is_empty());
 }
 
@@ -879,12 +910,20 @@ fn a_pool_that_cannot_be_read_sets_no_gauge_and_neither_does_one_unmeasured() {
     let _recorder = metrics.install();
     let measuring = Telemetry::new();
     let _unreadable = measuring.observe_pool(Arc::new(UnreadablePool)).unwrap();
+    let gone = counting_pool(Route::Reader, PoolPurpose::Application);
+    drop(measuring.observe_pool(gone).unwrap());
     measuring.pool_gauges().record();
     let unmeasured = Telemetry::builder().metrics(false).build();
     let pool = counting_pool(Route::Writer, PoolPurpose::Application);
     assert!(unmeasured.observe_pool(pool).unwrap().is_none());
     unmeasured.pool_gauges().record();
-    assert_eq!(metrics.names(), [""; 0]);
+    assert!(metrics.registered().is_empty());
+    assert!(metrics.units().is_empty(), "nothing is described either");
+
+    let pool = counting_pool(Route::Writer, PoolPurpose::Application);
+    let _readable = measuring.observe_pool(pool).unwrap();
+    measuring.pool_gauges().record();
+    assert_eq!(metrics.units().len(), 9);
 }
 
 #[test]
@@ -923,6 +962,57 @@ fn an_acquisition_that_names_no_route_is_timed_under_an_unknown_one() {
         labels("default", "unknown", "application")
     );
     assert_eq!(metrics.values(&waited).len(), 1);
+}
+
+#[test]
+fn a_failed_acquisition_is_timed_under_its_reason_whose_key_is_built_once() {
+    let reasons = [
+        AcquisitionReason::Timeout,
+        AcquisitionReason::QueueRejected,
+        AcquisitionReason::Closed,
+        AcquisitionReason::Unavailable,
+        AcquisitionReason::PreparationFailed,
+        AcquisitionReason::AuthorizationFailed,
+        AcquisitionReason::AuthenticationRefused,
+        AcquisitionReason::CredentialsRefused,
+    ];
+    let refusals = || {
+        let refused = |reason| PortError::Acquisition(AcquisitionError::new(reason, None));
+        ScriptedPort::answering(reasons.map(|reason| Answer::Failure(refused(reason))))
+    };
+    let metrics = measured(&refusals(), async |runtime| {
+        for _ in reasons {
+            read_orders(runtime).await.unwrap_err();
+        }
+    });
+    for reason in reasons {
+        let waited = format!(
+            "parallax.connection_pool.wait_time\
+            {{{},parallax.outcome=failed,parallax.acquisition_reason={}}}",
+            labels("default", "writer", "application"),
+            reason.name()
+        );
+        assert_eq!(metrics.values(&waited).len(), 1, "{waited}");
+    }
+
+    let built = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&built);
+    let watched = Watched {
+        telemetry: Telemetry::builder().spans(false).logs(false).build(),
+        seen: Arc::new(
+            move |event: &ExecutionEvent<'_>, allocated: AllocationInfo| {
+                if matches!(event, ExecutionEvent::AcquisitionFinished(_)) {
+                    noted.lock().unwrap().push(allocated.count_total > 0);
+                }
+            },
+        ),
+    };
+    let twice = [(); 2].map(|()| Answer::Failure(unavailable()));
+    let runtime = runtime(&ScriptedPort::answering(twice), vec![Box::new(watched)]);
+    for _ in 0..2 {
+        run(read_orders(&runtime)).unwrap_err();
+    }
+    assert_eq!(*built.lock().unwrap(), [true, false]);
 }
 
 #[test]

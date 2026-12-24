@@ -5,9 +5,9 @@ use metrics::{
     describe_counter, describe_gauge, describe_histogram, histogram, labels, with_recorder,
 };
 use parallax::{
-    AcquisitionFinished, AcquisitionOutcome, DatabaseCallKind, ExecutionEvent, PoolMeasurements,
-    PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadPurpose, ReleaseFinished,
-    Route,
+    AcquisitionFinished, AcquisitionOutcome, AcquisitionReason, DatabaseCallKind, ExecutionEvent,
+    PoolMeasurements, PoolMetricsSource, PoolObservation, PoolPurpose, PoolSample, ReadPurpose,
+    ReleaseFinished, Route,
 };
 
 use crate::invocation::{FinishedCall, call_outcome};
@@ -106,6 +106,23 @@ impl PoolKey {
 /// How many routes a pool may be of, not knowing it included.
 const POOL_ROUTES: usize = 3;
 
+/// How many positions [`failure_position`] answers.
+const FAILURE_REASONS: usize = 8;
+
+/// The position of `reason` among all an acquisition may fail for.
+const fn failure_position(reason: AcquisitionReason) -> usize {
+    match reason {
+        AcquisitionReason::Timeout => 0,
+        AcquisitionReason::QueueRejected => 1,
+        AcquisitionReason::Closed => 2,
+        AcquisitionReason::Unavailable => 3,
+        AcquisitionReason::PreparationFailed => 4,
+        AcquisitionReason::AuthorizationFailed => 5,
+        AcquisitionReason::AuthenticationRefused => 6,
+        AcquisitionReason::CredentialsRefused => 7,
+    }
+}
+
 /// The keys of one pool's metrics. A key is kept and no handle, which would stay
 /// with the recorder installed as it was made.
 #[derive(Debug)]
@@ -114,6 +131,8 @@ struct PoolMetrics {
     gauges: [Key; POOL_GAUGES.len()],
     use_time: Key,
     acquired: Key,
+    /// By [`failure_position`], each made as an acquisition first fails for it.
+    failed: [OnceLock<Key>; FAILURE_REASONS],
     /// What every metric of the pool is labelled with.
     labels: LabelSet,
 }
@@ -132,6 +151,7 @@ impl PoolMetrics {
                 WAIT_TIME,
                 labels!(&labels, "parallax.outcome" => "acquired"),
             ),
+            failed: [const { OnceLock::new() }; FAILURE_REASONS],
             labels,
         }
     }
@@ -140,13 +160,19 @@ impl PoolMetrics {
     fn wait_time(&self, outcome: AcquisitionOutcome<'_>) -> Histogram {
         match outcome {
             AcquisitionOutcome::Acquired(_) => histogram_of(&self.acquired),
-            AcquisitionOutcome::Failed(failure) => histogram!(
-                WAIT_TIME,
+            AcquisitionOutcome::Failed(failure) => histogram_of(self.failed(failure.reason())),
+        }
+    }
+
+    fn failed(&self, reason: AcquisitionReason) -> &Key {
+        self.failed[failure_position(reason)].get_or_init(|| {
+            let labels = labels!(
                 &self.labels,
                 "parallax.outcome" => "failed",
-                "parallax.acquisition_reason" => failure.reason().name()
-            ),
-        }
+                "parallax.acquisition_reason" => reason.name()
+            );
+            Key::from_parts(WAIT_TIME, labels)
+        })
     }
 }
 
@@ -252,7 +278,6 @@ impl Measurements {
 
     /// Sets the gauges of every pool still observed.
     pub(crate) fn record_pools(&self) {
-        self.describe();
         let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
         sources
             .iter()
@@ -263,6 +288,7 @@ impl Measurements {
     /// Sets each gauge of the pool `source` reads, where it can be read.
     fn set_gauges(&self, source: &dyn PoolMetricsSource) {
         if let PoolSample::Available { measurements, .. } = source.sample() {
+            self.describe();
             let pool = self.pool(PoolKey::of(source));
             for (key, gauge) in pool.gauges.iter().zip(POOL_GAUGES) {
                 let connections = (gauge.reads)(&measurements);
