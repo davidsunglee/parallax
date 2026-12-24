@@ -20,6 +20,7 @@ checker that carried its own copy of the recipe list would be one.
 from __future__ import annotations
 
 import itertools
+import posixpath
 import re
 import shlex
 import sys
@@ -664,35 +665,38 @@ def _check_build_directories(repository: _Repository, scope: str) -> Iterator[Di
     """§7's build directory of its own, where the runner's toolchain has one to
     share: no two of a scope's class commands and variants may name the same."""
     config = repository.runners.get(scope)
-    if config is None or (variable := config.profile.build_directory) is None:
+    if config is None or (placed := config.profile.build_directory) is None:
         return
-    owners: dict[str | None, str] = {
-        _build_directory(repository, recipe, variable): recipe.name
+    owners = {
+        _build_directory(repository, recipe, placed): f"the {placed.variable} of `{recipe.name}`"
         for recipe in repository.public
         if recipe.scope == scope and _is_scheduling_test(recipe)
     }
+    owners[placed.default] = "the default one"
     for recipe in repository.scope_variants(scope):
-        directory = _build_directory(repository, recipe, variable)
-        if directory is None or directory in owners:
-            owner = f"the {variable} of `{owners[directory]}`" if directory else "the default one"
+        directory = _build_directory(repository, recipe, placed)
+        if directory in owners:
             yield Diagnostic(
                 "shared-build-directory",
-                f"`{recipe.name}` builds into {owner}; a variant has a build directory of its "
-                f"own, since each build would otherwise replace the other's",
+                f"`{recipe.name}` builds into {owners[directory]}; a variant has a build "
+                f"directory of its own, since each build would otherwise replace the other's",
             )
-        owners.setdefault(directory, recipe.name)
+        owners.setdefault(directory, f"the {placed.variable} of `{recipe.name}`")
 
 
-def _build_directory(repository: _Repository, recipe: Recipe, variable: str) -> str | None:
-    """The directory *recipe*'s test invocation assigns to *variable*, relative to
-    the module it runs in."""
+def _build_directory(
+    repository: _Repository, recipe: Recipe, placed: runner_config.BuildDirectory
+) -> str:
+    """The directory *recipe*'s test invocation builds into, relative to the module
+    it runs in, in one spelling whichever the recipe uses."""
+    assignment = f"{placed.variable}="
     assigned = [
-        token.removeprefix(f"{variable}=").removeprefix("$(pwd)/")
+        token.removeprefix(assignment).removeprefix("$(pwd)/")
         for tokens in _test_invocations(repository, recipe)
         for token in tokens
-        if token.startswith(f"{variable}=")
+        if token.startswith(assignment)
     ]
-    return assigned[0] if assigned else None
+    return posixpath.normpath(assigned[0] if assigned else placed.default)
 
 
 def _check_composed(
