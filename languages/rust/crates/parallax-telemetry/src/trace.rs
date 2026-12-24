@@ -241,10 +241,11 @@ impl RootTrace {
             return;
         };
         invocation.count_rows(finished);
+        let span = &invocation.activity.span.0;
         let failure = ending.failure.filter(|_| finished.is_first_shortfall);
-        if failure.is_some() || finished.ended.is_some() || self.has_records(event, &ending) {
+        let has_fields = !span.is_disabled() && (failure.is_some() || finished.ended.is_some());
+        if has_fields || self.has_records(event, &ending) {
             self.on_its_subscriber(|| {
-                let span = &invocation.activity.span.0;
                 if let Some(failure) = &failure {
                     spans::record_failure(span, failure, self.settings.disclosure);
                 }
@@ -262,10 +263,13 @@ impl RootTrace {
             self.finish_untraced(event, &ending);
             return;
         };
-        self.on_its_subscriber(|| {
-            spans::record_ending(&activity.span.0, event, &ending, self.settings.disclosure);
-            self.write_records(event, &ending, activity.context());
-        });
+        let span = &activity.span.0;
+        if !span.is_disabled() || self.has_records(event, &ending) {
+            self.on_its_subscriber(|| {
+                spans::record_ending(span, event, &ending, self.settings.disclosure);
+                self.write_records(event, &ending, activity.context());
+            });
+        }
     }
 
     /// Writes what the log says of an activity without a span. Most end with

@@ -210,6 +210,40 @@ fn an_invocation_names_the_call_that_failed_only_where_the_failure_is_that_call_
     assert_eq!(fields(&pipeline, told), [Some("failed"), None, error]);
 }
 
+#[test]
+fn a_call_that_failed_is_logged_under_its_parent_where_its_invocation_s_span_is_refused() {
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, second_failed()]);
+    let capture = TraceCapture::default();
+    let _installed = capture.install_refusing(INVOCATION);
+    traced_here(Telemetry::new(), &port, async |runtime| {
+        writing(runtime, 3, 0).await.unwrap_err();
+    });
+    assert!(capture.spans_named(INVOCATION).is_empty());
+    let failed = "database call failed".to_owned();
+    assert_eq!(
+        capture.written()[0],
+        (Level::DEBUG, "parallax.flush", failed)
+    );
+}
+
+#[test]
+fn an_activity_whose_span_is_refused_says_nothing_where_it_succeeds() {
+    let port = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, all_affected(3)]);
+    let capture = TraceCapture::default();
+    let _installed = capture.install_refusing("parallax.flush");
+    traced_here(Telemetry::new(), &port, async |runtime| {
+        writing(runtime, 3, 0).await.unwrap();
+    });
+    assert!(capture.spans_named("parallax.flush").is_empty());
+    let invocation = capture.span(INVOCATION);
+    assert_eq!(invocation.fields["parallax.outcome"], "completed");
+    let summary = "transaction committed".to_owned();
+    assert_eq!(
+        capture.written(),
+        [(Level::INFO, "parallax.transaction_invocation", summary)]
+    );
+}
+
 /// The invocation that fetches both `lists` of one order, holding one row and two.
 fn fetching(telemetry: Telemetry, lists: [&'static str; 2]) -> CapturedSpan {
     let port = ScriptedPort::answering([
