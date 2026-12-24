@@ -201,7 +201,6 @@ fn record_selection(span: &Span, selection: Option<RouteSelection>) {
     span.record("parallax.fallback", fallback.map(FallbackReason::name));
 }
 
-/// Records `failure` on `span`, whose activity or invocation it ended.
 pub(crate) fn record_failure(span: &Span, failure: &EndingFailure<'_>, disclosure: Disclosure) {
     let diagnostic = failure.diagnostic;
     span.record("otel.status_code", "ERROR");

@@ -52,7 +52,6 @@ const POOL_GAUGES: [PoolGauge; 5] = [
     },
 ];
 
-/// What each metric says of itself as it is registered.
 static METADATA: Metadata<'static> =
     Metadata::new(module_path!(), Level::INFO, Some(module_path!()));
 
@@ -106,7 +105,6 @@ impl PoolKey {
 /// How many routes a pool may be of, not knowing it included.
 const POOL_ROUTES: usize = 3;
 
-/// What a label states that takes one of a fixed set of values.
 trait LabelValue: Copy + 'static {
     const ALL: &'static [Self];
 
@@ -146,7 +144,6 @@ label_values!(
     CredentialsRefused
 );
 
-/// A `T` for each value of the label `V`.
 #[derive(Debug)]
 struct PerValue<V, T> {
     /// In the order of [`LabelValue::ALL`].
@@ -190,7 +187,6 @@ impl CallMetrics {
     }
 }
 
-/// The keys of one pool's metrics.
 #[derive(Debug)]
 struct PoolMetrics {
     /// In the order of [`POOL_GAUGES`].

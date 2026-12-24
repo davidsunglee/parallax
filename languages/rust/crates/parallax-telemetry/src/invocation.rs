@@ -12,7 +12,6 @@ pub(crate) struct OpenInvocation {
     pub(crate) kind: DatabaseCallKind,
     started: u64,
     finished: u64,
-    /// How many of those that finished did as failed.
     #[cfg(feature = "tracing")]
     failed: u64,
     /// How the first call ended that did not complete, and where it stands among
@@ -26,7 +25,6 @@ pub(crate) struct OpenInvocation {
 pub(crate) struct FinishedCall<'e> {
     pub(crate) call: &'e DatabaseCallFinished<'e>,
     pub(crate) outcome: CallOutcome,
-    /// Whether it is the first of its invocation that did not complete.
     #[cfg(feature = "tracing")]
     pub(crate) is_first_shortfall: bool,
     /// How the invocation ended, if this is the last of its calls.
@@ -125,7 +123,6 @@ impl CallOutcome {
         }
     }
 
-    /// The outcome as every signal names it.
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Completed => "completed",

@@ -82,8 +82,6 @@ fn all_affected(count: usize) -> Answer {
     Answer::OrderedWrites(OrderedWriteResult::Complete(outcomes))
 }
 
-/// A first statement that ran, a second that failed and a third that did not run
-/// for it.
 fn second_failed() -> Answer {
     Answer::OrderedWrites(OrderedWriteResult::Complete(vec![
         StatementOutcome::Affected(1),
@@ -92,8 +90,6 @@ fn second_failed() -> Answer {
     ]))
 }
 
-/// A first statement that ran, then a lost connection that left `unconfirmed` in
-/// doubt and `unsent` never sent.
 fn interrupted(unconfirmed: usize, unsent: usize) -> Answer {
     Answer::OrderedWrites(OrderedWriteResult::Interrupted {
         confirmed: vec![StatementOutcome::Affected(1)],
