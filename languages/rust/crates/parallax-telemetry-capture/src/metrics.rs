@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -16,6 +16,7 @@ pub struct MetricsCapture(Arc<Mutex<Captured>>);
 #[derive(Debug, Default)]
 struct Captured {
     units: BTreeMap<String, Option<Unit>>,
+    registered: BTreeSet<String>,
     values: BTreeMap<String, Vec<f64>>,
 }
 
@@ -34,6 +35,13 @@ impl MetricsCapture {
     #[must_use]
     pub fn units(&self) -> BTreeMap<String, Option<Unit>> {
         self.captured().units.clone()
+    }
+
+    /// Each metric a handle was asked for, whether or not anything was recorded
+    /// of it, in order of name.
+    #[must_use]
+    pub fn registered(&self) -> BTreeSet<String> {
+        self.captured().registered.clone()
     }
 
     /// Each metric something was recorded of, in order of name.
@@ -59,6 +67,7 @@ impl MetricsCapture {
         if !labels.is_empty() {
             let _ = write!(name, "{{{}}}", labels.join(","));
         }
+        self.captured().registered.insert(name.clone());
         Arc::new(Metric {
             name,
             capture: self.clone(),

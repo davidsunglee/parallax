@@ -53,6 +53,7 @@ tokio-postgres = { version = "0.7.19", default-features = false, features = ["ru
 tokio-postgres-rustls = { version = "0.14.0", default-features = false }
 toml = "1.2.3"
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-core = { version = "0.1.37", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
 trybuild = "1.0.126"
 uuid = { version = "1.29.3", default-features = false }

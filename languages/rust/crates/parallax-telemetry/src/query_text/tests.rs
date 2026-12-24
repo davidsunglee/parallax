@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::{CUT, LIMIT, QueryText};
+use super::QueryText;
+
+const LIMIT: usize = 4 * 1024;
 
 fn joined(statements: &[&str]) -> String {
     let statements: Vec<Arc<str>> = statements.iter().map(|sql| Arc::from(*sql)).collect();
@@ -29,16 +31,13 @@ fn statements_that_differ_are_cut_off_at_the_limit() {
     let whole = format!("{first}; {second}");
     assert_eq!(whole.len(), LIMIT);
     assert_eq!(joined(&[&first, &second]), whole);
-    assert_eq!(
-        joined(&[&first, &second, "z", "w"]),
-        format!("{whole}{CUT}")
-    );
+    assert_eq!(joined(&[&first, &second, "z", "w"]), format!("{whole} ..."));
     let long = "x".repeat(LIMIT + 1);
-    assert_eq!(joined(&[&long, "z"]), format!("{}{CUT}", &long[1..]));
+    assert_eq!(joined(&[&long, "z"]), format!("{} ...", &long[1..]));
 }
 
 #[test]
 fn a_character_the_limit_falls_in_is_left_out() {
     let first = "x".repeat(LIMIT - 3);
-    assert_eq!(joined(&[&first, "\u{e9}t"]), format!("{first}; {CUT}"));
+    assert_eq!(joined(&[&first, "\u{e9}t"]), format!("{first};  ..."));
 }
