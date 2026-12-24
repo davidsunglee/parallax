@@ -316,6 +316,9 @@ activity but a Database Call:
   [one failure that is no single call's](../../../core/spec/m-execution-lifecycle.md#calls-one-port-invocation-carries).
   Neither does a call that failed alone, nor an invocation whose first call that did not
   complete is unconfirmed or was not executed.
+- `db.query.text`, `parallax.target`, `db.operation.batch.size` and the row counts are
+  recorded as the last call finishes, so the span of an invocation still open has none of
+  them.
 
 An invocation of two or more statements follows OpenTelemetry's convention for a batch.
 `db.operation.batch.size` is how many there are, and is absent for one. `db.query.text` is

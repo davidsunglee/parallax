@@ -8,7 +8,8 @@ the database is asked and finish after it answers, with one duration between the
 
 A trace is read for where the time went, and the invocation is what takes the time. Its
 span is kept with the activity it runs under, beside a count of the calls still to
-finish, so what it holds does not grow with the number of statements.
+finish and, where statements are shown, the text of those that differ, cut off at 4 KiB.
+What it holds is bounded whatever the number of statements.
 [Core](../../../../core/spec/m-execution-lifecycle.md) bounds live memory the same way.
 What a statement alone had is summed, or told of the first call that did not complete.
 A failed call still has a log record of its own.
