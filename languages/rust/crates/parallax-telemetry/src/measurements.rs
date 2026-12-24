@@ -1,8 +1,9 @@
+use std::marker::PhantomData;
 use std::sync::{Arc, Once, OnceLock, PoisonError, RwLock, Weak};
 
 use metrics::{
-    Gauge, Histogram, Key, Level, Metadata, SharedString, Unit, counter, describe_counter,
-    describe_gauge, describe_histogram, histogram, labels, with_recorder,
+    Counter, Gauge, Histogram, Key, Level, Metadata, SharedString, Unit, describe_counter,
+    describe_gauge, describe_histogram, labels, with_recorder,
 };
 use parallax::{
     AcquisitionFinished, AcquisitionOutcome, AcquisitionReason, DatabaseCallKind, ExecutionEvent,
@@ -10,7 +11,7 @@ use parallax::{
     ReleaseFinished, Route,
 };
 
-use crate::invocation::FinishedCall;
+use crate::invocation::{CallOutcome, FinishedCall};
 
 const DATABASE_CALLS: &str = "parallax.database_calls";
 const INVOCATION_DURATION: &str = "parallax.database_invocation.duration";
@@ -51,8 +52,7 @@ const POOL_GAUGES: [PoolGauge; 5] = [
     },
 ];
 
-/// What a metric registered by its key says of itself, as the macros of
-/// `metrics` say it of the others.
+/// What each metric says of itself as it is registered.
 static METADATA: Metadata<'static> =
     Metadata::new(module_path!(), Level::INFO, Some(module_path!()));
 
@@ -106,42 +106,98 @@ impl PoolKey {
 /// How many routes a pool may be of, not knowing it included.
 const POOL_ROUTES: usize = 3;
 
-/// Every reason an acquisition may fail for, by [`failure_position`].
-const FAILURE_REASONS: [AcquisitionReason; 8] = [
-    AcquisitionReason::Timeout,
-    AcquisitionReason::QueueRejected,
-    AcquisitionReason::Closed,
-    AcquisitionReason::Unavailable,
-    AcquisitionReason::PreparationFailed,
-    AcquisitionReason::AuthorizationFailed,
-    AcquisitionReason::AuthenticationRefused,
-    AcquisitionReason::CredentialsRefused,
-];
+/// What a label states that takes one of a fixed set of values.
+trait LabelValue: Copy + 'static {
+    const ALL: &'static [Self];
 
-/// The position of `reason` in [`FAILURE_REASONS`].
-const fn failure_position(reason: AcquisitionReason) -> usize {
-    match reason {
-        AcquisitionReason::Timeout => 0,
-        AcquisitionReason::QueueRejected => 1,
-        AcquisitionReason::Closed => 2,
-        AcquisitionReason::Unavailable => 3,
-        AcquisitionReason::PreparationFailed => 4,
-        AcquisitionReason::AuthorizationFailed => 5,
-        AcquisitionReason::AuthenticationRefused => 6,
-        AcquisitionReason::CredentialsRefused => 7,
+    /// Where the value stands in [`Self::ALL`].
+    fn position(self) -> usize;
+}
+
+/// Makes `$label` a [`LabelValue`] of the `$value`s, which are all it has: one
+/// left out does not compile.
+macro_rules! label_values {
+    ($label:ident: $($value:ident),+) => {
+        impl LabelValue for $label {
+            const ALL: &'static [Self] = &[$(Self::$value),+];
+
+            fn position(self) -> usize {
+                enum Position {
+                    $($value),+
+                }
+                match self {
+                    $(Self::$value => Position::$value as usize),+
+                }
+            }
+        }
+    };
+}
+
+label_values!(DatabaseCallKind: Read, Write);
+label_values!(CallOutcome: Completed, Failed, NotExecuted, Unconfirmed);
+label_values!(
+    AcquisitionReason: Timeout,
+    QueueRejected,
+    Closed,
+    Unavailable,
+    PreparationFailed,
+    AuthorizationFailed,
+    AuthenticationRefused,
+    CredentialsRefused
+);
+
+/// A `T` for each value of the label `V`.
+#[derive(Debug)]
+struct PerValue<V, T> {
+    /// In the order of [`LabelValue::ALL`].
+    held: Box<[T]>,
+    label: PhantomData<V>,
+}
+
+impl<V: LabelValue, T> PerValue<V, T> {
+    fn of(held_for: impl Fn(V) -> T) -> Self {
+        Self {
+            held: V::ALL.iter().copied().map(held_for).collect(),
+            label: PhantomData,
+        }
+    }
+
+    fn at(&self, value: V) -> &T {
+        &self.held[value.position()]
     }
 }
 
-/// The keys of one pool's metrics. A key is kept and no handle, which would stay
+/// The keys of what is measured of one Database's calls of one kind that ended
+/// one way, and of its invocations. A key is kept and no handle, which would stay
 /// with the recorder installed as it was made.
+#[derive(Debug)]
+struct CallMetrics {
+    calls: Key,
+    invocation_duration: Key,
+}
+
+impl CallMetrics {
+    fn of(database: &SharedString, kind: DatabaseCallKind, outcome: CallOutcome) -> Self {
+        let labels = labels!(
+            "parallax.database" => database.clone(),
+            "parallax.call_kind" => kind.name(),
+            "parallax.outcome" => outcome.name()
+        );
+        Self {
+            calls: Key::from_parts(DATABASE_CALLS, &labels),
+            invocation_duration: Key::from_parts(INVOCATION_DURATION, &labels),
+        }
+    }
+}
+
+/// The keys of one pool's metrics.
 #[derive(Debug)]
 struct PoolMetrics {
     /// In the order of [`POOL_GAUGES`].
     gauges: [Key; POOL_GAUGES.len()],
     use_time: Key,
     acquired: Key,
-    /// In the order of [`FAILURE_REASONS`].
-    failed: [Key; FAILURE_REASONS.len()],
+    failed: PerValue<AcquisitionReason, Key>,
 }
 
 impl PoolMetrics {
@@ -158,7 +214,7 @@ impl PoolMetrics {
                 WAIT_TIME,
                 labels!(&labels, "parallax.outcome" => "acquired"),
             ),
-            failed: FAILURE_REASONS.map(|reason| {
+            failed: PerValue::of(|reason: AcquisitionReason| {
                 let labels = labels!(
                     &labels,
                     "parallax.outcome" => "failed",
@@ -173,9 +229,13 @@ impl PoolMetrics {
     fn wait_time(&self, outcome: AcquisitionOutcome<'_>) -> Histogram {
         histogram_of(match outcome {
             AcquisitionOutcome::Acquired(_) => &self.acquired,
-            AcquisitionOutcome::Failed(failure) => &self.failed[failure_position(failure.reason())],
+            AcquisitionOutcome::Failed(failure) => self.failed.at(failure.reason()),
         })
     }
+}
+
+fn counter_of(key: &Key) -> Counter {
+    with_recorder(|recorder| recorder.register_counter(key, &METADATA))
 }
 
 fn histogram_of(key: &Key) -> Histogram {
@@ -191,6 +251,7 @@ fn gauge_of(key: &Key) -> Gauge {
 #[derive(Debug)]
 pub(crate) struct Measurements {
     database: SharedString,
+    calls: PerValue<DatabaseCallKind, PerValue<CallOutcome, CallMetrics>>,
     /// By [`PoolKey::position`], each made as its pool is first observed.
     pools: [OnceLock<PoolMetrics>; 2 * POOL_ROUTES],
     sources: RwLock<Vec<Weak<dyn PoolMetricsSource>>>,
@@ -199,8 +260,12 @@ pub(crate) struct Measurements {
 
 impl Measurements {
     pub(crate) fn of(database: Arc<str>) -> Self {
+        let database = SharedString::from(database);
         Self {
-            database: SharedString::from(database),
+            calls: PerValue::of(|kind| {
+                PerValue::of(|outcome| CallMetrics::of(&database, kind, outcome))
+            }),
+            database,
             pools: [const { OnceLock::new() }; 2 * POOL_ROUTES],
             sources: RwLock::default(),
             described: Once::new(),
@@ -259,22 +324,11 @@ impl Measurements {
 
     /// Counts a Database Call, and times its invocation where it is the last one.
     pub(crate) fn call_finished(&self, kind: DatabaseCallKind, finished: &FinishedCall<'_>) {
-        let kind = kind.name();
-        counter!(
-            DATABASE_CALLS,
-            "parallax.database" => self.database.clone(),
-            "parallax.call_kind" => kind,
-            "parallax.outcome" => finished.outcome.name()
-        )
-        .increment(1);
+        let of_kind = self.calls.at(kind);
+        counter_of(&of_kind.at(finished.outcome).calls).increment(1);
         if let Some(invocation) = finished.ended {
-            histogram!(
-                INVOCATION_DURATION,
-                "parallax.database" => self.database.clone(),
-                "parallax.call_kind" => kind,
-                "parallax.outcome" => invocation.outcome.name()
-            )
-            .record(finished.call.duration());
+            histogram_of(&of_kind.at(invocation.outcome).invocation_duration)
+                .record(finished.call.duration());
         }
     }
 
