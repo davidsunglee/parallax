@@ -4,7 +4,7 @@ use parallax::{
     StreamBatchOutcome, StreamOutcome, TransactionAttemptOutcome, TransactionInvocationOutcome,
 };
 
-use crate::invocation::CallOutcome;
+use crate::invocation::FinishedCall;
 
 /// How an activity ended, as its span and its log record both tell it.
 #[derive(Clone, Copy)]
@@ -27,10 +27,9 @@ pub(crate) struct EndingFailure<'e> {
 }
 
 impl<'e> Ending<'e> {
-    /// The ending `event` reports, which is a Finished one.
+    /// The ending `event` reports, which is a Finished one and no Database Call's.
     pub(crate) fn of(event: &ExecutionEvent<'e>) -> Self {
         match event {
-            ExecutionEvent::DatabaseCallFinished(call) => Self::of_call(call.outcome()),
             ExecutionEvent::TransactionAttemptFinished(attempt) => {
                 Self::of_attempt(attempt.outcome())
             }
@@ -55,8 +54,8 @@ impl<'e> Ending<'e> {
         }
     }
 
-    fn of_call(outcome: DatabaseCallOutcome<'e>) -> Self {
-        let failure = match outcome {
+    pub(crate) fn of_call(finished: &FinishedCall<'e>) -> Self {
+        let failure = match finished.call.outcome() {
             DatabaseCallOutcome::Failed(database) | DatabaseCallOutcome::Unconfirmed(database) => {
                 Some(EndingFailure {
                     database: Some(database),
@@ -66,7 +65,7 @@ impl<'e> Ending<'e> {
             _ => None,
         };
         Self {
-            outcome: CallOutcome::of(outcome).name(),
+            outcome: finished.outcome.name(),
             failure,
         }
     }

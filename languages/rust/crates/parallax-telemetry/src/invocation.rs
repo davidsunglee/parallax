@@ -25,7 +25,6 @@ pub(crate) struct OpenInvocation {
 /// What an invocation makes of a Database Call that finished.
 pub(crate) struct FinishedCall<'e> {
     pub(crate) call: &'e DatabaseCallFinished<'e>,
-    #[cfg(feature = "metrics")]
     pub(crate) outcome: CallOutcome,
     /// Whether it is the first of its invocation that did not complete.
     #[cfg(feature = "tracing")]
@@ -80,7 +79,6 @@ impl OpenInvocation {
         }
         FinishedCall {
             call,
-            #[cfg(feature = "metrics")]
             outcome,
             #[cfg(feature = "tracing")]
             is_first_shortfall,

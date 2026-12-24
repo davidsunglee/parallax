@@ -235,7 +235,7 @@ impl RootTrace {
         invocation: Option<&mut InvocationTrace>,
     ) {
         self.totals.count_call(finished);
-        let ending = Ending::of(event);
+        let ending = Ending::of_call(finished);
         let Some(invocation) = invocation else {
             self.finish_untraced(event, &ending);
             return;
