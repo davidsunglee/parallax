@@ -1,8 +1,8 @@
 use std::sync::{Arc, Once, OnceLock, PoisonError, RwLock, Weak};
 
 use metrics::{
-    Gauge, Histogram, Key, LabelSet, Level, Metadata, SharedString, Unit, counter,
-    describe_counter, describe_gauge, describe_histogram, histogram, labels, with_recorder,
+    Gauge, Histogram, Key, Level, Metadata, SharedString, Unit, counter, describe_counter,
+    describe_gauge, describe_histogram, histogram, labels, with_recorder,
 };
 use parallax::{
     AcquisitionFinished, AcquisitionOutcome, AcquisitionReason, DatabaseCallKind, ExecutionEvent,
@@ -106,10 +106,19 @@ impl PoolKey {
 /// How many routes a pool may be of, not knowing it included.
 const POOL_ROUTES: usize = 3;
 
-/// How many positions [`failure_position`] answers.
-const FAILURE_REASONS: usize = 8;
+/// Every reason an acquisition may fail for, by [`failure_position`].
+const FAILURE_REASONS: [AcquisitionReason; 8] = [
+    AcquisitionReason::Timeout,
+    AcquisitionReason::QueueRejected,
+    AcquisitionReason::Closed,
+    AcquisitionReason::Unavailable,
+    AcquisitionReason::PreparationFailed,
+    AcquisitionReason::AuthorizationFailed,
+    AcquisitionReason::AuthenticationRefused,
+    AcquisitionReason::CredentialsRefused,
+];
 
-/// The position of `reason` among all an acquisition may fail for.
+/// The position of `reason` in [`FAILURE_REASONS`].
 const fn failure_position(reason: AcquisitionReason) -> usize {
     match reason {
         AcquisitionReason::Timeout => 0,
@@ -131,10 +140,8 @@ struct PoolMetrics {
     gauges: [Key; POOL_GAUGES.len()],
     use_time: Key,
     acquired: Key,
-    /// By [`failure_position`], each made as an acquisition first fails for it.
-    failed: [OnceLock<Key>; FAILURE_REASONS],
-    /// What every metric of the pool is labelled with.
-    labels: LabelSet,
+    /// In the order of [`FAILURE_REASONS`].
+    failed: [Key; FAILURE_REASONS.len()],
 }
 
 impl PoolMetrics {
@@ -151,27 +158,22 @@ impl PoolMetrics {
                 WAIT_TIME,
                 labels!(&labels, "parallax.outcome" => "acquired"),
             ),
-            failed: [const { OnceLock::new() }; FAILURE_REASONS],
-            labels,
+            failed: FAILURE_REASONS.map(|reason| {
+                let labels = labels!(
+                    &labels,
+                    "parallax.outcome" => "failed",
+                    "parallax.acquisition_reason" => reason.name()
+                );
+                Key::from_parts(WAIT_TIME, labels)
+            }),
         }
     }
 
     /// How long an acquisition took that ended in `outcome`.
     fn wait_time(&self, outcome: AcquisitionOutcome<'_>) -> Histogram {
-        match outcome {
-            AcquisitionOutcome::Acquired(_) => histogram_of(&self.acquired),
-            AcquisitionOutcome::Failed(failure) => histogram_of(self.failed(failure.reason())),
-        }
-    }
-
-    fn failed(&self, reason: AcquisitionReason) -> &Key {
-        self.failed[failure_position(reason)].get_or_init(|| {
-            let labels = labels!(
-                &self.labels,
-                "parallax.outcome" => "failed",
-                "parallax.acquisition_reason" => reason.name()
-            );
-            Key::from_parts(WAIT_TIME, labels)
+        histogram_of(match outcome {
+            AcquisitionOutcome::Acquired(_) => &self.acquired,
+            AcquisitionOutcome::Failed(failure) => &self.failed[failure_position(failure.reason())],
         })
     }
 }

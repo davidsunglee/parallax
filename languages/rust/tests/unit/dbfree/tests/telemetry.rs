@@ -595,6 +595,8 @@ fn a_wide_invocation_holds_no_more_than_a_narrow_one() {
     }
 
     let held = [2, 64].map(|width| {
+        let asked = Arc::new(Asked::default());
+        let _installed = set_default(Counting(Arc::clone(&asked)));
         let held = Arc::new(Mutex::new((0, 0)));
         let holding = Arc::clone(&held);
         let telemetry = Telemetry::builder().statement_text(false).build();
@@ -605,6 +607,7 @@ fn a_wide_invocation_holds_no_more_than_a_narrow_one() {
         });
         let (left, most) = *held.lock().unwrap();
         assert_eq!(left, 0, "{width}");
+        assert_eq!(asked.invocations.load(Ordering::Relaxed), 1, "{width}");
         most
     });
     assert_eq!(held[0], held[1]);
@@ -653,6 +656,8 @@ struct Asked {
     counting: AtomicBool,
     spans: AtomicU64,
     events: AtomicU64,
+    /// How many invocations' spans it was given, `counting` or not.
+    invocations: AtomicU64,
     /// The span that is current, once there is one.
     current: OnceLock<&'static Metadata<'static>>,
 }
@@ -678,6 +683,9 @@ impl Subscriber for Counting {
     fn new_span(&self, opened: &Attributes<'_>) -> Id {
         self.0.current.get_or_init(|| opened.metadata());
         self.0.count(&self.0.spans);
+        if opened.metadata().name() == INVOCATION {
+            self.0.invocations.fetch_add(1, Ordering::Relaxed);
+        }
         Id::from_u64(1)
     }
 
@@ -968,7 +976,7 @@ fn an_acquisition_that_names_no_route_is_timed_under_an_unknown_one() {
 }
 
 #[test]
-fn a_failed_acquisition_is_timed_under_its_reason_whose_key_is_built_once() {
+fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has() {
     let reasons = [
         AcquisitionReason::Timeout,
         AcquisitionReason::QueueRejected,
@@ -998,10 +1006,13 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_is_built_once() {
         assert_eq!(metrics.values(&waited).len(), 1, "{waited}");
     }
 
+    let telemetry = Telemetry::builder().spans(false).logs(false).build();
+    let pool = counting_pool(Route::Writer, PoolPurpose::Application);
+    let _observed = telemetry.observe_pool(pool).unwrap();
     let built = Arc::new(Mutex::new(Vec::new()));
     let noted = Arc::clone(&built);
     let watched = Watched {
-        telemetry: Telemetry::builder().spans(false).logs(false).build(),
+        telemetry,
         seen: Arc::new(
             move |event: &ExecutionEvent<'_>, allocated: AllocationInfo| {
                 if matches!(event, ExecutionEvent::AcquisitionFinished(_)) {
@@ -1010,12 +1021,11 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_is_built_once() {
             },
         ),
     };
-    let twice = [(); 2].map(|()| Answer::Failure(unavailable()));
-    let runtime = runtime(&ScriptedPort::answering(twice), vec![Box::new(watched)]);
-    for _ in 0..2 {
+    let runtime = runtime(&refusals(), vec![Box::new(watched)]);
+    for _ in reasons {
         run(read_orders(&runtime)).unwrap_err();
     }
-    assert_eq!(*built.lock().unwrap(), [true, false]);
+    assert_eq!(*built.lock().unwrap(), [false; 8]);
 }
 
 #[test]
