@@ -36,9 +36,10 @@ const UNOBSERVED_RETRIED_ALLOCATIONS: u64 = 506;
 /// nothing: its root, that root's handlers and its open activities. It locks one mutex too.
 const OBSERVING_ALLOCATIONS: u64 = 3;
 
-/// What `Telemetry` allocates for a root it only logs, beside what observing one
-/// takes: its handler, and the entries of the activities that are open.
-const LOGGING_ALLOCATIONS: u64 = 2;
+/// What `Telemetry` allocates for a root it only logs, or only measures, beside
+/// what observing one takes: its handler, and the entries of the activities that
+/// are open.
+const TELEMETRY_ALLOCATIONS: u64 = 2;
 
 /// The mutexes a writable attempt makes and locks: over its unit of work, and
 /// over what doomed it.
@@ -573,18 +574,22 @@ fn amended_twice(width: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [All
 }
 
 #[test]
-fn logging_a_transaction_allocates_the_same_however_many_statements_it_writes() {
-    let logging = || Telemetry::builder().spans(false).metrics(false).build();
+fn logging_or_measuring_a_transaction_allocates_the_same_however_many_statements_it_writes() {
+    let signals = || Telemetry::builder().spans(false);
+    let logging = || signals().metrics(false).build();
+    let measuring = || signals().logs(false).build();
     for width in [2, 64] {
         let observed = amended_twice(width, vec![Box::new(Accepting(true))]);
-        let logged = amended_twice(width, vec![Box::new(logging())]);
-        for (logged, observed) in logged.iter().zip(&observed) {
-            assert_eq!(
-                logged.count_total - observed.count_total,
-                LOGGING_ALLOCATIONS,
-                "{width} statements"
-            );
-            assert_eq!(logged.bytes_current, observed.bytes_current);
+        for (signal, telemetry) in [("logs", logging()), ("metrics", measuring())] {
+            let told = amended_twice(width, vec![Box::new(telemetry)]);
+            for (told, observed) in told.iter().zip(&observed) {
+                assert_eq!(
+                    told.count_total - observed.count_total,
+                    TELEMETRY_ALLOCATIONS,
+                    "{signal} of {width} statements"
+                );
+                assert_eq!(told.bytes_current, observed.bytes_current);
+            }
         }
     }
 }
