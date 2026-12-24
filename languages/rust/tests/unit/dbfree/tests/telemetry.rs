@@ -987,16 +987,13 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has
         AcquisitionReason::AuthenticationRefused,
         AcquisitionReason::CredentialsRefused,
     ];
-    let refusals = || {
-        let refused = |reason| PortError::Acquisition(AcquisitionError::new(reason, None));
-        ScriptedPort::answering(reasons.map(|reason| Answer::Failure(refused(reason))))
-    };
-    let metrics = measured(&refusals(), async |runtime| {
-        for _ in reasons {
-            read_orders(runtime).await.unwrap_err();
-        }
-    });
+    let refused =
+        |reason| Answer::Failure(PortError::Acquisition(AcquisitionError::new(reason, None)));
     for reason in reasons {
+        let port = ScriptedPort::answering([refused(reason)]);
+        let metrics = measured(&port, async |runtime| {
+            read_orders(runtime).await.unwrap_err();
+        });
         let waited = format!(
             "parallax.connection_pool.wait_time\
             {{{},parallax.outcome=failed,parallax.acquisition_reason={}}}",
@@ -1021,7 +1018,8 @@ fn a_failed_acquisition_is_timed_under_its_reason_whose_key_an_observed_pool_has
             },
         ),
     };
-    let runtime = runtime(&refusals(), vec![Box::new(watched)]);
+    let port = ScriptedPort::answering(reasons.map(refused));
+    let runtime = runtime(&port, vec![Box::new(watched)]);
     for _ in reasons {
         run(read_orders(&runtime)).unwrap_err();
     }
