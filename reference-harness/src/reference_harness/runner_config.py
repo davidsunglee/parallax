@@ -71,6 +71,13 @@ class RunnerProfile:
     one. ``root_files`` are the files this runner requires at the root of a
     test tree, and therefore the only files §4's closed root may hold beyond its
     directories.
+
+    ``selection_overrides`` are the options that discard the class partition the
+    configuration draws, whatever the selection flag names. ``build_options`` are
+    those that give a run a build or a resolution of its own, which is what makes
+    a command a build variant, and ``build_directory`` is the environment
+    variable placing that build, or ``None`` for a runner whose runs overwrite
+    nothing of each other's.
     """
 
     runner: str
@@ -78,6 +85,9 @@ class RunnerProfile:
     selection_flag: str
     strictness_flag: str | None
     root_files: frozenset[str]
+    selection_overrides: frozenset[str]
+    build_options: frozenset[str]
+    build_directory: str | None
     reader: Callable[[RunnerProfile, Path], RunnerConfiguration | None]
 
 
@@ -161,9 +171,13 @@ PYTEST = RunnerProfile(
     selection_flag="-m",
     strictness_flag="--strict-markers",
     root_files=frozenset({"conftest.py"}),
+    selection_overrides=frozenset(),
+    build_options=frozenset({"--with"}),
+    build_directory=None,
     reader=_read_pytest,
 )
-"""The Python ecosystem's runner, selecting a class by marker expression."""
+"""The Python ecosystem's runner, selecting a class by marker expression, on the
+resolution ``uv run`` gives it."""
 
 VITEST = RunnerProfile(
     runner="vitest",
@@ -171,6 +185,9 @@ VITEST = RunnerProfile(
     selection_flag="--project",
     strictness_flag=None,
     root_files=frozenset(),
+    selection_overrides=frozenset(),
+    build_options=frozenset(),
+    build_directory=None,
     reader=_read_vitest,
 )
 """The TypeScript runner, selecting a class by project name. Vitest refuses a
@@ -182,6 +199,9 @@ NEXTEST = RunnerProfile(
     selection_flag="--profile",
     strictness_flag=None,
     root_files=frozenset(),
+    selection_overrides=frozenset({"--ignore-default-filter"}),
+    build_options=frozenset({"--all-features", "--features", "--no-default-features"}),
+    build_directory="CARGO_TARGET_DIR",
     reader=_read_nextest,
 )
 """The Rust runner, selecting a class by profile name. nextest refuses a

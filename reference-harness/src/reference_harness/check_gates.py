@@ -154,7 +154,6 @@ _RECIPE_LINE_RE = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_-]*)[^:=\n]*:(?!=)"
 # arguments follow. A span holding a placeholder rather than a name — the
 # `<surface>` of a family of commands — matches nothing and cites nothing.
 _CITED_COMMAND_RE = re.compile(r"^just (?P<recipe>[a-z][a-z0-9-]*)(?:\s.*)?$")
-_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 
 # The operation each recognized runner performs, longest spelling first so
 # `ruff format --check` is read as `format-check` rather than as `format`. A tool
@@ -247,6 +246,9 @@ class _Repository:
         return tuple(
             recipe for recipe in self.public if recipe.scope == scope and recipe.declared_variants
         )
+
+    def runner(self, recipe: Recipe) -> runner_config.RunnerConfiguration | None:
+        return None if recipe.scope is None else self.runners.get(recipe.scope)
 
     def module_dir(self, scope: str) -> Path | None:
         return _module_dir(self.root, self.language_scopes, self.graph, scope)
@@ -592,6 +594,8 @@ def _check_variants(repository: _Repository) -> Iterator[Diagnostic]:
         if repository.declares(VARIANTS_AGGREGATE):
             yield from _check_composed(repository, COMPLETE_AGGREGATE, [VARIANTS_AGGREGATE])
     yield from _check_variant_composers(repository)
+    for scope in repository.scopes:
+        yield from _check_build_directories(repository, scope)
 
 
 def _check_variant(repository: _Repository, recipe: Recipe) -> Iterator[Diagnostic]:
@@ -616,12 +620,79 @@ def _check_variant(repository: _Repository, recipe: Recipe) -> Iterator[Diagnost
         )
     else:
         yield from _check_class_selection(repository, recipe, declared)
+        yield from _check_variant_build(repository, recipe, declared)
     if not (recipe.doc or "").startswith(_VARIANT_DOC_PREFIX):
         yield Diagnostic(
             "unmarked-variant",
             f"`{recipe.name}` has a doc line that does not start `{_VARIANT_DOC_PREFIX}`; the "
             f"command listing is where a reader tells a variant from its class",
         )
+
+
+def _check_variant_build(
+    repository: _Repository, recipe: Recipe, declared: frozenset[str]
+) -> Iterator[Diagnostic]:
+    """A variant that builds what its class command builds runs part of the class
+    again, and the tests that only its own build compiles run nowhere."""
+    config = repository.runner(recipe)
+    if config is None:
+        return
+    options = config.profile.build_options
+    owners = [repository.graph.recipe(f"{recipe.scope}-test-{cls}") for cls in declared]
+    of_classes = {build for owner in owners for build in _builds(repository, owner, options)}
+    if _builds(repository, recipe, options) <= of_classes:
+        yield Diagnostic(
+            "variant-of-no-build",
+            f"`{recipe.name}` builds what the command owning its class builds; a variant "
+            f"changes the build or the resolution through "
+            f"{', '.join(sorted(options)) or 'an option, and its runner has none'}",
+        )
+
+
+def _builds(repository: _Repository, recipe: Recipe, options: frozenset[str]) -> set[str]:
+    """Each of *options* that *recipe*'s test invocations pass, with what follows
+    it."""
+    return {
+        f"{token} {argument}"
+        for tokens in _test_invocations(repository, recipe)
+        for token, argument in itertools.pairwise([*tokens, ""])
+        if token.partition("=")[0] in options
+    }
+
+
+def _check_build_directories(repository: _Repository, scope: str) -> Iterator[Diagnostic]:
+    """§7's build directory of its own, where the runner's toolchain has one to
+    share: no two of a scope's class commands and variants may name the same."""
+    config = repository.runners.get(scope)
+    if config is None or (variable := config.profile.build_directory) is None:
+        return
+    owners: dict[str | None, str] = {
+        _build_directory(repository, recipe, variable): recipe.name
+        for recipe in repository.public
+        if recipe.scope == scope and _is_scheduling_test(recipe)
+    }
+    for recipe in repository.scope_variants(scope):
+        directory = _build_directory(repository, recipe, variable)
+        if directory is None or directory in owners:
+            owner = f"the {variable} of `{owners[directory]}`" if directory else "the default one"
+            yield Diagnostic(
+                "shared-build-directory",
+                f"`{recipe.name}` builds into {owner}; a variant has a build directory of its "
+                f"own, since each build would otherwise replace the other's",
+            )
+        owners.setdefault(directory, recipe.name)
+
+
+def _build_directory(repository: _Repository, recipe: Recipe, variable: str) -> str | None:
+    """The directory *recipe*'s test invocation assigns to *variable*, relative to
+    the module it runs in."""
+    assigned = [
+        token.removeprefix(f"{variable}=").removeprefix("$(pwd)/")
+        for tokens in _test_invocations(repository, recipe)
+        for token in tokens
+        if token.startswith(f"{variable}=")
+    ]
+    return assigned[0] if assigned else None
 
 
 def _check_composed(
@@ -642,20 +713,37 @@ def _check_composed(
             )
 
 
+def _variant_composers(repository: _Repository) -> Mapping[str, tuple[str, ...]]:
+    """The only commands §7 lets compose each variant and each variants
+    aggregate."""
+    composers: dict[str, tuple[str, ...]] = {VARIANTS_AGGREGATE: (COMPLETE_AGGREGATE,)}
+    for scope in repository.scopes:
+        aggregate = f"{scope}-{VARIANTS_AGGREGATE}"
+        composers[aggregate] = (VARIANTS_AGGREGATE, f"{scope}-check-all")
+        composers.update((recipe.name, (aggregate,)) for recipe in repository.scope_variants(scope))
+    return composers
+
+
 def _check_variant_composers(repository: _Repository) -> Iterator[Diagnostic]:
-    """A variant runs from its scope's variants aggregate, which holds nothing
-    else, and from no command beside it."""
-    graph = repository.graph
-    for recipe in repository.public:
-        holds_variants = recipe.name == f"{recipe.scope}-{VARIANTS_AGGREGATE}"
+    """Judged at each edge, so a variant reached through another command is
+    reported where the composition leaves the variants."""
+    composers = _variant_composers(repository)
+    aggregates = {VARIANTS_AGGREGATE, *(f"{s}-{VARIANTS_AGGREGATE}" for s in repository.scopes)}
+    for recipe in repository.graph.recipes:
         for dependency in recipe.dependencies:
-            if bool(graph.recipe(dependency).declared_variants) == holds_variants:
-                continue
-            yield Diagnostic(
-                "misplaced-variant" if not holds_variants else "foreign-test-in-aggregate",
-                f"`{recipe.name}` composes `{dependency}`; a scope's `-{VARIANTS_AGGREGATE}` "
-                f"aggregate composes its variants, and nothing else composes either",
-            )
+            allowed = composers.get(dependency)
+            if allowed is not None and recipe.name not in allowed:
+                yield Diagnostic(
+                    "misplaced-variant",
+                    f"`{recipe.name}` composes `{dependency}`, which only "
+                    f"{' and '.join(f'`{name}`' for name in allowed)} may compose",
+                )
+            elif allowed is None and recipe.name in aggregates:
+                yield Diagnostic(
+                    "foreign-test-in-aggregate",
+                    f"`{recipe.name}` composes `{dependency}`; a variants aggregate composes "
+                    f"build variants and nothing else",
+                )
 
 
 def _check_scope_aggregates(repository: _Repository, scope: str) -> Iterator[Diagnostic]:
@@ -846,28 +934,33 @@ def _check_scope_complete_aggregate(
             )
 
 
-def _selected_scheduling_classes(repository: _Repository, recipe: Recipe) -> frozenset[str] | None:
-    """Which scheduling classes *recipe*'s test invocations select, or ``None``
-    when the scope's runner configuration cannot be read.
+def _test_invocations(repository: _Repository, recipe: Recipe) -> list[list[str]]:
+    """The words of each line of *recipe* that runs tests. A body preserves its
+    source spelling, so the file's own assignments are applied first."""
+    return [
+        _shell_tokens(repository.graph.expand(line))
+        for line in recipe.body
+        if "test" in _runner_operations(line)
+    ]
 
-    The selection lives in the argument of the runner's own selection flag, so
-    only that argument is read: a path, an option, or a coverage threshold that
-    happens to spell a class name is not a selection. A body preserves its
-    source spelling, so the file's own assignments are applied first.
+
+def _selections(
+    repository: _Repository, recipe: Recipe, profile: runner_config.RunnerProfile
+) -> frozenset[str]:
+    """What *recipe*'s test invocations give the runner's own selection flag.
+
+    Only that argument is read, and only after the runner is named: a path, an
+    option, or a coverage threshold that happens to spell a class name is not a
+    selection, and what launches the runner may have a flag of the same
+    spelling.
     """
-    config = None if recipe.scope is None else repository.runners.get(recipe.scope)
-    if config is None:
-        return None
-    known = set(repository.scheduling_classes)
-    selected: set[str] = set()
-    for line in recipe.body:
-        if "test" not in _runner_operations(line):
-            continue
-        tokens = _shell_tokens(repository.graph.expand(line))
-        for flag, argument in zip(tokens, tokens[1:], strict=False):
-            if flag == config.profile.selection_flag:
-                selected |= {word for word in _IDENTIFIER_RE.findall(argument) if word in known}
-    return frozenset(selected)
+    return frozenset(
+        argument
+        for tokens in _test_invocations(repository, recipe)
+        if profile.runner in tokens
+        for flag, argument in itertools.pairwise(tokens[tokens.index(profile.runner) :])
+        if flag == profile.selection_flag
+    )
 
 
 def _check_class_selection(
@@ -875,22 +968,33 @@ def _check_class_selection(
 ) -> Iterator[Diagnostic]:
     """§7's class owner — the command holding one test-runner invocation *for
     that class* — and §5's disjoint and collectively complete selections: what
-    the command runs must be the class it declares.
+    the command runs must be the class it declares. The selection is therefore
+    the class's name alone: an expression over names, or an option that discards
+    the partition the configuration draws, can select another class's tests.
 
     Counting a class owner's test-runner invocations says the selection is made
     once; it says nothing about which selection. A command naming one class and
     selecting another leaves its own class unrun and another class run twice,
     and both aggregates still pass.
     """
-    selected = _selected_scheduling_classes(repository, recipe)
-    if selected is None or selected == declared:
+    config = repository.runner(recipe)
+    if config is None:
         return
-    yield Diagnostic(
-        "scheduling-recipe-selection",
-        f"`{recipe.name}` selects {', '.join(sorted(selected)) or 'no scheduling class'} "
-        f"rather than exactly {', '.join(sorted(declared))}; the command owning a class runs "
-        f"that class's tests and no others",
-    )
+    selected = _selections(repository, recipe, config.profile)
+    if selected != declared:
+        yield Diagnostic(
+            "scheduling-recipe-selection",
+            f"`{recipe.name}` selects {', '.join(sorted(selected)) or 'no scheduling class'} "
+            f"rather than exactly {', '.join(sorted(declared))}; a command declaring a class "
+            f"runs that class's tests and no others",
+        )
+    passed = {token for tokens in _test_invocations(repository, recipe) for token in tokens}
+    for override in sorted(config.profile.selection_overrides & passed):
+        yield Diagnostic(
+            "scheduling-recipe-selection",
+            f"`{recipe.name}` passes `{override}`, which discards the partition that keeps "
+            f"its class's tests apart from every other's",
+        )
 
 
 def _check_scheduling_guard(
