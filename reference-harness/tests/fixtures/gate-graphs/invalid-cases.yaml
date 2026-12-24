@@ -300,6 +300,14 @@
   message: "`rust-test-dbfree-log-bridge` builds into the default one"
   problems: 1
 
+- name: variant-naming-the-default-build-directory
+  file: justfile
+  old: "$(pwd)/target/dbfree-log-bridge"
+  new: "$(pwd)/target"
+  code: shared-build-directory
+  message: "`rust-test-dbfree-log-bridge` builds into the default one"
+  problems: 1
+
 - name: variant-in-another-variant-s-build-directory
   file: justfile
   old: "$(pwd)/target/dbfree-log-bridge"
@@ -312,6 +320,14 @@
   file: justfile
   old: "$(pwd)/target/db-log-bridge"
   new: "$(pwd)/target/db"
+  code: shared-build-directory
+  message: "`rust-test-db-log-bridge` builds into the CARGO_TARGET_DIR of `rust-test-db`"
+  problems: 1
+
+- name: variant-in-its-class-command-s-build-directory-spelled-otherwise
+  file: justfile
+  old: "$(pwd)/target/db-log-bridge"
+  new: "$(pwd)/target/db/"
   code: shared-build-directory
   message: "`rust-test-db-log-bridge` builds into the CARGO_TARGET_DIR of `rust-test-db`"
   problems: 1

@@ -32,6 +32,7 @@ __all__ = [
     "PROFILES",
     "PYTEST",
     "VITEST",
+    "BuildDirectory",
     "RunnerConfiguration",
     "RunnerProfile",
     "read",
@@ -56,6 +57,15 @@ class RunnerConfiguration:
 
 
 @dataclass(frozen=True)
+class BuildDirectory:
+    """Where a runner's toolchain puts a build: the environment variable naming
+    the directory, and the one it uses without it, relative to the module."""
+
+    variable: str
+    default: str
+
+
+@dataclass(frozen=True)
 class RunnerProfile:
     """Where one test runner declares what the contract needs to read.
 
@@ -75,9 +85,8 @@ class RunnerProfile:
     ``selection_overrides`` are the options that discard the class partition the
     configuration draws, whatever the selection flag names. ``build_options`` are
     those that give a run a build or a resolution of its own, which is what makes
-    a command a build variant, and ``build_directory`` is the environment
-    variable placing that build, or ``None`` for a runner whose runs overwrite
-    nothing of each other's.
+    a command a build variant, and ``build_directory`` says where that build goes,
+    or is ``None`` for a runner whose runs overwrite nothing of each other's.
     """
 
     runner: str
@@ -87,7 +96,7 @@ class RunnerProfile:
     root_files: frozenset[str]
     selection_overrides: frozenset[str]
     build_options: frozenset[str]
-    build_directory: str | None
+    build_directory: BuildDirectory | None
     reader: Callable[[RunnerProfile, Path], RunnerConfiguration | None]
 
 
@@ -201,7 +210,7 @@ NEXTEST = RunnerProfile(
     root_files=frozenset(),
     selection_overrides=frozenset({"--ignore-default-filter"}),
     build_options=frozenset({"--all-features", "--features", "--no-default-features"}),
-    build_directory="CARGO_TARGET_DIR",
+    build_directory=BuildDirectory(variable="CARGO_TARGET_DIR", default="target"),
     reader=_read_nextest,
 )
 """The Rust runner, selecting a class by profile name. nextest refuses a
