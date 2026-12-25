@@ -37,12 +37,10 @@ fn marked_to_raise(step: &JsonValue) -> bool {
     marked == Some(&JsonValue::Bool(true))
 }
 
-/// Grades a replay: every stated statement presented, every blocking step seen
-/// waiting, one outcome for each step the case authors, holding what the step
-/// states and nothing else, and the tables it states. An error case raised
-/// exactly one error, on a step it marks `raises` for Postgres, of the
-/// category and native code it states; a success case raised none, each read
-/// step observed the rows it states and each write step the counts it states.
+/// Grades a replay: every stated statement presented, the [`outcomes`] its
+/// steps state, and the tables it states. An error case raised exactly one
+/// error, on a step it marks `raises` for Postgres, of the category and native
+/// code it states; a success case raised none.
 pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     if let Some(stated) = statements::grade(case, grading) {
         grading.counts("databaseCalls", &count(stated));
@@ -62,7 +60,8 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
 }
 
 /// How the outcomes `reported`, among which `raised` are errors, differ from
-/// what the steps of `case` state.
+/// what the steps of `case` state: one outcome for each step, though a node's
+/// commit after that node raised may have none.
 fn outcomes(
     case: &Case,
     reported: &[JsonValue],

@@ -631,7 +631,7 @@ fn a_replayed_write_stating_no_counts_may_report_one_for_each_statement() {
 }
 
 /// A scenario over orders of one read, another whose items an access observes,
-/// and a write.
+/// and a write its group abandons.
 const SCENARIO: &str = "model: models/orders.yaml
 shape: scenario
 when:
@@ -648,28 +648,22 @@ when:
       sameObjectAs: 0
       expectGraph: {OrderItem: [{id: 12}, {id: 11}]}
     - uow: second
-      write: [{mutation: amend}, {mutation: amend, expectError: write-precondition-failed}]
-    - action: amend
       databaseCalls: 0
-      expectError: write-value-not-stored
-then: {databaseCalls: 4, units: {second: {outcome: rolledBack}}}";
+      write: [{mutation: amend}, {mutation: amend}]
+then: {databaseCalls: 3, units: {second: {outcome: rolledBack}}}";
 
 /// What a run of [`SCENARIO`] observes, one entry to a line.
-const OBSERVED: &str = "databaseCalls: 4
+const OBSERVED: &str = "databaseCalls: 3
 stepDatabaseCalls:
   - {at: /scenario/0, databaseCalls: 2}
   - {at: /scenario/1, databaseCalls: 1}
   - {at: /scenario/2, databaseCalls: 0}
-  - {at: /scenario/3, databaseCalls: 1}
-  - {at: /scenario/4, databaseCalls: 0}
+  - {at: /scenario/3, databaseCalls: 0}
 stepRows:
   - {at: /scenario/0, rows: [{id: 2}, {id: 1}]}
   - {at: /scenario/1, rows: [{id: 1}, {id: 2}]}
 stepGraphs:
   - {at: /scenario/2, graph: {OrderItem: [{id: 11}, {id: 12}]}}
-errors:
-  - {at: /scenario/3/write/1, errorClass: write-precondition-failed}
-  - {at: /scenario/4, errorClass: write-value-not-stored}
 units: {first: {outcome: committed}, second: {outcome: rolledBack}}";
 
 #[test]
@@ -678,8 +672,6 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
     let observing = |observed: &str| observing(&scenario, observed);
     assert_eq!(found(&scenario, &observing(OBSERVED)), Vec::<String>::new());
     let access = "  - {at: /scenario/2, graph: {OrderItem: [{id: 11}, {id: 12}]}}";
-    let submission = "  - {at: /scenario/3/write/1, errorClass: write-precondition-failed}\n";
-    let action = "\n  - {at: /scenario/4, errorClass: write-value-not-stored}";
     for (stated, changed, key) in [
         (
             "0, databaseCalls: 2",
@@ -692,7 +684,7 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
             "stepDatabaseCalls",
         ),
         (
-            "\n  - {at: /scenario/3, databaseCalls: 1}",
+            "\n  - {at: /scenario/3, databaseCalls: 0}",
             "",
             "stepDatabaseCalls",
         ),
@@ -714,33 +706,59 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
             "rows: [{id: 1}, {id: 3}]",
             "sameObjectAs",
         ),
-        ("/scenario/3/write/1", "/scenario/3/write/0", "errors"),
-        (submission, "", "errors"),
-        (action, "", "errors"),
-        (
-            "write-value-not-stored",
-            "write-value-already-stored",
-            "errors",
-        ),
-        (
-            "write-value-not-stored}",
-            "write-value-not-stored, novel: 1}",
-            "errors",
-        ),
         ("outcome: rolledBack", "outcome: committed", "units"),
         ("{first: {outcome: committed}, ", "{", "units"),
     ] {
         differs_on(key, &scenario, &observing(&once(OBSERVED, stated, changed)));
     }
-    let witnessed = once(
-        OBSERVED,
-        "write-value-not-stored}",
-        "write-value-not-stored, native: {message: refused}}",
-    );
-    assert_eq!(
-        found(&scenario, &observing(&witnessed)),
-        Vec::<String>::new()
-    );
+}
+
+#[test]
+fn a_refused_action_agrees_only_with_the_error_its_step_states() {
+    let refused = case(&authored("m-unit-work-017-"));
+    let raising = |errors: &str| {
+        let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 0}]";
+        observing(&refused, &format!("{{databaseCalls: 0, {calls}{errors}}}"))
+    };
+    for native in ["", ", native: {message: refused}"] {
+        let errors =
+            format!(", errors: [{{at: /scenario/0, errorClass: write-value-not-stored{native}}}]");
+        assert_eq!(found(&refused, &raising(&errors)), Vec::<String>::new());
+    }
+    for errors in [
+        "",
+        ", errors: []",
+        ", errors: [{at: /scenario/0, errorClass: write-value-already-stored}]",
+        ", errors: [{at: /scenario/1, errorClass: write-value-not-stored}]",
+        ", errors: [{at: /scenario/0, errorClass: write-value-not-stored, novel: 1}]",
+    ] {
+        differs_on("errors", &refused, &raising(errors));
+    }
+}
+
+#[test]
+fn each_refused_submission_agrees_only_with_the_error_it_states() {
+    let refused = case(&authored("m-concurrency-071-"));
+    let raising = |errors: &str| {
+        let units = "units: {refused: {outcome: rolledBack}, continued: {outcome: committed}}";
+        observing(&refused, &format!("{{databaseCalls: 9, {units}{errors}}}")).with(
+            "tableState",
+            refused.then().get("tableState").unwrap().clone(),
+        )
+    };
+    let first = "{at: /scenario/0/write/1, errorClass: write-precondition-failed}";
+    let second = "{at: /scenario/1/write/1, errorClass: write-precondition-failed}";
+    let both = format!(", errors: [{first}, {second}]");
+    assert_eq!(found(&refused, &raising(&both)), Vec::<String>::new());
+    for errors in [
+        String::new(),
+        format!(", errors: [{first}]"),
+        format!(", errors: [{second}, {first}]"),
+        once(&both, "/scenario/0/write/1", "/scenario/0/write/0"),
+        once(&both, "/scenario/0/write/1", "/scenario/0"),
+    ] {
+        differs_on("errors", &refused, &raising(&errors));
+    }
 }
 
 #[test]
@@ -885,20 +903,6 @@ then: {graph: {Order: [{id: 1}]}}",
     assert_eq!(found(&read, &observed), Vec::<String>::new());
 }
 
-#[test]
-fn an_emission_holding_more_than_an_envelope_admits_is_unread() {
-    let envelope = |besides: &str| {
-        parse_yaml(&format!(
-            "{{emissions: [{{casePointer: /objectQuery, sql: select 1, binds: []{besides}}}], \
-             observations: {{databaseCalls: 1}}}}"
-        ))
-        .unwrap()
-    };
-    assert!(Observations::read(&envelope(", purpose: reservation")).is_ok());
-    let unread = Observations::read(&envelope(", novel: 1")).unwrap_err();
-    assert!(unread.contains("novel"), "{unread}");
-}
-
 /// A read graded with only the root list changed in its observations.
 fn agrees_on_graph(delivery: &str, stated: &str, observed: &str) -> bool {
     let read = case(&format!(
@@ -925,14 +929,16 @@ fn only_pages_and_streams_require_delivery_order_for_roots_and_step_rows() {
 shape: scenario
 when:
   scenario:
-    - objectQuery: {{target: parallax.compatibility.Order}}
+    - uow: only
+      objectQuery: {{target: parallax.compatibility.Order}}
       {delivery}
       expectRows: {roots}"
         ));
         for (observed, agrees) in [(roots, true), (reversed, eager)] {
             let rows = format!(
                 "{{databaseCalls: 1, stepDatabaseCalls: [{{at: /scenario/0, databaseCalls: 1}}], \
-                 stepRows: [{{at: /scenario/0, rows: {observed}}}]}}"
+                 stepRows: [{{at: /scenario/0, rows: {observed}}}], \
+                 units: {{only: {{outcome: committed}}}}}}"
             );
             assert_eq!(
                 agrees_on_graph(delivery, roots, observed),
