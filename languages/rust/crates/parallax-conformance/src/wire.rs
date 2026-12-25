@@ -143,3 +143,7 @@ pub(crate) fn stored_text(declared: NeutralType, column: &str) -> String {
         _ => column.to_owned(),
     }
 }
+
+#[cfg(test)]
+#[path = "wire/tests.rs"]
+mod tests;

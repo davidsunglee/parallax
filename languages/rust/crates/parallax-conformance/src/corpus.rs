@@ -11,18 +11,22 @@ use parallax_yaml_json::{JsonValue, Mapping, from_value};
 /// The compatibility directory, relative to the repository root.
 const COMPATIBILITY: &str = "core/compatibility";
 
-/// Why the adapter cannot assemble what a case runs against.
-pub(crate) type Unassembled = String;
+/// Why what a case runs against cannot be assembled.
+pub type Unassembled = String;
 
 /// The YAML document at `path` beneath the compatibility directory.
-pub(crate) fn document(root: &Path, path: &str) -> Result<JsonValue, Unassembled> {
+fn document(root: &Path, path: &str) -> Result<JsonValue, Unassembled> {
     let text = fs::read_to_string(root.join(COMPATIBILITY).join(path))
         .map_err(|error| format!("cannot read {path}: {error}"))?;
     parallax_yaml_json::parse_yaml(&text).map_err(|error| format!("cannot read {path}: {error}"))
 }
 
 /// The model the descriptor at `path` forms.
-pub(crate) fn model(root: &Path, path: &str) -> Result<DomainModel, Unassembled> {
+///
+/// # Errors
+///
+/// The descriptor is unreadable or forms no model.
+pub fn model(root: &Path, path: &str) -> Result<DomainModel, Unassembled> {
     let text = fs::read_to_string(root.join(COMPATIBILITY).join(path))
         .map_err(|error| format!("cannot read {path}: {error}"))?;
     parallax_descriptor::from_yaml(&text).map_err(|error| format!("{path} forms no model: {error}"))
@@ -50,7 +54,11 @@ pub(crate) fn fixtures(root: &Path, path: &str) -> Result<Mapping, Unassembled> 
 }
 
 /// The corpus-wide default binding's Postgres document.
-pub(crate) fn default_binding(root: &Path) -> Result<JsonValue, Unassembled> {
+///
+/// # Errors
+///
+/// The binding file is unreadable or holds no Postgres document.
+pub fn default_binding(root: &Path) -> Result<JsonValue, Unassembled> {
     match document(root, "bindings/default.yaml")? {
         JsonValue::Mapping(bindings) => bindings
             .get("postgres")
@@ -73,7 +81,7 @@ pub(crate) fn entity<'m>(
 
 /// Why a binding document gives no binding.
 #[derive(Debug)]
-pub(crate) enum Unread {
+pub enum Unread {
     /// The binding is refused for its own shape.
     Refused(BindingRefusal),
     /// The tree is no binding document a deserializer reads.
@@ -97,7 +105,11 @@ impl From<Unread> for Unassembled {
 
 /// The binding a Postgres binding document spells, read through the public
 /// deserializer and conversion an application uses.
-pub(crate) fn binding(document: &JsonValue) -> Result<PostgresBinding, Unread> {
+///
+/// # Errors
+///
+/// The document reads as no binding, or as one refused for its own shape.
+pub fn binding(document: &JsonValue) -> Result<PostgresBinding, Unread> {
     let document = from_value::<BindingDocument>(document)
         .map_err(|error| Unread::Unreadable(format!("the binding does not read: {error}")))?;
     PostgresBinding::try_from(document).map_err(Unread::Refused)

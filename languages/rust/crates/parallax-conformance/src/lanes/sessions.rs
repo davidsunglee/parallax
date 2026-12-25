@@ -774,4 +774,5 @@ fn emissions(rounds: &[Round]) -> Vec<Emission> {
 }
 
 #[cfg(test)]
+#[path = "sessions/tests.rs"]
 mod tests;

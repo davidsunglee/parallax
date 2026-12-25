@@ -612,3 +612,7 @@ pub(crate) fn milestone_graphs(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "reads/tests.rs"]
+mod tests;

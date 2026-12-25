@@ -1,4 +1,4 @@
-//! The fields of a compatibility case file the adapter reads.
+//! A compatibility case file and the fields a run reads of it.
 
 use std::error::Error;
 use std::fmt;
@@ -8,23 +8,23 @@ use std::path::Path;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 /// The corpus directory, relative to the repository root, beneath which every
-/// case the adapter answers sits: the only paths an envelope can echo
+/// case sits: the only paths an adapter's envelope can echo
 /// (`m-conformance-adapter`).
 const CORPUS: &str = "core/compatibility/cases";
 
 /// A case file, decoded.
 #[derive(Debug)]
-pub(crate) struct Case {
-    /// The path the envelope echoes: the case's path relative to the
-    /// repository root, beneath the corpus directory.
-    pub(crate) reference: String,
-    pub(crate) shape: String,
-    pub(crate) tags: Vec<String>,
+pub struct Case {
+    /// The case's path relative to the repository root, beneath the corpus
+    /// directory.
+    pub reference: String,
+    pub shape: String,
+    pub tags: Vec<String>,
     document: Mapping,
     when: Mapping,
 }
 
-/// A case file the adapter cannot read.
+/// Why a case file cannot be read.
 #[derive(Debug)]
 pub struct CaseError {
     message: String,
@@ -39,7 +39,14 @@ impl fmt::Display for CaseError {
 impl Error for CaseError {}
 
 impl Case {
-    pub(crate) fn read(root: &Path, path: &Path) -> Result<Self, CaseError> {
+    /// The case in the file at `path`, of the checkout whose canonical root
+    /// is `root`.
+    ///
+    /// # Errors
+    ///
+    /// The file is unreadable or no case, sits outside the corpus, or is not a
+    /// `.yaml` or `.yml` file.
+    pub fn read(root: &Path, path: &Path) -> Result<Self, CaseError> {
         let unreadable = |reason: String| CaseError {
             message: format!("cannot read case {}: {reason}", path.display()),
         };
@@ -80,7 +87,7 @@ impl Case {
     }
 
     /// The tags that name a module.
-    pub(crate) fn module_tags(&self) -> impl Iterator<Item = &str> {
+    pub fn module_tags(&self) -> impl Iterator<Item = &str> {
         self.tags
             .iter()
             .map(String::as_str)
@@ -101,7 +108,8 @@ impl Case {
 
     /// The model path the case names, relative to the compatibility
     /// directory.
-    pub(crate) fn model(&self) -> Option<&str> {
+    #[must_use]
+    pub fn model(&self) -> Option<&str> {
         match self.document.get("model") {
             Some(JsonValue::String(model)) => Some(model),
             _ => None,
@@ -110,7 +118,8 @@ impl Case {
 
     /// The Postgres binding document the case places its model with, where
     /// it names one.
-    pub(crate) fn binding(&self) -> Option<&JsonValue> {
+    #[must_use]
+    pub fn binding(&self) -> Option<&JsonValue> {
         match self.document.get("binding") {
             Some(JsonValue::Mapping(bindings)) => bindings.get("postgres"),
             _ => None,
@@ -118,13 +127,15 @@ impl Case {
     }
 
     /// Whether the case's trigger is a `when.concurrency` choreography.
-    pub(crate) fn choreographed(&self) -> bool {
+    #[must_use]
+    pub fn choreographed(&self) -> bool {
         self.when().get("concurrency").is_some()
     }
 
     /// Whether the harness leaves the case to each language's API
     /// Conformance Suite (`m-case-format` *Case lanes*).
-    pub(crate) fn on_api_lane(&self) -> bool {
+    #[must_use]
+    pub fn on_api_lane(&self) -> bool {
         matches!(self.document.get("lane"), Some(JsonValue::String(lane)) if lane == "api-conformance")
     }
 
@@ -135,7 +146,8 @@ impl Case {
     }
 
     /// Why the corpus declares the case run-only, where it does.
-    pub(crate) fn run_only(&self) -> Option<&str> {
+    #[must_use]
+    pub fn run_only(&self) -> Option<&str> {
         match self.document.get("compileEligibility") {
             Some(JsonValue::Mapping(eligibility)) => {
                 match (eligibility.get("mode"), eligibility.get("reason")) {
@@ -161,7 +173,8 @@ impl Case {
     }
 
     /// The single input a `rejected` case presents, by its `when` key.
-    pub(crate) fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
+    #[must_use]
+    pub fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
         match self.when.iter().collect::<Vec<_>>()[..] {
             [(kind, input)] => Some((kind, input)),
             _ => None,

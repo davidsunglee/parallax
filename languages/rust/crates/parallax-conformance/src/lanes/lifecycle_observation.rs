@@ -13,8 +13,8 @@ use parallax_lifecycle_recorder::{FieldValue, LifecycleRecorder, RecordedEvent};
 use parallax_yaml_json::{Float, JsonValue};
 
 use super::{Emission, count, object};
+use crate::case_schema;
 use crate::corpus::Unassembled;
-use crate::envelope;
 
 /// One activity of a run: its root, and its ID there.
 pub(crate) type Activity = (ExecutionId, u64);
@@ -125,7 +125,7 @@ impl Ledger {
     }
 
     /// The run's `executionLifecycle`, each call naming its statement by its
-    /// index in `emissions`, the envelope's.
+    /// index in `emissions`.
     ///
     /// # Errors
     ///
@@ -224,7 +224,7 @@ fn payload(
                 payload.extend(cleanup(*disposition, issues));
             }
             ("code" | "rollbackCode", FieldValue::Text(code)) => {
-                if envelope::names_a_raised_error(code)? {
+                if case_schema::names_a_raised_error(code)? {
                     payload.push((name, string(code)));
                 }
             }
@@ -304,4 +304,5 @@ fn retry(policy: &RetryPolicy) -> JsonValue {
 }
 
 #[cfg(test)]
+#[path = "lifecycle_observation/tests.rs"]
 mod tests;

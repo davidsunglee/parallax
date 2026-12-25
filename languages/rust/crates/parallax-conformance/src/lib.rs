@@ -4,31 +4,27 @@
 //! [`Adapter`] answers the contract's commands in-process, and the
 //! `parallax-conformance` binary is [`command_line`] over it.
 
-mod case;
-mod claim;
 mod cli;
-mod corpus;
 mod envelope;
-mod lanes;
-mod wire;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax::DomainModel;
+use parallax_case_runner::case::Case;
+use parallax_case_runner::claim::Claim;
+use parallax_case_runner::{corpus, lanes};
 use parallax_core::Binding;
 use parallax_descriptor::__private::Undiagnosed;
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestServer};
 use parallax_postgres::PostgresBinding;
 use parallax_yaml_json::JsonValue;
 
-pub use case::CaseError;
-pub use claim::ClaimError;
 pub use cli::{Answer, command_line};
 pub use envelope::Envelope;
+pub use parallax_case_runner::case::CaseError;
+pub use parallax_case_runner::claim::ClaimError;
 
-use case::Case;
-use claim::Claim;
 use envelope::{Command, Diagnostic, Echo};
 
 /// Why the adapter answers no case on the `api-conformance` lane.

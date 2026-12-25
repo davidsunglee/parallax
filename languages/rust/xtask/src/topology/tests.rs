@@ -218,8 +218,8 @@ fn a_second_table_row_narrowed_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |",
-        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_yaml_json` |",
+        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_yaml_json` |",
     );
 
     assert_eq!(
@@ -263,8 +263,8 @@ fn an_allowance_reaches_no_crate_through_another() {
     repository.depend("parallax-conformance", "parallax-macros", None);
     replace_once(
         &mut repository.page,
-        "| `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-lifecycle-recorder`, `parallax-postgres`, `parallax-yaml-json` |",
-        "| `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-macros`, `parallax-lifecycle-recorder`, `parallax-postgres`, `parallax-yaml-json` |",
+        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-case-runner`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` |",
+        "| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-case-runner`, `parallax-core`, `parallax-descriptor`, `parallax-macros`, `parallax-postgres`, `parallax-yaml-json` |",
     );
 
     assert_eq!(
@@ -751,6 +751,51 @@ fn a_test_package_is_held_to_its_surface_scope() {
 }
 
 #[test]
+fn the_api_surface_may_reach_the_case_runner_and_never_the_adapter() {
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-test-api-db", "parallax-case-runner", Some("dev"));
+    assert_eq!(repository.violations(), []);
+
+    repository.depend("parallax-test-api-db", "parallax-conformance", Some("dev"));
+
+    assert_eq!(
+        repository.violations(),
+        [Violation::ForbiddenDependency {
+            package: "parallax-test-api-db".to_owned(),
+            dependency: "parallax-conformance".to_owned(),
+            scope: scope("parallax_test_api"),
+        }]
+    );
+}
+
+#[test]
+fn the_case_runner_is_reached_by_its_module_s_edges_alone_and_reaches_no_adapter() {
+    let mut repository = Fixture::repository();
+    repository.depend("parallax-case-runner", "parallax-conformance", Some("dev"));
+    replace_once(
+        &mut repository.graph,
+        "m-conformance-adapter --> m-case-format\n",
+        "m-conformance-adapter --> m-core\n",
+    );
+
+    assert_eq!(
+        repository.violations(),
+        [
+            Violation::ForbiddenDependency {
+                package: "parallax-case-runner".to_owned(),
+                dependency: "parallax-conformance".to_owned(),
+                scope: scope("parallax_case_runner"),
+            },
+            Violation::ForbiddenDependency {
+                package: "parallax-conformance".to_owned(),
+                dependency: "parallax-case-runner".to_owned(),
+                scope: scope("parallax_conformance"),
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_test_surface_without_its_row_fails() {
     let mut repository = Fixture::repository();
     repository.add(
@@ -803,8 +848,13 @@ fn a_fixture_crate_without_its_row_fails() {
     );
     replace_once(
         &mut repository.page,
-        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |",
-        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |",
+    );
+    replace_once(
+        &mut repository.page,
+        "| `parallax_case_runner` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_case_runner` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |",
     );
     replace_once(
         &mut repository.page,
@@ -833,6 +883,11 @@ fn a_fixture_crate_without_its_row_fails() {
             package: "parallax-test-api-db".to_owned(),
             dependency: "parallax-fixture-db".to_owned(),
             scope: scope("parallax_test_api"),
+        },
+        Violation::ForbiddenDependency {
+            package: "parallax-case-runner".to_owned(),
+            dependency: "parallax-fixture-db".to_owned(),
+            scope: scope("parallax_case_runner"),
         },
         Violation::ForbiddenDependency {
             package: "parallax-conformance".to_owned(),

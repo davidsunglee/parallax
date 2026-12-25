@@ -6,9 +6,9 @@
 //! - the `docker` command, by name or by path, and the fixture's state, which
 //!   holds the server's address file, are spelled only inside the fixture
 //!   crate;
-//! - inside `parallax-conformance`, only its binary's root calls
-//!   `provisioner()`;
-//! - neither a test package nor `parallax-conformance` constructs a
+//! - inside `parallax-conformance` and `parallax-case-runner`, only the
+//!   conformance binary's root calls `provisioner()`;
+//! - no test package and neither of those crates constructs a
 //!   `PostgresEndpoint`: each takes its endpoint from its `TestDatabase`.
 //!
 //! The fixture crate must still spell each anchor, so a rename there cannot
@@ -28,9 +28,10 @@ use crate::workspace::Workspace;
 
 /// The fixture crate, relative to the workspace root.
 const FIXTURE: &str = "tests/_support/db";
-/// The crate whose binary alone may provision a database.
-const CONFORMANCE: &str = "crates/parallax-conformance";
-/// The conformance binary's root, relative to the workspace root.
+/// The crates that run the corpus on the databases they are given.
+const CORPUS_CRATES: [&str; 2] = ["crates/parallax-case-runner", "crates/parallax-conformance"];
+/// The conformance binary's root, the one source of [`CORPUS_CRATES`] that may
+/// provision a database.
 const CONFORMANCE_BINARY: &str = "crates/parallax-conformance/src/main.rs";
 /// The directories the rules read, relative to the workspace root.
 const SCANNED: [&str; 2] = ["crates", "tests"];
@@ -196,14 +197,15 @@ fn spellings(stream: TokenStream) -> Vec<(Spelling, usize)> {
 /// spell it.
 fn breach(file: &Path, spelling: Spelling, line: usize) -> Option<Finding> {
     let file = file.to_path_buf();
-    let in_conformance = file.starts_with(CONFORMANCE);
+    let runs_corpus = CORPUS_CRATES.iter().any(|krate| file.starts_with(krate));
     match spelling {
         Spelling::Docker => Some(Finding::Docker { file, line }),
         Spelling::FixtureState => Some(Finding::FixtureState { file, line }),
-        Spelling::ProvisionerCall => (in_conformance && file != Path::new(CONFORMANCE_BINARY))
+        Spelling::ProvisionerCall => (runs_corpus && file != Path::new(CONFORMANCE_BINARY))
             .then_some(Finding::Provisioner { file, line }),
-        Spelling::EndpointConstruction => (in_conformance || file.starts_with("tests"))
-            .then_some(Finding::Endpoint { file, line }),
+        Spelling::EndpointConstruction => {
+            (runs_corpus || file.starts_with("tests")).then_some(Finding::Endpoint { file, line })
+        }
     }
 }
 

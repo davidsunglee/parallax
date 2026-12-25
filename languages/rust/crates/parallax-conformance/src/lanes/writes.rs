@@ -854,4 +854,5 @@ pub(super) fn key(entity: EntityMetadata<'_>) -> Result<AttributeMetadata<'_>, U
 }
 
 #[cfg(test)]
+#[path = "writes/tests.rs"]
 mod tests;

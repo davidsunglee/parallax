@@ -3,18 +3,6 @@
 //! on the stand-in for `compile`, and on a port that fails every statement for
 //! the run of a rejected write or query.
 
-mod clock;
-mod conflict;
-mod fixtures;
-mod given;
-mod lifecycle_observation;
-mod options;
-mod reads;
-mod scenario;
-mod sessions;
-mod standin;
-mod writes;
-
 use std::future::{Future, IntoFuture};
 use std::path::Path;
 use std::pin::Pin;
@@ -30,31 +18,30 @@ use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, from_value, parse_json};
 
+use super::clock::ScriptedClock;
+use super::lifecycle_observation::{Activity, Call, Ledger, Purpose};
+use super::options::Options;
+use super::standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
+use super::{conflict, fixtures, reads, scenario, sessions, writes};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::wire;
-use clock::ScriptedClock;
-use lifecycle_observation::{Activity, Call, Ledger, Purpose};
-use options::Options;
-#[cfg(test)]
-pub(crate) use reads::{Delivery, MilestonePin, milestone_graphs, window};
-use standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
 
 /// One statement the run presented to the database, under the case pointer
 /// of the step that presented it, and what it served where that was other
 /// than its step's own read or write.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Emission {
-    pub(crate) pointer: String,
-    pub(crate) purpose: Option<&'static str>,
-    pub(crate) sql: String,
-    pub(crate) binds: Vec<JsonValue>,
+pub struct Emission {
+    pub pointer: String,
+    pub purpose: Option<&'static str>,
+    pub sql: String,
+    pub binds: Vec<JsonValue>,
     /// The Database Call that presented it, where a Database made one.
     pub(crate) call: Option<Activity>,
 }
 
 impl Emission {
-    fn of(pointer: impl Into<String>, call: &Call) -> Self {
+    pub(super) fn of(pointer: impl Into<String>, call: &Call) -> Self {
         let statement = &call.statement;
         Self {
             pointer: pointer.into(),
@@ -94,16 +81,16 @@ fn document(text: Option<&str>) -> JsonValue {
 }
 
 /// What a run observed: the statements it presented, and the observations
-/// object its envelope reports.
+/// object a `run` envelope reports.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Ran {
-    pub(crate) emissions: Vec<Emission>,
-    pub(crate) observations: Vec<(&'static str, JsonValue)>,
+pub struct Ran {
+    pub emissions: Vec<Emission>,
+    pub observations: Vec<(&'static str, JsonValue)>,
 }
 
 /// Why a run produced no observations.
 #[derive(Debug)]
-pub(crate) enum Failure {
+pub enum Failure {
     Parallax(parallax::Error),
     Case(Unassembled),
 }
@@ -139,7 +126,7 @@ impl std::fmt::Display for Failure {
 }
 
 /// What a lane's statements reach.
-enum Store {
+pub(super) enum Store {
     /// A provisioned database, read back over its control connection.
     Live(Box<TestDatabase>),
     /// The stand-in, which executes nothing.
@@ -151,22 +138,22 @@ enum Store {
 type Connector = Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Database, parallax::Error>>>>>;
 
 /// The model, binding and connected store a modeled case runs through.
-pub(crate) struct Context<'c> {
-    case: &'c Case,
-    model: DomainModel,
+pub(super) struct Context<'c> {
+    pub(super) case: &'c Case,
+    pub(super) model: DomainModel,
     resolved: ResolvedBinding,
-    store: Store,
-    ledger: Ledger,
-    options: Options,
+    pub(super) store: Store,
+    pub(super) ledger: Ledger,
+    pub(super) options: Options,
     connector: Connector,
-    scoped: ScopedDatabase,
-    clock: ScriptedClock,
+    pub(super) scoped: ScopedDatabase,
+    pub(super) clock: ScriptedClock,
 }
 
 impl Context<'_> {
     /// A scope over a root of its own, which holds no key another root
     /// reserved, taking the options the case requests.
-    async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {
+    pub(super) async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {
         let database = (self.connector)().await?;
         Ok(self.options.scope(database))
     }
@@ -174,7 +161,12 @@ impl Context<'_> {
     /// Before a lane's read of `entity`'s objects keyed `keys`, has the
     /// stand-in answer it with the rows it holds; a database needs no
     /// telling.
-    fn expect_read(&self, entity: EntityMetadata<'_>, key: &str, keys: &[parallax::Value]) {
+    pub(super) fn expect_read(
+        &self,
+        entity: EntityMetadata<'_>,
+        key: &str,
+        keys: &[parallax::Value],
+    ) {
         if let Store::Offline(standin) = &self.store {
             standin.answer(entity, key, keys);
         }
@@ -182,7 +174,7 @@ impl Context<'_> {
 
     /// Before a lane's read, has the stand-in answer it with `rows`, each
     /// in the order its entity declares its attributes.
-    fn answer(&self, rows: Vec<Vec<wire::Cell>>) {
+    pub(super) fn answer(&self, rows: Vec<Vec<wire::Cell>>) {
         if let Store::Offline(standin) = &self.store {
             standin.queue(rows);
         }
@@ -190,7 +182,7 @@ impl Context<'_> {
 
     /// After a committed write, has the stand-in hold what it wrote, as a
     /// fixture would state it.
-    fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
+    pub(super) fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
         if let Store::Offline(standin) = &self.store {
             let row = fixtures::row(self.entity(&write.entity)?, &write.authored)?;
             let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
@@ -208,18 +200,18 @@ impl Context<'_> {
     }
 
     /// Whether the lane's statements reach no database.
-    fn offline(&self) -> bool {
+    pub(super) fn offline(&self) -> bool {
         matches!(self.store, Store::Offline(_))
     }
 
-    fn entity(&self, name: &str) -> Result<EntityMetadata<'_>, Unassembled> {
+    pub(super) fn entity(&self, name: &str) -> Result<EntityMetadata<'_>, Unassembled> {
         corpus::entity(&self.model, name)
     }
 
     /// The concretes of `entity` an Object Query document `query` over it
     /// selects, in canonical order: every one, or those its `narrowTo`
     /// keeps.
-    fn selected<'m>(
+    pub(super) fn selected<'m>(
         &self,
         entity: EntityMetadata<'m>,
         query: Option<&JsonValue>,
@@ -256,7 +248,7 @@ impl Context<'_> {
 
     /// The tables `then.tableState` states, read back over the control
     /// connection.
-    async fn table_state(&self) -> Result<Option<JsonValue>, Unassembled> {
+    pub(super) async fn table_state(&self) -> Result<Option<JsonValue>, Unassembled> {
         match &self.store {
             Store::Live(database) => {
                 table_state(self.case, &self.model, &self.resolved, database).await
@@ -304,7 +296,7 @@ async fn table_state(
 
 /// The query an authored Object Query document spells, read by the
 /// production reader, and the target it names.
-fn query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
+pub(super) fn query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
     let target = match document {
         JsonValue::Mapping(fields) => match fields.get("target") {
             Some(JsonValue::String(target)) => target.clone(),
@@ -371,7 +363,12 @@ async fn table_rows(
 
 /// Runs the modeled case `case` on a database `provisioner` makes on
 /// `pg-full`'s server.
-pub(crate) fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
+///
+/// # Errors
+///
+/// The case cannot be assembled, or a call fails where the case states no
+/// failure.
+pub fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
     drive(async {
         let (database, model, binding, resolved) = provisioned(root, case, provisioner).await?;
         if case.shape == "error" {
@@ -394,7 +391,11 @@ pub(crate) fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result
 /// Replays the `when.concurrency` choreography of `case` on sessions of a
 /// database `provisioner` makes on `pg-full`'s server, each held at the
 /// isolation level the case resolves, then reads back the tables it states.
-pub(crate) fn replay(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
+///
+/// # Errors
+///
+/// The case cannot be assembled or its choreography cannot be read.
+pub fn replay(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
     drive(async {
         let (database, model, _, resolved) = provisioned(root, case, provisioner).await?;
         let isolation = Options::of(case)?.resolved().isolation();
@@ -468,7 +469,11 @@ fn setup(
 
 /// Compiles the modeled case `case`: the statements the shipped API
 /// presents to the stand-in, which executes none of them.
-pub(crate) fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure> {
+///
+/// # Errors
+///
+/// The case cannot be assembled, or the API refuses it.
+pub fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure> {
     drive(async {
         if case.shape == "error" {
             return Ok(sessions::trigger_emissions(&sessions::trigger_statements(
@@ -483,7 +488,11 @@ pub(crate) fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure
 /// The code of the refusal the shipped API answers the rejected write
 /// `write` with, through a port that fails every statement: a refusal
 /// counts only when it comes before any SQL.
-pub(crate) fn rejected_write(
+///
+/// # Errors
+///
+/// The write is admitted, refused after a statement, or cannot be read.
+pub fn rejected_write(
     root: &Path,
     case: &Case,
     write: &JsonValue,
@@ -504,7 +513,11 @@ pub(crate) fn rejected_write(
 /// The code of the refusal the shipped API answers the rejected query
 /// `document` with, through a port that fails every statement: a refusal
 /// counts only when it comes before any SQL.
-pub(crate) fn rejected_query(
+///
+/// # Errors
+///
+/// The query is admitted, refused after a statement, or cannot be read.
+pub fn rejected_query(
     root: &Path,
     case: &Case,
     document: &JsonValue,
@@ -524,7 +537,7 @@ pub(crate) fn rejected_query(
 
 /// The case connected to a port that fails every statement, holding no
 /// rows.
-async fn refusing<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
+pub(super) async fn refusing<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
     let (model, binding, resolved) = placed(root, case)?;
     connect(
         case,
@@ -539,7 +552,7 @@ async fn refusing<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failur
 
 /// Runs `work` to completion on a runtime of its own, whose tasks may hold
 /// a transaction future that is not `Send`.
-fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
+pub(super) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -574,7 +587,7 @@ fn loads_fixtures(case: &Case) -> bool {
 }
 
 /// The case connected to the stand-in, which holds its starting rows.
-async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
+pub(super) async fn offline<'c>(root: &Path, case: &'c Case) -> Result<Context<'c>, Failure> {
     let placement = placed(root, case)?;
     let setup = setup(root, case, &placement)?;
     let (model, binding, resolved) = placement;
@@ -649,7 +662,7 @@ async fn connect<A: DatabaseAdapter + Clone + 'static>(
 
 /// Runs the case on the lane of its shape, and observes the lifecycle it
 /// delivered where the case states one.
-async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
+pub(super) async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
     let mut ran = match context.case.shape.as_str() {
         "read" => reads::read(context).await?,
         "writeSequence" => writes::sequence(context).await?,
@@ -665,7 +678,7 @@ async fn lane(context: &Context<'_>) -> Result<Ran, Failure> {
 }
 
 /// Whether `relationship` reaches many entities from one.
-fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
+pub(super) fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
     match relationship.kind() {
         RelationshipKind::Defining { cardinality, .. } => cardinality == Cardinality::OneToMany,
         RelationshipKind::Reverse { reverse_of } => matches!(
@@ -678,7 +691,7 @@ fn reaches_many(relationship: RelationshipMetadata<'_>) -> bool {
     }
 }
 
-fn count(counted: impl TryInto<i64>) -> JsonValue {
+pub(super) fn count(counted: impl TryInto<i64>) -> JsonValue {
     JsonValue::Integer(Integer::from(counted.try_into().unwrap_or(i64::MAX)))
 }
 
@@ -686,7 +699,9 @@ fn count(counted: impl TryInto<i64>) -> JsonValue {
     clippy::expect_used,
     reason = "every observation object is written with distinct keys"
 )]
-fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, JsonValue)>) -> JsonValue {
+pub(super) fn object<K: Into<String>>(
+    entries: impl IntoIterator<Item = (K, JsonValue)>,
+) -> JsonValue {
     JsonValue::Mapping(
         Mapping::from_entries(entries.into_iter().map(|(key, value)| (key.into(), value)))
             .expect("observation keys are distinct"),
@@ -695,7 +710,7 @@ fn object<K: Into<String>>(entries: impl IntoIterator<Item = (K, JsonValue)>) ->
 
 /// The concrete entity of a root's Wire value `fields` under `target`: the
 /// one its `_type` names, or the target itself outside a family.
-fn concrete_of<'m>(
+pub(super) fn concrete_of<'m>(
     target: EntityMetadata<'m>,
     fields: &Mapping,
 ) -> Result<EntityMetadata<'m>, String> {

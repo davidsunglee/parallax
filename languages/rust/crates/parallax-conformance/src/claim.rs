@@ -7,16 +7,16 @@ use std::fmt;
 
 use parallax_yaml_json::{JsonValue, Mapping};
 
-/// A claim the adapter describes and classifies case commands against.
+/// What a binding claims of the corpus, which selects the cases it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Claim {
-    pub(crate) modules: Vec<String>,
-    pub(crate) dialects: Vec<String>,
-    pub(crate) case_shapes: Vec<String>,
-    pub(crate) include: Vec<String>,
-    pub(crate) exclude: Vec<String>,
-    pub(crate) commands: Vec<String>,
-    pub(crate) provisioning: String,
+pub struct Claim {
+    pub modules: Vec<String>,
+    pub dialects: Vec<String>,
+    pub case_shapes: Vec<String>,
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub commands: Vec<String>,
+    pub provisioning: String,
 }
 
 /// Why the slice catalog or the binding's manifest yields no claim.
@@ -32,7 +32,9 @@ impl ClaimError {
         }
     }
 
-    pub(crate) fn unreadable(path: &str, error: &std::io::Error) -> Self {
+    /// The error of the page at `path`, whose read failed with `error`.
+    #[must_use]
+    pub fn unreadable(path: &str, error: &std::io::Error) -> Self {
         Self::new(format!("cannot read {path}: {error}"))
     }
 }
@@ -49,7 +51,11 @@ impl Claim {
     /// The effective claim of the binding whose page is `binding`, against
     /// the slice catalog `slices`: each unclaimed module leaves the canonical
     /// modules, and each unclaimed feature tag joins the excluded tags.
-    pub(crate) fn effective(slices: &str, binding: &str) -> Result<Self, ClaimError> {
+    ///
+    /// # Errors
+    ///
+    /// Either page holds no one claim or manifest, or one is malformed.
+    pub fn effective(slices: &str, binding: &str) -> Result<Self, ClaimError> {
         let manifest = sole_fence(binding, "language-binding")?;
         let slice = text(&manifest, "slice")?;
         let unclaimed = match manifest.get("unclaimed") {
@@ -72,7 +78,7 @@ impl Claim {
     }
 
     /// The claim with `tags` added to its excluded tags, each once.
-    pub(crate) fn excluding(self, tags: impl IntoIterator<Item = String>) -> Self {
+    fn excluding(self, tags: impl IntoIterator<Item = String>) -> Self {
         let exclude = tags.into_iter().fold(self.exclude, |mut exclude, tag| {
             if !exclude.contains(&tag) {
                 exclude.push(tag);
@@ -191,3 +197,7 @@ fn texts(parent: &Mapping, key: &str) -> Result<Vec<String>, ClaimError> {
         _ => Err(not_strings()),
     }
 }
+
+#[cfg(test)]
+#[path = "claim/tests.rs"]
+mod tests;

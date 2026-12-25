@@ -498,4 +498,5 @@ fn replaced(
 }
 
 #[cfg(test)]
+#[path = "fixtures/tests.rs"]
 mod tests;

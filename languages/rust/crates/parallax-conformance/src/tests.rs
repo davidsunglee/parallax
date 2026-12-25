@@ -3,78 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax_descriptor::DescriptorError;
-use parallax_yaml_json::{Float, parse_json, parse_yaml};
+use parallax_yaml_json::{parse_json, parse_yaml};
 
 use super::*;
-
-const SLICES: &str = r#"
-```json
-{"capabilities": {"modules": ["m-a"], "dialects": ["postgres"], "caseShapes": ["read"],
-  "caseTags": {"include": ["slice-other-1"]}, "commands": ["run"], "provisioning": "external-url"}}
-```
-
-```json
-{"capabilities": {"modules": ["m-a", "m-b", "m-c"], "dialects": ["postgres"],
-  "caseShapes": ["read", "rejected"], "caseTags": {"include": ["slice-s-1"], "exclude": ["slow"]},
-  "commands": ["describe", "compile", "run"], "provisioning": "self-managed"}}
-```
-"#;
-
-fn binding(unclaimed: &str) -> String {
-    format!("```language-binding\n{{\"slice\": \"slice-s-1\"{unclaimed}}}\n```\n")
-}
-
-fn claim(unclaimed: &str) -> Result<Claim, ClaimError> {
-    Claim::effective(SLICES, &binding(unclaimed))
-}
-
-#[test]
-fn each_unclaimed_module_leaves_the_canonical_claim_and_each_feature_tag_joins_its_exclusions() {
-    let claim = claim(r#", "unclaimed": ["m-b", "flaky", "slow"]"#).unwrap();
-
-    assert_eq!(claim.modules, ["m-a", "m-c"]);
-    assert_eq!(claim.include, ["slice-s-1"]);
-    assert_eq!(claim.exclude, ["slow", "flaky"]);
-    assert_eq!(claim.case_shapes, ["read", "rejected"]);
-    assert_eq!(claim.commands, ["describe", "compile", "run"]);
-    assert_eq!(claim.provisioning, "self-managed");
-}
-
-#[test]
-fn a_binding_without_an_unclaimed_list_claims_the_canonical_claim() {
-    let claim = claim("").unwrap();
-
-    assert_eq!(claim.modules, ["m-a", "m-b", "m-c"]);
-    assert_eq!(claim.exclude, ["slow"]);
-}
-
-#[test]
-fn a_page_without_exactly_one_claim_yields_none() {
-    let errors = [
-        Claim::effective(SLICES, "no manifest"),
-        Claim::effective(SLICES, &binding("").repeat(2)),
-        Claim::effective(SLICES, &binding("").replace("slice-s-1", "slice-t-1")),
-        Claim::effective("```json\n[]\n```\n", &binding("")),
-        Claim::effective("```json\n{\n```\n", &binding("")),
-        Claim::effective(SLICES, &binding(r#", "unclaimed": "m-b""#)),
-        Claim::effective(SLICES, &binding(r#", "unclaimed": [1]"#)),
-        Claim::effective(
-            &SLICES.replace(r#""provisioning": "self-managed""#, r#""provisioning": 1"#),
-            &binding(""),
-        ),
-        Claim::effective(
-            &SLICES.replace(
-                r#""caseTags": {"include": ["slice-s-1"], "exclude": ["slow"]}"#,
-                r#""caseTags": []"#,
-            ),
-            &binding(""),
-        ),
-    ];
-
-    for error in errors {
-        assert_ne!(error.unwrap_err().to_string(), "");
-    }
-}
 
 /// A directory of its own beneath the system's temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -86,10 +17,20 @@ fn scratch(name: &str) -> PathBuf {
     directory.canonicalize().unwrap()
 }
 
-fn adapter(root: &Path, unclaimed: &str) -> Adapter {
+/// An adapter of the checkout `root`, without a provisioner.
+fn adapter(root: &Path) -> Adapter {
+    let texts = |texts: &[&str]| texts.iter().map(|&text| text.to_owned()).collect();
     Adapter {
         root: root.to_path_buf(),
-        claim: claim(unclaimed).unwrap(),
+        claim: Claim {
+            modules: texts(&["m-a", "m-b"]),
+            dialects: texts(&["postgres"]),
+            case_shapes: texts(&["read", "rejected"]),
+            include: texts(&["slice-s-1"]),
+            exclude: texts(&["flaky"]),
+            commands: texts(&["describe", "compile", "run"]),
+            provisioning: "self-managed".to_owned(),
+        },
         provisioner: None,
     }
 }
@@ -111,7 +52,7 @@ fn diagnostic_code(envelope: &Envelope) -> String {
 #[test]
 fn a_case_command_names_the_first_claim_filter_it_fails() {
     let root = scratch("filters");
-    let adapter = adapter(&root, r#", "unclaimed": ["m-c", "flaky"]"#);
+    let adapter = adapter(&root);
     let rejected = |tags: &str| format!("shape: rejected\ntags: [{tags}]\nwhen:\n  model: {{}}\n");
     let cases = [
         (
@@ -160,7 +101,7 @@ fn a_case_command_names_the_first_claim_filter_it_fails() {
 #[test]
 fn a_claimed_case_that_cannot_be_diagnosed_or_run_is_an_error() {
     let root = scratch("errors");
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
     let accepted = case(
         &root,
         "accepted.yaml",
@@ -194,7 +135,7 @@ fn a_claimed_case_that_cannot_be_diagnosed_or_run_is_an_error() {
 #[test]
 fn a_case_file_the_adapter_cannot_read_is_refused() {
     let root = scratch("unreadable");
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
     for (name, text) in [
         ("list.yaml", "[]\n"),
         ("syntax.yaml", "shape: [\n"),
@@ -223,7 +164,7 @@ fn a_case_is_echoed_by_its_path_beneath_the_corpus() {
         "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n",
     );
 
-    let compiled = adapter(&root, "").compile(&path, "postgres").unwrap();
+    let compiled = adapter(&root).compile(&path, "postgres").unwrap();
 
     assert!(
         compiled
@@ -237,7 +178,7 @@ fn a_case_outside_the_corpus_is_refused() {
     let root = scratch("outside");
     let elsewhere = scratch("elsewhere");
     let text = "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n";
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
 
     for path in [case(&elsewhere, "case.yaml", text), {
         let beside = root.join("case.yaml");
@@ -258,7 +199,7 @@ fn a_case_outside_the_corpus_is_refused() {
 fn a_case_without_a_yaml_suffix_is_refused() {
     let root = scratch("suffix");
     let text = "shape: rejected\ntags: [slice-s-1, m-a]\nwhen:\n  model: {}\n";
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
 
     for name in ["case.yaml.bak", "upper.YAML", ".yaml"] {
         let error = adapter
@@ -282,7 +223,7 @@ fn a_case_without_a_yaml_suffix_is_refused() {
 #[test]
 fn an_m_prefixed_tag_outside_the_module_grammar_is_a_feature_tag() {
     let root = scratch("feature");
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
     let compile = |name: &str, tags: &str| {
         let text =
             format!("shape: rejected\ntags: [slice-s-1, m-a, {tags}]\nwhen:\n  model: {{}}\n");
@@ -393,7 +334,7 @@ then:
   rejectedRule: relationship-reverse-cycle
 ",
     );
-    let run = adapter(&root, "").run(&path, "pg-full").unwrap();
+    let run = adapter(&root).run(&path, "pg-full").unwrap();
     assert_eq!(run.exit_code(), 0);
     let JsonValue::Mapping(envelope) = parse_json(&run.to_json()).unwrap() else {
         panic!()
@@ -502,92 +443,9 @@ fn a_model_its_values_refuse_is_not_diagnosed() {
 }
 
 #[test]
-fn a_stored_cell_reads_back_as_its_canonical_literal() {
-    use parallax::NeutralType;
-    use parallax_yaml_json::JsonValue;
-
-    let string = |text: &str| JsonValue::String(text.to_owned());
-    for (declared, text, literal) in [
-        (
-            NeutralType::Float32,
-            "1.5",
-            JsonValue::Float(Float::from(1.5)),
-        ),
-        (
-            NeutralType::Float32,
-            "1.1",
-            JsonValue::Float(Float::from(1.1)),
-        ),
-        (
-            NeutralType::Float64,
-            "0.1",
-            JsonValue::Float(Float::from(0.1)),
-        ),
-        (
-            NeutralType::Timestamp,
-            "2024-01-05T12:34:56.100000Z",
-            string("2024-01-05T12:34:56.100000Z"),
-        ),
-        (
-            NeutralType::Time,
-            "12:34:56.100000",
-            string("12:34:56.100000"),
-        ),
-        (NeutralType::Time, "12:34:56.000000", string("12:34:56")),
-        (NeutralType::Timestamp, "infinity", string("infinity")),
-    ] {
-        assert_eq!(wire::stored(declared, Some(text)), Some(literal), "{text}");
-    }
-    assert_eq!(wire::stored(NeutralType::Int64, Some("infinity")), None);
-}
-
-#[test]
-fn an_axis_end_reads_as_a_bound_and_every_other_instant_as_a_value() {
-    use parallax::{TemporalBound, Timestamp, Value};
-    use parallax_yaml_json::JsonValue;
-
-    let model = parallax_descriptor::from_yaml(
-        "entity:\n  name: Balance\n  namespace: parallax.compatibility\n  table: balance\n  temporality: transaction-time\n  attributes:\n    - { name: id, type: int64, primaryKey: true }\n    - { name: openedAt, type: timestamp }\n",
-    )
-    .unwrap();
-    let entity = model.entities().next().unwrap();
-    let cell = |name: &str, literal: &str| {
-        wire::cell(
-            entity,
-            entity.attribute(name).unwrap(),
-            &JsonValue::String(literal.to_owned()),
-        )
-    };
-    let instant: Timestamp = "2024-01-01T00:00:00Z".parse().unwrap();
-
-    assert_eq!(
-        cell("txEnd", "infinity"),
-        Some(wire::Cell::End(TemporalBound::Infinity))
-    );
-    assert_eq!(
-        cell("txEnd", "2024-01-01T00:00:00.000000Z"),
-        Some(wire::Cell::End(TemporalBound::At(instant)))
-    );
-    assert_eq!(
-        cell("txStart", "2024-01-01T00:00:00.000000Z"),
-        Some(wire::Cell::Value(Value::Timestamp(instant)))
-    );
-    assert_eq!(cell("txStart", "infinity"), None);
-    assert_eq!(cell("openedAt", "infinity"), None);
-    assert_eq!(
-        wire::cell(entity, entity.attribute("txEnd").unwrap(), &JsonValue::Null),
-        Some(wire::Cell::Value(Value::Null))
-    );
-    assert_eq!(
-        wire::Cell::End(TemporalBound::Infinity).literal(),
-        JsonValue::String("infinity".to_owned())
-    );
-}
-
-#[test]
 fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
     let root = scratch("queries");
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
     fs::create_dir_all(root.join("core/compatibility/models")).unwrap();
     fs::create_dir_all(root.join("core/compatibility/bindings")).unwrap();
     fs::write(
@@ -633,7 +491,7 @@ fn a_rejected_query_is_answered_by_the_rule_refusing_it_before_any_statement() {
 #[test]
 fn a_rejected_write_is_answered_by_the_rule_refusing_it_before_any_statement() {
     let root = scratch("writes");
-    let adapter = adapter(&root, "");
+    let adapter = adapter(&root);
     fs::create_dir_all(root.join("core/compatibility/models")).unwrap();
     fs::create_dir_all(root.join("core/compatibility/bindings")).unwrap();
     fs::write(
@@ -696,76 +554,9 @@ fn a_rejected_write_is_answered_by_the_rule_refusing_it_before_any_statement() {
 }
 
 #[test]
-fn a_page_window_reads_any_count_the_page_api_accepts() {
-    let window = |size: &str, offset: &str| {
-        lanes::window(&parse_json(&format!(r#"{{"size": {size}, "offset": {offset}}}"#)).unwrap())
-    };
-    let most = usize::MAX.to_string();
-    let beyond = (u128::from(u64::MAX) + 1).to_string();
-
-    assert_eq!(window(&most, &most), Ok((usize::MAX, usize::MAX)));
-    assert_eq!(window("3", "0"), Ok((3, 0)));
-    assert!(window(&beyond, "0").is_err());
-    assert!(window("3", "-1").is_err());
-}
-
-#[test]
-fn a_whole_read_partitions_milestones_at_each_change_of_pin_and_a_window_groups_them_by_rank() {
-    use lanes::{Delivery, MilestonePin, milestone_graphs};
-    let instant = |spelled: &str| spelled.parse::<parallax::Timestamp>().unwrap();
-    let pin = |valid: Option<&str>, tx: &str| MilestonePin {
-        valid: valid.map(instant),
-        tx: instant(tx),
-    };
-    let (early, late) = (
-        pin(None, "2024-01-01T00:00:00Z"),
-        pin(None, "2024-06-01T00:00:00Z"),
-    );
-    let root = |id: i64| JsonValue::Integer(id.into());
-    let delivered = || {
-        vec![
-            (early, root(1)),
-            (late, root(1)),
-            (early, root(2)),
-            (late, root(2)),
-        ]
-    };
-    assert_eq!(
-        milestone_graphs(Delivery::Whole, delivered()),
-        [
-            (early, vec![root(1)]),
-            (late, vec![root(1)]),
-            (early, vec![root(2)]),
-            (late, vec![root(2)]),
-        ]
-    );
-    for windowed in [Delivery::Page { size: 1, offset: 0 }, Delivery::Stream(1)] {
-        assert_eq!(
-            milestone_graphs(windowed, delivered()),
-            [
-                (early, vec![root(1), root(2)]),
-                (late, vec![root(1), root(2)]),
-            ]
-        );
-    }
-    let (valid_first, tx_first) = (
-        pin(Some("2023-01-01T00:00:00Z"), "2025-01-01T00:00:00Z"),
-        pin(Some("2023-06-01T00:00:00Z"), "2024-01-01T00:00:00Z"),
-    );
-    assert_eq!(
-        milestone_graphs(
-            Delivery::Stream(1),
-            vec![(tx_first, root(1)), (valid_first, root(2))]
-        ),
-        [(valid_first, vec![root(2)]), (tx_first, vec![root(1)])],
-        "Valid Time ranks a milestone before Transaction Time"
-    );
-}
-
-#[test]
 fn run_leaves_a_choreography_to_the_rounds_lane_and_replay_answers_it() {
     let root = scratch("choreography");
-    let claimed = adapter(&root, "");
+    let claimed = adapter(&root);
     let adapter = Adapter {
         claim: Claim {
             case_shapes: vec!["error".to_owned(), "concurrencySuccess".to_owned()],

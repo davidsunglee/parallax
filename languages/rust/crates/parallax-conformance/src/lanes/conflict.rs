@@ -223,4 +223,5 @@ fn refuse(
 }
 
 #[cfg(test)]
+#[path = "conflict/tests.rs"]
 mod tests;

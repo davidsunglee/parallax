@@ -155,7 +155,7 @@ crate, test package or child module the workspace does not hold yet.
 |---|---|
 | `m-api-conformance` | `parallax_test_api` |
 | `m-auto-retry` | `parallax_core::auto_retry` |
-| `m-case-format` | `parallax_conformance` |
+| `m-case-format` | `parallax_case_runner` |
 | `m-concurrency` | `parallax_core::concurrency` |
 | `m-conformance-adapter` | `parallax_conformance` |
 | `m-core` | `parallax_core::value` |
@@ -209,7 +209,8 @@ declares.
 | Enforcement scope | Allowed direct first-party dependencies |
 |---|---|
 | `parallax` | `parallax_macros` |
-| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |
+| `parallax_case_runner` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_yaml_json` |
+| `parallax_conformance` | `parallax`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_core` | (none) |
 | `parallax_core::auto_retry` | `parallax_core`, `parallax_core::dialect` |
 | `parallax_core::concurrency` | (none) |
@@ -366,10 +367,11 @@ crate of its own.
   a control connection, is the only other scope granted the driver. The
   composition root is application or test code that depends on `parallax` and
   on `parallax_postgres`. Only development scopes are granted the adapter to
-  compose it that way: `parallax_conformance` to harness it, the fixture crate
-  to issue its endpoints, and test surfaces to test it. No production scope is
-  granted the adapter, and none may depend on `parallax_conformance` or a
-  fixture crate.
+  compose it that way: `parallax_case_runner` to run the corpus on it,
+  `parallax_conformance` to harness it, the fixture crate to issue its
+  endpoints, and test surfaces to test it. No production scope is granted the
+  adapter, and none may depend on `parallax_case_runner`,
+  `parallax_conformance` or a fixture crate.
 
 ## 8. Deployable artifact topology
 
@@ -390,7 +392,8 @@ application. Test packages under the test root are workspace members and no arti
 | `parallax-yaml-json` (document reading and writing) | production, optional | `parallax_yaml_json` | `saphyr-parser`, `serde`, `serde_json` | (none) | `parallax_yaml_json`: the YAML and JSON reader and writer of the crates that read documents |
 | `parallax-postgres` (Postgres database adapter) | production | `parallax_postgres` | `bytes`, `rustls`, `tokio`, `tokio-postgres`, `tokio-postgres-rustls` | `parallax-core` | `parallax_postgres`: the adapter an application constructs |
 | `parallax-telemetry` (logs, spans and metrics) | production, optional | `parallax_telemetry` | `metrics`, `tracing` | `parallax` | `parallax_telemetry`: the ready-made lifecycle provider `Telemetry` |
-| `parallax-conformance` | development-only | `parallax_conformance` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-lifecycle-recorder`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
+| `parallax-case-runner` | development-only | `parallax_case_runner` | `tokio` | `parallax`, `parallax-core`, `parallax-descriptor`, `parallax-lifecycle-recorder`, `parallax-postgres`, `parallax-yaml-json` | `parallax_case_runner`: the compatibility cases, read, set up and performed |
+| `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax`, `parallax-case-runner`, `parallax-core`, `parallax-descriptor`, `parallax-postgres`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `parallax-lifecycle-recorder` | development-only | `parallax_lifecycle_recorder` | (none) | `parallax-core` | `parallax_lifecycle_recorder`: the lifecycle provider that records events for tests |
 | `parallax-telemetry-capture` | development-only | `parallax_telemetry_capture` | `metrics`, `tracing`, `tracing-subscriber` | (none) | `parallax_telemetry_capture`: what a thread's spans, log records and metrics hold, for tests |
 | `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |

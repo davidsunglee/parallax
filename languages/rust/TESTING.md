@@ -46,8 +46,8 @@ Prove a behavior at the most public seam that can observe it:
    `tests/provider_contract`.
 3. **The unit surface** for what neither can show: an input space too large to
    spell case by case, a failure a real database cannot provoke, and the
-   grading logic of `parallax-conformance` and `xtask`, where a bug makes a
-   check silently stop checking.
+   grading logic of `parallax-case-runner`, `parallax-conformance` and `xtask`,
+   where a bug makes a check silently stop checking.
 
 ### Grading ahead of the claim
 

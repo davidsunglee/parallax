@@ -239,4 +239,5 @@ fn seconds(backoff: &Mapping, field: &str) -> Result<Option<Duration>, Unassembl
 }
 
 #[cfg(test)]
+#[path = "options/tests.rs"]
 mod tests;

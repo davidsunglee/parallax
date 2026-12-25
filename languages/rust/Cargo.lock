@@ -561,7 +561,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "parallax-conformance"
+name = "parallax-case-runner"
 version = "0.0.0"
 dependencies = [
  "parallax",
@@ -572,6 +572,19 @@ dependencies = [
  "parallax-postgres",
  "parallax-yaml-json",
  "tokio",
+]
+
+[[package]]
+name = "parallax-conformance"
+version = "0.0.0"
+dependencies = [
+ "parallax",
+ "parallax-case-runner",
+ "parallax-core",
+ "parallax-descriptor",
+ "parallax-fixture-db",
+ "parallax-postgres",
+ "parallax-yaml-json",
 ]
 
 [[package]]

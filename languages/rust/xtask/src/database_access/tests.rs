@@ -108,24 +108,32 @@ fn only_the_conformance_binary_root_provisions() {
     let found = check(&sources(&[
         ("crates/parallax-conformance/src/main.rs", call),
         ("crates/parallax-conformance/src/adapter.rs", call),
+        ("crates/parallax-case-runner/src/main.rs", call),
+        ("crates/parallax-case-runner/src/set_up/fixtures.rs", call),
         ("tests/provider_contract/db/tests/common/mod.rs", call),
     ]));
 
     assert_eq!(
         found,
-        [Finding::Provisioner {
-            file: PathBuf::from("crates/parallax-conformance/src/adapter.rs"),
+        [
+            "crates/parallax-case-runner/src/main.rs",
+            "crates/parallax-case-runner/src/set_up/fixtures.rs",
+            "crates/parallax-conformance/src/adapter.rs",
+        ]
+        .map(|file| Finding::Provisioner {
+            file: PathBuf::from(file),
             line: 1,
-        }]
+        })
     );
 }
 
 #[test]
-fn tests_and_conformance_take_their_endpoints_from_the_fixture() {
+fn tests_and_the_corpus_crates_take_their_endpoints_from_the_fixture() {
     let construction = "fn endpoint() { PostgresEndpoint::new(\"host=x\", password) }\n";
     let found = check(&sources(&[
         ("tests/provider_contract/db/tests/startup.rs", construction),
         ("crates/parallax-conformance/src/main.rs", construction),
+        ("crates/parallax-case-runner/src/perform.rs", construction),
         (
             "crates/parallax-postgres/src/endpoint/tests.rs",
             construction,
@@ -135,6 +143,10 @@ fn tests_and_conformance_take_their_endpoints_from_the_fixture() {
     assert_eq!(
         found,
         [
+            Finding::Endpoint {
+                file: PathBuf::from("crates/parallax-case-runner/src/perform.rs"),
+                line: 1,
+            },
             Finding::Endpoint {
                 file: PathBuf::from("crates/parallax-conformance/src/main.rs"),
                 line: 1,
