@@ -20,6 +20,7 @@ use parallax_core::{
     Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelSelection,
     ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound, TemporalInterval,
     TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
+    WireInputs,
 };
 
 use crate::edited::Edited;
@@ -28,7 +29,7 @@ use crate::family::AbstractEntity;
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
 use crate::read::{FieldReader, FieldWriter};
 use crate::typed_model::StructIndex;
-use crate::write::WireDraft;
+use crate::write::{Drafts, WireDraft};
 use arena::ObjectArena;
 
 pub(crate) use arena::{AnyObjectArena, PartialArena};
@@ -99,8 +100,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
         entity: EntityMetadata<'_>,
     ) -> Cow<'r, EntityRow>;
 
+    /// Each field `drafts` assign with the value the last to assign it
+    /// holds, in the order they were first assigned.
     #[doc(hidden)]
-    fn assignments(draft: Self::Draft, entity: EntityMetadata<'_>) -> AuthoredPayload;
+    fn payload(drafts: Drafts<Self::Draft>, entity: EntityMetadata<'_>) -> AuthoredPayload;
 }
 
 /// What a snapshot holds for one struct: the struct, the framework-owned
@@ -187,10 +190,22 @@ impl<T: Entity> Representation for T {
         Cow::Owned(row.retaining(object.retained.as_deref()))
     }
 
-    fn assignments(draft: T::Draft, entity: EntityMetadata<'_>) -> AuthoredPayload {
-        let mut writer = FieldWriter::all(entity);
-        T::encode_draft(&draft, &mut writer);
-        writer.stated()
+    fn payload(drafts: Drafts<T::Draft>, entity: EntityMetadata<'_>) -> AuthoredPayload {
+        let stated = drafts.into_iter().map(|draft| {
+            let mut writer = FieldWriter::all(entity);
+            T::encode_draft(&draft, &mut writer);
+            writer.stated()
+        });
+        let merged = stated.reduce(|mut merged, later| {
+            for (field, value) in later {
+                match merged.iter_mut().find(|(stated, _)| *stated == field) {
+                    Some((_, held)) => *held = value,
+                    None => merged.push((field, value)),
+                }
+            }
+            merged
+        });
+        AuthoredPayload::Typed(merged.unwrap_or_default())
     }
 }
 
@@ -235,8 +250,9 @@ impl Representation for Wire {
         Cow::Borrowed(row)
     }
 
-    fn assignments(draft: WireDraft, _: EntityMetadata<'_>) -> AuthoredPayload {
-        AuthoredPayload::Wire(draft.into_fields())
+    fn payload(drafts: Drafts<WireDraft>, _: EntityMetadata<'_>) -> AuthoredPayload {
+        let stated = drafts.into_iter().map(WireDraft::into_fields);
+        AuthoredPayload::Wire(stated.reduce(WireInputs::set_all).unwrap_or_default())
     }
 }
 
@@ -770,7 +786,7 @@ impl<R: Representation> Node<R> {
         object: R::SnapshotObject,
         origin: Origin,
     ) -> Self {
-        Self::holding(
+        Self::sole(
             publisher,
             AnyObjectArena::of::<R>(entity, vec![object]),
             origin,
@@ -778,7 +794,7 @@ impl<R: Representation> Node<R> {
     }
 
     /// The node of the one object `arena` holds.
-    fn holding(publisher: Publisher<'_>, arena: AnyObjectArena, origin: Origin) -> Self {
+    fn sole(publisher: Publisher<'_>, arena: AnyObjectArena, origin: Origin) -> Self {
         let model = publisher.selection.model();
         let includes = Arc::new(IncludeTree::flat(model.entity_by_id(arena.entity)));
         let arenas = Box::new([arena]);
@@ -818,7 +834,7 @@ impl<R: Representation> Node<R> {
 
     /// The canonical Wire row of the node's object, as its concrete entity
     /// holds it.
-    fn wire_row(&self) -> EntityRow {
+    pub(crate) fn wire_row(&self) -> EntityRow {
         let location = self.snapshot.location(self.tree_position, self.entry);
         let arena = self.snapshot.arena(location);
         arena.objects.wire(location.object, self.entity())
@@ -840,18 +856,17 @@ impl<R: Representation> Node<R> {
             .pin(self.tree_position, source.intervals())
     }
 
-    /// A node of its own holding the node's object with what `draft`
-    /// assigns, of the same concrete entity.
-    pub(crate) fn derived(&self, draft: R::Draft) -> Result<Self, Error> {
+    /// A node of its own holding the object `row`, a complete row of the
+    /// node's concrete entity, describes.
+    pub(crate) fn holding(&self, row: EntityRow) -> Result<Self, Error> {
         let entity = self.entity();
-        let row = R::assignments(draft, entity).derived(entity, self.wire_row())?;
         let location = self.snapshot.location(self.tree_position, self.entry);
         let arena = self.snapshot.arena(location).objects.holding(entity, row)?;
         let publisher = Publisher {
             root: self.root(),
             selection: &self.snapshot.selection,
         };
-        Ok(Self::holding(publisher, arena, self.origin()))
+        Ok(Self::sole(publisher, arena, self.origin()))
     }
 
     /// The value an edit of the node's object derives, holding what
@@ -859,7 +874,7 @@ impl<R: Representation> Node<R> {
     /// itself is never changed.
     #[must_use]
     pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edited<R> {
-        Edited::new(self.clone(), R::Draft::default(), assign)
+        Edited::new(self.clone(), Drafts::of(assign))
     }
 
     /// The object's canonical Wire value, with each relationship its read
@@ -869,10 +884,10 @@ impl<R: Representation> Node<R> {
         self.snapshot.wire(self.tree_position, self.entry)
     }
 
-    /// The object's canonical Wire value alone, with no relationship.
-    pub(crate) fn object_to_wire(&self) -> WireObject {
-        let location = self.snapshot.location(self.tree_position, self.entry);
-        self.snapshot.object_wire(location)
+    /// The canonical Wire value of `row`, a complete row of the node's
+    /// concrete entity, with no relationship.
+    pub(crate) fn row_to_wire(&self, row: EntityRow) -> WireObject {
+        WireObject::built(self.snapshot.model(), self.entity(), row)
     }
 
     /// What the to-one relationship `relationship` of `node` reaches, a

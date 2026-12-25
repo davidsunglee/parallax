@@ -63,15 +63,15 @@ impl<M> ModelSelection<M> {
     /// # Errors
     ///
     /// The error a read of `query` under the selection reports where its
-    /// model does not admit it. A document stands for a query Parallax does
+    /// model does not admit it, and `reference-ambiguous-entity-name` where
+    /// it names an entity no document can: one with no namespace whose name
+    /// another entity shares. A document stands for a query Parallax does
     /// not execute yet, which only its read refuses.
     #[cfg(feature = "serde")]
     pub fn wire_query<Q: Query>(&self, query: Q) -> Result<WireQuery, Error> {
         let (entity, query) = query.into_object_query(&self.held)?;
-        Ok(WireQuery::document(
-            entity.identity().to_string(),
-            query.canonical(entity)?,
-        ))
+        let (target, query) = query.canonical(entity)?;
+        Ok(WireQuery::document(target, query))
     }
 }
 

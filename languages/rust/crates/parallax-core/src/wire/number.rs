@@ -64,7 +64,7 @@ pub(super) enum WrittenNumber {
 #[cfg(feature = "serde")]
 impl LiteralNumber {
     /// The number as every format writes it; none for digits that no 64-bit
-    /// integer holds and no binary64 spells.
+    /// integer holds, however they are written, and no binary64 spells.
     pub(super) fn written(&self) -> Option<WrittenNumber> {
         match &self.0 {
             Carrier::Integer(integer) => Some(WrittenNumber::Signed(*integer)),
@@ -75,9 +75,20 @@ impl LiteralNumber {
                 .or_else(|_| digits.parse().map(WrittenNumber::Unsigned))
                 .ok()
                 .or_else(|| {
-                    let float = digits.parse::<f64>().ok()?;
-                    (float.is_finite() && same_number(&float.to_string(), digits))
-                        .then_some(WrittenNumber::Binary64(float))
+                    let float = digits
+                        .parse()
+                        .ok()
+                        .filter(|float: &f64| float.is_finite())?;
+                    let mut spelled = String::new();
+                    write_float(float, &mut spelled);
+                    same_number(&spelled, digits).then_some(WrittenNumber::Binary64(float))
+                })
+                .or_else(|| {
+                    let integer = integral(digits).ok()?;
+                    let signed = i64::try_from(integer).map(WrittenNumber::Signed);
+                    signed
+                        .or_else(|_| u64::try_from(integer).map(WrittenNumber::Unsigned))
+                        .ok()
                 }),
         }
     }
@@ -142,7 +153,8 @@ impl LiteralNumber {
 }
 
 /// The integer JSON number text names exactly: a type mismatch when it
-/// names a fraction, and out of space beyond 19 digits.
+/// names a fraction, and out of space beyond the 20 digits a 64-bit integer
+/// takes at most.
 fn integral(digits: &str) -> Result<i128, LiteralRefusal> {
     let Exact {
         negative,
@@ -154,7 +166,7 @@ fn integral(digits: &str) -> Result<i128, LiteralRefusal> {
     }
     let power = u32::try_from(scale).map_err(|_| TypeMismatch)?;
     let count = i64::try_from(significant.len()).unwrap_or(i64::MAX);
-    if count.saturating_add(scale) > 19 {
+    if count.saturating_add(scale) > 20 {
         return Err(OutOfSpace);
     }
     let magnitude = significant.parse::<i128>().unwrap_or(0) * 10_i128.pow(power);
@@ -316,6 +328,16 @@ where
         Ok(nearest) if digits > 0 && reads_back => nearest.write(text),
         _ => text.push_str(&shortest),
     }
+}
+
+/// The binary64 nearest `float`'s canonical Wire number, whose digits every
+/// serializer then writes: one that holds each float as a binary64 would
+/// write the binary32's own expansion.
+#[cfg(feature = "serde")]
+pub(super) fn canonical_binary64(float: f32) -> f64 {
+    let mut spelled = String::new();
+    write_float(float, &mut spelled);
+    spelled.parse().unwrap_or_else(|_| f64::from(float))
 }
 
 /// `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?`

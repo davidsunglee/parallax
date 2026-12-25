@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
-    AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, ModelSelection, Source,
-    StatedKey, StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs,
+    Assignments, AuthoredPayload, EntityMetadata, EntityRow, Error, ErrorKind, ModelSelection,
+    Source, StatedKey, StatedRevision, Timestamp, Value, Version, WireFieldInput, WireInputs,
     WireValueObjectInput, WriteEvidence, WriteIntent,
 };
 
@@ -141,6 +141,42 @@ impl WireDraft {
     }
 }
 
+/// The drafts of an edit and of those it was derived through. Public only so
+/// that [`Representation`]'s hidden items can name it; the module is
+/// private.
+#[derive(Clone)]
+pub struct Drafts<D> {
+    earlier: Vec<D>,
+    last: D,
+}
+
+impl<D: Default> Drafts<D> {
+    pub(crate) fn of(assign: impl FnOnce(&mut D)) -> Self {
+        let mut last = D::default();
+        assign(&mut last);
+        Self {
+            earlier: Vec::new(),
+            last,
+        }
+    }
+
+    /// These drafts and that of a further edit, which `assign` fills. It
+    /// starts empty, so it cannot take back what an earlier one assigned.
+    pub(crate) fn then(self, assign: impl FnOnce(&mut D)) -> Self {
+        let mut earlier = self.earlier;
+        earlier.push(self.last);
+        Self {
+            earlier,
+            ..Self::of(assign)
+        }
+    }
+
+    /// Each draft, in the order the edits were made.
+    pub(crate) fn into_iter(self) -> impl Iterator<Item = D> {
+        self.earlier.into_iter().chain([self.last])
+    }
+}
+
 /// A whole object an insertion or a replacement takes: its entity's
 /// canonical name and each field's name and value. A nullable field it
 /// omits is written null.
@@ -237,7 +273,7 @@ impl<T: ConcreteEntity> InsertPayload for T {
     fn payload(&mut self, entity: EntityMetadata<'_>) -> AuthoredPayload {
         let mut writer = FieldWriter::all(entity);
         self.encode(&mut writer);
-        writer.stated()
+        AuthoredPayload::Typed(writer.stated())
     }
 
     fn inserted(
@@ -414,7 +450,7 @@ impl<R: Representation, S> StatedTarget<R, S> {
     /// `amend` writes, and `replace` writes with every field the draft
     /// leaves unassigned reset.
     pub fn edit(self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R, S> {
-        Edit::new(self.license(), assign)
+        Edit::drafted(self.license(), Drafts::of(assign))
     }
 
     /// A replacement of the object by `row`, a struct or a
@@ -496,7 +532,7 @@ pub struct Inserted<R: Representation>(Node<R>);
 impl<R: Representation> Inserted<R> {
     /// The value an edit of the inserted object derives, as [`Node::edit`].
     pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edited<R, Self> {
-        Edited::new(self.clone(), R::Draft::default(), assign)
+        Edited::new(self.clone(), Drafts::of(assign))
     }
 
     /// The inserted row's canonical Wire value.
@@ -539,21 +575,26 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
 /// is the state its write starts in, as its stated target's.
 pub struct Edit<R: Representation, S = Ready> {
     license: WriteLicense<R>,
-    draft: R::Draft,
+    drafts: Drafts<R::Draft>,
+    /// What the drafts assign, where reading an [`Edited`] value judged it.
+    assignments: Option<Result<Assignments, Error>>,
     state: PhantomData<fn() -> S>,
 }
 
 impl<R: Representation, S> Edit<R, S> {
-    pub(crate) fn new(license: WriteLicense<R>, assign: impl FnOnce(&mut R::Draft)) -> Self {
-        let mut draft = R::Draft::default();
-        assign(&mut draft);
-        Self::drafted(license, draft)
+    fn drafted(license: WriteLicense<R>, drafts: Drafts<R::Draft>) -> Self {
+        Self::judged(license, drafts, None)
     }
 
-    pub(crate) fn drafted(license: WriteLicense<R>, draft: R::Draft) -> Self {
+    pub(crate) fn judged(
+        license: WriteLicense<R>,
+        drafts: Drafts<R::Draft>,
+        assignments: Option<Result<Assignments, Error>>,
+    ) -> Self {
         Self {
             license,
-            draft,
+            drafts,
+            assignments,
             state: PhantomData,
         }
     }
@@ -562,7 +603,8 @@ impl<R: Representation, S> Edit<R, S> {
     fn ready(self) -> Edit<R> {
         Edit {
             license: self.license,
-            draft: self.draft,
+            drafts: self.drafts,
+            assignments: self.assignments,
             state: PhantomData,
         }
     }
@@ -598,10 +640,14 @@ impl From<Edit<Wire>> for Replacement<Wire> {
 }
 
 impl<R: Representation, S> Replacement<R, S> {
-    fn of(Edit { license, draft, .. }: Edit<R, S>) -> Self {
+    fn of(
+        Edit {
+            license, drafts, ..
+        }: Edit<R, S>,
+    ) -> Self {
         Self {
             license,
-            row: Box::new(move |_, entity| Ok(R::assignments(draft, entity))),
+            row: Box::new(move |_, entity| Ok(R::payload(drafts, entity))),
             state: PhantomData,
         }
     }
@@ -995,8 +1041,15 @@ impl<'t, R: Representation> IntoFuture for Amend<'t, R> {
     type IntoFuture = Pending<'t, ()>;
 
     fn into_future(self) -> Self::IntoFuture {
-        let Edit { license, draft, .. } = self.edit;
-        let intent = WriteIntent::Amend(Box::new(move |entity| Ok(R::assignments(draft, entity))));
+        let Edit {
+            license,
+            drafts,
+            assignments,
+            ..
+        } = self.edit;
+        let intent = WriteIntent::Amend(Box::new(move |entity| {
+            assignments.unwrap_or_else(|| Assignments::judged(entity, R::payload(drafts, entity)))
+        }));
         stamped(
             self.context,
             license.write(self.context, self.window, intent),

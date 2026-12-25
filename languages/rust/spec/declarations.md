@@ -460,6 +460,10 @@ let text = serde_json::to_string(&query)?;
   Selection.
 - A query the model refuses fails as its read would. One this binding does
   not execute yet still has a document.
+- A query that names an entity no reference spells reads but has no document.
+  An entity without a namespace that shares its name with another entity is
+  one, whether as the target, a selected subtype or the declarer of a path's
+  first field. The export fails with `reference-ambiguous-entity-name`.
 - A `WireQuery` read from a document serializes as it was read. One built by
   name states defaults no document may omit, so it serializes only once
   `wire_query` has resolved it, and fails as the serializer's own error

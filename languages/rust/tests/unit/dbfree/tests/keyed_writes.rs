@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use parallax_core::{
-    AttributeDeclaration, AuthoredPayload, Document, DomainModel, EntityDeclaration,
+    Assignments, AttributeDeclaration, AuthoredPayload, Document, DomainModel, EntityDeclaration,
     EntityIdentity, EntityReference, FieldPosition, FieldValue, Inheritance, InheritanceStrategy,
     Multiplicity, NeutralType, PersistenceMode, PrimaryKeyGeneration, StatedKey, Value,
     ValueObjectAttributeDeclaration, ValueObjectDeclaration, ValueObjectOccurrence,
@@ -56,7 +56,9 @@ fn amending(fields: &[(&str, Value)]) -> WriteIntent<'static> {
         .fold(WireInputs::default(), |inputs, (name, value)| {
             inputs.set(*name, value.clone())
         });
-    WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(fields))))
+    WriteIntent::Amend(Box::new(move |entity| {
+        Assignments::judged(entity, AuthoredPayload::Wire(fields))
+    }))
 }
 
 fn refusal(entity: &EntityIdentity, key: Value, intent: WriteIntent<'_>) -> &'static str {
@@ -150,11 +152,9 @@ fn shoppers() -> DomainModel {
 /// at `field` is refused with.
 fn typed_refusal(field: usize, value: FieldValue) -> &'static str {
     let model = shoppers();
-    let intent = WriteIntent::Amend(Box::new(move |_| {
-        Ok(AuthoredPayload::Typed(vec![(
-            FieldPosition::new(field),
-            Ok(value),
-        )]))
+    let intent = WriteIntent::Amend(Box::new(move |entity| {
+        let payload = AuthoredPayload::Typed(vec![(FieldPosition::new(field), Ok(value))]);
+        Assignments::judged(entity, payload)
     }));
     judge_keyed(
         model.entity(&SHOPPER).unwrap(),

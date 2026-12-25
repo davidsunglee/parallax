@@ -177,6 +177,10 @@ fn a_node_or_clause_outside_its_shape_fails_as_the_deserializers_error() {
             "caps the roots at a positive integral count",
         ),
         (
+            r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": 18446744073709551616 }"#,
+            "caps the roots at a positive integral count, at most 18446744073709551615",
+        ),
+        (
             r#"{ "target": "Wallet", "predicate": { "true": {} }, "limit": 1.5 }"#,
             "caps the roots at a positive integral count",
         ),

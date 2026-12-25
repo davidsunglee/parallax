@@ -6,7 +6,7 @@ use crate::inheritance::SubtypeSelection;
 use crate::model::{
     EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection, TemporalDimension,
 };
-use crate::predicate::{Path, Predicate, PredicateScope, Reading};
+use crate::predicate::{Path, Predicate, PredicateScope, Reading, Resolution};
 use crate::wire::ScalarInput;
 
 /// The query a reader states, clause by clause, before it is resolved
@@ -223,7 +223,7 @@ pub(crate) struct FieldSortKey {
 }
 
 impl SortKey {
-    pub(crate) fn resolve(self, position: &PredicateScope<'_>) -> Result<FieldSortKey, Error> {
+    fn resolve(&self, position: &PredicateScope<'_>) -> Result<FieldSortKey, Error> {
         let subject = self.attribute.subject_at(position, Reading::Value)?;
         let refused = |why: &str| {
             Error::new(
@@ -247,14 +247,6 @@ impl SortKey {
             self.direction.unwrap_or_default(),
             self.nulls.unwrap_or_default(),
         ))
-    }
-
-    /// The key as the canonical document of a query at `position` spells it.
-    pub(crate) fn canonical(self, position: &PredicateScope<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            attribute: self.attribute.canonical(position)?,
-            ..self
-        })
     }
 }
 
@@ -291,22 +283,27 @@ impl FieldSortKey {
 
 /// The Sort Keys `keys` resolved at the position their ordered rows
 /// occupy, each attribute once: rows a key leaves tied agree on its
-/// attribute, so a later key over it could never change the order.
+/// attribute, so a later key over it could never change the order. Each
+/// key's path is respelled where `resolution` respells the query.
 pub(crate) fn ordering(
-    keys: Vec<SortKey>,
+    keys: &mut [SortKey],
     position: &PredicateScope<'_>,
+    resolution: &mut Resolution,
 ) -> Result<Vec<FieldSortKey>, Error> {
     let mut terms: Vec<FieldSortKey> = Vec::with_capacity(keys.len());
     for key in keys {
-        let attribute = key.attribute.to_string();
         let term = key.resolve(position)?;
         if terms.iter().any(|earlier| earlier.field == term.field) {
             return Err(Error::new(
                 ErrorKind::Usage,
                 "sort-key-duplicate-attribute",
-                format!("{attribute} repeats an attribute an earlier Sort Key already orders by"),
+                format!(
+                    "{} repeats an attribute an earlier Sort Key already orders by",
+                    key.attribute
+                ),
             ));
         }
+        resolution.respell_path(&mut key.attribute, position);
         terms.push(term);
     }
     Ok(terms)

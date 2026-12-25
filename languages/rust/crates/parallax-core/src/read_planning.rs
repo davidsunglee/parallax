@@ -2,6 +2,7 @@
 //! include tree, the fetches that fill each tree position, and the values
 //! its root statement binds.
 
+use std::mem;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::Arc;
@@ -160,8 +161,14 @@ struct JudgedQuery<'m> {
 
 impl<'m> JudgedQuery<'m> {
     /// `query` over `entity`, or the refusal of its first clause the model
-    /// does not admit.
-    fn of(entity: EntityMetadata<'m>, query: ObjectQuery) -> Result<Self, Error> {
+    /// does not admit. Where `resolution` respells the query, each clause
+    /// but its Temporal Selections is left as its canonical document states
+    /// it.
+    fn of(
+        entity: EntityMetadata<'m>,
+        query: &mut ObjectQuery,
+        resolution: &mut Resolution,
+    ) -> Result<Self, Error> {
         let whole = ConcreteSelection::whole(entity);
         let selection = match &query.narrow_to {
             None => whole,
@@ -171,14 +178,24 @@ impl<'m> JudgedQuery<'m> {
             ),
         };
         let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
-        let mut resolution = Resolution::default();
+        if let Some(narrowing) = &mut query.narrow_to {
+            resolution.respell_selection(narrowing, entity);
+        }
+        let predicate = query.predicate.resolve(&position, resolution)?;
+        let sort_keys = ordering(&mut query.order_by, &position, resolution)?;
+        let limit = cap(query.limit)?;
+        let paths = diagnosed(&query.includes, entity, &selection)?;
+        if let Some(respelling) = &mut resolution.respelling {
+            let spelled = canonical::includes(&query.includes, &paths, entity);
+            respelling.respell(&mut query.includes, spelled);
+        }
         Ok(Self {
-            predicate: query.predicate.resolve(&position, &mut resolution)?,
-            operands: resolution.binds,
-            sort_keys: ordering(query.order_by, &position)?,
-            limit: cap(query.limit)?,
-            paths: canonical(&query.includes, entity, &selection)?,
-            temporal: temporal_read::complete(entity, query.temporal)?,
+            predicate,
+            operands: mem::take(&mut resolution.binds),
+            sort_keys,
+            limit,
+            paths: maximal(paths),
+            temporal: temporal_read::complete(entity, mem::take(&mut query.temporal))?,
             selection,
         })
     }
@@ -207,7 +224,7 @@ impl ReadPlan {
     }
 
     /// The plan of `query` over `entity`, its root in the query's own order.
-    fn resolved(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
+    fn resolved(entity: EntityMetadata<'_>, mut query: ObjectQuery) -> Result<Self, Error> {
         let JudgedQuery {
             selection,
             predicate,
@@ -216,7 +233,7 @@ impl ReadPlan {
             limit,
             paths,
             temporal,
-        } = JudgedQuery::of(entity, query)?;
+        } = JudgedQuery::of(entity, &mut query, &mut Resolution::default())?;
         staged(&temporal, &paths)?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
@@ -735,11 +752,10 @@ fn followed<'m>(
     Ok(ResolvedPath { guard, navigations })
 }
 
-/// The canonical Include Path set `includes` states from `entity`, whose
-/// read selects `selection`, once every path is diagnosed: paths in
-/// Relationship Identity order, each once, and none that is a prefix of
-/// another from the same guard, which fetches it anyway.
-fn canonical<'m>(
+/// Each path of `includes` followed from `entity`, whose read selects
+/// `selection`, in the order they were written, once every one is
+/// diagnosed.
+fn diagnosed<'m>(
     includes: &[IncludePath],
     entity: EntityMetadata<'m>,
     selection: &ConcreteSelection,
@@ -775,7 +791,13 @@ fn canonical<'m>(
             ));
         }
     }
-    let mut paths = resolved;
+    Ok(resolved)
+}
+
+/// The canonical Include Path set `paths` states: paths in Relationship
+/// Identity order, each once, and none that is a prefix of another from the
+/// same guard, which fetches it anyway.
+fn maximal<'m>(mut paths: Vec<ResolvedPath<'m>>) -> Vec<ResolvedPath<'m>> {
     paths.sort_by(|left, right| {
         left.navigations
             .iter()
@@ -791,11 +813,11 @@ fn canonical<'m>(
         })
     };
     let maximal = paths.iter().map(|path| !extended(path)).collect::<Vec<_>>();
-    Ok(paths
+    paths
         .into_iter()
         .zip(maximal)
         .filter_map(|(path, maximal)| maximal.then_some(path))
-        .collect())
+        .collect()
 }
 
 /// The path's segments as its author spelled them.

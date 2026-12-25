@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{drained, page_of};
 use parallax_core::{
-    AccessMode, AuthoredPayload, Binding, BoxError, Concurrency, Dialect, Error,
+    AccessMode, Assignments, AuthoredPayload, Binding, BoxError, Concurrency, Dialect, Error,
     ExecutionAuthority, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location,
     ModelSelection, ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
     RetryPolicy, RootExecution, Route, Runtime, ServingModel, StandaloneRead, StatedKey,
@@ -168,7 +168,9 @@ async fn amend(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, id: i64, field: 
         revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
     };
     let assigned = WireInputs::default().set(field, Value::String("x".to_owned()));
-    let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+    let intent = WriteIntent::Amend(Box::new(move |entity| {
+        Assignments::judged(entity, AuthoredPayload::Wire(assigned))
+    }));
     attempt
         .write(runtime, evidence, (None, None), intent)
         .await

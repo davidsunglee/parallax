@@ -13,3 +13,35 @@ error[E0599]: no method named `tx_start` found for reference `&Inserted<Balance>
    |
 22 |     let _ = balance.edit(|b| b.amount.set(1)).source().tx_start();
    |                                                        ^^^^^^^^ method not found in `&Inserted<Balance>`
+
+error[E0061]: this method takes 1 argument but 0 arguments were supplied
+  --> ui/an_inserted_object_s_edit_reads_no_version_or_milestone.rs:26:12
+   |
+26 |     source.node()
+   |            ^^^^-- argument #1 of type `parallax::edited::sealed::Internal` is missing
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax/src/edited.rs
+   |
+   |         fn node(&self, _: Internal) -> &Node<R>;
+   |            ^^^^
+help: provide the argument
+   |
+26 |     source.node(/* Internal */)
+   |                 ++++++++++++++
+
+error[E0061]: this method takes 1 argument but 0 arguments were supplied
+  --> ui/an_inserted_object_s_edit_reads_no_version_or_milestone.rs:30:12
+   |
+30 |     source.into_node()
+   |            ^^^^^^^^^-- argument #1 of type `parallax::edited::sealed::Internal` is missing
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax/src/edited.rs
+   |
+   |         fn into_node(self, _: Internal) -> Node<R>;
+   |            ^^^^^^^^^
+help: provide the argument
+   |
+30 |     source.into_node(/* Internal */)
+   |                      ++++++++++++++

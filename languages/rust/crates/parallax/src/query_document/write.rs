@@ -171,7 +171,7 @@ struct Spelled<'q>(&'q Path);
 impl Serialize for Spelled<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0.document() {
-            Some(DocumentPath::Spelled(text)) => serializer.serialize_str(&text),
+            Some(DocumentPath::Spelled(path)) => serializer.collect_str(path),
             _ => Err(Error::custom(UNRESOLVED)),
         }
     }
@@ -275,7 +275,7 @@ impl<'q> Body<'q> {
             } => Self::Match {
                 path: subject(path),
                 value: pattern,
-                case_insensitive: case_insensitive.then_some(true),
+                case_insensitive: *case_insensitive,
             },
             Predicate::Membership {
                 subject: path,

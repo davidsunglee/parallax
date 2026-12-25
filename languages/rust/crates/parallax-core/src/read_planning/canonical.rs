@@ -2,51 +2,41 @@
 //! every name, literal and set spelled as `m-object-query` serializes it.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use super::{JudgedQuery, followed};
+use super::{JudgedQuery, ResolvedPath};
 use crate::error::Error;
-use crate::inheritance::{ConcreteSelection, SubtypeSelection};
+use crate::inheritance::{SubtypeSelection, spelling};
 use crate::model::{EntityIdentity, EntityMetadata};
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
-use crate::predicate::{Path, PredicateScope};
+use crate::predicate::{Path, Resolution, Respelling};
 use crate::value::Value;
 use crate::wire::ScalarInput;
 
 impl ObjectQuery {
-    /// The query's canonical document over `entity`, which a read of it
-    /// there would be planned from alike. It holds what the query states and
-    /// adds nothing: the predicate's nodes and the Sort Keys in the order
-    /// they were written, and a Sort Key's direction and placement only
-    /// where they were stated.
+    /// The canonical document of the query over `entity`, as its `target`
+    /// and its other clauses, which a read of it there would be planned from
+    /// alike. It holds what the query states and adds nothing: the
+    /// predicate's nodes and the Sort Keys in the order they were written,
+    /// and a Sort Key's direction and placement only where they were stated.
     ///
     /// # Errors
     ///
     /// The refusal a [`ReadPlan`](crate::ReadPlan) of the query names where
-    /// the model does not admit a clause. A query whose combination of
+    /// the model does not admit a clause, then `reference-ambiguous-entity-name`
+    /// for an entity no reference spells. A query whose combination of
     /// clauses Parallax does not execute yet has a document all the same.
-    pub fn canonical(self, entity: EntityMetadata<'_>) -> Result<Self, Error> {
-        let judged = JudgedQuery::of(entity, self.clone())?;
-        let position = PredicateScope::queried(entity, Arc::clone(&judged.selection.concretes));
-        let order_by: Result<_, Error> = self
-            .order_by
-            .into_iter()
-            .map(|key| key.canonical(&position))
-            .collect();
-        let narrow_to = self
-            .narrow_to
-            .map(|narrowing| narrowing.identities(entity).map(SubtypeSelection::naming))
-            .transpose();
-        Ok(Self {
-            predicate: self.predicate.canonical(&position)?,
-            order_by: order_by?,
-            limit: judged.limit,
-            narrow_to: narrow_to?,
-            includes: canonical_includes(&self.includes, entity, &judged.selection)?,
-            temporal: judged
-                .temporal
-                .map(|instant| ScalarInput::Value(Value::Timestamp(instant))),
-        })
+    pub fn canonical(mut self, entity: EntityMetadata<'_>) -> Result<(String, Self), Error> {
+        let mut resolution = Resolution {
+            respelling: Some(Respelling::default()),
+            ..Resolution::default()
+        };
+        let judged = JudgedQuery::of(entity, &mut self, &mut resolution)?;
+        let target = spelling(entity, entity.identity())?;
+        resolution.respelling.map_or(Ok(()), Respelling::finish)?;
+        let temporal = judged
+            .temporal
+            .map(|instant| ScalarInput::Value(Value::Timestamp(instant)));
+        Ok((target, Self { temporal, ..self }))
     }
 }
 
@@ -75,61 +65,62 @@ impl SpelledPath<'_> {
     }
 }
 
-/// The canonical set `includes` states from `entity`, whose read selects
-/// `selection`. Paths are one path here only where they are spelled alike:
-/// two narrowings that select the same concretes under different names stay
-/// two, which planning reads as one view.
-fn canonical_includes(
+/// The canonical set `includes` states from `entity`, where each follows the
+/// path of `followed` at its place. Paths are one path here only where they
+/// are spelled alike: two narrowings that select the same concretes under
+/// different names stay two, which planning reads as one view.
+pub(super) fn includes<'m>(
     includes: &[IncludePath],
-    entity: EntityMetadata<'_>,
-    selection: &ConcreteSelection,
+    followed: &[ResolvedPath<'m>],
+    entity: EntityMetadata<'m>,
 ) -> Result<Vec<IncludePath>, Error> {
-    let paths: Result<BTreeSet<_>, _> = includes
+    let paths = includes
         .iter()
-        .map(|path| spelled(path, entity, selection))
-        .collect();
-    let paths = paths?;
-    Ok(paths
+        .zip(followed)
+        .map(|(path, followed)| spelled(path, followed, entity))
+        .collect::<BTreeSet<_>>();
+    let naming = |identities: &Option<BTreeSet<_>>| {
+        let identities = identities.clone();
+        identities
+            .map(|identities| SubtypeSelection::naming(entity, identities))
+            .transpose()
+    };
+    paths
         .iter()
         .filter(|path| !paths.iter().any(|other| path.extended_by(other)))
-        .map(|path| IncludePath {
-            applies_to: path.guard.clone().map(SubtypeSelection::naming),
-            segments: path
-                .segments
-                .iter()
-                .map(|segment| IncludeSegment {
-                    relationship: Path::qualified(segment.relationship.0, segment.relationship.1),
-                    narrow_to: segment.narrow_to.clone().map(SubtypeSelection::naming),
+        .map(|path| {
+            let segments = path.segments.iter().map(|segment| {
+                let (declaring, name) = segment.relationship;
+                Ok(IncludeSegment {
+                    relationship: Path::qualified(spelling(entity, declaring)?, name),
+                    narrow_to: naming(&segment.narrow_to)?,
                 })
-                .collect(),
+            });
+            Ok(IncludePath {
+                segments: segments.collect::<Result<_, Error>>()?,
+                applies_to: naming(&path.guard)?,
+            })
         })
-        .collect())
+        .collect()
 }
 
 fn spelled<'m>(
     path: &IncludePath,
+    followed: &ResolvedPath<'m>,
     entity: EntityMetadata<'m>,
-    selection: &ConcreteSelection,
-) -> Result<SpelledPath<'m>, Error> {
-    let identities = |selection: Option<&SubtypeSelection>| {
-        selection
-            .map(|selection| selection.identities(entity))
-            .transpose()
-    };
-    let navigations = followed(path, entity, selection)?.navigations;
-    let segments: Result<_, Error> = path
+) -> SpelledPath<'m> {
+    let identities = |selection: &SubtypeSelection| selection.identities(entity);
+    let segments = path
         .segments
         .iter()
-        .zip(navigations)
-        .map(|(segment, navigation)| {
-            Ok(SpelledSegment {
-                relationship: navigation.followed.identity(),
-                narrow_to: identities(segment.narrow_to.as_ref())?,
-            })
+        .zip(&followed.navigations)
+        .map(|(segment, navigation)| SpelledSegment {
+            relationship: navigation.followed.identity(),
+            narrow_to: segment.narrow_to.as_ref().map(identities),
         })
         .collect();
-    Ok(SpelledPath {
-        segments: segments?,
-        guard: identities(path.applies_to.as_ref())?,
-    })
+    SpelledPath {
+        segments,
+        guard: path.applies_to.as_ref().map(identities),
+    }
 }

@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
+use std::mem;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
@@ -19,6 +20,7 @@ use crate::wire::{LiteralRefusal, ScalarInput, orders_as_text};
 mod canonical;
 
 pub use canonical::DocumentPath;
+pub(crate) use canonical::Respelling;
 
 /// Which objects a query selects, as the canonical document's nodes state it.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,12 +44,13 @@ pub enum Predicate {
         is_null: bool,
     },
     /// A string operator: `pattern` is the pattern itself for `like` and
-    /// `notLike`, and literal text for the affix operators.
+    /// `notLike`, and literal text for the affix operators. It minds case
+    /// where its author does not say.
     Match {
         operator: StringMatch,
         subject: Path,
         pattern: String,
-        case_insensitive: bool,
+        case_insensitive: Option<bool>,
     },
     /// `in`, or `notIn` where `negated`: the subject equals one of the
     /// operands.
@@ -1182,10 +1185,30 @@ impl PredicateShape {
 pub(crate) const ESCAPE: &str = "\\";
 
 /// What resolving a query gathers beside its shapes: each value its
-/// statement binds, in bind order.
+/// statement binds, in bind order, and for an export its respelling.
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub(crate) binds: Vec<OperandValue>,
+    /// None for a read, which leaves its query as authored.
+    pub(crate) respelling: Option<Respelling>,
+}
+
+impl Resolution {
+    /// The value `operand` gives a field of `declared` type, which `subject`
+    /// names, left in the operand's place where the query is respelled.
+    fn admitted(
+        &self,
+        operand: &mut ScalarInput,
+        declared: NeutralType,
+        subject: &Path,
+    ) -> Result<Value, Error> {
+        let stated = mem::replace(operand, ScalarInput::Value(Value::Null));
+        let value = compared(stated, declared, subject)?;
+        if self.respelling.is_some() {
+            *operand = ScalarInput::Value(value.clone());
+        }
+        Ok(value)
+    }
 }
 
 /// What one of a predicate's placeholders binds: a value, the elements of
@@ -1232,48 +1255,40 @@ fn reach(navigations: Vec<RelationshipNavigation>) -> Reach {
 
 impl Predicate {
     /// The predicate resolved at `position`, unjoined: its shape, with each
-    /// value it binds pushed onto the resolution in the shape's bind order.
+    /// value it binds pushed onto the resolution in the shape's bind order,
+    /// and where the resolution respells its query, each name and literal
+    /// replaced by its canonical spelling.
     pub(crate) fn resolve(
-        self,
+        &mut self,
         position: &PredicateScope<'_>,
         resolution: &mut Resolution,
     ) -> Result<PredicateShape, Error> {
         Ok(match self {
-            Self::Constant(constant) => PredicateShape::Constant(constant),
+            Self::Constant(constant) => PredicateShape::Constant(*constant),
             Self::Compare {
                 operator,
                 subject,
                 operand,
             } => {
                 let addressed = subject.subject_at(position, Reading::Value)?;
-                let value = compared(operand, addressed.neutral_type, &subject)?;
+                let value = resolution.admitted(operand, addressed.neutral_type, subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
-                PredicateShape::Compare(operator, addressed.subject())
+                resolution.respell_path(subject, position);
+                PredicateShape::Compare(*operator, addressed.subject())
             }
             Self::Between {
                 subject,
                 lower,
                 upper,
-            } => {
-                let addressed = subject.subject_at(position, Reading::Value)?;
-                let lower = compared(lower, addressed.neutral_type, &subject)?;
-                let upper = compared(upper, addressed.neutral_type, &subject)?;
-                if lower.ordering(&upper) == Some(Ordering::Greater) {
-                    return Err(Error::new(
-                        ErrorKind::Usage,
-                        "between-bounds-inverted",
-                        format!("{subject} is ranged from a lower bound above its upper bound"),
-                    ));
+            } => between(subject, lower, upper, position, resolution)?,
+            Self::NullCheck { subject, is_null } => {
+                let addressed = subject.subject_at(position, Reading::Nullness)?;
+                resolution.respell_path(subject, position);
+                PredicateShape::NullCheck {
+                    subject: addressed.subject(),
+                    is_null: *is_null,
                 }
-                resolution
-                    .binds
-                    .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
-                PredicateShape::Between(addressed.subject())
             }
-            Self::NullCheck { subject, is_null } => PredicateShape::NullCheck {
-                subject: subject.subject_at(position, Reading::Nullness)?.subject(),
-                is_null,
-            },
             Self::Match {
                 operator,
                 subject,
@@ -1281,19 +1296,12 @@ impl Predicate {
                 case_insensitive,
             } => {
                 let addressed = subject.subject_at(position, Reading::Text)?;
-                let (pattern, escaped) = bound_pattern(operator, &pattern);
-                resolution
-                    .binds
-                    .push(OperandValue::Scalar(Value::String(pattern)));
-                if escaped {
-                    resolution
-                        .binds
-                        .push(OperandValue::Scalar(Value::String(ESCAPE.to_owned())));
-                }
+                let escaped = bind_pattern(*operator, pattern, resolution);
+                resolution.respell_path(subject, position);
                 PredicateShape::Match {
                     subject: addressed.subject(),
-                    negated: operator == StringMatch::NotLike,
-                    case_insensitive,
+                    negated: *operator == StringMatch::NotLike,
+                    case_insensitive: case_insensitive.unwrap_or(false),
                     escaped,
                 }
             }
@@ -1301,7 +1309,7 @@ impl Predicate {
                 subject,
                 operands,
                 negated,
-            } => membership(&subject, operands, negated, position, resolution)?,
+            } => membership(subject, operands, *negated, position, resolution)?,
             Self::And(operands) => {
                 PredicateShape::And(resolve_each(operands, position, resolution)?)
             }
@@ -1316,27 +1324,81 @@ impl Predicate {
                 quantifier,
                 path,
                 condition,
-            } => quantified(quantifier, &path, condition, position, resolution)?,
+            } => {
+                let condition = condition.as_deref_mut();
+                let shape = quantified(*quantifier, path, condition, position, resolution)?;
+                resolution.respell_path(path, position);
+                shape
+            }
             Self::Presence {
                 path,
                 condition,
                 negated,
-            } => presence(&path, condition, negated, position, resolution)?,
+            } => {
+                let condition = condition.as_deref_mut();
+                let shape = presence(path, condition, *negated, position, resolution)?;
+                resolution.respell_path(path, position);
+                shape
+            }
             Self::Narrow {
                 path,
                 selection,
                 operand,
-            } => narrow(path.as_ref(), &selection, *operand, position, resolution)?,
+            } => {
+                let shape = narrow(path.as_ref(), selection, operand, position, resolution)?;
+                if let Some(path) = path {
+                    resolution.respell_path(path, position);
+                }
+                shape
+            }
         })
     }
+}
+
+/// The range `lower` to `upper` of the field `subject` names, whose bounds
+/// are in order.
+fn between(
+    subject: &mut Path,
+    lower: &mut ScalarInput,
+    upper: &mut ScalarInput,
+    position: &PredicateScope<'_>,
+    resolution: &mut Resolution,
+) -> Result<PredicateShape, Error> {
+    let addressed = subject.subject_at(position, Reading::Value)?;
+    let lower = resolution.admitted(lower, addressed.neutral_type, subject)?;
+    let upper = resolution.admitted(upper, addressed.neutral_type, subject)?;
+    if lower.ordering(&upper) == Some(Ordering::Greater) {
+        return Err(Error::new(
+            ErrorKind::Usage,
+            "between-bounds-inverted",
+            format!("{subject} is ranged from a lower bound above its upper bound"),
+        ));
+    }
+    resolution
+        .binds
+        .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
+    resolution.respell_path(subject, position);
+    Ok(PredicateShape::Between(addressed.subject()))
+}
+
+/// Binds the pattern `operator` reads `text` as, and the escape character
+/// beside it where it escapes a wildcard, which it answers.
+fn bind_pattern(operator: StringMatch, text: &str, resolution: &mut Resolution) -> bool {
+    let (pattern, escaped) = bound_pattern(operator, text);
+    let escape = escaped.then(|| ESCAPE.to_owned());
+    let bound = [Some(pattern), escape].into_iter().flatten();
+    resolution
+        .binds
+        .extend(bound.map(|text| OperandValue::Scalar(Value::String(text))));
+    escaped
 }
 
 /// A narrowing of the active position, or with `path` of the to-one target
 /// it reaches, to `selection`, where `operand` holds.
 fn narrow(
     path: Option<&Path>,
-    selection: &SubtypeSelection,
-    operand: Predicate,
+    selection: &mut SubtypeSelection,
+    operand: &mut Predicate,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
@@ -1355,6 +1417,7 @@ fn narrow(
             Narrowing::RelationshipTarget
         };
         let concretes = resolve(selection, position.entity, &position.concretes, narrowing)?;
+        resolution.respell_selection(selection, position.entity);
         let operand = operand.resolve(&position.narrowed(Arc::clone(&concretes)), resolution)?;
         return Ok(PredicateShape::Narrow {
             concretes,
@@ -1364,15 +1427,10 @@ fn narrow(
     let (mut navigations, navigation, target) = path.relationship(position, false)?;
     let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
     let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
+    resolution.respell_selection(selection, target);
     navigations.push(navigation);
     let reach = reach(navigations);
-    let condition = match operand {
-        Predicate::Constant(true) => None,
-        operand => Some(Arc::new(JoinedPredicate::unjoined(operand.resolve(
-            &PredicateScope::bound(target, Arc::clone(&concretes)),
-            resolution,
-        )?))),
-    };
+    let condition = narrowed_condition(operand, target, &concretes, resolution)?;
     Ok(PredicateShape::TargetNarrow {
         reach,
         target: target.id(),
@@ -1381,35 +1439,55 @@ fn narrow(
     })
 }
 
+/// `operand` resolved in the scope a narrowing of the related entity
+/// `target` to `concretes` binds; none where it holds of every target.
+fn narrowed_condition(
+    operand: &mut Predicate,
+    target: EntityMetadata<'_>,
+    concretes: &Arc<[EntityId]>,
+    resolution: &mut Resolution,
+) -> Result<Option<Arc<JoinedPredicate>>, Error> {
+    if *operand == Predicate::Constant(true) {
+        return Ok(None);
+    }
+    let scope = PredicateScope::bound(target, Arc::clone(concretes));
+    let condition = operand.resolve(&scope, resolution)?;
+    Ok(Some(Arc::new(JoinedPredicate::unjoined(condition))))
+}
+
 /// A quantifier over the collection `path` names: a to-many relationship,
 /// or a collection a document holds.
 fn quantified(
     quantifier: Quantifier,
     path: &Path,
-    condition: Option<Box<Predicate>>,
+    condition: Option<&mut Predicate>,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let walked = path.walk(position)?;
+    // `all` always states its condition; the bare one asks nothing of an element.
+    let mut bare = Predicate::Constant(true);
+    let condition = condition.or_else(|| (quantifier == Quantifier::All).then_some(&mut bare));
     if matches!(walked.ending, Ending::Relationship(_)) {
         return related(quantifier, path, condition, position, resolution);
     }
     let element = path.element_of(walked.ending)?;
-    // `all` always states its condition; the bare one asks nothing of an element.
-    let condition = condition
-        .or_else(|| (quantifier == Quantifier::All).then(|| Box::new(Predicate::Constant(true))));
     let scope = position.binding(element);
-    let mut own = Resolution::default();
+    let bound_before = resolution.binds.len();
     let condition = condition
-        .map(|condition| condition.resolve(&scope, &mut own))
+        .map(|condition| condition.resolve(&scope, resolution))
         .transpose()?;
     let candidate = (quantifier != Quantifier::All)
-        .then(|| condition.as_ref().and_then(|c| candidate(c, &own.binds)))
+        .then(|| {
+            condition
+                .as_ref()
+                .and_then(|c| candidate(c, &resolution.binds[bound_before..]))
+        })
         .flatten();
     let contained = candidate.is_some();
-    match candidate {
-        Some(candidate) => resolution.binds.push(OperandValue::Element(candidate)),
-        None => resolution.binds.extend(own.binds),
+    if let Some(candidate) = candidate {
+        resolution.binds.truncate(bound_before);
+        resolution.binds.push(OperandValue::Element(candidate));
     }
     Ok(PredicateShape::Elements {
         quantifier,
@@ -1458,83 +1536,64 @@ fn candidate(condition: &PredicateShape, binds: &[OperandValue]) -> Option<Box<[
 fn related(
     quantifier: Quantifier,
     path: &Path,
-    condition: Option<Box<Predicate>>,
+    condition: Option<&mut Predicate>,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let (navigations, navigation, target) = path.relationship(position, true)?;
     let reach = reach(navigations);
-    if quantifier != Quantifier::All
-        && let Some(narrow) = condition.as_deref()
-        && let Predicate::Narrow {
+    let (candidates, condition) = match condition {
+        Some(Predicate::Narrow {
             path: None,
             selection,
             operand,
-        } = narrow
-    {
-        let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
-        let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
-        let condition = match operand.as_ref() {
-            Predicate::Constant(true) => None,
-            operand => Some(Arc::new(JoinedPredicate::unjoined(
-                operand.clone().resolve(
-                    &PredicateScope::bound(target, Arc::clone(&concretes)),
-                    resolution,
-                )?,
-            ))),
-        };
-        return Ok(PredicateShape::Quantified {
-            quantifier,
-            reach,
-            navigation,
-            candidates: Some(concretes),
-            condition,
-        });
-    }
-    // `all` always states its condition; the bare one asks nothing of an element.
-    let condition = condition
-        .or_else(|| (quantifier == Quantifier::All).then(|| Box::new(Predicate::Constant(true))));
+        }) if quantifier != Quantifier::All => {
+            let active: Arc<[EntityId]> =
+                target.concretes().map(|concrete| concrete.id()).collect();
+            let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
+            resolution.respell_selection(selection, target);
+            let condition = narrowed_condition(operand, target, &concretes, resolution)?;
+            (Some(concretes), condition)
+        }
+        condition => (None, bound(condition, target, resolution)?),
+    };
     Ok(PredicateShape::Quantified {
         quantifier,
         reach,
         navigation,
-        candidates: None,
-        condition: bound(condition, target, resolution)?,
+        candidates,
+        condition,
     })
 }
 
 /// A membership of the field `subject` names in `operands`, bound as one
 /// array of the field's type unless it is empty.
 fn membership(
-    subject: &Path,
-    operands: Vec<ScalarInput>,
+    subject: &mut Path,
+    operands: &mut [ScalarInput],
     negated: bool,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let addressed = subject.subject_at(position, Reading::Value)?;
-    if operands.is_empty() {
-        return Ok(PredicateShape::EmptyMembership {
-            subject: addressed.subject(),
-            negated,
-        });
-    }
     let values = operands
-        .into_iter()
-        .map(|operand| compared(operand, addressed.neutral_type, subject))
-        .collect::<Result<_, _>>()?;
+        .iter_mut()
+        .map(|operand| resolution.admitted(operand, addressed.neutral_type, subject))
+        .collect::<Result<Vec<_>, _>>()?;
+    resolution.respell_path(subject, position);
+    let subject = addressed.subject();
+    if values.is_empty() {
+        return Ok(PredicateShape::EmptyMembership { subject, negated });
+    }
     resolution.binds.push(OperandValue::Array(values));
-    Ok(PredicateShape::Membership {
-        subject: addressed.subject(),
-        negated,
-    })
+    Ok(PredicateShape::Membership { subject, negated })
 }
 
 /// A presence test of the single value object or the to-one relationship
 /// `path` names.
 fn presence(
     path: &Path,
-    condition: Option<Box<Predicate>>,
+    condition: Option<&mut Predicate>,
     negated: bool,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
@@ -1574,7 +1633,7 @@ fn presence(
 /// `condition` resolved in the scope a quantifier or a match binds over
 /// `target`, which the query reaches.
 fn bound(
-    condition: Option<Box<Predicate>>,
+    condition: Option<&mut Predicate>,
     target: EntityMetadata<'_>,
     resolution: &mut Resolution,
 ) -> Result<Option<Arc<JoinedPredicate>>, Error> {
@@ -1588,12 +1647,12 @@ fn bound(
 }
 
 fn resolve_each(
-    operands: Vec<Predicate>,
+    operands: &mut [Predicate],
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<Arc<[PredicateShape]>, Error> {
     operands
-        .into_iter()
+        .iter_mut()
         .map(|operand| operand.resolve(position, resolution))
         .collect()
 }

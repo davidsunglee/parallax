@@ -19,6 +19,14 @@ impl SnapshotGraph {
     /// object's attributes, then each relationship the position includes
     /// that is loaded at the entry.
     pub(super) fn wire(self: &Arc<Self>, tree_position: u32, entry: u32) -> WireObject {
+        let location = self.location(tree_position, entry);
+        let arena = self.arena(location);
+        let entity = self.model().entity_by_id(arena.entity);
+        let row = if self.stored_row(location).is_some() {
+            WireObjectRow::InSnapshot(Arc::clone(self), location)
+        } else {
+            WireObjectRow::Built(arena.objects.wire(location.object, entity))
+        };
         let entries = &self.position_entries[tree_position as usize];
         let related = self
             .includes
@@ -46,26 +54,10 @@ impl SnapshotGraph {
             })
             .collect();
         WireObject {
-            related,
-            ..self.object_wire(self.location(tree_position, entry))
-        }
-    }
-
-    /// The Wire value of the object at `location`: its attributes, and no
-    /// relationship.
-    pub(super) fn object_wire(self: &Arc<Self>, location: ObjectLocation) -> WireObject {
-        let arena = self.arena(location);
-        let entity = self.model().entity_by_id(arena.entity);
-        let row = if self.stored_row(location).is_some() {
-            WireObjectRow::InSnapshot(Arc::clone(self), location)
-        } else {
-            WireObjectRow::Built(arena.objects.wire(location.object, entity))
-        };
-        WireObject {
             model: self.model().clone(),
             entity: entity.id(),
             row,
-            related: Box::default(),
+            related,
         }
     }
 
@@ -359,6 +351,17 @@ impl fmt::Debug for WireValueObjects<'_> {
 }
 
 impl WireObject {
+    /// The Wire value of `row`, a complete row of `entity`, with no
+    /// relationship.
+    pub(super) fn built(model: &DomainModel, entity: EntityMetadata<'_>, row: EntityRow) -> Self {
+        Self {
+            model: model.clone(),
+            entity: entity.id(),
+            row: WireObjectRow::Built(row),
+            related: Box::default(),
+        }
+    }
+
     /// The scalar value of the attribute named `attribute`; none for an
     /// endpoint of a milestone's interval, which
     /// [`temporal_bound`](Self::temporal_bound) reads, and for a field that

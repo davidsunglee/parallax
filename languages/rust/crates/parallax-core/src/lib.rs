@@ -95,8 +95,8 @@ pub use temporal_read::{
     TemporalBound, TemporalCoordinate, TemporalInterval, TemporalIntervals, TemporalPin,
 };
 pub use unit_work::{
-    AuthoredPayload, DeferredPayload, KeyedChange, Opening, Source, StatedKey, StatedRevision,
-    WriteEvidence, WriteIntent, judge_keyed,
+    Assignments, AuthoredPayload, DeferredAssignments, DeferredPayload, KeyedChange, Opening,
+    Source, StatedKey, StatedRevision, WriteEvidence, WriteIntent, judge_keyed,
 };
 
 pub use credentials::{CredentialError, CredentialSource, Credentials, DriverManaged, Password};

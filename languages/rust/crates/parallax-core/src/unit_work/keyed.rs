@@ -9,8 +9,8 @@ use crate::object_key::ModelObjectKey;
 use crate::temporal_read::{TemporalCoordinate, TemporalInterval, TemporalPin};
 use crate::temporal_write::SegmentEffect;
 
-use super::preparation::{address, assignments, replacement};
-use super::{AuthoredPayload, StatedKey, StatedRevision, WriteIntent, WriteKind};
+use super::preparation::{address, replacement};
+use super::{Assignments, AuthoredPayload, StatedKey, StatedRevision, WriteIntent, WriteKind};
 
 /// The field a write of an existing row of `entity` gates on under
 /// `preference`, where its strategy gates: the version field, or a
@@ -86,10 +86,8 @@ pub(super) fn keyed(
     let key = addressed()?;
     let key_name = Some(entity.primary_key().name());
     let change = match intent {
-        WriteIntent::Amend(payload) => {
-            let payload = payload(entity)?;
-            family_judged(entity, Some(&payload), key_name)?;
-            let row = assignments(entity, payload)?;
+        WriteIntent::Amend(assignments) => {
+            let Assignments(row) = assignments(entity)?;
             let assigns = row.present().next().is_some();
             assigns.then_some(KeyedChange {
                 kind: WriteKind::Update,

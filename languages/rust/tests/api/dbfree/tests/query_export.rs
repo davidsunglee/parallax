@@ -99,11 +99,19 @@ fn read(document: &Value) -> WireQuery {
     serde_json::from_str(&document.to_string()).unwrap()
 }
 
-/// `document` with every number the binary64 it denotes, so `2` and `2.0`
-/// compare equal.
+/// `document` with each integral number an integer however it is written, so
+/// `2` and `2.0` compare equal and two integers only where they are one.
 fn numeric(document: &Value) -> Value {
     match document {
-        Value::Number(number) => json!(number.as_f64()),
+        Value::Number(number) => number
+            .as_u64()
+            .map(Value::from)
+            .or_else(|| number.as_i64().map(Value::from))
+            .unwrap_or_else(|| {
+                let float = number.as_f64().unwrap();
+                let integral = format!("{float}").parse::<i64>();
+                integral.map_or_else(|_| json!(float), Value::from)
+            }),
         Value::Array(items) => items.iter().map(numeric).collect(),
         Value::Object(fields) => fields
             .iter()
@@ -166,6 +174,14 @@ fn selected(case: &Value) -> ModelSelection<DomainModel> {
         PostgresBinding::try_from(document).unwrap()
     });
     prepare_model(model, binding, "corpus").unwrap()
+}
+
+#[test]
+fn documents_compare_alike_only_where_their_numbers_are_one() {
+    assert_eq!(numeric(&json!([2, 2.0, -3.0])), json!([2, 2, -3]));
+    assert_eq!(numeric(&json!(2.5)), json!(2.5));
+    let digits = [9_007_199_254_740_992_i64, 9_007_199_254_740_993].map(|id| numeric(&json!(id)));
+    assert_ne!(digits[0], digits[1]);
 }
 
 #[test]
@@ -429,6 +445,125 @@ fn a_typed_query_exports_only_the_ordering_and_the_guards_its_author_states() {
     assert_eq!(exported(&selection, read(&document)), document);
 }
 
+#[test]
+fn a_guard_naming_a_queried_position_no_concrete_is_below_is_refused_as_empty() {
+    /// A position the model composes no concrete subtype below.
+    #[derive(Entity)]
+    #[parallax(namespace = "kennel", role = abstract_subtype)]
+    struct Exotic {
+        #[parallax(parent)]
+        pub animal: Animal,
+        pub permit: Option<i64>,
+    }
+    let model = TypedModel::builder()
+        .entity::<Owner>()
+        .entity::<Animal>()
+        .entity::<Dog>()
+        .entity::<Cat>()
+        .entity::<Exotic>()
+        .build()
+        .unwrap();
+    let selection = prepare_model(model, px(), "a").unwrap();
+    let refused = selection
+        .wire_query(Exotic::all().include_for::<Exotic>(|e| e.owner()))
+        .unwrap_err();
+    assert_eq!(refused.code(), "narrow-empty-effective-set");
+}
+
+/// A model where the root `Order` has no namespace and shares its name with
+/// `sales.Order`, so no reference spells it.
+fn homonyms() -> ModelSelection<TypedModel> {
+    mod sales {
+        use parallax::prelude::*;
+
+        #[derive(Entity)]
+        #[parallax(namespace = "sales", table = "sales_order")]
+        pub struct Order {
+            #[parallax(primary_key)]
+            pub id: i64,
+        }
+    }
+    let model = TypedModel::builder()
+        .entity::<Buyer>()
+        .entity::<Order>()
+        .entity::<Rush>()
+        .entity::<sales::Order>()
+        .build()
+        .unwrap();
+    prepare_model(model, px(), "a").unwrap()
+}
+
+#[derive(Entity)]
+#[parallax(table = "buyer")]
+#[parallax(one_to_many(orders: Order, join(id = buyer_id), order_by(id)))]
+pub struct Buyer {
+    #[parallax(primary_key)]
+    pub id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(table = "orders", strategy = table_per_hierarchy, tag(column = "kind"))]
+#[parallax(variants(Rush))]
+#[parallax(reverse_of(buyer: Buyer.orders))]
+pub struct Order {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub buyer_id: i64,
+}
+
+#[derive(Entity)]
+#[parallax(tag_value = "rush")]
+pub struct Rush {
+    #[parallax(parent)]
+    pub order: Order,
+    pub fee: Option<i64>,
+}
+
+#[test]
+fn a_query_naming_an_entity_no_reference_spells_has_no_document() {
+    let selection = homonyms();
+    for (clause, query) in [
+        ("the target", selection.wire_query(Order::all())),
+        (
+            "a path its ancestor declares",
+            selection.wire_query(Rush::filter(|r| r.id.eq(1))),
+        ),
+        (
+            "a sort key",
+            selection.wire_query(Rush::all().order_by(|r| r.id.asc())),
+        ),
+        (
+            "an include",
+            selection.wire_query(Rush::all().include(|r| r.buyer())),
+        ),
+        (
+            "a later segment of an include",
+            selection.wire_query(read(&json!({
+                "target": "Buyer",
+                "predicate": { "true": {} },
+                "includes": [{ "segments": [
+                    { "rel": "Buyer.orders" }, { "rel": "Rush.buyer" } ] }],
+            }))),
+        ),
+    ] {
+        let refused = query.err().unwrap_or_else(|| panic!("{clause} is spelled"));
+        assert_eq!(refused.kind(), ErrorKind::Usage, "{clause}");
+        assert_eq!(
+            refused.code(),
+            "reference-ambiguous-entity-name",
+            "{clause}"
+        );
+    }
+    let spelled = exported(&selection, Rush::filter(|r| r.fee.eq(1)));
+    assert_eq!(spelled["predicate"]["eq"]["path"], "Rush.fee");
+    let invalid = selection.wire_query(Rush::filter(|r| r.id.eq(1)).limit(0));
+    assert_eq!(
+        invalid.unwrap_err().code(),
+        "query-clause-invalid",
+        "a query no read admits names the read's refusal"
+    );
+}
+
 fn wire_prices(valid: impl TemporalSelection, tx: impl TemporalSelection) -> WireQuery {
     Wire::query("Price").valid_time(valid).tx_time(tx)
 }
@@ -481,13 +616,44 @@ fn a_literal_exports_in_its_field_s_canonical_form() {
         Price::filter(|p| p.amount.eq(amount)).valid_time(Latest)
     };
     assert_eq!(operand(priced("12.5")), json!("12.5000"));
-    let ratio = serde_json::to_string(
-        &selection
-            .wire_query(Price::filter(|p| p.ratio.eq(0.1_f32)).valid_time(Latest))
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(ratio.contains(r#""value":0.1}"#), "{ratio}");
+    let ratio = |ratio: f32| Price::filter(|p| p.ratio.eq(ratio)).valid_time(Latest);
+    assert_eq!(operand(ratio(0.1)), json!(0.1));
+    let text = serde_json::to_string(&selection.wire_query(ratio(0.1)).unwrap()).unwrap();
+    assert!(text.contains(r#""value":0.1}"#), "{text}");
+}
+
+#[test]
+fn a_string_match_keeps_whether_its_author_states_its_case_sensitivity() {
+    let selection = kennel();
+    for stated in [None, Some(false), Some(true)] {
+        let matching = |path: Option<&str>| {
+            let mut node = json!({ "value": "a" });
+            if let Some(path) = path {
+                node["path"] = json!(path);
+            }
+            if let Some(stated) = stated {
+                node["caseInsensitive"] = json!(stated);
+            }
+            json!({ "startsWith": node })
+        };
+        for predicate in [
+            matching(Some("kennel.Owner.name")),
+            json!({ "any": { "path": "kennel.Owner.nicknames", "where": matching(None) } }),
+        ] {
+            let document = json!({ "target": "kennel.Owner", "predicate": predicate });
+            let query = read(&document);
+            assert_eq!(serde_json::to_value(&query).unwrap(), document);
+            assert_eq!(exported(&selection, query), document);
+        }
+    }
+}
+
+#[test]
+fn a_limit_exports_and_reads_back_whatever_count_it_is() {
+    let selection = kennel();
+    let document = exported(&selection, Owner::all().limit(u64::MAX));
+    assert_eq!(document["limit"], json!(u64::MAX));
+    assert_eq!(exported(&selection, read(&document)), document);
 }
 
 #[test]
@@ -566,14 +732,25 @@ fn a_literal_no_serialized_number_holds_is_refused_rather_than_rounded() {
         let query: WireQuery = parallax_yaml_json::from_value(&digits_kept).unwrap();
         (document, serde_json::to_string(&query))
     };
-    for digits in ["-7", "2.5", "9223372036854775807", "18446744073709551615"] {
+    for (digits, exact) in [
+        ("-7", "-7"),
+        ("2.5", "2.5"),
+        ("562949953421312.2", "562949953421312.2"),
+        ("9223372036854775807", "9223372036854775807"),
+        ("18446744073709551615", "18446744073709551615"),
+        ("9007199254740993.0", "9007199254740993"),
+        ("9007199254740993e0", "9007199254740993"),
+        ("1844674407370955161.5e1", "18446744073709551615"),
+    ] {
         let (document, written) = literal(digits);
+        let written = written.unwrap_or_else(|refused| panic!("{document}: {refused}"));
         assert!(
-            written.unwrap().contains(&format!(r#""value":{digits}"#)),
-            "{document}"
+            written.contains(&format!(r#""value":{exact}}}"#)),
+            "{document}: {written}"
         );
     }
-    let (_, written) = literal("0.12345678901234567890123");
-    let refused = written.unwrap_err().to_string();
-    assert!(refused.contains("holds more digits"), "{refused}");
+    for digits in ["0.12345678901234567890123", "562949953421312.3"] {
+        let refused = literal(digits).1.unwrap_err().to_string();
+        assert!(refused.contains("holds more digits"), "{digits}: {refused}");
+    }
 }

@@ -12,9 +12,9 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    IncludePath, IncludeSegment, Literal, NeutralType, NodeKind, NullPlacement, ObjectQuery, Path,
-    Predicate, Quantifier, ScalarInput, SortDirection, SortKey, SubtypeSelection,
-    TemporalSelections, Value, is_entity_spelling,
+    IncludePath, IncludeSegment, Literal, NodeKind, NullPlacement, ObjectQuery, Path, Predicate,
+    Quantifier, ScalarInput, SortDirection, SortKey, SubtypeSelection, TemporalSelections,
+    is_entity_spelling,
 };
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
@@ -537,8 +537,8 @@ struct Match {
     #[serde(default, deserialize_with = "optional_path")]
     path: Option<Path>,
     value: String,
-    #[serde(rename = "caseInsensitive", default)]
-    case_insensitive: bool,
+    #[serde(rename = "caseInsensitive", default, deserialize_with = "present")]
+    case_insensitive: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -613,11 +613,11 @@ fn target<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error
 /// A cap on the roots a query returns: a positive integral number, however
 /// it is written, as `1`, `1.0` and `1e0` all are.
 fn limit<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    match Literal::deserialize(deserializer)?.decode(NeutralType::Int64) {
-        Ok(Value::Int64(limit)) if limit > 0 => Ok(Some(limit.cast_unsigned())),
+    match Literal::deserialize(deserializer)?.count() {
+        Some(limit) if limit > 0 => Ok(Some(limit)),
         _ => Err(de::Error::custom(format_args!(
             "a `limit` caps the roots at a positive integral count, at most {}",
-            i64::MAX
+            u64::MAX
         ))),
     }
 }

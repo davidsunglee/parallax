@@ -14,7 +14,7 @@ use parallax::{
     Node, Readable, TemporalCoordinate, TemporalDimension, Timestamp, TxnContext, Value, Version,
     Wire, WireDraft, WireInputs, WireObjectInput, WireQuery,
 };
-use parallax_core::{AuthoredPayload, DeferredPayload, StatedKey, WriteIntent, judge_keyed};
+use parallax_core::{Assignments, AuthoredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 
 use super::{Call, Context, Emission, Failure, Purpose, Ran, count};
@@ -448,10 +448,12 @@ impl Write {
         let entity = context.entity(&self.entity)?;
         let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
         let assigned = self.assigned.clone();
-        let payload: DeferredPayload<'_> = Box::new(move |_| Ok(AuthoredPayload::Wire(assigned)));
+        let payload = AuthoredPayload::Wire(assigned);
         let intent = match self.mutation {
-            Mutation::Amend => WriteIntent::Amend(payload),
-            Mutation::Replace => WriteIntent::Replace(payload),
+            Mutation::Amend => {
+                WriteIntent::Amend(Box::new(move |entity| Assignments::judged(entity, payload)))
+            }
+            Mutation::Replace => WriteIntent::Replace(Box::new(move |_| Ok(payload))),
             Mutation::Delete => WriteIntent::Delete,
             Mutation::Terminate => WriteIntent::Terminate,
             Mutation::Insert => {

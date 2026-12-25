@@ -243,6 +243,13 @@ impl Literal {
         }
     }
 
+    /// The count the literal denotes: an integral number that is not
+    /// negative, however it is written; none for any other literal.
+    #[must_use]
+    pub fn count(self) -> Option<u64> {
+        self.number().ok()?.exact_integer().ok()
+    }
+
     fn number(self) -> Result<LiteralNumber, LiteralRefusal> {
         match self {
             Self::Number(number) => Ok(number),
@@ -402,7 +409,7 @@ mod serde_impls {
     use serde::ser;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::number::WrittenNumber;
+    use super::number::{WrittenNumber, canonical_binary64};
     use super::{Literal, LiteralNumber, ScalarInput, WireFieldInput, WireInputs};
     use crate::value::Value;
 
@@ -417,7 +424,9 @@ mod serde_impls {
                 Self::Boolean(value) => serializer.serialize_bool(*value),
                 Self::Int32(value) => serializer.serialize_i32(*value),
                 Self::Int64(value) => serializer.serialize_i64(*value),
-                Self::Float32(value) if value.is_finite() => serializer.serialize_f32(*value),
+                Self::Float32(value) if value.is_finite() => {
+                    serializer.serialize_f64(canonical_binary64(*value))
+                }
                 Self::Float64(value) if value.is_finite() => serializer.serialize_f64(*value),
                 Self::Float32(_) | Self::Float64(_) => Err(ser::Error::custom(format_args!(
                     "{self:?} has no Wire spelling, which holds finite numbers alone"

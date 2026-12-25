@@ -358,13 +358,14 @@ An edit is a closure over a generated draft, `OrderDraft` for `Order`. Fields
 are assigned with `.set`, which records which fields were assigned, and the
 source is never changed.
 
-An edit of a node or an inserted object answers an `Edited<T>`: the
+An edit of a node answers an `Edited<T>`, and one of an inserted object an
+`Edited<T, Inserted<T>>`: the
 [derived value](../../../core/spec/m-edit.md#the-edit-operation), and the
 input of `amend` and `replace`.
 
 ```rust
 let edited = order.edit(|o| o.status.set("approved"));
-edited.status;                 // "approved"
+assert_eq!(edited.status, "approved");
 edited.source().customer()?;   // the view the order's read loaded
 let edited = edited.edit(|o| o.note.set(None)); // assigns both fields
 tx.amend(edited).await?;
@@ -387,7 +388,8 @@ tx.amend(edited).await?;
   assignments come from outside the program after `check()?`. Reading or
   checking an edit changes nothing about when or how its write is refused.
 - A [stated target](#stated-targets)'s edit has no object to derive from. It
-  answers an `Edit<T>`, which `amend` and `replace` take and nothing reads.
+  answers an `Edit<T, S>`, which `amend` and `replace` take and nothing reads.
+  `S` is whether the write still needs its [`valid_from`](#valid-time).
 
 The draft of either:
 

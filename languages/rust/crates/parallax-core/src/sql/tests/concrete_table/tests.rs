@@ -232,7 +232,7 @@ fn a_branch_outside_a_narrowing_skips_every_operand_its_condition_binds() {
                     operator: StringMatch::StartsWith,
                     subject: Path::field("title"),
                     pattern: "50%".to_owned(),
-                    case_insensitive: false,
+                    case_insensitive: None,
                 },
             ]),
         )),

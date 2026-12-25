@@ -4,24 +4,70 @@
 
 use std::borrow::Cow;
 
-use super::{
-    Anchor, Element, Ending, NODE_KEYS, NodeKind, Path, Predicate, PredicateScope, Reading,
-    compared,
-};
+use super::{Anchor, Element, NODE_KEYS, NodeKind, Path, Predicate, PredicateScope, Resolution};
 use crate::error::Error;
-use crate::inheritance::{Narrowing, SubtypeSelection, resolve};
+use crate::inheritance::{SubtypeSelection, spelling};
 use crate::model::{EntityIdentity, EntityMetadata, FieldMetadata};
-use crate::wire::ScalarInput;
 
 /// How a document states a path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DocumentPath {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentPath<'p> {
     /// The text its `path`, `attr` or `rel` holds, Entity-qualified or
-    /// relative.
-    Spelled(String),
+    /// relative, which is how the path displays.
+    Spelled(&'p Path),
     /// No text: the operation omits its path and reads the bound scalar
     /// element.
     BoundElement,
+}
+
+/// A query being respelled as its canonical document while it resolves. A
+/// clause no document can spell stays as authored, so that a query the model
+/// refuses names its own rule first.
+#[derive(Debug, Default)]
+pub(crate) struct Respelling {
+    unspelled: Option<Error>,
+}
+
+impl Respelling {
+    /// `clause` in the spelling `spelled` answers, or as it stands beside
+    /// the first refusal.
+    pub(crate) fn respell<T>(&mut self, clause: &mut T, spelled: Result<T, Error>) {
+        match spelled {
+            Ok(spelled) => *clause = spelled,
+            Err(refusal) => {
+                self.unspelled.get_or_insert(refusal);
+            }
+        }
+    }
+
+    /// The refusal of the first clause no document can spell.
+    pub(crate) fn finish(self) -> Result<(), Error> {
+        self.unspelled.map_or(Ok(()), Err)
+    }
+}
+
+impl Resolution {
+    /// Respells `path`, which resolved at `position`, where the query is
+    /// respelled.
+    pub(crate) fn respell_path(&mut self, path: &mut Path, position: &PredicateScope<'_>) {
+        if let Some(respelling) = &mut self.respelling {
+            let spelled = path.canonical(position);
+            respelling.respell(path, spelled);
+        }
+    }
+
+    /// Respells `selection`, which resolved in the model of `position`,
+    /// where the query is respelled.
+    pub(crate) fn respell_selection(
+        &mut self,
+        selection: &mut SubtypeSelection,
+        position: EntityMetadata<'_>,
+    ) {
+        if let Some(respelling) = &mut self.respelling {
+            let spelled = SubtypeSelection::naming(position, selection.identities(position));
+            respelling.respell(selection, spelled);
+        }
+    }
 }
 
 impl NodeKind {
@@ -36,10 +82,10 @@ impl NodeKind {
 }
 
 impl Path {
-    /// The path of the field `name` of `entity`, spelled canonically.
-    pub(crate) fn qualified(entity: &EntityIdentity, name: &str) -> Self {
+    /// The path of the field `name` of the entity `spelling` names.
+    pub(crate) fn qualified(spelling: String, name: &str) -> Self {
         Self {
-            anchor: Anchor::QueriedEntity(entity.to_string()),
+            anchor: Anchor::QueriedEntity(spelling),
             fields: vec![Cow::Owned(name.to_owned())],
         }
     }
@@ -47,11 +93,9 @@ impl Path {
     /// The path as a document states it; none for one that names a field of
     /// whichever scope encloses it, whose spelling depends on the model.
     #[must_use]
-    pub fn document(&self) -> Option<DocumentPath> {
+    pub fn document(&self) -> Option<DocumentPath<'_>> {
         match self.anchor {
-            Anchor::QueriedEntity(_) | Anchor::BoundObject => {
-                Some(DocumentPath::Spelled(self.to_string()))
-            }
+            Anchor::QueriedEntity(_) | Anchor::BoundObject => Some(DocumentPath::Spelled(self)),
             Anchor::BoundElement => Some(DocumentPath::BoundElement),
             Anchor::EnclosingScope => None,
         }
@@ -60,15 +104,18 @@ impl Path {
     /// The path as the canonical document spells it where `position` reads
     /// it. A queried position's names an entity: the one its author named,
     /// and otherwise the one declaring its first field.
-    pub(crate) fn canonical(&self, position: &PredicateScope<'_>) -> Result<Self, Error> {
+    fn canonical(&self, position: &PredicateScope<'_>) -> Result<Self, Error> {
         let start = self.anchored(position)?;
         let anchor = match position.element {
             Some(Element::Scalar(_)) => Anchor::BoundElement,
             _ if !position.queried => Anchor::BoundObject,
-            _ => Anchor::QueriedEntity(match self.anchor {
-                Anchor::QueriedEntity(_) => start.identity().to_string(),
-                _ => self.declaring(start).to_string(),
-            }),
+            _ => {
+                let named = match self.anchor {
+                    Anchor::QueriedEntity(_) => start.identity(),
+                    _ => self.declaring(start),
+                };
+                Anchor::QueriedEntity(spelling(start, named)?)
+            }
         };
         Ok(Self {
             anchor,
@@ -111,144 +158,6 @@ impl Predicate {
             Self::Quantified { quantifier, .. } => NodeKind::Quantified(quantifier),
             Self::Presence { negated, .. } => NodeKind::Presence { negated },
             Self::Narrow { .. } => NodeKind::Narrow,
-        }
-    }
-
-    /// The predicate's canonical document at `position`, which
-    /// [`resolve`](Self::resolve) admits it at: the nodes its author wrote,
-    /// in their order.
-    pub(crate) fn canonical(self, position: &PredicateScope<'_>) -> Result<Self, Error> {
-        let literals = |subject: &Path, operands: Vec<ScalarInput>| {
-            let declared = subject.subject_at(position, Reading::Value)?.neutral_type;
-            operands
-                .into_iter()
-                .map(|operand| compared(operand, declared, subject).map(ScalarInput::Value))
-                .collect::<Result<Vec<_>, Error>>()
-        };
-        let literal =
-            |subject: &Path, operand| literals(subject, vec![operand]).map(|mut one| one.remove(0));
-        Ok(match self {
-            Self::Constant(constant) => Self::Constant(constant),
-            Self::Compare {
-                operator,
-                subject,
-                operand,
-            } => Self::Compare {
-                operator,
-                operand: literal(&subject, operand)?,
-                subject: subject.canonical(position)?,
-            },
-            Self::Between {
-                subject,
-                lower,
-                upper,
-            } => Self::Between {
-                lower: literal(&subject, lower)?,
-                upper: literal(&subject, upper)?,
-                subject: subject.canonical(position)?,
-            },
-            Self::NullCheck { subject, is_null } => Self::NullCheck {
-                subject: subject.canonical(position)?,
-                is_null,
-            },
-            Self::Match {
-                operator,
-                subject,
-                pattern,
-                case_insensitive,
-            } => Self::Match {
-                operator,
-                subject: subject.canonical(position)?,
-                pattern,
-                case_insensitive,
-            },
-            Self::Membership {
-                subject,
-                operands,
-                negated,
-            } => Self::Membership {
-                operands: literals(&subject, operands)?,
-                subject: subject.canonical(position)?,
-                negated,
-            },
-            Self::And(operands) => Self::And(canonical_each(operands, position)?),
-            Self::Or(operands) => Self::Or(canonical_each(operands, position)?),
-            Self::Not(operand) => Self::Not(Box::new(operand.canonical(position)?)),
-            Self::Group(operand) => Self::Group(Box::new(operand.canonical(position)?)),
-            Self::Quantified {
-                quantifier,
-                path,
-                condition,
-            } => Self::Quantified {
-                quantifier,
-                condition: canonical_condition(condition, &path, position)?,
-                path: path.canonical(position)?,
-            },
-            Self::Presence {
-                path,
-                condition,
-                negated,
-            } => Self::Presence {
-                condition: canonical_condition(condition, &path, position)?,
-                path: path.canonical(position)?,
-                negated,
-            },
-            Self::Narrow {
-                path,
-                selection,
-                operand,
-            } => {
-                let (active, narrowing) = match &path {
-                    Some(path) => (path.binding(position)?, Narrowing::RelationshipTarget),
-                    None if position.queried => (position.clone(), Narrowing::Position),
-                    None => (position.clone(), Narrowing::RelationshipTarget),
-                };
-                let concretes = resolve(&selection, active.entity, &active.concretes, narrowing)?;
-                Self::Narrow {
-                    path: path.map(|path| path.canonical(position)).transpose()?,
-                    selection: SubtypeSelection::naming(selection.identities(position.entity)?),
-                    operand: Box::new(operand.canonical(&active.narrowed(concretes))?),
-                }
-            }
-        })
-    }
-}
-
-fn canonical_each(
-    operands: Vec<Predicate>,
-    position: &PredicateScope<'_>,
-) -> Result<Vec<Predicate>, Error> {
-    operands
-        .into_iter()
-        .map(|operand| operand.canonical(position))
-        .collect()
-}
-
-/// The canonical `condition` of the scope that a quantifier over `path`, or
-/// a presence test of it, binds at `position`.
-fn canonical_condition(
-    condition: Option<Box<Predicate>>,
-    path: &Path,
-    position: &PredicateScope<'_>,
-) -> Result<Option<Box<Predicate>>, Error> {
-    condition
-        .map(|condition| {
-            let scope = path.binding(position)?;
-            condition.canonical(&scope).map(Box::new)
-        })
-        .transpose()
-}
-
-impl Path {
-    /// The scope an operation binding what the path names opens at
-    /// `position`: over the entity its relationship reaches, or over each
-    /// element of its collection.
-    fn binding<'m>(&self, position: &PredicateScope<'m>) -> Result<PredicateScope<'m>, Error> {
-        match self.walk(position)?.ending {
-            Ending::Relationship(relationship) => {
-                Ok(PredicateScope::bound_whole(relationship.target()))
-            }
-            ending => Ok(position.binding(self.element_of(ending)?)),
         }
     }
 }

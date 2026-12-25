@@ -4,11 +4,10 @@ use std::future::IntoFuture;
 use std::marker::PhantomData;
 
 use parallax_core::{
-    AdoptedSelection, AuthoredPayload, Comparison, ConversionError, Edition, EntityMetadata,
-    EntityRow, Error, ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath,
-    ModelSelection, ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead,
-    StreamRead, SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp,
-    Value,
+    AdoptedSelection, Comparison, ConversionError, Edition, EntityMetadata, EntityRow, Error,
+    ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection,
+    ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead, StreamRead,
+    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, Value,
 };
 
 use crate::Pending;
@@ -153,6 +152,10 @@ pub struct FieldWriter<'m> {
 /// A field's value, or why Parallax cannot store the value it was given,
 /// beside the place its author stated it.
 type Written = (u64, Result<FieldValue, ConversionError>);
+
+/// A field its author stated, with its value or why Parallax cannot store
+/// the value it was given.
+pub(crate) type Stated = (FieldPosition, Result<FieldValue, ConversionError>);
 
 /// The fields a writer keeps.
 #[derive(Clone, Copy)]
@@ -306,18 +309,16 @@ impl<'m> FieldWriter<'m> {
     }
 
     /// Each field written, in the order its author stated it.
-    pub(crate) fn stated(self) -> AuthoredPayload {
+    pub(crate) fn stated(self) -> Vec<Stated> {
         let mut stated: Vec<_> = self
             .into_fields()
             .filter_map(|(field, value)| value.map(|(stated, value)| (stated, field, value)))
             .collect();
         stated.sort_by_key(|(stated, ..)| *stated);
-        AuthoredPayload::Typed(
-            stated
-                .into_iter()
-                .map(|(_, field, value)| (field, value))
-                .collect(),
-        )
+        stated
+            .into_iter()
+            .map(|(_, field, value)| (field, value))
+            .collect()
     }
 }
 
@@ -660,7 +661,7 @@ impl<T: Entity, V> TypedQuery<T, V> {
     #[must_use]
     pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
         let mut guarded = path(U::FIELDS).into().into_path();
-        guarded.applies_to = (U::IDENTITY != T::IDENTITY).then(|| SubtypeSelection {
+        guarded.applies_to = Some(SubtypeSelection {
             alternatives: vec![U::IDENTITY.to_string()],
         });
         let mut includes = self.includes;
@@ -976,10 +977,28 @@ impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
             order_by: self.order_by,
             limit: self.limit,
             narrow_to: None,
-            includes: self.includes,
+            includes: self
+                .includes
+                .into_iter()
+                .map(|path| guarded(path, entity))
+                .collect(),
             temporal,
         };
         Ok((entity, query))
+    }
+}
+
+/// `path` without a guard that names the queried `entity` itself, since it
+/// starts the path from every root as no guard does. The guard of an entity
+/// no concrete subtype is at or below selects nothing and stays, for the
+/// read to refuse.
+fn guarded(path: IncludePath, entity: EntityMetadata<'_>) -> IncludePath {
+    let whole = |guard: &SubtypeSelection| {
+        guard.alternatives == [entity.identity().to_string()] && entity.concretes().next().is_some()
+    };
+    IncludePath {
+        applies_to: path.applies_to.filter(|guard| !whole(guard)),
+        ..path
     }
 }
 

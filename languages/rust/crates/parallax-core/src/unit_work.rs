@@ -100,20 +100,28 @@ pub enum AuthoredPayload {
     Wire(WireInputs),
 }
 
-impl AuthoredPayload {
-    /// The row an edit assigning the payload's fields derives from `source`,
-    /// a complete row of `entity`, whose every other field it keeps.
+/// The fields an amendment assigns an object, each with the value its field
+/// stores, judged for the object's entity.
+#[derive(Debug, Clone)]
+pub struct Assignments(EntityRow);
+
+impl Assignments {
+    /// What an amendment of an object of `entity` stating `payload` assigns.
     ///
     /// # Errors
     ///
-    /// The error an amendment stating the payload is refused with, for a
-    /// field no write assigns or a value its field does not admit.
-    pub fn derived(
-        self,
-        entity: EntityMetadata<'_>,
-        source: EntityRow,
-    ) -> Result<EntityRow, Error> {
-        preparation::assignments(entity, self).map(|assigned| edit::derived(source, &assigned))
+    /// The first refusal of the payload: of its subtype shape, then of a
+    /// field no write assigns, then of a value its field does not admit.
+    pub fn judged(entity: EntityMetadata<'_>, payload: AuthoredPayload) -> Result<Self, Error> {
+        family_judged(entity, Some(&payload), Some(entity.primary_key().name()))?;
+        preparation::assignments(entity, payload).map(Self)
+    }
+
+    /// The row an edit making the assignments derives from `source`, a
+    /// complete row of their entity, whose every other field it keeps.
+    #[must_use]
+    pub fn derived(&self, source: EntityRow) -> EntityRow {
+        edit::derived(source, &self.0)
     }
 }
 
@@ -173,9 +181,8 @@ pub enum StatedKey {
 /// before any evidence it presents is admitted, since a shape Parallax does
 /// not write may have no encoding.
 pub enum WriteIntent<'p> {
-    /// Assigns the fields the payload states, leaving every other as
-    /// stored.
-    Amend(DeferredPayload<'p>),
+    /// Makes the assignments, leaving every other field as stored.
+    Amend(DeferredAssignments<'p>),
     /// States the object's complete writable state, which the payload's
     /// omitted fields complete.
     Replace(DeferredPayload<'p>),
@@ -225,6 +232,9 @@ impl WriteIntent<'_> {
         }
     }
 }
+
+pub type DeferredAssignments<'p> =
+    Box<dyn FnOnce(EntityMetadata<'_>) -> Result<Assignments, Error> + Send + 'p>;
 
 pub type DeferredPayload<'p> =
     Box<dyn FnOnce(EntityMetadata<'_>) -> Result<AuthoredPayload, Error> + Send + 'p>;

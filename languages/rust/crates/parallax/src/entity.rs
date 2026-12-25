@@ -797,7 +797,7 @@ fn matching<S>(
                 operator,
                 subject,
                 pattern: text.into(),
-                case_insensitive,
+                case_insensitive: case_insensitive.then_some(true),
             }),
         ),
     )

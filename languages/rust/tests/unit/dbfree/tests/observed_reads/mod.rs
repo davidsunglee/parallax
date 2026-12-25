@@ -6,11 +6,11 @@
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, AttributeDeclaration, AuthoredPayload, Binding, Cardinality, Dialect, DomainModel,
-    EntityDeclaration, EntityIdentity, EntityReference, Error, IncludePath, KeySequence,
-    LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path, Predicate,
-    PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration, Runtime,
-    ServingModel, StandaloneRead, StatedKey, StatedRevision, StreamAfterPage, StreamRead,
+    AccessMode, Assignments, AttributeDeclaration, AuthoredPayload, Binding, Cardinality, Dialect,
+    DomainModel, EntityDeclaration, EntityIdentity, EntityReference, Error, IncludePath,
+    KeySequence, LifecycleProvider, Location, ModelSelection, NeutralType, ObjectQuery, Path,
+    Predicate, PrimaryKeyGeneration, ReadPlan, ReadPolicy, ReadPurpose, RelationshipDeclaration,
+    Runtime, ServingModel, StandaloneRead, StatedKey, StatedRevision, StreamAfterPage, StreamRead,
     Timestamp, TransactionError, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence,
     WriteIntent, form_model,
 };
@@ -208,7 +208,9 @@ pub async fn amend(
         revision: StatedRevision::Version(Version::of(&Value::Int64(1)).unwrap()),
     };
     let assigned = WireInputs::default().set(field, Value::String("x".to_owned()));
-    let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+    let intent = WriteIntent::Amend(Box::new(move |entity| {
+        Assignments::judged(entity, AuthoredPayload::Wire(assigned))
+    }));
     attempt.write(runtime, evidence, (None, None), intent).await
 }
 

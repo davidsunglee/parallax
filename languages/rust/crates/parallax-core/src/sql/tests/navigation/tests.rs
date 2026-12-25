@@ -389,7 +389,7 @@ fn every_operation_reads_its_field_through_the_hops_its_path_names() {
         operator: crate::predicate::StringMatch::StartsWith,
         subject: path(subject),
         pattern: "A".to_owned(),
-        case_insensitive: true,
+        case_insensitive: Some(true),
     };
     let unknown_tier = |subject: &str| Predicate::NullCheck {
         subject: path(subject),

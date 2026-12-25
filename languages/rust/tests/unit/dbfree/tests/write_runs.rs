@@ -7,11 +7,11 @@ mod scripted_port;
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, AuthoredPayload, Bind, Binding, Concurrency, DatabaseError, Dialect, EntityRow,
-    Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery, OrderedWriteResult,
-    Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime,
-    ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome, TransactionEnd,
-    TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
+    AccessMode, Assignments, AuthoredPayload, Bind, Binding, Concurrency, DatabaseError, Dialect,
+    EntityRow, Error, ErrorKind, Location, ModelSelection, NeutralType, ObjectQuery,
+    OrderedWriteResult, Origin, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route,
+    Runtime, ServingModel, Source, StatedKey, StatedRevision, Statement, StatementOutcome,
+    TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use scripted_port::{
     ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model, run,
@@ -103,7 +103,9 @@ async fn buffer(
             let assigned = fields.iter().fold(WireInputs::default(), |inputs, name| {
                 inputs.set(*name, Value::String("x".to_owned()))
             });
-            let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+            let intent = WriteIntent::Amend(Box::new(move |entity| {
+                Assignments::judged(entity, AuthoredPayload::Wire(assigned))
+            }));
             attempt
                 .write(runtime, account(id), (None, None), intent)
                 .await

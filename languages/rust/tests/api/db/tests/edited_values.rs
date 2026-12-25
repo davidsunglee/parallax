@@ -8,7 +8,7 @@ use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logg
 use parallax::prelude::*;
 use parallax::{
     Database, Edited, EntityRow, ErrorKind, Latest, Node, ScopedDatabase, TemporalBound, Timestamp,
-    Value, Wire, WireInputs, WireObject, WireQuery,
+    Value, Wire, WireDraft, WireInputs, WireObject, WireQuery,
 };
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 use serde_json::{Value as Json, json};
@@ -260,6 +260,65 @@ async fn a_further_edit_keeps_what_was_assigned_and_the_last_value_of_each_field
         .edit(|row| row.set("status", "shipped"));
     assert_eq!(second.to_wire().get("status").unwrap(), &"shipped".into());
     assert_eq!(second.to_wire().get("weight"), Some(&Value::Float64(3.0)));
+}
+
+/// A closure is handed the draft it fills, which it may overwrite whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_a_further_edit_overwrites_takes_back_no_earlier_assignment() {
+    let (database, db) = database().await;
+    db.transact(async |tx| {
+        let order = tx.find(Order::all()).one().await?;
+        let edited = order.edit(|o| o.status.set("packed")).edit(|o| {
+            *o = OrderDraft::default();
+            o.note.set(None);
+        });
+        assert_eq!((&*edited.status, &edited.note), ("packed", &None));
+        tx.amend(edited).await?;
+
+        let row = tx.find(Wire::query("Order")).one().await?;
+        let edited = row.edit(|row| row.set("weight", 3.0)).edit(|row| {
+            *row = WireDraft::default();
+            row.set("customerId", 2_i64);
+        });
+        assert_eq!(edited.to_wire().get("weight"), Some(&Value::Float64(3.0)));
+        tx.amend(edited).await?;
+
+        let car = tx.find(Car::all()).one().await?;
+        let edited = car.edit(|c| c.name.set("roadster")).edit(|c| {
+            c.vehicle = VehicleDraft::default();
+            c.doors.set(4);
+        });
+        assert_eq!((&*edited.name, edited.doors), ("roadster", Some(4)));
+        tx.amend(edited).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(stored(&database).await, "2 packed null 3 Oslo 3");
+    let vehicles = "select name, doors from px.vehicle";
+    assert_eq!(
+        common::stored_rows(&database, vehicles).await,
+        ["roadster 4"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_value_is_projected_without_building_its_struct() {
+    let (_database, db) = database().await;
+    let order = db.find(Order::all()).one().await.unwrap();
+    let projected = order.edit(|o| o.status.set("packed"));
+    let projection = measure(|| drop(projected.to_wire()));
+    let read = order.edit(|o| o.status.set("packed"));
+    let reading = measure(|| {
+        assert_eq!(read.status, "packed");
+        drop(read.to_wire());
+    });
+    assert!(
+        projection.count_total < reading.count_total,
+        "{} {}",
+        projection.count_total,
+        reading.count_total
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

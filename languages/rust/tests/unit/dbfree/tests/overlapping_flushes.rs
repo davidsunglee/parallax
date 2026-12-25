@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use parallax_core::{
-    AccessMode, AuthoredPayload, Bind, Binding, Concurrency, Dialect, EntityIdentity, Error,
-    Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
+    AccessMode, Assignments, AuthoredPayload, Bind, Binding, Concurrency, Dialect, EntityIdentity,
+    Error, Location, ModelSelection, ObjectQuery, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
     RetryPolicy, Route, Runtime, ServingModel, StatedKey, StatedRevision, Statement,
     TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
@@ -39,7 +39,9 @@ impl Txn<'_> {
             revision: StatedRevision::Version(Version::of(&Value::Int64(version)).unwrap()),
         };
         let assigned = WireInputs::default().set("code", Value::String("x".to_owned()));
-        let intent = WriteIntent::Amend(Box::new(move |_| Ok(AuthoredPayload::Wire(assigned))));
+        let intent = WriteIntent::Amend(Box::new(move |entity| {
+            Assignments::judged(entity, AuthoredPayload::Wire(assigned))
+        }));
         self.attempt
             .write(self.runtime, evidence, (None, None), intent)
             .await
