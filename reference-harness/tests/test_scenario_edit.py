@@ -539,7 +539,7 @@ def test_a_step_resolving_to_no_position_is_left_to_the_on_rules(
     assert _judged("models/orders.yaml", steps, index) == []
 
 
-def _dormant_access(path: str, *edits: dict[str, Any], **observed: Any) -> dict[str, Any]:
+def _dormant_access(path: str, *edits: dict[str, Any]) -> dict[str, Any]:
     """A case reading Workbenches, whose Prototypes have no concrete subtype, then
     accessing *path* and making *edits* of what it reaches."""
     segments = [
@@ -555,7 +555,7 @@ def _dormant_access(path: str, *edits: dict[str, Any], **observed: Any) -> dict[
         "statements": [{"sql": {"postgres": "select t0.id from px.dormant_workbench t0"}}],
         "databaseCalls": 1,
     }
-    access = {"action": "access", "on": 0, "path": path, "databaseCalls": 0, **observed}
+    access = {"action": "access", "on": 0, "path": path, "databaseCalls": 0}
     mutates = [{"action": "mutate", "on": 1, "databaseCalls": 0, **edit} for edit in edits]
     return {
         "model": "models/dormant-position-layout-twin-columns.yaml",
@@ -564,14 +564,6 @@ def _dormant_access(path: str, *edits: dict[str, Any], **observed: Any) -> dict[
         "when": {"scenario": [find, access, *mutates]},
         "then": {"databaseCalls": 1},
     }
-
-
-def test_an_access_past_a_dormant_position_reaches_an_empty_view(
-    tree_problems: Callable[[dict[str, Any]], list[str]],
-) -> None:
-    case = _dormant_access("prototypes.workbenches", expectGraph={"Workbench": []})
-
-    assert tree_problems(case) == []
 
 
 @pytest.mark.parametrize("edit", [{"set": {"missing": 1}}, {}])

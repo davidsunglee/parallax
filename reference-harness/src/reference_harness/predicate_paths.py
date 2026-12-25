@@ -157,7 +157,7 @@ def navigate(
     family: Family, position: tuple[str, ...], path: str
 ) -> tuple[tuple[RelationshipTerminal, ...], tuple[str, ...]]:
     """Every relationship ``path`` follows from the concretes of ``position``, and
-    the concretes it reaches in the order they are first reached.
+    the concretes it reaches.
 
     Each hop is resolved from every concrete, because a node there may be any one of
     them, and is taken at its target's whole effective set. Past a target with no
@@ -165,20 +165,22 @@ def navigate(
     followed: list[RelationshipTerminal] = []
     entities = position
     for hop in path.split("."):
-        declared: dict[str, None] = {}
-        reached: dict[str, None] = {}
+        targets: dict[str, bool] = {}
         for entity in entities:
-            scope = EntityScope(entity, tuple(family.effective_concrete_set(entity)), bound=False)
-            terminal = resolve_member(family, scope, f"{entity}.{hop}")
+            (terminal,) = _walk_entity(family, path, (hop,), entity, position, named_head=True)
             if not isinstance(terminal, RelationshipTerminal):
                 raise RejectionError(
                     PATH_TARGET_KIND_MISMATCH,
                     f"{path!r}: {hop!r} names {terminal.kind}, not a relationship",
                 )
             followed.append(terminal)
-            concretes = family.effective_concrete_set(terminal.target)
-            declared.update(dict.fromkeys(concretes or [terminal.target]))
-            if entity in position:
+            targets[terminal.target] = targets.get(terminal.target, False) or entity in position
+        declared: dict[str, None] = {}
+        reached: dict[str, None] = {}
+        for target, reachable in targets.items():
+            concretes = family.effective_concrete_set(target)
+            declared.update(dict.fromkeys(concretes or [target]))
+            if reachable:
                 reached.update(dict.fromkeys(concretes))
         entities, position = tuple(declared), tuple(reached)
     return tuple(followed), position
