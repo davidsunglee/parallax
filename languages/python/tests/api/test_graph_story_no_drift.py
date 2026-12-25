@@ -41,6 +41,8 @@ import pytest
 from parallax.conformance import engine, graph_stories
 from parallax.conformance._decoration import DecoratingAdapter
 from parallax.conformance._lanes import scenario as scenario_lane
+from parallax.conformance._lanes.reads import stored_data_records
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_apply
@@ -76,6 +78,7 @@ from parallax.snapshot import (
     Snapshot,
     TxnContext,
 )
+from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
@@ -84,6 +87,7 @@ from tests._support.corpus import (
     case_fixtures,
     compare_graph,
     compare_rows,
+    compare_stored_data_issues,
 )
 from tests._support.db_port import ConnectsAsItself, body_outcome
 from tests._support.document_reads import fold_mapping_rows
@@ -592,8 +596,17 @@ class _RecordingDatabase(ScopedDatabase):
         *,
         clock: Clock | None = None,
         group_finds: bool = False,
+        observed: LifecycleObservation | None = None,
     ) -> None:
-        root = own_root(Database(port.open(), model, clock=clock, binding=TEST_BINDING))
+        root = own_root(
+            Database(
+                port.open(),
+                model,
+                clock=clock,
+                lifecycle_provider=None if observed is None else observed.provider,
+                binding=TEST_BINDING,
+            )
+        )
         scoped = cast("Any", root.using_database_login())
         object.__setattr__(self, "_execution", scoped._execution)
         object.__setattr__(self, "_root", root)
@@ -657,7 +670,9 @@ _GROUPED_FIND_STORIES = frozenset({"m-unit-work-029"})
 
 
 def _recording_db(
-    story: graph_stories.GraphStory, adapter: Any | None = None
+    story: graph_stories.GraphStory,
+    adapter: Any | None = None,
+    observed: LifecycleObservation | None = None,
 ) -> _RecordingDatabase:
     clock = story.clock() if story.clock is not None else None
     port = (
@@ -670,10 +685,14 @@ def _recording_db(
         MODELS[story.model],
         clock=clock,
         group_finds=story.case_id in _GROUPED_FIND_STORIES,
+        observed=observed,
     )
 
 
+# `m-snapshot-read-017`'s story ends by re-reading the row it wrote, a read its
+# case does not author.
 _EXTRA_CAPTURED_READS = {"m-snapshot-read-017": 1}
+_STORIES_BY_ID = {story.case_id: story for story in graph_stories.GRAPH_STORIES}
 
 
 def _wire_twin(story: graph_stories.GraphStory, captured: _CapturedRead) -> Snapshot[Any]:
@@ -714,6 +733,13 @@ def _authored_reads(case_id: str) -> list[tuple[int | None, Any, Mapping[str, ob
     ]
 
 
+def _authored_object_queries(case_id: str) -> list[dict[str, Any]]:
+    """The Object Query documents the case authors, in the order its reads run."""
+    when = case_document(corpus_case(case_id))["when"]
+    steps = cast("list[dict[str, Any]]", when.get("scenario", [when]))
+    return [cast("dict[str, Any]", step["objectQuery"]) for step in steps if "objectQuery" in step]
+
+
 def _assert_authored_observation(
     case_id: str,
     step_index: int | None,
@@ -723,6 +749,11 @@ def _assert_authored_observation(
 ) -> None:
     case = corpus_case(case_id)
     model = engine.load_case_metamodel(case)
+    if step_index is None:
+        compare_stored_data_issues(
+            stored_data_records(cast("Sequence[object]", snapshot.checked().results()), model),
+            authored.get("storedDataIssues"),
+        )
     row_oracle = authored.get("expectRows", authored.get("rows"))
     if row_oracle is not None:
         observed_rows = flat_rows(
@@ -773,17 +804,31 @@ def _reset_audit_story(story: graph_stories.GraphStory, profile_run: Any) -> Non
 
 
 @pytest.mark.parametrize(
-    "story", graph_stories.GRAPH_STORIES, ids=[s.case_id for s in graph_stories.GRAPH_STORIES]
+    "story",
+    trials(
+        "test_graph_story_no_drift.py"
+        "::test_every_graph_story_read_projects_like_a_direct_wire_twin",
+        lambda exercise: _STORIES_BY_ID[exercise.case_id],
+    ),
 )
 def test_every_graph_story_read_projects_like_a_direct_wire_twin(
     story: graph_stories.GraphStory, profile_run: Any
 ) -> None:
     _reset_audit_story(story, profile_run)
-    db = _recording_db(story, profile_run.port)
+    observed = LifecycleObservation()
+    db = _recording_db(story, profile_run.port, observed)
     story.run(db)
     authored_reads = _authored_reads(story.case_id)
     extra_reads = _EXTRA_CAPTURED_READS.get(story.case_id, 0)
+    declared_calls = case_document(corpus_case(story.case_id))["then"]["databaseCalls"]
+    assert observed.database_calls == declared_calls + extra_reads, story.case_id
     assert len(db.reads) == len(authored_reads) + extra_reads, story.case_id
+    # A different predicate or include shape over the same fixture can answer the
+    # same rows at the same cost, so each query is compared in canonical form.
+    model = MODELS[story.model]
+    assert [
+        canonical_document(query, model) for query in db.queries[: len(authored_reads)]
+    ] == _authored_object_queries(story.case_id)
 
     for captured, (step_index, query, authored) in zip(
         db.reads[: len(authored_reads)], authored_reads, strict=True
@@ -819,74 +864,6 @@ def test_every_graph_story_has_one_audit_partition() -> None:
     } == story_ids
 
 
-def _scenario_object_queries(case_id: str) -> list[dict[str, Any]]:
-    """The Object Query documents the case's own scenario finds author, in order."""
-    steps = cast("list[dict[str, Any]]", case_document(corpus_case(case_id))["when"]["scenario"])
-    return [cast("dict[str, Any]", step["objectQuery"]) for step in steps if "objectQuery" in step]
-
-
-# The scenario-shaped stories whose own `db.find` calls ARE their case's
-# authored finds, one for one and in order.
-_SCENARIO_FIND_STORIES = (
-    "m-snapshot-read-009",
-    "m-snapshot-read-010",
-    "m-snapshot-read-015",
-    "m-snapshot-read-016",
-    "m-snapshot-read-018",
-    "m-snapshot-read-019",
-    "m-snapshot-read-020",
-    "m-snapshot-read-021",
-    "m-snapshot-read-022",
-    "m-snapshot-read-023",
-    "m-snapshot-read-024",
-    "m-snapshot-read-025",
-    "m-snapshot-read-026",
-    "m-unit-work-029",
-)
-
-# The one scenario-shaped story whose find sequence is not its case's, and why.
-_SCENARIO_FIND_EXCLUSIONS = {
-    "m-snapshot-read-017": (
-        "the story re-reads the written row to show where the write IS observable, and the "
-        "case authors no find step for that read, so the two sequences differ by construction"
-    )
-}
-
-
-@pytest.mark.parametrize("case_id", _SCENARIO_FIND_STORIES)
-def test_a_scenario_story_builds_its_cases_object_queries(case_id: str) -> None:
-    # The no-drift half `m-api-conformance` requires of a scenario's own finds:
-    # each query the story builds must CANONICALIZE to the step it mirrors, not
-    # merely answer the same rows at the same cost. A different predicate or a
-    # different include shape over the same fixture is exactly what a row
-    # comparison and a Database Call count cannot see — a read-back keyed on the
-    # surviving item's own id returns the case's `expectRows` in one Database Call
-    # and still asks a different question from `orderId = 1`.
-    story = next(s for s in graph_stories.GRAPH_STORIES if s.case_id == case_id)
-    db = _recording_db(story)
-    story.run(db)
-    model = MODELS[story.model]
-    assert [canonical_document(query, model) for query in db.queries] == _scenario_object_queries(
-        case_id
-    )
-
-
-def test_every_scenario_story_is_query_graded_or_reasoned() -> None:
-    # A scenario case carries no top-level `when.objectQuery`, so it has no
-    # `test_object_query_no_drift.BUILDERS` entry to fall back on: a story whose
-    # ids reach neither side above would be silently unasserted, which is the
-    # gap the partition requirement (`m-api-conformance` requirement 3) exists
-    # to refuse everywhere else in this suite.
-    graded, excluded = set(_SCENARIO_FIND_STORIES), set(_SCENARIO_FIND_EXCLUSIONS)
-    assert graded.isdisjoint(excluded)
-    assert graded | excluded == {
-        story.case_id
-        for story in graph_stories.GRAPH_STORIES
-        if corpus_case(story.case_id).shape == "scenario"
-    }
-    assert all(_SCENARIO_FIND_EXCLUSIONS.values())
-
-
 def test_the_supplemental_read_only_pin_story_refuses_at_the_verb() -> None:
     # The canned port refuses execute_write, proving rejection precedes DML.
     model = MODELS["balance"]
@@ -896,7 +873,7 @@ def test_the_supplemental_read_only_pin_story_refuses_at_the_verb() -> None:
     with pytest.raises(UsageError, match="transaction-time-pin-read-only"):
         graph_stories.a_finite_transaction_time_pinned_view_is_read_only(db)
     case_id = "m-temporal-write-092"
-    assert [canonical_document(query, model) for query in db.queries] == _scenario_object_queries(
+    assert [canonical_document(query, model) for query in db.queries] == _authored_object_queries(
         case_id
     )
     [(step_index, query, authored)] = _authored_reads(case_id)

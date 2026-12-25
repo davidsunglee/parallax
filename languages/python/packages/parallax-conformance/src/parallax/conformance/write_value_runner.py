@@ -7,6 +7,7 @@ from typing import Any, Final, cast, get_args
 
 from parallax.conformance import case_format
 from parallax.conformance.foreign_lifecycle_source import ForeignLifecycleSource
+from parallax.conformance.forms import FORMS, Form
 from parallax.conformance.story_models import Account
 from parallax.core.internal.base import UsageError
 from parallax.core.internal.entity import Entity
@@ -20,10 +21,11 @@ __all__ = [
     "OutsideReads",
     "WriteValueStep",
     "declared_database_calls",
+    "forms",
     "grade_step",
     "graded_outcomes",
-    "reachable_write_value_cases",
     "read_outside_the_attempt",
+    "runs",
     "value_of",
     "write_value_steps",
 ]
@@ -55,39 +57,23 @@ class WriteValueStep:
     source_read: str | None = None
 
 
-type OutsideReads = dict[int, tuple[Entity, WireEntity]]
-"""The Typed value and Wire node each ``sourceRead`` step is handed, by step
+type OutsideReads = dict[int, Entity | WireEntity]
+"""The Typed value or Wire node each ``sourceRead`` step is handed, by step
 index."""
 
 
-def reachable_write_value_cases(
-    cases: list[case_format.Case] | None = None,
-) -> list[case_format.Case]:
-    """Every corpus case carrying keyed write action steps (parametrized at
-    runtime, never a hand list).
+def runs(case: case_format.Case) -> bool:
+    """Whether this runner performs ``case``, raising where nothing could.
 
     Selection is by what a case CONTAINS rather than by what it is made of, so a
-    keyed write action step cannot leave the graded set by acquiring a neighbour:
-    a case mixing one with a step this runner does not drive is loud here rather
-    than silently unreachable.
+    keyed write action step cannot leave the graded set by acquiring a neighbour.
+    The case schema admits only keyed write action steps beside one (`m-case-format`
+    *Keyed write action steps*); this suite is the only executor of every step in
+    such a case, so a document mixing one with a step this runner cannot drive
+    is refused here rather than graded in part.
     """
-    corpus = cases if cases is not None else case_format.load_cases()
-    return [case for case in corpus if case.shape == "scenario" and _is_write_value_case(case)]
-
-
-def _is_write_value_case(case: case_format.Case) -> bool:
-    """Whether this runner grades ``case``, raising where nothing could.
-
-    A scenario carrying a keyed write action step carries only keyed write action
-    steps, and the case schema requires it (`m-case-format` *Keyed write action
-    steps*): the case is `api-conformance` throughout, so this suite is the only
-    executor of every step in it, and a neighbour this runner cannot drive would
-    leave the case gradeable neither whole — nothing here runs a `find` — nor in
-    part, since a partial grade would report a pass for steps no executor ran.
-    The raise backstops that rule for a document the schema never admitted, so a
-    keyed write step cannot leave the graded set silently by acquiring a
-    neighbour.
-    """
+    if case.shape != "scenario":
+        return False
     steps = _scenario_steps(case)
     keyed = [step for step in steps if step.get("action") in _WRITE_VALUE_ACTIONS]
     if not keyed:
@@ -101,6 +87,13 @@ def _is_write_value_case(case: case_format.Case) -> bool:
     return True
 
 
+def forms(case: case_format.Case) -> tuple[Form, ...]:
+    """The forms this runner performs ``case`` whole in: Typed always, and Wire
+    where every step states a ``sourceRead``, whose read publishes a node."""
+    whole_in_wire = all(step.source_read is not None for step in write_value_steps(case))
+    return FORMS if whole_in_wire else ("typed",)
+
+
 def _scenario_steps(case: case_format.Case) -> list[dict[str, Any]]:
     """The case's own `when.scenario` steps, read the way every other case-driven
     runner reads its own block: the schema already fixed the shape."""
@@ -112,8 +105,8 @@ def write_value_steps(case: case_format.Case) -> list[WriteValueStep]:
     """The case's own ordered steps, in the runner's shape.
 
     Reads EVERY step of the scenario, which is sound for exactly the cases
-    :func:`reachable_write_value_cases` selects: a selected case has already been
-    established to carry keyed write action steps and nothing else. A scenario
+    :func:`runs` selects: a selected case has already been established to carry
+    keyed write action steps and nothing else. A scenario
     mixing one with a step this runner cannot drive never reaches here — it is
     refused at selection rather than partly parsed here, because grading such a
     case in part would report a pass for steps that never ran.
@@ -129,33 +122,33 @@ def write_value_steps(case: case_format.Case) -> list[WriteValueStep]:
     ]
 
 
-def read_outside_the_attempt(db: ScopedDatabase, steps: Sequence[WriteValueStep]) -> OutsideReads:
+def read_outside_the_attempt(
+    db: ScopedDatabase, steps: Sequence[WriteValueStep], form: Form = "typed"
+) -> OutsideReads:
     """Arrange, before the writing transaction opens, the value each step stating
     ``sourceRead`` is handed (`m-case-format` *Keyed write action steps*).
 
     Each read runs where its token says — standalone, in a read-only
     transaction, or in an earlier writable transaction that commits without
-    writing — through the source the verb writes through, once per
-    representation, so the step is graded through the Typed and the Wire verb
-    alike.
+    writing — through the source the verb writes through, in the ``form`` the
+    verb takes.
     """
+
+    def read(reader: ScopedDatabase | ReadOnlyTxnContext | TxnContext) -> Entity | WireEntity:
+        query = Account.where(Account.id == TARGET_ID)
+        return (reader.find(query) if form == "typed" else reader.wire.find(query)).result()
+
     arranged: OutsideReads = {}
     for index, step in enumerate(steps):
         if step.source_read == "standalone":
-            arranged[index] = _both(db)
+            arranged[index] = read(db)
         elif step.source_read == "readOnlyTransaction":
-            arranged[index] = db.read_only(_both)
+            arranged[index] = db.read_only(read)
         elif step.source_read == "earlierAttempt":
-            arranged[index] = db.transact(_both)
+            arranged[index] = db.transact(read)
         elif step.source_read is not None:
             raise ValueError(f"unrecognized source read {step.source_read!r}")
     return arranged
-
-
-def _both(reader: ScopedDatabase | ReadOnlyTxnContext | TxnContext) -> tuple[Entity, WireEntity]:
-    typed = reader.find(Account.where(Account.id == TARGET_ID)).result()
-    wire = reader.wire.find(Account.where(Account.id == TARGET_ID)).result()
-    return typed, wire
 
 
 def declared_database_calls(case: case_format.Case) -> int:
@@ -215,14 +208,13 @@ def grade_step(
     tx: TxnContext,
     step: WriteValueStep,
     foreign: ForeignLifecycleSource,
-    outside: tuple[Entity, WireEntity] | None = None,
+    outside: Entity | WireEntity | None = None,
 ) -> str | None:
     """Drive ``step``'s verb over a value of its stated provenance and grade what
     the verb answered.
 
-    A step stating ``sourceRead`` is handed ``outside``, the values a read
-    outside this attempt published, and its verb is driven through the Typed and
-    the Wire ingress in turn: both must answer what the case declares.
+    A step stating ``sourceRead`` is handed ``outside``, the value a read outside
+    this attempt published, and its verb is driven through the form of that value.
 
     Returns the raised refusal's code when the step declared it, and ``None`` for
     an accepted value. A mismatch in either direction — an undeclared refusal, or
@@ -232,9 +224,7 @@ def grade_step(
     if step.source_read is not None:
         if outside is None:
             raise ValueError(f"a {step.source_read!r} step needs its outside read arranged")
-        typed, wire = outside
-        _graded(step, lambda: _apply(tx, step.action, typed))
-        return _graded(step, lambda: tx.wire.amend(wire, {}))
+        return _graded(step, lambda: _apply(tx, step.action, outside))
     value = value_of(step.provenance, tx, foreign)
     return _graded(step, lambda: _apply(tx, step.action, value))
 
@@ -270,8 +260,12 @@ def _graded(step: WriteValueStep, verb: Callable[[], object]) -> str | None:
     return None
 
 
-def _apply(tx: TxnContext, action: str, value: Entity) -> None:
-    if action == "insert":
+def _apply(tx: TxnContext, action: str, value: Entity | WireEntity) -> None:
+    if not isinstance(value, Entity):
+        if action != "amend":
+            raise ValueError(f"no Wire {action!r} takes a published node")
+        tx.wire.amend(value, {})
+    elif action == "insert":
         tx.insert(value)
     else:
         tx.amend(value)

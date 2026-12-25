@@ -61,6 +61,8 @@ def test_heading_anchors_are_the_fragments_a_rendered_heading_is_linked_by() -> 
 ## _Transactions_ <!-- a remark -->
 ## The __whole__ `m_x` and `_y_` of snake_case
 ### [Joins][rule]
+
+[rule]: modules.md
 """
     assert heading_anchors(markdown) == {
         "7-source-enforcement-topology",

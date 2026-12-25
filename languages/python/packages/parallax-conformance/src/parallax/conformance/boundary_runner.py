@@ -7,7 +7,7 @@ from pathlib import Path
 from types import MappingProxyType, TracebackType
 from typing import Any, Final, Literal, cast
 
-from parallax.conformance import case_format, sweep
+from parallax.conformance import case_format
 from parallax.conformance._decoration import DecoratingAdapter
 from parallax.conformance.read_models import Balance
 from parallax.conformance.story_models import Account
@@ -63,8 +63,8 @@ __all__ = [
     "fault_injecting_adapter",
     "fault_kind",
     "outcome",
-    "reachable_boundary_cases",
     "run_boundary_actions",
+    "runs",
     "session_default",
     "translated_fault",
 ]
@@ -140,21 +140,10 @@ class BoundaryAbort(RuntimeError):
     """
 
 
-def reachable_boundary_cases(cases: list[case_format.Case] | None = None) -> list[case_format.Case]:
-    """Every `boundary`-shape case this implementation can drive (parametrized
-    at runtime, never a hand list — `m-case-format`: every boundary case is
-    `lane: api-conformance`).
-
-    Reachability is the same selection every other lane uses
-    (:func:`~parallax.conformance.sweep.reachable_cases`): the active slice's
-    own selection, less every case whose body hands out a key ahead of an
-    insert (:func:`allocates_ahead`).
-    """
-    return [
-        case
-        for case in sweep.reachable_cases(cases=cases)
-        if case.shape == "boundary" and not allocates_ahead(case)
-    ]
+def runs(case: case_format.Case) -> bool:
+    """Whether this runner performs ``case`` whole: every `boundary` case but one
+    whose body hands out a key ahead of an insert (:func:`allocates_ahead`)."""
+    return case.shape == "boundary" and not allocates_ahead(case)
 
 
 def allocates_ahead(case: case_format.Case) -> bool:
@@ -222,7 +211,7 @@ def outcome(case: case_format.Case, dialect: Dialect) -> str | None:
     A dialect-keyed `then.outcome` states an outcome that differs by engine, and
     a dialect the map omits is one the case makes no claim about — the same rule
     `then.sql` and `then.nativeCode` already carry, so a nonportable engine floor
-    is graded where it holds and skipped where it does not.
+    is graded only where it holds.
     """
     then = cast("dict[str, Any]", case.document.get("then") or {})
     declared = then["outcome"]
@@ -238,6 +227,7 @@ def run_boundary_actions[E: Entity](
     *,
     database: ScopedDatabase | None = None,
     scope_for: Callable[[case_format.ActorSelection], ScopedDatabase] | None = None,
+    performed: list[BoundaryStep] | None = None,
 ) -> E | None:
     """The ONE deterministic `when.boundary` action -> verb mapping every
     boundary case shares (never a per-case hand function), over the
@@ -263,11 +253,17 @@ def run_boundary_actions[E: Entity](
       rather than here: the refusal under test is production's own.
 
     ``amend`` needs a writable context, and is refused on a read-only one.
+    ``performed`` receives each step as its verb returns, and a ``join`` as its
+    invocation opens.
 
     Returns the LAST tracked row (the closure's own return value —
     `then.outcome: committed`'s "callback value returned" half).
     """
-    return cast("E | None", _run_actions(tx, list(steps), target, None, database, scope_for))
+    recorded = performed if performed is not None else []
+    return cast(
+        "E | None",
+        _run_actions(tx, list(steps), target, None, database, scope_for, recorded),
+    )
 
 
 def _run_actions(
@@ -277,6 +273,7 @@ def _run_actions(
     current: Entity | None,
     database: ScopedDatabase | None,
     scope_for: Callable[[case_format.ActorSelection], ScopedDatabase] | None,
+    performed: list[BoundaryStep],
 ) -> Entity | None:
     for index, step in enumerate(steps):
         action = step.action
@@ -289,9 +286,12 @@ def _run_actions(
             _writable(tx, action).amend(edited)
             current = edited
         elif action == "join":
-            return _join(tx, step, steps[index + 1 :], target, current, database, scope_for)
+            return _join(
+                tx, step, steps[index + 1 :], target, current, database, scope_for, performed
+            )
         else:  # pragma: no cover - m-case-format's `when.boundary.action` enum is closed
             raise AssertionError(f"unrecognized boundary action {action!r}")
+        performed.append(step)
     return current
 
 
@@ -303,6 +303,7 @@ def _join(
     current: Entity | None,
     database: ScopedDatabase | None,
     scope_for: Callable[[case_format.ActorSelection], ScopedDatabase] | None,
+    performed: list[BoundaryStep],
 ) -> Entity | None:
     """Run ``rest`` inside the joined invocation ``step`` opens, through the
     entrypoint its access mode — else the enclosing call's — selects."""
@@ -310,7 +311,8 @@ def _join(
     mode = step.access_mode or ("read_only" if isinstance(tx, ReadOnlyTxnContext) else "read_write")
 
     def joined(context: TxnContext | ReadOnlyTxnContext) -> Entity | None:
-        return _run_actions(context, rest, target, current, scope, scope_for)
+        performed.append(step)
+        return _run_actions(context, rest, target, current, scope, scope_for, performed)
 
     if mode == "read_only":
         return scope.read_only(

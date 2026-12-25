@@ -36,6 +36,7 @@ SCHEDULING_CLASSES = frozenset({"dbfree", "db", "cloud", "cost"})
 RESOURCE_FIXTURES = {entry.fixture: name for name, entry in RESOURCE_CLASSES.items()}
 EVIDENCE_FIXTURES = frozenset({committed_evidence.FIXTURE})
 ORTHOGONAL_SELECTORS = frozenset({"compile_sweep", "adapter_smoke"})
+REGISTRATION_MARKS = frozenset({"exercises"})
 
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 COST_JOB = "python-test-cost"
@@ -369,11 +370,11 @@ def test_a_merging_store_keeps_every_item_it_did_not_observe(tmp_path: Path) -> 
     assert stored == {"a::renamed": 5.0, "a::kept": 3.0}
 
 
-def test_the_marker_catalog_is_the_partition_plus_the_orthogonal_selectors() -> None:
+def test_the_marker_catalog_is_the_partition_plus_the_marks_tests_carry() -> None:
     config = tomllib.loads((PY_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     catalog = config["tool"]["pytest"]["ini_options"]["markers"]
-    names = {entry.split(":", 1)[0] for entry in catalog}
-    assert names == SCHEDULING_CLASSES | ORTHOGONAL_SELECTORS
+    names = {re.split("[:(]", entry, maxsplit=1)[0] for entry in catalog}
+    assert names == SCHEDULING_CLASSES | ORTHOGONAL_SELECTORS | REGISTRATION_MARKS
 
 
 # --------------------------------------------------------------------------

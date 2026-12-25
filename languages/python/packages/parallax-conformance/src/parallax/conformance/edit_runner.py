@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel
 
-from parallax.conformance import case_format, sweep
+from parallax.conformance import case_format
 from parallax.conformance.edit_models import LEDGER, Note, NoteMark, NoteTag, WitnessReading
 
 __all__ = [
@@ -23,17 +23,18 @@ __all__ = [
     "grade",
     "observe",
     "probe",
-    "reachable_edit_cases",
+    "runs",
     "snippet",
+    "source_origin",
     "title",
 ]
 
 type Editable = Note | NoteTag
 
 
-def reachable_edit_cases(cases: list[case_format.Case] | None = None) -> list[case_format.Case]:
-    """Every edit case in the active slice."""
-    return [case for case in sweep.reachable_cases(cases=cases) if case.shape == "edit"]
+def runs(case: case_format.Case) -> bool:
+    """Whether this runner performs ``case``: every edit case."""
+    return case.shape == "edit"
 
 
 def _instruction(case: case_format.Case) -> Mapping[str, object]:
@@ -43,6 +44,11 @@ def _instruction(case: case_format.Case) -> Mapping[str, object]:
 
 def _source(case: case_format.Case) -> Mapping[str, object]:
     return cast("Mapping[str, object]", _instruction(case)["source"])
+
+
+def source_origin(case: case_format.Case) -> str:
+    """How the case's source value comes to be: ``constructed`` or ``read``."""
+    return cast("str", _source(case)["origin"])
 
 
 @dataclass(frozen=True, slots=True)

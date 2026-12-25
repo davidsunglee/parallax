@@ -111,9 +111,21 @@ and uses `()` when empty. Value Object scalars accept naming and scalar-shaping
 options, but no Entity storage, key, locking, generation, or length options.
 Only an Entity-level occurrence may name its storage column.
 
+Constructing an instance checks it before any write can take it. A missing
+required member, an application-assigned primary key included, a Value Object
+position holding anything but an instance of its class, and an authored
+framework-owned member are refused there. The instance keeps its declared members
+alone: a keyword naming none of them, such as a sibling subtype's attribute or
+its family's tag, is ignored, and an assignment naming another class's member is
+refused. So no Typed write states a member its Entity does not declare.
+
 ## Python scalar carriers
 
 These are developer-input choices; serialized literals follow core Wire rules.
+A Typed value or operand is always one of these carriers, so no Typed call states
+a literal's spelling. A wrong carrier is refused where the expression, assignment,
+or instance is built, and a value outside the declared type's range at the latest
+by the write, each under a native rule rather than a literal's.
 
 | Neutral value | Python carrier and input policy |
 |---|---|

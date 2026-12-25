@@ -8,6 +8,7 @@ every seam, and the attempt-count formula.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from parallax.core.internal.db_port import (
     DatabaseConnection,
     DocumentReadOrdinals,
     Invalidated,
+    IsolationLevel,
     MappingRow,
     OrderedWriteResultComplete,
     OrderedWriteResultInterrupted,
@@ -124,8 +126,7 @@ def test_outcome_reads_the_running_dialects_entry_of_a_keyed_map() -> None:
 
 def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
     # A dialect the map omits is one the case makes no claim about, which is a
-    # different answer from an outcome it expects — the runner skips rather than
-    # grading a promise the case never made.
+    # different answer from an outcome it expects.
     case = _case({"then": {"outcome": {"mariadb": "connection-refused"}}})
     assert boundary_runner.outcome(case, POSTGRES) is None
 
@@ -721,4 +722,31 @@ def test_a_case_handing_out_a_key_ahead_of_its_insert_is_no_boundary_runner_case
     retried = corpus_case("m-auto-retry-004")
     assert boundary_runner.allocates_ahead(ahead)
     assert not boundary_runner.allocates_ahead(retried)
-    assert boundary_runner.reachable_boundary_cases([ahead, retried]) == [retried]
+    assert [case for case in (ahead, retried) if boundary_runner.runs(case)] == [retried]
+
+
+@pytest.mark.parametrize(
+    ("isolation", "performed"),
+    [("serializable", 3), ("read_committed", 1)],
+    ids=["joined", "join-refused"],
+)
+def test_a_run_records_each_step_it_performed(isolation: IsolationLevel, performed: int) -> None:
+    port = _FakePort(rows=[{"id": 2, "owner": "Linus", "balance": Decimal("250.00"), "version": 1}])
+    db = _db(port)
+    join = boundary_runner.BoundaryStep("join", {"isolation": isolation})
+    steps = [*_steps("read"), join, *_steps("amend")]
+    recorded: list[boundary_runner.BoundaryStep] = []
+
+    def fn(tx: TxnContext) -> Any:
+        return boundary_runner.run_boundary_actions(
+            tx, steps, _ACCOUNT_TARGET, database=db, performed=recorded
+        )
+
+    refusal = (
+        contextlib.nullcontext()
+        if performed == len(steps)
+        else raises_code(UsageError, "transaction-option-conflict")
+    )
+    with refusal:
+        db.transact(fn, isolation="serializable")
+    assert recorded == steps[:performed]

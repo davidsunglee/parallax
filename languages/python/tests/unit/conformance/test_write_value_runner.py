@@ -1,7 +1,7 @@
 """The case-driven write-value runner, Docker-free (m-unit-work *Write value
 provenance*, m-case-format *Keyed write action steps*).
 
-ONE parametrized test over EVERY reachable keyed-write-value corpus case, driven
+ONE parametrized test over EVERY keyed-write-value corpus case and form, driven
 through the REAL `db.transact` over the recording fake port the transaction
 suites share — so each case's stated provenance is arranged by the shipped
 runner, graded by the production validator, and refused (or accepted) before any
@@ -19,6 +19,7 @@ import pytest
 
 from parallax.conformance import case_format, engine, models, vo_models, write_value_runner
 from parallax.conformance.foreign_lifecycle_source import ForeignLifecycleSource
+from parallax.conformance.forms import Form
 from parallax.conformance.scripted_clock import FixedClock
 from parallax.conformance.story_models import ACCOUNT_MODEL, ORDERS_MODEL, Account, Order
 from parallax.core.internal.base import StructuredDocument
@@ -39,8 +40,12 @@ from tests._support.db_port import (
 from tests._support.root_ownership import own_root
 from tests.unit._transact_support import FIXED
 
-_CASES = write_value_runner.reachable_write_value_cases(cases=cases())
-_CASE_IDS = [case.case_id for case in _CASES]
+_CASES = [case for case in cases() if write_value_runner.runs(case)]
+_TRIALS = [
+    pytest.param(case, form, id=f"{case.case_id}-{form}")
+    for case in _CASES
+    for form in write_value_runner.forms(case)
+]
 
 _TARGET_ROW: MappingRow = {
     "id": write_value_runner.TARGET_ID,
@@ -63,9 +68,9 @@ _ORDERS = prepare_model(ORDERS_MODEL, edition="orders", binding=TEST_BINDING)
 _CUSTOMER = prepare_model(vo_models.CUSTOMER_MODEL, edition="customer", binding=TEST_BINDING)
 
 
-@pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
+@pytest.mark.parametrize(("case", "form"), _TRIALS)
 def test_every_write_value_case_is_graded_through_the_shipped_verbs(
-    case: case_format.Case,
+    case: case_format.Case, form: Form
 ) -> None:
     steps = write_value_runner.write_value_steps(case)
     port = ScriptedAdapter(*_outside_reads(steps), _writing_transaction(steps))
@@ -73,7 +78,7 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
         prepare_model(ACCOUNT_MODEL, edition=engine.case_edition(case), binding=TEST_BINDING), port
     )
     db = _db(port)
-    outside = write_value_runner.read_outside_the_attempt(db, steps)
+    outside = write_value_runner.read_outside_the_attempt(db, steps, form)
 
     def fn(tx: TxnContext) -> list[str | None]:
         return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
@@ -91,14 +96,14 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
 
 
 def _outside_reads(steps: list[write_value_runner.WriteValueStep]) -> list[Read | Transact]:
-    """The script of the Typed and the Wire read each ``sourceRead`` step runs
-    before the writing transaction, in the bracket its token names."""
+    """The script of the read each ``sourceRead`` step runs before the writing
+    transaction, in the bracket its token names."""
     script: list[Read | Transact] = []
     for step in steps:
         if step.source_read == "standalone":
-            script.extend((Read(rows=[_TARGET_ROW]), Read(rows=[_TARGET_ROW])))
+            script.append(Read(rows=[_TARGET_ROW]))
         elif step.source_read is not None:
-            script.append(Transact(Read(rows=[_TARGET_ROW], times=2)))
+            script.append(Transact(Read(rows=[_TARGET_ROW])))
     return script
 
 
@@ -199,7 +204,7 @@ def test_a_case_mixing_a_keyed_write_step_with_another_step_is_loud() -> None:
     )
 
     with pytest.raises(ValueError, match="graded neither whole nor in part"):
-        write_value_runner.reachable_write_value_cases([mixed])
+        write_value_runner.runs(mixed)
 
 
 def test_a_case_whose_total_disagrees_with_its_steps_is_loud() -> None:

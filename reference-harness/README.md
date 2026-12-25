@@ -40,6 +40,7 @@ uv run python -m reference_harness.dep_graph_check ../core/spec/modules.md
 uv run python -m reference_harness.slice_inspect ../core/spec ../core/compatibility slice-snapshot-1
 uv run python -m reference_harness.language_spec_validate ..
 uv run python -m reference_harness.language_spec_validate ../languages/<target>/spec/<target>.md ../core/spec
+uv run python -m reference_harness.api_conformance_partition_check ..
 uv run ruff format --check .
 uv run ruff check .
 uv run basedpyright

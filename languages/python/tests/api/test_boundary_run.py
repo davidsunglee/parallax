@@ -44,13 +44,11 @@ from parallax.core.internal.metamodel import AttributeIdentity, EntityIdentity
 from parallax.core.internal.planned_step.steps import KeyTarget
 from parallax.core.internal.unit_work import OPTIMISTIC_LOCK_CONFLICT
 from parallax.snapshot import ReadOnlyTxnContext, ScopedDatabase, TxnContext, connect
+from tests._support.api_trials import require_complete, trials
 from tests._support.bindings import TEST_BINDING
-from tests._support.case_corpus import cases
+from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document, case_fixtures
 from tests._support.errors import raises_code
-
-_CASES = boundary_runner.reachable_boundary_cases(cases=cases())
-_CASE_IDS = [case.case_id for case in _CASES]
 
 # `then.outcome` -> the neutral error category / type the case's failure kind
 # surfaces as (m-db-error vocabulary; the Write Effect Error family for the
@@ -75,10 +73,12 @@ def _make_body(
     raise_after: bool,
     db: ScopedDatabase,
     scope_for: Callable[[case_format.ActorSelection], ScopedDatabase],
+    performed: list[boundary_runner.BoundaryStep],
 ) -> Any:  # Callable[[Transaction], Entity | None]
     def body(tx: TxnContext | ReadOnlyTxnContext) -> Entity | None:
+        performed.clear()
         result = boundary_runner.run_boundary_actions(
-            tx, steps, target, database=db, scope_for=scope_for
+            tx, steps, target, database=db, scope_for=scope_for, performed=performed
         )
         if raise_after:
             raise BoundaryAbort("scripted abort — no injected fault (m-unit-work-004)")
@@ -170,17 +170,19 @@ def _persisted_amount(verify_db: ScopedDatabase, target: BoundaryTarget[Any]) ->
     return target.amount(verify_db.transact(target.find))
 
 
-@pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
+@pytest.mark.parametrize(
+    "case",
+    trials(
+        "test_boundary_run.py::test_boundary_case_runs_through_the_shipped_surface",
+        lambda exercise: corpus_case(exercise.case_id),
+    ),
+)
 def test_boundary_case_runs_through_the_shipped_surface(
     case: case_format.Case, profile_run: Any, request: pytest.FixtureRequest
 ) -> None:
     dialect = profile_run.port.dialect
     outcome = boundary_runner.outcome(case, dialect)
-    if outcome is None:
-        # A dialect the case's own outcome map omits is one it makes no claim
-        # about (`m-case-format`), so there is nothing here to grade — the same
-        # rule a dialect-keyed `then.sql` already carries.
-        pytest.skip(f"{case.case_id} states no outcome for {dialect.name}")
+    assert outcome is not None, f"{case.case_id} states no outcome for {dialect.name}"
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
     meta = MODELS[Path(case.model).stem]
     target = boundary_runner.boundary_target(case)
@@ -252,7 +254,15 @@ def test_boundary_case_runs_through_the_shipped_surface(
     request.addfinalizer(verify_root.close)
     verify_db = verify_root.using_database_login()
     raise_after = fault is None and outcome == "aborted"
-    body = _make_body(steps, target, raise_after=raise_after, db=db, scope_for=scope_for)
+    performed: list[boundary_runner.BoundaryStep] = []
+    body = _make_body(
+        steps,
+        target,
+        raise_after=raise_after,
+        db=db,
+        scope_for=scope_for,
+        performed=performed,
+    )
 
     def run() -> Entity | None:
         if case_format.access_mode(case) == "read_only":
@@ -264,6 +274,9 @@ def test_boundary_case_runs_through_the_shipped_surface(
     _assert_outcome(
         case, outcome, run, steps=steps, target=target, fault=fault, verify_db=verify_db
     )
+    # Every other outcome is itself the failure of the last step that could run.
+    if outcome in ("committed", "aborted"):
+        require_complete(case.case_id, steps, performed)
 
     # How many attempts ran is what the boundary itself did — one Transaction
     # Attempt activity is one physical attempt — never a count the fault
@@ -299,59 +312,6 @@ def test_boundary_case_runs_through_the_shipped_surface(
         )
 
 
-def test_reachable_boundary_cases_cover_the_expected_population() -> None:
-    assert set(_CASE_IDS) == {
-        "m-auto-retry-001",
-        "m-auto-retry-004",
-        "m-auto-retry-005",
-        "m-auto-retry-006",
-        "m-auto-retry-007",
-        "m-auto-retry-008",
-        "m-auto-retry-009",
-        "m-auto-retry-010",
-        "m-auto-retry-011",
-        "m-auto-retry-012",
-        "m-auto-retry-013",
-        "m-auto-retry-014",
-        "m-auto-retry-015",
-        "m-auto-retry-016",
-        "m-auto-retry-020",
-        "m-auto-retry-021",
-        "m-auto-retry-022",
-        "m-execution-001",
-        "m-execution-002",
-        "m-execution-003",
-        "m-execution-004",
-        "m-execution-005",
-        "m-execution-lifecycle-004",
-        "m-execution-lifecycle-005",
-        "m-execution-lifecycle-006",
-        "m-execution-lifecycle-008",
-        "m-execution-lifecycle-009",
-        "m-execution-lifecycle-010",
-        "m-execution-lifecycle-016",
-        "m-execution-authority-001",
-        "m-execution-authority-002",
-        "m-execution-authority-003",
-        "m-execution-authority-004",
-        "m-execution-authority-005",
-        "m-execution-authority-006",
-        "m-execution-authority-007",
-        "m-concurrency-010",
-        "m-concurrency-011",
-        "m-concurrency-024",
-        "m-concurrency-025",
-        "m-temporal-read-011",
-        "m-unit-work-004",
-        "m-unit-work-035",
-        "m-unit-work-036",
-        "m-unit-work-037",
-        "m-unit-work-038",
-        "m-unit-work-040",
-        "m-unit-work-041",
-    }
-
-
 _BASELINE = Decimal("250.00")
 _COMMITTED = Decimal("251.00")
 _AMOUNT_TARGET = BoundaryTarget[Any](
@@ -362,7 +322,7 @@ _AMOUNT_TARGET = BoundaryTarget[Any](
     committed=_COMMITTED,
 )
 _AMEND = boundary_runner.BoundaryStep("amend", {})
-_CASE = _CASES[0]
+_CASE = corpus_case("m-auto-retry-001")
 _EDITION = engine.case_edition(_CASE)
 
 

@@ -13,22 +13,11 @@ from parallax.conformance import case_format, edit_runner, engine
 from parallax.conformance.edit_models import LEDGER, NOTE_MODEL, Note, NoteMark
 from parallax.core.internal.base import UsageError
 from parallax.snapshot import connect, pin_of
+from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
-from tests._support.case_corpus import cases
+from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
 from tests._support.root_ownership import own_root
-
-
-def _origin(case: case_format.Case) -> object:
-    when = cast("Mapping[str, object]", case.document["when"])
-    edit = cast("Mapping[str, object]", when["edit"])
-    source = cast("Mapping[str, object]", edit["source"])
-    return source["origin"]
-
-
-_CASES = edit_runner.reachable_edit_cases(cases=cases())
-_CONSTRUCTED_CASES = [case for case in _CASES if _origin(case) == "constructed"]
-_READ_CASES = [case for case in _CASES if _origin(case) == "read"]
 
 
 def _run(case: case_format.Case) -> edit_runner.Observation:
@@ -39,15 +28,17 @@ def _run(case: case_format.Case) -> edit_runner.Observation:
     return edit_runner.observe(source, result, before)
 
 
-@pytest.mark.parametrize("case", _CONSTRUCTED_CASES, ids=lambda case: case.case_id)
+@pytest.mark.parametrize(
+    "case",
+    trials(
+        "test_edit_run.py::test_constructed_edit_case",
+        lambda exercise: corpus_case(exercise.case_id),
+    ),
+)
 def test_constructed_edit_case(case: case_format.Case) -> None:
     observation = _run(case)
 
     assert edit_runner.grade(case, observation) == ()
-
-
-def _case(case_id: str) -> case_format.Case:
-    return next(case for case in _CASES if case.case_id == case_id)
 
 
 def _with_source(case: case_format.Case, **updates: object) -> case_format.Case:
@@ -75,7 +66,13 @@ def _pin_refusal(value: object) -> UsageError:
     return caught.value
 
 
-@pytest.mark.parametrize("case", _READ_CASES, ids=lambda case: case.case_id)
+@pytest.mark.parametrize(
+    "case",
+    trials(
+        "test_edit_run.py::test_read_edit_case",
+        lambda exercise: corpus_case(exercise.case_id),
+    ),
+)
 def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
     db = own_root(
@@ -114,14 +111,14 @@ def _with_value(case: case_format.Case, **updates: object) -> case_format.Case:
 
 
 def test_constructed_source_rejects_a_read_evidence() -> None:
-    case = _with_source(_case("m-edit-001"), origin="read")
+    case = _with_source(corpus_case("m-edit-001"), origin="read")
 
     with pytest.raises(ValueError, match="source is not constructed"):
         edit_runner.constructed_source(case)
 
 
 def test_constructed_source_accepts_native_optional_and_many_occurrences() -> None:
-    case = _with_value(_case("m-edit-001"), tag=None, marks=())
+    case = _with_value(corpus_case("m-edit-001"), tag=None, marks=())
 
     source = cast("Note", edit_runner.constructed_source(case).target)
 
@@ -130,7 +127,7 @@ def test_constructed_source_accepts_native_optional_and_many_occurrences() -> No
 
 
 def test_changes_builds_a_native_many_occurrence_assignment() -> None:
-    case = _case("m-edit-009")
+    case = corpus_case("m-edit-009")
 
     authored = edit_runner.changes(case)
     marks = cast("tuple[NoteMark, ...]", authored["marks"])
@@ -148,14 +145,14 @@ def test_changes_builds_a_native_many_occurrence_assignment() -> None:
     ],
 )
 def test_follow_path_rejects_non_editable_targets(path: object, message: str) -> None:
-    case = _with_source(_case("m-edit-003"), path=path)
+    case = _with_source(corpus_case("m-edit-003"), path=path)
 
     with pytest.raises(ValueError, match=message):
         edit_runner.constructed_source(case)
 
 
 def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
-    case = _case("m-edit-002")
+    case = corpus_case("m-edit-002")
     observed = _run(case)
     stale = replace(
         observed,
@@ -168,7 +165,7 @@ def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
 
 
 def test_grading_rejects_a_setter_altered_memo_after_a_changed_edit() -> None:
-    case = _case("m-edit-001")
+    case = corpus_case("m-edit-001")
     observed = _run(case)
     intercepted = replace(
         observed,
@@ -182,7 +179,7 @@ def test_grading_rejects_a_setter_altered_memo_after_a_changed_edit() -> None:
 
 
 def test_grading_rejects_mutation_of_the_containing_entity_source() -> None:
-    case = _case("m-edit-003")
+    case = corpus_case("m-edit-003")
     source = edit_runner.constructed_source(case)
     before = edit_runner.probe(source)
     result = source.target.edit(**edit_runner.changes(case))
@@ -196,7 +193,7 @@ def test_grading_rejects_mutation_of_the_containing_entity_source() -> None:
 
 
 def test_observe_compares_result_identity_with_the_edit_target() -> None:
-    case = _case("m-edit-003")
+    case = corpus_case("m-edit-003")
     source = edit_runner.constructed_source(case)
     before = edit_runner.probe(source)
 
@@ -206,7 +203,7 @@ def test_observe_compares_result_identity_with_the_edit_target() -> None:
 
 
 def test_grading_reports_every_remaining_observation_mismatch() -> None:
-    case = _case("m-edit-001")
+    case = corpus_case("m-edit-001")
     observed = _run(case)
     mismatched = replace(
         observed,

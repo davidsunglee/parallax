@@ -86,8 +86,9 @@ xfail_strict = true
 # from what that item requires — its fixture closure for a database, for a
 # provider-hosted environment, or for the committed cost evidence, the boundary its
 # function carries for an interpreter of its own — so zero is unrepresentable and
-# two is a hard error. The other two are orthogonal focused selectors, authored
-# where they apply.
+# two is a hard error. `compile_sweep` and `adapter_smoke` are orthogonal focused
+# selectors, authored where they apply. `exercises` connects a test to a pair the
+# API suite registers, and collection holds the two together.
 markers = [
     "dbfree: requires no live database provider or provider-hosted environment",
     "db: requires a live database the run provisions locally",
@@ -95,6 +96,7 @@ markers = [
     "cost: requires an interpreter no other test shares, or the committed cost evidence",
     "compile_sweep: Docker-free compile of every compile-eligible claimed case",
     "adapter_smoke: real psycopg adapter smoke checks (Docker)",
+    "exercises(case_id, form): grades one API Conformance Suite case in one form",
 ]
 
 # ---------------------------------------------------------------------------

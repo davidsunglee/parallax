@@ -156,9 +156,10 @@ def create_then_delete_a_parent_child_pair(db: ScopedDatabase) -> None:
         tx.insert(OrderItem(id=200, order_id=100, sku="X-1", quantity=3))
 
     def teardown(tx: TxnContext) -> None:
-        items = tx.delete_where(OrderItem.where(OrderItem.id == 200))
-        orders = tx.delete_where(Order.where(Order.id == 100))
-        assert (items, orders) == (1, 1)
+        item = tx.find(OrderItem.where(OrderItem.id == 200)).result()
+        order = tx.find(Order.where(Order.id == 100)).result()
+        tx.delete(item)
+        tx.delete(order)
 
     db.transact(create)
     db.transact(teardown)

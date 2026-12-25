@@ -443,8 +443,7 @@ READ_STORIES: Final[tuple[ReadStory, ...]] = (
     # hierarchy multi-concrete row's own typed instance carries only ITS OWN
     # concrete class's fields (never a sibling's nullable column the wire
     # row's superset includes), and a table-per-concrete-subtype union row's
-    # instance likewise publishes only its own branch's fields. See
-    # `api_suite.CASE_SKIP_REASONS` for the reasoned skip.
+    # instance likewise publishes only its own branch's fields.
     ReadStory(
         "m-inheritance-005",
         "Table-per-concrete-subtype concrete read",

@@ -2,7 +2,7 @@
 
 Rejected queries are compared before validation; scenario queries are recorded
 by test_graph_story_no_drift. ReadStory builders are shared with database tests;
-`api_suite`'s skip reasons record why any remaining query has no execution story.
+`api_suite.exercises` names the test that runs each query it registers.
 """
 
 from __future__ import annotations
@@ -15,6 +15,8 @@ from typing import Any, cast
 
 import pytest
 
+from parallax.conformance import engine
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.animal_owner import ANIMAL_MODEL as ANIMAL_OWNER_MODEL
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
 from parallax.conformance.class_models import MODELS as CLASS_MODELS
@@ -62,13 +64,17 @@ from parallax.core.internal.base import InvalidValueError, UsageError
 from parallax.core.internal.entity._authored_resolver import object_query_node
 from parallax.core.internal.entity._model import model_of
 from parallax.core.internal.object_query import LATEST, deserialize
+from parallax.snapshot import connect
 from tests._support import inheritance_models as im
 from tests._support import snapshot_models as sm
 from tests._support import value_object_models as vm
+from tests._support.api_trials import cases_driven_by, trials
+from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document
+from tests._support.corpus import case_document, case_fixtures
 from tests._support.errors import raises_code
 from tests._support.query_probes import canonical_document, typed_resolved
+from tests._support.root_ownership import own_root
 
 # case id -> the idiomatic query that must canonicalize to the case's own document.
 BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
@@ -448,6 +454,37 @@ def test_the_idiomatic_query_rejects_the_corpus_rule_at_the_read_gate(case_id: s
     with pytest.raises(UsageError) as corpus:
         resolve_read_query(corpus_query, model=model_of(REJECTED_MODELS[case_id]))
     assert corpus.value.code == expected_rule
+
+
+_FIND_REFUSAL_DRIVER = "test_object_query_no_drift.py::test_find_refuses_the_corpus_query"
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    trials(
+        _FIND_REFUSAL_DRIVER,
+        lambda exercise: exercise.case_id,
+    ),
+)
+def test_find_refuses_the_corpus_query(case_id: str, profile_run: Any) -> None:
+    case = corpus_case(case_id)
+    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
+    observed = LifecycleObservation()
+    db = own_root(
+        connect(
+            profile_run.port,
+            REJECTED_MODELS[case_id],
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
+    ).using_database_login()
+    with raises_code(UsageError, case_document(case)["then"]["rejectedRule"]):
+        db.find(REJECTED_BUILDERS[case_id]())
+    assert observed.database_calls == 0
+
+
+def test_every_rejected_query_builder_is_run_by_find() -> None:
+    assert set(REJECTED_BUILDERS) == set(REJECTED_MODELS) == cases_driven_by(_FIND_REFUSAL_DRIVER)
 
 
 def test_duplicate_subtype_selection_is_rejected_during_query_construction() -> None:

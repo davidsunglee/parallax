@@ -127,6 +127,20 @@ class reporting the call, requires a meaningful reason, such as a mocked
 acquisition. When a local provider is unavailable `profile_run` records the
 skip; `PARALLAX_REQUIRE_DB=1` makes it fail.
 
+## API suite partition
+
+[api-conformance-partition.yaml](api-conformance-partition.yaml) is
+[the partition](../../core/spec/m-api-conformance.md#the-partition) rendered from
+`api_suite.exercises` and `api_suite.unreachable`; a pair neither registers is
+`already-covered`. Register a pair only where one run performs the whole case in
+that form and grades it, and name the test that does. A parametrized test takes
+its parameters from `tests._support.api_trials.trials`; a hand-written one
+carries the `exercises` mark. A module whose tests and registrations disagree
+fails to collect. When the file drifts,
+`tests/api/test_coverage_partition.py` writes the replacement under `target/`
+and prints the copy that accepts it. Read the difference first: a case that
+newly reads `already-covered` is one the adapter alone now proves.
+
 ## Scheduling and selection
 
 The collection hook derives exactly one class from each item's resource needs:

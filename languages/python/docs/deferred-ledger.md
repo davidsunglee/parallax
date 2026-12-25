@@ -31,36 +31,6 @@ Entry numbering is continuous and never reused. The next new number is **D-99**.
 
 ## Entries
 
-### D-69 — A run-lane skip reason states by hand which story spells its verb, so its prose can drift from its members
-
-*Should-fix — misleading to a reader; no grade and no coverage partition moves.*
-Relates to `parallax.conformance.api_suite.CASE_SKIP_REASONS`.
-
-**What.** The run-lane cases' skip reasons are written by hand. Each covers a
-write or read the compile/run lanes grade, and says that what the case adds — a
-collapse, a gate, the table a write routes to, the state a buffered sequence
-leaves — is an emitted-SQL or stored-state contract no caller spells. Each such
-reason names in prose the storage strategy its members compose and either the
-exercised story that spells their verb or the fact that no story spells it, and
-cases sharing one cause share one constant.
-
-**Why it is open.** Nothing checks that the story a reason names spells the verb
-its members use, that a verb a reason calls storyless has no story, or that the
-strategy it states is true of every member, so a wrong sentence costs nothing
-until a reviewer reads it. The coverage partition
-(`tests/unit/conformance/test_api_suite.py::test_registry_classifies_every_active_module_without_stale_entries`)
-checks only that every active case is reasoned once and that no entry or skip
-family names nothing.
-
-**Why it is deferred rather than fixed.** Deriving these reasons needs a fact the
-repository does not hold: an index from each exercised story to the verb it
-spells and the storage strategy it spells it under, from which a case's reason —
-the story that spells its verb under its strategy, or that none does — follows
-from its own verb and strategy. Building that index annotates every write story
-and needs a design of its own. Until it exists the residue is reader-facing
-only: no case id enters or leaves the skip map, no case changes lane, and no
-grade moves.
-
 ### D-74 — No corpus model pairs a versioned root with an unversioned relationship target, so one preference resolving two ways has a single grader
 
 *Medium — shipped behavior proven at one interface instead of two.* **Owned by

@@ -10,6 +10,7 @@ import pytest
 from parallax.conformance import models
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
+from parallax.conformance.forms import Form
 from parallax.conformance.graph_stories import GRAPH_STORIES
 from parallax.core import (
     MANY_TO_ONE,
@@ -44,6 +45,7 @@ from parallax.core.internal.metamodel import (
 from parallax.core.internal.model_formation import MetamodelValidationError
 from parallax.descriptor import DescriptorError, domain_model_from_document, domain_model_from_yaml
 from parallax.snapshot import connect
+from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document, case_fixtures
@@ -207,19 +209,15 @@ def test_structured_and_collection_identifiers_still_fail_at_class_creation() ->
 
 
 @pytest.mark.parametrize(
-    "case_id",
-    [
-        "m-relationship-001",
-        "m-relationship-002",
-        "m-relationship-003",
-        "m-relationship-004",
-        "m-relationship-008",
-        "m-relationship-009",
-    ],
+    ("case_id", "form"),
+    trials(
+        "test_identifier_types.py::test_every_identifier_executes_its_matching_graph",
+        lambda exercise: exercise.case_id,
+        lambda exercise: exercise.form,
+    ),
 )
-@pytest.mark.parametrize("descriptor_backed", [False, True], ids=["typed", "descriptor-wire"])
 def test_every_identifier_executes_its_matching_graph(
-    profile_run: Any, case_id: str, descriptor_backed: bool
+    profile_run: Any, case_id: str, form: Form
 ) -> None:
     case = corpus_case(case_id)
     document = case_document(case)
@@ -228,7 +226,7 @@ def test_every_identifier_executes_its_matching_graph(
     descriptor = domain_model_from_yaml(
         (models.default_models_dir() / f"{story.model}.yaml").read_text()
     )
-    domain = descriptor if descriptor_backed else MODELS[story.model]
+    domain = descriptor if form == "wire" else MODELS[story.model]
     profile_run.reset(model_of(domain), case_fixtures(case), TEST_BINDING)
     observation = LifecycleObservation()
     db = own_root(
@@ -236,7 +234,7 @@ def test_every_identifier_executes_its_matching_graph(
             profile_run.port, domain, lifecycle_provider=observation.provider, binding=TEST_BINDING
         )
     ).using_database_login()
-    if descriptor_backed:
+    if form == "wire":
         roots = db.wire.find(document["when"]["objectQuery"]).results()
         assert roots == document["then"]["graph"][root_entity]
     else:

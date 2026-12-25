@@ -302,7 +302,7 @@ way, and a change naming nothing writes nothing.
 Each representation names a target write's object by one rule. A Wire
 document names it by its key entries: `amend_if` and `replace_if` take the key
 beside changes or a whole state, and `delete_if` and `terminate_if` a key-only
-document. A Typed call names it with `key=`, unless its payload is an instance,
+document. A Typed call names it with the required `key=`, unless its payload is an instance,
 which always holds its own key, so `replace_if(instance)` takes no `key=`.
 
 A Typed `replace(source)` and `replace_if(payload, ...)` state the value's
@@ -329,7 +329,8 @@ instance's stated members; the instance passed in is left unchanged and carries
 no authority. A descriptor-backed selection composed no such class, so it
 refuses a Typed insert omitting an allocated key
 (`snapshot-class-backed-model-required`) before allocating or buffering. A Wire
-payload omitting the key answers a node holding the allocated one. What a flush
+payload omitting the key answers a node holding the allocated one. An insert is
+the only call that allocates a key; neither form offers one ahead of it. What a flush
 leaves on that value and the insertion's authority it carries are
 `m-unit-work`'s (*Insertion authority*); the authority rides its source
 privately. `tx.insert` binds it to the instance it returns,

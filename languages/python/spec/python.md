@@ -5,8 +5,22 @@ portable behavior; this binding records only Python-specific public choices and
 the independently checked dependency/artifact topology.
 
 ```language-binding
-{"slice":"slice-snapshot-1"}
+{
+  "slice": "slice-snapshot-1",
+  "differences": {
+    "a-path-guard-names-one-class": "queries-and-results.md#authoring",
+    "instances-are-checked-when-constructed": "declarations.md#attributes-and-relationships",
+    "keys-are-allocated-on-insert": "execution.md#transactions-and-failure-boundaries",
+    "queries-are-checked-as-written": "queries-and-results.md#authoring",
+    "target-writes-require-their-key": "execution.md#transactions-and-failure-boundaries",
+    "typed-operands-are-native-values": "declarations.md#python-scalar-carriers",
+    "typed-writes-state-declared-members": "declarations.md#attributes-and-relationships"
+  }
+}
 ```
+
+A Typed or Wire run that one of these differences rules out is `unreachable` in
+[the suite's partition](../api-conformance-partition.yaml).
 
 ## Public contracts
 

@@ -1,8 +1,9 @@
 """Case-driven API-suite write-value runner (m-unit-work *Write value
 provenance*, m-api-conformance).
 
-ONE parametrized test over EVERY reachable keyed-write-value corpus case
-(m-case-format *Keyed write action steps*): drives the REAL developer verbs
+ONE parametrized test over EVERY keyed-write-value corpus case
+(m-case-format *Keyed write action steps*) in each form that performs it whole:
+drives the REAL developer verbs
 inside a real `db.transact` against the provisioned database through the shipped
 `parallax-postgres` adapter, and grades each step's `expectError`. These cases
 are `lane: api-conformance` because what they observe is a property of a live
@@ -22,21 +23,27 @@ from parallax.conformance import case_format, engine, write_value_runner
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.foreign_lifecycle_source import ForeignLifecycleSource
+from parallax.conformance.forms import Form
 from parallax.conformance.story_models import Account
 from parallax.core.internal.execution import prepare_model
 from parallax.snapshot import TxnContext, connect
+from tests._support.api_trials import require_complete, trials
 from tests._support.bindings import TEST_BINDING
-from tests._support.case_corpus import cases
+from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
 from tests._support.root_ownership import own_root
 
-_CASES = write_value_runner.reachable_write_value_cases(cases=cases())
-_CASE_IDS = [case.case_id for case in _CASES]
 
-
-@pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
+@pytest.mark.parametrize(
+    ("case", "form"),
+    trials(
+        "test_write_value_run.py::test_write_value_case_runs_through_the_shipped_verbs",
+        lambda exercise: corpus_case(exercise.case_id),
+        lambda exercise: exercise.form,
+    ),
+)
 def test_write_value_case_runs_through_the_shipped_verbs(
-    case: case_format.Case, profile_run: Any
+    case: case_format.Case, form: Form, profile_run: Any
 ) -> None:
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
     model = MODELS[Path(case.model).stem]
@@ -54,13 +61,13 @@ def test_write_value_case_runs_through_the_shipped_verbs(
     steps = write_value_runner.write_value_steps(case)
     # A `sourceRead` step's value is read outside the writing transaction, so
     # it is arranged before that transaction opens.
-    outside = write_value_runner.read_outside_the_attempt(db, steps)
+    outside = write_value_runner.read_outside_the_attempt(db, steps, form)
 
     def fn(tx: TxnContext) -> list[str | None]:
         return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
 
     outcomes = db.transact(fn)
-    assert outcomes == [step.expect_error for step in steps]
+    require_complete(case.case_id, [step.expect_error for step in steps], outcomes)
     # The case's `then.databaseCalls` graded against what the transaction actually
     # put on the wire, never against a count this suite kept. The count is the
     # steps' own verbs, so the WRITE statements are what it names: a read that
@@ -86,19 +93,3 @@ def test_write_value_case_runs_through_the_shipped_verbs(
         1,
     )
     assert unmanaged == []
-
-
-def test_reachable_write_value_cases_cover_the_closed_vocabulary() -> None:
-    # Never a hand list at the RUNNER level (the corpus itself drives `_CASES`);
-    # this is a coverage assertion that each refusal has a witness — the three
-    # provenance codes and a source read in each bracket outside the attempt —
-    # and that the accepted half is witnessed beside them.
-    assert set(_CASE_IDS) == {
-        "m-unit-work-017",
-        "m-unit-work-018",
-        "m-unit-work-019",
-        "m-unit-work-020",
-        "m-unit-work-055",
-        "m-unit-work-056",
-        "m-unit-work-057",
-    }

@@ -69,10 +69,17 @@ resolved member cannot take — or a path that crosses a collection — is refus
 there. A model built without Entity Classes refuses such a path; the canonical
 Wire spelling remains available to it.
 
+Everything a class alone can decide is refused while the query is written: a
+first member its class does not declare, an operation the member's kind or type
+does not offer, a Value Object given to `include`, and a Subtype Selection
+repeating a subtype.
+
 An Include path past its first relationship binds the same way, except that
 traversing a to-many relationship is what an Include does rather than something
 it refuses. A segment narrowed to one subtype continues through that subtype's
-members; any other segment continues through its relationship's target. A name
+members; any other segment continues through its relationship's target. A path
+starts from one class and guards the roots that class admits. No spelling guards
+one path by a selection of several subtypes: each takes a path of its own. A name
 that is no relationship of the class reached raises
 `UsageError(query-path-invalid)`, and a model built without Entity
 Classes raises `UsageError(query-expression-invalid)` for a continuation

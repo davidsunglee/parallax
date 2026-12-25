@@ -199,7 +199,7 @@ report-check-all-summary:
 # ===========================================================================
 
 [doc("Every blocking check over the core spec and compatibility corpus.")]
-core-check: core-check-module-graph core-check-slice-profiles core-check-schemas core-check-contract-tools core-check-twin-layouts core-check-batch-size-twins core-check-language-spec
+core-check: core-check-module-graph core-check-slice-profiles core-check-schemas core-check-contract-tools core-check-twin-layouts core-check-batch-size-twins core-check-language-spec core-check-api-conformance-partitions
 
 [metadata("runtime:fast")]
 [doc("modules.md DAG legality, per-module fixture coverage, and the active-to-deferred rule.")]
@@ -245,6 +245,11 @@ core-check-batch-size-twins:
 [doc("Language binding claims and required topology declarations are valid.")]
 core-check-language-spec:
     cd {{harness}} && uv run python -m reference_harness.language_spec_validate ..
+
+[metadata("runtime:fast")]
+[doc("Each binding's API conformance partition places every claimed case in both forms.")]
+core-check-api-conformance-partitions:
+    cd {{harness}} && uv run python -m reference_harness.api_conformance_partition_check ..
 
 [metadata("runtime:fast")]
 [doc("Inspect one canonical slice using the claims, module DAG, and compatibility corpus.")]
@@ -456,7 +461,7 @@ python-check: python-check-dbfree python-check-db python-check-coverage python-c
 python-check-all: python-check python-check-cost python-check-cloud python-check-variants
 
 [doc("Checks outside Python's class aggregates that a change confined to it can fail.")]
-python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools python-lint-duplication harness-test-dbfree
+python-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools core-check-api-conformance-partitions python-lint-duplication harness-test-dbfree
 
 [doc("Every merge-gating Python check that needs no live database.")]
 python-check-dbfree: python-check-static python-check-imports python-test-dbfree
@@ -755,7 +760,7 @@ rust-check: rust-check-dbfree rust-check-db rust-check-coverage rust-check-share
 rust-check-all: rust-check rust-check-variants
 
 [doc("Checks outside Rust's class aggregates that a change confined to it can fail.")]
-rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools rust-lint-duplication harness-test-dbfree
+rust-check-shared: check-gates lint-markdown core-check-language-spec core-check-contract-tools core-check-api-conformance-partitions rust-lint-duplication harness-test-dbfree
 
 [doc("Every merge-gating Rust check that needs no live database.")]
 rust-check-dbfree: rust-check-static rust-test-dbfree

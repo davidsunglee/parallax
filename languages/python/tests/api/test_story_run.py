@@ -22,6 +22,7 @@ from parallax.conformance._mechanism import envelope
 from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_apply
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
+from parallax.conformance.api_suite import MIXED_FORM_STORIES
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.composed_beast_document_models import Fox as DocumentFox
 from parallax.conformance.composed_beast_document_models import Wolf as DocumentWolf
@@ -75,12 +76,12 @@ from parallax.snapshot import (
     SnapshotPage,
     TxnContext,
     WireEntity,
-    connect,
     edge_of,
     is_view_loaded,
     pin_of,
     view,
 )
+from tests._support.api_trials import exercises, require_complete, trials
 from tests._support.bindings import TEST_BINDING, bound_model
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
@@ -137,42 +138,66 @@ def _reset_for(case_id: str, profile_run: Any) -> DomainModel:
     return MODELS[Path(case.model).stem]
 
 
-# Boundary cases execute in test_boundary_run and retain their fake-port DML proof.
-_EXECUTED_STORIES = [story for story in WRITE_STORIES if story.kind != "boundary"]
-_STORY_IDS = [story.case_id for story in _EXECUTED_STORIES]
+_WRITE_STORIES_BY_ID = {story.case_id: story for story in WRITE_STORIES}
 
 
-@pytest.mark.parametrize("story", _EXECUTED_STORIES, ids=_STORY_IDS)
-def test_story_runs_through_the_shipped_surface(story: WriteStory, profile_run: Any) -> None:
+def _final_oracles(case_id: str) -> list[str]:
+    """What the case states of the state its last steps leave: the rows its closing
+    find expects, and the tables it names."""
+    document = case_document(corpus_case(case_id))
+    steps = cast("list[dict[str, Any]]", document["when"].get("scenario", []))
+    closes_with_a_find = bool(steps) and "objectQuery" in steps[-1]
+    return [
+        *(["expectRows"] if closes_with_a_find else []),
+        *(["tableState"] if "tableState" in document["then"] else []),
+    ]
+
+
+def _run_write_story(story: WriteStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     # A story's scripted-clock factory supplies this consumer with a fresh
     # clock independent of `test_write_no_drift.py`.
     clock = story.clock() if story.clock is not None else None
-    db = own_root(
-        connect(profile_run.port, meta, clock=clock, binding=TEST_BINDING)
-    ).using_database_login()
+    db = _counting_connect(profile_run.port, meta, clock=clock)
+    then = case_document(corpus_case(story.case_id))["then"]
 
     result = story.run(db)
-    if result is not None:
-        # Commit and abort stories both conclude with an observing find; its
-        # rows must equal the mirrored case's final `expectRows`. A scenario's
-        # `expectRows` is
-        # INSTANCE-form, m-case-format — physical-column-keyed, `instance_row`,
-        # never the canonical camelCase `engine.wire_row` used to render).
-        compare_rows([instance_row(row) for row in result], _final_find_expect_rows(story.case_id))
-        return
 
-    # A writeSequence story observes no rows; the committed table state must
-    # equal the case's `then.tableState`, table for table.
+    assert db.observation.database_calls == then["databaseCalls"], story.case_id
+    graded: list[str] = []
+    if result is not None:
+        # A scenario's `expectRows` is INSTANCE-form, m-case-format —
+        # physical-column-keyed, `instance_row`, never canonical camelCase.
+        compare_rows([instance_row(row) for row in result], _final_find_expect_rows(story.case_id))
+        graded.append("expectRows")
     expected_state = cast(
         "dict[str, dict[str, list[dict[str, Any]]]]",
-        case_document(corpus_case(story.case_id))["then"]["tableState"],
+        then.get("tableState", {}),
     )
-    observed_state = engine.read_table_state(profile_run.port, bound_model(model_of(meta)))
-    assert set(observed_state) >= set(expected_state), (story.case_id, observed_state)
-    for qualifier, tables in expected_state.items():
-        for table, expected_rows in tables.items():
-            compare_rows([dict(row) for row in observed_state[qualifier][table]], expected_rows)
+    if expected_state:
+        observed_state = engine.read_table_state(profile_run.port, bound_model(model_of(meta)))
+        assert set(observed_state) >= set(expected_state), (story.case_id, observed_state)
+        for qualifier, tables in expected_state.items():
+            for table, expected_rows in tables.items():
+                compare_rows([dict(row) for row in observed_state[qualifier][table]], expected_rows)
+        graded.append("tableState")
+    require_complete(story.case_id, _final_oracles(story.case_id), graded)
+
+
+@pytest.mark.parametrize(
+    "story",
+    trials(
+        "test_story_run.py::test_story_runs_through_the_shipped_surface",
+        lambda exercise: _WRITE_STORIES_BY_ID[exercise.case_id],
+    ),
+)
+def test_story_runs_through_the_shipped_surface(story: WriteStory, profile_run: Any) -> None:
+    _run_write_story(story, profile_run)
+
+
+@pytest.mark.parametrize("case_id", sorted(MIXED_FORM_STORIES))
+def test_a_story_mixing_both_forms_leaves_its_cases_state(case_id: str, profile_run: Any) -> None:
+    _run_write_story(_WRITE_STORIES_BY_ID[case_id], profile_run)
 
 
 # --------------------------------------------------------------------------- #
@@ -187,6 +212,15 @@ def test_story_runs_through_the_shipped_surface(story: WriteStory, profile_run: 
 # `UnloadedRelationshipError`, `pin_of`/`edge_of` on a materialized node).     #
 # --------------------------------------------------------------------------- #
 _GRAPH_STORIES_BY_ID = {story.case_id: story for story in GRAPH_STORIES}
+
+
+@pytest.fixture
+def story(request: pytest.FixtureRequest) -> GraphStory:
+    """The graph story of the case the test's ``exercises`` mark names."""
+    mark = cast("pytest.Item", request.node).get_closest_marker("exercises")
+    assert mark is not None
+    case_id, _ = cast("tuple[str, str]", mark.args)
+    return _GRAPH_STORIES_BY_ID[case_id]
 
 
 class _CountingDatabase(ScopedDatabase):
@@ -343,8 +377,8 @@ def _kind_runs(db: _CountingDatabase) -> list[tuple[str, int]]:
     return runs
 
 
-def test_diamond_identity_shares_one_child_node(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-001"]
+@exercises("m-snapshot-read-001")
+def test_diamond_identity_shares_one_child_node(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -359,8 +393,8 @@ def test_diamond_identity_shares_one_child_node(profile_run: Any) -> None:
     assert db.database_calls == [3]
 
 
-def test_back_reference_cycle_resolves_to_the_root(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-011"]
+@exercises("m-snapshot-read-011")
+def test_back_reference_cycle_resolves_to_the_root(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -373,8 +407,10 @@ def test_back_reference_cycle_resolves_to_the_root(profile_run: Any) -> None:
     assert db.database_calls == [2]
 
 
-def test_closed_world_unloaded_access_raises_without_sql(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-009"]
+@exercises("m-snapshot-read-009")
+def test_closed_world_unloaded_access_raises_without_sql(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -388,8 +424,8 @@ def test_closed_world_unloaded_access_raises_without_sql(profile_run: Any) -> No
     assert db.database_calls == [1]
 
 
-def test_empty_root_materializes_no_children(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-004"]
+@exercises("m-snapshot-read-004")
+def test_empty_root_materializes_no_children(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -397,8 +433,8 @@ def test_empty_root_materializes_no_children(profile_run: Any) -> None:
     assert db.database_calls == [1]
 
 
-def test_empty_intermediate_level_short_circuits(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-005"]
+@exercises("m-snapshot-read-005")
+def test_empty_intermediate_level_short_circuits(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -407,8 +443,10 @@ def test_empty_intermediate_level_short_circuits(profile_run: Any) -> None:
     assert db.database_calls == [2]
 
 
-def test_a_three_hop_include_loads_every_level_in_four_calls(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-051"]
+@exercises("m-snapshot-read-051")
+def test_a_three_hop_include_loads_every_level_in_four_calls(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -445,8 +483,10 @@ def _grade_union_level(story_id: str, snapshot: Any, db: Any) -> None:
     assert db.database_calls == [then["databaseCalls"]]
 
 
-def test_a_temporal_union_level_reads_every_branch_at_the_root_pin(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-read-planning-028"]
+@exercises("m-read-planning-028")
+def test_a_temporal_union_level_reads_every_branch_at_the_root_pin(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -468,8 +508,10 @@ def test_a_temporal_union_level_reads_every_branch_at_the_root_pin(profile_run: 
     _grade_union_level(story.case_id, snapshot, db)
 
 
-def test_an_ordered_union_level_sorts_across_its_branches(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-read-planning-029"]
+@exercises("m-read-planning-029")
+def test_an_ordered_union_level_sorts_across_its_branches(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -486,8 +528,10 @@ def test_an_ordered_union_level_sorts_across_its_branches(profile_run: Any) -> N
     _grade_union_level(story.case_id, snapshot, db)
 
 
-def test_an_ordered_union_level_sorts_by_members_of_its_document(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-read-planning-030"]
+@exercises("m-read-planning-030")
+def test_an_ordered_union_level_sorts_by_members_of_its_document(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -504,8 +548,8 @@ def test_an_ordered_union_level_sorts_by_members_of_its_document(profile_run: An
     _grade_union_level(story.case_id, snapshot, db)
 
 
-def test_pinned_graph_at_a_past_valid_time_instant(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-navigate-013"]
+@exercises("m-navigate-013")
+def test_pinned_graph_at_a_past_valid_time_instant(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -520,8 +564,8 @@ def test_pinned_graph_at_a_past_valid_time_instant(profile_run: Any) -> None:
     assert pin.tx_time is LATEST
 
 
-def test_mutation_has_no_writeback(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-010"]
+@exercises("m-snapshot-read-010")
+def test_mutation_has_no_writeback(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     mutated, reread = story.run(db)
@@ -529,8 +573,8 @@ def test_mutation_has_no_writeback(profile_run: Any) -> None:
     assert reread.result().name == "Ada"  # the re-read never observes it
 
 
-def test_an_edited_copy_keeps_its_source_nodes_views(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-015"]
+@exercises("m-snapshot-read-015")
+def test_an_edited_copy_keeps_its_source_nodes_views(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, edited = story.run(db)
@@ -546,13 +590,14 @@ def test_an_edited_copy_keeps_its_source_nodes_views(profile_run: Any) -> None:
     assert db.database_calls == [1]
 
 
-def test_an_edit_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-016"]
+@exercises("m-snapshot-read-016")
+def test_an_edit_keeps_a_loaded_relationship_view(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, edited = story.run(db)
     order = snapshot.result()
     assert (edited.name, order.name) == ("Mutant", "Ada")
+    _assert_surviving_view(story.case_id, "OrderItem", _wire_path(snapshot, "items"))
     # What only this lane can show: the copy's items are the SAME objects, not
     # lookalike values. The case's own `expectGraph` grades the CONTENTS at both
     # positions and cannot tell one shared node from two equal ones.
@@ -565,12 +610,13 @@ def test_an_edit_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
     assert db.database_calls == [2]
 
 
-def test_a_write_keeps_a_loaded_to_one_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-017"]
+@exercises("m-snapshot-read-017")
+def test_a_write_keeps_a_loaded_to_one_view(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, loaded_order, reread = story.run(db)
     item = snapshot.result()
+    _assert_surviving_view(story.case_id, "Order", _wire_path(snapshot, "order"))
     # What only this lane can show: the write replaced no node — the view still
     # holds the SAME object, which the case's `expectGraph` (contents alone)
     # cannot distinguish from an equal-valued rebuild. And the value it holds is
@@ -621,8 +667,10 @@ def _committed_item_ids(db: ScopedDatabase, order_id: int) -> list[int]:
     return [item.id for item in reread.items]
 
 
-def test_a_write_keeps_a_loaded_empty_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-018"]
+@exercises("m-snapshot-read-018")
+def test_a_write_keeps_a_loaded_empty_relationship_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -639,8 +687,8 @@ def test_a_write_keeps_a_loaded_empty_relationship_view(profile_run: Any) -> Non
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_a_write_keeps_an_unloaded_relationship_absent(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-019"]
+@exercises("m-snapshot-read-019")
+def test_a_write_keeps_an_unloaded_relationship_absent(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -785,8 +833,8 @@ def _assert_composition_units(case_id: str, db: _CountingDatabase) -> None:
     )
 
 
-def test_a_delete_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-020"]
+@exercises("m-snapshot-read-020")
+def test_a_delete_keeps_a_loaded_relationship_view(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, loaded_items, _committed, reread = story.run(db)
@@ -806,8 +854,10 @@ def test_a_delete_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_a_rectangle_split_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-025"]
+@exercises("m-snapshot-read-025")
+def test_a_rectangle_split_keeps_a_loaded_relationship_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     # The case's own `at:` instant, so the rectangles the split chains open where
     # the case says they do and its read-back rows are gradable at all.
@@ -825,8 +875,10 @@ def test_a_rectangle_split_keeps_a_loaded_relationship_view(profile_run: Any) ->
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_a_termination_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-021"]
+@exercises("m-snapshot-read-021")
+def test_a_termination_keeps_a_loaded_relationship_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     # The case's own `at:` instant, so the close binds what the case says it does.
     clock = story.clock() if story.clock is not None else None
@@ -845,8 +897,10 @@ def test_a_termination_keeps_a_loaded_relationship_view(profile_run: Any) -> Non
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_an_edit_chain_keeps_a_loaded_relationship_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-022"]
+@exercises("m-snapshot-read-022")
+def test_an_edit_chain_keeps_a_loaded_relationship_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, renamed, restated = story.run(db)
@@ -865,8 +919,8 @@ def test_an_edit_chain_keeps_a_loaded_relationship_view(profile_run: Any) -> Non
     _assert_composition_units(story.case_id, db)
 
 
-def test_a_write_keeps_a_loaded_value_object_document(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-023"]
+@exercises("m-snapshot-read-023")
+def test_a_write_keeps_a_loaded_value_object_document(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot, loaded_customer, _committed, reread = story.run(db)
@@ -891,8 +945,10 @@ def test_a_write_keeps_a_loaded_value_object_document(profile_run: Any) -> None:
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_a_write_keeps_a_view_over_freshly_inserted_rows(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-024"]
+@exercises("m-snapshot-read-024")
+def test_a_write_keeps_a_view_over_freshly_inserted_rows(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     _created, snapshot, loaded_items, _committed, reread = story.run(db)
@@ -909,8 +965,8 @@ def test_a_write_keeps_a_view_over_freshly_inserted_rows(profile_run: Any) -> No
     _assert_story_write_binds(story.case_id, db)
 
 
-def test_a_multi_hop_access_drops_its_null_branches(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-026"]
+@exercises("m-snapshot-read-026")
+def test_a_multi_hop_access_drops_its_null_branches(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -936,8 +992,10 @@ def test_a_multi_hop_access_drops_its_null_branches(profile_run: Any) -> None:
     _assert_composition_units(story.case_id, db)
 
 
-def test_a_grouped_read_observes_its_own_relationship_writes(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-unit-work-029"]
+@exercises("m-unit-work-029")
+def test_a_grouped_read_observes_its_own_relationship_writes(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     before, after = story.run(db)
@@ -972,6 +1030,7 @@ def test_a_grouped_read_observes_its_own_relationship_writes(profile_run: Any) -
     _assert_story_write_binds(story.case_id, db)
 
 
+@exercises("m-temporal-write-092")
 def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) -> None:
     meta = _reset_for("m-temporal-write-092", profile_run)
     db = _counting_connect(profile_run.port, meta)
@@ -1019,8 +1078,8 @@ def test_history_of_a_concrete_temporal_node_distinguishes_milestones(profile_ru
     pin_of(current)
 
 
-def test_one_to_one_peer_attaches_as_a_single_object(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-007"]
+@exercises("m-snapshot-read-007")
+def test_one_to_one_peer_attaches_as_a_single_object(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1033,8 +1092,10 @@ def test_one_to_one_peer_attaches_as_a_single_object(profile_run: Any) -> None:
     assert db.database_calls == [2]
 
 
-def test_animal_owner_reaches_root_and_narrowed_subtype_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-snapshot-read-012"]
+@exercises("m-snapshot-read-012")
+def test_animal_owner_reaches_root_and_narrowed_subtype_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1064,10 +1125,10 @@ def _unknown_tag(record: object, stored: object) -> None:
     assert issue.stored_value == stored
 
 
+@exercises("m-inheritance-147")
 def test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-147"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1097,10 +1158,10 @@ def test_an_older_reader_diagnoses_a_stored_subtype_it_does_not_compose(
     ]
 
 
+@exercises("m-inheritance-148")
 def test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-148"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1126,10 +1187,10 @@ def test_a_broad_include_diagnoses_a_child_subtype_its_reader_does_not_compose(
     _unknown_tag(wired[1], "bear")
 
 
+@exercises("m-inheritance-149")
 def test_a_narrowed_include_keeps_its_guard_over_the_only_composed_subtype(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-149"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1141,10 +1202,10 @@ def test_a_narrowed_include_keeps_its_guard_over_the_only_composed_subtype(
     assert db.database_calls == [2]
 
 
+@exercises("m-inheritance-151")
 def test_a_document_reader_diagnoses_a_stored_subtype_it_does_not_compose(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-151"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1156,11 +1217,13 @@ def test_a_document_reader_diagnoses_a_stored_subtype_it_does_not_compose(
     assert db.database_calls == [1]
 
 
-def test_a_subtype_document_filter_reads_only_the_composed_subtypes(profile_run: Any) -> None:
+@exercises("m-inheritance-152")
+def test_a_subtype_document_filter_reads_only_the_composed_subtypes(
+    story: GraphStory, profile_run: Any
+) -> None:
     # The `name` disjunct admits the stored bear too, but the protected filter's
     # branches are the reader's composed subtypes alone, so it is neither
     # returned nor diagnosed.
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-152"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1171,10 +1234,10 @@ def test_a_subtype_document_filter_reads_only_the_composed_subtypes(profile_run:
     assert db.database_calls == [1]
 
 
+@exercises("m-inheritance-153")
 def test_a_subtype_document_filter_leaves_its_include_levels_unfiltered(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-153"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1185,10 +1248,10 @@ def test_a_subtype_document_filter_leaves_its_include_levels_unfiltered(
     assert db.database_calls == [2]
 
 
+@exercises("m-inheritance-154")
 def test_a_subtype_with_no_composed_concrete_reads_no_roots_without_a_statement(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-154"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1204,10 +1267,10 @@ def test_a_subtype_with_no_composed_concrete_reads_no_roots_without_a_statement(
     assert db.observation.database_calls == 0
 
 
+@exercises("m-inheritance-160")
 def test_includes_of_a_subtype_with_no_composed_concrete_load_without_a_statement(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-160"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1222,10 +1285,10 @@ def test_includes_of_a_subtype_with_no_composed_concrete_load_without_a_statemen
     assert db.database_calls == [2]
 
 
+@exercises("m-inheritance-162")
 def test_includes_of_a_tpcs_position_with_no_concrete_load_without_a_statement(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-162"]
     db = _counting_connect(profile_run.port, _reset_for(story.case_id, profile_run))
     snapshot = story.run(db)
 
@@ -1236,8 +1299,8 @@ def test_includes_of_a_tpcs_position_with_no_concrete_load_without_a_statement(
     assert db.database_calls == [2]
 
 
-def test_narrowed_pets_view_populates_per_owner(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-065"]
+@exercises("m-inheritance-065")
+def test_narrowed_pets_view_populates_per_owner(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1251,8 +1314,10 @@ def test_narrowed_pets_view_populates_per_owner(profile_run: Any) -> None:
     assert db.database_calls == [2]
 
 
-def test_equivalent_narrow_spellings_dedupe_to_one_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-066"]
+@exercises("m-inheritance-066")
+def test_equivalent_narrow_spellings_dedupe_to_one_view(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1262,8 +1327,10 @@ def test_equivalent_narrow_spellings_dedupe_to_one_view(profile_run: Any) -> Non
     assert db.database_calls == [2]
 
 
-def test_distinct_narrowed_views_populate_independently(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-067"]
+@exercises("m-inheritance-067")
+def test_distinct_narrowed_views_populate_independently(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1275,8 +1342,10 @@ def test_distinct_narrowed_views_populate_independently(profile_run: Any) -> Non
     assert db.database_calls == [3]
 
 
-def test_a_redundant_narrow_populates_a_view_beside_the_broad_one(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-068"]
+@exercises("m-inheritance-068")
+def test_a_redundant_narrow_populates_a_view_beside_the_broad_one(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1289,8 +1358,8 @@ def test_a_redundant_narrow_populates_a_view_beside_the_broad_one(profile_run: A
     assert db.database_calls == [3]
 
 
-def test_disjoint_root_guards_fill_one_owner_view(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-074"]
+@exercises("m-inheritance-074")
+def test_disjoint_root_guards_fill_one_owner_view(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1308,8 +1377,10 @@ def test_disjoint_root_guards_fill_one_owner_view(profile_run: Any) -> None:
     assert db.database_calls == [3]
 
 
-def test_a_root_guard_beside_a_broad_path_stays_its_own_hop(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-075"]
+@exercises("m-inheritance-075")
+def test_a_root_guard_beside_a_broad_path_stays_its_own_hop(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1325,8 +1396,8 @@ def test_a_root_guard_beside_a_broad_path_stays_its_own_hop(profile_run: Any) ->
     assert db.database_calls == [3]
 
 
-def test_guarded_branches_keep_their_own_parents(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-078"]
+@exercises("m-inheritance-078")
+def test_guarded_branches_keep_their_own_parents(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1345,8 +1416,10 @@ def test_guarded_branches_keep_their_own_parents(profile_run: Any) -> None:
     assert db.database_calls == [4]
 
 
-def test_a_guarded_root_continues_through_a_narrowed_hop(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-076"]
+@exercises("m-inheritance-076")
+def test_a_guarded_root_continues_through_a_narrowed_hop(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1408,8 +1481,8 @@ def _assert_vo_owner_graph(case_id: str, snapshot: Any, entity_name: str, pk_mem
     _assert_projected_graph(case_id, snapshot)
 
 
-def test_transaction_time_only_vo_owner_as_of_latest(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-value-object-028"]
+@exercises("m-value-object-028")
+def test_transaction_time_only_vo_owner_as_of_latest(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1417,8 +1490,10 @@ def test_transaction_time_only_vo_owner_as_of_latest(profile_run: Any) -> None:
     assert db.database_calls == [1]
 
 
-def test_transaction_time_only_vo_owner_as_of_a_past_instant(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-value-object-029"]
+@exercises("m-value-object-029")
+def test_transaction_time_only_vo_owner_as_of_a_past_instant(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1426,8 +1501,8 @@ def test_transaction_time_only_vo_owner_as_of_a_past_instant(profile_run: Any) -
     assert db.database_calls == [1]
 
 
-def test_bitemporal_vo_owner_as_of_latest(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-value-object-030"]
+@exercises("m-value-object-030")
+def test_bitemporal_vo_owner_as_of_latest(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1435,8 +1510,8 @@ def test_bitemporal_vo_owner_as_of_latest(profile_run: Any) -> None:
     assert db.database_calls == [1]
 
 
-def test_bitemporal_vo_owner_as_of_a_past_audit_point(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-value-object-031"]
+@exercises("m-value-object-031")
+def test_bitemporal_vo_owner_as_of_a_past_audit_point(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1449,8 +1524,10 @@ def _assert_typed_per_variant_graph(case_id: str, snapshot: Any, entity_name: st
     _assert_projected_graph(case_id, snapshot)
 
 
-def test_tph_abstract_root_read_materializes_typed_per_variant_instances(profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-106"]
+@exercises("m-inheritance-106")
+def test_tph_abstract_root_read_materializes_typed_per_variant_instances(
+    story: GraphStory, profile_run: Any
+) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1458,10 +1535,10 @@ def test_tph_abstract_root_read_materializes_typed_per_variant_instances(profile
     assert db.database_calls == [1]
 
 
+@exercises("m-inheritance-107")
 def test_tph_narrow_to_abstract_subtype_materializes_typed_per_variant_instances(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-107"]
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1469,10 +1546,10 @@ def test_tph_narrow_to_abstract_subtype_materializes_typed_per_variant_instances
     assert db.database_calls == [1]
 
 
+@exercises("m-inheritance-108")
 def test_tph_or_across_branches_materializes_typed_per_variant_instances(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-108"]
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1480,10 +1557,10 @@ def test_tph_or_across_branches_materializes_typed_per_variant_instances(
     assert db.database_calls == [1]
 
 
+@exercises("m-inheritance-109")
 def test_tpcs_narrow_to_abstract_subtype_materializes_typed_per_variant_instances(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-inheritance-109"]
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1507,25 +1584,38 @@ def _assert_customer_predicate_rows(case_id: str, snapshot: Any) -> None:
 # drives them — the READ-story generic-runner precedent below — with the
 # behavior each case witnesses preserved as the parameter id.
 @pytest.mark.parametrize(
-    "case_id",
+    (),
     [
-        pytest.param("m-value-object-001", id="nested-eq-city-selects-matching-owners"),
-        pytest.param("m-value-object-002", id="deep-nested-eq-country-selects-the-matching-owner"),
-        pytest.param("m-value-object-007", id="nested-is-null-collapses-every-not-present-state"),
-        pytest.param("m-value-object-015", id="to-many-nested-exists-is-a-nonempty-test"),
         pytest.param(
-            "m-value-object-016", id="to-many-nested-not-exists-folds-every-not-present-state"
+            id="nested-eq-city-selects-matching-owners", marks=exercises("m-value-object-001")
         ),
-        pytest.param("m-value-object-017", id="to-many-any-element-eq-matches-some-element"),
         pytest.param(
-            "m-value-object-019", id="to-many-scoped-exists-requires-one-element-to-satisfy-both"
+            id="deep-nested-eq-country-selects-the-matching-owner",
+            marks=exercises("m-value-object-002"),
+        ),
+        pytest.param(
+            id="nested-is-null-collapses-every-not-present-state",
+            marks=exercises("m-value-object-007"),
+        ),
+        pytest.param(
+            id="to-many-nested-exists-is-a-nonempty-test", marks=exercises("m-value-object-015")
+        ),
+        pytest.param(
+            id="to-many-nested-not-exists-folds-every-not-present-state",
+            marks=exercises("m-value-object-016"),
+        ),
+        pytest.param(
+            id="to-many-any-element-eq-matches-some-element", marks=exercises("m-value-object-017")
+        ),
+        pytest.param(
+            id="to-many-scoped-exists-requires-one-element-to-satisfy-both",
+            marks=exercises("m-value-object-019"),
         ),
     ],
 )
 def test_customer_nested_predicate_story_selects_the_golden_owners(
-    case_id: str, profile_run: Any
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID[case_id]
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1534,14 +1624,13 @@ def test_customer_nested_predicate_story_selects_the_golden_owners(
 
 
 @pytest.mark.parametrize(
-    "case_id",
+    (),
     [
-        pytest.param("m-value-object-023", id="whole-nested-composite"),
-        pytest.param("m-value-object-024", id="composite-under-a-filter"),
+        pytest.param(id="whole-nested-composite", marks=exercises("m-value-object-023")),
+        pytest.param(id="composite-under-a-filter", marks=exercises("m-value-object-024")),
     ],
 )
-def test_customer_owner_materializes_its_composite(case_id: str, profile_run: Any) -> None:
-    story = _GRAPH_STORIES_BY_ID[case_id]
+def test_customer_owner_materializes_its_composite(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1553,10 +1642,10 @@ def _assert_customer_locations_graph(case_id: str, snapshot: Any) -> None:
     _assert_projected_graph(case_id, snapshot)
 
 
+@exercises("m-read-planning-018")
 def test_customer_locations_deep_fetch_materializes_the_child_document_too(
-    profile_run: Any,
+    story: GraphStory, profile_run: Any
 ) -> None:
-    story = _GRAPH_STORIES_BY_ID["m-read-planning-018"]
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
     snapshot = story.run(db)
@@ -1571,7 +1660,8 @@ def test_every_graph_story_mirrors_an_active_case_exactly_once() -> None:
         assert story.model == model_ref.removeprefix("models/").removesuffix(".yaml"), story.case_id
 
 
-_READ_STORY_IDS = [story.case_id for story in READ_STORIES]
+_READ_STORIES_BY_ID = {story.case_id: story for story in READ_STORIES}
+_PAGE_STORIES_BY_ID = {story.case_id: story for story in PAGE_STORIES}
 
 
 def _assert_read_story_database_calls(
@@ -1580,7 +1670,13 @@ def _assert_read_story_database_calls(
     assert db.observation.database_calls == then.get("databaseCalls", 1), case_id
 
 
-@pytest.mark.parametrize("story", READ_STORIES, ids=_READ_STORY_IDS)
+@pytest.mark.parametrize(
+    "story",
+    trials(
+        "test_story_run.py::test_read_story_runs_through_the_shipped_surface",
+        lambda exercise: _READ_STORIES_BY_ID[exercise.case_id],
+    ),
+)
 def test_read_story_runs_through_the_shipped_surface(story: ReadStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
@@ -1628,7 +1724,13 @@ def _milestones_in_order(graphs: list[dict[str, Any]]) -> dict[str, list[object]
     return roots
 
 
-@pytest.mark.parametrize("story", PAGE_STORIES, ids=lambda story: story.case_id)
+@pytest.mark.parametrize(
+    "story",
+    trials(
+        "test_story_run.py::test_page_story_runs_through_the_shipped_surface",
+        lambda exercise: _PAGE_STORIES_BY_ID[exercise.case_id],
+    ),
+)
 def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = _counting_connect(profile_run.port, meta)
@@ -1653,8 +1755,7 @@ def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_r
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:
-    by_id = {story.case_id: story for story in READ_STORIES}
-    assert len(by_id) == len(READ_STORIES)
+    assert len(_READ_STORIES_BY_ID) == len(READ_STORIES)
     for story in READ_STORIES:
         assert corpus_case(story.case_id).shape == "read", story.case_id
         model_ref = str(case_document(corpus_case(story.case_id))["model"])

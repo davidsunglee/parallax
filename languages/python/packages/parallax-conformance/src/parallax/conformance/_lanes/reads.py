@@ -58,6 +58,7 @@ __all__ = [
     "run_graph_case",
     "run_graphs_case",
     "run_read_case",
+    "stored_data_records",
 ]
 
 
@@ -176,7 +177,7 @@ def run_read_case(
         _read_emissions(delivered.observed),
         flat_rows(model, query, delivered.roots, value_objects=False),
         delivered.observed.database_calls,
-        _stored_data_records(delivered.roots, model),
+        stored_data_records(delivered.roots, model),
     )
 
 
@@ -305,7 +306,7 @@ def run_graph_case(
             ]
         },
         delivered.observed.database_calls,
-        _stored_data_records(roots, model),
+        stored_data_records(roots, model),
         delivered.has_next,
     )
 
@@ -360,7 +361,7 @@ def run_graphs_case(
         _read_emissions(delivered.observed),
         graphs_wire,
         delivered.observed.database_calls,
-        _stored_data_records(delivered.roots, model),
+        stored_data_records(delivered.roots, model),
         delivered.has_next,
     )
 
@@ -456,7 +457,7 @@ def _read_emissions(observed: LifecycleObservation) -> list[Emission]:
     return [Emission("/objectQuery", statement) for statement in observed.statements]
 
 
-def _stored_data_records(
+def stored_data_records(
     roots: Sequence[object], model: AcceptedMetamodel
 ) -> list[dict[str, object]] | None:
     """The `then.storedDataIssues` observation, or ``None`` for a clean read.

@@ -15,8 +15,9 @@ from typing import Any, Final, cast
 import pytest
 from pydantic import ValidationError
 
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.engine import load_case_metamodel
+from parallax.conformance.engine import load_case_metamodel, load_case_setup_metamodel
 from parallax.conformance.read_models import (
     Balance,
     Magazine,
@@ -53,10 +54,11 @@ from parallax.core.internal.unit_work import (
     KeyedWriteInstruction,
 )
 from parallax.snapshot import Database, ScopedDatabase, TxnContext
+from tests._support.api_trials import cases_driven_by, trials
 from tests._support.bind_positions import assert_document_nulls
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document, compare_binds
+from tests._support.corpus import case_document, case_fixtures, compare_binds
 from tests._support.db_port import (
     BeginCall,
     CommitCall,
@@ -68,6 +70,7 @@ from tests._support.db_port import (
     body_outcome,
 )
 from tests._support.document_reads import fold_mapping_rows
+from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
 from tests._support.sweep_goldens import write_golden_statements
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
@@ -194,6 +197,20 @@ _SEED_ROWS_BY_CASE: Final[dict[str, list[MappingRow]]] = {
             "name": "Bjorn",
             "address": {"street": "7 Fjord Vei", "city": "Alesund", "geo": {"country": "NO"}},
         }
+    ],
+    # `m-unit-work-007`: the second transaction reads the pair the first one
+    # created, and the seeded key tells its two reads apart.
+    "m-unit-work-007": [
+        {"id": 200, "order_id": 100, "sku": "X-1", "quantity": 3, "shipped_on": None},
+        {
+            "id": 100,
+            "name": "Hopper",
+            "sku": "X-1",
+            "qty": 1,
+            "price": Decimal("9.99"),
+            "active": True,
+            "ordered_on": dt.date(2024, 7, 1),
+        },
     ],
 }
 
@@ -418,10 +435,6 @@ class _KeyedSeedPort(ConnectsAsItself):
             if isinstance(call, WriteCall) or (isinstance(call, ReadCall) and call.sql == _RESERVE)
         ]
 
-    @property
-    def wrote(self) -> bool:
-        return any(isinstance(call, WriteCall) for call in self.calls)
-
 
 def _driver_goldens(entries: list[dict[str, Any]]) -> list[tuple[str, list[object]]]:
     out: list[tuple[str, list[object]]] = []
@@ -577,27 +590,6 @@ def test_every_write_story_mirrors_an_active_case_exactly_once() -> None:
         assert story.model == _case_model_stem(story.case_id), story.case_id
 
 
-# --------------------------------------------------------------------------- #
-# Rejected-case build/buffer-time proofs (m-inheritance/m-value-object): the   #
-# write-side counterpart of                                                   #
-# `test_object_query_no_drift.test_the_idiomatic_query_rejects_the_corpus_rule_at_the_read_gate` #
-# — `tx.insert` refuses the SAME invalid write the corpus's own rejected      #
-# lane grades (`engine.run_rejected_case`), through the SAME concrete-subtype #
-# write rule (`inheritance.validate_subtype_write`), naming the SAME          #
-# classified rule.                                                            #
-# No golden DML: a rejected write never reaches the port (`api_suite.EXAMPLES`'#
-# own entries are these exact snippets).                                      #
-# --------------------------------------------------------------------------- #
-REJECTED_WRITE_BUILDERS: dict[str, Callable[[TxnContext], object]] = {
-    "m-inheritance-088": lambda tx: tx.insert(Payment(id=10, amount=Decimal("200.00"))),
-    "m-pk-gen-024": lambda tx: tx.wire.amend_if(
-        "Account", {"id": 1, "balance": {"increment": 5}}, version=1
-    ),
-}
-
-# case id -> the model `_KeyedSeedPort` connects against.
-REJECTED_WRITE_MODELS: dict[str, str] = {"m-inheritance-088": "payment", "m-pk-gen-024": "account"}
-
 # The Contact/Shipment value-object write-input rejects, and the Wallet
 # replacement omitting a required member, that the corpus grades over a raw
 # document. The class grammar carries
@@ -695,29 +687,20 @@ def test_a_complete_document_still_constructs() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "case_id", sorted(REJECTED_WRITE_BUILDERS), ids=sorted(REJECTED_WRITE_BUILDERS)
-)
-def test_idiomatic_write_build_rejects_the_corpus_rule(case_id: str) -> None:
-    case = corpus_case(case_id)
-    expected_rule = case_document(case)["then"]["rejectedRule"]
-    port = _KeyedSeedPort()
-    db = own_root(
-        Database.connect(port, MODELS[REJECTED_WRITE_MODELS[case_id]], binding=TEST_BINDING)
-    ).using_database_login()
-    with pytest.raises(UsageError) as exc_info:
-        db.transact(REJECTED_WRITE_BUILDERS[case_id])
-    assert exc_info.value.code == expected_rule
-    assert not port.wrote
-
-
 # --------------------------------------------------------------------------- #
-# The predicate-write rejects: each Typed `_where` verb refuses the SAME       #
-# instruction the corpus's rejected lane prepares through Wire, naming the     #
-# SAME classified rule, before anything reaches the port (`api_suite.EXAMPLES`'#
-# own entries are these exact snippets).                                      #
+# Refused writes, through the shipped adapter: each public verb refuses the      #
+# input the corpus's own rejected lane grades with the case's own rule, and no   #
+# statement of its own reaches the database.                                    #
 # --------------------------------------------------------------------------- #
-REJECTED_PREDICATE_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
+REFUSED_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
+    "m-inheritance-088": (
+        "payment",
+        lambda tx: tx.insert(Payment(id=10, amount=Decimal("200.00"))),
+    ),
+    "m-pk-gen-024": (
+        "account",
+        lambda tx: tx.wire.amend_if("Account", {"id": 1, "balance": {"increment": 5}}, version=1),
+    ),
     "m-predicate-write-047": (
         "account",
         lambda tx: tx.amend_where(
@@ -736,39 +719,6 @@ REJECTED_PREDICATE_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]]
             Position(id=1, acct_num="A-1", value=Decimal("0.00")),
         ),
     ),
-}
-
-
-@pytest.mark.parametrize("case_id", sorted(REJECTED_PREDICATE_WRITES))
-def test_idiomatic_predicate_write_rejects_the_corpus_rule(case_id: str) -> None:
-    model, write = REJECTED_PREDICATE_WRITES[case_id]
-    expected_rule = case_document(corpus_case(case_id))["then"]["rejectedRule"]
-    port = _KeyedSeedPort()
-    db = own_root(
-        Database.connect(port, MODELS[model], binding=TEST_BINDING)
-    ).using_database_login()
-    with pytest.raises(UsageError) as exc_info:
-        db.transact(write)
-    assert exc_info.value.code == expected_rule
-    assert port.statements() == []
-
-
-# --------------------------------------------------------------------------- #
-# The persistence-admission rejects: each Typed verb refuses the SAME write to  #
-# a ReadOnly Entity the corpus's rejected lane prepares through Wire, naming    #
-# the SAME classified rule, and writes nothing (`api_suite.EXAMPLES`' own       #
-# entries are these exact snippets).                                           #
-# --------------------------------------------------------------------------- #
-_SCALAR_THING_ROW: MappingRow = {
-    "id": 1,
-    "f32": 1.5,
-    "f64": 2.25,
-    "payload": bytes.fromhex("01020304"),
-    "local_time": dt.time(12, 34, 56),
-    "external_id": uuid.UUID("123e4567-e89b-12d3-a456-426614174000"),
-}
-
-REJECTED_READ_ONLY_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
     "m-unit-work-066": (
         "scalars",
         lambda tx: tx.insert(
@@ -806,48 +756,47 @@ REJECTED_READ_ONLY_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]]
         "read-only-inheritance",
         lambda tx: tx.insert(Publication(id=2, title="Annual report")),
     ),
-}
-
-
-# --------------------------------------------------------------------------- #
-# The Wire payload-order rejects: each Wire verb refuses the SAME payload the   #
-# corpus's rejected lane prepares, naming the SAME classified rule, and writes  #
-# nothing (`api_suite.EXAMPLES`' own entries are these exact snippets).         #
-# --------------------------------------------------------------------------- #
-REJECTED_WIRE_PAYLOADS: dict[str, Callable[[TxnContext], object]] = {
-    "m-unit-work-098": lambda tx: tx.wire.amend_if(
-        "Account",
-        {"id": "bad-key", "balance": "99999999999999999999.00"},
-        version=1,
+    "m-unit-work-098": (
+        "account",
+        lambda tx: tx.wire.amend_if(
+            "Account",
+            {"id": "bad-key", "balance": "99999999999999999999.00"},
+            version=1,
+        ),
     ),
-    "m-unit-work-099": lambda tx: tx.wire.insert(
-        "Account", {"id": 7, "owner": "Newton", "balance": "5.00", "version": 1}
+    "m-unit-work-099": (
+        "account",
+        lambda tx: tx.wire.insert(
+            "Account", {"id": 7, "owner": "Newton", "balance": "5.00", "version": 1}
+        ),
     ),
 }
 
+# The one input that is itself a published value, so a read produces it first.
+_ARRANGING_READS = {"m-unit-work-067": 1}
 
-@pytest.mark.parametrize("case_id", sorted(REJECTED_WIRE_PAYLOADS))
-def test_idiomatic_wire_payload_rejects_the_corpus_rule(case_id: str) -> None:
-    expected_rule = case_document(corpus_case(case_id))["then"]["rejectedRule"]
-    port = _KeyedSeedPort()
+_REFUSAL_DRIVER = "test_write_no_drift.py::test_the_public_write_refuses_the_corpus_input"
+
+
+@pytest.mark.parametrize("case_id", trials(_REFUSAL_DRIVER, lambda exercise: exercise.case_id))
+def test_the_public_write_refuses_the_corpus_input(case_id: str, profile_run: Any) -> None:
+    case = corpus_case(case_id)
+    model, write = REFUSED_WRITES[case_id]
+    profile_run.reset(load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
+    observed = LifecycleObservation()
     db = own_root(
-        Database.connect(port, MODELS["account"], binding=TEST_BINDING)
+        Database.connect(
+            profile_run.port,
+            MODELS[model],
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
     ).using_database_login()
-    with pytest.raises(UsageError) as exc_info:
-        db.transact(REJECTED_WIRE_PAYLOADS[case_id])
-    assert exc_info.value.code == expected_rule
-    assert not port.wrote
-
-
-@pytest.mark.parametrize("case_id", sorted(REJECTED_READ_ONLY_WRITES))
-def test_idiomatic_read_only_write_rejects_the_corpus_rule(case_id: str) -> None:
-    expected_rule = case_document(corpus_case(case_id))["then"]["rejectedRule"]
-    model, write = REJECTED_READ_ONLY_WRITES[case_id]
-    port = _KeyedSeedPort(rows=[_SCALAR_THING_ROW])
-    db = own_root(
-        Database.connect(port, MODELS[model], binding=TEST_BINDING)
-    ).using_database_login()
-    with pytest.raises(UsageError) as exc_info:
+    with raises_code(UsageError, case_document(case)["then"]["rejectedRule"]):
         db.transact(write)
-    assert exc_info.value.code == expected_rule
-    assert not port.wrote
+    assert not observed.writes
+    assert observed.database_calls == _ARRANGING_READS.get(case_id, 0)
+
+
+def test_every_refused_write_is_driven() -> None:
+    assert set(REFUSED_WRITES) == cases_driven_by(_REFUSAL_DRIVER)
