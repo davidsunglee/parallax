@@ -29,25 +29,26 @@ impl SubtypeSelection {
         alternatives
     }
 
-    /// The entities the alternatives name, of a selection that resolved in
-    /// the model of `position`.
-    pub(crate) fn identities<'m>(
-        &self,
-        position: EntityMetadata<'m>,
-    ) -> BTreeSet<&'m EntityIdentity> {
-        let named = |spelling: &String| spelled(position, spelling).map(|named| named.identity());
-        self.alternatives
-            .iter()
-            .map(|spelling| named(spelling).unwrap_or_else(|error| unreachable!("{error}")))
-            .collect()
-    }
-
     /// The selection naming `identities`, each canonically.
     pub(crate) fn naming(identities: &BTreeSet<&EntityIdentity>) -> Self {
         Self {
             alternatives: identities.iter().map(ToString::to_string).collect(),
         }
     }
+}
+
+/// What a Subtype Selection resolves to inside the position it narrows.
+pub(crate) struct ResolvedSelection<'m> {
+    /// The entities its alternatives name, in the order they are written.
+    pub(crate) alternatives: Vec<EntityMetadata<'m>>,
+    /// The concretes they select, in canonical order.
+    pub(crate) concretes: Arc<[EntityId]>,
+}
+
+/// The identities of a resolved selection's `alternatives`, in canonical
+/// order.
+pub(crate) fn identities<'m>(alternatives: &[EntityMetadata<'m>]) -> BTreeSet<&'m EntityIdentity> {
+    alternatives.iter().map(EntityMetadata::identity).collect()
 }
 
 /// The concretes a read of one position selects: every concrete at or
@@ -99,16 +100,16 @@ pub(crate) enum Narrowing {
     RelationshipTarget,
 }
 
-/// The concretes `selection` resolves to inside `position`, whose active
-/// effective set is `active`, in canonical order: each alternative's
-/// concretes, which no other alternative's may share, and no alternative
-/// twice, together naming at least one concrete and none outside `active`.
-pub(crate) fn resolve(
+/// What `selection` resolves to inside `position`, whose active effective
+/// set is `active`: each alternative's concretes, which no other
+/// alternative's may share, and no alternative twice, together naming at
+/// least one concrete and none outside `active`.
+pub(crate) fn resolve<'m>(
     selection: &SubtypeSelection,
-    position: EntityMetadata<'_>,
+    position: EntityMetadata<'m>,
     active: &[EntityId],
     narrowing: Narrowing,
-) -> Result<Arc<[EntityId]>, Error> {
+) -> Result<ResolvedSelection<'m>, Error> {
     if let Some(repeated) = selection
         .alternatives
         .iter()
@@ -190,11 +191,14 @@ pub(crate) fn resolve(
             ),
         ));
     }
-    Ok(active
-        .iter()
-        .copied()
-        .filter(|concrete| union.contains(concrete))
-        .collect())
+    Ok(ResolvedSelection {
+        alternatives,
+        concretes: active
+            .iter()
+            .copied()
+            .filter(|concrete| union.contains(concrete))
+            .collect(),
+    })
 }
 
 /// The most specific entity at or above every concrete in `concretes`,

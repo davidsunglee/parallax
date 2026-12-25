@@ -5,9 +5,8 @@
 use std::borrow::Cow;
 
 use super::{Anchor, Element, NODE_KEYS, NodeKind, Path, Predicate, PredicateScope, Resolution};
-use crate::error::Error;
-use crate::inheritance::SubtypeSelection;
-use crate::model::{EntityIdentity, EntityMetadata, FieldMetadata};
+use crate::inheritance::{SubtypeSelection, identities};
+use crate::model::{EntityIdentity, EntityMetadata};
 
 /// How a document states a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,28 +20,32 @@ pub enum DocumentPath<'p> {
 }
 
 impl Resolution {
-    /// Respells `path`, which resolved at `position`, where the query is
-    /// respelled.
+    /// Respells `path`, which resolved at `position` and there names
+    /// `entity`, where the query is respelled.
     pub(crate) fn respell_path(
         &self,
         path: &mut Path,
+        entity: &EntityIdentity,
         position: &PredicateScope<'_>,
-    ) -> Result<(), Error> {
+    ) {
         if self.respells {
-            *path = path.canonical(position)?;
+            path.anchor = match position.element {
+                Some(Element::Scalar(_)) => Anchor::BoundElement,
+                _ if position.queried => Anchor::QueriedEntity(entity.to_string()),
+                _ => Anchor::BoundObject,
+            };
         }
-        Ok(())
     }
 
-    /// Respells `selection`, which resolved in the model of `position`,
-    /// where the query is respelled.
+    /// Respells `selection`, which resolved to `alternatives`, where the
+    /// query is respelled.
     pub(crate) fn respell_selection(
         &self,
         selection: &mut SubtypeSelection,
-        position: EntityMetadata<'_>,
+        alternatives: &[EntityMetadata<'_>],
     ) {
         if self.respells {
-            *selection = SubtypeSelection::naming(&selection.identities(position));
+            *selection = SubtypeSelection::naming(&identities(alternatives));
         }
     }
 }
@@ -76,44 +79,6 @@ impl Path {
             Anchor::BoundElement => Some(DocumentPath::BoundElement),
             Anchor::EnclosingScope => None,
         }
-    }
-
-    /// The path as the canonical document spells it where `position` reads
-    /// it. A queried position's names an entity: the one its author named,
-    /// and otherwise the one declaring its first field.
-    fn canonical(&self, position: &PredicateScope<'_>) -> Result<Self, Error> {
-        let start = self.anchored(position)?;
-        let anchor = match position.element {
-            Some(Element::Scalar(_)) => Anchor::BoundElement,
-            _ if !position.queried => Anchor::BoundObject,
-            _ => {
-                let named = match self.anchor {
-                    Anchor::QueriedEntity(_) => start.identity(),
-                    _ => self.declaring(start),
-                };
-                Anchor::QueriedEntity(named.to_string())
-            }
-        };
-        Ok(Self {
-            anchor,
-            fields: self.fields.clone(),
-        })
-    }
-
-    /// The entity declaring the path's first field, which `start` has.
-    fn declaring<'m>(&self, start: EntityMetadata<'m>) -> &'m EntityIdentity {
-        let name = self.fields.first().map_or("", AsRef::as_ref);
-        let declaring = start
-            .relationship(name)
-            .map(|relationship| relationship.entity().identity())
-            .or_else(|| {
-                let field = start.any_field_named(name)?;
-                Some(match start.field_at(field) {
-                    FieldMetadata::Attribute(attribute) => attribute.entity(),
-                    FieldMetadata::ValueObject(value_object) => value_object.entity(),
-                })
-            });
-        declaring.unwrap_or_else(|| start.identity())
     }
 }
 

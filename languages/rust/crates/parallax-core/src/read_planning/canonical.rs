@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::{JudgedQuery, ResolvedPath};
 use crate::error::Error;
-use crate::inheritance::SubtypeSelection;
+use crate::inheritance::{SubtypeSelection, identities};
 use crate::model::{EntityIdentity, EntityMetadata};
 use crate::object_query::{IncludePath, IncludeSegment, ObjectQuery};
 use crate::predicate::{Path, Resolution};
@@ -62,20 +62,11 @@ impl SpelledPath<'_> {
     }
 }
 
-/// The canonical set `includes` states from `entity`, where each follows the
-/// path of `followed` at its place. Paths are one path here only where they
+/// The canonical set the Include Paths `followed` resolved from state. Paths are one path here only where they
 /// are spelled alike: two narrowings that select the same concretes under
 /// different names stay two, which planning reads as one view.
-pub(super) fn includes<'m>(
-    includes: &[IncludePath],
-    followed: &[ResolvedPath<'m>],
-    entity: EntityMetadata<'m>,
-) -> Vec<IncludePath> {
-    let paths = includes
-        .iter()
-        .zip(followed)
-        .map(|(path, followed)| spelled(path, followed, entity))
-        .collect::<BTreeSet<_>>();
+pub(super) fn includes(followed: &[ResolvedPath<'_>]) -> Vec<IncludePath> {
+    let paths = followed.iter().map(spelled).collect::<BTreeSet<_>>();
     let naming =
         |identities: &Option<BTreeSet<_>>| identities.as_ref().map(SubtypeSelection::naming);
     paths
@@ -97,23 +88,17 @@ pub(super) fn includes<'m>(
         .collect()
 }
 
-fn spelled<'m>(
-    path: &IncludePath,
-    followed: &ResolvedPath<'m>,
-    entity: EntityMetadata<'m>,
-) -> SpelledPath<'m> {
-    let identities = |selection: &SubtypeSelection| selection.identities(entity);
+fn spelled<'m>(path: &ResolvedPath<'m>) -> SpelledPath<'m> {
     let segments = path
-        .segments
+        .navigations
         .iter()
-        .zip(&followed.navigations)
-        .map(|(segment, navigation)| SpelledSegment {
+        .map(|navigation| SpelledSegment {
             relationship: navigation.followed.identity(),
-            narrow_to: segment.narrow_to.as_ref().map(identities),
+            narrow_to: navigation.alternatives.as_deref().map(identities),
         })
         .collect();
     SpelledPath {
         segments,
-        guard: path.applies_to.as_ref().map(identities),
+        guard: path.guard_alternatives.as_deref().map(identities),
     }
 }

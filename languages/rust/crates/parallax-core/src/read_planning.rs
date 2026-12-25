@@ -170,23 +170,21 @@ impl<'m> JudgedQuery<'m> {
         resolution: &mut Resolution,
     ) -> Result<Self, Error> {
         let whole = ConcreteSelection::whole(entity);
-        let selection = match &query.narrow_to {
+        let selection = match &mut query.narrow_to {
             None => whole,
-            Some(narrowing) => ConcreteSelection::authored(
-                entity,
-                resolve(narrowing, entity, &whole.concretes, Narrowing::Position)?,
-            ),
+            Some(narrowing) => {
+                let resolved = resolve(narrowing, entity, &whole.concretes, Narrowing::Position)?;
+                resolution.respell_selection(narrowing, &resolved.alternatives);
+                ConcreteSelection::authored(entity, resolved.concretes)
+            }
         };
         let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
-        if let Some(narrowing) = &mut query.narrow_to {
-            resolution.respell_selection(narrowing, entity);
-        }
         let predicate = query.predicate.resolve(&position, resolution)?;
         let sort_keys = ordering(&mut query.order_by, &position, resolution)?;
         let limit = cap(query.limit)?;
         let paths = diagnosed(&query.includes, entity, &selection)?;
         if resolution.respells {
-            query.includes = canonical::includes(&query.includes, &paths, entity);
+            query.includes = canonical::includes(&paths);
         }
         Ok(Self {
             predicate,
@@ -659,11 +657,12 @@ impl<'m> PathNavigation<'m> {
 }
 
 /// One relationship a resolved Include Path follows, and the concretes a
-/// narrowing of its segment selects of the relationship's target.
-#[derive(Clone)]
+/// narrowing of its segment selects of the relationship's target, with the
+/// entities the narrowing names.
 struct SegmentNavigation<'m> {
     followed: PathNavigation<'m>,
     view: Option<Arc<[EntityId]>>,
+    alternatives: Option<Vec<EntityMetadata<'m>>>,
 }
 
 impl SegmentNavigation<'_> {
@@ -682,10 +681,10 @@ impl SegmentNavigation<'_> {
 
 /// An Include Path resolved from the queried position: the root concretes
 /// it is followed from, where a guard names fewer than the read selects,
-/// and its navigations.
-#[derive(Clone)]
+/// the entities its guard names whatever they select, and its navigations.
 struct ResolvedPath<'m> {
     guard: Option<Arc<[EntityId]>>,
+    guard_alternatives: Option<Vec<EntityMetadata<'m>>>,
     navigations: Vec<SegmentNavigation<'m>>,
 }
 
@@ -719,6 +718,9 @@ fn followed<'m>(
         .as_ref()
         .map(|guard| resolve(guard, entity, &selection.concretes, Narrowing::Position))
         .transpose()?;
+    let (guard_alternatives, guard) = guard
+        .map(|guard| (guard.alternatives, guard.concretes))
+        .unzip();
     let mut source = PredicateScope::queried(
         entity,
         guard
@@ -737,6 +739,7 @@ fn followed<'m>(
                 .as_ref()
                 .map(|narrowing| resolve(narrowing, target, &whole, Narrowing::RelationshipTarget))
                 .transpose()?;
+            let (alternatives, view) = view.map(|view| (view.alternatives, view.concretes)).unzip();
             source = PredicateScope::queried(target, view.clone().unwrap_or(whole));
             Ok(SegmentNavigation {
                 followed: PathNavigation {
@@ -744,11 +747,16 @@ fn followed<'m>(
                     navigation: relationship.navigation(),
                 },
                 view,
+                alternatives,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let guard = guard.filter(|guard| **guard != *selection.concretes);
-    Ok(ResolvedPath { guard, navigations })
+    Ok(ResolvedPath {
+        guard,
+        guard_alternatives,
+        navigations,
+    })
 }
 
 /// Each path of `includes` followed from `entity`, whose read selects
@@ -832,8 +840,8 @@ fn spelled(path: &IncludePath) -> String {
 /// it from its parent fetch, the root concretes it is followed from, how
 /// deep it is, whether its navigation leads back to the object its parent's
 /// came from, and the fetches below it.
-struct PendingFetch<'m> {
-    arrival: Option<(usize, SegmentNavigation<'m>)>,
+struct PendingFetch<'p, 'm> {
+    arrival: Option<(usize, &'p SegmentNavigation<'m>)>,
     guard: Option<Arc<[EntityId]>>,
     depth: u32,
     back_reference: bool,
@@ -843,8 +851,8 @@ struct PendingFetch<'m> {
 /// One tree position while the include tree is assembled: its parent and
 /// the navigation reaching it from there, how deep it is, and the positions
 /// below it.
-struct PendingTreePosition<'m> {
-    arrival: Option<(u32, SegmentNavigation<'m>)>,
+struct PendingTreePosition<'p, 'm> {
+    arrival: Option<(u32, &'p SegmentNavigation<'m>)>,
     depth: u32,
     children: Vec<u32>,
 }
@@ -892,7 +900,7 @@ fn planned(
         placed[fetch] = existing.unwrap_or_else(|| {
             let position = plan_index(positions.len());
             positions.push(PendingTreePosition {
-                arrival: Some((parent, navigation.clone())),
+                arrival: Some((parent, navigation)),
                 depth: pending[fetch].depth,
                 children: Vec::new(),
             });
@@ -931,7 +939,7 @@ fn planned(
 /// The include tree of the pending `positions`, whose root reads
 /// `root_selection`.
 fn assembled(
-    positions: &[PendingTreePosition<'_>],
+    positions: &[PendingTreePosition<'_, '_>],
     root_selection: &ConcreteSelection,
 ) -> IncludeTree {
     let tree_positions = positions
@@ -984,7 +992,7 @@ fn assembled(
 /// The fetches `paths` share from the root's, each with the navigation
 /// arriving at it from its parent fetch, unnumbered: a navigation extends
 /// the fetch its parent already reached it by under the same guard.
-fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingFetch<'m>> {
+fn pending<'p, 'm>(paths: &'p [ResolvedPath<'m>]) -> Vec<PendingFetch<'p, 'm>> {
     let mut pending = vec![PendingFetch {
         arrival: None,
         guard: None,
@@ -1019,7 +1027,7 @@ fn pending<'m>(paths: &[ResolvedPath<'m>]) -> Vec<PendingFetch<'m>> {
                         });
                 let fetch = pending.len();
                 pending.push(PendingFetch {
-                    arrival: Some((parent, navigation.clone())),
+                    arrival: Some((parent, navigation)),
                     guard,
                     depth: pending[parent].depth + 1,
                     back_reference,

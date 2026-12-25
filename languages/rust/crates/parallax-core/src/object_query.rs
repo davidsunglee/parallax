@@ -4,7 +4,8 @@
 use crate::error::{Error, ErrorKind};
 use crate::inheritance::SubtypeSelection;
 use crate::model::{
-    EntityId, EntityMetadata, FieldPosition, NullPlacement, SortDirection, TemporalDimension,
+    EntityId, EntityIdentity, EntityMetadata, FieldPosition, NullPlacement, SortDirection,
+    TemporalDimension,
 };
 use crate::predicate::{Path, Predicate, PredicateScope, Reading, Resolution};
 use crate::wire::ScalarInput;
@@ -223,7 +224,12 @@ pub(crate) struct FieldSortKey {
 }
 
 impl SortKey {
-    fn resolve(&self, position: &PredicateScope<'_>) -> Result<FieldSortKey, Error> {
+    /// The term the key states at `position`, and the entity its attribute's
+    /// path names there.
+    fn resolve<'m>(
+        &self,
+        position: &PredicateScope<'m>,
+    ) -> Result<(FieldSortKey, &'m EntityIdentity), Error> {
         let subject = self.attribute.subject_at(position, Reading::Value)?;
         let refused = |why: &str| {
             Error::new(
@@ -241,12 +247,13 @@ impl SortKey {
         let (entity, field) = subject
             .attribute()
             .ok_or_else(|| refused("names a value object's field"))?;
-        Ok(FieldSortKey::new(
+        let term = FieldSortKey::new(
             entity,
             field,
             self.direction.unwrap_or_default(),
             self.nulls.unwrap_or_default(),
-        ))
+        );
+        Ok((term, subject.named()))
     }
 }
 
@@ -292,7 +299,7 @@ pub(crate) fn ordering(
 ) -> Result<Vec<FieldSortKey>, Error> {
     let mut terms: Vec<FieldSortKey> = Vec::with_capacity(keys.len());
     for key in keys {
-        let term = key.resolve(position)?;
+        let (term, named) = key.resolve(position)?;
         if terms.iter().any(|earlier| earlier.field == term.field) {
             return Err(Error::new(
                 ErrorKind::Usage,
@@ -303,7 +310,7 @@ pub(crate) fn ordering(
                 ),
             ));
         }
-        resolution.respell_path(&mut key.attribute, position)?;
+        resolution.respell_path(&mut key.attribute, named, position);
         terms.push(term);
     }
     Ok(terms)

@@ -1,6 +1,3 @@
-# Positive (m-predicate reference resolution): a bare name that is the canonical
-# spelling of an Entity without a namespace names that Entity, though a namespaced
-# Entity shares its local name, so the read lowers to SQL against its table.
 model: models/unnamespaced-local-name.yaml
 tags: [m-predicate, slice-snapshot-1]
 shape: read

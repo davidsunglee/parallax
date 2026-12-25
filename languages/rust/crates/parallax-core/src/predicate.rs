@@ -8,10 +8,10 @@ use std::mem;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::inheritance::{Narrowing, SubtypeSelection, covering, resolve};
+use crate::inheritance::{Narrowing, ResolvedSelection, SubtypeSelection, covering, resolve};
 use crate::model::{
-    DocumentShape, EntityId, EntityMetadata, FieldForm, FieldMetadata, FieldPosition, FieldShape,
-    Multiplicity, RelationshipMetadata, Spelled,
+    DocumentShape, EntityId, EntityIdentity, EntityMetadata, FieldForm, FieldMetadata,
+    FieldPosition, FieldShape, Multiplicity, RelationshipMetadata, Spelled,
 };
 use crate::relationship::RelationshipNavigation;
 use crate::value::{NeutralType, Value};
@@ -307,6 +307,7 @@ impl Path {
     fn walk<'m>(&self, position: &PredicateScope<'m>) -> Result<Walked<'m>, Error> {
         let start = self.anchored(position)?;
         let mut walked = Walked {
+            named: start.identity(),
             navigations: Vec::new(),
             entity: start,
             field: None,
@@ -369,23 +370,33 @@ impl Path {
         at: usize,
     ) -> Result<Ending<'m>, Error> {
         let entity = walked.entity;
-        if let Some(relationship) = entity.relationship(name) {
-            return Ok(Ending::Relationship(relationship));
-        }
-        let Some(field) = entity.any_field_named(name) else {
-            return Err(self.unknown(entity, name, at == 0));
-        };
-        walked.field = Some(field);
-        Ok(match entity.field_at(field) {
-            FieldMetadata::Attribute(attribute) => Ending::Scalar {
-                neutral_type: attribute.neutral_type(),
-                nullable: attribute.nullable(),
-                many: attribute.multiplicity() == Multiplicity::Many,
-            },
-            FieldMetadata::ValueObject(value_object) => {
-                Ending::of(entity.value_object_shape(value_object))
+        let (declaring, ending) = if let Some(relationship) = entity.relationship(name) {
+            let declaring = relationship.entity().identity();
+            (declaring, Ending::Relationship(relationship))
+        } else {
+            let Some(field) = entity.any_field_named(name) else {
+                return Err(self.unknown(entity, name, at == 0));
+            };
+            walked.field = Some(field);
+            match entity.field_at(field) {
+                FieldMetadata::Attribute(attribute) => (
+                    attribute.entity(),
+                    Ending::Scalar {
+                        neutral_type: attribute.neutral_type(),
+                        nullable: attribute.nullable(),
+                        many: attribute.multiplicity() == Multiplicity::Many,
+                    },
+                ),
+                FieldMetadata::ValueObject(value_object) => (
+                    value_object.entity(),
+                    Ending::of(entity.value_object_shape(value_object)),
+                ),
             }
-        })
+        };
+        if at == 0 && !matches!(self.anchor, Anchor::QueriedEntity(_)) {
+            walked.named = declaring;
+        }
+        Ok(ending)
     }
 
     /// The entity the path's first field belongs to at `position`:
@@ -582,22 +593,9 @@ impl Path {
         }
     }
 
-    /// The relationship the path names from `position`: the to-one
-    /// relationships before it, its direction, and the entity it reaches,
-    /// which reaches many where `to_many`.
-    fn relationship<'m>(
-        &self,
-        position: &PredicateScope<'m>,
-        to_many: bool,
-    ) -> Result<
-        (
-            Vec<RelationshipNavigation>,
-            RelationshipNavigation,
-            EntityMetadata<'m>,
-        ),
-        Error,
-    > {
-        let walked = self.walk(position)?;
+    /// The relationship the path, `walked`, names, which reaches many where
+    /// `to_many`.
+    fn relationship<'m>(&self, walked: Walked<'m>, to_many: bool) -> Result<Followed<'m>, Error> {
         let Ending::Relationship(relationship) = walked.ending else {
             return Err(self.mismatched("names a field, and the operation follows a relationship"));
         };
@@ -641,18 +639,29 @@ impl Path {
     }
 }
 
-/// What a path names from the scope it is read in: the to-one
+/// What a path names from the scope it is read in: the entity its canonical
+/// spelling is qualified by at the queried position, which is the one its
+/// author named and otherwise the one declaring its first field, the to-one
 /// relationships it follows, the entity they reach, the field of that
 /// entity it reads, none where it reads the element its scope binds, the
 /// names it follows into that field's or element's document, and what it
 /// ends on.
 struct Walked<'m> {
+    named: &'m EntityIdentity,
     navigations: Vec<RelationshipNavigation>,
     entity: EntityMetadata<'m>,
     field: Option<FieldPosition>,
     path: Vec<Box<str>>,
     ending: Ending<'m>,
 }
+
+/// The relationship a path names: the to-one relationships before it, its
+/// direction, and the entity it reaches.
+type Followed<'m> = (
+    Vec<RelationshipNavigation>,
+    RelationshipNavigation,
+    EntityMetadata<'m>,
+);
 
 /// What a path has reached.
 #[derive(Clone, Copy)]
@@ -725,6 +734,12 @@ impl<'m> Addressed<'m> {
             .entity
             .attribute_at(field)
             .map(|_| (self.walked.entity, field))
+    }
+
+    /// The entity its path's canonical spelling names at the queried
+    /// position.
+    pub(crate) fn named(&self) -> &'m EntityIdentity {
+        self.walked.named
     }
 
     /// Whether it reads through a relationship.
@@ -1273,7 +1288,7 @@ impl Predicate {
                 let addressed = subject.subject_at(position, Reading::Value)?;
                 let value = resolution.admitted(operand, addressed.neutral_type, subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
-                resolution.respell_path(subject, position)?;
+                resolution.respell_path(subject, addressed.named(), position);
                 PredicateShape::Compare(*operator, addressed.subject())
             }
             Self::Between {
@@ -1283,7 +1298,7 @@ impl Predicate {
             } => between(subject, lower, upper, position, resolution)?,
             Self::NullCheck { subject, is_null } => {
                 let addressed = subject.subject_at(position, Reading::Nullness)?;
-                resolution.respell_path(subject, position)?;
+                resolution.respell_path(subject, addressed.named(), position);
                 PredicateShape::NullCheck {
                     subject: addressed.subject(),
                     is_null: *is_null,
@@ -1297,7 +1312,7 @@ impl Predicate {
             } => {
                 let addressed = subject.subject_at(position, Reading::Text)?;
                 let escaped = bind_pattern(*operator, pattern, resolution);
-                resolution.respell_path(subject, position)?;
+                resolution.respell_path(subject, addressed.named(), position);
                 PredicateShape::Match {
                     subject: addressed.subject(),
                     negated: *operator == StringMatch::NotLike,
@@ -1326,9 +1341,7 @@ impl Predicate {
                 condition,
             } => {
                 let condition = condition.as_deref_mut();
-                let shape = quantified(*quantifier, path, condition, position, resolution)?;
-                resolution.respell_path(path, position)?;
-                shape
+                quantified(*quantifier, path, condition, position, resolution)?
             }
             Self::Presence {
                 path,
@@ -1336,21 +1349,13 @@ impl Predicate {
                 negated,
             } => {
                 let condition = condition.as_deref_mut();
-                let shape = presence(path, condition, *negated, position, resolution)?;
-                resolution.respell_path(path, position)?;
-                shape
+                presence(path, condition, *negated, position, resolution)?
             }
             Self::Narrow {
                 path,
                 selection,
                 operand,
-            } => {
-                let shape = narrow(path.as_ref(), selection, operand, position, resolution)?;
-                if let Some(path) = path {
-                    resolution.respell_path(path, position)?;
-                }
-                shape
-            }
+            } => narrow(path.as_mut(), selection, operand, position, resolution)?,
         })
     }
 }
@@ -1377,7 +1382,7 @@ fn between(
     resolution
         .binds
         .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
-    resolution.respell_path(subject, position)?;
+    resolution.respell_path(subject, addressed.named(), position);
     Ok(PredicateShape::Between(addressed.subject()))
 }
 
@@ -1396,7 +1401,7 @@ fn bind_pattern(operator: StringMatch, text: &str, resolution: &mut Resolution) 
 /// A narrowing of the active position, or with `path` of the to-one target
 /// it reaches, to `selection`, where `operand` holds.
 fn narrow(
-    path: Option<&Path>,
+    path: Option<&mut Path>,
     selection: &mut SubtypeSelection,
     operand: &mut Predicate,
     position: &PredicateScope<'_>,
@@ -1416,18 +1421,22 @@ fn narrow(
         } else {
             Narrowing::RelationshipTarget
         };
-        let concretes = resolve(selection, position.entity, &position.concretes, narrowing)?;
-        resolution.respell_selection(selection, position.entity);
+        let ResolvedSelection {
+            alternatives,
+            concretes,
+        } = resolve(selection, position.entity, &position.concretes, narrowing)?;
+        resolution.respell_selection(selection, &alternatives);
         let operand = operand.resolve(&position.narrowed(Arc::clone(&concretes)), resolution)?;
         return Ok(PredicateShape::Narrow {
             concretes,
             operand: Arc::new(operand),
         });
     };
-    let (mut navigations, navigation, target) = path.relationship(position, false)?;
-    let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
-    let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
-    resolution.respell_selection(selection, target);
+    let walked = path.walk(position)?;
+    let named = walked.named;
+    let (mut navigations, navigation, target) = path.relationship(walked, false)?;
+    resolution.respell_path(path, named, position);
+    let concretes = narrowed_target(selection, target, resolution)?;
     navigations.push(navigation);
     let reach = reach(navigations);
     let condition = narrowed_condition(operand, target, &concretes, resolution)?;
@@ -1437,6 +1446,18 @@ fn narrow(
         concretes,
         condition,
     })
+}
+
+/// The concretes `selection` narrows the related entity `target` to.
+fn narrowed_target(
+    selection: &mut SubtypeSelection,
+    target: EntityMetadata<'_>,
+    resolution: &Resolution,
+) -> Result<Arc<[EntityId]>, Error> {
+    let active: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
+    let resolved = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
+    resolution.respell_selection(selection, &resolved.alternatives);
+    Ok(resolved.concretes)
 }
 
 /// `operand` resolved in the scope a narrowing of the related entity
@@ -1459,19 +1480,23 @@ fn narrowed_condition(
 /// or a collection a document holds.
 fn quantified(
     quantifier: Quantifier,
-    path: &Path,
+    path: &mut Path,
     condition: Option<&mut Predicate>,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let walked = path.walk(position)?;
+    let named = walked.named;
     // `all` always states its condition; the bare one asks nothing of an element.
     let mut bare = Predicate::Constant(true);
     let condition = condition.or_else(|| (quantifier == Quantifier::All).then_some(&mut bare));
     if matches!(walked.ending, Ending::Relationship(_)) {
-        return related(quantifier, path, condition, position, resolution);
+        let followed = path.relationship(walked, true)?;
+        resolution.respell_path(path, named, position);
+        return related(quantifier, followed, condition, resolution);
     }
     let element = path.element_of(walked.ending)?;
+    resolution.respell_path(path, named, position);
     let scope = position.binding(element);
     let bound_before = resolution.binds.len();
     let condition = condition
@@ -1530,17 +1555,15 @@ fn candidate(condition: &PredicateShape, binds: &[OperandValue]) -> Option<Box<[
     (distinct && leaves.len() == binds.len()).then_some(leaves)
 }
 
-/// A quantifier over the to-many relationship `path` names. An `any` or a
+/// A quantifier over the to-many relationship a path followed. An `any` or a
 /// `none` whose whole condition narrows the element ranges over the
 /// concretes that narrowing selects alone, and tests its operand.
 fn related(
     quantifier: Quantifier,
-    path: &Path,
+    (navigations, navigation, target): Followed<'_>,
     condition: Option<&mut Predicate>,
-    position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
-    let (navigations, navigation, target) = path.relationship(position, true)?;
     let reach = reach(navigations);
     let (candidates, condition) = match condition {
         Some(Predicate::Narrow {
@@ -1548,10 +1571,7 @@ fn related(
             selection,
             operand,
         }) if quantifier != Quantifier::All => {
-            let active: Arc<[EntityId]> =
-                target.concretes().map(|concrete| concrete.id()).collect();
-            let concretes = resolve(selection, target, &active, Narrowing::RelationshipTarget)?;
-            resolution.respell_selection(selection, target);
+            let concretes = narrowed_target(selection, target, resolution)?;
             let condition = narrowed_condition(operand, target, &concretes, resolution)?;
             (Some(concretes), condition)
         }
@@ -1580,7 +1600,7 @@ fn membership(
         .iter_mut()
         .map(|operand| resolution.admitted(operand, addressed.neutral_type, subject))
         .collect::<Result<Vec<_>, _>>()?;
-    resolution.respell_path(subject, position)?;
+    resolution.respell_path(subject, addressed.named(), position);
     let subject = addressed.subject();
     if values.is_empty() {
         return Ok(PredicateShape::EmptyMembership { subject, negated });
@@ -1592,13 +1612,14 @@ fn membership(
 /// A presence test of the single value object or the to-one relationship
 /// `path` names.
 fn presence(
-    path: &Path,
+    path: &mut Path,
     condition: Option<&mut Predicate>,
     negated: bool,
     position: &PredicateScope<'_>,
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let walked = path.walk(position)?;
+    let named = walked.named;
     match walked.ending {
         Ending::Relationship(_) => {}
         Ending::Document(_) if condition.is_some() => {
@@ -1608,6 +1629,7 @@ fn presence(
             ));
         }
         Ending::Document(_) => {
+            resolution.respell_path(path, named, position);
             return Ok(PredicateShape::Occupied {
                 place: walked.place(),
                 negated,
@@ -1620,7 +1642,8 @@ fn presence(
             ));
         }
     }
-    let (navigations, navigation, target) = path.relationship(position, false)?;
+    let (navigations, navigation, target) = path.relationship(walked, false)?;
+    resolution.respell_path(path, named, position);
     Ok(PredicateShape::Presence {
         reach: reach(navigations),
         navigation,
