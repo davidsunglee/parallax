@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from reference_harness import corpus_yaml
-from reference_harness.corpus_yaml import load_corpus_yaml
+from reference_harness.corpus_yaml import load_corpus_yaml, load_unique_yaml
 from reference_harness.portable_literal import AuthoredNumber, decode_number
 
 
@@ -46,6 +46,17 @@ from reference_harness.portable_literal import AuthoredNumber, decode_number
 def test_a_plain_scalar_resolves_under_the_core_schema(scalar: str, value: object) -> None:
     loaded = load_corpus_yaml(f"key: {scalar}\n")
     assert loaded == {"key": value} or (value != value and loaded["key"] != loaded["key"])
+
+
+@pytest.mark.parametrize("text", ["a: 1\nb: 2\na: 3\n", "outer: {a: 1, 'a': 1}\n"])
+def test_a_repeated_key_is_refused_where_each_must_be_unique(text: str) -> None:
+    with pytest.raises(yaml.YAMLError, match="duplicate key 'a'"):
+        load_unique_yaml(text)
+
+
+def test_unique_keys_leave_the_core_schema_reading_unchanged() -> None:
+    text = "on: {a: 017}\noff: {a: ~}\n"
+    assert load_unique_yaml(text) == load_corpus_yaml(text) == {"on": {"a": 17}, "off": {"a": None}}
 
 
 def test_the_corpus_reads_the_same_under_either_yaml_parser() -> None:

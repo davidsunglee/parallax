@@ -45,10 +45,12 @@ import re
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from reference_harness.corpus_yaml import read_corpus_yaml
+from reference_harness.statements import case_dialects
 
 _FENCE_RE = re.compile(r"```dependency-graph\n(.*?)```", re.DOTALL)
 # The canonical module-slug body. Anchored below as the edge/fixture-tag pattern;
@@ -767,6 +769,21 @@ def load_cases(compatibility_root: Path) -> list[tuple[Path, dict]]:
             continue
         loaded.append((path, doc))
     return loaded
+
+
+def claims_case(capabilities: Mapping[str, Any], doc: dict) -> bool:
+    """Whether a claim's dialect, shape, module and tag filters all admit *doc*."""
+    tags = set(_string_tags(doc))
+    dialects = case_dialects(doc)
+    case_tags = capabilities.get("caseTags", {})
+    include = case_tags.get("include")
+    return (
+        (dialects is None or not dialects.isdisjoint(capabilities["dialects"]))
+        and doc.get("shape") in capabilities["caseShapes"]
+        and {tag for tag in tags if _MODULE_RE.match(tag)} <= set(capabilities["modules"])
+        and (include is None or not tags.isdisjoint(include))
+        and tags.isdisjoint(case_tags.get("exclude", []))
+    )
 
 
 def _claim_errors(slice_tag: str, capabilities: dict, cases: list[tuple[Path, dict]]) -> list[str]:

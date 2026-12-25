@@ -11,15 +11,24 @@ exactly one fenced manifest:
 {"slice": "slice-snapshot-1"}
 ```
 
-The manifest names `slice` and may add `unclaimed`, a list of distinct strings
-naming what the binding has not built, for example
-`{"slice": "slice-snapshot-1", "unclaimed": ["m-schema-delta"]}`. Each entry is a
-module the canonical claim lists or a feature tag carried by a case the
-canonical claim selects; a slice tag is never an entry. Omitting the key is the
-same as an empty list. [slices.md](slices.md#adopting-a-slice) owns how the
-list narrows the claim. Capabilities, lifecycle, dialects, and commands are
+The manifest names `slice` and may add `unclaimed` and `differences`.
+
+`unclaimed` is a list of distinct strings naming what the binding has not built,
+for example `{"slice": "slice-snapshot-1", "unclaimed": ["m-schema-delta"]}`.
+Each entry is a module the canonical claim lists or a feature tag carried by a
+case the canonical claim selects; a slice tag is never an entry. Omitting the key
+is the same as an empty list. [slices.md](slices.md#adopting-a-slice) owns how
+the list narrows the claim. Capabilities, lifecycle, dialects, and commands are
 inherited from the canonical claim instead of copied here, and the topology
 sections below follow the canonical claim whatever the binding leaves unclaimed.
+
+`differences` maps a stable ID, lowercase words joined by hyphens, to a link to
+the section of the binding that records that difference from core or from another
+binding, for example `{"joins-pass-the-context": "execution.md#transactions"}`.
+A link is relative to the entry point and stays within the binding's pages; one
+that starts at `#` names a section of the entry point itself. Omitting the key is
+the same as an empty map, so a binding needs an entry only where its
+[partition](m-api-conformance.md#the-partition) gives that ID as a reason.
 
 The [core specification](00-overview.md), [schemas](../schemas/), and
 [compatibility corpus](../compatibility/) own portable behavior.
@@ -126,6 +135,9 @@ separately deployable adapter per supported database.
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|
 | **(decide and record — All slices)** | | | | | |
+
+Every binding tags a release `<language>-v<version>`, where `<language>` is its
+directory under `languages/`, such as `rust-v0.1.0`.
 
 - **(decide and record — All slices)** The common runtime manifest and proof that
   it depends on neither lifecycle extension nor concrete database driver.

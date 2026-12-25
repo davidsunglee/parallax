@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,12 +16,14 @@ from reference_harness.dep_graph_check import (
     MODULE_SLUG,
     SLICE_SLUG,
     DepGraphFailure,
+    claims_case,
     load_cases,
     parse_edges,
     parse_profile_envelopes,
     transitive_prerequisites,
 )
 from reference_harness.diagnostics import Diagnostic, report_failures
+from reference_harness.markdown_read import heading_anchors
 from reference_harness.schema_validate import validation_error
 from reference_harness.schemas import load_json, retrieving_registry
 
@@ -31,7 +34,8 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 _BACKTICKED_MODULE_RE = re.compile(rf"`({MODULE_SLUG})`")
 _MODULE_TAG_RE = re.compile(rf"^{MODULE_SLUG}$")
 _SLICE_TAG_RE = re.compile(rf"^{SLICE_SLUG}$")
-_MANIFEST_KEYS = frozenset({"slice", "unclaimed"})
+_MANIFEST_KEYS = frozenset({"slice", "unclaimed", "differences"})
+_DIFFERENCE_ID_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 _UNRESOLVED_RE = re.compile(
     r"\(decide and record\b|\b(?:TBD|TODO|FIXME|UNRESOLVED)\b|\?\?\?",
     re.IGNORECASE,
@@ -45,6 +49,19 @@ _SECTION_ARTIFACT_TOPOLOGY = "8. Deployable artifact topology"
 class _Table:
     header: list[str]
     rows: list[tuple[int, list[str]]]
+
+
+@dataclass(frozen=True)
+class BindingManifest:
+    """What one binding page's ``language-binding`` fence declares.
+
+    ``differences`` maps each recorded difference's ID to the link, relative to the
+    page, of the section that records it.
+    """
+
+    slice: str
+    unclaimed: tuple[str, ...]
+    differences: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -280,42 +297,162 @@ def _unique_binding_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _unclaimed_entries(manifest: dict[str, Any], issues: list[Diagnostic]) -> list[str] | None:
+def _unclaimed_entries(manifest: dict[str, Any], issues: list[Diagnostic]) -> tuple[str, ...]:
     unclaimed = manifest.get("unclaimed", [])
     if not isinstance(unclaimed, list) or not all(isinstance(entry, str) for entry in unclaimed):
         issues.append(Diagnostic("unclaimed-selection", "unclaimed must be a list of strings"))
-        return None
+        return ()
     entries: list[str] = []
     for entry in unclaimed:
         if entry in entries:
             issues.append(Diagnostic("unclaimed-selection", f"unclaimed repeats {entry!r}"))
-            return None
+            return ()
         entries.append(entry)
-    return entries
+    return tuple(entries)
+
+
+def _difference_entries(
+    manifest: dict[str, Any], markdown: str, page: Path, issues: list[Diagnostic]
+) -> dict[str, str]:
+    differences = manifest.get("differences", {})
+    if not isinstance(differences, dict) or not all(
+        isinstance(link, str) for link in differences.values()
+    ):
+        issues.append(
+            Diagnostic("difference-record", "differences must map each ID to a section link")
+        )
+        return {}
+    for identifier, link in differences.items():
+        if _DIFFERENCE_ID_RE.fullmatch(identifier) is None:
+            issues.append(
+                Diagnostic(
+                    "difference-record",
+                    f"difference ID {identifier!r} is not lowercase words joined by hyphens",
+                )
+            )
+        problem = _section_link_problem(link, markdown, page)
+        if problem is not None:
+            issues.append(
+                Diagnostic("unresolved-difference", f"difference {identifier!r}: {problem}")
+            )
+    return differences
+
+
+def _section_link_problem(link: str, markdown: str, page: Path) -> str | None:
+    """Why *link* reaches no section of the binding whose entrypoint is *page*."""
+    target, _, anchor = link.partition("#")
+    if not anchor:
+        return f"{link!r} names no section"
+    if target:
+        binding_dir = page.parent.resolve()
+        linked = (binding_dir / target).resolve()
+        if not linked.is_relative_to(binding_dir) or not linked.is_file():
+            return f"{link!r} names no page of the binding"
+        markdown = linked.read_text(encoding="utf-8")
+    if anchor not in heading_anchors(markdown):
+        return f"{link!r} names no heading"
+    return None
+
+
+def read_binding_manifest(
+    markdown: str, page: Path, issues: list[Diagnostic]
+) -> BindingManifest | None:
+    """Read the one manifest *markdown*, the text of *page*, declares.
+
+    Every defect joins *issues*. ``None`` means the page selects no slice; a
+    malformed optional key reads as empty.
+    """
+    fences = re.findall(r"^```language-binding[ \t]*\n(.*?)^```[ \t]*$", markdown, re.M | re.S)
+    starts = re.findall(r"^```language-binding[ \t]*$", markdown, re.M)
+    if len(fences) != 1 or len(starts) != 1:
+        issues.append(
+            Diagnostic("binding-manifest", "expected exactly one closed language-binding fence")
+        )
+        return None
+    try:
+        manifest = json.loads(fences[0], object_pairs_hook=_unique_binding_object)
+    except ValueError as exc:
+        issues.append(Diagnostic("binding-manifest", f"invalid binding JSON: {exc}"))
+        return None
+    if (
+        not isinstance(manifest, dict)
+        or "slice" not in manifest
+        or not set(manifest) <= _MANIFEST_KEYS
+    ):
+        issues.append(
+            Diagnostic(
+                "binding-manifest",
+                "binding must contain the 'slice' key and may add only 'unclaimed' "
+                "and 'differences'",
+            )
+        )
+        return None
+    selected = manifest["slice"]
+    if not isinstance(selected, str) or not selected:
+        issues.append(Diagnostic("slice-selection", "slice must be a nonempty string"))
+        return None
+    return BindingManifest(
+        slice=selected,
+        unclaimed=_unclaimed_entries(manifest, issues),
+        differences=_difference_entries(manifest, markdown, page, issues),
+    )
+
+
+def canonical_capabilities(
+    selected: str,
+    slices_markdown: str,
+    adapter_schema: dict[str, Any],
+    registry: Registry,
+    issues: list[Diagnostic],
+) -> dict[str, Any] | None:
+    """The capabilities of the canonical claim *selected* names, or ``None`` with
+    the reason in *issues*."""
+    envelope = parse_profile_envelopes(slices_markdown).get(selected)
+    if envelope is None:
+        issues.append(
+            Diagnostic("unknown-slice", f"selected slice {selected!r} is not declared in slices.md")
+        )
+        return None
+    schema_problem = validation_error(envelope, adapter_schema, registry)
+    if schema_problem is not None:
+        issues.append(
+            Diagnostic(
+                "invalid-describe-envelope",
+                "canonical claim does not satisfy conformance-adapter.schema.json: "
+                + schema_problem,
+            )
+        )
+        return None
+    return envelope["capabilities"]
+
+
+def effective_capabilities(
+    capabilities: Mapping[str, Any], unclaimed: Sequence[str]
+) -> dict[str, Any]:
+    """The canonical *capabilities* less what a binding leaves *unclaimed*."""
+    modules = capabilities["modules"]
+    case_tags = capabilities.get("caseTags", {})
+    feature_tags = [entry for entry in unclaimed if entry not in modules]
+    return {
+        **capabilities,
+        "modules": [module for module in modules if module not in unclaimed],
+        "caseTags": {**case_tags, "exclude": [*case_tags.get("exclude", []), *feature_tags]},
+    }
 
 
 def _member_case_tags(capabilities: dict[str, Any], compatibility_root: Path) -> set[str]:
     """The tags carried by the cases the canonical claim's own filters select."""
-    modules = set(capabilities["modules"])
-    shapes = set(capabilities["caseShapes"])
-    case_tags = capabilities.get("caseTags", {})
-    include = case_tags.get("include")
-    exclude = set(case_tags.get("exclude", []))
-    carried: set[str] = set()
-    for _path, doc in load_cases(compatibility_root):
-        tags = {tag for tag in doc.get("tags", []) if isinstance(tag, str)}
-        if (
-            (include is None or tags.intersection(include))
-            and not tags & exclude
-            and doc.get("shape") in shapes
-            and all(tag in modules for tag in tags if _MODULE_TAG_RE.match(tag))
-        ):
-            carried |= tags
-    return carried
+    return {
+        tag
+        for _path, doc in load_cases(compatibility_root)
+        if claims_case(capabilities, doc)
+        for tag in doc.get("tags", [])
+        if isinstance(tag, str)
+    }
 
 
 def _check_unclaimed_membership(
-    entries: list[str],
+    entries: Sequence[str],
     selected: str,
     capabilities: dict[str, Any],
     compatibility_root: Path,
@@ -355,6 +492,7 @@ def _check_unclaimed_membership(
 
 def validate_language_spec(
     markdown: str,
+    page: Path,
     slices_markdown: str,
     modules_markdown: str,
     template: str,
@@ -362,7 +500,8 @@ def validate_language_spec(
     registry: Registry,
     compatibility_root: Path,
 ) -> tuple[list[Diagnostic], str | None, str | None]:
-    """Validate one binding page against the core contracts it names.
+    """Validate *markdown*, the text of the binding entrypoint *page*, against the
+    core contracts it names.
 
     The manifest's ``unclaimed`` entries are checked against the canonical
     claim; lifecycle and topology obligations follow the canonical claim whatever
@@ -377,56 +516,19 @@ def validate_language_spec(
         )
         for match in _UNRESOLVED_RE.finditer(markdown)
     ]
-    fences = re.findall(r"^```language-binding[ \t]*\n(.*?)^```[ \t]*$", markdown, re.M | re.S)
-    starts = re.findall(r"^```language-binding[ \t]*$", markdown, re.M)
-    if len(fences) != 1 or len(starts) != 1:
-        issues.append(
-            Diagnostic("binding-manifest", "expected exactly one closed language-binding fence")
-        )
+    manifest = read_binding_manifest(markdown, page, issues)
+    if manifest is None:
         return issues, None, None
-    try:
-        manifest = json.loads(fences[0], object_pairs_hook=_unique_binding_object)
-    except ValueError as exc:
-        issues.append(Diagnostic("binding-manifest", f"invalid binding JSON: {exc}"))
-        return issues, None, None
-    if (
-        not isinstance(manifest, dict)
-        or "slice" not in manifest
-        or not set(manifest) <= _MANIFEST_KEYS
-    ):
-        issues.append(
-            Diagnostic(
-                "binding-manifest",
-                "binding must contain the 'slice' key and may add only 'unclaimed'",
-            )
-        )
-        return issues, None, None
-    selected = manifest["slice"]
-    if not isinstance(selected, str) or not selected:
-        issues.append(Diagnostic("slice-selection", "slice must be a nonempty string"))
-        return issues, None, None
-    unclaimed = _unclaimed_entries(manifest, issues)
-
-    canonical = parse_profile_envelopes(slices_markdown)
-    envelope = canonical.get(selected)
-    if envelope is None:
-        issues.append(
-            Diagnostic("unknown-slice", f"selected slice {selected!r} is not declared in slices.md")
-        )
+    selected = manifest.slice
+    capabilities = canonical_capabilities(
+        selected, slices_markdown, adapter_schema, registry, issues
+    )
+    if capabilities is None:
         return issues, selected, None
-    schema_problem = validation_error(envelope, adapter_schema, registry)
-    if schema_problem is not None:
-        issues.append(
-            Diagnostic(
-                "invalid-describe-envelope",
-                "canonical claim does not satisfy conformance-adapter.schema.json: "
-                + schema_problem,
-            )
+    if manifest.unclaimed:
+        _check_unclaimed_membership(
+            manifest.unclaimed, selected, capabilities, compatibility_root, issues
         )
-        return issues, selected, None
-    capabilities = envelope["capabilities"]
-    if unclaimed:
-        _check_unclaimed_membership(unclaimed, selected, capabilities, compatibility_root, issues)
     lifecycle = _lifecycle(capabilities)
     if lifecycle is None:
         issues.append(
@@ -474,6 +576,7 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
     try:
         issues, selected, lifecycle = validate_language_spec(
             language_spec.read_text(encoding="utf-8"),
+            language_spec,
             sources["slices"].read_text(encoding="utf-8"),
             sources["modules"].read_text(encoding="utf-8"),
             sources["template"].read_text(encoding="utf-8"),
@@ -493,17 +596,24 @@ def _validate_one(language_spec: Path, spec_dir: Path) -> int:
     return 0
 
 
+def binding_entrypoints(languages: Path) -> list[Path]:
+    """Where each language target under *languages* keeps its binding entrypoint,
+    present or not."""
+    return [
+        target / "spec" / f"{target.name}.md"
+        for target in sorted(entry for entry in languages.iterdir() if entry.is_dir())
+    ]
+
+
 def _validate_every_spec(root: Path) -> int:
     spec_dir = root / "core" / "spec"
     languages = root / "languages"
     if not languages.is_dir():
         print(f"not a directory: {languages}", file=sys.stderr)
         return 2
-    targets = sorted(entry for entry in languages.iterdir() if entry.is_dir())
     worst = 0
     discovered = 0
-    for target in targets:
-        spec = target / "spec" / f"{target.name}.md"
+    for spec in binding_entrypoints(languages):
         if not spec.is_file():
             print(f"missing language binding: {spec}", file=sys.stderr)
             worst = max(worst, 1)

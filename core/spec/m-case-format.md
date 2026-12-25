@@ -1304,9 +1304,9 @@ Conformance Suite (`m-conformance-adapter`, `m-api-conformance`).
   objects that the named read populated, without a new read. It has two graders,
   and an adapter reports no identity observation: the wire harness checks their
   primary-key identity, and the API Conformance Suite checks reference identity
-  (`m-snapshot-read` *Closed world*), whose coverage partition's reasoned skip
-  applies here as to any other case. This is a preservation check over one retained
-  graph, not an identity guarantee across independent reads.
+  (`m-snapshot-read` *Closed world*), whose partition places the case like any
+  other. This is a preservation check over one retained graph, not an identity
+  guarantee across independent reads.
 - **`expectRows`** — the flat values a read publishes, or the derived Wire value
   a `mutate` declaring this oracle publishes without a re-read.
 - **`expectGraph`** — the relationship contents a step observes, in `then.graph`'s
@@ -1437,6 +1437,11 @@ Suite and asserts `then.outcome` without golden SQL. It may inject a portable
 [case schema](../schemas/compatibility-case.schema.json) defines the vocabulary.
 Work faults exercise the retry policy (`m-auto-retry`). Setup and resource
 faults exercise the adapter obligations below.
+
+A **work fault** (`serialization-failure`, `deadlock`, `lock-wait-timeout` or
+`optimistic-lock-conflict`) strikes once, at the invocation's first write, where
+the executing dialect's outcome is `committed`, and otherwise at the first write
+of every attempt.
 
 #### Retry policies
 
@@ -2155,7 +2160,7 @@ its scenario and expected behavior; do not repeat those in a required header.
   through the public API. Every `boundary` and `edit` case uses this lane,
   as do the read-lock matrix reads. Each language's API Conformance Suite
   MUST satisfy the lane for its claim, with coverage enforced by the
-  [partition assertion](m-api-conformance.md#required-properties).
+  [partition](m-api-conformance.md#the-partition).
 
 ## Compile eligibility
 

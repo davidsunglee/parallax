@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from reference_harness.markdown_read import Table, heading_section, tables
+from reference_harness.markdown_read import Table, heading_anchors, heading_section, tables
 
 _DOCUMENT = """\
 # Title
@@ -33,6 +33,31 @@ def test_heading_section_runs_to_the_end_of_the_document_after_the_last_heading(
 
 def test_heading_section_is_absent_when_no_heading_contains_the_marker() -> None:
     assert heading_section(_DOCUMENT, "Preamble") is None
+
+
+def test_heading_anchors_are_the_fragments_a_rendered_heading_is_linked_by() -> None:
+    markdown = """\
+# 7. Source-enforcement topology
+## Boundary cases (`m-auto-retry`) ##
+### See [the *rule*](rules.md#one)
+## Notes
+## Notes
+#Not a heading
+~~~~sh
+# in a fence
+~~~
+# still in the fence
+~~~~
+## After the fence
+"""
+    assert heading_anchors(markdown) == {
+        "7-source-enforcement-topology",
+        "boundary-cases-m-auto-retry",
+        "see-the-rule",
+        "notes",
+        "notes-1",
+        "after-the-fence",
+    }
 
 
 _TABLES = """\

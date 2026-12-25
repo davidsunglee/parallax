@@ -83,7 +83,9 @@ Compatibility cases name three roles rather than host-language mechanisms:
 Each language specification MUST identify the idiomatic mechanisms that witness
 the roles it supports. A language with no native derived-cache or assignment-hook
 mechanism MAY record that one role as inapplicable, but MUST NOT silently skip a
-supported native witness or the portable preservation contract.
+supported native witness or the portable preservation contract. A binding whose
+values hold only declared members MAY likewise record `auxiliary` as
+inapplicable.
 
 The mechanism is non-normative: any implementation whose observable source,
 result, identity, presence, cache, and hook behavior satisfies this contract

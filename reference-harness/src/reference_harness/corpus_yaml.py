@@ -102,6 +102,33 @@ _CoreSchemaLoader.add_constructor("tag:yaml.org,2002:int", _construct_core_int)
 _CoreSchemaLoader.add_constructor("tag:yaml.org,2002:float", _construct_core_float)
 
 
+class _UniqueKeyLoader(_CoreSchemaLoader):
+    """The core-schema loader refusing a mapping that repeats a key.
+
+    A mapping otherwise keeps the last value a repeated key states, so the
+    decoded document cannot show that the text stated two.
+    """
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) == len(node.value):
+            return mapping
+        seen: set[Any] = set()
+        for key_node, _value in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return mapping
+
+
+def load_unique_yaml(text: str) -> Any:
+    """Parse one YAML document under the core schema, refusing a repeated key."""
+    return yaml.load(text, Loader=_UniqueKeyLoader)
+
+
 def load_corpus_yaml(text: str) -> Any:
     """Parse one corpus YAML document under the core schema."""
     return yaml.load(text, Loader=_CoreSchemaLoader)

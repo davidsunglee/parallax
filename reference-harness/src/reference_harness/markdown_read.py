@@ -6,7 +6,7 @@ freely, and prose in this repository is wrapped by convention, so a rule that
 consumes one physical line silently stops seeing whatever a later edit pushes
 onto the next one — passing rather than failing. These readers work in the units
 Markdown actually has: an inline code span, a whole list item, the body under a
-heading, and a pipe table.
+heading, the anchor a heading is linked by, and a pipe table.
 
 The module is neutral: it knows nothing about what the facts mean, so tooling
 that checks a spec and tooling that checks a command graph can share it.
@@ -15,9 +15,18 @@ that checks a spec and tooling that checks a command graph can share it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
-__all__ = ["CODE_SPAN_RE", "Table", "code_spans", "heading_section", "list_items", "tables"]
+__all__ = [
+    "CODE_SPAN_RE",
+    "Table",
+    "code_spans",
+    "heading_anchors",
+    "heading_section",
+    "list_items",
+    "tables",
+]
 
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 """One inline code span's content. A span does not span lines, so a citation
@@ -26,6 +35,12 @@ broken across a wrap is not a citation."""
 _LIST_MARKER_RE = re.compile(r"(?P<indent>[ \t]*)[-*+][ \t]+")
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+.*$", re.MULTILINE)
+
+_ANCHORED_HEADING_RE = re.compile(r" {0,3}#{1,6}[ \t]+(?P<text>.+?)(?:[ \t]+#+)?[ \t]*")
+
+_FENCE_LINE_RE = re.compile(r" {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)")
+
+_INLINE_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
 
@@ -59,6 +74,39 @@ def heading_section(markdown: str, heading_contains: str) -> str | None:
             end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
             return markdown[heading.end() : end]
     return None
+
+
+def _unfenced_lines(markdown: str) -> Iterator[str]:
+    opening = ""
+    for line in markdown.splitlines():
+        fence = _FENCE_LINE_RE.fullmatch(line)
+        if not opening:
+            if fence is None:
+                yield line
+            else:
+                opening = fence["fence"]
+        elif fence is not None and fence["fence"].startswith(opening) and not fence["info"].strip():
+            opening = ""
+
+
+def heading_anchors(markdown: str) -> frozenset[str]:
+    """The fragment GitHub links each heading outside a fenced block by.
+
+    A repeated heading's later fragments carry its count, as ``notes-1``.
+    """
+    anchors: set[str] = set()
+    for line in _unfenced_lines(markdown):
+        heading = _ANCHORED_HEADING_RE.fullmatch(line)
+        if heading is None:
+            continue
+        text = _INLINE_LINK_RE.sub(r"\1", heading["text"]).lower()
+        base = anchor = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+        repeats = 0
+        while anchor in anchors:
+            repeats += 1
+            anchor = f"{base}-{repeats}"
+        anchors.add(anchor)
+    return frozenset(anchors)
 
 
 def list_items(text: str) -> list[str]:

@@ -56,6 +56,25 @@ def statement_groups(case: dict[str, Any]) -> Iterator[StatementGroup]:
                 yield StatementGroup(step, f"when.concurrency.rounds[{index}].{node}")
 
 
+def case_dialects(case: dict[str, Any]) -> frozenset[str] | None:
+    """The dialects *case* states an observation under, or ``None`` where it names none.
+
+    A case that names no dialect applies under every one. ``binding`` names none:
+    a dialect it leaves out inherits the corpus default.
+    """
+    keyed: list[Any] = [
+        entry.get("sql")
+        for group in statement_groups(case)
+        for entry in group.entries
+        if isinstance(entry, dict)
+    ]
+    for block, member in (("then", "outcome"), ("when", "binding")):
+        owner = case.get(block)
+        keyed.append(owner.get(member) if isinstance(owner, dict) else None)
+    named = {dialect for value in keyed if isinstance(value, dict) for dialect in value}
+    return frozenset(named) or None
+
+
 def dialect_problems(case: dict[str, Any]) -> Iterator[str]:
     """Check authored dialect coverage independently of selected providers."""
     for group in statement_groups(case):

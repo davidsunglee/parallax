@@ -190,6 +190,43 @@ def test_a_feature_tag_the_canonical_claim_excludes_cannot_be_unclaimed(
     ) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("link", "problem"),
+    [
+        ("#1-scope-and-exact-claim", None),
+        ("binding.md#1-scope-and-exact-claim", None),
+        ("execution.md#transactions", None),
+        ("detail/joins.md#passing-a-context", None),
+        ("#transactions", "names no heading"),
+        ("execution.md#a-comment-in-an-example", "names no heading"),
+        ("execution.md", "names no section"),
+        ("execution.md#", "names no section"),
+        ("missing.md#transactions", "names no page of the binding"),
+        ("../outside.md#transactions", "names no page of the binding"),
+    ],
+)
+def test_a_recorded_difference_links_to_a_section_of_the_binding(
+    link: str, problem: str | None, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    binding = tmp_path / "spec"
+    (binding / "detail").mkdir(parents=True)
+    page = "# Execution\n\n## Transactions\n\n```sh\n# A comment in an example\n```\n"
+    (binding / "execution.md").write_text(page)
+    (binding / "detail" / "joins.md").write_text("## Passing a context\n")
+    (tmp_path / "outside.md").write_text(page)
+    manifest = json.dumps({"slice": "slice-snapshot-1", "differences": {"joins": link}})
+    spec_path = _spec_with_manifest(binding, manifest)
+
+    rc = main([str(spec_path), str(_SPEC_DIR)])
+
+    error = capsys.readouterr().err
+    if problem is None:
+        assert rc == 0, error
+    else:
+        assert rc == 1
+        assert f"[unresolved-difference] difference 'joins': {link!r} {problem}" in error
+
+
 def test_focused_invalid_specs_report_the_precise_decision(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -285,6 +322,14 @@ def test_a_focused_spec_without_a_corpus_beside_its_core_spec_dir_is_a_usage_err
         ('{"slice":"slice-snapshot-1","unclaimed":null}', "unclaimed-selection"),
         ('{"slice":"slice-snapshot-1","unclaimed":["m-core",42]}', "unclaimed-selection"),
         ('{"slice":"slice-snapshot-1","unclaimed":["m-core","m-core"]}', "unclaimed-selection"),
+        ('{"slice":"slice-snapshot-1","differences":["joins"]}', "difference-record"),
+        ('{"slice":"slice-snapshot-1","differences":null}', "difference-record"),
+        ('{"slice":"slice-snapshot-1","differences":{"joins":null}}', "difference-record"),
+        ('{"slice":"slice-snapshot-1","differences":{"Joins pass":"#joins"}}', "difference-record"),
+        (
+            '{"slice":"slice-snapshot-1","differences":{"joins":"#a","joins":"#b"}}',
+            "binding-manifest",
+        ),
     ],
 )
 def test_invalid_binding_manifest(
@@ -325,6 +370,7 @@ def test_canonical_claim_schema_and_lifecycle_are_still_enforced(mutation: str, 
     schemas, registry = registry_for(_SPEC_DIR)
     issues, _, _ = validate_language_spec(
         (_FIXTURES / "valid-snapshot.md").read_text(),
+        _FIXTURES / "valid-snapshot.md",
         "```json\n" + json.dumps(envelope) + "\n```\n",
         (_SPEC_DIR / "modules.md").read_text(),
         (_SPEC_DIR / "language-spec-template.md").read_text(),

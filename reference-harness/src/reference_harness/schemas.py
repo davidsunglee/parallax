@@ -45,6 +45,7 @@ SCHEMA_FILES = (
     "conformance-adapter.schema.json",
     "write-instruction.schema.json",
     "database-binding.schema.json",
+    "api-conformance-partition.schema.json",
 )
 
 

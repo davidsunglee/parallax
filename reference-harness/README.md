@@ -56,4 +56,5 @@ discovers each target's binding entrypoint and is the form the gate runs. The
 second validates one entrypoint against the `schemas/` and `compatibility/`
 directories beside the given spec directory; supporting binding pages are not
 separate claims. The checks cover the canonical claim, the binding's `unclaimed`
-list, and required topology declarations, not a checklist of explanatory prose.
+list and `differences` links, and required topology declarations, not a checklist
+of explanatory prose.

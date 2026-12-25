@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -16,6 +16,10 @@ class CaseName(NamedTuple):
     module: str
     sequence: str
     slug: str
+
+    @property
+    def case_id(self) -> str:
+        return f"{self.module}-{self.sequence}"
 
 
 def parse_case_name(stem: str, modules: frozenset[str]) -> CaseName | None:
@@ -76,11 +80,14 @@ def check_case_module_tag(
         )
 
 
-def check(compatibility_root: Path) -> list[str]:
-    errors: list[str] = []
-    modules = module_ids(compatibility_root, errors)
-    if not modules:
-        return errors
+def identified_cases(
+    compatibility_root: Path, modules: frozenset[str], errors: list[str]
+) -> Iterator[tuple[CaseName, Path, dict[str, Any]]]:
+    """Each readable case under its parsed name.
+
+    A malformed name, a repeated case ID and an unreadable document are recorded
+    in *errors*; a case that repeats an ID is still yielded.
+    """
     cases = compatibility_root / "cases"
     seen: dict[str, Path] = {}
     for path in sorted(cases.rglob("*.y*ml")):
@@ -88,14 +95,21 @@ def check(compatibility_root: Path) -> list[str]:
         if name is None or path.suffix != ".yaml":
             errors.append(f"{path.name}: expected <catalog-module>-NNN-<slug>.yaml")
             continue
-        case_id = f"{name.module}-{name.sequence}"
-        if case_id in seen:
-            errors.append(f"duplicate case ID {case_id}: {seen[case_id]} and {path}")
-        else:
-            seen[case_id] = path
+        previous = seen.setdefault(name.case_id, path)
+        if previous != path:
+            errors.append(f"duplicate case ID {name.case_id}: {previous} and {path}")
         document = mapping_document(path, "compatibility case", errors)
         if document is not None:
-            check_case_module_tag(path, document, name.module, modules, errors)
+            yield name, path, document
+
+
+def check(compatibility_root: Path) -> list[str]:
+    errors: list[str] = []
+    modules = module_ids(compatibility_root, errors)
+    if not modules:
+        return errors
+    for name, path, document in identified_cases(compatibility_root, modules, errors):
+        check_case_module_tag(path, document, name.module, modules, errors)
     return errors
 
 
