@@ -571,7 +571,7 @@ def _source_index(step: dict[str, Any]) -> int | None:
     return on if isinstance(on, int) and not isinstance(on, bool) else None
 
 
-def _step_position(
+def step_position(
     steps: list[Any], index: int, family: Family | None, visited: frozenset[int] = frozenset()
 ) -> _Position | None:
     """Where the result of the scenario step at *index* stands, or ``None``.
@@ -603,7 +603,7 @@ def _step_position(
     source_index = _source_index(step)
     if source_index is None:
         return None
-    source = _step_position(steps, source_index, family, visited | {index})
+    source = step_position(steps, source_index, family, visited | {index})
     if source is None or not navigates:
         return source
     path = step.get("path")
@@ -631,7 +631,7 @@ def _validate_scenario_edit(
 
     The Entity is the one the edited node IS, which an executor resolves from the
     node's own materialized variant and this check cannot see. What it has instead
-    is the position that node stands at (:func:`_step_position`) — the position the
+    is the position that node stands at (:func:`step_position`) — the position the
     step's own ``on`` chain reaches, which is a relationship's target where the
     chain runs through a `access` and the find's own result otherwise. The
     set must be one EVERY concrete of that position admits, WHOLE. That is what
@@ -656,7 +656,7 @@ def _validate_scenario_edit(
     assignments = step.get("set") if isinstance(step, dict) else None
     if not isinstance(assignments, dict) or not assignments:
         return
-    position = _step_position(steps, index, family)
+    position = step_position(steps, index, family)
     if position is None:
         return
     entities: list[Entity] = []
@@ -683,7 +683,7 @@ def _validate_edit_case(
     source = edit.get("source")
     if not isinstance(source, dict):
         return
-    root_name = _edit_root_name(source, entity_defs)
+    root_name = edit_root_name(source, entity_defs)
     if root_name is None:
         errors.append(f"{label}: edit source does not identify one declared Entity")
         return
@@ -705,7 +705,7 @@ def _validate_edit_case(
         errors.append(f"{label}: `edit` set {violation}")
 
 
-def _edit_root_name(source: dict[str, Any], entity_defs: list[dict[str, Any]]) -> str | None:
+def edit_root_name(source: dict[str, Any], entity_defs: list[dict[str, Any]]) -> str | None:
     query = source.get("objectQuery")
     if isinstance(query, dict) and isinstance(query.get("target"), str):
         return query["target"]

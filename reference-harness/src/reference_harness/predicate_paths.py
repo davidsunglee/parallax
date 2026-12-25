@@ -8,6 +8,7 @@ from typing import Any
 from .inheritance import (
     ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
     NARROW_OUTSIDE_POSITION,
+    NARROW_OUTSIDE_RELATIONSHIP_TARGET,
     REFERENCE_AMBIGUOUS_ENTITY_NAME,
     SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
     Family,
@@ -29,8 +30,10 @@ __all__ = [
     "Scope",
     "Terminal",
     "ValueObjectTerminal",
+    "bound_scope",
     "check_position",
     "reference_entity",
+    "related_scope",
     "resolve_path",
 ]
 
@@ -71,8 +74,12 @@ class FieldTerminal:
     attribute: dict[str, Any]
 
     @property
+    def many(self) -> bool:
+        return _many(self.attribute)
+
+    @property
     def kind(self) -> str:
-        return "a scalar collection" if _many(self.attribute) else "a scalar field"
+        return "a scalar collection" if self.many else "a scalar field"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +87,12 @@ class ValueObjectTerminal:
     value_object: dict[str, Any]
 
     @property
+    def many(self) -> bool:
+        return _many(self.value_object)
+
+    @property
     def kind(self) -> str:
-        return "a many value object" if _many(self.value_object) else "a single value object"
+        return "a many value object" if self.many else "a single value object"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +112,25 @@ type Terminal = FieldTerminal | ValueObjectTerminal | RelationshipTerminal
 
 def _many(member: dict[str, Any]) -> bool:
     return member.get("multiplicity", "one") == "many"
+
+
+def related_scope(family: Family, terminal: RelationshipTerminal) -> EntityScope:
+    """The scope a quantifier or match over ``terminal``'s related Entity binds."""
+    return EntityScope(
+        terminal.target,
+        tuple(family.effective_concrete_set(terminal.target)),
+        bound=True,
+        outside_rule=NARROW_OUTSIDE_RELATIONSHIP_TARGET,
+    )
+
+
+def bound_scope(family: Family, terminal: Terminal) -> Scope:
+    """The scope a ``where`` over ``terminal`` is read in."""
+    if isinstance(terminal, FieldTerminal):
+        return ScalarScope(terminal.attribute)
+    if isinstance(terminal, ValueObjectTerminal):
+        return ElementScope(terminal.value_object)
+    return related_scope(family, terminal)
 
 
 def resolve_path(family: Family, scope: Scope, path: str) -> Terminal:

@@ -59,6 +59,86 @@ less only a witness role the binding records as inapplicable
 call makes the whole case `unreachable` in that form. A partial run earns no
 credit, even where a later step could run independently.
 
+### What a suite owes
+
+A suite owes the runs no other proof supplies. Which those are follows from the
+case documents and their models alone, never from a binding's judgment.
+
+On the `api-conformance` lane only the suite can run a case:
+
+- A case that states an Object Query, a write input or an edit MUST be
+  `exercised` in every form it is not `unreachable` in, because no run in one
+  form shows what the other form writes and receives.
+- Any other case, such as a `boundary` case, states nothing the forms differ in.
+  It MUST be `exercised` in one form, unless it is `unreachable` in both.
+
+On the `harness` lane the adapter grades the Wire form of every claimed case. The
+suite's `exercised` Typed cases, on either lane, MUST between them carry every
+[representation feature](#representation-features) of the claimed harness-lane
+cases. A feature that only cases `unreachable` in Typed carry is not owed.
+
+A suite MAY exercise more than it owes. The rule does not see differences in
+data alone, such as an included relationship that is empty.
+
+### Representation features
+
+A **representation feature** is one thing a developer writes or receives in a
+form. A case carries the features of every input it states: its top-level query,
+each query, write and action of a scenario, each step of a write sequence, and
+an edit's source and assignments. A case that states only SQL sessions, a
+boundary, an evolution, or a refused model or binding carries none, and neither
+do conflict attempts, whose rows name no verb and no Entity. Transaction options,
+actors and faults are beneath the forms and add none.
+
+An input the case expects to be refused carries the refusal alone, by the kind of
+input and the rule. An edit refused inside a scenario is a refused write.
+
+| Key | Carried by |
+|---|---|
+| `predicate.<constant or connective>` | each `true`, `false`, `and`, `or`, `not` and `group` |
+| `predicate.<operator>.<operand>` | each scalar operation, by the type it reads, and each quantifier or presence test, by what it ranges over |
+| `predicate.<operator>.bare` | a quantifier or presence test without `where` |
+| `predicate.element` | an operation on the element a scalar-collection quantifier binds |
+| `predicate.through.<operand>` | each single object a path passes through |
+| `predicate.narrow.<position or path>` | each predicate narrowing |
+| `predicate.caseInsensitive` | a case-insensitive string match |
+| `query.target.<role>` | the target's inheritance role, or `standalone` |
+| `query.temporal.<temporality>.<dimension>.<selection>` | each selection: `asOf.latest`, `asOf.instant`, `asOfRange` or `history` |
+| `query.order.direction.<direction>`, `query.order.nulls.<placement>`, `query.order.multiple-keys` | the Sort Keys; `nulls` where authored |
+| `query.narrowTo`, `query.limit` | the clause |
+| `query.include.<operand>` | each segment, by the relationship it follows |
+| `query.include.nested`, `query.include.appliesTo`, `query.include.narrowTo` | a path of several segments, a source guard, a narrowed segment |
+| `query.delivery.<delivery>` | `page`, `stream`, or else `list` |
+| `value.<operand>`, `value.nullable`, `value.nullable-value-object` | each member of each Entity the query or its includes can publish |
+| `value.version`, `value.temporality.<temporality>`, `value.layout.<strategy>` | the same Entities' version, temporality, and inheritance strategy or `standalone` |
+| `value.access.<operand>` | each relationship an `access` step follows |
+| `write.<verb>`, `write.<verb>.<operand>` | each keyed or target write, and each member it states |
+| `write.where.<verb>`, `write.where.<verb>.<operand>` | the same of a predicate-selected write, which also carries its predicate's features |
+| `write.<verb>.null`, `write.<verb>.null-value-object` | a stated null; `write.where.<verb>` likewise |
+| `write.key.<strategy>.<stated or omitted>` | an insert's primary key, by its generation strategy |
+| `write.target.<revision>`, `write.target.key.<operand>` | a target write's `ifVersion` or `ifTxStart`, and the key it names |
+| `write.source.<read or insertion>` | the source a submission's `on` names |
+| `write.window.<open or bounded>` | `validFrom` alone, or with `until` |
+| `write.temporality.<temporality>`, `write.entity.<role>` | the Entity a keyed or target write names |
+| `edit.source.<source>` | `constructed`, `read`, or the action whose result is edited |
+| `edit.of.<entity or value-object>` | the edited position |
+| `edit.<operand>`, `edit.null`, `edit.null-value-object`, `edit.change-free` | each assigned member, or no assignment |
+| `<value, write or edit>.member.<operand>` | each member inside a published or stated Value Object, nested ones included; its null and nullable keys follow the outer ones |
+| `refused.<query or write>.<rule>` | each refused input |
+
+An `<operand>` is a scalar's neutral type without precision and scale,
+`value-object`, `to-one-relationship` or `to-many-relationship`. A scalar
+collection and a `many` Value Object add `[]`. Members, operators, verbs and rules
+keep the spelling of the schema or case that states them.
+
+A stated member is one the caller gives a value. A primary key that addresses an
+existing object, and a flush-time observation, are not. Framework temporal
+endpoints are published as the Entity's temporality. A narrowed query or include
+publishes only the Entities the narrowing leaves.
+
+Every reference a feature is read through MUST resolve against the case's model.
+One that does not is a failure, never a missing feature.
+
 ### The partition file
 
 A binding that claims this module MUST commit its partition as
@@ -77,8 +157,9 @@ the binding's [manifest](language-spec-template.md).
 Two checks divide the proof, and each MUST fail the build:
 
 - The repository's partition validator checks the declarations: every claimed
-  case and no other appears once, in both forms, with a known placement, and
-  every reason is a recorded difference.
+  case and no other appears once, in both forms, with a known placement, every
+  reason is a recorded difference, and the `exercised` pairs are what
+  [the suite owes](#what-a-suite-owes).
 - The binding's suite and its grader prove what a declaration cannot show: that
   each `exercised` pair ran whole and was graded, and that the file is the one
   the suite's own registrations produce.

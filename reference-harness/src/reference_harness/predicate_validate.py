@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from .inheritance import (
-    NARROW_OUTSIDE_RELATIONSHIP_TARGET,
     Family,
     resolve_clamped_narrow,
 )
 from .predicate_paths import (
-    ElementScope,
     EntityScope,
     FieldTerminal,
     RelationshipTerminal,
     ScalarScope,
     Scope,
     ValueObjectTerminal,
+    bound_scope,
+    related_scope,
     resolve_path,
 )
 from .value_object_resolve import (
@@ -32,7 +33,7 @@ from .value_object_resolve import (
     is_string_member,
 )
 
-__all__ = ["SCALAR_OPERATION_TAGS", "validate_predicate"]
+__all__ = ["SCALAR_OPERATION_TAGS", "narrowed_scope", "validate_predicate"]
 
 _COMPARISON_TAGS = frozenset(
     {"eq", "notEq", "greaterThan", "greaterThanEquals", "lessThan", "lessThanEquals"}
@@ -71,13 +72,9 @@ def _presence(family: Family, scope: Scope, body: dict[str, Any]) -> None:
     terminal = resolve_path(family, scope, path)
     if isinstance(terminal, RelationshipTerminal) and not terminal.many:
         if "where" in body:
-            validate_predicate(family, _related_scope(family, terminal), body["where"])
+            validate_predicate(family, related_scope(family, terminal), body["where"])
         return
-    single_value_object = (
-        isinstance(terminal, ValueObjectTerminal)
-        and terminal.value_object.get("multiplicity", "one") != "many"
-    )
-    if not single_value_object:
+    if not isinstance(terminal, ValueObjectTerminal) or terminal.many:
         raise RejectionError(
             PATH_TARGET_KIND_MISMATCH,
             f"{path!r} names {terminal.kind}, which has no presence of its own",
@@ -88,16 +85,6 @@ def _presence(family: Family, scope: Scope, body: dict[str, Any]) -> None:
             f"{path!r} names {terminal.kind}; only a to-one relationship's target is matched "
             "against a predicate",
         )
-
-
-def _related_scope(family: Family, terminal: RelationshipTerminal) -> EntityScope:
-    """The scope a quantifier or match over ``terminal``'s related Entity binds."""
-    return EntityScope(
-        terminal.target,
-        tuple(family.effective_concrete_set(terminal.target)),
-        bound=True,
-        outside_rule=NARROW_OUTSIDE_RELATIONSHIP_TARGET,
-    )
 
 
 def _subject(
@@ -166,26 +153,21 @@ def _literals(tag: str, body: dict[str, Any], declared: Any, subject: str) -> No
 def _quantifier(family: Family, scope: Scope, body: dict[str, Any]) -> None:
     path = body["path"]
     terminal = resolve_path(family, scope, path)
-    inner: Scope
-    if isinstance(terminal, FieldTerminal) and terminal.attribute.get("multiplicity") == "many":
-        inner = ScalarScope(terminal.attribute)
-    elif (
-        isinstance(terminal, ValueObjectTerminal)
-        and terminal.value_object.get("multiplicity") == "many"
-    ):
-        inner = ElementScope(terminal.value_object)
-    elif isinstance(terminal, RelationshipTerminal) and terminal.many:
-        inner = _related_scope(family, terminal)
-    else:
+    if not terminal.many:
         raise RejectionError(
             PATH_TARGET_KIND_MISMATCH,
             f"{path!r} names {terminal.kind}, which a quantifier does not range over",
         )
     if "where" in body:
-        validate_predicate(family, inner, body["where"])
+        validate_predicate(family, bound_scope(family, terminal), body["where"])
 
 
 def _narrow(family: Family, scope: Scope, body: dict[str, Any]) -> None:
+    validate_predicate(family, narrowed_scope(family, scope, body), body.get("operand"))
+
+
+def narrowed_scope(family: Family, scope: Scope, body: dict[str, Any]) -> EntityScope:
+    """The scope a ``narrow`` node's operand is read in, or the rule the node violates."""
     path = body.get("path")
     to = body.get("to", []) or []
     if path is None:
@@ -195,22 +177,14 @@ def _narrow(family: Family, scope: Scope, body: dict[str, Any]) -> None:
                 "narrow addresses an Entity position, not a bound element",
             )
         narrowed = resolve_clamped_narrow(family, list(scope.position), to, scope.outside_rule)
-        inner = EntityScope(scope.key, tuple(narrowed), scope.bound, scope.outside_rule)
-    else:
-        terminal = resolve_path(family, scope, path)
-        if not isinstance(terminal, RelationshipTerminal) or terminal.many:
-            raise RejectionError(
-                PATH_TARGET_KIND_MISMATCH,
-                f"{path!r} names {terminal.kind}; a path-targeted narrow reaches a single "
-                "related Entity",
-            )
-        narrowed = resolve_clamped_narrow(
-            family,
-            family.effective_concrete_set(terminal.target),
-            to,
-            NARROW_OUTSIDE_RELATIONSHIP_TARGET,
+        return EntityScope(scope.key, tuple(narrowed), scope.bound, scope.outside_rule)
+    terminal = resolve_path(family, scope, path)
+    if not isinstance(terminal, RelationshipTerminal) or terminal.many:
+        raise RejectionError(
+            PATH_TARGET_KIND_MISMATCH,
+            f"{path!r} names {terminal.kind}; a path-targeted narrow reaches a single "
+            "related Entity",
         )
-        inner = EntityScope(
-            terminal.target, tuple(narrowed), True, NARROW_OUTSIDE_RELATIONSHIP_TARGET
-        )
-    validate_predicate(family, inner, body.get("operand"))
+    related = related_scope(family, terminal)
+    narrowed = resolve_clamped_narrow(family, list(related.position), to, related.outside_rule)
+    return replace(related, position=tuple(narrowed))

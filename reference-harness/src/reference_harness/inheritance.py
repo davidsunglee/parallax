@@ -601,7 +601,7 @@ def _entity_defs(descriptor: dict[str, Any]) -> list[dict[str, Any]]:
 # --- effective (flattened) definition derivation ---------------------------
 
 
-def _merge_ancestry_attributes(family: Family, name: str) -> list[dict[str, Any]]:
+def ancestry_attributes(family: Family, name: str) -> list[dict[str, Any]]:
     """Attributes of *name*'s ancestry (root -> ... -> self), deduplicated by their
     effective storage column — the explicit ``column`` or the portable derived
     default when omitted (m-descriptor)."""
@@ -617,7 +617,8 @@ def _merge_ancestry_attributes(family: Family, name: str) -> list[dict[str, Any]
     return merged
 
 
-def _merge_ancestry_value_objects(family: Family, name: str) -> list[dict[str, Any]]:
+def ancestry_value_objects(family: Family, name: str) -> list[dict[str, Any]]:
+    """The Value Object occurrences of *name*'s ancestry (root -> ... -> self)."""
     merged: list[dict[str, Any]] = []
     for ancestor in family.ancestry(name):
         merged.extend(family.defs[ancestor].get("valueObjects", []) or [])
@@ -668,8 +669,8 @@ def resolve_effective_definition(entity_defs: list[dict[str, Any]], name: str) -
     family = Family(entity_defs)
     key = family.key_of(definition)
     resolved = copy.deepcopy(definition)
-    resolved["attributes"] = _merge_ancestry_attributes(family, key)
-    resolved["valueObjects"] = _merge_ancestry_value_objects(family, key)
+    resolved["attributes"] = ancestry_attributes(family, key)
+    resolved["valueObjects"] = ancestry_value_objects(family, key)
 
     # Inherit the Temporality Profile from
     # the family ROOT ALONE (the binding root-ownership decision: temporality is

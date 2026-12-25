@@ -40,7 +40,8 @@ uv run python -m reference_harness.dep_graph_check ../core/spec/modules.md
 uv run python -m reference_harness.slice_inspect ../core/spec ../core/compatibility slice-snapshot-1
 uv run python -m reference_harness.language_spec_validate ..
 uv run python -m reference_harness.language_spec_validate ../languages/<target>/spec/<target>.md ../core/spec
-uv run python -m reference_harness.api_conformance_partition_check ..
+uv run python -m reference_harness.api_conformance_partition_check .. --structure-only
+uv run python -m reference_harness.api_conformance_partition_check .. --binding <target>
 uv run ruff format --check .
 uv run ruff check .
 uv run basedpyright
@@ -59,3 +60,8 @@ directories beside the given spec directory; supporting binding pages are not
 separate claims. The checks cover the canonical claim, the binding's `unclaimed`
 list and `differences` links, and required topology declarations, not a checklist
 of explanatory prose.
+
+The two `api_conformance_partition_check` lines differ in what they check. The
+first is the form the gate runs: each partition places exactly its claimed cases.
+The second also checks one target's exercised pairs against
+[what a suite owes](../core/spec/m-api-conformance.md#what-a-suite-owes).

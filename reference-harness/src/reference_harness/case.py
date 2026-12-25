@@ -255,7 +255,7 @@ def frozen_view(value: Any) -> Any:
     downstream can tell a synthesized one apart by mutability.
 
     The recursion is what makes the freeze load-bearing:
-    ``inheritance._merge_ancestry_attributes`` splices the *original* ancestor
+    ``inheritance.ancestry_attributes`` splices the *original* ancestor
     attribute dicts into the list it returns, and ``resolve_effective_definition``
     returns a non-inheritance entity's definition unchanged — so an aliased inner
     node left mutable would keep the whole graph writable through a side door.

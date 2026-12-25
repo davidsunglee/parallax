@@ -31,14 +31,13 @@ from .case_assertions import CaseFailure
 from .database_binding import PhysicalTable
 from .inheritance import TYPE_KEY, Family
 from .predicate_paths import (
-    ElementScope,
     EntityScope,
     FieldTerminal,
     RelationshipTerminal,
     ScalarScope,
     Scope,
     Terminal,
-    ValueObjectTerminal,
+    bound_scope,
     resolve_path,
 )
 from .predicate_validate import SCALAR_OPERATION_TAGS
@@ -187,16 +186,7 @@ def _reached(case: Case, scope: Scope, path: object) -> Terminal | None:
 def _bound(case: Case, scope: Scope, path: object) -> Scope | None:
     """The scope a quantifier over ``path`` binds, or ``None`` where it does not resolve."""
     terminal = _reached(case, scope, path)
-    if isinstance(terminal, FieldTerminal):
-        return ScalarScope(terminal.attribute)
-    if isinstance(terminal, ValueObjectTerminal):
-        return ElementScope(terminal.value_object)
-    if isinstance(terminal, RelationshipTerminal):
-        family = Family(case.model.entity_defs)
-        return EntityScope(
-            terminal.target, tuple(family.effective_concrete_set(terminal.target)), bound=True
-        )
-    return None
+    return None if terminal is None else bound_scope(Family(case.model.entity_defs), terminal)
 
 
 def _narrowed(case: Case, scope: Scope, payload: Mapping[str, object]) -> Scope | None:

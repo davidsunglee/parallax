@@ -44,6 +44,7 @@ class Repository:
         (core / "compatibility" / "cases").mkdir(parents=True)
         (root / "languages").mkdir()
         (core / "schemas").symlink_to(_CORE / "schemas")
+        (core / "compatibility" / "models").symlink_to(_CORE / "compatibility" / "models")
         (core / "spec" / "modules.md").symlink_to(_CORE / "spec" / "modules.md")
         self.claim()
         for stem, case in _CASES.items():
@@ -72,8 +73,8 @@ class Repository:
             text = partition if isinstance(partition, str) else yaml.safe_dump(partition)
             (spec.parent / "api-conformance-partition.yaml").write_text(text)
 
-    def check(self) -> int:
-        return main([str(self.root)])
+    def check(self, *options: str) -> int:
+        return main([str(self.root), *options])
 
 
 @pytest.fixture
@@ -349,6 +350,207 @@ def test_an_unreadable_claim_is_a_failure(
 
     assert repository.check() == 1
     assert "FAILED: no ```json slice claim found" in capsys.readouterr().err
+
+
+# --- the runs a suite owes --------------------------------------------------
+
+_UNREACHABLE = {"unreachable": "left-out"}
+_LEFT_OUT = {"left-out": "#where-example-differs"}
+
+
+def _reading(predicate: dict[str, Any], **case: Any) -> dict[str, Any]:
+    query = {"target": "parallax.compatibility.Order", "predicate": predicate}
+    return {
+        "shape": "read",
+        "model": "models/orders.yaml",
+        "tags": ["m-core"],
+        "when": {"objectQuery": query},
+        **case,
+    }
+
+
+@pytest.fixture
+def owing(repository: Repository) -> Repository:
+    """Two witnesses of `or`, one of them also the sole witness of `false`."""
+    nothing: dict[str, Any] = {"false": {}}
+    everything: dict[str, Any] = {"true": {}}
+    repository.case("m-core-010-or", _reading({"or": {"operands": [everything, everything]}}))
+    repository.case("m-core-011-or-false", _reading({"or": {"operands": [everything, nothing]}}))
+    return repository
+
+
+def _owing_partition(**placed: object) -> dict[str, object]:
+    return _partition(*_CLAIMED, "m-core-010", "m-core-011", **placed)
+
+
+_NEITHER = {"typed": "already-covered", "wire": "already-covered"}
+_NOT_TYPED = {"typed": _UNREACHABLE, "wire": "already-covered"}
+
+
+def test_a_feature_without_its_sole_witness_is_named_with_its_candidates(
+    owing: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owing.binding("example", _owing_partition(m_core_011=_NEITHER))
+
+    assert owing.check() == 1
+    error = capsys.readouterr().err
+    assert "(1 problem(s))" in error
+    assert "[unproved-feature] no Typed run carries predicate.false; m-core-011 does" in error
+
+
+def test_a_feature_is_proved_by_any_one_witness(owing: Repository) -> None:
+    owing.binding("example", _owing_partition(m_core_010=_NEITHER))
+
+    assert owing.check() == 0
+
+
+def test_every_candidate_for_an_unproved_feature_is_counted(
+    owing: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extra = [f"m-core-{number:03}" for number in range(12, 18)]
+    for case_id in extra:
+        owing.case(f"{case_id}-false", _reading({"false": {}}))
+    partition = {**_owing_partition(m_core_011=_NEITHER), **dict.fromkeys(extra, _NEITHER)}
+    owing.binding("example", partition)
+
+    assert owing.check() == 1
+    assert (
+        "predicate.false; m-core-011, m-core-012, m-core-013, m-core-014, m-core-015 and 2 more do"
+    ) in capsys.readouterr().err
+
+
+def test_a_feature_only_unreachable_cases_carry_is_not_owed(owing: Repository) -> None:
+    owing.binding("example", _owing_partition(m_core_011=_NOT_TYPED), differences=_LEFT_OUT)
+
+    assert owing.check() == 0
+
+
+def test_an_unreachable_case_does_not_release_a_feature_another_case_carries(
+    owing: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    owing.binding(
+        "example",
+        _owing_partition(m_core_010=_NEITHER, m_core_011=_NOT_TYPED),
+        differences=_LEFT_OUT,
+    )
+
+    assert owing.check() == 1
+    error = capsys.readouterr().err
+    assert "no Typed run carries predicate.or; m-core-010 does" in error
+    assert "predicate.false" not in error
+
+
+def test_an_api_lane_run_proves_a_harness_lane_feature(owing: Repository) -> None:
+    owing.case("m-core-020-api", _reading({"false": {}}, lane="api-conformance"))
+    both = {"typed": "exercised", "wire": "exercised"}
+    owing.binding("example", _owing_partition(m_core_011=_NEITHER, m_core_020=both))
+
+    assert owing.check() == 0
+
+
+@pytest.mark.parametrize(
+    ("placement", "missing"),
+    [
+        ({"typed": "exercised", "wire": "exercised"}, []),
+        ({"typed": "exercised", "wire": "already-covered"}, ["wire"]),
+        ({"typed": "already-covered", "wire": "already-covered"}, ["typed", "wire"]),
+        ({"typed": "exercised", "wire": _UNREACHABLE}, []),
+        ({"typed": _UNREACHABLE, "wire": "already-covered"}, ["wire"]),
+        ({"typed": _UNREACHABLE, "wire": _UNREACHABLE}, []),
+    ],
+)
+def test_an_api_lane_input_is_owed_in_every_reachable_form(
+    placement: object,
+    missing: list[str],
+    repository: Repository,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repository.case("m-core-020-api", _reading({"true": {}}, lane="api-conformance"))
+    repository.binding(
+        "example", _partition(*_CLAIMED, m_core_020=placement), differences=_LEFT_OUT
+    )
+
+    assert repository.check() == bool(missing)
+    error = capsys.readouterr().err
+    assert error.count("[unexercised-form] m-core-020") == len(missing)
+    for form in missing:
+        assert f"it owes a run in {form}\n" in error
+
+
+@pytest.mark.parametrize(
+    ("placement", "owed"),
+    [
+        ({"typed": "exercised", "wire": "already-covered"}, None),
+        ({"typed": "already-covered", "wire": "exercised"}, None),
+        ({"typed": "exercised", "wire": "exercised"}, None),
+        ({"typed": _UNREACHABLE, "wire": _UNREACHABLE}, None),
+        ({"typed": "already-covered", "wire": "already-covered"}, "typed or wire"),
+        ({"typed": _UNREACHABLE, "wire": "already-covered"}, "wire"),
+    ],
+)
+def test_a_boundary_is_owed_in_one_form(
+    placement: object,
+    owed: str | None,
+    repository: Repository,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repository.binding(
+        "example", _partition(*_CLAIMED, m_core_002=placement), differences=_LEFT_OUT
+    )
+
+    assert repository.check() == (owed is not None)
+    error = capsys.readouterr().err
+    assert (f"[unexercised-case] m-core-002 owes a run in one form: {owed}\n" in error) == (
+        owed is not None
+    )
+
+
+def test_a_case_whose_features_cannot_be_read_is_named(
+    repository: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = "parallax.compatibility.Order.missing"
+    repository.case("m-core-010-broken", _reading({"isNull": {"path": path}}))
+    repository.binding("example", _partition(*_CLAIMED, "m-core-010"))
+
+    assert repository.check() == 1
+    assert "[unresolved-feature] m-core-010: " in capsys.readouterr().err
+
+
+# --- the command ------------------------------------------------------------
+
+
+def test_structure_only_leaves_the_owed_runs_unjudged(owing: Repository) -> None:
+    owing.binding("example", _owing_partition(m_core_011=_NEITHER))
+
+    assert owing.check() == 1
+    assert owing.check("--structure-only") == 0
+
+
+def test_structure_only_still_judges_the_placements(owing: Repository) -> None:
+    owing.binding("example", _partition(*_CLAIMED))
+
+    assert owing.check("--structure-only") == 1
+
+
+def test_one_binding_is_checked_alone(
+    repository: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository.binding("sound", _partition(*_CLAIMED))
+    repository.binding("wrong", {})
+
+    assert repository.check("--binding", "sound") == 0
+    assert "wrong" not in capsys.readouterr().err
+    assert repository.check("--binding", "wrong") == 1
+    assert repository.check() == 1
+
+
+def test_a_binding_that_does_not_exist_is_a_usage_error(
+    repository: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository.binding("example", _partition(*_CLAIMED))
+
+    assert repository.check("--binding", "absent") == 2
+    assert "no language target: absent" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("arguments", [0, 2])

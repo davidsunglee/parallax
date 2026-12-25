@@ -98,7 +98,7 @@ def framework_owned_names(entity: Entity) -> frozenset[str]:
 # (`compatibility-case.schema.json` `$defs/writeRow`): flush-time observation
 # context, not a declared member. The canonical durable instruction forbids them
 # outright, so a row that may not carry one is already refused at schema validation.
-_ROW_CONTROL_KEYS = frozenset({"observedVersion"})
+ROW_CONTROL_KEYS = frozenset({"observedVersion"})
 
 
 def undeclared_members(entity: Entity, row: Mapping[str, Any]) -> list[str]:
@@ -111,7 +111,7 @@ def undeclared_members(entity: Entity, row: Mapping[str, Any]) -> list[str]:
     """
     applicable = {attribute["name"] for attribute in entity.attributes}
     applicable.update(value_object["name"] for value_object in entity.value_objects)
-    return sorted(key for key in row if key not in applicable and key not in _ROW_CONTROL_KEYS)
+    return sorted(key for key in row if key not in applicable and key not in ROW_CONTROL_KEYS)
 
 
 def assignment_violation(
