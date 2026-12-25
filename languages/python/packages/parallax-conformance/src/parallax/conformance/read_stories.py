@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
@@ -27,7 +27,9 @@ from parallax.core.internal.concurrency import ConcurrencyPreference
 
 __all__ = [
     "PAGE_STORIES",
+    "PAGE_STORIES_BY_ID",
     "READ_STORIES",
+    "READ_STORIES_BY_ID",
     "PageStory",
     "ReadStory",
     "read_story_snippet",
@@ -523,3 +525,10 @@ READ_STORIES: Final[tuple[ReadStory, ...]] = (
         concurrency="optimistic",
     ),
 )
+
+PAGE_STORIES_BY_ID: Final[Mapping[str, PageStory]] = {
+    story.case_id: story for story in PAGE_STORIES
+}
+READ_STORIES_BY_ID: Final[Mapping[str, ReadStory]] = {
+    story.case_id: story for story in READ_STORIES
+}

@@ -175,9 +175,14 @@ def _wire_value(value: object) -> object:
 
     from parallax.core.internal.base import TemporalBound
     from parallax.core.internal.db_port import StructuredDocument
+    from parallax.core.internal.entity import ValueObject
+    from parallax.core.internal.entity._declaration import shape_of
 
     if isinstance(value, StructuredDocument):
         return wire_value_deep(value.document)
+    if isinstance(value, ValueObject):
+        names = shape_of(type(value)).py_to_name
+        return {name: _wire_value(getattr(value, py_name)) for py_name, name in names.items()}
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Mapping):
@@ -186,14 +191,12 @@ def _wire_value(value: object) -> object:
     if isinstance(value, (list, tuple)):
         source = cast("Sequence[object]", value)
         return [_wire_value(item) for item in source]
-    if isinstance(value, decimal.Decimal):
+    if isinstance(value, decimal.Decimal | uuid.UUID):
         return str(value)
     if isinstance(value, dt.datetime):
         return value.astimezone(dt.UTC).isoformat()
     if isinstance(value, dt.date | dt.time):
         return value.isoformat()
-    if isinstance(value, uuid.UUID):
-        return str(value)
     if isinstance(value, bytes):
         return value.hex()
     return "infinity" if isinstance(value, TemporalBound) else value
@@ -246,6 +249,15 @@ def instance_row(instance: Entity, *, wire_type: str | None = None) -> dict[str,
     if wire_type is not None:
         row["_type"] = wire_type
     return row
+
+
+def instance_document(instance: Entity) -> dict[str, Any]:
+    """One materialized instance's own members under their canonical names, the key
+    convention a graph node uses."""
+    from parallax.core.internal.entity._declaration import wire_names_of
+
+    names = wire_names_of(type(instance)).py_to_name
+    return {name: getattr(instance, py_name) for py_name, name in names.items()}
 
 
 # --------------------------------------------------------------------------- #

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any, cast
@@ -17,6 +16,7 @@ from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
+from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 
 
@@ -50,14 +50,9 @@ def _with_source(case: case_format.Case, **updates: object) -> case_format.Case:
     return replace(case, document=document)
 
 
-def _read_id(case: case_format.Case) -> int:
-    when = cast("Mapping[str, object]", case.document["when"])
-    edit = cast("Mapping[str, object]", when["edit"])
-    source = cast("Mapping[str, object]", edit["source"])
-    query = cast("Mapping[str, object]", source["objectQuery"])
-    predicate = cast("Mapping[str, object]", query["predicate"])
-    equality = cast("Mapping[str, object]", predicate["eq"])
-    return cast("int", equality["value"])
+def _read_query(case: case_format.Case) -> dict[str, Any]:
+    when = cast("dict[str, Any]", case.document["when"])
+    return cast("dict[str, Any]", when["edit"]["source"]["objectQuery"])
 
 
 def _pin_refusal(value: object) -> UsageError:
@@ -78,7 +73,10 @@ def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     db = own_root(
         connect(profile_run.port, NOTE_MODEL, binding=TEST_BINDING)
     ).using_database_login()
-    root = db.find(Note.where(Note.id == _read_id(case))).result()
+    authored = _read_query(case)
+    query = Note.where(Note.id == authored["predicate"]["eq"]["value"])
+    assert canonical_document(query, NOTE_MODEL) == authored
+    root = db.find(query).result()
     source = edit_runner.follow_path(root, case)
     target = source.target
     memo_value = target.title if isinstance(target, Note) else target.label

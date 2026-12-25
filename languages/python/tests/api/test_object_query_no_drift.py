@@ -68,12 +68,12 @@ from parallax.snapshot import connect
 from tests._support import inheritance_models as im
 from tests._support import snapshot_models as sm
 from tests._support import value_object_models as vm
-from tests._support.api_trials import cases_driven_by, trials
+from tests._support.api_trials import pairs_driven_by, trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document, case_fixtures
 from tests._support.errors import raises_code
-from tests._support.query_probes import canonical_document, typed_resolved
+from tests._support.query_probes import authored_document, canonical_document, typed_resolved
 from tests._support.root_ownership import own_root
 
 # case id -> the idiomatic query that must canonicalize to the case's own document.
@@ -478,13 +478,19 @@ def test_find_refuses_the_corpus_query(case_id: str, profile_run: Any) -> None:
             binding=TEST_BINDING,
         )
     ).using_database_login()
-    with raises_code(UsageError, case_document(case)["then"]["rejectedRule"]):
-        db.find(REJECTED_BUILDERS[case_id]())
+    document = case_document(case)
+    query = REJECTED_BUILDERS[case_id]()
+    assert authored_document(query) == document["when"]["objectQuery"]
+    with raises_code(UsageError, document["then"]["rejectedRule"]):
+        db.find(query)
     assert observed.database_calls == 0
 
 
 def test_every_rejected_query_builder_is_run_by_find() -> None:
-    assert set(REJECTED_BUILDERS) == set(REJECTED_MODELS) == cases_driven_by(_FIND_REFUSAL_DRIVER)
+    assert set(REJECTED_BUILDERS) == set(REJECTED_MODELS)
+    assert {(case_id, "typed") for case_id in REJECTED_BUILDERS} == pairs_driven_by(
+        _FIND_REFUSAL_DRIVER
+    )
 
 
 def test_duplicate_subtype_selection_is_rejected_during_query_construction() -> None:

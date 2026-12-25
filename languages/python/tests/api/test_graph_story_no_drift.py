@@ -462,7 +462,6 @@ _CANNED_READS: Mapping[Callable[[ScopedDatabase], Any], tuple[Sequence[MappingRo
         [_ORDER_ITEM_ROW],
         [_ORDER_ROW],
         [_ORDER_ROW],
-        [_ORDER_ROW],
     ),
     graph_stories.a_write_keeps_a_loaded_empty_relationship_view: ([_ORDER_3_ROW], []),
     graph_stories.a_write_keeps_an_unloaded_relationship_absent: ([_ORDER_3_ROW],),
@@ -503,8 +502,8 @@ def _responses_for(run: Callable[[ScopedDatabase], Any]) -> list[list[MappingRow
     SINGLE-HOP edited-copy stories once each (their include level short-circuits
     on the empty tail), where the edit chain needs a child to carry across its
     hops and is counted with the composite stories below. The to-one composition
-    story reads four times: its own root and include levels, the transaction's
-    observing find, and the re-read that shows where the write IS observable.
+    story reads three times: its own root and include levels, and the
+    transaction's observing find.
 
     The loaded-empty composition story reads twice — its root level answers
     order 3 and its `items` level answers nothing, which is what makes the view
@@ -689,12 +688,6 @@ def _recording_db(
     )
 
 
-# `m-snapshot-read-017`'s story ends by re-reading the row it wrote, a read its
-# case does not author.
-_EXTRA_CAPTURED_READS = {"m-snapshot-read-017": 1}
-_STORIES_BY_ID = {story.case_id: story for story in graph_stories.GRAPH_STORIES}
-
-
 def _wire_twin(story: graph_stories.GraphStory, captured: _CapturedRead) -> Snapshot[Any]:
     port = _ReplayPort(captured.responses)
     clock = story.clock() if story.clock is not None else None
@@ -808,7 +801,7 @@ def _reset_audit_story(story: graph_stories.GraphStory, profile_run: Any) -> Non
     trials(
         "test_graph_story_no_drift.py"
         "::test_every_graph_story_read_projects_like_a_direct_wire_twin",
-        lambda exercise: _STORIES_BY_ID[exercise.case_id],
+        lambda exercise: graph_stories.GRAPH_STORIES_BY_ID[exercise.case_id],
     ),
 )
 def test_every_graph_story_read_projects_like_a_direct_wire_twin(
@@ -819,20 +812,17 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
     db = _recording_db(story, profile_run.port, observed)
     story.run(db)
     authored_reads = _authored_reads(story.case_id)
-    extra_reads = _EXTRA_CAPTURED_READS.get(story.case_id, 0)
     declared_calls = case_document(corpus_case(story.case_id))["then"]["databaseCalls"]
-    assert observed.database_calls == declared_calls + extra_reads, story.case_id
-    assert len(db.reads) == len(authored_reads) + extra_reads, story.case_id
+    assert observed.database_calls == declared_calls, story.case_id
+    assert len(db.reads) == len(authored_reads), story.case_id
     # A different predicate or include shape over the same fixture can answer the
     # same rows at the same cost, so each query is compared in canonical form.
     model = MODELS[story.model]
-    assert [
-        canonical_document(query, model) for query in db.queries[: len(authored_reads)]
-    ] == _authored_object_queries(story.case_id)
+    assert [canonical_document(query, model) for query in db.queries] == _authored_object_queries(
+        story.case_id
+    )
 
-    for captured, (step_index, query, authored) in zip(
-        db.reads[: len(authored_reads)], authored_reads, strict=True
-    ):
+    for captured, (step_index, query, authored) in zip(db.reads, authored_reads, strict=True):
         projected = captured.snapshot.wire()
         direct = _wire_twin(story, captured)
         assert projected.checked().results() == direct.checked().results(), story.case_id
@@ -841,17 +831,9 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
         _assert_authored_observation(story.case_id, step_index, query, authored, projected)
         _assert_authored_observation(story.case_id, step_index, query, authored, direct)
 
-    for captured in db.reads[len(authored_reads) :]:
-        projected = captured.snapshot.wire()
-        direct = _wire_twin(story, captured)
-        assert projected.checked().results() == direct.checked().results(), story.case_id
-        assert projected.pin == direct.pin, story.case_id
-        assert projected.edition == direct.edition, story.case_id
-
 
 def test_every_graph_story_has_one_audit_partition() -> None:
     story_ids = {story.case_id for story in graph_stories.GRAPH_STORIES}
-    assert set(_EXTRA_CAPTURED_READS) == {"m-snapshot-read-017"}
     assert all(_authored_reads(story.case_id) for story in graph_stories.GRAPH_STORIES)
     assert {
         story.case_id

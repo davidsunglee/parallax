@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Never, cast
 import pytest
 
 from tests._support import committed_evidence, session_timings, shards
+from tests._support.database_availability import DatabaseUnavailable
 from tests._support.distributions import Wheelhouse, build_wheelhouse
 from tests._support.root_ownership import close_owned_roots
 
@@ -294,7 +295,7 @@ def _skip_unavailable_database(reason: str) -> Never:
         pytest.fail(reason)
     if reason not in _DB_SKIPS:
         _DB_SKIPS.append(reason)
-    pytest.skip(reason)
+    raise DatabaseUnavailable(reason)
 
 
 @pytest.fixture(scope="session")

@@ -18,14 +18,14 @@ from pydantic import ValidationError
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.engine import load_case_metamodel, load_case_setup_metamodel
+from parallax.conformance.forms import Form
 from parallax.conformance.read_models import (
     Balance,
     Magazine,
-    Payment,
     Publication,
     ScalarThing,
 )
-from parallax.conformance.stories import WRITE_STORIES, WriteStory
+from parallax.conformance.stories import WRITE_STORIES, WRITE_STORIES_BY_ID, WriteStory
 from parallax.conformance.story_models import Account, Position, Wallet
 from parallax.conformance.vo_models import (
     ContactAddress,
@@ -54,7 +54,7 @@ from parallax.core.internal.unit_work import (
     KeyedWriteInstruction,
 )
 from parallax.snapshot import Database, ScopedDatabase, TxnContext
-from tests._support.api_trials import cases_driven_by, trials
+from tests._support.api_trials import pairs_driven_by, trials
 from tests._support.bind_positions import assert_document_nulls
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -75,7 +75,6 @@ from tests._support.root_ownership import own_root
 from tests._support.sweep_goldens import write_golden_statements
 from tests._support.write_preparation import prepare_instruction, write_preparation_of
 
-_STORIES = {story.case_id: story for story in WRITE_STORIES}
 _RESERVE: Final = POSTGRES.reserve_sequence()
 
 # The driver-native infinity sentinel (`m-core`/`m-dialect`): a real Postgres
@@ -533,7 +532,7 @@ _ABORT_IDS = sorted(s.case_id for s in WRITE_STORIES if s.kind == "abort")
 
 @pytest.mark.parametrize("case_id", _COMMIT_IDS, ids=_COMMIT_IDS)
 def test_commit_story_emits_the_golden_dml(case_id: str) -> None:
-    story = _STORIES[case_id]
+    story = WRITE_STORIES_BY_ID[case_id]
     port = _port_for(story)
     story.run(_db(port, story))
     _assert_statements(port, _scenario_goldens(case_id), case_id)
@@ -550,12 +549,13 @@ def test_abort_story_emits_the_golden_statements_then_rolls_back(case_id: str) -
     # An abort issues none of the writes still buffered (m-unit-work "Abort"),
     # so a doomed write reaches the wire only where a find inside its unit of
     # work forces the flush, and the case's goldens are the whole wire.
-    story = _STORIES[case_id]
+    story = WRITE_STORIES_BY_ID[case_id]
     port = _port_for(story)
     story.run(_db(port, story))
     _assert_statements(port, _scenario_goldens(case_id), case_id)
-    assert RollbackCall() in port.calls
-    assert port.calls[-1] == CommitCall()
+    # The last read observes the abort's outcome after its unit of work has closed.
+    assert port.calls.index(RollbackCall()) < len(port.calls) - 1
+    assert isinstance(port.calls[-1], ReadCall)
 
 
 def test_boundary_story_withholds_the_callback_value() -> None:
@@ -563,7 +563,7 @@ def test_boundary_story_withholds_the_callback_value() -> None:
     # -> a dependent read force-flushes it inside the still-open scope -> the
     # closure throws. The abort discards even the force-flushed write (the
     # port rolls back) and `transact` raises instead of returning the value.
-    story = _STORIES["m-unit-work-004"]
+    story = WRITE_STORIES_BY_ID["m-unit-work-004"]
     port = _port_for(story)
     with pytest.raises(RuntimeError, match="abort"):
         story.run(_db(port, story))
@@ -585,7 +585,7 @@ def _case_model_stem(case_id: str) -> str:
 def test_every_write_story_mirrors_an_active_case_exactly_once() -> None:
     # The registry is reconciled against the corpus: one story per mirrored
     # case, every mirrored case real, and each story's model is its case's.
-    assert len(_STORIES) == len(WRITE_STORIES)
+    assert len(WRITE_STORIES_BY_ID) == len(WRITE_STORIES)
     for story in WRITE_STORIES:
         assert story.model == _case_model_stem(story.case_id), story.case_id
 
@@ -692,34 +692,33 @@ def test_a_complete_document_still_constructs() -> None:
 # input the corpus's own rejected lane grades with the case's own rule, and no   #
 # statement of its own reaches the database.                                    #
 # --------------------------------------------------------------------------- #
-REFUSED_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
-    "m-inheritance-088": (
-        "payment",
-        lambda tx: tx.insert(Payment(id=10, amount=Decimal("200.00"))),
-    ),
-    "m-pk-gen-024": (
+REFUSED_WRITES: dict[tuple[str, Form], tuple[str, Callable[[TxnContext], object]]] = {
+    ("m-pk-gen-024", "wire"): (
         "account",
-        lambda tx: tx.wire.amend_if("Account", {"id": 1, "balance": {"increment": 5}}, version=1),
+        lambda tx: tx.wire.amend(
+            tx.wire.find(Account.where(Account.id == 1)).result(),
+            {"id": 1, "balance": {"increment": 5}},
+        ),
     ),
-    "m-predicate-write-047": (
+    ("m-predicate-write-047", "typed"): (
         "account",
         lambda tx: tx.amend_where(
             Account.where(Account.balance < Decimal("200.00")),
             Account.balance.set(Decimal("0.00")),
         ),
     ),
-    "m-predicate-write-048": (
+    ("m-predicate-write-048", "typed"): (
         "balance",
         lambda tx: tx.delete_where(Balance.where(Balance.acct_num == "A-1")),
     ),
-    "m-predicate-write-049": (
+    ("m-predicate-write-049", "typed"): (
         "position",
         lambda tx: tx.replace_where(
             Position.where(Position.acct_num == "A-1"),
             Position(id=1, acct_num="A-1", value=Decimal("0.00")),
         ),
     ),
-    "m-unit-work-066": (
+    ("m-unit-work-066", "typed"): (
         "scalars",
         lambda tx: tx.insert(
             ScalarThing(
@@ -732,31 +731,31 @@ REFUSED_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
             )
         ),
     ),
-    "m-unit-work-067": (
+    ("m-unit-work-067", "typed"): (
         "scalars",
         lambda tx: tx.amend(tx.find(ScalarThing.where(ScalarThing.id == 1)).result()),
     ),
-    "m-unit-work-068": (
+    ("m-unit-work-068", "typed"): (
         "read-only-inheritance",
         lambda tx: tx.amend_if(Magazine, Magazine.title.set("Spring issue"), key=1, version=1),
     ),
-    "m-unit-work-096": (
+    ("m-unit-work-096", "wire"): (
         "read-only-inheritance",
         lambda tx: tx.wire.amend_if("Magazine", {"title": "Spring issue"}, version=1),
     ),
-    "m-unit-work-097": (
+    ("m-unit-work-097", "typed"): (
         "read-only-inheritance",
         lambda tx: tx.amend_if(Magazine, Magazine.title.set("Spring issue"), key=None, version=1),
     ),
-    "m-unit-work-069": (
+    ("m-unit-work-069", "typed"): (
         "scalars",
         lambda tx: tx.amend_where(ScalarThing.where(ScalarThing.id == 1), ScalarThing.f64.set(3.5)),
     ),
-    "m-unit-work-070": (
+    ("m-unit-work-070", "typed"): (
         "read-only-inheritance",
         lambda tx: tx.insert(Publication(id=2, title="Annual report")),
     ),
-    "m-unit-work-098": (
+    ("m-unit-work-098", "wire"): (
         "account",
         lambda tx: tx.wire.amend_if(
             "Account",
@@ -764,7 +763,7 @@ REFUSED_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
             version=1,
         ),
     ),
-    "m-unit-work-099": (
+    ("m-unit-work-099", "wire"): (
         "account",
         lambda tx: tx.wire.insert(
             "Account", {"id": 7, "owner": "Newton", "balance": "5.00", "version": 1}
@@ -772,16 +771,22 @@ REFUSED_WRITES: dict[str, tuple[str, Callable[[TxnContext], object]]] = {
     ),
 }
 
-# The one input that is itself a published value, so a read produces it first.
-_ARRANGING_READS = {"m-unit-work-067": 1}
+# The keyed amendments naming no revision: the value each amends is one a read of
+# the writing transaction published.
+_ARRANGING_READS = {"m-pk-gen-024": 1, "m-unit-work-067": 1}
 
 _REFUSAL_DRIVER = "test_write_no_drift.py::test_the_public_write_refuses_the_corpus_input"
 
 
-@pytest.mark.parametrize("case_id", trials(_REFUSAL_DRIVER, lambda exercise: exercise.case_id))
-def test_the_public_write_refuses_the_corpus_input(case_id: str, profile_run: Any) -> None:
+@pytest.mark.parametrize(
+    ("case_id", "form"),
+    trials(_REFUSAL_DRIVER, lambda exercise: exercise.case_id, lambda exercise: exercise.form),
+)
+def test_the_public_write_refuses_the_corpus_input(
+    case_id: str, form: Form, profile_run: Any
+) -> None:
     case = corpus_case(case_id)
-    model, write = REFUSED_WRITES[case_id]
+    model, write = REFUSED_WRITES[case_id, form]
     profile_run.reset(load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
     observed = LifecycleObservation()
     db = own_root(
@@ -799,4 +804,4 @@ def test_the_public_write_refuses_the_corpus_input(case_id: str, profile_run: An
 
 
 def test_every_refused_write_is_driven() -> None:
-    assert set(REFUSED_WRITES) == cases_driven_by(_REFUSAL_DRIVER)
+    assert set(REFUSED_WRITES) == pairs_driven_by(_REFUSAL_DRIVER)

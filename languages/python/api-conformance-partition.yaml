@@ -255,7 +255,7 @@ m-inheritance-084: {typed: already-covered, wire: already-covered}
 m-inheritance-085: {typed: already-covered, wire: already-covered}
 m-inheritance-086: {typed: {unreachable: typed-writes-state-declared-members}, wire: already-covered}
 m-inheritance-087: {typed: {unreachable: typed-writes-state-declared-members}, wire: already-covered}
-m-inheritance-088: {typed: exercised, wire: already-covered}
+m-inheritance-088: {typed: {unreachable: typed-writes-state-declared-members}, wire: already-covered}
 m-inheritance-089: {typed: {unreachable: instances-are-checked-when-constructed}, wire: already-covered}
 m-inheritance-090: {typed: already-covered, wire: already-covered}
 m-inheritance-091: {typed: already-covered, wire: already-covered}
@@ -689,7 +689,7 @@ m-predicate-write-060: {typed: already-covered, wire: already-covered}
 m-predicate-write-061: {typed: already-covered, wire: already-covered}
 m-predicate-write-062: {typed: already-covered, wire: already-covered}
 m-predicate-write-063: {typed: already-covered, wire: already-covered}
-m-read-delivery-001: {typed: exercised, wire: already-covered}
+m-read-delivery-001: {typed: already-covered, wire: exercised}
 m-read-delivery-002: {typed: exercised, wire: already-covered}
 m-read-delivery-003: {typed: exercised, wire: already-covered}
 m-read-delivery-004: {typed: exercised, wire: already-covered}

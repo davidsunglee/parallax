@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import datetime as dt
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, Final
 
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
 from parallax.conformance.composed_beast_document_models import Beast as DocumentBeast
@@ -59,7 +59,7 @@ from parallax.core import LATEST, TX_TIME
 from parallax.core.internal.unit_work import Clock
 from parallax.snapshot import ScopedDatabase, Snapshot, TxnContext
 
-__all__ = ["GRAPH_STORIES", "GraphStory", "graph_story_snippet"]
+__all__ = ["GRAPH_STORIES", "GRAPH_STORIES_BY_ID", "GraphStory", "graph_story_snippet"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +176,8 @@ def a_write_keeps_a_loaded_to_one_view(db: ScopedDatabase) -> tuple[Snapshot[Any
         tx.amend(observed.edit(name="Rewritten"))
 
     db.transact(rewrite)
-    reread = db.find(Order.where(Order.id == 1)).result()  # where the write IS observable
-    return snapshot, loaded_order, reread
+    kept_order = snapshot.result().order  # the view still holds the order it read
+    return snapshot, loaded_order, kept_order
 
 
 def a_write_keeps_a_loaded_empty_relationship_view(db: ScopedDatabase) -> Snapshot[Any]:
@@ -194,7 +194,7 @@ def a_write_keeps_an_unloaded_relationship_absent(db: ScopedDatabase) -> Snapsho
 
 def a_delete_keeps_a_loaded_relationship_view(
     db: ScopedDatabase,
-) -> tuple[Snapshot[Any], Any, None, Snapshot[Any]]:
+) -> tuple[Snapshot[Any], Any, Any, Snapshot[Any]]:
     snapshot = db.find(Order.where(Order.id == 1).include(Order.items))
     loaded_items = snapshot.result().items
 
@@ -202,14 +202,15 @@ def a_delete_keeps_a_loaded_relationship_view(
         observed = tx.find(OrderItem.where(OrderItem.id == 11)).result()
         tx.delete(observed)
 
-    committed = db.transact(destroy)
+    db.transact(destroy)
+    kept_items = snapshot.result().items  # the view still holds both items
     reread = db.find(OrderItem.where(OrderItem.order_id == 1))  # where the delete IS observable
-    return snapshot, loaded_items, committed, reread
+    return snapshot, loaded_items, kept_items, reread
 
 
 def a_termination_keeps_a_loaded_relationship_view(
     db: ScopedDatabase,
-) -> tuple[Snapshot[Any], Any, None, Snapshot[Any]]:
+) -> tuple[Snapshot[Any], Any, Any, Snapshot[Any]]:
     snapshot = db.find(
         Invoice.where(Invoice.id == 100).as_of(tx_time=LATEST).include(Invoice.lines)
     )
@@ -219,11 +220,12 @@ def a_termination_keeps_a_loaded_relationship_view(
         observed = tx.find(InvoiceLine.where(InvoiceLine.id == 1001).as_of(tx_time=LATEST)).result()
         tx.terminate(observed)
 
-    committed = db.transact(close)
+    db.transact(close)
+    kept_lines = snapshot.result().lines  # the view still holds both lines
     reread = db.find(  # where the close IS observable
         InvoiceLine.where(InvoiceLine.invoice_id == 100).as_of(tx_time=LATEST)
     )
-    return snapshot, loaded_lines, committed, reread
+    return snapshot, loaded_lines, kept_lines, reread
 
 
 def an_edit_chain_keeps_a_loaded_relationship_view(
@@ -237,7 +239,7 @@ def an_edit_chain_keeps_a_loaded_relationship_view(
 
 def a_write_keeps_a_loaded_value_object_document(
     db: ScopedDatabase,
-) -> tuple[Snapshot[Any], Any, None, Snapshot[Any]]:
+) -> tuple[Snapshot[Any], Any, Any, Snapshot[Any]]:
     snapshot = db.find(Location.where(Location.id == 100).include(Location.customer))
     loaded_customer = snapshot.result().customer
 
@@ -259,14 +261,15 @@ def a_write_keeps_a_loaded_value_object_document(
             )
         )
 
-    committed = db.transact(rewrite)
+    db.transact(rewrite)
+    kept_customer = snapshot.result().customer  # the view still holds the document it read
     reread = db.find(Customer.where(Customer.id == 1))  # where the write IS observable
-    return snapshot, loaded_customer, committed, reread
+    return snapshot, loaded_customer, kept_customer, reread
 
 
 def a_write_keeps_a_view_over_freshly_inserted_rows(
     db: ScopedDatabase,
-) -> tuple[None, Snapshot[Any], Any, None, Snapshot[Any]]:
+) -> tuple[Snapshot[Any], Any, Any, Snapshot[Any]]:
     def create(tx: TxnContext) -> None:
         tx.insert(
             Order(
@@ -281,7 +284,7 @@ def a_write_keeps_a_view_over_freshly_inserted_rows(
         )
         tx.insert(OrderItem(id=61, order_id=6, sku="C-610", quantity=4))
 
-    created = db.transact(create)  # PROVENANCE: the rows the graph below is made of
+    db.transact(create)  # PROVENANCE: the rows the graph below is made of
     snapshot = db.find(Order.where(Order.id == 6).include(Order.items))
     loaded_items = snapshot.result().items
 
@@ -289,9 +292,10 @@ def a_write_keeps_a_view_over_freshly_inserted_rows(
         observed = tx.find(OrderItem.where(OrderItem.id == 61)).result()
         tx.amend(observed.edit(sku="Rewritten"))
 
-    committed = db.transact(rewrite)
+    db.transact(rewrite)
+    kept_items = snapshot.result().items  # the view still holds the item it read
     reread = db.find(OrderItem.where(OrderItem.id == 61))  # where the write IS observable
-    return created, snapshot, loaded_items, committed, reread
+    return snapshot, loaded_items, kept_items, reread
 
 
 def a_grouped_read_observes_its_own_relationship_writes(
@@ -314,7 +318,7 @@ def a_multi_hop_access_drops_its_null_branches(db: ScopedDatabase) -> Snapshot[A
 
 def a_rectangle_split_keeps_a_loaded_relationship_view(
     db: ScopedDatabase,
-) -> tuple[Snapshot[Any], Any, None, Snapshot[Any]]:
+) -> tuple[Snapshot[Any], Any, Any, Snapshot[Any]]:
     pin = dt.datetime(2024, 5, 1, tzinfo=dt.UTC)
     snapshot = db.find(
         Policy.where(Policy.id == 2).as_of(valid_time=pin, tx_time=LATEST).include(Policy.coverages)
@@ -332,11 +336,12 @@ def a_rectangle_split_keeps_a_loaded_relationship_view(
             until=dt.datetime(2024, 9, 1, tzinfo=dt.UTC),
         )
 
-    committed = db.transact(split)
+    db.transact(split)
+    kept_coverages = snapshot.result().coverages  # the view still holds the undivided rectangle
     reread = db.find(  # the SAME pin, where the split IS observable
         Coverage.where(Coverage.policy_id == 2).as_of(valid_time=pin, tx_time=LATEST)
     )
-    return snapshot, loaded_coverages, committed, reread
+    return snapshot, loaded_coverages, kept_coverages, reread
 
 
 def a_finite_transaction_time_pinned_view_is_read_only(db: ScopedDatabase) -> None:
@@ -1066,3 +1071,7 @@ GRAPH_STORIES: tuple[GraphStory, ...] = (
         customer_locations_deep_fetch_materializes_the_child_document_too,
     ),
 )
+
+GRAPH_STORIES_BY_ID: Final[Mapping[str, GraphStory]] = {
+    story.case_id: story for story in GRAPH_STORIES
+}

@@ -5,29 +5,52 @@ serialization: the one way to see what they carry canonically is the first-party
 export through :func:`~parallax.core.internal.object_query.object_query_node`, which
 judges and spells the query under a serving model exactly as a read of it would.
 These helpers are that export plus the canonical serde; execution itself never
-consumes it.
+consumes it. A query the export refuses is spelled from its authored state instead
+(:func:`authored_document`).
 """
 
 from __future__ import annotations
 
 import functools
-from typing import Any
+from typing import Any, cast
 
 from parallax.core._execution._publication import SelectedReadModel, read_projection
 from parallax.core._execution._read_pipeline import interpreted
 from parallax.core._execution._read_query import resolve_read_query
 from parallax.core.internal.entity import DomainModel
 from parallax.core.internal.entity._authored_resolver import object_query_node
+from parallax.core.internal.entity._expressions import (
+    AuthoredConstant,
+    AuthoredMemberPath,
+    AuthoredNarrow,
+    AuthoredPredicate,
+    AuthoredQuantifier,
+    PreparedOperation,
+)
 from parallax.core.internal.execution import prepare_model
-from parallax.core.internal.object_query import ObjectQueryNode
+from parallax.core.internal.metamodel import EntityIdentity
+from parallax.core.internal.object_query import ObjectQueryNode, object_query
 from parallax.core.internal.object_query._fluent import ObjectQuery, typed_read_query
 from parallax.core.internal.object_query._resolved import ResolvedObjectQuery
 from parallax.core.internal.object_query.serde import serialize
-from parallax.core.internal.predicate import PredicateNode
+from parallax.core.internal.predicate import (
+    Comparison,
+    FalseNode,
+    FieldSubject,
+    Narrow,
+    PredicateNode,
+    Quantifier,
+    Range,
+    ScalarLiteral,
+    TrueNode,
+)
 from parallax.core.internal.predicate import serialize as serialize_predicate
+from parallax.core.internal.predicate._interpretation import Compare, InRange
+from parallax.core.internal.wire import encode_wire
 from tests._support.bindings import TEST_BINDING
 
 __all__ = [
+    "authored_document",
     "canonical_document",
     "canonical_query",
     "predicate_document",
@@ -49,6 +72,57 @@ def predicate_node(query: ObjectQuery[Any, Any], model: DomainModel) -> Predicat
 def canonical_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict[str, object]:
     """``query``'s canonical Object Query document under ``model``."""
     return serialize(canonical_query(query, model))
+
+
+def authored_document(query: ObjectQuery[Any, Any]) -> dict[str, object]:
+    """``query``'s Object Query document as authored, for a query the export
+    refuses. Nothing is judged, and an authored form no refused query uses raises."""
+    authored = typed_read_query(query)
+    assert not authored.includes
+    return serialize(
+        object_query(
+            authored.target,
+            _authored_node(authored.predicate),
+            narrow_to=authored.narrow_to,
+            temporal=authored.temporal,
+            order_by=authored.order_by,
+            limit=authored.limit,
+        )
+    )
+
+
+def _authored_node(authored: AuthoredPredicate) -> PredicateNode:
+    match authored:
+        case AuthoredConstant(truth=truth):
+            return TrueNode() if truth else FalseNode()
+        case PreparedOperation(AuthoredMemberPath() as path, operator, operands, prepared_type):
+            subject = FieldSubject(_authored_path(path))
+            literals = [
+                cast("ScalarLiteral", encode_wire(prepared_type, cast("Any", operand)))
+                for operand in operands
+            ]
+            match operator:
+                case Compare(op=op):
+                    (literal,) = literals
+                    return Comparison(op, subject, literal)
+                case InRange():
+                    lower, upper = literals
+                    return Range(subject, lower, upper)
+                case _:
+                    raise NotImplementedError(operator)
+        case AuthoredQuantifier(kind=kind, collection=collection, where=where):
+            return Quantifier(
+                kind, _authored_path(collection), None if where is None else _authored_node(where)
+            )
+        case AuthoredNarrow(to=to, operand=operand, target=None):
+            return Narrow(to=to, operand=TrueNode() if operand is None else _authored_node(operand))
+        case _:
+            raise NotImplementedError(authored)
+
+
+def _authored_path(path: AuthoredMemberPath) -> str:
+    assert isinstance(path.receiver, EntityIdentity)
+    return ".".join((path.receiver.canonical, *path.names))
 
 
 def predicate_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict[str, object]:

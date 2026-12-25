@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -10,9 +10,12 @@ from tests._support.api_trials import (
     disconnections,
     exercises,
     refuse_disconnections,
+    refuse_uncollected,
+    refuse_ungraded,
     require_complete,
     trials,
 )
+from tests._support.database_availability import DatabaseUnavailable
 
 _READ = Exercise("m-predicate-901", "typed", ("test_a.py::test_read", "test_b.py::test_twin"))
 _WRITE = Exercise("m-predicate-902", "wire", ("test_a.py::test_write",))
@@ -81,6 +84,82 @@ def test_a_module_missing_a_registered_test_fails_to_collect(
         "and no collected test does"
     )
     assert report.result == []
+
+    skipped = pytest.CollectReport(module.nodeid, "skipped", None, [])
+    refuse_disconnections(module, skipped)
+    assert skipped.failed
+
+
+def test_a_registered_module_its_directory_does_not_yield_fails_to_collect(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = cast("pytest.Item", request.node).getparent(pytest.Module)
+    assert module is not None
+    directory = module.getparent(pytest.Directory)
+    assert directory is not None
+    present = Exercise("m-predicate-901", "typed", (f"{module.path.name}::test_read",))
+    monkeypatch.setattr(api_trials, "_registered", lambda: (present, _WRITE))
+    report = pytest.CollectReport(directory.nodeid, "passed", None, [module])
+
+    refuse_uncollected(directory, report)
+
+    assert report.failed
+    assert report.longrepr == "test_a.py is registered to grade cases and is not collected"
+
+    monkeypatch.setattr(api_trials, "_registered", lambda: (present,))
+    whole = pytest.CollectReport(directory.nodeid, "passed", None, [module])
+    refuse_uncollected(directory, whole)
+    assert whole.passed
+
+
+def _skipped(
+    item: pytest.Item, error: BaseException, wasxfail: str | None = None
+) -> pytest.TestReport:
+    """What ``item``'s report becomes once ``error`` has skipped it."""
+
+    def stop() -> None:
+        raise error
+
+    report = pytest.TestReport(item.nodeid, item.location, {}, "skipped", "the reason", "call")
+    if wasxfail is not None:
+        report.wasxfail = wasxfail
+    refuse_ungraded(item, cast("Any", pytest.CallInfo).from_call(stop, "call"), report)
+    return report
+
+
+@exercises("m-predicate-901")
+@pytest.mark.parametrize(
+    ("error", "wasxfail"),
+    [
+        pytest.param(pytest.skip.Exception("by hand"), None, id="skipped"),
+        pytest.param(AssertionError(), "known", id="expected-to-fail"),
+    ],
+)
+def test_an_active_pair_a_driver_does_not_grade_fails_it(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    wasxfail: str | None,
+) -> None:
+    item = cast("pytest.Item", request.node)
+    monkeypatch.setattr(api_trials, "_active", lambda: (_READ,))
+
+    report = _skipped(item, error, wasxfail)
+
+    assert report.failed
+    assert report.longrepr == (f"{item.nodeid} did not grade m-predicate-901 typed: the reason")
+    assert not hasattr(report, "wasxfail")
+
+
+@exercises("m-predicate-901")
+def test_an_absent_optional_database_or_an_inactive_pair_may_be_skipped(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = cast("pytest.Item", request.node)
+    monkeypatch.setattr(api_trials, "_active", lambda: (_READ,))
+    assert _skipped(item, DatabaseUnavailable("no server")).skipped
+    monkeypatch.setattr(api_trials, "_active", lambda: (_WRITE,))
+    assert _skipped(item, pytest.skip.Exception("by hand")).skipped
 
 
 def test_a_driver_no_pair_names_parametrizes_nothing_silently() -> None:

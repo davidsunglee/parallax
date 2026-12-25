@@ -20,12 +20,15 @@ from parallax.conformance import api_suite
 from parallax.conformance.api_suite import Exercise
 from parallax.conformance.forms import Form
 from tests._support.case_corpus import cases
+from tests._support.database_availability import DatabaseUnavailable
 
 __all__ = [
-    "cases_driven_by",
     "disconnections",
     "exercises",
+    "pairs_driven_by",
     "refuse_disconnections",
+    "refuse_uncollected",
+    "refuse_ungraded",
     "require_complete",
     "trials",
 ]
@@ -51,7 +54,7 @@ def exercises(case_id: str, form: Form = "typed") -> pytest.MarkDecorator:
 def trials(driver: str, *values: Callable[[Exercise], object]) -> list[ParameterSet]:
     """One marked parameter set per active pair ``driver`` grades, holding what
     each of ``values`` reads from the pair."""
-    if not cases_driven_by(driver):
+    if not pairs_driven_by(driver):
         raise ValueError(f"no registered pair names the driver {driver!r}")
     return [
         pytest.param(
@@ -64,9 +67,13 @@ def trials(driver: str, *values: Callable[[Exercise], object]) -> list[Parameter
     ]
 
 
-def cases_driven_by(driver: str) -> set[str]:
-    """The cases registered under ``driver``, whatever this process can serve."""
-    return {exercise.case_id for exercise in _registered() if driver in exercise.drivers}
+def pairs_driven_by(driver: str) -> set[tuple[str, Form]]:
+    """The pairs registered under ``driver``, whatever this process can serve."""
+    return {
+        (exercise.case_id, exercise.form)
+        for exercise in _registered()
+        if driver in exercise.drivers
+    }
 
 
 def disconnections(
@@ -110,9 +117,10 @@ def refuse_disconnections(collector: pytest.Collector, report: pytest.CollectRep
     """Fail the collection of a module whose tests are not the registered drivers.
 
     A module's report holds every test it defines, whatever the command line
-    selects from it, so a focused run and a whole one answer alike.
+    selects from it, so a focused run and a whole one answer alike. A module
+    skipped as a whole collects no test at all.
     """
-    if not isinstance(collector, pytest.Module) or not report.passed:
+    if not isinstance(collector, pytest.Module) or report.failed:
         return
     marks = [
         (item.originalname, *cast("tuple[str, str]", mark.args))
@@ -120,10 +128,61 @@ def refuse_disconnections(collector: pytest.Collector, report: pytest.CollectRep
         if isinstance(item, pytest.Function)
         for mark in item.iter_markers("exercises")
     ]
-    if problems := disconnections(collector.path.name, marks, _registered(), _active()):
+    _refuse_collection(report, disconnections(collector.path.name, marks, _registered(), _active()))
+
+
+def refuse_uncollected(collector: pytest.Collector, report: pytest.CollectReport) -> None:
+    """Fail the collection of a suite directory that yields no module of a name a
+    registered driver states.
+
+    A directory's report holds every module it would collect, whatever the command
+    line selects from it.
+    """
+    if not isinstance(collector, pytest.Directory) or not report.passed:
+        return
+    collected = {node.path.name for node in report.result if isinstance(node, pytest.Module)}
+    registered = {
+        driver.partition("::")[0] for exercise in _registered() for driver in exercise.drivers
+    }
+    _refuse_collection(
+        report,
+        [
+            f"{module} is registered to grade cases and is not collected"
+            for module in sorted(registered - collected)
+        ],
+    )
+
+
+def _refuse_collection(report: pytest.CollectReport, problems: Sequence[str]) -> None:
+    if problems:
         report.outcome = "failed"
         report.longrepr = "\n".join(problems)
         report.result = []
+
+
+def refuse_ungraded(
+    item: pytest.Item, call: pytest.CallInfo[None], report: pytest.TestReport
+) -> None:
+    """Fail a driver of an active pair that was skipped or expected to fail: either
+    would leave the pair ``exercised`` and ungraded.
+
+    Only the optional database being absent excuses one, where the run does not
+    require it.
+    """
+    if not report.skipped or (
+        call.excinfo is not None and isinstance(call.excinfo.value, DatabaseUnavailable)
+    ):
+        return
+    active = {(exercise.case_id, exercise.form) for exercise in _active()}
+    ungraded = [
+        " ".join(cast("tuple[str, str]", mark.args))
+        for mark in item.iter_markers("exercises")
+        if mark.args in active
+    ]
+    if ungraded:
+        report.outcome = "failed"
+        report.longrepr = f"{item.nodeid} did not grade {', '.join(ungraded)}: {report.longrepr}"
+        report.__dict__.pop("wasxfail", None)
 
 
 def require_complete(case_id: str, required: Sequence[object], graded: Sequence[object]) -> None:

@@ -66,15 +66,18 @@ def test_write_value_case_runs_through_the_shipped_verbs(
     def fn(tx: TxnContext) -> list[str | None]:
         return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
 
+    mark = observed.database_calls
     outcomes = db.transact(fn)
     require_complete(case.case_id, [step.expect_error for step in steps], outcomes)
-    # The case's `then.databaseCalls` graded against what the transaction actually
-    # put on the wire, never against a count this suite kept. The count is the
-    # steps' own verbs, so the WRITE statements are what it names: a read that
-    # arranges a value of the stated provenance is the adapter's own affair and
-    # is not the case's cost (:func:`write_value_runner.declared_database_calls`),
-    # and which port method ran a statement is what separates the two.
-    assert len(observed.writes) == write_value_runner.declared_database_calls(case)
+    # The case counts its steps' own verbs, so the transaction costs that beside the
+    # one read arranging each value it reads itself. A foreign source reads through
+    # no handle this observation is installed on.
+    arranging_reads = sum(
+        step.source_read is None and step.provenance == "thisSource" for step in steps
+    )
+    assert observed.database_calls - mark == (
+        write_value_runner.declared_database_calls(case) + arranging_reads
+    )
     # The durable end state beside it: a statement that ran would have left an
     # effect on one of the only two rows a keyed write here can address. The
     # fixture row stands exactly as loaded (a flushed `update` would bump

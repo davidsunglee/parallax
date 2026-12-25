@@ -135,11 +135,12 @@ skip; `PARALLAX_REQUIRE_DB=1` makes it fail.
 `already-covered`. Register a pair only where one run performs the whole case in
 that form and grades it, and name the test that does. A parametrized test takes
 its parameters from `tests._support.api_trials.trials`; a hand-written one
-carries the `exercises` mark. A module whose tests and registrations disagree
-fails to collect. When the file drifts,
+carries the `exercises` mark. A module whose tests and registrations disagree,
+or a registered module the suite does not collect, fails to collect, and a
+registered test that is skipped or expected to fail fails unless the optional
+database is absent. When the file drifts,
 `tests/api/test_coverage_partition.py` writes the replacement under `target/`
-and prints the copy that accepts it. Read the difference first: a case that
-newly reads `already-covered` is one the adapter alone now proves.
+and prints the copy that accepts it. Read the difference first.
 
 ## Scheduling and selection
 

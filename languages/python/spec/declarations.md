@@ -122,10 +122,21 @@ refused. So no Typed write states a member its Entity does not declare.
 ## Python scalar carriers
 
 These are developer-input choices; serialized literals follow core Wire rules.
-A Typed value or operand is always one of these carriers, so no Typed call states
-a literal's spelling. A wrong carrier is refused where the expression, assignment,
-or instance is built, and a value outside the declared type's range at the latest
-by the write, each under a native rule rather than a literal's.
+Every Typed value or operand a write or query carries is one of these carriers,
+never a literal's spelling. Where another carrier is refused depends on where it
+is given:
+
+- An operand of a member reached without crossing a relationship, and a value
+  given to `edit(...)` or `.set(...)`, are refused as the expression or
+  assignment is built.
+- Constructing an instance validates an ordinary scalar as Pydantic does: input
+  Pydantic converts to the declared type, such as `"7"` for an Integer, becomes
+  the carrier, and other input is refused.
+- An operand of a member reached past a relationship is refused when an operation
+  [binds the query](queries-and-results.md#authoring), before I/O.
+
+A value outside the declared type's range is refused at the latest by the write.
+Each refusal follows a native rule rather than a literal's.
 
 | Neutral value | Python carrier and input policy |
 |---|---|

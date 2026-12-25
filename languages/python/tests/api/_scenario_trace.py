@@ -1,0 +1,307 @@
+"""The public calls a story makes, held step by step to the scenario it mirrors.
+
+:class:`TracedDatabase` is the shipped handle recording each call and the
+Database Calls it cost, and :func:`grade_scenario` walks a case's authored steps
+over that record.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from parallax.conformance import case_format, engine
+from parallax.conformance._lanes import scenario as scenario_lane
+from parallax.conformance._lifecycle_observation import LifecycleObservation
+from parallax.conformance.class_models import MODELS
+from parallax.core import ObjectQuery
+from parallax.core._execution._options import OMITTED, Omitted
+from parallax.core.internal.concurrency import ConcurrencyPreference
+from parallax.core.internal.db_port import IsolationLevel
+from parallax.core.internal.execution import RetryPolicy
+from parallax.snapshot import Database, ScopedDatabase, SharingScope, Snapshot, TxnContext
+from tests._support.bindings import TEST_BINDING
+from tests._support.case_corpus import case as corpus_case
+from tests._support.corpus import (
+    CollectionKinds,
+    case_document,
+    compare_graph,
+    compare_rows,
+    instance_row,
+)
+from tests._support.query_probes import canonical_document
+from tests._support.root_ownership import own_root
+
+__all__ = [
+    "TracedDatabase",
+    "TracedUnit",
+    "grade_find",
+    "grade_scenario",
+]
+
+type _Step = Mapping[str, Any]
+
+
+@dataclasses.dataclass(slots=True)
+class TracedCall:
+    """One public verb, the Database Calls it cost, and what it answered or raised."""
+
+    verb: str
+    arguments: tuple[object, ...]
+    cost: int = 0
+    result: object = None
+    error: BaseException | None = None
+
+    @property
+    def query(self) -> ObjectQuery[Any, Any]:
+        return cast("ObjectQuery[Any, Any]", self.arguments[0])
+
+    @property
+    def snapshot(self) -> Snapshot[Any]:
+        return cast("Snapshot[Any]", self.result)
+
+
+@dataclasses.dataclass(slots=True)
+class TracedUnit:
+    """One ``transact`` call: the verbs its callback called, and how it ended.
+
+    It is ``rolledBack`` only where the callback's own exception ended it. An
+    exception a verb or the commit raised leaves it ``failed``.
+    """
+
+    concurrency: ConcurrencyPreference | Omitted
+    calls: list[TracedCall] = dataclasses.field(default_factory=list[TracedCall])
+    cost: int = 0
+    outcome: Literal["committed", "rolledBack", "failed"] = "failed"
+
+
+class _TracedTransaction:
+    """A ``TxnContext`` façade recording every verb called on it."""
+
+    __slots__ = ("_trace", "_tx")
+
+    def __init__(
+        self, tx: TxnContext, trace: Callable[[str, Callable[..., Any]], Callable[..., Any]]
+    ) -> None:
+        self._tx = tx
+        self._trace = trace
+
+    def __getattr__(self, name: str) -> Any:
+        member = getattr(self._tx, name)
+        return self._trace(name, member) if callable(member) else member
+
+
+class TracedDatabase(ScopedDatabase):
+    """The shipped handle, recording each ``find`` and ``transact`` in call order.
+
+    A result carries no record of the execution that produced it
+    (`m-execution-lifecycle`), so what each call cost is read from the installed
+    observation while the call runs.
+    """
+
+    __slots__ = ("_root", "entries", "observation")
+    _root: Database[Any]
+    observation: LifecycleObservation
+    entries: list[TracedCall | TracedUnit]
+
+    def __init__(self, adapter: Any, model: Any, clock: Any = None) -> None:
+        observation = LifecycleObservation()
+        root = own_root(
+            Database(
+                adapter.open(),
+                model,
+                clock=clock,
+                lifecycle_provider=observation.provider,
+                binding=TEST_BINDING,
+            )
+        )
+        scoped = cast("Any", root.using_database_login())
+        object.__setattr__(self, "_execution", scoped._execution)
+        object.__setattr__(self, "_root", root)
+        object.__setattr__(self, "observation", observation)
+        object.__setattr__(self, "entries", [])
+
+    @property
+    def database_calls(self) -> list[int]:
+        """What each ``find`` and ``transact`` cost, in call order."""
+        return [entry.cost for entry in self.entries]
+
+    def _traced(self, calls: list[Any], verb: str, run: Callable[..., Any]) -> Callable[..., Any]:
+        def traced(*arguments: Any, **keywords: Any) -> Any:
+            call = TracedCall(verb, arguments)
+            calls.append(call)
+            mark = self.observation.database_calls
+            try:
+                call.result = run(*arguments, **keywords)
+            except BaseException as error:
+                call.error = error
+                raise
+            finally:
+                call.cost = self.observation.database_calls - mark
+            return call.result
+
+        return traced
+
+    def find[S](
+        self, query: ObjectQuery[Any, S], *, sharing_scope: SharingScope = "root"
+    ) -> Snapshot[S]:
+        find = self._traced(self.entries, "find", super().find)
+        return find(query, sharing_scope=sharing_scope)
+
+    def transact[T](
+        self,
+        fn: Callable[[TxnContext], T],
+        *,
+        retry: RetryPolicy | Omitted = OMITTED,
+        concurrency: ConcurrencyPreference | Omitted = OMITTED,
+        isolation: IsolationLevel | Omitted = OMITTED,
+    ) -> T:
+        unit = TracedUnit(concurrency)
+        self.entries.append(unit)
+        raised: list[BaseException] = []
+
+        def traced(tx: TxnContext) -> T:
+            facade = _TracedTransaction(tx, lambda verb, run: self._traced(unit.calls, verb, run))
+            try:
+                return fn(cast("TxnContext", facade))
+            except BaseException as error:
+                raised.append(error)
+                raise
+
+        mark = self.observation.database_calls
+        try:
+            result = super().transact(
+                traced, retry=retry, concurrency=concurrency, isolation=isolation
+            )
+        except BaseException as error:
+            if raised == [error] and all(call.error is not error for call in unit.calls):
+                unit.outcome = "rolledBack"
+            raise
+        else:
+            unit.outcome = "committed"
+            return result
+        finally:
+            unit.cost = self.observation.database_calls - mark
+
+
+def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
+    """Hold ``call`` to the case's find step at ``index``: the query it was given,
+    and the rows and graph it answered."""
+    step = cast("_Step", case_document(case)["when"]["scenario"][index])
+    assert call.verb == "find", (case.case_id, index, call.verb)
+    assert call.error is None, (case.case_id, index)
+    served = MODELS[Path(case.model).stem]
+    assert canonical_document(call.query, served) == step["objectQuery"], (case.case_id, index)
+    if "expectRows" in step:
+        compare_rows([instance_row(node) for node in call.snapshot.results()], step["expectRows"])
+    if "expectGraph" in step:
+        model = engine.load_case_metamodel(case)
+        observed = scenario_lane.read_step_graph(
+            case,
+            model,
+            index,
+            step,
+            scenario_lane.step_query(step, model),
+            call.snapshot.wire(),
+        )
+        assert observed is not None, (case.case_id, index)
+        compare_graph(
+            cast("Mapping[str, Any]", observed["graph"]),
+            step["expectGraph"],
+            CollectionKinds(model),
+        )
+
+
+def _grade_target(case: case_format.Case, authored: _Step, call: TracedCall) -> None:
+    """Hold the query a set-based verb was given to the target ``authored`` states."""
+    document = canonical_document(call.query, MODELS[Path(case.model).stem])
+    assert {"entity": document["target"], "predicate": document["predicate"]} == authored[
+        "target"
+    ], case.case_id
+
+
+def grade_scenario(case_id: str, db: TracedDatabase) -> None:
+    """Hold everything ``db`` recorded to the case's scenario, step by step.
+
+    A grouped step is the calls it makes inside its group's ``transact``, the
+    commit belonging to the group's last step. An ungrouped find is a standalone
+    ``find``, and an ungrouped write a ``transact`` of its own, whose finds are the
+    resolving reads it owes. An action step reaches no verb here, so its cost is
+    whatever the total holds beyond the steps that do.
+    """
+    case = corpus_case(case_id)
+    document = case_document(case)
+    steps = cast("list[_Step]", document["when"]["scenario"])
+    fates = cast("Mapping[str, _Step]", document["then"].get("units", {}))
+    entries = iter(db.entries)
+    groups: dict[str, tuple[TracedUnit, list[TracedCall]]] = {}
+
+    for index, step in enumerate(steps):
+        where = (case_id, index)
+        if "action" in step:
+            continue
+        label = cast("str | None", step.get("uow"))
+        if label is None:
+            entry = next(entries, None)
+            if "objectQuery" in step:
+                assert isinstance(entry, TracedCall), where
+                grade_find(case, index, entry)
+            else:
+                assert isinstance(entry, TracedUnit), where
+                assert entry.outcome == ("rolledBack" if step.get("rollback") else "committed"), (
+                    where
+                )
+                _grade_writes(
+                    case, index, step, [call for call in entry.calls if call.verb != "find"]
+                )
+            assert entry.cost == step["databaseCalls"], where
+            continue
+
+        if label not in groups:
+            entry = next(entries, None)
+            assert isinstance(entry, TracedUnit), where
+            groups[label] = (entry, list(entry.calls))
+        unit, remaining = groups[label]
+        taken = 1 if "objectQuery" in step else len(_mutations(step))
+        calls, remaining[:] = remaining[:taken], remaining[taken:]
+        if "objectQuery" in step:
+            assert calls, where
+            grade_find(case, index, calls[0])
+        else:
+            _grade_writes(case, index, step, calls)
+        cost = sum(call.cost for call in calls)
+        if all(later.get("uow") != label for later in steps[index + 1 :]):
+            assert not remaining, (where, remaining)
+            assert unit.outcome == fates.get(label, {"outcome": "committed"})["outcome"], where
+            cost += unit.cost - sum(call.cost for call in unit.calls)
+        assert cost == step["databaseCalls"], where
+
+    assert next(entries, None) is None, case_id
+    assert db.observation.database_calls == document["then"]["databaseCalls"], case_id
+
+
+def _mutations(step: _Step) -> list[_Step]:
+    write = step["write"]
+    return cast("list[_Step]", write if isinstance(write, list) else [write])
+
+
+def _grade_writes(case: case_format.Case, index: int, step: _Step, calls: list[TracedCall]) -> None:
+    mutations = _mutations(step)
+    assert [(call.verb, call.error) for call in calls] == [
+        (_verb(mutation), None) for mutation in mutations
+    ], (case.case_id, index)
+    for mutation, call in zip(mutations, calls, strict=True):
+        if "target" in mutation:
+            _grade_target(case, mutation, call)
+    if "expectAffectedRows" in step:
+        (call,) = calls
+        assert call.result == step["expectAffectedRows"], (case.case_id, index)
+
+
+def _verb(mutation: _Step) -> str:
+    """The Typed verb a mutation names: a bounded one is its plain verb given
+    ``until``, and a set-based one its ``_where`` spelling."""
+    verb = cast("str", mutation["mutation"]).removesuffix("Until")
+    return f"{verb}_where" if "target" in mutation else verb

@@ -1083,11 +1083,11 @@ EXAMPLES: Final[list[Example]] = [
     Example(
         "m-pk-gen-024",
         "A one-key increment document at a scalar member",
-        "db.transact(\n"
-        "    lambda tx: tx.wire.amend_if(\n"
-        '        "Account", {"id": 1, "balance": {"increment": 5}}, version=1\n'
-        "    )\n"
-        ")\n"
+        "def fn(tx):\n"
+        "    account = tx.wire.find(Account.where(Account.id == 1)).result()\n"
+        '    tx.wire.amend(account, {"balance": {"increment": 5}})\n'
+        "\n"
+        "db.transact(fn)\n"
         '# raises InvalidValueError(code="neutral-literal-type-mismatch")',
     ),
     Example(
@@ -1522,7 +1522,6 @@ _TYPED_QUERY_REFUSALS: Final[tuple[str, ...]] = (
 
 _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
     "typed": (
-        "m-inheritance-088",
         "m-predicate-write-047",
         "m-predicate-write-048",
         "m-predicate-write-049",
@@ -1539,6 +1538,10 @@ _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
 # One insertion is Typed and the amendment after it is Wire, so the story runs the
 # case whole in neither form.
 MIXED_FORM_STORIES: Final[frozenset[str]] = frozenset({"m-temporal-write-042"})
+
+# Reads whose stated lifecycle names the Wire form, so a Typed run of one matches the
+# rows alone.
+WIRE_READS: Final[frozenset[str]] = frozenset({"m-read-delivery-001"})
 
 # Cases one form cannot state, by the difference that records why.
 _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
@@ -1579,6 +1582,7 @@ _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
     "typed-writes-state-declared-members": (
         "m-inheritance-086",
         "m-inheritance-087",
+        "m-inheritance-088",
         "m-inheritance-131",
         "m-inheritance-169",
         "m-inheritance-189",
@@ -1649,9 +1653,14 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
             f"{stories}test_a_finite_transaction_time_pinned_view_is_read_only",
         ),
         *_each(
-            (story.case_id for story in READ_STORIES),
+            (story.case_id for story in READ_STORIES if story.case_id not in WIRE_READS),
             "typed",
             f"{stories}test_read_story_runs_through_the_shipped_surface",
+        ),
+        *_each(
+            sorted(WIRE_READS),
+            "wire",
+            f"{stories}test_a_wire_read_reports_its_execution_lifecycle",
         ),
         *_each(
             (story.case_id for story in PAGE_STORIES),
@@ -1711,8 +1720,9 @@ def partition(
     """Place every pair of ``cases``: as registered, and ``already-covered`` where
     no registration names it.
 
-    :class:`PartitionError` names every pair registered more than once and every
-    registration whose case is not among ``cases``.
+    :class:`PartitionError` names every pair registered more than once, every
+    exercised pair with no driver, and every registration whose case is not among
+    ``cases``.
     """
     placements: dict[str, dict[Form, Placement]] = {
         case.case_id: dict.fromkeys(FORMS, "already-covered") for case in cases
@@ -1724,6 +1734,11 @@ def partition(
         for (case_id, form), count in sorted(pairs.items())
         if count > 1
     ]
+    problems.extend(
+        f"{entry.case_id} {entry.form} is exercised by no driver"
+        for entry in registered
+        if isinstance(entry, Exercise) and not entry.drivers
+    )
     problems.extend(
         f"{case_id} is registered but the claim selects no such case"
         for case_id in sorted({case_id for case_id, _ in pairs} - placements.keys())

@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, Literal
@@ -27,7 +27,7 @@ from parallax.core.internal.entity import Entity
 from parallax.core.internal.unit_work import Clock
 from parallax.snapshot import ScopedDatabase, TxnContext
 
-__all__ = ["WRITE_STORIES", "WriteStory", "story_snippet"]
+__all__ = ["WRITE_STORIES", "WRITE_STORIES_BY_ID", "WriteStory", "story_snippet"]
 
 StoryKind = Literal["commit", "abort", "boundary"]
 
@@ -75,11 +75,11 @@ def story_snippet(story: WriteStory) -> str:
 
 
 def insert_then_read_your_own_write(db: ScopedDatabase) -> list[Entity]:
-    def fn(tx: TxnContext) -> list[Entity]:
+    def fn(tx: TxnContext) -> None:
         tx.insert(Account(id=7, owner="Newton", balance=Decimal("5.00")))
-        return list(tx.find(Account.where(Account.id == 7)).results())
 
-    return db.transact(fn)
+    db.transact(fn)
+    return list(db.find(Account.where(Account.id == 7)).results())
 
 
 def aborted_update_is_discarded(db: ScopedDatabase) -> list[Entity]:
@@ -91,7 +91,7 @@ def aborted_update_is_discarded(db: ScopedDatabase) -> list[Entity]:
 
     with contextlib.suppress(RuntimeError):
         db.transact(doomed)
-    return list(db.transact(lambda tx: tx.find(Account.where(Account.id == 1))).results())
+    return list(db.find(Account.where(Account.id == 1)).results())
 
 
 def fk_ordered_inserts(db: ScopedDatabase) -> None:
@@ -184,7 +184,7 @@ def aborted_insert_never_becomes_durable(db: ScopedDatabase) -> list[Entity]:
 
     with contextlib.suppress(RuntimeError):
         db.transact(doomed)
-    return list(db.transact(lambda tx: tx.find(Account.where(Account.id == 7))).results())
+    return list(db.find(Account.where(Account.id == 7)).results())
 
 
 def aborted_delete_leaves_the_row_standing(db: ScopedDatabase) -> list[Entity]:
@@ -196,7 +196,7 @@ def aborted_delete_leaves_the_row_standing(db: ScopedDatabase) -> list[Entity]:
 
     with contextlib.suppress(RuntimeError):
         db.transact(doomed)
-    return list(db.transact(lambda tx: tx.find(Account.where(Account.id == 3))).results())
+    return list(db.find(Account.where(Account.id == 3)).results())
 
 
 def transaction_time_only_insert_opens_a_current_milestone(db: ScopedDatabase) -> None:
@@ -1093,3 +1093,7 @@ WRITE_STORIES: Final[tuple[WriteStory, ...]] = (
         key_sequence_stories.a_block_is_clipped_at_the_key_range_end,
     ),
 )
+
+WRITE_STORIES_BY_ID: Final[Mapping[str, WriteStory]] = {
+    story.case_id: story for story in WRITE_STORIES
+}

@@ -11,7 +11,7 @@ from parallax.conformance import models
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import Form
-from parallax.conformance.graph_stories import GRAPH_STORIES
+from parallax.conformance.graph_stories import GRAPH_STORIES_BY_ID
 from parallax.core import (
     MANY_TO_ONE,
     AbstractRoot,
@@ -222,7 +222,7 @@ def test_every_identifier_executes_its_matching_graph(
     case = corpus_case(case_id)
     document = case_document(case)
     root_entity = document["when"]["objectQuery"]["target"].rsplit(".", 1)[-1]
-    story = next(story for story in GRAPH_STORIES if story.case_id == case_id)
+    story = GRAPH_STORIES_BY_ID[case_id]
     descriptor = domain_model_from_yaml(
         (models.default_models_dir() / f"{story.model}.yaml").read_text()
     )

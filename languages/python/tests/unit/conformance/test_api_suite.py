@@ -76,14 +76,25 @@ def test_a_pair_no_registration_names_is_already_covered() -> None:
             "m-predicate-999 is registered but the claim selects no such case",
         ),
         (
+            [Exercise("m-predicate-901", "typed", ())],
+            [],
+            "m-predicate-901 typed is exercised by no driver",
+        ),
+        (
             [],
             [Unreachable("m-predicate-999", "wire", "recorded-difference")],
             "m-predicate-999 is registered but the claim selects no such case",
         ),
     ],
-    ids=["exercised-twice", "exercised-and-unreachable", "stale-exercise", "stale-difference"],
+    ids=[
+        "exercised-twice",
+        "exercised-and-unreachable",
+        "stale-exercise",
+        "driverless-exercise",
+        "stale-difference",
+    ],
 )
-def test_a_colliding_or_stale_registration_is_refused(
+def test_a_registration_no_partition_can_place_is_refused(
     exercised: list[Exercise], unreached: list[Unreachable], message: str
 ) -> None:
     with pytest.raises(PartitionError, match=f"^{re.escape(message)}$"):

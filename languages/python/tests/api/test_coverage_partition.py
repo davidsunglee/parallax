@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from parallax.conformance import api_suite, usage_guide
@@ -29,20 +27,6 @@ def test_the_committed_partition_is_the_one_the_suite_registers() -> None:
     pytest.fail(
         f"{_COMMITTED.name} is not the partition the suite registers. "
         f"Read the difference, then accept it with: cp {_REPLACEMENT} {_COMMITTED}"
-    )
-
-
-def test_every_registered_driver_belongs_to_a_module_of_this_suite() -> None:
-    # Collection compares a module's own tests with the drivers registered for it,
-    # so a driver whose module is gone is one no collection could miss.
-    drivers = {
-        driver
-        for exercise in api_suite.exercises(api_suite.authored_slice(cases=cases()))
-        for driver in exercise.drivers
-    }
-    suite = Path(__file__).parent
-    assert {driver for driver in drivers if not (suite / driver.partition("::")[0]).is_file()} == (
-        set()
     )
 
 
