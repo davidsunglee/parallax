@@ -15,7 +15,6 @@ from typing import Any
 
 import yaml
 from jsonschema import Draft202012Validator
-from referencing import Registry
 
 from reference_harness.case_identity_check import identified_cases, module_ids
 from reference_harness.corpus_yaml import load_unique_yaml
@@ -23,8 +22,10 @@ from reference_harness.dep_graph_check import DepGraphFailure, claims_case
 from reference_harness.diagnostics import Diagnostic, report_failures
 from reference_harness.language_spec_validate import (
     BindingManifest,
+    CanonicalClaim,
     binding_entrypoints,
     canonical_capabilities,
+    canonical_claims,
     effective_capabilities,
     read_binding_manifest,
 )
@@ -40,10 +41,8 @@ _SUBJECT = "API conformance partition check"
 class _Core:
     """The core contracts every binding's partition is judged against."""
 
-    slices_markdown: str
-    adapter_schema: dict[str, Any]
+    claims: Mapping[str, CanonicalClaim]
     partition_validator: Draft202012Validator
-    registry: Registry
     cases: Mapping[str, dict[str, Any]]
 
 
@@ -95,15 +94,15 @@ def _check_binding(entrypoint: Path, core: _Core, issues: list[Diagnostic]) -> s
     language = entrypoint.stem
     manifest = read_binding_manifest(entrypoint.read_text(encoding="utf-8"), entrypoint, issues)
     capabilities = (
-        canonical_capabilities(
-            manifest.slice, core.slices_markdown, core.adapter_schema, core.registry, issues
-        )
+        canonical_capabilities(manifest.slice, core.claims, issues)
         if manifest is not None
         else None
     )
-    if manifest is None or capabilities is None or issues:
+    if manifest is None or capabilities is None:
         return ""
-    effective = effective_capabilities(capabilities, manifest.unclaimed)
+    effective = effective_capabilities(manifest, capabilities, core.cases.values(), issues)
+    if effective is None or issues:
+        return ""
     path = entrypoint.parents[1] / PARTITION_FILE
     if _SUITE_MODULE not in effective["modules"]:
         if path.exists():
@@ -149,12 +148,14 @@ def _read_core(core: Path) -> _Core | None:
     schemas = core / "schemas"
     registry = retrieving_registry(schemas)
     return _Core(
-        slices_markdown=(core / "spec" / "slices.md").read_text(encoding="utf-8"),
-        adapter_schema=load_json(schemas / "conformance-adapter.schema.json"),
+        claims=canonical_claims(
+            (core / "spec" / "slices.md").read_text(encoding="utf-8"),
+            load_json(schemas / "conformance-adapter.schema.json"),
+            registry,
+        ),
         partition_validator=validator_for(
             load_json(schemas / "api-conformance-partition.schema.json"), registry
         ),
-        registry=registry,
         cases=cases,
     )
 

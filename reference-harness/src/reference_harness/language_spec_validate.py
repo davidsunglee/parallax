@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -62,6 +62,14 @@ class BindingManifest:
     slice: str
     unclaimed: tuple[str, ...]
     differences: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class CanonicalClaim:
+    """One canonical claim, with why the adapter schema refuses it if it does."""
+
+    capabilities: dict[str, Any]
+    schema_problem: str | None
 
 
 @dataclass(frozen=True)
@@ -322,6 +330,7 @@ def _difference_entries(
             Diagnostic("difference-record", "differences must map each ID to a section link")
         )
         return {}
+    anchors: dict[Path, frozenset[str]] = {}
     for identifier, link in differences.items():
         if _DIFFERENCE_ID_RE.fullmatch(identifier) is None:
             issues.append(
@@ -330,7 +339,7 @@ def _difference_entries(
                     f"difference ID {identifier!r} is not lowercase words joined by hyphens",
                 )
             )
-        problem = _section_link_problem(link, markdown, page)
+        problem = _section_link_problem(link, markdown, page, anchors)
         if problem is not None:
             issues.append(
                 Diagnostic("unresolved-difference", f"difference {identifier!r}: {problem}")
@@ -338,18 +347,32 @@ def _difference_entries(
     return differences
 
 
-def _section_link_problem(link: str, markdown: str, page: Path) -> str | None:
-    """Why *link* reaches no section of the binding whose entrypoint is *page*."""
+def _section_link_problem(
+    link: str, markdown: str, page: Path, anchors: dict[Path, frozenset[str]]
+) -> str | None:
+    """Why *link* reaches no section of the binding whose entrypoint is *page*.
+
+    *anchors* keeps those of each page read, for the next link to it.
+    """
     target, _, anchor = link.partition("#")
     if not anchor:
         return f"{link!r} names no section"
+    entrypoint = page.resolve()
+    linked = entrypoint
     if target:
         binding_dir = page.parent.resolve()
         linked = (binding_dir / target).resolve()
-        if not linked.is_relative_to(binding_dir) or not linked.is_file():
+        if (
+            Path(target).is_absolute()
+            or linked.suffix != ".md"
+            or not linked.is_relative_to(binding_dir)
+            or not linked.is_file()
+        ):
             return f"{link!r} names no page of the binding"
-        markdown = linked.read_text(encoding="utf-8")
-    if anchor not in heading_anchors(markdown):
+    if linked not in anchors:
+        text = markdown if linked == entrypoint else linked.read_text(encoding="utf-8")
+        anchors[linked] = heading_anchors(text)
+    if anchor not in anchors[linked]:
         return f"{link!r} names no heading"
     return None
 
@@ -359,8 +382,9 @@ def read_binding_manifest(
 ) -> BindingManifest | None:
     """Read the one manifest *markdown*, the text of *page*, declares.
 
-    Every defect joins *issues*. ``None`` means the page selects no slice; a
-    malformed optional key reads as empty.
+    Every defect joins *issues*. ``None`` means the page selects no slice. A defect
+    in ``unclaimed`` or ``differences`` leaves ``slice`` readable but that key's
+    entries unreliable.
     """
     fences = re.findall(r"^```language-binding[ \t]*\n(.*?)^```[ \t]*$", markdown, re.M | re.S)
     starts = re.findall(r"^```language-binding[ \t]*$", markdown, re.M)
@@ -398,96 +422,98 @@ def read_binding_manifest(
     )
 
 
+def canonical_claims(
+    slices_markdown: str, adapter_schema: dict[str, Any], registry: Registry
+) -> dict[str, CanonicalClaim]:
+    """Every canonical claim *slices_markdown* declares, by slice tag."""
+    return {
+        slice_tag: CanonicalClaim(
+            envelope["capabilities"], validation_error(envelope, adapter_schema, registry)
+        )
+        for slice_tag, envelope in parse_profile_envelopes(slices_markdown).items()
+    }
+
+
 def canonical_capabilities(
-    selected: str,
-    slices_markdown: str,
-    adapter_schema: dict[str, Any],
-    registry: Registry,
-    issues: list[Diagnostic],
+    selected: str, claims: Mapping[str, CanonicalClaim], issues: list[Diagnostic]
 ) -> dict[str, Any] | None:
     """The capabilities of the canonical claim *selected* names, or ``None`` with
     the reason in *issues*."""
-    envelope = parse_profile_envelopes(slices_markdown).get(selected)
-    if envelope is None:
+    claim = claims.get(selected)
+    if claim is None:
         issues.append(
             Diagnostic("unknown-slice", f"selected slice {selected!r} is not declared in slices.md")
         )
         return None
-    schema_problem = validation_error(envelope, adapter_schema, registry)
-    if schema_problem is not None:
+    if claim.schema_problem is not None:
         issues.append(
             Diagnostic(
                 "invalid-describe-envelope",
                 "canonical claim does not satisfy conformance-adapter.schema.json: "
-                + schema_problem,
+                + claim.schema_problem,
             )
         )
         return None
-    return envelope["capabilities"]
+    return claim.capabilities
 
 
-def effective_capabilities(
-    capabilities: Mapping[str, Any], unclaimed: Sequence[str]
-) -> dict[str, Any]:
-    """The canonical *capabilities* less what a binding leaves *unclaimed*."""
-    modules = capabilities["modules"]
-    case_tags = capabilities.get("caseTags", {})
-    feature_tags = [entry for entry in unclaimed if entry not in modules]
-    return {
-        **capabilities,
-        "modules": [module for module in modules if module not in unclaimed],
-        "caseTags": {**case_tags, "exclude": [*case_tags.get("exclude", []), *feature_tags]},
-    }
-
-
-def _member_case_tags(capabilities: dict[str, Any], compatibility_root: Path) -> set[str]:
+def _member_case_tags(capabilities: Mapping[str, Any], cases: Iterable[dict[str, Any]]) -> set[str]:
     """The tags carried by the cases the canonical claim's own filters select."""
     return {
         tag
-        for _path, doc in load_cases(compatibility_root)
+        for doc in cases
         if claims_case(capabilities, doc)
         for tag in doc.get("tags", [])
         if isinstance(tag, str)
     }
 
 
-def _check_unclaimed_membership(
-    entries: Sequence[str],
-    selected: str,
-    capabilities: dict[str, Any],
-    compatibility_root: Path,
+def effective_capabilities(
+    manifest: BindingManifest,
+    capabilities: Mapping[str, Any],
+    cases: Iterable[dict[str, Any]],
     issues: list[Diagnostic],
-) -> None:
-    feature_tags = []
-    for entry in entries:
+) -> dict[str, Any] | None:
+    """The canonical *capabilities* less what *manifest* leaves unclaimed, or ``None``
+    with the reasons in *issues* when an entry is not part of the canonical claim.
+
+    *cases* is the corpus, iterated only when an entry is a feature tag.
+    """
+    modules = capabilities["modules"]
+    problems: list[str] = []
+    feature_tags: list[str] = []
+    for entry in manifest.unclaimed:
         if _MODULE_TAG_RE.match(entry):
-            if entry not in capabilities["modules"]:
-                issues.append(
-                    Diagnostic(
-                        "unknown-unclaimed-entry",
-                        f"unclaimed module {entry!r} is not in the canonical claim of {selected!r}",
-                    )
+            if entry not in modules:
+                problems.append(
+                    f"unclaimed module {entry!r} is not in the canonical claim of "
+                    f"{manifest.slice!r}"
                 )
         elif _SLICE_TAG_RE.match(entry):
-            issues.append(
-                Diagnostic(
-                    "unknown-unclaimed-entry",
-                    f"unclaimed entry {entry!r} names a slice, not a module or feature tag",
-                )
-            )
+            problems.append(f"unclaimed entry {entry!r} names a slice, not a module or feature tag")
         else:
             feature_tags.append(entry)
-    if not feature_tags:
-        return
-    carried = _member_case_tags(capabilities, compatibility_root)
-    for entry in feature_tags:
-        if entry not in carried:
-            issues.append(
-                Diagnostic(
-                    "unknown-unclaimed-entry",
-                    f"unclaimed feature tag {entry!r} is carried by no member case of {selected!r}",
-                )
-            )
+    if feature_tags:
+        carried = _member_case_tags(capabilities, cases)
+        problems.extend(
+            f"unclaimed feature tag {entry!r} is carried by no member case of {manifest.slice!r}"
+            for entry in feature_tags
+            if entry not in carried
+        )
+    if problems:
+        issues.extend(Diagnostic("unknown-unclaimed-entry", problem) for problem in problems)
+        return None
+    case_tags = capabilities.get("caseTags", {})
+    return {
+        **capabilities,
+        "modules": [module for module in modules if module not in manifest.unclaimed],
+        "caseTags": {**case_tags, "exclude": [*case_tags.get("exclude", []), *feature_tags]},
+    }
+
+
+def _corpus_documents(compatibility_root: Path) -> Iterator[dict[str, Any]]:
+    for _path, document in load_cases(compatibility_root):
+        yield document
 
 
 def validate_language_spec(
@@ -521,14 +547,11 @@ def validate_language_spec(
         return issues, None, None
     selected = manifest.slice
     capabilities = canonical_capabilities(
-        selected, slices_markdown, adapter_schema, registry, issues
+        selected, canonical_claims(slices_markdown, adapter_schema, registry), issues
     )
     if capabilities is None:
         return issues, selected, None
-    if manifest.unclaimed:
-        _check_unclaimed_membership(
-            manifest.unclaimed, selected, capabilities, compatibility_root, issues
-        )
+    effective_capabilities(manifest, capabilities, _corpus_documents(compatibility_root), issues)
     lifecycle = _lifecycle(capabilities)
     if lifecycle is None:
         issues.append(

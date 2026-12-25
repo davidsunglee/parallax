@@ -49,6 +49,18 @@ def test_heading_anchors_are_the_fragments_a_rendered_heading_is_linked_by() -> 
 # still in the fence
 ~~~~
 ## After the fence
+<!--
+## Notes
+```
+## Commented out
+-->
+<!-- ## Also commented out -->
+~~~html
+<!--
+~~~
+## _Transactions_ <!-- a remark -->
+## The __whole__ `m_x` and `_y_` of snake_case
+### [Joins][rule]
 """
     assert heading_anchors(markdown) == {
         "7-source-enforcement-topology",
@@ -57,6 +69,9 @@ def test_heading_anchors_are_the_fragments_a_rendered_heading_is_linked_by() -> 
         "notes",
         "notes-1",
         "after-the-fence",
+        "transactions",
+        "the-whole-m_x-and-_y_-of-snake_case",
+        "joins",
     }
 
 

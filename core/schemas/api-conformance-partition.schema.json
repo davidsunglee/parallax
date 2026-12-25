@@ -4,7 +4,7 @@
   "title": "Parallax API conformance partition (m-api-conformance)",
   "description": "Where one binding's API Conformance Suite places each claimed compatibility case in each form, keyed by case ID. m-api-conformance owns what each placement means. Whether the keys are exactly the binding's claimed cases, and whether an `unreachable` reason names a difference the binding records, are decided against that binding rather than here.",
   "type": "object",
-  "propertyNames": { "pattern": "^m-[a-z0-9]+(-[a-z0-9]+)*-[0-9]{3}$" },
+  "propertyNames": { "type": "string", "pattern": "^m-[a-z0-9]+(-[a-z0-9]+)*-[0-9]{3}$" },
   "additionalProperties": {
     "type": "object",
     "additionalProperties": false,

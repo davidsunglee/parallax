@@ -52,8 +52,9 @@ cases has a placement, and neither `already-covered` nor `unreachable` may
 stand for missing work.
 
 **The whole case is the unit of proof.** An `exercised` pair MUST perform every
-step in the authored order through that form's public API and grade the entire
-oracle, less only a witness role the binding records as inapplicable
+step in the authored order through that form's public API and grade everything
+[Required properties](#required-properties) has the suite assert of the case,
+less only a witness role the binding records as inapplicable
 ([`m-edit`](m-edit.md#language-neutral-witness-roles)). One step with no public
 call makes the whole case `unreachable` in that form. A partial run earns no
 credit, even where a later step could run independently.

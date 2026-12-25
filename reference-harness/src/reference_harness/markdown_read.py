@@ -40,7 +40,16 @@ _ANCHORED_HEADING_RE = re.compile(r" {0,3}#{1,6}[ \t]+(?P<text>.+?)(?:[ \t]+#+)?
 
 _FENCE_LINE_RE = re.compile(r" {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)")
 
-_INLINE_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_COMMENT_BLOCK_RE = re.compile(r" {0,3}<!--")
+
+# Markup a heading's anchor leaves out. Each alternation takes a code span first,
+# because what looks like markup inside one is text.
+_LINK_OR_COMMENT_RE = re.compile(
+    r"(?P<code>`[^`]+`)|<!--.*?-->|\[(?P<text>[^\]]*)\](?:\([^)]*\)|\[[^\]]*\])"
+)
+_UNDERSCORE_EMPHASIS_RE = re.compile(
+    r"(?P<code>`[^`]+`)|(?<!\w)(?P<mark>_{1,3})(?=\S)(?P<text>.+?)(?<=\S)(?P=mark)(?!\w)"
+)
 
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
 
@@ -76,9 +85,14 @@ def heading_section(markdown: str, heading_contains: str) -> str | None:
     return None
 
 
-def _unfenced_lines(markdown: str) -> Iterator[str]:
+def _rendered_lines(markdown: str) -> Iterator[str]:
+    """The lines outside every fenced block and every comment that opens a line."""
     opening = ""
+    commented = False
     for line in markdown.splitlines():
+        if commented or (not opening and _COMMENT_BLOCK_RE.match(line)):
+            commented = "-->" not in line
+            continue
         fence = _FENCE_LINE_RE.fullmatch(line)
         if not opening:
             if fence is None:
@@ -90,17 +104,19 @@ def _unfenced_lines(markdown: str) -> Iterator[str]:
 
 
 def heading_anchors(markdown: str) -> frozenset[str]:
-    """The fragment GitHub links each heading outside a fenced block by.
+    """The fragment GitHub links each rendered heading by.
 
     A repeated heading's later fragments carry its count, as ``notes-1``.
     """
     anchors: set[str] = set()
-    for line in _unfenced_lines(markdown):
+    for line in _rendered_lines(markdown):
         heading = _ANCHORED_HEADING_RE.fullmatch(line)
         if heading is None:
             continue
-        text = _INLINE_LINK_RE.sub(r"\1", heading["text"]).lower()
-        base = anchor = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+        text = heading["text"]
+        for markup in (_LINK_OR_COMMENT_RE, _UNDERSCORE_EMPHASIS_RE):
+            text = markup.sub(r"\g<code>\g<text>", text)
+        base = anchor = re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
         repeats = 0
         while anchor in anchors:
             repeats += 1

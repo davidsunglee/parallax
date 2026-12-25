@@ -124,6 +124,19 @@ def test_an_unclaimed_module_or_feature_leaves_the_partition(
         assert f"[stale-case] {case_id} is outside the effective claim" in captured.err
 
 
+@pytest.mark.parametrize("entry", [_SLICE, "m-db-port", "no-such-tag"])
+def test_an_unclaimed_entry_outside_the_canonical_claim_narrows_nothing(
+    entry: str, repository: Repository, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repository.binding("example", {}, unclaimed=[entry])
+
+    assert repository.check() == 1
+    captured = capsys.readouterr()
+    assert "[unknown-unclaimed-entry]" in captured.err
+    assert repr(entry) in captured.err
+    assert "example places" not in captured.out
+
+
 @pytest.mark.parametrize(
     ("stem", "case", "tags"),
     [
@@ -249,17 +262,26 @@ def test_an_invalid_placement_is_located(
             "m-core-001: {typed: exercised, typed: already-covered, wire: exercised}\n",
             "duplicate key 'typed'",
         ),
+        (
+            "m-core-001: {typed: exercised, wire: exercised}\n"
+            "1: {typed: exercised, wire: exercised}\n",
+            "at <root>: 1 is not of type 'string'",
+        ),
+        ("m-core-001: {typed: !!bool exercised, wire: exercised}", "cannot parse the partition"),
+        ("m-core-001: {typed: !!timestamp x, wire: exercised}", "cannot parse the partition"),
     ],
 )
 def test_a_malformed_partition_file_is_refused(
     text: str, message: str, repository: Repository, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repository.binding("example", text)
+    repository.binding("later", _partition(*_CLAIMED))
 
     assert repository.check() == 1
-    error = capsys.readouterr().err
-    assert "[invalid-partition]" in error
-    assert message in error
+    captured = capsys.readouterr()
+    assert "[invalid-partition]" in captured.err
+    assert message in captured.err
+    assert "later places 5 claimed case(s)" in captured.out
 
 
 def test_an_unreachable_reason_names_a_recorded_difference(

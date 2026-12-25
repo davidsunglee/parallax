@@ -126,7 +126,14 @@ class _UniqueKeyLoader(_CoreSchemaLoader):
 
 def load_unique_yaml(text: str) -> Any:
     """Parse one YAML document under the core schema, refusing a repeated key."""
-    return yaml.load(text, Loader=_UniqueKeyLoader)
+    try:
+        return yaml.load(text, Loader=_UniqueKeyLoader)
+    except (AttributeError, KeyError) as exc:
+        # PyYAML's bool and timestamp constructors assume text their own resolver
+        # matched, which an explicit tag does not guarantee.
+        raise yaml.constructor.ConstructorError(
+            None, None, "an explicit tag does not fit its scalar"
+        ) from exc
 
 
 def load_corpus_yaml(text: str) -> Any:

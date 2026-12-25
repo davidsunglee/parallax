@@ -203,6 +203,8 @@ def test_a_feature_tag_the_canonical_claim_excludes_cannot_be_unclaimed(
         ("execution.md#", "names no section"),
         ("missing.md#transactions", "names no page of the binding"),
         ("../outside.md#transactions", "names no page of the binding"),
+        ("{binding}/execution.md#transactions", "names no page of the binding"),
+        ("limits.yaml#transactions", "names no page of the binding"),
     ],
 )
 def test_a_recorded_difference_links_to_a_section_of_the_binding(
@@ -213,7 +215,9 @@ def test_a_recorded_difference_links_to_a_section_of_the_binding(
     page = "# Execution\n\n## Transactions\n\n```sh\n# A comment in an example\n```\n"
     (binding / "execution.md").write_text(page)
     (binding / "detail" / "joins.md").write_text("## Passing a context\n")
+    (binding / "limits.yaml").write_text("# Transactions\n")
     (tmp_path / "outside.md").write_text(page)
+    link = link.format(binding=binding)
     manifest = json.dumps({"slice": "slice-snapshot-1", "differences": {"joins": link}})
     spec_path = _spec_with_manifest(binding, manifest)
 
