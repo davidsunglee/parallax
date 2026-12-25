@@ -61,9 +61,10 @@ impl<R: Representation> sealed::EditSource<R> for Inserted<R> {
 
 impl<R: Representation> EditSource<R> for Inserted<R> {}
 
-/// The value an edit derives from an object: it dereferences to the
-/// object's struct or Wire row with every field the edit assigns replaced,
-/// and `amend` and `replace` take it. The object itself is never changed.
+/// The value an edit derives from an object, which [`value`](Self::value)
+/// answers as the object's struct or Wire row with every field the edit
+/// assigns replaced, and which `amend` and `replace` take. The object itself
+/// is never changed.
 ///
 /// `O` is the object edited, a [`Node`] or an [`Inserted`] object, which
 /// [`source`](Self::source) answers and which keeps its snapshot alive. What
@@ -71,13 +72,14 @@ impl<R: Representation> EditSource<R> for Inserted<R> {}
 /// loaded, its version and its milestone.
 ///
 /// An edit whose write would be refused for what it assigns, such as a Wire
-/// edit naming a field its entity does not declare, derives no value: it
-/// reads as its source, and [`check`](Self::check) answers the refusal.
+/// edit naming a field its entity does not declare, derives no value:
+/// `value` and [`to_wire`](Self::to_wire) answer the refusal, and so does its
+/// write, whether or not the edit was read.
 pub struct Edited<R: Representation, O = Node<R>> {
     source: O,
     drafts: Drafts<R::Draft>,
-    /// What the drafts assign, judged when the value is first asked for or
-    /// checked, which an amendment then writes.
+    /// What the drafts assign, judged when the edit is first read, which an
+    /// amendment then writes.
     assignments: OnceLock<Result<Assignments, Error>>,
     /// The object read as its struct or row, derived when it first is.
     value: OnceLock<Result<Node<R>, Error>>,
@@ -106,21 +108,26 @@ impl<R: Representation, O: EditSource<R>> Edited<R, O> {
         Self::new(self.source.clone(), self.drafts.clone().then(assign))
     }
 
-    /// Whether every assignment is one the edited object's entity admits.
+    /// The object's struct or Wire row with every assignment applied.
     ///
     /// # Errors
     ///
-    /// The refusal a write of the edit answers for what it assigns.
-    pub fn check(&self) -> Result<(), Error> {
-        self.assignments().as_ref().map(drop).map_err(Clone::clone)
+    /// The refusal an amendment of the edit answers for what it assigns.
+    pub fn value(&self) -> Result<&R::Row, Error> {
+        self.derived()
+            .as_ref()
+            .map(Deref::deref)
+            .map_err(Clone::clone)
     }
 
     /// The value's canonical Wire value, without the relationships the read
     /// of its source loaded.
-    #[must_use]
-    pub fn to_wire(&self) -> WireObject {
-        let row = self.row().unwrap_or_else(|_| self.source_node().wire_row());
-        self.source_node().row_to_wire(row)
+    ///
+    /// # Errors
+    ///
+    /// As [`value`](Self::value).
+    pub fn to_wire(&self) -> Result<WireObject, Error> {
+        self.row().map(|row| self.source_node().row_to_wire(row))
     }
 
     fn source_node(&self) -> &Node<R> {
@@ -144,20 +151,6 @@ impl<R: Representation, O: EditSource<R>> Edited<R, O> {
         self.value
             .get_or_init(|| self.row().and_then(|row| self.source_node().holding(row)))
     }
-
-    fn value(&self) -> &Node<R> {
-        self.derived()
-            .as_ref()
-            .unwrap_or_else(|_| self.source_node())
-    }
-}
-
-impl<R: Representation, O: EditSource<R>> Deref for Edited<R, O> {
-    type Target = R::Row;
-
-    fn deref(&self) -> &R::Row {
-        self.value()
-    }
 }
 
 impl<R: Representation, O: Clone> Clone for Edited<R, O> {
@@ -171,8 +164,8 @@ impl<R: Representation, O: Clone> Clone for Edited<R, O> {
     }
 }
 
-/// Prints the value as its [`Node`] would print, or the refusal of an edit
-/// that derives none.
+/// Prints what [`Edited::value`] answers: the value as its [`Node`] prints, or
+/// the refusal of an edit that derives none.
 impl<R: Representation, O: EditSource<R>> fmt::Debug for Edited<R, O> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

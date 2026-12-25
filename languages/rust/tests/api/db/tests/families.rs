@@ -1012,17 +1012,16 @@ async fn a_typed_write_carrying_a_field_spelled_as_family_metadata_is_refused_as
         );
         let tom = tx.find(Cat::all()).one().await?;
         let edited = tom.edit(|c| c.tag.set(Some("indoor".to_owned())));
-        assert_eq!(failure(edited.check()), metadata);
-        assert_eq!(edited.tag, None);
+        assert_eq!(failure(edited.value()), metadata);
         assert_eq!(failure(tx.amend(edited).await), metadata);
         let row = tx.find(Wire::query("Cat")).one().await?;
         let edited = row.edit(|row| row.set("tag", "indoor"));
-        assert_eq!(failure(edited.check()), metadata);
+        assert_eq!(failure(edited.value()), metadata);
         assert_eq!(failure(tx.amend(edited).await), metadata);
         let car = tx.find(Wire::query("Car")).one().await?;
         let edited = car.edit(|row| row.set("axles", 2_i32));
         let sibling = (ErrorKind::Usage, "subtype-write-sibling-attribute");
-        assert_eq!(failure(edited.check()), sibling);
+        assert_eq!(failure(edited.value()), sibling);
         assert_eq!(failure(tx.amend(edited).await), sibling);
         Ok::<_, AppError>(())
     })

@@ -576,7 +576,7 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
 pub struct Edit<R: Representation, S = Ready> {
     license: WriteLicense<R>,
     drafts: Drafts<R::Draft>,
-    /// What the drafts assign, where reading an [`Edited`] value judged it.
+    /// What the drafts assign, where reading an [`Edited`] judged it.
     assignments: Option<Result<Assignments, Error>>,
     state: PhantomData<fn() -> S>,
 }

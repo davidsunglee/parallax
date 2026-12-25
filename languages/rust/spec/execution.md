@@ -359,22 +359,22 @@ are assigned with `.set`, which records which fields were assigned, and the
 source is never changed.
 
 An edit of a node answers an `Edited<T>`, and one of an inserted object an
-`Edited<T, Inserted<T>>`: the
-[derived value](../../../core/spec/m-edit.md#the-edit-operation), and the
-input of `amend` and `replace`.
+`Edited<T, Inserted<T>>`. Its `value()` and `to_wire()` produce the
+[derived value](../../../core/spec/m-edit.md#the-edit-operation), and `amend`
+and `replace` take it.
 
 ```rust
 let edited = order.edit(|o| o.status.set("approved"));
-assert_eq!(edited.status, "approved");
+assert_eq!(edited.value()?.status, "approved");
 edited.source().customer()?;   // the view the order's read loaded
 let edited = edited.edit(|o| o.note.set(None)); // assigns both fields
 tx.amend(edited).await?;
 ```
 
-- It dereferences to the struct with every assignment applied, and
-  `to_wire()` gives its Wire value without relationships. A further `edit`
-  keeps every field assigned before it, one assigned the value it held among
-  them, and the last value of a field assigned twice.
+- `value()` answers the struct with every assignment applied, and
+  `to_wire()` its Wire value without relationships. A further `edit` keeps
+  every field assigned before it, one assigned the value it held among them,
+  and the last value of a field assigned twice.
 - `source()` answers the node or inserted object the first edit was made of,
   which carries what no edit assigns: the loaded relationships, the version
   and the milestone. An edit of a join field leaves the relationship its
@@ -383,10 +383,10 @@ tx.amend(edited).await?;
 - Its value is derived when it is first read, so an edit only written copies
   no row. It keeps its source's snapshot alive until it is dropped or
   written.
-- An edit `amend` would refuse for what it assigns derives no value. It reads
-  as its source, whole, and `check()` answers the refusal: read an edit whose
-  assignments come from outside the program after `check()?`. Reading or
-  checking an edit changes nothing about when or how its write is refused.
+- `edit` itself never fails. An edit `amend` would refuse for what it assigns
+  derives no value: `value()` and `to_wire()` answer the refusal, and `Debug`
+  prints it. Reading an edit changes nothing about when or how its write is
+  refused.
 - A [stated target](#stated-targets)'s edit has no object to derive from. It
   answers an `Edit<T, S>`, which `amend` and `replace` take and nothing reads.
   `S` is whether the write still needs its [`valid_from`](#valid-time).

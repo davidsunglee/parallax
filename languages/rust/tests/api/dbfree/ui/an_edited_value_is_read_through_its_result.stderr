@@ -1,0 +1,5 @@
+error[E0609]: no field `amount` on type `Edited<Wallet>`
+  --> ui/an_edited_value_is_read_through_its_result.rs:14:12
+   |
+14 |     edited.amount
+   |            ^^^^^^ unknown field

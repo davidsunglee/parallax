@@ -154,12 +154,12 @@ async fn a_typed_edit_derives_a_value_and_leaves_its_source() {
             street: None,
         }));
     });
-    assert_eq!((edited.id, edited.customer_id), (10, 2));
-    assert_eq!((&*edited.status, &edited.note), ("open", &None));
-    assert_eq!(edited.weight, Some(2.5));
-    let shipped_to = edited.shipped_to.as_ref().unwrap();
+    let value: &Order = edited.value().unwrap();
+    assert_eq!((value.id, value.customer_id), (10, 2));
+    assert_eq!((&*value.status, &value.note), ("open", &None));
+    assert_eq!(value.weight, Some(2.5));
+    let shipped_to = value.shipped_to.as_ref().unwrap();
     assert_eq!((&*shipped_to.city, &shipped_to.street), ("Bergen", &None));
-    assert!(edited.check().is_ok());
 
     assert_eq!(
         (order.customer_id, order.note.as_deref()),
@@ -170,12 +170,12 @@ async fn a_typed_edit_derives_a_value_and_leaves_its_source() {
     assert_eq!(source.version().to_string(), "1");
     assert_eq!(source.customer().unwrap().unwrap().name, "Ada");
 
-    let wire = edited.to_wire();
+    let wire = edited.to_wire().unwrap();
     assert!(
         wire.field("customer").is_none(),
         "the source keeps its views"
     );
-    let without_views = order.edit(|_| {}).to_wire();
+    let without_views = order.edit(|_| {}).to_wire().unwrap();
     assert_eq!(
         changed(&json_of(&without_views), &json_of(&wire)),
         json!({
@@ -200,15 +200,14 @@ async fn a_wire_edit_derives_a_value_and_leaves_its_source() {
         row.set("customerId", 2_i64);
         row.set("shippedTo", Wire::value_object().set("city", "Bergen"));
     });
-    let row: &EntityRow = &edited;
+    let row: &EntityRow = edited.value().unwrap();
     assert_eq!(row.values().count(), order.values().count());
-    assert_eq!(edited.to_wire().get("customerId"), Some(&Value::Int64(2)));
-    assert_eq!(edited.to_wire().get("version"), Some(&Value::Int32(1)));
+    let wire = edited.to_wire().unwrap();
+    assert_eq!(wire.get("customerId"), Some(&Value::Int64(2)));
+    assert_eq!(wire.get("version"), Some(&Value::Int32(1)));
+    let without_views = order.edit(|_| {}).to_wire().unwrap();
     assert_eq!(
-        changed(
-            &json_of(&order.edit(|_| {}).to_wire()),
-            &json_of(&edited.to_wire())
-        ),
+        changed(&json_of(&without_views), &json_of(&wire)),
         json!({"customerId": 2, "shippedTo": {"city": "Bergen"}})
     );
     assert_eq!(order.to_wire().get("customerId"), Some(&Value::Int64(1)));
@@ -226,7 +225,7 @@ async fn an_edited_value_outlives_the_nodes_it_was_derived_from() {
             .unwrap();
         orders.first().unwrap().edit(|o| o.status.set("shipped"))
     };
-    assert_eq!(edited.status, "shipped");
+    assert_eq!(edited.value().unwrap().status, "shipped");
     assert_eq!(edited.source().status, "open");
     assert_eq!(edited.source().customer().unwrap().unwrap().id, 1);
 }
@@ -243,12 +242,14 @@ async fn a_further_edit_keeps_what_was_assigned_and_the_last_value_of_each_field
         o.status.set("shipped");
         o.note.set(None);
     });
+    let value = first.value().unwrap();
     assert_eq!(
-        (&*first.status, first.note.as_deref()),
+        (&*value.status, value.note.as_deref()),
         ("packed", Some("gift"))
     );
-    assert_eq!((&*second.status, second.weight), ("shipped", Some(3.0)));
-    assert_eq!(second.note, None);
+    let value = second.value().unwrap();
+    assert_eq!((&*value.status, value.weight), ("shipped", Some(3.0)));
+    assert_eq!(value.note, None);
     assert_eq!(second.source().status, "open");
 
     let row = db.find(Wire::query("Order")).one().await.unwrap();
@@ -258,8 +259,9 @@ async fn a_further_edit_keeps_what_was_assigned_and_the_last_value_of_each_field
             row.set("weight", 3.0);
         })
         .edit(|row| row.set("status", "shipped"));
-    assert_eq!(second.to_wire().get("status").unwrap(), &"shipped".into());
-    assert_eq!(second.to_wire().get("weight"), Some(&Value::Float64(3.0)));
+    let wire = second.to_wire().unwrap();
+    assert_eq!(wire.get("status").unwrap(), &"shipped".into());
+    assert_eq!(wire.get("weight"), Some(&Value::Float64(3.0)));
 }
 
 /// A closure is handed the draft it fills, which it may overwrite whole.
@@ -272,7 +274,8 @@ async fn a_draft_a_further_edit_overwrites_takes_back_no_earlier_assignment() {
             *o = OrderDraft::default();
             o.note.set(None);
         });
-        assert_eq!((&*edited.status, &edited.note), ("packed", &None));
+        let value = edited.value()?;
+        assert_eq!((&*value.status, &value.note), ("packed", &None));
         tx.amend(edited).await?;
 
         let row = tx.find(Wire::query("Order")).one().await?;
@@ -280,7 +283,7 @@ async fn a_draft_a_further_edit_overwrites_takes_back_no_earlier_assignment() {
             *row = WireDraft::default();
             row.set("customerId", 2_i64);
         });
-        assert_eq!(edited.to_wire().get("weight"), Some(&Value::Float64(3.0)));
+        assert_eq!(edited.to_wire()?.get("weight"), Some(&Value::Float64(3.0)));
         tx.amend(edited).await?;
 
         let car = tx.find(Car::all()).one().await?;
@@ -288,7 +291,8 @@ async fn a_draft_a_further_edit_overwrites_takes_back_no_earlier_assignment() {
             c.vehicle = VehicleDraft::default();
             c.doors.set(4);
         });
-        assert_eq!((&*edited.name, edited.doors), ("roadster", Some(4)));
+        let value = edited.value()?;
+        assert_eq!((&*value.name, value.doors), ("roadster", Some(4)));
         tx.amend(edited).await?;
         Ok::<_, AppError>(())
     })
@@ -310,7 +314,7 @@ async fn an_edited_value_is_projected_without_building_its_struct() {
     let projection = measure(|| drop(projected.to_wire()));
     let read = order.edit(|o| o.status.set("packed"));
     let reading = measure(|| {
-        assert_eq!(read.status, "packed");
+        assert_eq!(read.value().unwrap().status, "packed");
         drop(read.to_wire());
     });
     assert!(
@@ -335,7 +339,8 @@ async fn a_node_read_beside_an_invalid_root_derives_an_edited_value() {
         .find(|customer| customer.id == 1)
         .unwrap();
     let edited = ada.edit(|c| c.name.set("Ada Lovelace"));
-    assert_eq!((edited.id, &*edited.name), (1, "Ada Lovelace"));
+    let value = edited.value().unwrap();
+    assert_eq!((value.id, &*value.name), (1, "Ada Lovelace"));
     assert_eq!(edited.source().name, "Ada");
 }
 
@@ -382,7 +387,7 @@ async fn an_amendment_writes_exactly_what_the_value_was_assigned() {
             .edit(|o| o.status.set("packed"))
             .edit(|o| o.status.set("shipped"))
             .edit(|o| o.note.set(None));
-        assert_eq!(edited.status, "shipped");
+        assert_eq!(edited.value()?.status, "shipped");
         tx.amend(edited.clone()).await?;
         assert_eq!(edited.source().status, "open");
         Ok::<_, AppError>(())
@@ -409,12 +414,12 @@ async fn a_change_free_edit_is_a_value_of_its_own_that_writes_nothing() {
     db.transact(async |tx| {
         let order = tx.find(Order::all()).one().await?;
         let edited = order.edit(|_| {});
-        assert_eq!(json_of(&edited.to_wire()), json_of(&order.to_wire()));
-        assert!(!std::ptr::eq(&raw const *edited, &raw const *order));
+        assert_eq!(json_of(&edited.to_wire()?), json_of(&order.to_wire()));
+        assert!(!std::ptr::eq(edited.value()?, &raw const *order));
         tx.amend(edited).await?;
         let row = tx.find(Wire::query("Order")).one().await?;
         let edited = row.edit(|_| {});
-        assert_eq!(*edited, *row);
+        assert_eq!(edited.value()?, &*row);
         tx.amend(edited).await?;
         Ok::<_, AppError>(())
     })
@@ -435,9 +440,9 @@ async fn an_edit_only_written_derives_no_value() {
         });
         assert_eq!(unread.count_total, 0);
         let edited = order.edit(|_| {});
-        let first = measure(|| assert_eq!(edited.status, "open"));
+        let first = measure(|| assert_eq!(edited.value().unwrap().status, "open"));
         assert_ne!(first.count_total, 0);
-        let again = measure(|| assert_eq!(edited.status, "open"));
+        let again = measure(|| assert_eq!(edited.value().unwrap().status, "open"));
         assert_eq!(again.count_total, 0);
         Ok::<_, AppError>(())
     })
@@ -451,8 +456,8 @@ async fn an_edit_of_an_abstract_position_keeps_the_concrete_row() {
     db.transact(async |tx| {
         let vehicle = tx.find(Vehicle::all()).one().await?;
         let edited: Edited<Vehicle> = vehicle.edit(|v| v.name.set("roadster"));
-        assert_eq!(edited.name, "roadster");
-        assert_eq!(edited.to_wire().get("doors"), Some(&Value::Int32(2)));
+        assert_eq!(edited.value()?.name, "roadster");
+        assert_eq!(edited.to_wire()?.get("doors"), Some(&Value::Int32(2)));
         assert_eq!(edited.source().name, "coupe");
         tx.amend(edited).await?;
         Ok::<_, AppError>(())
@@ -483,11 +488,12 @@ async fn an_edit_of_an_inserted_versioned_object_reads_and_writes() {
         let edited = inserted
             .edit(|o| o.status.set("packed"))
             .edit(|o| o.note.set("fragile"));
-        assert_eq!((edited.id, &*edited.status), (11, "packed"));
-        assert_eq!(edited.note.as_deref(), Some("fragile"));
+        let value = edited.value()?;
+        assert_eq!((value.id, &*value.status), (11, "packed"));
+        assert_eq!(value.note.as_deref(), Some("fragile"));
         assert_eq!(edited.source().status, "open");
         assert_eq!(
-            edited.to_wire().get("version"),
+            edited.to_wire()?.get("version"),
             edited.source().to_wire().get("version")
         );
         tx.amend(edited).await?;
@@ -503,7 +509,7 @@ async fn an_edit_of_an_inserted_versioned_object_reads_and_writes() {
             )
             .await?;
         let edited = inserted.edit(|row| row.set("status", "packed"));
-        assert_eq!(edited.to_wire().get("status").unwrap(), &"packed".into());
+        assert_eq!(edited.to_wire()?.get("status").unwrap(), &"packed".into());
         assert_eq!(inserted.to_wire().get("status").unwrap(), &"open".into());
         tx.replace(edited.edit(|row| row.set("customerId", 1_i64)))
             .await?;
@@ -527,9 +533,9 @@ async fn an_edit_of_an_inserted_temporal_object_states_no_milestone() {
             .valid_from(january())
             .await?;
         let edited = inserted.edit(|p| p.amount.set(2));
-        assert_eq!((edited.amount, edited.source().amount), (2, 1));
+        assert_eq!((edited.value()?.amount, edited.source().amount), (2, 1));
         assert_eq!(
-            json_of(&edited.to_wire()),
+            json_of(&edited.to_wire()?),
             json!({"id": 8, "amount": 2, "validStart": null, "validEnd": null,
                    "txStart": null, "txEnd": null})
         );
@@ -541,8 +547,8 @@ async fn an_edit_of_an_inserted_temporal_object_states_no_milestone() {
             .valid_from(january())
             .await?;
         let edited = inserted.edit(|row| row.set("amount", 2_i64));
-        assert!(EntityRow::intervals(&edited).is_none());
-        assert_eq!(edited.to_wire().get("amount"), Some(&Value::Int64(2)));
+        assert!(edited.value()?.intervals().is_none());
+        assert_eq!(edited.to_wire()?.get("amount"), Some(&Value::Int64(2)));
         tx.amend(edited).await?;
         Ok::<_, AppError>(())
     })
@@ -561,18 +567,18 @@ async fn an_edit_of_a_read_milestone_keeps_its_bounds() {
         .await
         .unwrap();
     let edited = price.edit(|p| p.amount.set(10));
-    assert_eq!(edited.amount, 10);
+    assert_eq!(edited.value().unwrap().amount, 10);
     assert_eq!(edited.source().valid_start(), january());
     assert_eq!(edited.source().tx_end(), TemporalBound::Infinity);
     let bounds = |object: &WireObject| {
         let bound = |name| object.temporal_bound(name);
         ["validStart", "validEnd", "txStart", "txEnd"].map(|name| bound(name).unwrap())
     };
-    assert_eq!(bounds(&edited.to_wire()), bounds(&price.to_wire()));
+    assert_eq!(bounds(&edited.to_wire().unwrap()), bounds(&price.to_wire()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_edit_no_write_admits_reads_as_its_source_and_answers_the_refusal() {
+async fn an_edit_no_write_admits_answers_the_write_s_refusal_wherever_it_is_read() {
     let (database, db) = database().await;
     db.transact(async |tx| {
         let order = tx.find(Order::all()).one().await?;
@@ -580,21 +586,17 @@ async fn an_edit_no_write_admits_reads_as_its_source_and_answers_the_refusal() {
             o.status.set("packed");
             o.weight.set(f64::NAN);
         });
-        assert_eq!(
-            (&*unstorable.status, unstorable.weight),
-            ("open", Some(2.5))
-        );
-        assert_eq!(
-            unstorable.to_wire().get("weight"),
-            Some(&Value::Float64(2.5))
-        );
+        let unread = unstorable.clone();
         let expected = (USAGE, "field-value-unstorable");
-        assert_eq!(failure(unstorable.check()), expected);
+        assert_eq!(failure(unstorable.value()), expected);
+        assert_eq!(failure(unstorable.to_wire()), expected);
         assert!(format!("{unstorable:?}").contains(expected.1));
         let repaired = unstorable.edit(|o| o.weight.set(4.0));
-        assert!(repaired.check().is_ok());
-        assert_eq!((&*repaired.status, repaired.weight), ("packed", Some(4.0)));
-        assert_eq!(failure(tx.amend(unstorable).await), expected);
+        let value = repaired.value()?;
+        assert_eq!((&*value.status, value.weight), ("packed", Some(4.0)));
+        for edited in [unstorable, unread] {
+            assert_eq!(failure(tx.amend(edited).await), expected);
+        }
 
         let row = tx.find(Wire::query("Order")).one().await?;
         for (field, value, code) in [
@@ -609,10 +611,10 @@ async fn an_edit_no_write_admits_reads_as_its_source_and_answers_the_refusal() {
             ("status", Value::Int64(1), "neutral-literal-type-mismatch"),
         ] {
             let edited = row.edit(|row| row.set(field, value.clone()));
-            assert_eq!(*edited, *row, "{field}");
-            assert_eq!(failure(edited.check()), (USAGE, code), "{field}");
-            let unread = row.edit(|row| row.set(field, value.clone()));
-            for edited in [edited, unread] {
+            let [unread, projected] = [edited.clone(), edited.clone()];
+            assert_eq!(failure(edited.value()), (USAGE, code), "{field}");
+            assert_eq!(failure(projected.to_wire()), (USAGE, code), "{field}");
+            for edited in [edited, projected, unread] {
                 let amendment = tx.amend(edited);
                 assert_eq!(failure(amendment.await), (USAGE, code), "{field}");
             }

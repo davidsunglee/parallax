@@ -574,10 +574,10 @@ impl<R, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R, S>
 impl<R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Edit<R, S>
 pub struct parallax::Edited<R: parallax::Representation, O>
 impl<R: parallax::Representation, O: parallax::EditSource<R>> parallax::Edited<R, O>
-pub fn parallax::Edited<R, O>::check(&self) -> core::result::Result<(), parallax_core::error::Error>
 pub fn parallax::Edited<R, O>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> Self
 pub fn parallax::Edited<R, O>::source(&self) -> &O
-pub fn parallax::Edited<R, O>::to_wire(&self) -> parallax::WireObject
+pub fn parallax::Edited<R, O>::to_wire(&self) -> core::result::Result<parallax::WireObject, parallax_core::error::Error>
+pub fn parallax::Edited<R, O>::value(&self) -> core::result::Result<&<R as parallax::Representation>::Row, parallax_core::error::Error>
 impl<O: parallax::EditSource<parallax::Wire>> core::convert::From<parallax::Edited<parallax::Wire, O>> for parallax::Replacement<parallax::Wire>
 pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edited<parallax::Wire, O>) -> Self
 impl<R: parallax::Representation, O: core::clone::Clone> core::clone::Clone for parallax::Edited<R, O>
@@ -586,9 +586,6 @@ impl<R: parallax::Representation, O: parallax::EditSource<R>> core::convert::Fro
 pub fn parallax::Edit<R>::from(parallax::Edited<R, O>) -> Self
 impl<R: parallax::Representation, O: parallax::EditSource<R>> core::fmt::Debug for parallax::Edited<R, O>
 pub fn parallax::Edited<R, O>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<R: parallax::Representation, O: parallax::EditSource<R>> core::ops::deref::Deref for parallax::Edited<R, O>
-pub type parallax::Edited<R, O>::Target = <R as parallax::Representation>::Row
-pub fn parallax::Edited<R, O>::deref(&self) -> &<R as parallax::Representation>::Row
 impl<T: parallax::ConcreteEntity, O: parallax::EditSource<T>> core::convert::From<parallax::Edited<T, O>> for parallax::Replacement<T>
 pub fn parallax::Replacement<T>::from(parallax::Edited<T, O>) -> Self
 impl<R, O> core::marker::Forget for parallax::Edited<R, O>
