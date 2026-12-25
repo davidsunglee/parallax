@@ -1045,6 +1045,11 @@ def test_a_group_holds_one_transaction_instant(damaged_case: CaseLoader) -> None
             id="a-pointer-to-another-group",
         ),
         pytest.param(
+            lambda steps: steps[4]["write"][2].update(on="/scenario/04/write/0"),
+            "is not an earlier insert submission",
+            id="a-zero-padded-pointer",
+        ),
+        pytest.param(
             lambda steps: steps[4]["write"][0].update(expectError="write-evidence-already-claimed"),
             "a submission its verb refuses",
             id="a-pointer-to-a-refused-insert",

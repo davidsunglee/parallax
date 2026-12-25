@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 
-from reference_harness.case import load_model
-from reference_harness.inheritance import Family
-from reference_harness.schema_validate import _validate_edit_case
+from reference_harness.schema_validate import validate_tree
 from reference_harness.schemas import build_registry, load_schemas
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
-_SCHEMA_PATH = _REPO_ROOT / "core" / "schemas" / "compatibility-case.schema.json"
+_CORE = _REPO_ROOT / "core"
+_SCHEMA_PATH = _CORE / "schemas" / "compatibility-case.schema.json"
 _REGISTRY = build_registry(load_schemas(_SCHEMA_PATH.parents[1]))
 
 
@@ -83,33 +83,112 @@ def test_schema_rejects_edit_case_with_golden_sql() -> None:
     assert list(_case_validator().iter_errors(case))
 
 
-def test_model_aware_validation_rejects_an_unassignable_edit_member() -> None:
-    model = load_model(_COMPATIBILITY_ROOT, "models/note.yaml")
-    edit = _valid_edit_case()["when"]["edit"]
-    edit["set"] = {"missing": 1}
-    errors: list[str] = []
+def _tree_problems(tmp_path: Path, case: dict[str, Any]) -> list[str]:
+    """What validating the whole tree reports where *case* is its one case."""
+    core = tmp_path / "core"
+    shutil.copytree(_CORE, core, ignore=shutil.ignore_patterns("cases"))
+    cases = core / "compatibility" / "cases"
+    cases.mkdir()
+    (cases / "probe.yaml").write_text(yaml.safe_dump(case), encoding="utf-8")
+    return validate_tree(core / "compatibility")
 
-    _validate_edit_case(edit, model.entity_defs, Family(model.entity_defs), "probe", errors)
 
-    assert errors == [
-        "probe: `edit` set Note.tag.missing: names no assignable attribute or value object"
-    ]
+def _edit_case(model: str, source: dict[str, Any], assigned: dict[str, Any]) -> dict[str, Any]:
+    case = _valid_edit_case()
+    case["model"] = f"models/{model}.yaml"
+    case["when"]["edit"] = {"source": source, "set": assigned}
+    return case
+
+
+def _constructed(path: str) -> dict[str, Any]:
+    return {"origin": "constructed", "value": {"id": 1}, "path": f"parallax.compatibility.{path}"}
+
+
+def _document_read(*narrow: str, **path: str) -> dict[str, Any]:
+    query = {
+        "target": "parallax.compatibility.Document",
+        "predicate": {"true": {}},
+        "narrowTo": [f"parallax.compatibility.{name}" for name in narrow],
+    }
+    return {"origin": "read", "objectQuery": query, **path}
+
+
+_ANNOTATION = "parallax.compatibility.Memo.annotation"
 
 
 @pytest.mark.parametrize(
-    ("path", "problem"),
+    ("model", "source", "assigned"),
     [
-        ("parallax.compatibility.Note.id", "names a scalar field, not a Value Object occurrence"),
-        ("parallax.compatibility.Note", "names an Entity and no member of it"),
+        pytest.param("note", _constructed("Note.tag"), {"weight": 1}, id="occurrence"),
+        pytest.param("document", _document_read("Memo"), {"body": "b"}, id="narrowed-entity"),
+        pytest.param(
+            "document",
+            _document_read("Memo", path=_ANNOTATION),
+            {"author": "a"},
+            id="narrowed-occurrence",
+        ),
+        pytest.param(
+            "document", _document_read("FinancialDocument"), {"currency": "EUR"}, id="shared-member"
+        ),
     ],
 )
-def test_an_edit_path_names_a_value_object_occurrence(path: str, problem: str) -> None:
-    model = load_model(_COMPATIBILITY_ROOT, "models/note.yaml")
-    edit = _valid_edit_case()["when"]["edit"]
-    edit["source"]["path"] = path
-    errors: list[str] = []
+def test_an_edit_its_source_admits_is_valid(
+    tmp_path: Path, model: str, source: dict[str, Any], assigned: dict[str, Any]
+) -> None:
+    assert _tree_problems(tmp_path, _edit_case(model, source, assigned)) == []
 
-    _validate_edit_case(edit, model.entity_defs, Family(model.entity_defs), "probe", errors)
 
-    assert len(errors) == 1
-    assert problem in errors[0]
+@pytest.mark.parametrize(
+    ("model", "source", "assigned", "problem"),
+    [
+        pytest.param(
+            "note",
+            _constructed("Note.tag"),
+            {"missing": 1},
+            "`edit` set Note.tag.missing: names no assignable attribute or value object",
+            id="undeclared-member",
+        ),
+        pytest.param(
+            "note",
+            _constructed("Note.id"),
+            {"weight": 1},
+            "names a scalar field, not a Value Object occurrence",
+            id="scalar-path",
+        ),
+        pytest.param(
+            "note",
+            _constructed("Note"),
+            {"weight": 1},
+            "names an Entity and no member of it",
+            id="entity-path",
+        ),
+        pytest.param(
+            "customer",
+            _constructed("Location.customer.address"),
+            {"city": "Oslo"},
+            "names a to-one relationship, not a Value Object occurrence",
+            id="path-through-a-relationship",
+        ),
+        pytest.param(
+            "document",
+            _document_read("FinancialDocument"),
+            {"amountDue": "1.00"},
+            "the edited node is any of (Invoice, Receipt)",
+            id="member-of-one-alternative",
+        ),
+        pytest.param(
+            "document",
+            _document_read("FinancialDocument", path=_ANNOTATION),
+            {"author": "a"},
+            "is not narrowed within it",
+            id="occurrence-outside-the-result",
+        ),
+    ],
+)
+def test_an_edit_its_source_cannot_admit_is_refused(
+    tmp_path: Path, model: str, source: dict[str, Any], assigned: dict[str, Any], problem: str
+) -> None:
+    (reported,) = _tree_problems(tmp_path, _edit_case(model, source, assigned))
+
+    assert reported.startswith("case probe.yaml: ")
+    assert problem in reported

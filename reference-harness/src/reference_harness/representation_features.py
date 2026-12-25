@@ -9,6 +9,7 @@ or a binding, so two bindings that claim one case are asked for the same proof.
 from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -344,7 +345,7 @@ def _predicate_write(family: Family, entry: _Document) -> Iterator[str]:
     for item in entry.get("assignments", []):
         member = resolve_member(family, scope, item["attr"])
         yield from _assignment(family, member, call, item["value"])
-    row_scope = _entity_scope(family, target["entity"], bound=True)
+    row_scope = replace(scope, bound=True)
     for name, value in entry.get("row", {}).items():
         yield from _assignment(family, resolve_member(family, row_scope, name), call, value)
 
@@ -394,9 +395,7 @@ def _action(
             source = _action_source(step, index, positions)
             yield f"edit.source.{steps[step['on']].get('action', 'read')}"
             yield "edit.of.entity"
-            for name in source:
-                scope = _entity_scope(family, name, bound=True)
-                yield from _edit(family, scope, step.get("set", {}))
+            yield from _entity_edit(family, source, step.get("set", {}))
             return source
         case action:
             raise UnresolvedFeatureError(f"no feature is read from the action {action!r}")
@@ -435,16 +434,27 @@ def _action_source(step: _Document, index: int, positions: list[_Position]) -> _
 def _edit_case(family: Family, edit: _Document) -> Iterator[str]:
     source = edit["source"]
     yield f"edit.source.{source['origin']}"
-    if "objectQuery" in source:
-        yield from _query(family, source["objectQuery"], {})
-    entity = edit_root_name(source, list(family.defs.values()))
-    if entity is None:
+    root = edit_root_name(source, list(family.defs.values()))
+    if root is None:
         raise UnresolvedFeatureError("the edit's source names no one Entity")
-    scope: Scope = _entity_scope(family, entity, bound=True)
+    if "objectQuery" in source:
+        position = yield from _query(family, source["objectQuery"], {})
+    else:
+        position = _entity_scope(family, root, bound=False).position
+    assigned = edit.get("set", {})
     if "path" in source:
-        scope = ElementScope(edit_occurrence(family, entity, source["path"]))
-    yield f"edit.of.{'entity' if isinstance(scope, EntityScope) else 'value-object'}"
-    yield from _edit(family, scope, edit.get("set", {}))
+        occurrence = edit_occurrence(family, root, position, source["path"])
+        yield "edit.of.value-object"
+        yield from _edit(family, ElementScope(occurrence), assigned)
+    else:
+        yield "edit.of.entity"
+        yield from _entity_edit(family, position, assigned)
+
+
+def _entity_edit(family: Family, position: _Position, assigned: _Document) -> Iterator[str]:
+    """The features of an edit of an Entity that may be any concrete of *position*."""
+    for concrete in position:
+        yield from _edit(family, _entity_scope(family, concrete, bound=True), assigned)
 
 
 def _edit(family: Family, scope: Scope, assigned: _Document) -> Iterator[str]:

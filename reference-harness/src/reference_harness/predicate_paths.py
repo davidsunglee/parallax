@@ -161,7 +161,7 @@ def navigate(
     them, and is taken at its target's whole effective set."""
     followed: list[RelationshipTerminal] = []
     for hop in path.split("."):
-        reached: dict[str, None] = {}
+        targets: dict[str, None] = {}
         for concrete in position:
             scope = EntityScope(
                 concrete, tuple(family.effective_concrete_set(concrete)), bound=True
@@ -173,8 +173,12 @@ def navigate(
                     f"{path!r}: {hop!r} names {terminal.kind}, not a relationship",
                 )
             followed.append(terminal)
-            reached.update(dict.fromkeys(family.effective_concrete_set(terminal.target)))
-        position = tuple(reached)
+            targets[terminal.target] = None
+        position = tuple(
+            dict.fromkeys(
+                reached for target in targets for reached in family.effective_concrete_set(target)
+            )
+        )
     return tuple(followed), tuple(position)
 
 
@@ -319,7 +323,9 @@ def _walk_entity(
             return
         target, many = _relationship(family, declaring, member)
         yield RelationshipTerminal(target, many)
-        if many and not last:
+        if last:
+            return
+        if many:
             raise _crosses(path, name)
         key = target
         position = tuple(family.effective_concrete_set(target))

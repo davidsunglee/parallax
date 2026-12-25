@@ -752,7 +752,7 @@ def names_earlier_step(source: int, step_index: int) -> bool:
     return 0 <= source < step_index
 
 
-_SUBMISSION_POINTER: Final = re.compile(r"^/scenario/(\d+)/write/(\d+)$")
+_SUBMISSION_POINTER: Final = re.compile(r"/scenario/(0|[1-9][0-9]*)/write/(0|[1-9][0-9]*)")
 
 
 def named_submission(
@@ -760,7 +760,7 @@ def named_submission(
 ) -> Mapping[str, Any] | None:
     """The submission *pointer* names, where it is authored before submission
     *position* of step *index* and in the same `uow` group."""
-    match = _SUBMISSION_POINTER.match(pointer)
+    match = _SUBMISSION_POINTER.fullmatch(pointer)
     if match is None:
         return None
     named, entry = int(match[1]), int(match[2])

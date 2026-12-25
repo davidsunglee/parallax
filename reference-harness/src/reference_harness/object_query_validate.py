@@ -26,6 +26,7 @@ from .value_object_resolve import (
     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
     FIND_ROOT_VALUE_OBJECT,
     PATH_TARGET_KIND_MISMATCH,
+    PATH_UNKNOWN_MEMBER,
     SCALAR_COLLECTION_UNQUANTIFIED,
     SORT_KEY_DUPLICATE_ATTRIBUTE,
     RejectionError,
@@ -62,6 +63,12 @@ def include_hops(
                 if isinstance(terminal, ValueObjectTerminal)
                 else PATH_TARGET_KIND_MISMATCH,
                 f"include segment {segment['rel']!r} names {terminal.kind}, not a relationship",
+            )
+        if family.relationship_target(segment["rel"]) is None:
+            raise RejectionError(
+                PATH_UNKNOWN_MEMBER,
+                f"include segment {segment['rel']!r} names an inherited relationship, which "
+                "is spelled by the Entity that declares it",
             )
         scope = replace(related_scope(family, terminal), bound=False)
         if "narrowTo" in segment:

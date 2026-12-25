@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from reference_harness.case_identity_check import identified_cases, module_ids
 from reference_harness.representation_features import CaseFeatures, UnresolvedFeatureError
@@ -293,7 +294,7 @@ def test_an_include_carries_each_hop_and_what_it_leaves_published() -> None:
 
     guarded = {
         "appliesTo": [_named("Dog")],
-        "segments": [{"rel": _named("Dog.owner")}, {"rel": _named("Person.pets")}],
+        "segments": [{"rel": _named("Animal.owner")}, {"rel": _named("Person.pets")}],
     }
     assert _within(_read("animal", _query("Pet", includes=[guarded])), "query.include.") == {
         "query.include.appliesTo",
@@ -542,6 +543,7 @@ def test_a_submission_carries_the_source_it_names() -> None:
         pytest.param(1, {}, id="a-step-that-is-no-find"),
         pytest.param("/scenario/9/write/0", {}, id="a-submission-past-the-last"),
         pytest.param("/scenario/1/write/1", {}, id="itself"),
+        pytest.param("/scenario/01/write/0", {}, id="a-zero-padded-pointer"),
         pytest.param("/scenario/1/write/0", {"mutation": "amend"}, id="no-insert"),
         pytest.param(
             "/scenario/1/write/0", {"expectError": "write-evidence-already-claimed"}, id="refused"
@@ -566,8 +568,8 @@ def test_an_action_names_an_earlier_step(action: dict[str, Any]) -> None:
         _scenario("animal", {**action, "on": 1}, find)
 
 
-def _edit(**edit: Any) -> frozenset[str]:
-    return _features({"shape": "edit", "model": "models/note.yaml", "when": {"edit": edit}})
+def _edit(model: str = "note", **edit: Any) -> frozenset[str]:
+    return _features({"shape": "edit", "model": f"models/{model}.yaml", "when": {"edit": edit}})
 
 
 def test_an_edit_carries_its_source_position_and_assignments() -> None:
@@ -593,6 +595,30 @@ def test_an_edit_carries_its_source_position_and_assignments() -> None:
 def test_an_edit_path_that_names_no_value_object_is_a_failure(path: str) -> None:
     with pytest.raises(UnresolvedFeatureError, match=path):
         _edit(source={"origin": "read", "objectQuery": _query("Note"), "path": path})
+
+
+def test_an_edit_path_crosses_value_objects_alone() -> None:
+    source = {"origin": "constructed", "value": {"id": 1}}
+    point = {**source, "path": _named("Customer.address.geo.point")}
+
+    assert "edit.float64" in _edit("customer", source=point, set={"lat": 1.5})
+    with pytest.raises(UnresolvedFeatureError, match="to-one relationship"):
+        _edit("customer", source={**source, "path": _named("Location.customer.address")})
+
+
+def test_an_edit_is_read_where_its_query_leaves_off() -> None:
+    def edit(narrow: str, **edit: Any) -> frozenset[str]:
+        query = _query("Document", narrowTo=[_named(narrow)])
+        path = {"path": edit.pop("path")} if "path" in edit else {}
+        return _edit("document", source={"origin": "read", "objectQuery": query, **path}, **edit)
+
+    annotation = _named("Memo.annotation")
+    assert "edit.string" in edit("Memo", set={"body": "b"})
+    assert "edit.of.value-object" in edit("Memo", path=annotation)
+    with pytest.raises(UnresolvedFeatureError, match="body"):
+        edit("FinancialDocument", set={"body": "b"})
+    with pytest.raises(UnresolvedFeatureError, match=annotation):
+        edit("FinancialDocument", path=annotation)
 
 
 # --- what carries nothing, and what cannot be read --------------------------
@@ -697,14 +723,40 @@ def test_every_alternative_of_a_subtype_selection_resolves(query: dict[str, Any]
         _read("animal", query)
 
 
-def test_an_include_is_read_where_the_segment_before_it_leaves_off() -> None:
-    def path(*narrow: str) -> dict[str, Any]:
-        pets = {"rel": _named("Person.pets"), "narrowTo": [_named(name) for name in narrow]}
-        return {"segments": [pets, {"rel": _named("Dog.owner")}]}
+def test_an_include_is_read_where_the_segment_before_it_leaves_off(tmp_path: Path) -> None:
+    model = yaml.safe_load((_COMPATIBILITY / "models" / "animal.yaml").read_text())
+    entities = {entity["name"]: entity for entity in model["entities"]}
+    join = {"source": "id", "target": {"entity": _named("Dog"), "attribute": "ownerId"}}
+    entities["Person"]["relationships"].append(
+        {"name": "dogs", "cardinality": "one-to-many", "join": join}
+    )
+    entities["Dog"]["relationships"] = [{"name": "handler", "reverseOf": _named("Person.dogs")}]
+    (tmp_path / "model.yaml").write_text(yaml.safe_dump(model))
 
-    assert _read("animal", _query("Person", includes=[path("Dog")]))
-    with pytest.raises(UnresolvedFeatureError, match="Dog.owner"):
-        _read("animal", _query("Person", includes=[path("Dog", "Cat")]))
+    def read(*narrow: str) -> frozenset[str]:
+        pets = {"rel": _named("Person.pets"), "narrowTo": [_named(name) for name in narrow]}
+        path = {"segments": [pets, {"rel": _named("Dog.handler")}]}
+        case = {
+            "shape": "read",
+            "model": "model.yaml",
+            "when": {"objectQuery": _query("Person", includes=[path])},
+        }
+        return CaseFeatures(tmp_path, {"case": case}).of("case")
+
+    assert "query.include.to-one-relationship" in read("Dog")
+    with pytest.raises(UnresolvedFeatureError, match="Dog.handler"):
+        read("Dog", "Cat")
+
+
+def test_an_include_spells_an_inherited_relationship_by_its_declaring_entity() -> None:
+    def read(relationship: str) -> frozenset[str]:
+        segment = {"rel": _named(relationship), "narrowTo": [_named("Wolf")]}
+        query = _query("Fox", includes=[{"segments": [segment]}])
+        return _read("composed-beast-document-reader", query)
+
+    assert "query.include.narrowTo" in read("Beast.followers")
+    with pytest.raises(UnresolvedFeatureError, match="Fox.followers"):
+        read("Fox.followers")
 
 
 @pytest.mark.parametrize("content", [None, "entity: ["], ids=["missing", "malformed"])

@@ -30,7 +30,6 @@ from .formation import validate_formation
 from .formation_issues import MultipleIssues
 from .inheritance import (
     Family,
-    reference_entity,
     resolve_effective_definition,
     resolve_query_result,
 )
@@ -40,7 +39,7 @@ from .keyed_write_validate import (
     validate_keyed_write,
 )
 from .object_query_validate import validate_query_positions
-from .predicate_paths import EntityScope, ValueObjectTerminal, navigate, resolve_path
+from .predicate_paths import EntityScope, ValueObjectTerminal, navigate, walk_path
 from .predicate_write_validate import PredicateWriteValidationError, validate_predicate_write
 from .providers import DIALECT_CATALOG
 from .references import split_reference
@@ -658,10 +657,9 @@ def _validate_scenario_edit(
         if entity is None:
             return  # an undeclared position is the query validator's to report
         entities.append(entity)
-    judged = [(entity, _first_violation(entity, assignments)) for entity in entities]
-    if all(violation is None for _, violation in judged):
-        return
-    errors.append(f"{label}: `mutate` set {_edit_refusal(judged, assignments)}")
+    refusal = _edit_refusal(entities, assignments)
+    if refusal is not None:
+        errors.append(f"{label}: `mutate` set {refusal}")
 
 
 def _validate_edit_case(
@@ -681,30 +679,43 @@ def _validate_edit_case(
     if root_name is None:
         errors.append(f"{label}: edit source does not identify one declared Entity")
         return
-    target = _effective_entity(entity_defs, root_name)
-    if target is None:
+    if root_name not in family.defs:
         errors.append(f"{label}: edit source Entity {root_name!r} is not declared")
         return
+    query = source.get("objectQuery")
+    position = _query_position(query, family) if isinstance(query, dict) else None
+    if position is None:
+        position = tuple(family.effective_concrete_set(root_name))
     path = source.get("path")
     if isinstance(path, str):
         try:
-            occurrence = edit_occurrence(family, root_name, path)
+            occurrence = edit_occurrence(family, root_name, position, path)
         except RejectionError as exc:
             errors.append(f"{label}: edit source {exc}")
             return
-        target = Entity(
-            definition={
-                "name": ".".join((target.name, *split_reference(path)[1])),
-                "attributes": occurrence.get("attributes", []),
-                "valueObjects": occurrence.get("valueObjects", []),
-            }
-        )
+        owner, members = split_reference(path)
+        owner_name = family.defs[owner or root_name]["name"]
+        candidates = [
+            Entity(
+                definition={
+                    "name": ".".join((owner_name, *members)),
+                    "attributes": occurrence.get("attributes", []),
+                    "valueObjects": occurrence.get("valueObjects", []),
+                }
+            )
+        ]
+    else:
+        candidates = [
+            entity
+            for concrete in position
+            if (entity := _effective_entity(entity_defs, concrete)) is not None
+        ]
     assignments = edit.get("set")
     if not isinstance(assignments, dict) or not assignments:
         return
-    violation = _first_violation(target, assignments)
-    if violation is not None:
-        errors.append(f"{label}: `edit` set {violation}")
+    refusal = _edit_refusal(candidates, assignments)
+    if refusal is not None:
+        errors.append(f"{label}: `edit` set {refusal}")
 
 
 def edit_root_name(source: dict[str, Any], entity_defs: list[dict[str, Any]]) -> str | None:
@@ -724,21 +735,22 @@ def edit_root_name(source: dict[str, Any], entity_defs: list[dict[str, Any]]) ->
     return None
 
 
-def edit_occurrence(family: Family, root: str, path: str) -> dict[str, Any]:
-    """The Value Object occurrence an edit source's *path* targets under its *root*
-    Entity, or the rule its resolution violates."""
-    scope = EntityScope(
-        reference_entity(family, root, root),
-        tuple(family.effective_concrete_set(root)),
-        bound=False,
-    )
-    terminal = resolve_path(family, scope, path)
-    if not isinstance(terminal, ValueObjectTerminal):
-        raise RejectionError(
-            PATH_TARGET_KIND_MISMATCH,
-            f"path {path!r} names {terminal.kind}, not a Value Object occurrence",
-        )
-    return terminal.value_object
+def edit_occurrence(
+    family: Family, root: str, position: tuple[str, ...], path: str
+) -> dict[str, Any]:
+    """The Value Object occurrence an edit source's *path* reaches through occurrences
+    alone, where the source supplies a *root* standing at *position*, or the rule the
+    path violates."""
+    scope = EntityScope(family.defs.canonical_key(root), position, bound=False)
+    occurrences: list[dict[str, Any]] = []
+    for terminal in walk_path(family, scope, path):
+        if not isinstance(terminal, ValueObjectTerminal):
+            raise RejectionError(
+                PATH_TARGET_KIND_MISMATCH,
+                f"path {path!r} names {terminal.kind}, not a Value Object occurrence",
+            )
+        occurrences.append(terminal.value_object)
+    return occurrences[-1]
 
 
 def _first_violation(entity: Entity, assignments: dict[str, Any]) -> str | None:
@@ -754,8 +766,9 @@ def _first_violation(entity: Entity, assignments: dict[str, Any]) -> str | None:
     return None
 
 
-def _edit_refusal(judged: list[tuple[Entity, str | None]], assignments: dict[str, Any]) -> str:
-    """The refusal to report for a `set` some concrete of the edited position rejects.
+def _edit_refusal(candidates: list[Entity], assignments: dict[str, Any]) -> str | None:
+    """The refusal to report for a `set` some concrete of the edited position rejects,
+    or ``None`` where every one of *candidates* admits it.
 
     Two different things can be wrong, an author acts on them differently, and so
     they are not one message.
@@ -775,11 +788,14 @@ def _edit_refusal(judged: list[tuple[Entity, str | None]], assignments: dict[str
     theirs, which is true and says less than the verdict of a candidate the member
     is real on.
     """
+    judged = [(entity, _first_violation(entity, assignments)) for entity in candidates]
     refused = [(entity, violation) for entity, violation in judged if violation is not None]
-    if len(judged) == 1:
+    if not refused:
+        return None
+    if len(candidates) == 1:
         return refused[0][1]
-    answered = ", ".join(entity.name for entity, _ in judged)
-    if len(refused) < len(judged):
+    answered = ", ".join(entity.name for entity in candidates)
+    if len(refused) < len(candidates):
         return (
             f"{refused[0][1]} — the edited node is any of ({answered}), so the set must be one "
             f"every one of them admits; a read narrows to such a position with `narrowTo`"
