@@ -24,6 +24,7 @@ set), and where the walk stops (a step whose `on` reaches no position at all).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -538,13 +539,47 @@ def test_a_step_resolving_to_no_position_is_left_to_the_on_rules(
     assert _judged("models/orders.yaml", steps, index) == []
 
 
-@pytest.mark.parametrize("edit", [{"set": {"missing": 1}}, {}])
-def test_an_edit_of_a_dormant_position_edits_no_entity(edit: dict[str, Any]) -> None:
-    steps: list[Any] = [
-        {"objectQuery": {"target": "parallax.compatibility.Concept"}},
-        {"action": "mutate", "on": 0, **edit},
+def _dormant_access(path: str, *edits: dict[str, Any], **observed: Any) -> dict[str, Any]:
+    """A case reading Workbenches, whose Prototypes have no concrete subtype, then
+    accessing *path* and making *edits* of what it reaches."""
+    segments = [
+        {"rel": "parallax.compatibility.Workbench.prototypes"},
+        {"rel": "parallax.compatibility.Prototype.workbenches"},
     ]
-    (reported,) = _judged("models/dormant-position-layout-twin-columns.yaml", steps, 1)
+    find = {
+        "objectQuery": {
+            "target": "parallax.compatibility.Workbench",
+            "predicate": {"true": {}},
+            "includes": [{"segments": segments}],
+        },
+        "statements": [{"sql": {"postgres": "select t0.id from px.dormant_workbench t0"}}],
+        "databaseCalls": 1,
+    }
+    access = {"action": "access", "on": 0, "path": path, "databaseCalls": 0, **observed}
+    mutates = [{"action": "mutate", "on": 1, "databaseCalls": 0, **edit} for edit in edits]
+    return {
+        "model": "models/dormant-position-layout-twin-columns.yaml",
+        "tags": ["m-snapshot-read", "scenario"],
+        "shape": "scenario",
+        "when": {"scenario": [find, access, *mutates]},
+        "then": {"databaseCalls": 1},
+    }
+
+
+def test_an_access_past_a_dormant_position_reaches_an_empty_view(
+    tree_problems: Callable[[dict[str, Any]], list[str]],
+) -> None:
+    case = _dormant_access("prototypes.workbenches", expectGraph={"Workbench": []})
+
+    assert tree_problems(case) == []
+
+
+@pytest.mark.parametrize("edit", [{"set": {"missing": 1}}, {}])
+@pytest.mark.parametrize("path", ["prototypes", "prototypes.workbenches"])
+def test_an_edit_where_no_concrete_stands_edits_no_entity(
+    tree_problems: Callable[[dict[str, Any]], list[str]], path: str, edit: dict[str, Any]
+) -> None:
+    (reported,) = tree_problems(_dormant_access(path, edit))
 
     assert "`mutate` edits no Entity" in reported
 

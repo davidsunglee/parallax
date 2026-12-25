@@ -5,11 +5,14 @@ from __future__ import annotations
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 from reference_harness.gate_graph import GateGraph, load_graph
 from reference_harness.providers import available_dialects, provider_for
+from reference_harness.schema_validate import validate_tree
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _GATE_GRAPH_FIXTURES = Path(__file__).parent / "fixtures" / "gate-graphs"
@@ -56,6 +59,21 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 def repo_root() -> Path:
     """The repository checkout this harness lives in."""
     return _REPO_ROOT
+
+
+@pytest.fixture
+def tree_problems(tmp_path: Path) -> Callable[[dict[str, Any]], list[str]]:
+    """What validating the whole tree reports where a given case is its one case."""
+
+    def problems(case: dict[str, Any]) -> list[str]:
+        core = tmp_path / "core"
+        shutil.copytree(_REPO_ROOT / "core", core, ignore=shutil.ignore_patterns("cases"))
+        cases = core / "compatibility" / "cases"
+        cases.mkdir()
+        (cases / "probe.yaml").write_text(yaml.safe_dump(case), encoding="utf-8")
+        return validate_tree(core / "compatibility")
+
+    return problems
 
 
 @pytest.fixture(scope="session")

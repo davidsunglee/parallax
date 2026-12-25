@@ -633,14 +633,27 @@ def test_an_edit_whose_read_can_return_no_entity_is_a_failure(edit: dict[str, An
         _edit(_DORMANT, source={"origin": "read", "objectQuery": query}, **edit)
 
 
-def test_an_access_continues_past_no_dormant_position() -> None:
+@pytest.mark.parametrize(
+    ("path", "followed"),
+    [
+        ("concept", {"to-one"}),
+        ("concept.workbenches", {"to-one", "to-many"}),
+        ("prototypes.workbenches", {"to-many"}),
+    ],
+)
+def test_an_access_past_a_dormant_position_follows_what_is_declared(
+    path: str, followed: set[str]
+) -> None:
     find = {"objectQuery": _query("Workbench")}
+    access = {"action": "access", "on": 0, "path": path}
 
-    assert "value.access.to-one-relationship" in _scenario(
-        _DORMANT, find, {"action": "access", "on": 0, "path": "concept"}
-    )
+    assert _within(_scenario(_DORMANT, find, access), "value.access.") == {
+        f"value.access.{kind}-relationship" for kind in followed
+    }
     with pytest.raises(UnresolvedFeatureError, match="missing"):
-        _scenario(_DORMANT, find, {"action": "access", "on": 0, "path": "concept.missing"})
+        _scenario(_DORMANT, find, {**access, "path": f"{path}.missing"})
+    with pytest.raises(UnresolvedFeatureError, match="no earlier Entity stands"):
+        _scenario(_DORMANT, find, access, {"action": "mutate", "on": 1})
 
 
 # --- what carries nothing, and what cannot be read --------------------------

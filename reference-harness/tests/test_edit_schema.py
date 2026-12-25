@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import json
-import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from jsonschema import Draft202012Validator
 
-from reference_harness.schema_validate import validate_tree
 from reference_harness.schemas import build_registry, load_schemas
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -83,16 +81,6 @@ def test_schema_rejects_edit_case_with_golden_sql() -> None:
     assert list(_case_validator().iter_errors(case))
 
 
-def _tree_problems(tmp_path: Path, case: dict[str, Any]) -> list[str]:
-    """What validating the whole tree reports where *case* is its one case."""
-    core = tmp_path / "core"
-    shutil.copytree(_CORE, core, ignore=shutil.ignore_patterns("cases"))
-    cases = core / "compatibility" / "cases"
-    cases.mkdir()
-    (cases / "probe.yaml").write_text(yaml.safe_dump(case), encoding="utf-8")
-    return validate_tree(core / "compatibility")
-
-
 def _edit_case(model: str, source: dict[str, Any], assigned: dict[str, Any]) -> dict[str, Any]:
     case = _valid_edit_case()
     case["model"] = f"models/{model}.yaml"
@@ -133,9 +121,12 @@ _ANNOTATION = "parallax.compatibility.Memo.annotation"
     ],
 )
 def test_an_edit_its_source_admits_is_valid(
-    tmp_path: Path, model: str, source: dict[str, Any], assigned: dict[str, Any]
+    tree_problems: Callable[[dict[str, Any]], list[str]],
+    model: str,
+    source: dict[str, Any],
+    assigned: dict[str, Any],
 ) -> None:
-    assert _tree_problems(tmp_path, _edit_case(model, source, assigned)) == []
+    assert tree_problems(_edit_case(model, source, assigned)) == []
 
 
 @pytest.mark.parametrize(
@@ -199,9 +190,13 @@ def test_an_edit_its_source_admits_is_valid(
     ],
 )
 def test_an_edit_its_source_cannot_admit_is_refused(
-    tmp_path: Path, model: str, source: dict[str, Any], assigned: dict[str, Any], problem: str
+    tree_problems: Callable[[dict[str, Any]], list[str]],
+    model: str,
+    source: dict[str, Any],
+    assigned: dict[str, Any],
+    problem: str,
 ) -> None:
-    (reported,) = _tree_problems(tmp_path, _edit_case(model, source, assigned))
+    (reported,) = tree_problems(_edit_case(model, source, assigned))
 
     assert reported.startswith("case probe.yaml: ")
     assert problem in reported

@@ -160,32 +160,27 @@ def navigate(
     the concretes it reaches in the order they are first reached.
 
     Each hop is resolved from every concrete, because a node there may be any one of
-    them, and is taken at its target's whole effective set. A position no concrete
-    stands at has no member to follow."""
+    them, and is taken at its target's whole effective set. Past a target with no
+    concrete subtype, hops are resolved from the Entity it declares and reach none."""
     followed: list[RelationshipTerminal] = []
+    entities = position
     for hop in path.split("."):
-        if not position:
-            raise RejectionError(
-                PATH_UNKNOWN_MEMBER, f"{path!r}: {hop!r} is followed from no concrete Entity"
-            )
-        targets: dict[str, None] = {}
-        for concrete in position:
-            scope = EntityScope(
-                concrete, tuple(family.effective_concrete_set(concrete)), bound=True
-            )
-            terminal = resolve_member(family, scope, hop)
+        declared: dict[str, None] = {}
+        reached: dict[str, None] = {}
+        for entity in entities:
+            scope = EntityScope(entity, tuple(family.effective_concrete_set(entity)), bound=False)
+            terminal = resolve_member(family, scope, f"{entity}.{hop}")
             if not isinstance(terminal, RelationshipTerminal):
                 raise RejectionError(
                     PATH_TARGET_KIND_MISMATCH,
                     f"{path!r}: {hop!r} names {terminal.kind}, not a relationship",
                 )
             followed.append(terminal)
-            targets[terminal.target] = None
-        position = tuple(
-            dict.fromkeys(
-                reached for target in targets for reached in family.effective_concrete_set(target)
-            )
-        )
+            concretes = family.effective_concrete_set(terminal.target)
+            declared.update(dict.fromkeys(concretes or [terminal.target]))
+            if entity in position:
+                reached.update(dict.fromkeys(concretes))
+        entities, position = tuple(declared), tuple(reached)
     return tuple(followed), position
 
 
