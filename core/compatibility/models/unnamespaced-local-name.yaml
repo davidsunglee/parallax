@@ -1,0 +1,26 @@
+# Unnamespaced local name: one Entity without a namespace beside a namespaced
+# Entity of the same local name — the reference-position exemplar for the
+# precedence m-predicate "Entity spellings in a reference position" states.
+#
+# This descriptor is an instance of core/schemas/metamodel.schema.json. The bare
+# `Order` is the canonical spelling of the Entity without a namespace and the
+# local name of both, and it names the first alone.
+#
+#   sales.Order — declared first, so a resolver that takes the first declaration
+#                 of a local name takes the wrong Entity
+#   Order       — the Entity without a namespace
+#
+# Both declare the same attributes, so a reference that reached the wrong one is
+# applicable there and only the table and its rows tell the two apart.
+entities:
+  - name: Order
+    namespace: sales
+    table: sales_order
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: label, type: string, maxLength: 64 }
+  - name: Order
+    table: local_order
+    attributes:
+      - { name: id, type: int64, primaryKey: true }
+      - { name: label, type: string, maxLength: 64 }

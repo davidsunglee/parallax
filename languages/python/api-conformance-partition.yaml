@@ -646,6 +646,7 @@ m-predicate-128: {typed: already-covered, wire: already-covered}
 m-predicate-129: {typed: already-covered, wire: already-covered}
 m-predicate-130: {typed: already-covered, wire: already-covered}
 m-predicate-131: {typed: already-covered, wire: already-covered}
+m-predicate-132: {typed: already-covered, wire: already-covered}
 m-predicate-write-005: {typed: exercised, wire: already-covered}
 m-predicate-write-006: {typed: exercised, wire: already-covered}
 m-predicate-write-007: {typed: already-covered, wire: already-covered}

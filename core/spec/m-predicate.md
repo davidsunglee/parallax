@@ -35,7 +35,10 @@ Entity-qualified `path`, plus each Subtype Selection alternative.
 `m-object-query`'s own reference positions — the queried `target`, a Sort Key's
 `attr`, an Include Segment's `rel` — carry the identical rule.
 
-Accept a bare name whenever it identifies exactly one Entity model-wide.
+A reference that is an Entity's exact canonical spelling names that Entity, so
+the bare name of an Entity without a namespace names it even where other Entities
+share that local name. Accept any other bare name whenever it identifies exactly
+one Entity model-wide.
 Serialize resolved Entity references canonically. Split a reference at
 its last capitalized segment, the Entity's local name (`m-metamodel`).
 A relative path has none.

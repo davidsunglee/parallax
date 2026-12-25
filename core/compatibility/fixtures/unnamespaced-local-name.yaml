@@ -1,0 +1,11 @@
+# Fixture rows for the unnamespaced-local-name model
+# (models/unnamespaced-local-name.yaml).
+#
+# The two tables are keyed alike and labelled ACROSS each other, so a read whose
+# reference reached the wrong Entity selects the other id rather than failing.
+sales.Order:
+  - { id: 10, label: A-2 }
+  - { id: 20, label: A-1 }
+Order:
+  - { id: 10, label: A-1 }
+  - { id: 20, label: A-2 }

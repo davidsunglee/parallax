@@ -96,7 +96,7 @@ def validate_object_query(entity_defs: list[dict[str, Any]], entity: Entity, que
             _check_find_root(entity, key.get("attr"))
             _check_order_key_scalar(entity, key.get("attr"))
             _check_order_key_once(family, key.get("attr"), ordered)
-    _check_includes(entity, query.get("includes", []) or [])
+    _check_includes(family, entity, query.get("includes", []) or [])
 
 
 def _check_order_key_once(family: Family, subject: Any, ordered: set[str]) -> None:
@@ -146,7 +146,7 @@ def _check_order_key_scalar(entity: Entity, subject: Any) -> None:
     _check_single_scalar(attribute, subject)
 
 
-def _check_includes(entity: Entity, paths: Any) -> None:
+def _check_includes(family: Family, entity: Entity, paths: Any) -> None:
     for path in paths:
         if not isinstance(path, dict):
             continue
@@ -156,7 +156,10 @@ def _check_includes(entity: Entity, paths: Any) -> None:
             # value-object misuse rule is about the traversed relationship ref.
             rel = segment["rel"] if isinstance(segment, dict) else segment
             cls, _, member = rel.rpartition(".")
-            if _names(entity, cls) and find_top_value_object(entity, member) is not None:
+            if (
+                family.defs.canonical_key(cls) == entity.canonical_name
+                and find_top_value_object(entity, member) is not None
+            ):
                 raise RejectionError(
                     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
                     f"include segment {rel!r} names value object {member!r} — "
@@ -176,11 +179,6 @@ def _check_source_guard(entity: Entity, selection: Any) -> None:
                 f"{entity.name} — a value object is not a queryable root position and "
                 f"has no concrete subtypes to select",
             )
-
-
-def _names(entity: Entity, spelling: str) -> bool:
-    """Whether ``spelling`` — bare or canonical — names ``entity`` itself."""
-    return spelling in (entity.name, entity.canonical_name)
 
 
 def _check_find_root(entity: Entity, attr: Any) -> None:

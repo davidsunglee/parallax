@@ -935,6 +935,11 @@ UNMIRRORED: Mapping[str, str] = MappingProxyType(
             "ambiguous in a reference position, and its declarations are the mirrored "
             "`orders`' many-to-one join with different namespaces"
         ),
+        "unnamespaced-local-name": (
+            "portable compatibility-only model: it exists to give an Entity without a namespace "
+            "and a namespaced one a single local name in a reference position, and its two "
+            "declarations are plain Entities of scalar attributes"
+        ),
         "storage-layout": (
             "no mirror authored; it places the mirrored `payment`'s table-per-hierarchy family, "
             "the mirrored `document`'s table-per-concrete-subtype family, and the mirrored "

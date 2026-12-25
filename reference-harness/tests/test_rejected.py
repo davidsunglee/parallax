@@ -2273,6 +2273,27 @@ def test_deep_fetch_path_root_narrow_over_entities_is_accepted() -> None:
     )
 
 
+def test_a_bare_include_segment_names_the_unnamespaced_twin_of_the_queried_entity() -> None:
+    loaded = load_model(_COMPATIBILITY_ROOT, "models/customer.yaml")
+    twin = {
+        "name": "Customer",
+        "table": "local_customer",
+        "attributes": [{"name": "id", "type": "int64", "primaryKey": True}],
+    }
+
+    def validate(rel: str) -> None:
+        validate_object_query(
+            [*loaded.entity_defs, twin],
+            loaded.entity("parallax.compatibility.Customer"),
+            {"includes": [{"segments": [{"rel": rel}]}]},
+        )
+
+    validate("Customer.address")
+    with pytest.raises(RejectionError) as exc:
+        validate("parallax.compatibility.Customer.address")
+    assert exc.value.rule == "deep-fetch-value-object-segment"
+
+
 @pytest.mark.parametrize(
     ("model", "target", "first", "repeat"),
     [

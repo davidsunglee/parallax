@@ -1,0 +1,23 @@
+# Positive (m-predicate reference resolution): a bare name that is the canonical
+# spelling of an Entity without a namespace names that Entity, though a namespaced
+# Entity shares its local name, so the read lowers to SQL against its table.
+model: models/unnamespaced-local-name.yaml
+tags: [m-predicate, slice-snapshot-1]
+shape: read
+when:
+  objectQuery:
+    target: Order
+    predicate:
+      eq:
+        path: Order.label
+        value: A-1
+then:
+  statements:
+    - sql:
+        postgres: select t0.id, t0.label from px.local_order t0 where t0.label = ?
+        mariadb: select t0.id, t0.label from px.local_order t0 where t0.label = ?
+      binds: [A-1]
+  referenceSql: select id, label from px.local_order where label = 'A-1'
+  rows:
+    - { id: 10, label: A-1 }
+  databaseCalls: 1
