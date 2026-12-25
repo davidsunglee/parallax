@@ -11,14 +11,17 @@ use parallax::{
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 
-use super::{Context, Emission, Failure, Ran, concrete_of, count, object};
 use crate::corpus::Unassembled;
+use crate::json::{count, object};
+use crate::observations::{Emission, Observations};
+use crate::perform::{Failure, concrete_of, object_query};
+use crate::set_up::SetUpCase;
 use crate::wire;
 
 /// The key naming Transaction Time in an Object Query's `temporal`.
 const TRANSACTION_TIME: &str = "transaction-time";
 
-impl Context<'_> {
+impl SetUpCase<'_> {
     /// The Object Query document an alternate authoring encoding normalizes
     /// to: an omitted Transaction Time on a target that has one becomes
     /// explicit Latest, the one default authoring applies (`m-object-query`).
@@ -65,14 +68,14 @@ impl Context<'_> {
     /// the queried entity's local name where it states a graph; else its
     /// rows. Each form also states the issues of each invalid root where
     /// there is one.
-    pub(super) fn published(
+    pub(crate) fn published(
         &self,
         target: &str,
         roots: Vec<Result<Node<Wire>, InvalidRoot>>,
         delivery: Delivery,
     ) -> Result<Vec<(&'static str, JsonValue)>, Unassembled> {
         let then = self.case.then();
-        let issues = stored_data_issues(&self.model, &roots);
+        let issues = stored_data_issues(self.model, &roots);
         let result = if then.get("graphs").is_some() {
             ("graphs", self.graphs(target, roots, delivery)?)
         } else if then.get("graph").is_some() {
@@ -142,7 +145,7 @@ impl Context<'_> {
     /// The graph of the roots `roots`: each root's Wire value, and null in
     /// each invalid root's place, under the local name of the queried
     /// entity.
-    pub(super) fn graph(
+    pub(crate) fn graph(
         &self,
         target: &str,
         roots: &[Result<Node<Wire>, InvalidRoot>],
@@ -166,7 +169,7 @@ impl Context<'_> {
     /// included relationships reach is no part of its row. Where
     /// `value_objects` is false, a row states no value object, and an
     /// invalid root states the columns of its Object Key.
-    pub(super) fn rows(
+    pub(crate) fn rows(
         &self,
         target: &str,
         query: Option<&JsonValue>,
@@ -245,14 +248,14 @@ impl Context<'_> {
 /// graph. An included tree position's binds are the keys its fetch
 /// gathered, a set whose order is no part of the statement
 /// (`m-case-format`), so they compare in any order.
-pub(super) async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
-    let when = context.case.when();
+pub(crate) async fn read(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+    let when = set_up.case.when();
     let delivery = Delivery::of(when)?;
-    let (target, query) = super::query(
+    let (target, query) = object_query(
         when.get("objectQuery")
             .ok_or_else(|| "the read names no objectQuery".to_owned())?,
     )?;
-    let (emissions, published) = read_once(context, &target, query, delivery).await?;
+    let (emissions, published) = read_once(set_up, &target, query, delivery).await?;
     let calls = emissions.len();
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
@@ -286,49 +289,48 @@ pub(super) async fn read(context: &Context<'_>) -> Result<Ran, Failure> {
             .collect()
     };
     for (index, encoding) in encodings.iter().enumerate() {
-        let (target, query) = super::query(&context.authored(encoding)?)?;
-        let (presented, publishing) = read_once(context, &target, query, delivery).await?;
+        let (target, query) = object_query(&set_up.authored(encoding)?)?;
+        let (presented, publishing) = read_once(set_up, &target, query, delivery).await?;
         if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
             )));
         }
     }
-    Ok(Ran {
+    Ok(Observations::new(
         emissions,
-        observations: published
+        published
             .into_iter()
-            .chain([("databaseCalls", count(calls))])
-            .collect(),
-    })
+            .chain([("databaseCalls", count(calls))]),
+    ))
 }
 
 /// What one read of `query`, over `target`, presents and publishes:
 /// standalone on the scope, or in a transaction of the access mode
 /// `when.uow` requests.
 async fn read_once(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     target: &str,
     query: WireQuery,
     delivery: Delivery,
 ) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
-    let mark = context.ledger.mark();
-    let delivered = match context.options.transaction() {
-        None => delivery.read(&context.scoped, query).await?,
+    let mark = set_up.ledger.mark();
+    let delivered = match set_up.options.transaction() {
+        None => delivery.read(&set_up.scoped, query).await?,
         Some(AccessMode::ReadWrite) => {
-            context
+            set_up
                 .scoped
                 .transact(async |tx| delivery.read(tx, query.clone()).await)
                 .await?
         }
         Some(AccessMode::ReadOnly) => {
-            context
+            set_up
                 .scoped
                 .read_only(async |tx| delivery.read(tx, query.clone()).await)
                 .await?
         }
     };
-    let published = context
+    let published = set_up
         .published(target, delivered.roots, delivery)?
         .into_iter()
         .chain(
@@ -337,7 +339,7 @@ async fn read_once(
                 .map(|has_next| ("page", object([("hasNext", JsonValue::Bool(has_next))]))),
         )
         .collect();
-    let emissions = context
+    let emissions = set_up
         .ledger
         .since(mark)
         .iter()
@@ -362,7 +364,7 @@ pub(crate) fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
 }
 
 /// The page size of the stream `stream` states.
-pub(super) fn batch_size(stream: &JsonValue) -> Result<usize, Unassembled> {
+pub(crate) fn batch_size(stream: &JsonValue) -> Result<usize, Unassembled> {
     match stream {
         JsonValue::Mapping(fields) => match fields.get("batchSize") {
             Some(JsonValue::Integer(integer)) => integer
@@ -389,15 +391,15 @@ pub(crate) enum Delivery {
 
 /// The roots a read delivered, each a node or an invalid root in its place,
 /// and for a page whether another root follows it.
-pub(super) struct Delivered {
-    pub(super) roots: Vec<Result<Node<Wire>, InvalidRoot>>,
-    pub(super) has_next: Option<bool>,
+pub(crate) struct Delivered {
+    pub(crate) roots: Vec<Result<Node<Wire>, InvalidRoot>>,
+    pub(crate) has_next: Option<bool>,
 }
 
 impl Delivered {
     /// The nodes delivered, refused at the first invalid root as a read's
     /// unchecked delivery refuses it.
-    pub(super) fn nodes(self) -> Result<Vec<Node<Wire>>, parallax::Error> {
+    pub(crate) fn nodes(self) -> Result<Vec<Node<Wire>>, parallax::Error> {
         self.roots
             .into_iter()
             .map(|root| root.map_err(parallax::Error::from))
@@ -408,7 +410,7 @@ impl Delivered {
 impl Delivery {
     /// The delivery `fields`, a read case's `when` or a scenario step,
     /// states beside its query.
-    pub(super) fn of(fields: &Mapping) -> Result<Self, Unassembled> {
+    pub(crate) fn of(fields: &Mapping) -> Result<Self, Unassembled> {
         match (fields.get("page"), fields.get("stream")) {
             (None, None) => Ok(Self::Whole),
             (Some(page), None) => {
@@ -424,7 +426,7 @@ impl Delivery {
     /// delivers invalid roots in place: every root it selects, the page
     /// this delivery sizes and offsets, or every root a stream of pages of
     /// the size it states delivers.
-    pub(super) async fn read<R: Readable>(
+    pub(crate) async fn read<R: Readable>(
         self,
         reader: &R,
         query: WireQuery,
@@ -614,5 +616,4 @@ pub(crate) fn milestone_graphs(
 }
 
 #[cfg(test)]
-#[path = "reads/tests.rs"]
 mod tests;

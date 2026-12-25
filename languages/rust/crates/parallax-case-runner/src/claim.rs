@@ -4,8 +4,19 @@
 
 use std::error::Error;
 use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use parallax_yaml_json::{JsonValue, Mapping};
+
+use crate::case::{CORPUS, Case, CaseError, is_yaml};
+
+/// The binding page whose manifest narrows the claim, beneath the root.
+const BINDING_PAGE: &str = "languages/rust/spec/rust.md";
+
+/// The slice catalog the manifest narrows, beneath the root.
+const SLICE_CATALOG: &str = "core/spec/slices.md";
 
 /// What a binding claims of the corpus, which selects the cases it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +30,21 @@ pub struct Claim {
     pub provisioning: String,
 }
 
-/// Why the slice catalog or the binding's manifest yields no claim.
+/// The filter of a claim a case fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exclusion {
+    /// The claim answers no case of the shape.
+    Shape(String),
+    /// The case's module tags the claim leaves out.
+    Modules(Vec<String>),
+    /// The case carries none of the claim's included tags.
+    Missing(Vec<String>),
+    /// The excluded tags the case carries.
+    Excluded(Vec<String>),
+}
+
+/// Why the slice catalog, the binding's manifest or the corpus yields no
+/// claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimError {
     message: String,
@@ -32,9 +57,9 @@ impl ClaimError {
         }
     }
 
-    /// The error of the page at `path`, whose read failed with `error`.
+    /// The error of what stands at `path`, whose read failed with `error`.
     #[must_use]
-    pub fn unreadable(path: &str, error: &std::io::Error) -> Self {
+    pub fn unreadable(path: &str, error: &io::Error) -> Self {
         Self::new(format!("cannot read {path}: {error}"))
     }
 }
@@ -47,7 +72,27 @@ impl fmt::Display for ClaimError {
 
 impl Error for ClaimError {}
 
+impl From<CaseError> for ClaimError {
+    fn from(error: CaseError) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
 impl Claim {
+    /// The effective claim of the Rust binding in the checkout at `root`.
+    ///
+    /// # Errors
+    ///
+    /// Either page is unreadable, or they yield no claim as
+    /// [`effective`](Self::effective) states.
+    pub fn load(root: &Path) -> Result<Self, ClaimError> {
+        let page = |path: &str| {
+            fs::read_to_string(root.join(path))
+                .map_err(|error| ClaimError::unreadable(path, &error))
+        };
+        Self::effective(&page(SLICE_CATALOG)?, &page(BINDING_PAGE)?)
+    }
+
     /// The effective claim of the binding whose page is `binding`, against
     /// the slice catalog `slices`: each unclaimed module leaves the canonical
     /// modules, and each unclaimed feature tag joins the excluded tags.
@@ -77,6 +122,37 @@ impl Claim {
         })
     }
 
+    /// The first filter `case` fails, in the adapter contract's order: its
+    /// shape, its module tags, and the included and excluded tags. None where
+    /// the claim selects it.
+    #[must_use]
+    pub fn excludes(&self, case: &Case) -> Option<Exclusion> {
+        let modules: Vec<String> = case
+            .module_tags()
+            .filter(|tag| !self.modules.iter().any(|module| module == tag))
+            .map(str::to_owned)
+            .collect();
+        let excluded: Vec<String> = case
+            .tags
+            .iter()
+            .filter(|tag| self.exclude.contains(tag))
+            .cloned()
+            .collect();
+        if !self.case_shapes.contains(&case.shape) {
+            Some(Exclusion::Shape(case.shape.clone()))
+        } else if !modules.is_empty() {
+            Some(Exclusion::Modules(modules))
+        } else if !self.include.is_empty()
+            && !case.tags.iter().any(|tag| self.include.contains(tag))
+        {
+            Some(Exclusion::Missing(self.include.clone()))
+        } else if !excluded.is_empty() {
+            Some(Exclusion::Excluded(excluded))
+        } else {
+            None
+        }
+    }
+
     /// The claim with `tags` added to its excluded tags, each once.
     fn excluding(self, tags: impl IntoIterator<Item = String>) -> Self {
         let exclude = tags.into_iter().fold(self.exclude, |mut exclude, tag| {
@@ -87,6 +163,47 @@ impl Claim {
         });
         Self { exclude, ..self }
     }
+}
+
+/// Every case of the checkout at `root` its binding's effective claim
+/// selects, by path.
+///
+/// # Errors
+///
+/// The claim is not one [`Claim::load`] reads, or the corpus or a case in it is
+/// unreadable.
+pub fn claimed_cases(root: &Path) -> Result<Vec<Case>, ClaimError> {
+    let claim = Claim::load(root)?;
+    let unreadable =
+        |path: &Path, error: &io::Error| ClaimError::unreadable(&path.display().to_string(), error);
+    let root = root
+        .canonicalize()
+        .map_err(|error| unreadable(root, &error))?;
+    let corpus = root.join(CORPUS);
+    let mut paths = files(&corpus).map_err(|error| unreadable(&corpus, &error))?;
+    paths.sort();
+    let mut cases = Vec::new();
+    for path in paths {
+        let case = Case::read(&root, &path)?;
+        if claim.excludes(&case).is_none() {
+            cases.push(case);
+        }
+    }
+    Ok(cases)
+}
+
+/// The YAML files beneath `directory`, at any depth.
+fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(files(&path)?);
+        } else if is_yaml(&path) {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// The capabilities of the one claim in `slices` that includes `slice`.

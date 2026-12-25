@@ -7,16 +7,13 @@
 
 #[path = "../../claim.rs"]
 mod claim;
-#[expect(dead_code, reason = "the compile sweep grades no refusal")]
-#[path = "../../comparison.rs"]
-mod comparison;
 #[path = "../../goldens.rs"]
 mod goldens;
 
 use std::fs;
 
-use comparison::canonical;
 use goldens::{Read, emitted, get, root, stated, text};
+use parallax_case_runner::grade::canonical;
 use parallax_conformance::Adapter;
 use parallax_yaml_json::{Integer, JsonValue, Mapping, parse_json, parse_yaml};
 

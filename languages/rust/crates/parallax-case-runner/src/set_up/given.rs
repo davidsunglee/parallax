@@ -1,11 +1,12 @@
 use parallax_yaml_json::{JsonValue, to_json};
 
-use super::{Context, Failure, Store};
+use super::{SetUpCase, Store};
 use crate::corpus::Unassembled;
+use crate::perform::Failure;
 
 /// Commits `given.apply`'s statements on the control connection.
-pub(super) async fn apply(context: &Context<'_>) -> Result<(), Failure> {
-    let statements = match context.case.given().get("apply") {
+pub(crate) async fn apply(set_up: &SetUpCase<'_>) -> Result<(), Failure> {
+    let statements = match set_up.case.given().get("apply") {
         None => return Ok(()),
         Some(JsonValue::Sequence(statements)) => statements,
         Some(_) => return Err(Failure::Case("given.apply is not a list".to_owned())),
@@ -29,7 +30,7 @@ pub(super) async fn apply(context: &Context<'_>) -> Result<(), Failure> {
             }
         };
         let sql = inlined(sql, binds)?;
-        if let Store::Live(database) = &context.store {
+        if let Store::Live(database) = &set_up.store {
             database.query(&sql).await;
         }
     }

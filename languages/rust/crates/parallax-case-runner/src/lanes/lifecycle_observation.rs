@@ -12,9 +12,10 @@ use parallax_core::{CleanupCode, ReleaseDisposition, RetryPolicy, Statement};
 use parallax_lifecycle_recorder::{FieldValue, LifecycleRecorder, RecordedEvent};
 use parallax_yaml_json::{Float, JsonValue};
 
-use super::{Emission, count, object};
 use crate::case_schema;
 use crate::corpus::Unassembled;
+use crate::json::{count, object, string};
+use crate::observations::Emission;
 
 /// One activity of a run: its root, and its ID there.
 pub(crate) type Activity = (ExecutionId, u64);
@@ -26,13 +27,13 @@ fn activity(event: &RecordedEvent) -> Activity {
 /// One Database Call of a run.
 #[derive(Debug, Clone)]
 pub(crate) struct Call {
-    pub(super) activity: Activity,
+    pub(crate) activity: Activity,
     /// The transaction attempt that made the call, where one did.
-    pub(super) attempt: Option<Activity>,
-    pub(super) statement: Statement,
-    pub(super) purpose: Purpose,
+    pub(crate) attempt: Option<Activity>,
+    pub(crate) statement: Statement,
+    pub(crate) purpose: Purpose,
     /// How many rows a write the database answered affected.
-    pub(super) affected: Option<u64>,
+    pub(crate) affected: Option<u64>,
 }
 
 /// What a Database Call served.
@@ -70,17 +71,17 @@ pub(crate) struct Ledger(LifecycleRecorder);
 
 impl Ledger {
     /// What observes a Database into this ledger.
-    pub(super) fn provider(&self) -> impl LifecycleProvider {
+    pub(crate) fn provider(&self) -> impl LifecycleProvider {
         self.0.clone()
     }
 
     /// How many calls the ledger holds, a failed one included.
-    pub(super) fn mark(&self) -> usize {
+    pub(crate) fn mark(&self) -> usize {
         self.0.events().iter().filter(|event| calls(event)).count()
     }
 
     /// The calls made since `mark`.
-    pub(super) fn since(&self, mark: usize) -> Vec<Call> {
+    pub(crate) fn since(&self, mark: usize) -> Vec<Call> {
         let events = self.0.events();
         let started: HashMap<Activity, &RecordedEvent> = events
             .iter()
@@ -118,7 +119,7 @@ impl Ledger {
     }
 
     /// Each transaction attempt so far, in the order they started.
-    pub(super) fn attempts(&self) -> Vec<Activity> {
+    pub(crate) fn attempts(&self) -> Vec<Activity> {
         let events = self.0.events();
         let started = events.iter().filter(|event| attempts(event));
         started.map(activity).collect()
@@ -131,7 +132,7 @@ impl Ledger {
     ///
     /// The emissions are not, one for one and in delivery order, statements of
     /// the run's calls, or an event holds what the projection does not know.
-    pub(super) fn observation(&self, emissions: &[Emission]) -> Result<JsonValue, Unassembled> {
+    pub(crate) fn observation(&self, emissions: &[Emission]) -> Result<JsonValue, Unassembled> {
         let events = self.0.events();
         let statements: HashMap<Activity, usize> = emissions
             .iter()
@@ -170,10 +171,6 @@ fn calls(event: &RecordedEvent) -> bool {
 
 fn attempts(event: &RecordedEvent) -> bool {
     event.transition == "transactionAttemptStarted"
-}
-
-fn string(text: &str) -> JsonValue {
-    JsonValue::String(text.to_owned())
 }
 
 /// `event` as a case authors it, a call's start naming the statement at index
@@ -304,5 +301,4 @@ fn retry(policy: &RetryPolicy) -> JsonValue {
 }
 
 #[cfg(test)]
-#[path = "lifecycle_observation/tests.rs"]
 mod tests;

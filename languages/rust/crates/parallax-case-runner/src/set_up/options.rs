@@ -12,9 +12,9 @@ use parallax::{
 use parallax_core::AccessMode;
 use parallax_yaml_json::{JsonValue, Mapping};
 
-use super::Failure;
 use crate::case::Case;
 use crate::corpus::Unassembled;
+use crate::perform::Failure;
 
 /// The options of one case, read once from both placements.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,7 +131,7 @@ impl Options {
 }
 
 /// How many replays an optimistic conflict can cause in one invocation.
-pub(super) fn optimistic_retries(policy: RetryPolicy) -> u32 {
+pub(crate) fn optimistic_retries(policy: RetryPolicy) -> u32 {
     if policy.retry_optimistic_conflicts() {
         policy.max_retries()
     } else {
@@ -239,5 +239,4 @@ fn seconds(backoff: &Mapping, field: &str) -> Result<Option<Duration>, Unassembl
 }
 
 #[cfg(test)]
-#[path = "options/tests.rs"]
 mod tests;

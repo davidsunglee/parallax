@@ -21,9 +21,11 @@ use parallax_yaml_json::JsonValue;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, timeout};
 
-use super::{Emission, Failure, Ran, count, object};
-use crate::case::Case;
+use super::Failure;
+use crate::case::{Authored, Case};
 use crate::corpus::Unassembled;
+use crate::json::{count, object, string};
+use crate::observations::{Emission, Observations};
 use crate::wire;
 
 /// The lock-contention tuning each held session begins with, so a blocked
@@ -54,39 +56,8 @@ const LOCK_WAITS: &str = "select count(*) from pg_stat_activity \
 
 const NODES: [&str; 2] = ["A", "B"];
 
-/// An authored statement entry: its Postgres text and its literal binds,
-/// each written once for every dialect or keyed by dialect.
-#[derive(Debug, Clone)]
-pub(crate) struct Authored {
-    sql: String,
-    binds: Vec<JsonValue>,
-}
-
 impl Authored {
-    pub(crate) fn read(entry: &JsonValue) -> Result<Self, Unassembled> {
-        let JsonValue::Mapping(entry) = entry else {
-            return Err("a statement entry is not a mapping".to_owned());
-        };
-        let sql = match entry.get("sql") {
-            Some(JsonValue::Mapping(sql)) => match sql.get("postgres") {
-                Some(JsonValue::String(sql)) => sql.clone(),
-                _ => return Err("a statement entry has no postgres text".to_owned()),
-            },
-            _ => return Err("a statement entry's sql is not dialect-keyed".to_owned()),
-        };
-        let binds = match entry.get("binds") {
-            None => Vec::new(),
-            Some(JsonValue::Sequence(binds)) => binds.clone(),
-            Some(JsonValue::Mapping(dialects)) => match dialects.get("postgres") {
-                Some(JsonValue::Sequence(binds)) => binds.clone(),
-                _ => return Err("a statement entry has no postgres binds".to_owned()),
-            },
-            Some(_) => return Err("a statement entry's binds are not a list".to_owned()),
-        };
-        Ok(Self { sql, binds })
-    }
-
-    pub(crate) fn emission(&self, pointer: String) -> Emission {
+    fn emission(&self, pointer: String) -> Emission {
         Emission {
             pointer,
             purpose: None,
@@ -433,7 +404,7 @@ pub(crate) fn trigger_emissions(statements: &[Authored]) -> Vec<Emission> {
 /// A single-connection error case: its authored trigger run on one
 /// autocommitted session, whose final statement must raise a classified
 /// failure.
-pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Ran, Failure> {
+pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Observations, Failure> {
     let statements = trigger_statements(case)?;
     let mut typed = Vec::new();
     for statement in &statements {
@@ -459,14 +430,14 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Ran,
             "the trigger raised an unclassified failure: {raised}"
         )));
     };
-    Ok(Ran {
-        emissions: trigger_emissions(&statements),
-        observations: vec![
-            ("errorClass", JsonValue::String(category.name().to_owned())),
-            ("nativeCode", JsonValue::String(native.to_owned())),
+    Ok(Observations::new(
+        trigger_emissions(&statements),
+        [
+            ("errorClass", string(category.name())),
+            ("nativeCode", string(native)),
             ("databaseCalls", count(statements.len())),
         ],
-    })
+    ))
 }
 
 async fn open(database: &TestDatabase) -> Result<Box<dyn DatabasePort>, Failure> {
@@ -580,7 +551,7 @@ pub(crate) async fn replay(
     case: &Case,
     database: &TestDatabase,
     isolation: IsolationLevel,
-) -> Result<Ran, Failure> {
+) -> Result<Observations, Failure> {
     let rounds = rounds(case)?;
     if let Some(round) = crowded(&rounds) {
         return Err(Failure::Case(format!(
@@ -610,9 +581,9 @@ pub(crate) async fn replay(
     }
     port.close();
     let outcomes = observed?;
-    Ok(Ran {
-        emissions: emissions(&rounds),
-        observations: vec![
+    Ok(Observations::new(
+        emissions(&rounds),
+        [
             ("rounds", JsonValue::Sequence(outcomes)),
             (
                 "databaseCalls",
@@ -625,7 +596,7 @@ pub(crate) async fn replay(
                 ),
             ),
         ],
-    })
+    ))
 }
 
 /// Runs `rounds`, whose statements `typed` holds ready, on `sessions`: the
@@ -774,5 +745,4 @@ fn emissions(rounds: &[Round]) -> Vec<Emission> {
 }
 
 #[cfg(test)]
-#[path = "sessions/tests.rs"]
 mod tests;

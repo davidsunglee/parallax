@@ -11,8 +11,9 @@ use parallax_fixture_db::TestDatabase;
 use parallax_yaml_json::{JsonValue, Mapping, parse_json, to_json};
 
 use super::standin::Row;
-use super::{object, writes};
 use crate::corpus::{self, Unassembled};
+use crate::json::object;
+use crate::lanes::writes;
 use crate::wire;
 
 /// Loads `fixtures` over the control connection: each row inserted into
@@ -20,7 +21,7 @@ use crate::wire;
 /// of its own in that column, the fields a shared document holds as one
 /// object in its column, and a shared table's tag column holding the
 /// entity's tag.
-pub(super) async fn seed(
+pub(crate) async fn seed(
     database: &TestDatabase,
     model: &DomainModel,
     resolved: &ResolvedBinding,
@@ -71,7 +72,7 @@ fn row_cells(
 /// The cells of each field an authored row of `entity` names, by name: a
 /// scalar's value or axis end, and the raw stored data of a value object
 /// or a collection, null where it states none.
-pub(super) fn row(entity: EntityMetadata<'_>, authored: &Mapping) -> Result<Row, Unassembled> {
+pub(crate) fn row(entity: EntityMetadata<'_>, authored: &Mapping) -> Result<Row, Unassembled> {
     let mapping = entity
         .mapping()
         .ok_or_else(|| format!("{} stores no rows", entity.identity()))?;
@@ -102,7 +103,7 @@ pub(super) fn row(entity: EntityMetadata<'_>, authored: &Mapping) -> Result<Row,
 /// shared table's tag, and the shared document, which every row of a
 /// document table carries, holding each resident field `row` names and a
 /// collection always, empty where `row` names none.
-pub(super) fn columns<'m>(entity: EntityMetadata<'m>, row: &Row) -> Vec<(&'m Column, wire::Cell)> {
+pub(crate) fn columns<'m>(entity: EntityMetadata<'m>, row: &Row) -> Vec<(&'m Column, wire::Cell)> {
     #[expect(clippy::expect_used, reason = "only a row-owning entity holds rows")]
     let mapping = entity.mapping().expect("a stored row's entity owns rows");
     let table = mapping.table();
@@ -276,7 +277,7 @@ struct Corruption<'m> {
 /// the entry's value stored raw at its path, addressed through `model`'s
 /// placement. Every entry's entity is checked for temporality before any
 /// entry applies (`m-case-format` *Corrupting stored state*).
-pub(super) async fn corrupt(
+pub(crate) async fn corrupt(
     database: &TestDatabase,
     (model, resolved): (&DomainModel, &ResolvedBinding),
     entries: &JsonValue,
@@ -498,5 +499,4 @@ fn replaced(
 }
 
 #[cfg(test)]
-#[path = "fixtures/tests.rs"]
 mod tests;

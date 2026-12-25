@@ -1,12 +1,11 @@
 //! The adapter's command line: one JSON envelope per command on stdout, and
 //! the contract's exit status.
 
-#[path = "../../comparison.rs"]
-mod comparison;
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use parallax_case_runner::case::Case;
+use parallax_case_runner::observations::Observations;
 use parallax_conformance::{Answer, command_line};
 use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
@@ -174,9 +173,15 @@ fn a_model_refusal_grades_exactly_the_ordered_issues_and_related_locations() {
     assert_eq!(answer.exit_code, 0);
     common(&run, "run", "ok");
 
-    let agrees = |issues: &str| {
-        let then = parallax_yaml_json::parse_yaml(&format!("rejectedIssues: [{issues}]")).unwrap();
-        comparison::refused(&then, run.get("observations"), run.get("emissions"))
+    let case = Case::read(&root().canonicalize().unwrap(), &root().join(path)).unwrap();
+    let agrees = |envelope: &JsonValue| case.grade(&Observations::read(envelope).unwrap()).is_ok();
+    assert!(agrees(&JsonValue::Mapping(run)));
+
+    let reports = |issues: &str| {
+        parallax_yaml_json::parse_yaml(&format!(
+            "emissions: []\nobservations: {{databaseCalls: 0, rejectedIssues: [{issues}]}}"
+        ))
+        .unwrap()
     };
     let family = |related: &str| {
         format!(
@@ -188,7 +193,7 @@ fn a_model_refusal_grades_exactly_the_ordered_issues_and_related_locations() {
     let first = family(&format!("{inherited}, {local}"));
     let second =
         format!("{{code: pk-gen-key-sequence-subtype-override, location: {local}, related: []}}");
-    assert!(agrees(&format!("{first}, {second}")));
+    assert!(agrees(&reports(&format!("{first}, {second}"))));
     for wrong in [
         first.clone(),
         format!("{first}, {second}, {second}"),
@@ -204,7 +209,7 @@ fn a_model_refusal_grades_exactly_the_ordered_issues_and_related_locations() {
         ),
         format!("{}, {second}", family(&format!("{local}, {inherited}"))),
     ] {
-        assert!(!agrees(&wrong), "{wrong}");
+        assert!(!agrees(&reports(&wrong)), "{wrong}");
     }
 }
 

@@ -1,0 +1,114 @@
+//! The binds a run presented, compared statement by statement with those its
+//! case states.
+
+use parallax_yaml_json::JsonValue;
+
+use super::Grading;
+use super::values::canonical;
+use crate::case::{Authored, Case};
+use crate::corpus::Unassembled;
+use crate::json::{member, sequence};
+
+/// Whether `sql`, a statement of a read after its first, fetches a child
+/// level. Otherwise it starts another page of a stream's roots, which its page
+/// bound tells.
+#[must_use]
+pub fn fetches_children(sql: &str) -> bool {
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    let bounded = words
+        .strip_suffix(&["for", "share", "of", "t0"])
+        .unwrap_or(&words);
+    !bounded.ends_with(&["limit", "?"])
+}
+
+/// `binds` as a comparison reads them: a document by its members and a float by
+/// its number, and where the statement fetches `children`, each list of keys
+/// it gathers in no order.
+#[must_use]
+pub fn comparable_binds(binds: &[JsonValue], children: bool) -> Vec<JsonValue> {
+    binds
+        .iter()
+        .map(|bind| match canonical(bind) {
+            JsonValue::Sequence(mut keys) if children => {
+                keys.sort_by_cached_key(|key| format!("{key:?}"));
+                JsonValue::Sequence(keys)
+            }
+            bind => bind,
+        })
+        .collect()
+}
+
+/// Holds each statement presented to the binds of the one stated in its place.
+pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
+    let stated = match stated(case) {
+        Ok(stated) => stated,
+        Err(message) => return grading.found.push(format!("statements: {message}")),
+    };
+    let presented = &grading.observations.emissions;
+    let mut found = Vec::new();
+    if presented.len() != stated.len() {
+        found.push(format!(
+            "statements: presented {}, stated {}",
+            presented.len(),
+            stated.len()
+        ));
+    }
+    for (emission, (authored, children)) in presented.iter().zip(&stated) {
+        let binds = comparable_binds(&emission.binds, *children);
+        let expected = comparable_binds(&authored.binds, *children);
+        if binds != expected {
+            found.push(format!(
+                "binds: {} bound {binds:?}, stated {expected:?}",
+                emission.pointer
+            ));
+        }
+    }
+    grading.found.extend(found);
+}
+
+/// Each statement the case states, in the order a run presents them, and
+/// whether it fetches a child level. A state-graded scenario states none.
+pub(super) fn stated(case: &Case) -> Result<Vec<(Authored, bool)>, Unassembled> {
+    let when = |key| sequence(case.when().get(key));
+    let listed =
+        |holder: &JsonValue, key: &str, reads: bool| authored(sequence(member(holder, key)), reads);
+    let groups: Vec<Vec<(Authored, bool)>> = if case.choreographed() {
+        super::replay::steps(case)
+            .map(|(_, _, step)| listed(step, "statements", false))
+            .collect::<Result<_, _>>()?
+    } else {
+        match case.shape.as_str() {
+            "scenario" if case.state_graded() => Vec::new(),
+            "scenario" => when("scenario")
+                .iter()
+                .map(|step| {
+                    let reads = member(step, "objectQuery").is_some();
+                    let flushed = listed(step, "flush", false)?;
+                    Ok([flushed, listed(step, "statements", reads)?].concat())
+                })
+                .collect::<Result<_, Unassembled>>()?,
+            "conflict" => when("attempts")
+                .iter()
+                .map(|attempt| listed(attempt, "statements", false))
+                .collect::<Result<_, _>>()?,
+            shape => vec![authored(
+                sequence(case.then().get("statements")),
+                shape == "read",
+            )?],
+        }
+    };
+    Ok(groups.into_iter().flatten().collect())
+}
+
+/// The statements `entries` spell, which one read presents where `reads`.
+fn authored(entries: &[JsonValue], reads: bool) -> Result<Vec<(Authored, bool)>, Unassembled> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let authored = Authored::read(entry)?;
+            let children = reads && index > 0 && fetches_children(&authored.sql);
+            Ok((authored, children))
+        })
+        .collect()
+}

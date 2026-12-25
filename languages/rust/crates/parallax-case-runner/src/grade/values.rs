@@ -1,12 +1,15 @@
-//! Comparisons shared by the database and database-free compatibility sweeps.
+//! How values, rows and tables compare (`m-case-format`).
 
-use parallax_yaml_json::{Float, JsonValue, Mapping};
+use parallax_yaml_json::{Float, JsonValue};
+
+use crate::json::object;
 
 /// `value` as a comparison reads it: every mapping's entries in key order,
 /// since a mapping's equality ignores the order its keys are written in,
 /// and every integral float but negative zero as its integer, since a
 /// float position's canonical comparison reads `8` and `8.0` alike, tells
 /// `-0.0` from `0` and observes a float's exact authored number.
+#[must_use]
 pub fn canonical(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Mapping(mapping) => {
@@ -15,7 +18,7 @@ pub fn canonical(value: &JsonValue) -> JsonValue {
                 .map(|(key, value)| (key.to_owned(), canonical(value)))
                 .collect();
             entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-            JsonValue::Mapping(Mapping::from_entries(entries).unwrap())
+            object(entries)
         }
         JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(canonical).collect()),
         JsonValue::Float(float) => integral(float).map_or_else(
@@ -51,28 +54,50 @@ fn integral(float: &Float) -> Option<i64> {
     i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
-pub fn rejection(value: &JsonValue) -> Option<(&'static str, JsonValue)> {
-    let JsonValue::Mapping(fields) = value else {
-        return None;
-    };
-    match (fields.get("rejectedRule"), fields.get("rejectedIssues")) {
-        (Some(rule @ JsonValue::String(_)), None) => Some(("rejectedRule", rule.clone())),
-        (None, Some(issues @ JsonValue::Sequence(records))) if records.len() >= 2 => {
-            Some(("rejectedIssues", canonical(issues)))
+/// Whether `observed` lists the rows `stated` lists, in any order.
+pub(super) fn same_rows(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
+    let unordered = |rows: &JsonValue| match rows {
+        JsonValue::Sequence(rows) => {
+            let mut rows: Vec<String> = rows
+                .iter()
+                .map(|row| format!("{:?}", canonical(row)))
+                .collect();
+            rows.sort();
+            Some(rows)
         }
         _ => None,
-    }
+    };
+    let expected = unordered(stated);
+    expected.is_some() && observed.and_then(unordered) == expected
 }
 
-pub fn refused(
-    then: &JsonValue,
-    observations: Option<&JsonValue>,
-    emissions: Option<&JsonValue>,
+/// Whether `observed` holds the tables `stated` states and no other, each
+/// with its rows in any order.
+pub(super) fn same_table_state(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
+    let same_tables = |observed: Option<&JsonValue>, stated: &JsonValue| {
+        same_members(observed, stated, |observed, stated| {
+            same_rows(Some(observed), stated)
+        })
+    };
+    same_members(observed, stated, |observed, stated| {
+        same_tables(Some(observed), stated)
+    })
+}
+
+/// Whether two mappings hold the same keys, each pair of values agreeing.
+fn same_members(
+    observed: Option<&JsonValue>,
+    stated: &JsonValue,
+    agree: impl Fn(&JsonValue, &JsonValue) -> bool,
 ) -> bool {
-    let Some(observed @ JsonValue::Mapping(fields)) = observations else {
+    let (Some(JsonValue::Mapping(observed)), JsonValue::Mapping(stated)) = (observed, stated)
+    else {
         return false;
     };
-    matches!(emissions, Some(JsonValue::Sequence(items)) if items.is_empty())
-        && matches!(fields.get("databaseCalls"), Some(JsonValue::Integer(calls)) if calls.as_i64() == Some(0))
-        && rejection(then).is_some_and(|expected| Some(expected) == rejection(observed))
+    observed.len() == stated.len()
+        && stated.iter().all(|(key, stated)| {
+            observed
+                .get(key)
+                .is_some_and(|observed| agree(observed, stated))
+        })
 }

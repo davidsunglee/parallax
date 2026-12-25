@@ -5,13 +5,13 @@
 
 #[path = "../../claim.rs"]
 mod claim;
-#[path = "../../comparison.rs"]
-mod comparison;
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use parallax_case_runner::case::Case as RunnerCase;
+use parallax_case_runner::observations::Observations;
 use parallax_conformance::{Adapter, Envelope};
 use parallax_descriptor::{DescriptorError, LoadError};
 use parallax_yaml_json::{JsonValue, Mapping};
@@ -120,8 +120,12 @@ impl Case {
         mapping(self.value.get("when")?, "when").get("model")
     }
 
-    fn then(&self) -> &JsonValue {
-        self.value.get("then").unwrap()
+    /// How `observations` differ from the refusal the case states, if they do.
+    fn disagreement(&self, observations: &Observations) -> Option<String> {
+        let case = RunnerCase::read(&root().canonicalize().unwrap(), &self.path).unwrap();
+        case.grade(observations)
+            .err()
+            .map(|found| found.to_string())
     }
 
     fn is_rejected_model(&self) -> bool {
@@ -208,11 +212,8 @@ fn run_mismatch(adapter: &Adapter, case: &Case) -> Option<String> {
         && text(&envelope, "status") == Some("ok")
         && text(&envelope, "case") == Some(&case.reference)
         && text(&envelope, "profile") == Some(PROFILE)
-        && comparison::refused(
-            case.then(),
-            envelope.get("observations"),
-            envelope.get("emissions"),
-        );
+        && Observations::read(&JsonValue::Mapping(envelope.clone()))
+            .is_ok_and(|observations| case.disagreement(&observations).is_none());
     (!matches).then(|| run.to_json())
 }
 
@@ -263,16 +264,11 @@ fn every_formation_case_is_refused_with_exactly_its_diagnosis() {
     let failures: Vec<String> = judged
         .iter()
         .filter_map(|case| {
-            let expected = comparison::rejection(case.then());
             match parallax_conformance::rejected_model(case.model().unwrap()) {
-                Ok((field, value)) if expected == Some((field, comparison::canonical(&value))) => {
-                    None
-                }
-                actual => Some(format!(
-                    "{}: refused with {actual:?}, expected {expected:?}",
-                    case.name
-                )),
+                Ok(refusal) => case.disagreement(&Observations::refused(refusal)),
+                Err(message) => Some(message),
             }
+            .map(|found| format!("{}: {found}", case.name))
         })
         .collect();
     assert!(

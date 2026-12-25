@@ -858,8 +858,8 @@ fn a_fixture_crate_without_its_row_fails() {
     );
     replace_once(
         &mut repository.page,
-        "| `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |",
-        "| `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_case_runner`, `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |",
+        "| `parallax_case_runner`, `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_postgres`, `parallax_yaml_json` |",
     );
     replace_once(
         &mut repository.page,

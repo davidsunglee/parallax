@@ -1,0 +1,340 @@
+//! A case set up: its model placed by its binding, its starting rows, and a
+//! root connected over them, on a database the fixture crate provisions or on
+//! an offline port, with the clock, options and recorder its performance uses.
+
+pub(crate) mod clock;
+pub(crate) mod fixtures;
+pub(crate) mod given;
+pub(crate) mod options;
+pub(crate) mod standin;
+
+use std::future::{Future, IntoFuture};
+use std::pin::Pin;
+use std::sync::Arc;
+
+use parallax::{
+    Database, DomainModel, EntityMetadata, ScopedDatabase, ServingModel, prepare_model,
+};
+use parallax_core::{Binding, DatabaseAdapter, ResolvedBinding};
+use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
+use parallax_postgres::{PostgresAdapter, PostgresBinding};
+use parallax_yaml_json::JsonValue;
+
+use crate::case::Case;
+use crate::corpus::{self, Unassembled};
+use crate::lanes::lifecycle_observation::Ledger;
+use crate::lanes::writes;
+use crate::perform::Failure;
+use crate::wire;
+use clock::ScriptedClock;
+use options::Options;
+use standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
+
+/// What a case's statements reach.
+pub(crate) enum Store {
+    /// A provisioned database, read back over its control connection.
+    Live(Box<TestDatabase>),
+    /// The stand-in, which executes nothing.
+    Offline(Arc<Standin>),
+}
+
+/// Connects another root over the case's store, observed into its ledger and
+/// serving its one model selection.
+type Connector = Box<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Database, parallax::Error>>>>>;
+
+/// A case ready to be performed once.
+pub struct SetUpCase<'c> {
+    pub(crate) case: &'c Case,
+    pub(crate) model: &'c DomainModel,
+    pub(crate) resolved: ResolvedBinding,
+    pub(crate) store: Store,
+    pub(crate) ledger: Ledger,
+    pub(crate) options: Options,
+    connector: Connector,
+    pub(crate) scoped: ScopedDatabase,
+    pub(crate) clock: ScriptedClock,
+}
+
+impl Case {
+    /// Sets the case up on a database `provisioner` makes on `pg-full`'s
+    /// server: the tables its binding places its setup model in, the rows it
+    /// starts from, and a root over them.
+    ///
+    /// # Errors
+    ///
+    /// What the case runs against cannot be assembled.
+    pub async fn set_up(&self, provisioner: &Provisioner) -> Result<SetUpCase<'_>, Unassembled> {
+        let placement = Placement::of(self)?;
+        let origin = Origin::of(self, &placement)?;
+        let database = provisioner.provision(&PINNED_POSTGRES).await;
+        database
+            .create_tables(&origin.model, placement.binding.clone())
+            .await;
+        if self.loads_fixtures() {
+            let rows = corpus::fixtures(self.root(), &origin.path)?;
+            fixtures::seed(&database, &origin.model, &origin.resolved, &rows).await?;
+        }
+        if let Some(entries) = self.given().get("corrupt") {
+            fixtures::corrupt(&database, (&origin.model, &origin.resolved), entries).await?;
+        }
+        let adapter = PostgresAdapter::builder(database.endpoint()).build();
+        self.connect(placement, Store::Live(Box::new(database)), adapter)
+            .await
+    }
+
+    /// Sets the case up on the stand-in, which holds its starting rows and
+    /// executes no statement.
+    ///
+    /// # Errors
+    ///
+    /// What the case runs against cannot be assembled.
+    pub async fn set_up_offline(&self) -> Result<SetUpCase<'_>, Unassembled> {
+        let placement = Placement::of(self)?;
+        let origin = Origin::of(self, &placement)?;
+        let standin = Arc::new(Standin::default());
+        if self.loads_fixtures() {
+            for (name, rows) in corpus::fixtures(self.root(), &origin.path)?.iter() {
+                standin.insert(name, starting_rows(&origin.model, name, rows)?);
+            }
+        }
+        let adapter = OfflineAdapter(StandinConnection(Arc::clone(&standin)));
+        self.connect(placement, Store::Offline(standin), adapter)
+            .await
+    }
+
+    /// Sets the case up on a port that fails every statement, holding no
+    /// rows.
+    pub(crate) async fn set_up_refusing(&self) -> Result<SetUpCase<'_>, Unassembled> {
+        let adapter = OfflineAdapter(RefusingConnection);
+        self.connect(
+            Placement::of(self)?,
+            Store::Offline(Arc::default()),
+            adapter,
+        )
+        .await
+    }
+
+    async fn connect<'c, A: DatabaseAdapter + Clone + 'static>(
+        &'c self,
+        placement: Placement<'c>,
+        store: Store,
+        adapter: A,
+    ) -> Result<SetUpCase<'c>, Unassembled> {
+        let refused = |error| Failure::Parallax(error).to_string();
+        let Placement {
+            model,
+            binding,
+            resolved,
+        } = placement;
+        let ledger = Ledger::default();
+        let options = Options::of(self).map_err(|failure| failure.to_string())?;
+        let edition = corpus::stem(self.model_path().unwrap_or_default());
+        let prepared = prepare_model(model.clone(), binding, &edition).map_err(refused)?;
+        let serving_model = ServingModel::new(prepared);
+        let provided = ledger.clone();
+        let clock = ScriptedClock::default();
+        let read = clock.clone();
+        let connector: Connector = Box::new(move || {
+            let read = read.clone();
+            Database::connect_serving_model(adapter.clone(), &serving_model)
+                .clock(move || read.now())
+                .add_lifecycle_provider(provided.provider())
+                .into_future()
+        });
+        let scoped = options.scope(connector().await.map_err(refused)?);
+        Ok(SetUpCase {
+            case: self,
+            model,
+            resolved,
+            store,
+            ledger,
+            options,
+            connector,
+            scoped,
+            clock,
+        })
+    }
+
+    /// Whether the case starts from its model's fixtures: a write sequence or
+    /// an error case only when it says so, and every other shape always.
+    fn loads_fixtures(&self) -> bool {
+        !matches!(self.shape.as_str(), "writeSequence" | "error")
+            || matches!(self.given().get("fixtures"), Some(JsonValue::Bool(true)))
+    }
+}
+
+/// The rows the fixtures `rows` state for the entity `name`.
+fn starting_rows(
+    model: &DomainModel,
+    name: &str,
+    rows: &JsonValue,
+) -> Result<Vec<standin::Row>, Unassembled> {
+    let entity = corpus::entity(model, name)?;
+    let JsonValue::Sequence(rows) = rows else {
+        return Err(format!("the fixtures of {name} are not a list"));
+    };
+    rows.iter()
+        .map(|row| match row {
+            JsonValue::Mapping(row) => fixtures::row(entity, row),
+            _ => Err(format!("a fixture row of {name} is not a mapping")),
+        })
+        .collect()
+}
+
+/// The model a case reads through, the binding placing it and that placement.
+struct Placement<'c> {
+    model: &'c DomainModel,
+    binding: PostgresBinding,
+    resolved: ResolvedBinding,
+}
+
+impl<'c> Placement<'c> {
+    fn of(case: &'c Case) -> Result<Self, Unassembled> {
+        let model = case.model()?;
+        let binding = corpus::binding(&match case.binding() {
+            Some(binding) => binding.clone(),
+            None => corpus::default_binding(case.root())?,
+        })?;
+        let resolved = parallax_core::resolve(&Binding::from(binding.clone()), model)
+            .map_err(|refusal| format!("the case binding does not place the model: {refusal}"))?;
+        Ok(Self {
+            model,
+            binding,
+            resolved,
+        })
+    }
+}
+
+/// What a case's store is laid out from: its setup model, that model's
+/// placement by the case's binding, and the path naming the model and its
+/// fixtures.
+struct Origin {
+    model: DomainModel,
+    resolved: ResolvedBinding,
+    path: String,
+}
+
+impl Origin {
+    /// The origin of `case`, which reads through `placement`: the model
+    /// `given.provisioningModel` names, else the reading model
+    /// (`m-case-format` *Provisioning through another model*).
+    fn of(case: &Case, placement: &Placement<'_>) -> Result<Self, Unassembled> {
+        let Some(provisioning) = case.given().get("provisioningModel") else {
+            return Ok(Self {
+                model: placement.model.clone(),
+                resolved: placement.resolved.clone(),
+                path: case.model_path().unwrap_or_default().to_owned(),
+            });
+        };
+        let JsonValue::String(path) = provisioning else {
+            return Err("given.provisioningModel is not a path".to_owned());
+        };
+        let model = corpus::model(case.root(), path)?;
+        let resolved = parallax_core::resolve(&Binding::from(placement.binding.clone()), &model)
+            .map_err(|refusal| {
+                format!("the case binding does not place the setup model: {refusal}")
+            })?;
+        Ok(Self {
+            model,
+            resolved,
+            path: path.clone(),
+        })
+    }
+}
+
+impl SetUpCase<'_> {
+    /// A scope over a root of its own, which holds no key another root
+    /// reserved, taking the options the case requests.
+    pub(crate) async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {
+        let database = (self.connector)().await?;
+        Ok(self.options.scope(database))
+    }
+
+    /// Before a lane's read of `entity`'s objects keyed `keys`, has the
+    /// stand-in answer it with the rows it holds; a database needs no
+    /// telling.
+    pub(crate) fn expect_read(
+        &self,
+        entity: EntityMetadata<'_>,
+        key: &str,
+        keys: &[parallax::Value],
+    ) {
+        if let Store::Offline(standin) = &self.store {
+            standin.answer(entity, key, keys);
+        }
+    }
+
+    /// Before a lane's read, has the stand-in answer it with `rows`, each
+    /// in the order its entity declares its attributes.
+    pub(crate) fn answer(&self, rows: Vec<Vec<wire::Cell>>) {
+        if let Store::Offline(standin) = &self.store {
+            standin.queue(rows);
+        }
+    }
+
+    /// After a committed write, has the stand-in hold what it wrote, as a
+    /// fixture would state it.
+    pub(crate) fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
+        if let Store::Offline(standin) = &self.store {
+            let row = fixtures::row(self.entity(&write.entity)?, &write.authored)?;
+            let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
+            match write.mutation {
+                writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
+                writes::Mutation::Amend | writes::Mutation::Replace => {
+                    standin.amend(entity, key, rows);
+                }
+                writes::Mutation::Delete | writes::Mutation::Terminate => {
+                    standin.delete(entity, key, rows);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the lane's statements reach no database.
+    pub(crate) fn offline(&self) -> bool {
+        matches!(self.store, Store::Offline(_))
+    }
+
+    pub(crate) fn entity(&self, name: &str) -> Result<EntityMetadata<'_>, Unassembled> {
+        corpus::entity(self.model, name)
+    }
+
+    /// The concretes of `entity` an Object Query document `query` over it
+    /// selects, in canonical order: every one, or those its `narrowTo`
+    /// keeps.
+    pub(crate) fn selected<'m>(
+        &self,
+        entity: EntityMetadata<'m>,
+        query: Option<&JsonValue>,
+    ) -> Result<Vec<EntityMetadata<'m>>, Unassembled> {
+        let narrowed = match query.and_then(|query| match query {
+            JsonValue::Mapping(query) => query.get("narrowTo"),
+            _ => None,
+        }) {
+            None => None,
+            Some(JsonValue::Sequence(spelled)) => Some(
+                spelled
+                    .iter()
+                    .map(|spelled| match spelled {
+                        JsonValue::String(spelled) => self.entity(spelled),
+                        _ => Err("a narrowTo entry is not an entity name".to_owned()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err("narrowTo is not a list".to_owned()),
+        };
+        Ok(entity
+            .concretes()
+            .filter(|concrete| {
+                narrowed.as_ref().is_none_or(|narrowed| {
+                    narrowed.iter().any(|alternative| {
+                        alternative
+                            .concretes()
+                            .any(|selected| selected.id() == concrete.id())
+                    })
+                })
+            })
+            .collect())
+    }
+}

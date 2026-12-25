@@ -7,13 +7,13 @@
 mod cli;
 mod envelope;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use parallax::DomainModel;
 use parallax_case_runner::case::Case;
-use parallax_case_runner::claim::Claim;
-use parallax_case_runner::{corpus, lanes};
+use parallax_case_runner::claim::{Claim, Exclusion};
+use parallax_case_runner::observations::Observations;
+use parallax_case_runner::{corpus, lanes, perform};
 use parallax_core::Binding;
 use parallax_descriptor::__private::Undiagnosed;
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestServer};
@@ -51,12 +51,6 @@ impl Profile {
     }
 }
 
-/// The binding page whose manifest narrows the claim, beneath the root.
-const BINDING_PAGE: &str = "languages/rust/spec/rust.md";
-
-/// The slice catalog the manifest narrows, beneath the root.
-const SLICE_CATALOG: &str = "core/spec/slices.md";
-
 /// The profiles `run` answers under.
 const PROFILES: [Profile; 1] = [Profile {
     name: "pg-full",
@@ -82,11 +76,7 @@ impl Adapter {
     /// [`ClaimError`] when either page is unreadable or yields no claim.
     pub fn load(root: impl AsRef<Path>) -> Result<Self, ClaimError> {
         let root = root.as_ref();
-        let page = |path: &str| {
-            fs::read_to_string(root.join(path))
-                .map_err(|error| ClaimError::unreadable(path, &error))
-        };
-        let claim = Claim::effective(&page(SLICE_CATALOG)?, &page(BINDING_PAGE)?)?;
+        let claim = Claim::load(root)?;
         Ok(Self {
             root: root
                 .canonicalize()
@@ -149,7 +139,7 @@ impl Adapter {
                         format!("the corpus declares the case run-only: {reason}"),
                     ),
                 ),
-                None => match lanes::compile(&self.root, &case) {
+                None => match perform::compile(&case) {
                     Ok(emissions) => Envelope::compiled(Echo::new(&case, dialect), emissions),
                     Err(failure) => Envelope::failed(
                         Command::Compile,
@@ -194,7 +184,10 @@ impl Adapter {
         let failed = |message: String| {
             Envelope::failed(Command::Run, Diagnostic::new("run-failed", message))
         };
-        let rejected = |field| Envelope::rejected(Echo::new(&case, dialect), profile.name, field);
+        let rejected = |refusal| {
+            let observations = Observations::refused(refusal);
+            Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
+        };
         let refused_by = |rule| rejected(envelope::rule_field(rule));
         Ok(match (case.shape.as_str(), case.rejected_input()) {
             _ if case.on_api_lane() => failed(API_LANE.to_owned()),
@@ -203,30 +196,32 @@ impl Adapter {
                 diagnosed(model, || self.placement_refusal(&case, model))
                     .map_or_else(failed, rejected)
             }
-            ("rejected", Some(("write", write))) => {
-                match lanes::rejected_write(&self.root, &case, write) {
-                    Ok(rule) => refused_by(rule),
-                    Err(failure) => failed(format!("no rule refuses the write: {failure}")),
-                }
-            }
+            ("rejected", Some(("write", write))) => match lanes::rejected_write(&case, write) {
+                Ok(rule) => refused_by(rule),
+                Err(failure) => failed(format!("no rule refuses the write: {failure}")),
+            },
             ("rejected", Some(("objectQuery", document))) => {
-                match lanes::rejected_query(&self.root, &case, document) {
+                match lanes::rejected_query(&case, document) {
                     Ok(rule) => refused_by(rule),
                     Err(failure) => failed(format!("no rule refuses the query: {failure}")),
                 }
             }
-            ("rejected", Some(("binding", document))) => match self.binding_rule(&case, document) {
-                Ok(rule) => refused_by(rule),
-                Err(message) => failed(message),
-            },
+            ("rejected", Some(("binding", document))) => {
+                match Self::binding_rule(&case, document) {
+                    Ok(rule) => refused_by(rule),
+                    Err(message) => failed(message),
+                }
+            }
             ("rejected", input) => failed(format!(
                 "Rust answers no rejected case presenting {}",
                 input.map_or("no single input", |(kind, _)| kind)
             )),
             _ => match &self.provisioner {
                 None => failed("the adapter was given no provisioner".to_owned()),
-                Some(provisioner) => match lanes::run(&self.root, &case, provisioner) {
-                    Ok(ran) => Envelope::ran(Echo::new(&case, dialect), profile.name, ran),
+                Some(provisioner) => match perform::run(&case, provisioner) {
+                    Ok(observations) => {
+                        Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
+                    }
                     Err(failure) => failed(failure.to_string()),
                 },
             },
@@ -266,8 +261,12 @@ impl Adapter {
                 Command::Run,
                 Diagnostic::new("run-failed", "the adapter was given no provisioner"),
             ),
-            (Some(provisioner), true) => match lanes::replay(&self.root, &read, provisioner) {
-                Ok(ran) => Envelope::ran(Echo::new(&read, declared.dialect()), declared.name, ran),
+            (Some(provisioner), true) => match perform::run(&read, provisioner) {
+                Ok(observations) => Envelope::ran(
+                    Echo::new(&read, declared.dialect()),
+                    declared.name,
+                    observations,
+                ),
                 Err(failure) => Envelope::failed(
                     Command::Run,
                     Diagnostic::new("run-failed", failure.to_string()),
@@ -299,74 +298,51 @@ impl Adapter {
 
     /// The rule that refuses the binding `document` presents for the case's
     /// model: the code of the one issue reading or resolving it reports.
-    fn binding_rule(&self, case: &Case, document: &JsonValue) -> Result<&'static str, String> {
+    fn binding_rule(case: &Case, document: &JsonValue) -> Result<&'static str, String> {
         let JsonValue::Mapping(documents) = document else {
             return Err("the rejected binding is not keyed by dialect".to_owned());
         };
         let document = documents
             .get("postgres")
             .ok_or_else(|| "the rejected binding names no postgres document".to_owned())?;
-        let model = corpus::model(
-            &self.root,
-            case.model()
-                .ok_or_else(|| "the case names no model".to_owned())?,
-        )?;
-        refusal_rule(corpus::binding(document), &model)
+        refusal_rule(corpus::binding(document), case.model()?)
     }
 
     /// The first claim filter the case command fails, in the contract's
-    /// order: command, dialect, shape, module tags, included and excluded
-    /// tags.
+    /// order: command, dialect, then what of the case the claim leaves out.
     fn unclaimed(&self, command: Command, dialect: &str, case: &Case) -> Option<Diagnostic> {
         let claim = &self.claim;
-        let unclaimed_modules: Vec<&str> = case
-            .module_tags()
-            .filter(|tag| !claim.modules.iter().any(|module| module == tag))
-            .collect();
-        let excluded: Vec<&String> = case
-            .tags
-            .iter()
-            .filter(|tag| claim.exclude.contains(tag))
-            .collect();
-        if !claim
-            .commands
-            .iter()
-            .any(|claimed| claimed == command.name())
-        {
-            Some(Diagnostic::new(
+        let command = command.name();
+        if !claim.commands.iter().any(|claimed| claimed == command) {
+            return Some(Diagnostic::new(
                 "unsupported-command",
-                format!("command {:?} is not claimed", command.name()),
-            ))
-        } else if !claim.dialects.iter().any(|claimed| claimed == dialect) {
-            Some(Diagnostic::new(
+                format!("command {command:?} is not claimed"),
+            ));
+        }
+        if !claim.dialects.iter().any(|claimed| claimed == dialect) {
+            return Some(Diagnostic::new(
                 "unsupported-dialect",
                 format!("dialect {dialect:?} is not claimed"),
-            ))
-        } else if !claim.case_shapes.contains(&case.shape) {
-            Some(Diagnostic::new(
+            ));
+        }
+        claim.excludes(case).map(|exclusion| match exclusion {
+            Exclusion::Shape(shape) => Diagnostic::new(
                 "unsupported-case-shape",
-                format!("case shape {:?} is not claimed", case.shape),
-            ))
-        } else if !unclaimed_modules.is_empty() {
-            Some(Diagnostic::new(
+                format!("case shape {shape:?} is not claimed"),
+            ),
+            Exclusion::Modules(modules) => Diagnostic::new(
                 "unsupported-module",
-                format!("module tags outside the claim: {unclaimed_modules:?}"),
-            ))
-        } else if !claim.include.is_empty()
-            && !case.tags.iter().any(|tag| claim.include.contains(tag))
-        {
-            Some(Diagnostic::new(
+                format!("module tags outside the claim: {modules:?}"),
+            ),
+            Exclusion::Missing(included) => Diagnostic::new(
                 "unsupported-case-tag",
-                format!("case carries none of {:?}", claim.include),
-            ))
-        } else if !excluded.is_empty() {
-            Some(Diagnostic::new(
+                format!("case carries none of {included:?}"),
+            ),
+            Exclusion::Excluded(excluded) => Diagnostic::new(
                 "unsupported-case-tag",
                 format!("case carries excluded tags: {excluded:?}"),
-            ))
-        } else {
-            None
-        }
+            ),
+        })
     }
 }
 

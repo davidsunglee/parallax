@@ -17,14 +17,18 @@ use parallax::{
 use parallax_core::{Assignments, AuthoredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 
-use super::{Call, Context, Emission, Failure, Purpose, Ran, count};
+use super::lifecycle_observation::{Call, Purpose};
 use crate::corpus::{self, Unassembled};
+use crate::json::count;
+use crate::observations::{Emission, Observations};
+use crate::perform::{Failure, concrete_of, reaches_many};
+use crate::set_up::{SetUpCase, given};
 use crate::wire;
 
 /// The verb a write names. A bounded form (`amendUntil` and its siblings)
 /// is its verb with the `until` it states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mutation {
+pub(crate) enum Mutation {
     Insert,
     Amend,
     Replace,
@@ -35,7 +39,7 @@ pub(super) enum Mutation {
 /// The caller's revision a target write states: a version, or the
 /// Transaction-Time start of the milestone it writes against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Condition {
+pub(crate) enum Condition {
     Version(Version),
     TxStart(Timestamp),
 }
@@ -47,11 +51,11 @@ const OBSERVED_VERSION: &str = "observedVersion";
 
 /// One authored write of one object, owned so a group's task can carry it.
 #[derive(Debug, Clone)]
-pub(super) struct Write {
-    pub(super) mutation: Mutation,
-    pub(super) entity: String,
+pub(crate) struct Write {
+    pub(crate) mutation: Mutation,
+    pub(crate) entity: String,
     /// The entity's single key attribute, which addresses the object.
-    pub(super) key: String,
+    pub(crate) key: String,
     /// The value the row states for the key, by which a lookup finds the
     /// object: the literal decoded by the key's type, else read by its own
     /// carrier, so a target write states it to the verb as written.
@@ -62,28 +66,28 @@ pub(super) struct Write {
     /// The row's fields but its key, which an edit assigns.
     assigned: WireInputs,
     /// Each named field's literal as the case authors it.
-    pub(super) authored: Mapping,
+    pub(crate) authored: Mapping,
     /// The caller's revision a target write states.
-    pub(super) condition: Option<Condition>,
+    pub(crate) condition: Option<Condition>,
     /// The version literal a source-backed write's resolving read is
     /// declared to observe.
-    pub(super) observed: Option<JsonValue>,
-    pub(super) on: Option<On>,
+    pub(crate) observed: Option<JsonValue>,
+    pub(crate) on: Option<On>,
     /// The refusal the write's verb is declared to raise at the call.
-    pub(super) refusal: Option<String>,
+    pub(crate) refusal: Option<String>,
     /// The Valid-Time window the write states: an insertion's or a target
     /// write's, or, for a source-backed write, the instant its source is
     /// read at, which it never restates.
-    pub(super) valid_from: Option<Timestamp>,
-    pub(super) until: Option<Timestamp>,
+    pub(crate) valid_from: Option<Timestamp>,
+    pub(crate) until: Option<Timestamp>,
     /// The Clock context the write's attempt runs at.
-    pub(super) at: Option<Timestamp>,
+    pub(crate) at: Option<Timestamp>,
 }
 
 /// The evidence a submission's `on` names (`m-case-format` *Settling against
 /// a grouped find*).
 #[derive(Debug, Clone)]
-pub(super) enum On {
+pub(crate) enum On {
     /// The index of a find step of the submission's group.
     Find(usize),
     /// The pointer of an insert submission of the submission's group.
@@ -139,7 +143,7 @@ impl Write {
     /// The writes the authored submission `fields` makes: one for its `row`,
     /// or one for each of its `rows`. A row naming no `mutation` is a bare
     /// row, an opening of the model's default write root.
-    pub(super) fn parse(model: &DomainModel, fields: &Mapping) -> Result<Vec<Self>, Unassembled> {
+    pub(crate) fn parse(model: &DomainModel, fields: &Mapping) -> Result<Vec<Self>, Unassembled> {
         let (mutation, bounded) = match fields.get("mutation") {
             Some(JsonValue::String(mutation)) => self::mutation(mutation)?,
             Some(_) => return Err("a write's mutation is not a string".to_owned()),
@@ -239,7 +243,7 @@ impl Write {
         })
     }
 
-    pub(super) fn key_value(&self) -> Option<&Value> {
+    pub(crate) fn key_value(&self) -> Option<&Value> {
         self.key_value.as_ref()
     }
 
@@ -286,7 +290,7 @@ fn instant(fields: &Mapping, name: &str) -> Result<Option<Timestamp>, Unassemble
 }
 
 /// The verb `mutation` names, and whether it is the verb's bounded form.
-pub(super) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> {
+pub(crate) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> {
     let (verb, bounded) = mutation
         .strip_suffix("Until")
         .map_or((mutation, false), |verb| (verb, true));
@@ -362,12 +366,12 @@ fn carried(literal: &JsonValue) -> Option<Value> {
     }
 }
 
-pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
-    let entries = match context.case.when().get("writeSequence") {
+pub(crate) async fn sequence(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+    let entries = match set_up.case.when().get("writeSequence") {
         Some(JsonValue::Sequence(entries)) => entries
             .iter()
             .map(|entry| match entry {
-                JsonValue::Mapping(entry) => Write::parse(&context.model, entry),
+                JsonValue::Mapping(entry) => Write::parse(set_up.model, entry),
                 _ => Err("a writeSequence entry is not a mapping".to_owned()),
             })
             .collect::<Result<Vec<_>, _>>()?,
@@ -377,41 +381,37 @@ pub(super) async fn sequence(context: &Context<'_>) -> Result<Ran, Failure> {
             ));
         }
     };
-    super::given::apply(context).await?;
+    given::apply(set_up).await?;
     let mut emissions = Vec::new();
     for (index, writes) in entries.iter().enumerate() {
-        let mark = context.ledger.mark();
-        context.clock.set(writes.iter().find_map(|write| write.at));
-        context
+        let mark = set_up.ledger.mark();
+        set_up.clock.set(writes.iter().find_map(|write| write.at));
+        set_up
             .own_scope()
             .await?
-            .transact(async |tx| submit_all(context, tx, 0, writes, |_, _| ()).await)
+            .transact(async |tx| submit_all(set_up, tx, 0, writes, |_, _| ()).await)
             .await?;
         for write in writes {
-            context.wrote(write)?;
+            set_up.wrote(write)?;
         }
         emissions.extend(written(
-            &context.ledger.since(mark),
+            &set_up.ledger.since(mark),
             &format!("/writeSequence/{index}"),
         ));
     }
-    let calls = context.ledger.mark();
-    let observations = context
+    let calls = set_up.ledger.mark();
+    let observed = set_up
         .table_state()
         .await?
         .map(|state| ("tableState", state))
         .into_iter()
-        .chain([("databaseCalls", count(calls))])
-        .collect();
-    Ok(Ran {
-        emissions,
-        observations,
-    })
+        .chain([("databaseCalls", count(calls))]);
+    Ok(Observations::new(emissions, observed))
 }
 
 /// The emissions of `calls` under `pointer`: what a flush wrote and each key
 /// reservation, less the reads a write owes, which no golden authors.
-pub(super) fn written<'c>(
+pub(crate) fn written<'c>(
     calls: &'c [Call],
     pointer: &'c str,
 ) -> impl Iterator<Item = Emission> + 'c {
@@ -425,27 +425,27 @@ pub(super) fn written<'c>(
 /// judged against the model alone, since the instruction under test owes no
 /// read, and any other submitted as a write-sequence entry of one row is.
 /// The refusal it meets is the lane's error.
-pub(super) async fn rejected(context: &Context<'_>, write: &JsonValue) -> Result<(), Failure> {
+pub(crate) async fn rejected(set_up: &SetUpCase<'_>, write: &JsonValue) -> Result<(), Failure> {
     let JsonValue::Mapping(fields) = write else {
         return Err(Failure::Case(
             "the rejected write is not a mapping".to_owned(),
         ));
     };
-    let writes = Write::parse(&context.model, fields)?;
+    let writes = Write::parse(set_up.model, fields)?;
     if writes.iter().any(Write::owes_a_read) {
-        return writes.iter().try_for_each(|write| write.judged(context));
+        return writes.iter().try_for_each(|write| write.judged(set_up));
     }
-    context
+    set_up
         .scoped
-        .transact(async |tx| submit_all(context, tx, 0, &writes, |_, _| ()).await)
+        .transact(async |tx| submit_all(set_up, tx, 0, &writes, |_, _| ()).await)
         .await
 }
 
 impl Write {
     /// Judges this keyed write of an existing object against the model
     /// alone, as preparation judges it before admitting a read of it.
-    fn judged(&self, context: &Context<'_>) -> Result<(), Failure> {
-        let entity = context.entity(&self.entity)?;
+    fn judged(&self, set_up: &SetUpCase<'_>) -> Result<(), Failure> {
+        let entity = set_up.entity(&self.entity)?;
         let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
         let assigned = self.assigned.clone();
         let payload = AuthoredPayload::Wire(assigned);
@@ -471,21 +471,21 @@ impl Write {
 /// reads they owe. A write whose verb raises the refusal it is declared to
 /// raise is caught there, and the pointer of its submission and its code
 /// handed to `refused`.
-pub(super) async fn submit_all(
-    context: &Context<'_>,
+pub(crate) async fn submit_all(
+    set_up: &SetUpCase<'_>,
     tx: &TxnContext,
     step: usize,
     writes: &[Write],
     mut refused: impl FnMut(String, &'static str),
 ) -> Result<(), Failure> {
-    let mut evidence = resolving_reads(context, tx, step, writes).await?;
+    let mut evidence = resolving_reads(set_up, tx, step, writes).await?;
     submit_each(tx, step, writes, &mut evidence, &mut refused).await
 }
 
 /// Submits `writes`, the writes of step `step`, in `tx` against what
 /// `evidence` holds, catching each declared refusal as
 /// [`submit_all`] does.
-pub(super) async fn submit_each(
+pub(crate) async fn submit_each(
     tx: &TxnContext,
     step: usize,
     writes: &[Write],
@@ -506,7 +506,7 @@ pub(super) async fn submit_each(
 
 impl Write {
     /// Whether `error` is the refusal the write is declared to raise.
-    pub(super) fn refuses(&self, error: &parallax::Error) -> bool {
+    pub(crate) fn refuses(&self, error: &parallax::Error) -> bool {
         self.refusal.as_deref() == Some(error.code())
     }
 }
@@ -518,8 +518,8 @@ impl Write {
 /// target write, which states its revision. A read of an Entity with Valid
 /// Time is pinned at the instant its writes' `validFrom` states, so there is
 /// one read per Entity and instant.
-pub(super) async fn resolving_reads(
-    context: &Context<'_>,
+pub(crate) async fn resolving_reads(
+    set_up: &SetUpCase<'_>,
     tx: &TxnContext,
     step: usize,
     writes: &[Write],
@@ -538,7 +538,7 @@ pub(super) async fn resolving_reads(
         .filter_map(|(_, write)| {
             let pinned = write
                 .valid_from
-                .filter(|_| context.entity(&write.entity).is_ok_and(valid));
+                .filter(|_| set_up.entity(&write.entity).is_ok_and(valid));
             write.key_value().map(|key| (write, pinned, key.clone()))
         })
         .fold(
@@ -555,10 +555,10 @@ pub(super) async fn resolving_reads(
                 owed
             },
         );
-    let mut evidence = Evidence::new(context.model.clone());
+    let mut evidence = Evidence::new(set_up.model.clone());
     for (write, pinned, keys) in owed {
-        let entity = context.entity(&write.entity)?;
-        context.expect_read(entity, &write.key, &keys);
+        let entity = set_up.entity(&write.entity)?;
+        set_up.expect_read(entity, &write.key, &keys);
         let query = Wire::query(write.entity.clone()).is_in(write.key.clone(), keys);
         let found = tx.find(current(entity, query, pinned)).await?;
         evidence.read(step, &write.entity, &found.iter().collect::<Vec<_>>())?;
@@ -587,7 +587,7 @@ fn current(entity: EntityMetadata<'_>, query: WireQuery, pinned: Option<Timestam
 /// each object a find's graph reaches, under the find's step and the
 /// object's entity, and each object an insert answered under the insert's
 /// pointer and entity.
-pub(super) struct Evidence {
+pub(crate) struct Evidence {
     model: DomainModel,
     readings: Vec<(usize, Vec<Reached>)>,
     inserted: Vec<(String, String, Inserted<Wire>)>,
@@ -603,7 +603,7 @@ enum Source {
 }
 
 impl Evidence {
-    pub(super) fn new(model: DomainModel) -> Self {
+    pub(crate) fn new(model: DomainModel) -> Self {
         Self {
             model,
             readings: Vec::new(),
@@ -613,7 +613,7 @@ impl Evidence {
 
     /// Holds every object `roots`, a read of `target` at step `step`,
     /// reaches: each root, then what its included relationships reach.
-    pub(super) fn read(
+    pub(crate) fn read(
         &mut self,
         step: usize,
         target: &str,
@@ -702,7 +702,7 @@ impl Evidence {
 fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reached>) {
     reached.push((entity.identity().to_string(), node.clone()));
     let concrete = match to_value(&node.to_wire()) {
-        Ok(JsonValue::Mapping(fields)) => super::concrete_of(entity, &fields).ok(),
+        Ok(JsonValue::Mapping(fields)) => concrete_of(entity, &fields).ok(),
         _ => None,
     };
     if let Some(concrete) = concrete.filter(|concrete| concrete.id() != entity.id()) {
@@ -710,7 +710,7 @@ fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reache
     }
     for relationship in entity.relationships() {
         let target = relationship.target();
-        if super::reaches_many(relationship) {
+        if reaches_many(relationship) {
             for related in node.many(relationship.name()).into_iter().flatten() {
                 reach(target, &related, reached);
             }
@@ -723,7 +723,7 @@ fn reach(entity: EntityMetadata<'_>, node: &Node<Wire>, reached: &mut Vec<Reache
 /// Hands `write`, the submission at `pointer`, to the verb its form names:
 /// a target write with its caller's revision, and any other against what
 /// `evidence` holds, which then holds the object an insert answers.
-pub(super) async fn submit(
+pub(crate) async fn submit(
     tx: &TxnContext,
     write: &Write,
     pointer: String,
@@ -841,7 +841,7 @@ impl Window {
 }
 
 /// The single key attribute of `entity`; a composite key is refused.
-pub(super) fn key(entity: EntityMetadata<'_>) -> Result<AttributeMetadata<'_>, Unassembled> {
+pub(crate) fn key(entity: EntityMetadata<'_>) -> Result<AttributeMetadata<'_>, Unassembled> {
     match entity
         .attributes()
         .filter(AttributeMetadata::is_primary_key)
@@ -853,5 +853,4 @@ pub(super) fn key(entity: EntityMetadata<'_>) -> Result<AttributeMetadata<'_>, U
 }
 
 #[cfg(test)]
-#[path = "writes/tests.rs"]
 mod tests;

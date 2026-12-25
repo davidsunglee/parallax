@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+parallax-case-runner.workspace = true
 parallax-conformance.workspace = true
 parallax-core.workspace = true
 parallax-descriptor.workspace = true

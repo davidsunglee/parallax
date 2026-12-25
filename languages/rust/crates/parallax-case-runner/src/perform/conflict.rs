@@ -11,10 +11,14 @@ use std::cell::Cell;
 use parallax::{Concurrency, EntityMetadata, IsolationLevel, RetryPolicy};
 use parallax_yaml_json::JsonValue;
 
-use super::options::optimistic_retries;
-use super::writes::{self, Mutation, Write};
-use super::{Context, Emission, Failure, Purpose, Ran, count};
+use super::Failure;
 use crate::corpus::Unassembled;
+use crate::json::count;
+use crate::lanes::lifecycle_observation::Purpose;
+use crate::lanes::writes::{self, Mutation, Write};
+use crate::observations::{Emission, Observations};
+use crate::set_up::options::optimistic_retries;
+use crate::set_up::{SetUpCase, given};
 
 /// One authored attempt: its write, and the rows that write must affect.
 struct Attempt {
@@ -25,19 +29,19 @@ struct Attempt {
 /// The code a gated write that comes up short fails with.
 const CONFLICT: &str = "optimistic-lock-conflict";
 
-pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
-    let target = context
+pub(crate) async fn run(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+    let target = set_up
         .model
         .entities()
         .next()
         .ok_or_else(|| "the model declares no entity".to_owned())?;
-    let attempts = attempts(context, target)?;
-    refuse(context, target, &attempts)?;
+    let attempts = attempts(set_up, target)?;
+    refuse(set_up, target, &attempts)?;
     let interfered = Cell::new(false);
-    let invoked = context
+    let invoked = set_up
         .scoped
         .transact(async |tx| -> Result<(), Failure> {
-            let started = context.ledger.attempts().len();
+            let started = set_up.ledger.attempts().len();
             let attempt = attempts.get(started - 1).ok_or_else(|| {
                 Failure::Case(format!(
                     "the invocation ran attempt {started} of a case authoring {}. Its policy \
@@ -45,11 +49,11 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                     attempts.len()
                 ))
             })?;
-            context.clock.set(attempt.write.at);
+            set_up.clock.set(attempt.write.at);
             let unit = std::slice::from_ref(&attempt.write);
-            let mut evidence = writes::resolving_reads(context, tx, 0, unit).await?;
+            let mut evidence = writes::resolving_reads(set_up, tx, 0, unit).await?;
             if !interfered.replace(true) {
-                super::given::apply(context).await?;
+                given::apply(set_up).await?;
             }
             writes::submit(tx, &attempt.write, String::new(), &mut evidence).await
         })
@@ -61,7 +65,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         Err(Failure::Case(message)) => return Err(Failure::Case(message)),
         Ok(()) | Err(Failure::Parallax(_)) => {}
     }
-    let started = context.ledger.attempts();
+    let started = set_up.ledger.attempts();
     if started.len() != attempts.len() {
         return Err(Failure::Case(format!(
             "the invocation ended after {} attempt(s) of a case authoring {}",
@@ -69,7 +73,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             attempts.len()
         )));
     }
-    let calls = context.ledger.since(0);
+    let calls = set_up.ledger.since(0);
     let mut emissions = Vec::new();
     let mut affected = 0;
     for (index, attempt) in started.into_iter().enumerate() {
@@ -91,7 +95,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 .map(|call| Emission::of(pointer.as_str(), call)),
         );
     }
-    let observations = [
+    let observed = [
         (
             "affectedRows",
             count(usize::try_from(affected).unwrap_or(usize::MAX)),
@@ -100,25 +104,21 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     ]
     .into_iter()
     .chain(
-        context
+        set_up
             .table_state()
             .await?
             .map(|state| ("tableState", state)),
-    )
-    .collect();
-    Ok(Ran {
-        emissions,
-        observations,
-    })
+    );
+    Ok(Observations::new(emissions, observed))
 }
 
 /// Each authored attempt: a keyed amendment of `target` writing its
 /// `write` row, and the rows it states that write affects.
 fn attempts(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     target: EntityMetadata<'_>,
 ) -> Result<Vec<Attempt>, Unassembled> {
-    let Some(JsonValue::Sequence(attempts)) = context.case.when().get("attempts") else {
+    let Some(JsonValue::Sequence(attempts)) = set_up.case.when().get("attempts") else {
         return Err("the conflict case authors no attempts".to_owned());
     };
     attempts
@@ -141,7 +141,7 @@ fn attempts(
                 ("row".to_owned(), row),
             ])
             .map_err(|repeated| format!("attempt {index} repeats {}", repeated.key()))?;
-            let [write] = <[Write; 1]>::try_from(Write::parse(&context.model, &entry)?)
+            let [write] = <[Write; 1]>::try_from(Write::parse(set_up.model, &entry)?)
                 .map_err(|_| format!("attempt {index} writes no single row"))?;
             let affected = match field("affectedRows") {
                 Some(JsonValue::Integer(rows)) => rows
@@ -177,11 +177,11 @@ fn admit_attempts(policy: RetryPolicy, count: usize, ends_short: bool) -> Result
 /// an interference staged above Read Committed, or an attempt declaring no
 /// observed version (`m-case-format` *Conflict cases*).
 fn refuse(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     target: EntityMetadata<'_>,
     attempts: &[Attempt],
 ) -> Result<(), Unassembled> {
-    let resolved = context.options.resolved();
+    let resolved = set_up.options.resolved();
     admit_attempts(
         resolved.retry_policy(),
         attempts.len(),
@@ -203,7 +203,7 @@ fn refuse(
                 .to_owned(),
         );
     }
-    if context.case.given().get("apply").is_some()
+    if set_up.case.given().get("apply").is_some()
         && resolved.isolation() != IsolationLevel::ReadCommitted
     {
         return Err(
@@ -223,5 +223,4 @@ fn refuse(
 }
 
 #[cfg(test)]
-#[path = "conflict/tests.rs"]
 mod tests;

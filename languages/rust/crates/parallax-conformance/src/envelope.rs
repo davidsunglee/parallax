@@ -4,7 +4,7 @@
 use parallax_case_runner::case::Case;
 use parallax_case_runner::case_schema::names_an_issue;
 use parallax_case_runner::claim::Claim;
-use parallax_case_runner::lanes::{Emission, Ran};
+use parallax_case_runner::observations::{Emission, Observations};
 use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
 use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
@@ -75,7 +75,7 @@ enum Answer {
     Ran {
         echo: Echo,
         profile: &'static str,
-        ran: Ran,
+        observations: Observations,
     },
     Compiled(Echo, Vec<Emission>),
     Unsupported(Diagnostic),
@@ -97,24 +97,6 @@ impl Envelope {
         }
     }
 
-    pub(crate) fn rejected(
-        echo: Echo,
-        profile: &'static str,
-        rejection: (&'static str, JsonValue),
-    ) -> Self {
-        Self::ran(
-            echo,
-            profile,
-            Ran {
-                emissions: Vec::new(),
-                observations: vec![
-                    rejection,
-                    ("databaseCalls", JsonValue::Integer(Integer::from(0))),
-                ],
-            },
-        )
-    }
-
     pub(crate) fn compiled(echo: Echo, emissions: Vec<Emission>) -> Self {
         Self {
             command: Command::Compile,
@@ -122,10 +104,14 @@ impl Envelope {
         }
     }
 
-    pub(crate) fn ran(echo: Echo, profile: &'static str, ran: Ran) -> Self {
+    pub(crate) fn ran(echo: Echo, profile: &'static str, observations: Observations) -> Self {
         Self {
             command: Command::Run,
-            answer: Answer::Ran { echo, profile, ran },
+            answer: Answer::Ran {
+                echo,
+                profile,
+                observations,
+            },
         }
     }
 
@@ -206,17 +192,17 @@ impl Envelope {
                 ],
             ]
             .concat(),
-            Answer::Ran { echo, profile, ran } => [
+            Answer::Ran {
+                echo,
+                profile,
+                observations,
+            } => [
                 echoed(echo, Some(profile)),
                 vec![
-                    ("emissions", emissions(&ran.emissions)),
+                    ("emissions", emissions(&observations.emissions)),
                     (
                         "observations",
-                        object(
-                            ran.observations
-                                .iter()
-                                .map(|(key, value)| (*key, value.clone())),
-                        ),
+                        JsonValue::Mapping(observations.observed().clone()),
                     ),
                 ],
             ]
@@ -287,7 +273,12 @@ fn emissions(emissions: &[Emission]) -> JsonValue {
                 object(
                     [("casePointer", string(&emission.pointer))]
                         .into_iter()
-                        .chain(emission.purpose.map(|purpose| ("purpose", string(purpose))))
+                        .chain(
+                            emission
+                                .purpose
+                                .as_deref()
+                                .map(|purpose| ("purpose", string(purpose))),
+                        )
                         .chain([
                             ("sql", string(&emission.sql)),
                             ("binds", JsonValue::Sequence(emission.binds.clone())),

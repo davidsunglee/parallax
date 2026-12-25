@@ -710,6 +710,7 @@ dependencies = [
 name = "parallax-test-compatibility-db"
 version = "0.0.0"
 dependencies = [
+ "parallax-case-runner",
  "parallax-conformance",
  "parallax-core",
  "parallax-descriptor",
@@ -723,6 +724,7 @@ dependencies = [
 name = "parallax-test-compatibility-dbfree"
 version = "0.0.0"
 dependencies = [
+ "parallax-case-runner",
  "parallax-conformance",
  "parallax-core",
  "parallax-descriptor",

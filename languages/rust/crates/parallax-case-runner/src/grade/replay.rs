@@ -1,0 +1,146 @@
+//! What a choreography's two sessions observed, step by step.
+
+use parallax_yaml_json::JsonValue;
+
+use super::values::{same_rows, same_table_state};
+use super::{Grading, native_code, statements};
+use crate::case::Case;
+use crate::json::{count, member, sequence, text};
+
+const NODES: [&str; 2] = ["A", "B"];
+
+/// Each step of `rounds` with its round and node, in that order.
+fn by_node(rounds: &[JsonValue]) -> impl Iterator<Item = (usize, &'static str, &JsonValue)> {
+    rounds.iter().enumerate().flat_map(|(index, round)| {
+        NODES
+            .into_iter()
+            .filter_map(move |node| member(round, node).map(|step| (index, node, step)))
+    })
+}
+
+fn rounds(case: &Case) -> &[JsonValue] {
+    let concurrency = case.when().get("concurrency");
+    sequence(concurrency.and_then(|concurrency| member(concurrency, "rounds")))
+}
+
+/// Each step the choreography of `case` authors, with its round and node.
+pub(super) fn steps(case: &Case) -> impl Iterator<Item = (usize, &'static str, &JsonValue)> {
+    by_node(rounds(case))
+}
+
+/// Whether `step` is marked `raises` for Postgres.
+fn marked_to_raise(step: &JsonValue) -> bool {
+    let marked = match member(step, "raises") {
+        Some(marks @ JsonValue::Mapping(_)) => member(marks, "postgres"),
+        marked => marked,
+    };
+    marked == Some(&JsonValue::Bool(true))
+}
+
+/// Grades a replay: every stated statement presented, every blocking step seen
+/// waiting, every step outcome the shape grades, no outcome of a step the
+/// case does not author, and the tables it states. An error case raised
+/// exactly one error, on a step it marks `raises` for Postgres, of the
+/// category and native code it states; a success case raised none, each read
+/// step observed the rows it states and each write step the counts it states.
+pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
+    statements::grade(case, grading);
+    if let Ok(stated) = statements::stated(case) {
+        grading.equal("databaseCalls", Some(&count(stated.len())));
+    }
+    let reported = sequence(grading.observed("rounds"));
+    let raised: Vec<(usize, &str, &JsonValue)> = by_node(reported)
+        .filter_map(|(index, node, outcome)| {
+            member(outcome, "error").map(|error| (index, node, error))
+        })
+        .collect();
+    let mut found = outcomes(case, reported, &raised);
+    found.extend(errors(case, &raised));
+    grading.found.extend(found);
+    if let Some(state) = case.then().get("tableState") {
+        grading.compare("tableState", |observed| same_table_state(observed, state));
+    }
+}
+
+/// How the outcomes `reported`, among which `raised` are errors, differ from
+/// what the steps of `case` state.
+fn outcomes(
+    case: &Case,
+    reported: &[JsonValue],
+    raised: &[(usize, &str, &JsonValue)],
+) -> Vec<String> {
+    let outcome = |index: usize, node| reported.get(index).and_then(|round| member(round, node));
+    let stated = steps(case).flat_map(|(index, node, step)| {
+        let committed_after_raising = text(member(step, "kind")) == "commit"
+            && raised
+                .iter()
+                .any(|(at, raiser, _)| *raiser == node && *at < index);
+        step_disagreements(step, outcome(index, node), committed_after_raising)
+            .into_iter()
+            .map(move |found| format!("round {index} node {node}: {found}"))
+    });
+    let unauthored = by_node(reported)
+        .filter(|(index, node, _)| {
+            rounds(case)
+                .get(*index)
+                .and_then(|round| member(round, node))
+                .is_none()
+        })
+        .map(|(index, node, _)| {
+            format!("round {index} node {node}: an outcome of a step the case does not author")
+        });
+    stated.chain(unauthored).collect()
+}
+
+/// How `observed`, what the step `step` observed, differs from what it states.
+/// A commit after its node raised has nothing to commit and so no outcome.
+fn step_disagreements(
+    step: &JsonValue,
+    observed: Option<&JsonValue>,
+    committed_after_raising: bool,
+) -> Vec<String> {
+    let reports = |key| observed.and_then(|observed| member(observed, key));
+    let truth = Some(&JsonValue::Bool(true));
+    let mut found = Vec::new();
+    if observed.is_none() && !committed_after_raising {
+        found.push("no outcome".to_owned());
+    }
+    if member(step, "blocks") == truth && reports("waited") != truth {
+        found.push("never seen waiting".to_owned());
+    }
+    if let Some(expected) = member(step, "expectRows")
+        && !same_rows(reports("rows"), expected)
+    {
+        found.push(format!("rows {:?}", reports("rows")));
+    }
+    if let Some(expected) = member(step, "affectedRows")
+        && reports("affectedRows") != Some(expected)
+    {
+        found.push(format!("affectedRows {:?}", reports("affectedRows")));
+    }
+    found
+}
+
+/// How the errors `raised` differ from the one an error case states, or from
+/// none.
+fn errors(case: &Case, raised: &[(usize, &str, &JsonValue)]) -> Vec<String> {
+    let (index, node, error) = match (case.shape.as_str(), raised) {
+        ("error", [only]) => *only,
+        ("concurrencySuccess", []) => return Vec::new(),
+        (_, raised) => return vec![format!("raised {raised:?}")],
+    };
+    let marked = rounds(case)
+        .get(index)
+        .and_then(|round| member(round, node))
+        .is_some_and(marked_to_raise);
+    let unmarked = (!marked).then(|| {
+        format!(
+            "round {index} node {node}: raised on a step the case does not mark `raises` for \
+             postgres"
+        )
+    });
+    let same = member(error, "errorClass") == case.then().get("errorClass")
+        && member(error, "nativeCode") == native_code(case);
+    let other = (!same).then(|| format!("error: raised {error:?}"));
+    unmarked.into_iter().chain(other).collect()
+}

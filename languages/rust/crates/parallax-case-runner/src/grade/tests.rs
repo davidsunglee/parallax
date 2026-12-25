@@ -1,0 +1,915 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use parallax_yaml_json::{JsonValue, parse_yaml};
+
+use super::statements::stated;
+use crate::case::{CORPUS, Case};
+use crate::json::{count, member, object, sequence, string};
+use crate::observations::{Emission, Observations};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// The text of the corpus case whose file name starts with `prefix`.
+fn authored(prefix: &str) -> String {
+    let path = fs::read_dir(root().join(CORPUS))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(prefix)
+        })
+        .unwrap();
+    fs::read_to_string(path).unwrap()
+}
+
+/// `text` with its one `stated` replaced by `changed`.
+fn once(text: &str, stated: &str, changed: &str) -> String {
+    assert_eq!(text.matches(stated).count(), 1, "{stated} in {text}");
+    text.replacen(stated, changed, 1)
+}
+
+/// The case `text` spells, holding the model its oracle compares by.
+fn case(text: &str) -> Case {
+    let case = Case::decode(&root(), "case.yaml".to_owned(), text).unwrap();
+    case.resolve_oracle().unwrap();
+    case
+}
+
+/// One emission of each statement `case` states, under SQL text it does not
+/// state.
+fn emissions(case: &Case) -> Vec<Emission> {
+    stated(case)
+        .unwrap()
+        .into_iter()
+        .map(|(authored, _)| Emission {
+            pointer: "/statement".to_owned(),
+            purpose: None,
+            sql: "ungraded".to_owned(),
+            binds: authored.binds,
+            call: None,
+        })
+        .collect()
+}
+
+/// The observations `spelled` as a YAML mapping, beside every statement `case`
+/// states.
+fn observing(case: &Case, spelled: &str) -> Observations {
+    let JsonValue::Mapping(observed) = parse_yaml(spelled).unwrap() else {
+        panic!("{spelled} is no mapping");
+    };
+    observed.iter().fold(
+        Observations::new(emissions(case), []),
+        |observations, (name, value)| observations.with(name, value.clone()),
+    )
+}
+
+/// A run of `case` that observed the oracles its `then` states at `keys`.
+fn meeting(case: &Case, keys: &[&'static str]) -> Observations {
+    let stated = |key: &&'static str| (*key, case.then().get(key).unwrap().clone());
+    Observations::new(emissions(case), keys.iter().map(stated))
+}
+
+/// What grading `case` finds, nothing where it agrees.
+fn found(case: &Case, observations: &Observations) -> Vec<String> {
+    match case.grade(observations) {
+        Ok(()) => Vec::new(),
+        Err(found) => found.iter().map(str::to_owned).collect(),
+    }
+}
+
+/// Asserts grading finds one disagreement, on `key`.
+fn differs_on(key: &str, case: &Case, observations: &Observations) {
+    let found = found(case, observations);
+    let [only] = &found[..] else {
+        panic!("{key}: {found:?}");
+    };
+    assert!(only.starts_with(key), "{key}: {only}");
+}
+
+#[test]
+fn a_rectangle_split_disagrees_with_a_golden_whose_end_or_history_differs() {
+    let text = authored("m-temporal-write-017-");
+    let split = case(&text);
+    let observed = meeting(&split, &["tableState", "databaseCalls"]);
+    assert_eq!(found(&split, &observed), Vec::<String>::new());
+    for (stated, changed, key) in [
+        (
+            "          - [infinity, infinity, infinity]",
+            "          - [infinity, infinity, \"2025-01-01T00:00:00.000000Z\"]",
+            "binds",
+        ),
+        (
+            "          out_z: \"2024-02-15T00:00:00.000000Z\"",
+            "          out_z: infinity",
+            "tableState",
+        ),
+        (
+            "          thru_z: \"2024-03-01T00:00:00.000000Z\"\n          in_z: \"2024-02-15T00:00:00.000000Z\"",
+            "          thru_z: infinity\n          in_z: \"2024-02-15T00:00:00.000000Z\"",
+            "tableState",
+        ),
+    ] {
+        differs_on(key, &case(&once(&text, stated, changed)), &observed);
+    }
+}
+
+#[test]
+fn a_statement_missing_or_presented_besides_disagrees() {
+    let split = case(&authored("m-temporal-write-017-"));
+    let run = || meeting(&split, &["tableState", "databaseCalls"]);
+    let mut missing = run();
+    missing.emissions.pop();
+    differs_on("statements", &split, &missing);
+    let mut extra = run();
+    extra.emissions.push(extra.emissions[0].clone());
+    differs_on("statements", &split, &extra);
+}
+
+/// A write stating one row in one table.
+const WRITE: &str = "shape: writeSequence
+then:
+  databaseCalls: 1
+  tableState: {px: {account: [{id: 1, owner: Ada}, {id: 2, owner: Linus}]}}";
+
+#[test]
+fn a_table_state_agrees_only_with_the_same_tables_and_rows() {
+    let write = case(WRITE);
+    let state = |state: &str| {
+        observing(
+            &write,
+            &format!("{{databaseCalls: 1, tableState: {state}}}"),
+        )
+    };
+    let rows = "{id: 2, owner: Linus}, {id: 1, owner: Ada}";
+    let reordered = state(&format!("{{px: {{account: [{rows}]}}}}"));
+    assert_eq!(found(&write, &reordered), Vec::<String>::new());
+    for changed in [
+        "{px: {account: [{id: 2, owner: Linus}]}}".to_owned(),
+        format!("{{px: {{account: [{rows}, {{id: 1, owner: Ada}}]}}}}"),
+        "{px: {account: [{id: 2, owner: Linus}, {id: 1, owner: Grace}]}}".to_owned(),
+        format!("{{px: {{account: [{rows}], audit: []}}}}"),
+        format!("{{px: {{account: [{rows}]}}, py: {{}}}}"),
+        format!("{{px: {{accounts: [{rows}]}}}}"),
+        "{}".to_owned(),
+    ] {
+        differs_on("tableState", &write, &state(&changed));
+    }
+}
+
+#[test]
+fn an_observation_missing_or_unstated_disagrees() {
+    let write = case(WRITE);
+    let tables = "tableState: {px: {account: [{id: 1, owner: Ada}, {id: 2, owner: Linus}]}}";
+    let observed = |rest: &str| observing(&write, &format!("{{{tables}, {rest}}}"));
+    assert_eq!(
+        found(&write, &observed("databaseCalls: 1")),
+        Vec::<String>::new()
+    );
+    differs_on("databaseCalls", &write, &observed("databaseCalls: 2"));
+    differs_on(
+        "databaseCalls",
+        &write,
+        &observing(&write, &format!("{{{tables}}}")),
+    );
+    differs_on(
+        "tableState",
+        &write,
+        &observing(&write, "{databaseCalls: 1}"),
+    );
+    for unstated in ["rows: []", "errorClass: deadlock", "reads: 3"] {
+        differs_on(
+            unstated.split(':').next().unwrap(),
+            &write,
+            &observed(&format!("databaseCalls: 1, {unstated}")),
+        );
+    }
+}
+
+#[test]
+fn a_shape_rust_does_not_perform_never_agrees() {
+    let nothing = Observations::new(Vec::new(), []);
+    for shape in ["boundary", "edit", "concurrencySuccess", "novel"] {
+        differs_on("shape", &case(&format!("shape: {shape}")), &nothing);
+    }
+}
+
+#[test]
+fn an_oracle_comparing_by_a_model_the_case_does_not_hold_disagrees() {
+    let text = "model: models/orders.yaml
+shape: read
+when: {objectQuery: {target: parallax.compatibility.Order}}
+then: {graph: {Order: []}}";
+    let unresolved = Case::decode(&root(), "case.yaml".to_owned(), text).unwrap();
+    let observed = observing(&unresolved, "{databaseCalls: 1, graph: {Order: []}}");
+    differs_on("model", &unresolved, &observed);
+    assert_eq!(found(&case(text), &observed), Vec::<String>::new());
+}
+
+#[test]
+fn rows_agree_in_any_order_and_only_as_often_as_stated() {
+    let read = case("shape: read\nthen: {rows: [{id: 1}, {id: 2}, {id: 2}]}");
+    let rows = |rows: &str| observing(&read, &format!("{{databaseCalls: 1, rows: [{rows}]}}"));
+    let reordered = rows("{id: 2}, {id: 1}, {id: 2}");
+    assert_eq!(found(&read, &reordered), Vec::<String>::new());
+    for changed in [
+        "{id: 1}, {id: 2}",
+        "{id: 1}, {id: 1}, {id: 2}",
+        "{id: 1}, {id: 2}, {id: 3}",
+        "{id: 1}, {id: 2}, {id: 2, name: x}",
+    ] {
+        differs_on("rows", &read, &rows(changed));
+    }
+}
+
+#[test]
+fn a_page_and_its_stored_data_issues_agree_only_as_stated() {
+    let read = case(
+        "shape: read
+then:
+  rows: []
+  page: {hasMore: true}
+  storedDataIssues: [{ordinal: 1, issues: [{code: stored-data-family-tag-unknown}]}]",
+    );
+    let observed = |more: bool, issues: &str| {
+        observing(
+            &read,
+            &format!(
+                "{{databaseCalls: 1, rows: [], page: {{hasMore: {more}}}, storedDataIssues: [{issues}]}}"
+            ),
+        )
+    };
+    let issue = "{ordinal: 1, issues: [{code: stored-data-family-tag-unknown}]}";
+    assert_eq!(found(&read, &observed(true, issue)), Vec::<String>::new());
+    differs_on("page", &read, &observed(false, issue));
+    for changed in [
+        "",
+        "{ordinal: 2, issues: [{code: stored-data-family-tag-unknown}]}",
+        "{ordinal: 1, issues: [{code: stored-data-null}]}",
+    ] {
+        differs_on("storedDataIssues", &read, &observed(true, changed));
+    }
+}
+
+#[test]
+fn a_child_statement_gathers_its_keys_in_any_order_and_a_page_does_not() {
+    let read = case(
+        "shape: read
+then:
+  rows: []
+  databaseCalls: 3
+  statements:
+    - {sql: {postgres: select id from root limit ?}, binds: [2]}
+    - {sql: {postgres: 'select id from child where parent = any(?)'}, binds: [[1, 2]]}
+    - {sql: {postgres: 'select id from root where id = any(?) limit ? for share of t0'}, binds: [[1, 2], 2]}",
+    );
+    let binding = |statement: usize, binds: &str| {
+        let mut run = observing(&read, "{databaseCalls: 3, rows: []}");
+        run.emissions[statement].binds = sequence(Some(&parse_yaml(binds).unwrap())).to_vec();
+        run
+    };
+    assert_eq!(found(&read, &binding(1, "[[2, 1]]")), Vec::<String>::new());
+    differs_on("binds", &read, &binding(1, "[[1]]"));
+    differs_on("binds", &read, &binding(2, "[[2, 1], 2]"));
+}
+
+#[test]
+fn a_conflict_agrees_only_with_its_last_attempts_count() {
+    let conflict = case(
+        "shape: conflict
+when: {attempts: [{affectedRows: 0}, {affectedRows: 1}]}
+then: {databaseCalls: 4, tableState: {}}",
+    );
+    let affecting = |affected: &str| {
+        observing(
+            &conflict,
+            &format!("{{databaseCalls: 4, tableState: {{}}{affected}}}"),
+        )
+    };
+    assert_eq!(
+        found(&conflict, &affecting(", affectedRows: 1")),
+        Vec::<String>::new()
+    );
+    for changed in [", affectedRows: 0", ", affectedRows: 2", ""] {
+        differs_on("affectedRows", &conflict, &affecting(changed));
+    }
+}
+
+#[test]
+fn a_database_error_agrees_only_with_its_category_and_postgres_code() {
+    let error = case(&authored("m-db-error-001-"));
+    let raising = |observed: &str| observing(&error, &format!("{{databaseCalls: 2{observed}}}"));
+    let raised = ", errorClass: uniqueViolation, nativeCode: '23505'";
+    assert_eq!(found(&error, &raising(raised)), Vec::<String>::new());
+    for (changed, key) in [
+        (", errorClass: deadlock, nativeCode: '23505'", "errorClass"),
+        (
+            ", errorClass: uniqueViolation, nativeCode: 1062",
+            "nativeCode",
+        ),
+        (", errorClass: uniqueViolation", "nativeCode"),
+        (", nativeCode: '23505'", "errorClass"),
+    ] {
+        differs_on(key, &error, &raising(changed));
+    }
+}
+
+#[test]
+fn a_refusal_agrees_only_with_its_rule_before_any_statement() {
+    let refused = case("shape: rejected\nthen: {rejectedRule: framework-owned-member-assigned}");
+    let by = |rule: &str| Observations::refused(("rejectedRule", string(rule)));
+    let rule = "framework-owned-member-assigned";
+    assert_eq!(found(&refused, &by(rule)), Vec::<String>::new());
+    differs_on("rejectedRule", &refused, &by("unknown-entity"));
+
+    let called = Observations::new(
+        Vec::new(),
+        [("rejectedRule", string(rule)), ("databaseCalls", count(1))],
+    );
+    differs_on("databaseCalls", &refused, &called);
+    let mut presented = by(rule);
+    presented.emissions = emissions(&case(&authored("m-db-error-001-")));
+    differs_on("statements", &refused, &presented);
+    let besides = by(rule).with("rejectedIssues", JsonValue::Sequence(Vec::new()));
+    differs_on("rejectedIssues", &refused, &besides);
+}
+
+#[test]
+fn a_refusal_agrees_only_with_every_issue_in_order() {
+    let refused = case(
+        "shape: rejected
+then: {rejectedIssues: [{code: first, location: {entity: A}}, {code: second, location: {entity: B}}]}",
+    );
+    let with = |issues: &str| {
+        let issues = parse_yaml(&format!("[{issues}]")).unwrap();
+        Observations::refused(("rejectedIssues", issues))
+    };
+    let (first, second) = (
+        "{code: first, location: {entity: A}}",
+        "{code: second, location: {entity: B}}",
+    );
+    assert_eq!(
+        found(&refused, &with(&format!("{first}, {second}"))),
+        Vec::<String>::new()
+    );
+    for changed in [
+        first.to_owned(),
+        format!("{second}, {first}"),
+        format!("{first}, {second}, {second}"),
+        format!("{first}, {{code: second, location: {{entity: A}}}}"),
+    ] {
+        differs_on("rejectedIssues", &refused, &with(&changed));
+    }
+}
+
+#[test]
+fn a_rejection_stating_no_one_refusal_never_agrees() {
+    let rule = Observations::refused(("rejectedRule", string("rule")));
+    for then in [
+        "{}",
+        "{rejectedIssues: [{code: only}]}",
+        "{rejectedRule: rule, rejectedIssues: [{code: a}, {code: b}]}",
+    ] {
+        let found = found(&case(&format!("shape: rejected\nthen: {then}")), &rule);
+        assert!(found[0].starts_with("rejection"), "{then}: {found:?}");
+    }
+}
+
+#[test]
+fn a_run_agrees_only_with_the_lifecycle_it_observed_and_must_report_one_stated() {
+    let text = authored("m-execution-lifecycle-001-");
+    let read = case(&text);
+    let reported = meeting(&read, &["rows", "databaseCalls", "executionLifecycle"]);
+    let unreported = meeting(&read, &["rows", "databaseCalls"]);
+    let unstated = case(&once(&text, "executionLifecycle:", "unstated:"));
+    assert_eq!(found(&read, &reported), Vec::<String>::new());
+    assert_eq!(found(&unstated, &unreported), Vec::<String>::new());
+    differs_on("executionLifecycle", &read, &unreported);
+    differs_on("executionLifecycle", &unstated, &reported);
+    for (stated, changed) in [
+        ("returnedRows: 1", "returnedRows: 2"),
+        (
+            "activity: 3\n            parent: 1\n            databaseCallStarted",
+            "activity: 3\n            parent: 2\n            databaseCallStarted",
+        ),
+        ("statement: 0", "kindred: 0"),
+        ("edition: account", "edition: static-1"),
+        ("policy: writer-only", "policy: reader-only"),
+    ] {
+        let changed = case(&once(&text, stated, changed));
+        differs_on("executionLifecycle", &changed, &reported);
+    }
+}
+
+/// The rounds of `case` where every step observed what it states, but the one
+/// at `round` and `node` raised `error`.
+fn replayed(case: &Case, raised: Option<(usize, &str, &str)>) -> JsonValue {
+    let concurrency = case.when().get("concurrency").unwrap();
+    let stated = sequence(member(concurrency, "rounds"));
+    let length = raised.map_or(0, |(round, ..)| round + 1).max(stated.len());
+    let rounds = (0..length).map(|index| {
+        object(["A", "B"].into_iter().filter_map(|node| {
+            if let Some((round, raiser, error)) = raised
+                && (round, raiser) == (index, node)
+            {
+                return Some((node, object([("error", parse_yaml(error).unwrap())])));
+            }
+            let step = stated.get(index).and_then(|round| member(round, node))?;
+            let outcome = [
+                ("blocks", "waited"),
+                ("expectRows", "rows"),
+                ("affectedRows", "affectedRows"),
+            ]
+            .into_iter()
+            .filter_map(|(states, observes)| Some((observes, member(step, states)?.clone())));
+            Some((node, object(outcome)))
+        }))
+    });
+    JsonValue::Sequence(rounds.collect())
+}
+
+/// A replay of `case` that ended in `rounds`, meeting every other oracle.
+fn replay(case: &Case, rounds: JsonValue) -> Observations {
+    let emissions = emissions(case);
+    let calls = ("databaseCalls", count(emissions.len()));
+    let replay = Observations::new(emissions, [calls, ("rounds", rounds)]);
+    match case.then().get("tableState") {
+        Some(state) => replay.with("tableState", state.clone()),
+        None => replay,
+    }
+}
+
+/// What grading finds of a replay of `case` raising `error` under `round` and
+/// `node`, every other step answering cleanly.
+fn raising(case: &Case, round: usize, node: &str, error: &str) -> Vec<String> {
+    let rounds = replayed(case, Some((round, node, error)));
+    found(case, &replay(case, rounds))
+}
+
+fn unmarked(found: &[String]) -> bool {
+    found
+        .iter()
+        .any(|found| found.contains("does not mark `raises`"))
+}
+
+#[test]
+fn a_replay_must_raise_its_error_on_a_step_the_case_marks() {
+    let error = case(&authored("m-db-error-006-"));
+    let lock_wait = "{errorClass: lockWaitTimeout, nativeCode: 55P03}";
+    let raising = |round, node| raising(&error, round, node, lock_wait);
+    assert_eq!(
+        raising(1, "B"),
+        Vec::<String>::new(),
+        "the contending update raises"
+    );
+    assert!(
+        unmarked(&raising(0, "A")),
+        "the uncontended update cannot raise"
+    );
+    assert!(
+        unmarked(&raising(2, "B")),
+        "an error filed after its step is no step's"
+    );
+}
+
+#[test]
+fn a_replay_must_raise_its_error_on_a_step_marked_for_postgres() {
+    let error = case(&authored("m-db-error-009-"));
+    let serialization = "{errorClass: deadlock, nativeCode: '40001'}";
+    let raising = |round, node| raising(&error, round, node, serialization);
+    assert!(
+        !unmarked(&raising(2, "A")),
+        "Postgres refuses the cycle at commit"
+    );
+    assert!(
+        unmarked(&raising(1, "A")),
+        "a crossed write is marked for MariaDB alone"
+    );
+}
+
+#[test]
+fn a_replay_raises_exactly_the_error_its_case_states() {
+    let error = case(&authored("m-db-error-006-"));
+    let timeout = "{errorClass: lockWaitTimeout, nativeCode: 55P03}";
+    assert_eq!(raising(&error, 1, "B", timeout), Vec::<String>::new());
+    for changed in [
+        "{errorClass: deadlock, nativeCode: 55P03}",
+        "{errorClass: lockWaitTimeout, nativeCode: 1205}",
+        "{errorClass: lockWaitTimeout}",
+    ] {
+        let found = raising(&error, 1, "B", changed);
+        assert!(found[0].starts_with("error"), "{changed}: {found:?}");
+    }
+    differs_on("raised", &error, &replay(&error, replayed(&error, None)));
+
+    let success = case(&authored("m-concurrency-034-"));
+    let clean = replay(&success, replayed(&success, None));
+    assert_eq!(found(&success, &clean), Vec::<String>::new());
+    let found = raising(&success, 3, "B", timeout);
+    assert!(
+        found.iter().any(|found| found.starts_with("raised")),
+        "{found:?}"
+    );
+}
+
+/// A choreography whose second session waits for the first.
+const WAITING: &str = "shape: concurrencySuccess
+when:
+  concurrency:
+    rounds:
+      - A: {kind: read, statements: [{sql: {postgres: select 1}}], expectRows: [{id: 1}, {id: 2}]}
+      - B: {kind: write, blocks: true, statements: [{sql: {postgres: select 2}}], affectedRows: [1]}
+      - A: {kind: commit}
+then: {tableState: {px: {account: []}}}";
+
+#[test]
+fn each_replayed_step_agrees_only_with_what_it_states() {
+    let waiting = case(WAITING);
+    let ended = |rounds: &str| {
+        let rounds = parse_yaml(&format!("[{rounds}]")).unwrap();
+        replay(&waiting, rounds)
+    };
+    let read = "{A: {rows: [{id: 2}, {id: 1}]}}";
+    let write = "{B: {waited: true, affectedRows: [1]}}";
+    let clean = ended(&format!("{read}, {write}, {{A: {{}}}}"));
+    assert_eq!(found(&waiting, &clean), Vec::<String>::new());
+    for (rounds, key) in [
+        (
+            format!("{{A: {{rows: [{{id: 1}}]}}}}, {write}, {{A: {{}}}}"),
+            "round 0 node A: rows",
+        ),
+        (
+            format!("{read}, {{B: {{affectedRows: [1]}}}}, {{A: {{}}}}"),
+            "round 1 node B: never seen waiting",
+        ),
+        (
+            format!("{read}, {{B: {{waited: true, affectedRows: [0]}}}}, {{A: {{}}}}"),
+            "round 1 node B: affectedRows",
+        ),
+        (format!("{read}, {write}"), "round 2 node A: no outcome"),
+        (
+            format!("{read}, {write}, {{A: {{}}, B: {{}}}}"),
+            "round 2 node B: an outcome",
+        ),
+        (
+            format!("{read}, {write}, {{A: {{}}}}, {{A: {{}}}}"),
+            "round 3 node A: an outcome",
+        ),
+    ] {
+        differs_on(key, &waiting, &ended(&rounds));
+    }
+
+    let mut short = clean.clone();
+    short.emissions.pop();
+    differs_on("statements", &waiting, &short);
+    let mut misbound = clean.clone();
+    misbound.emissions[0].binds.push(count(1));
+    differs_on("binds", &waiting, &misbound);
+}
+
+/// A scenario over orders whose steps state everything a step may.
+const SCENARIO: &str = "model: models/orders.yaml
+shape: scenario
+when:
+  scenario:
+    - uow: first
+      databaseCalls: 2
+      objectQuery: {target: parallax.compatibility.Order}
+      expectRows: [{id: 1}, {id: 2}]
+    - action: access
+      'on': 0
+      databaseCalls: 0
+      path: items
+      sameObjectAs: 0
+      expectGraph: {OrderItem: [{id: 12}, {id: 11}]}
+    - uow: second
+      write: [{mutation: amend}, {mutation: amend, expectError: write-precondition-failed}]
+    - objectQuery: {target: parallax.compatibility.Order}
+      sameObjectAs: 0
+then: {databaseCalls: 4, units: {second: {outcome: rolledBack}}}";
+
+/// What a run of [`SCENARIO`] observes, one entry to a line.
+const OBSERVED: &str = "databaseCalls: 4
+stepDatabaseCalls:
+  - {at: /scenario/0, databaseCalls: 2}
+  - {at: /scenario/1, databaseCalls: 0}
+  - {at: /scenario/2, databaseCalls: 1}
+  - {at: /scenario/3, databaseCalls: 1}
+stepRows:
+  - {at: /scenario/0, rows: [{id: 2}, {id: 1}]}
+  - {at: /scenario/3, rows: [{id: 1}, {id: 2}]}
+stepGraphs:
+  - {at: /scenario/1, graph: {OrderItem: [{id: 11}, {id: 12}]}}
+errors:
+  - {at: /scenario/2/write/1, errorClass: write-precondition-failed}
+units: {first: {outcome: committed}, second: {outcome: rolledBack}}";
+
+#[test]
+fn each_scenario_step_agrees_only_with_what_it_states() {
+    let scenario = case(SCENARIO);
+    assert_eq!(
+        found(&scenario, &observing(&scenario, OBSERVED)),
+        Vec::<String>::new()
+    );
+    for (stated, changed, key) in [
+        (
+            "0, databaseCalls: 2",
+            "0, databaseCalls: 1",
+            "stepDatabaseCalls",
+        ),
+        (
+            "\n  - {at: /scenario/2, databaseCalls: 1}",
+            "",
+            "stepDatabaseCalls",
+        ),
+        (
+            "graph: {OrderItem: [{id: 11}",
+            "graph: {OrderItem: [{id: 10}",
+            "stepGraphs",
+        ),
+        ("/scenario/1, graph", "/scenario/2, graph", "stepGraphs"),
+        (
+            "\n  - {at: /scenario/1, graph: {OrderItem: [{id: 11}, {id: 12}]}}",
+            " []",
+            "stepGraphs",
+        ),
+        (
+            "rows: [{id: 1}, {id: 2}]",
+            "rows: [{id: 1}, {id: 3}]",
+            "sameObjectAs",
+        ),
+        ("/scenario/2/write/1", "/scenario/2/write/0", "errors"),
+        (
+            "\n  - {at: /scenario/2/write/1, errorClass: write-precondition-failed}",
+            " []",
+            "errors",
+        ),
+        ("outcome: rolledBack", "outcome: committed", "units"),
+        ("{first: {outcome: committed}, ", "{", "units"),
+    ] {
+        differs_on(
+            key,
+            &scenario,
+            &observing(&scenario, &once(OBSERVED, stated, changed)),
+        );
+    }
+    let missing = once(
+        OBSERVED,
+        "\n  - {at: /scenario/3, rows: [{id: 1}, {id: 2}]}",
+        "",
+    );
+    let found = found(&scenario, &observing(&scenario, &missing));
+    assert!(found[0].starts_with("stepRows"), "{found:?}");
+}
+
+#[test]
+fn a_predicate_write_agrees_only_with_the_count_its_step_states() {
+    let scenario = case(
+        "model: models/orders.yaml
+shape: scenario
+grading: state
+when: {scenario: [{write: {mutation: delete}, expectAffectedRows: 2}]}",
+    );
+    let counting = |counts: &str| observing(&scenario, &format!("{{{counts}}}"));
+    let counted = "stepAffectedRows: [{at: /scenario/0, affectedRows: 2}]";
+    assert_eq!(found(&scenario, &counting(counted)), Vec::<String>::new());
+    for changed in [
+        "",
+        "stepAffectedRows: []",
+        "stepAffectedRows: [{at: /scenario/0, affectedRows: 1}]",
+        "stepAffectedRows: [{at: /scenario/1, affectedRows: 2}]",
+    ] {
+        differs_on("stepAffectedRows", &scenario, &counting(changed));
+    }
+}
+
+#[test]
+fn only_a_state_graded_scenario_leaves_its_calls_ungraded() {
+    let miscounted = once(OBSERVED, "databaseCalls: 4", "databaseCalls: 9");
+    let stated = case(SCENARIO);
+    differs_on("databaseCalls", &stated, &observing(&stated, &miscounted));
+
+    let state = case(&once(
+        SCENARIO,
+        "shape: scenario",
+        "shape: scenario\ngrading: state",
+    ));
+    differs_on("stepDatabaseCalls", &state, &observing(&state, OBSERVED));
+    let (calls, rest) = miscounted.split_once("stepDatabaseCalls:").unwrap();
+    let rest = &rest[rest.find("stepRows:").unwrap()..];
+    let unlisted = observing(&state, &format!("{calls}{rest}"));
+    assert_eq!(found(&state, &unlisted), Vec::<String>::new());
+
+    let mut presented = unlisted;
+    presented.emissions = emissions(&case(&authored("m-db-error-001-")));
+    differs_on("statements", &state, &presented);
+}
+
+/// A read graded with only the root list changed in its observations.
+fn agrees_on_graph(delivery: &str, stated: &str, observed: &str) -> bool {
+    let read = case(&format!(
+        "model: models/orders.yaml
+shape: read
+when:
+  objectQuery: {{target: parallax.compatibility.Order}}
+  {delivery}
+then:
+  graph: {{Order: {stated}}}"
+    ));
+    let observed = format!("{{databaseCalls: 1, graph: {{Order: {observed}}}}}");
+    found(&read, &observing(&read, &observed)).is_empty()
+}
+
+#[test]
+fn only_pages_and_streams_require_delivery_order_for_roots_and_step_rows() {
+    let roots = "[{id: 1}, {id: 2}]";
+    let reversed = "[{id: 2}, {id: 1}]";
+    for delivery in ["", "page: {size: 2, offset: 0}", "stream: {batchSize: 1}"] {
+        let eager = delivery.is_empty();
+        let step = case(&format!(
+            "model: models/orders.yaml
+shape: scenario
+grading: state
+when:
+  scenario:
+    - objectQuery: {{target: parallax.compatibility.Order}}
+      {delivery}
+      expectRows: {roots}"
+        ));
+        for (observed, agrees) in [(roots, true), (reversed, eager)] {
+            let rows = format!("{{stepRows: [{{at: /scenario/0, rows: {observed}}}]}}");
+            assert_eq!(
+                agrees_on_graph(delivery, roots, observed),
+                agrees,
+                "{delivery}"
+            );
+            assert_eq!(
+                found(&step, &observing(&step, &rows)).is_empty(),
+                agrees,
+                "{delivery}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_graph_agrees_only_with_the_same_nodes() {
+    let stated = "[{id: 1, items: [{id: 2}]}, null]";
+    assert!(agrees_on_graph("", stated, stated));
+    for changed in [
+        "[{id: 1, items: [{id: 2}]}]",
+        "[{id: 1, items: [{id: 2}]}, null, null]",
+        "[{id: 1, items: []}, null]",
+        "[{id: 1, items: [{id: 3}]}, null]",
+        "[{id: 1}, null]",
+        "[{id: 1, items: [{id: 2}], tags: []}, null]",
+    ] {
+        assert!(!agrees_on_graph("", stated, changed), "{changed}");
+    }
+}
+
+#[test]
+fn child_order_follows_the_relationship_even_when_the_golden_is_unordered() {
+    let unordered = "[{items: [{id: 1}, {id: 2}], statuses: [{id: 3}, {id: 4}]}]";
+    let ordered = "[{items: [{id: 2}, {id: 1}], statuses: [{id: 4}, {id: 3}]}]";
+    assert!(agrees_on_graph("", unordered, ordered));
+    assert!(!agrees_on_graph("", unordered, unordered));
+
+    let tied = "[{itemsByShipDate: [{id: 1, shippedOn: null}, {id: 2, shippedOn: null}]}]";
+    let swapped = "[{itemsByShipDate: [{id: 2, shippedOn: null}, {id: 1, shippedOn: null}]}]";
+    assert!(agrees_on_graph("", tied, swapped));
+    let last = "[{notesDescNullsFirst: [{resolvedOn: 2024-02-02}, {resolvedOn: null}]}]";
+    let first = "[{notesDescNullsFirst: [{resolvedOn: null}, {resolvedOn: 2024-02-02}]}]";
+    assert!(agrees_on_graph("", last, first));
+    assert!(!agrees_on_graph("", last, last));
+}
+
+/// A history read of invoice line 1000 stating `stated`, graded with only its
+/// observed milestone graphs changed.
+fn agrees_on_graphs(delivery: &str, stated: &str, observed: &str) -> bool {
+    let read = case(&format!(
+        "model: models/invoice.yaml
+shape: read
+when:
+  objectQuery:
+    target: parallax.compatibility.InvoiceLine
+    temporal: {{transaction-time: {{history: {{}}}}}}
+  {delivery}
+then:
+  graphs: {stated}"
+    ));
+    let observed = format!("{{databaseCalls: 1, graphs: {observed}}}");
+    found(&read, &observing(&read, &observed)).is_empty()
+}
+
+const STATED_MILESTONES: &str = "[
+    {pin: {transaction-time: '2024-01-01T00:00:00.000000Z'},
+     graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '50.00',
+       txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}]}},
+    {pin: {transaction-time: '2024-04-01T00:00:00.000000Z'},
+     graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '75.00',
+       txStart: '2024-04-01T00:00:00.000000Z', txEnd: infinity}]}}]";
+
+#[test]
+fn milestone_graphs_agree_only_with_their_pins_contents_and_order() {
+    let early = |amount: &str| {
+        format!(
+            "{{pin: {{transaction-time: '2024-01-01T00:00:00.000000Z'}}, \
+             graph: {{InvoiceLine: [{{id: 1000, invoiceId: 100, amount: '{amount}', \
+             txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}}]}}}}"
+        )
+    };
+    let late = |pin: &str, start: &str| {
+        format!(
+            "{{pin: {{transaction-time: '{pin}'}}, \
+             graph: {{InvoiceLine: [{{id: 1000, invoiceId: 100, amount: '75.00', \
+             txStart: '{start}', txEnd: infinity}}]}}}}"
+        )
+    };
+    let april = "2024-04-01T00:00:00.000000Z";
+    let may = "2024-05-01T00:00:00.000000Z";
+    for delivery in ["", "page: {size: 2, offset: 0}", "stream: {batchSize: 1}"] {
+        let observed = |entries: &[String]| format!("[{}]", entries.join(", "));
+        assert!(
+            agrees_on_graphs(delivery, STATED_MILESTONES, STATED_MILESTONES),
+            "{delivery}"
+        );
+        for (changed, what) in [
+            (observed(&[early("50.00"), late(april, april)]), "agrees"),
+            (
+                observed(&[early("51.00"), late(april, april)]),
+                "changed contents",
+            ),
+            (observed(&[early("50.00"), late(may, april)]), "changed pin"),
+            (
+                observed(&[early("50.00"), late(may, may)]),
+                "changed pin and start",
+            ),
+            (observed(&[early("50.00")]), "missing pin"),
+            (
+                observed(&[late(april, april), early("50.00")]),
+                "reordered pins",
+            ),
+            (observed(&[]), "no pins"),
+        ] {
+            assert_eq!(
+                agrees_on_graphs(delivery, STATED_MILESTONES, &changed),
+                what == "agrees",
+                "{what} {delivery}"
+            );
+        }
+    }
+    let unpinned = "[{pin: {transaction-time: '2024-04-01T00:00:00.000000Z'}, \
+        graph: {InvoiceLine: [{id: 1000, invoiceId: 100, amount: '50.00', \
+        txStart: '2024-01-01T00:00:00.000000Z', txEnd: '2024-04-01T00:00:00.000000Z'}]}}]";
+    assert!(
+        !agrees_on_graphs("", unpinned, unpinned),
+        "a root whose start is not its entry's pin disagrees even with a golden stating it"
+    );
+}
+
+#[test]
+fn a_classified_milestone_agrees_only_as_null_at_its_own_pin() {
+    let entry = |pin: &str, root: &str| {
+        format!("{{pin: {{transaction-time: '{pin}'}}, graph: {{InvoiceLine: [{root}]}}}}")
+    };
+    let january = "2024-01-01T00:00:00.000000Z";
+    let april = "2024-04-01T00:00:00.000000Z";
+    let valid = |start: &str, end: &str| {
+        format!("{{id: 1000, invoiceId: 100, amount: '75.00', txStart: '{start}', txEnd: {end}}}")
+    };
+    let graphs = |entries: &[String]| format!("[{}]", entries.join(", "));
+    let stated = graphs(&[
+        entry(january, "null"),
+        entry(april, &valid(april, "infinity")),
+    ]);
+    let agrees = |observed: &str| agrees_on_graphs("", &stated, observed);
+    assert!(agrees(&stated));
+    for (observed, what) in [
+        (
+            graphs(&[
+                entry(january, &valid(january, &format!("'{april}'"))),
+                entry(april, &valid(april, "infinity")),
+            ]),
+            "a valid root in the null's place",
+        ),
+        (
+            graphs(&[
+                entry(april, "null"),
+                entry(january, &valid(april, "infinity")),
+            ]),
+            "the null under another pin",
+        ),
+        (
+            graphs(&[entry(april, &valid(april, "infinity"))]),
+            "no entry for the null",
+        ),
+    ] {
+        assert!(!agrees(&observed), "{what}");
+    }
+}

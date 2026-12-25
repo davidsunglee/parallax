@@ -21,12 +21,15 @@ use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use super::fixtures;
-use super::options::optimistic_retries;
+use super::lifecycle_observation::{Call, Purpose};
 use super::reads::{Delivered, Delivery};
 use super::writes::{self, Evidence, Write};
-use super::{Call, Context, Emission, Failure, Purpose, Ran, concrete_of, count, object};
 use crate::corpus::{self, Unassembled};
+use crate::json::{count, member, object};
+use crate::observations::{Emission, Observations};
+use crate::perform::{Failure, concrete_of, object_query, reaches_many};
+use crate::set_up::options::optimistic_retries;
+use crate::set_up::{SetUpCase, fixtures, given};
 use crate::wire;
 
 /// What a step asks of its transaction.
@@ -131,13 +134,13 @@ impl Group {
     }
 }
 
-pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
-    let Some(JsonValue::Sequence(steps)) = context.case.when().get("scenario") else {
+pub(crate) async fn run(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+    let Some(JsonValue::Sequence(steps)) = set_up.case.when().get("scenario") else {
         return Err(Failure::Case("the case authors no scenario".to_owned()));
     };
-    refuse_a_replayable_conflict(context)?;
-    super::given::apply(context).await?;
-    let state_graded = context.case.state_graded();
+    refuse_a_replayable_conflict(set_up)?;
+    given::apply(set_up).await?;
+    let state_graded = set_up.case.state_graded();
     let labels: Vec<Option<String>> = steps.iter().map(label).collect();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut emissions = Vec::new();
@@ -156,24 +159,22 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         let JsonValue::Mapping(fields) = step else {
             return Err(Failure::Case(format!("step {index} is not a mapping")));
         };
-        let mark = context.ledger.mark();
+        let mark = set_up.ledger.mark();
         let source = on(fields).and_then(|on| denotes.get(on).copied().flatten());
         let (command, accessed) = match fields.get("action") {
-            None => (command(context, index, fields)?, None),
+            None => (command(set_up, index, fields)?, None),
             Some(action) => (
                 None,
-                act(context, (index, action), steps, source, &published)?,
+                act(set_up, (index, action), steps, source, &published)?,
             ),
         };
         if command.is_some() {
-            expect_rows(context, fields)?;
+            expect_rows(set_up, fields)?;
         }
-        context.clock.set(instant(steps, &labels, index)?);
+        set_up.clock.set(instant(steps, &labels, index)?);
         let answer = match command {
             None => Answer::default(),
-            Some(command) => {
-                answer(context, &mut groups, (&labels, index), fields, command).await?
-            }
+            Some(command) => answer(set_up, &mut groups, (&labels, index), fields, command).await?,
         };
         errors.extend(answer.refused.into_iter().map(|(at, code)| {
             object([
@@ -182,7 +183,7 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
             ])
         }));
         let outcome = answer.published;
-        let calls = context.ledger.since(mark);
+        let calls = set_up.ledger.since(mark);
         if !state_graded {
             emissions.extend(step_emissions(index, fields, &calls));
             step_calls.push(object([
@@ -190,9 +191,9 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
                 ("databaseCalls", count(calls.len())),
             ]));
         }
-        let (rows, graph) = observed(context, fields, outcome.as_ref(), accessed)?;
+        let (rows, graph) = observed(set_up, fields, outcome.as_ref(), accessed)?;
         let (rows, value) = valued(
-            context,
+            set_up,
             fields,
             rows,
             source.map(|read| &steps[read]),
@@ -209,9 +210,9 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
         published.push(outcome);
     }
     let units = fates(groups).await?;
-    let calls = context.ledger.mark();
-    let table_state = context.table_state().await?;
-    let observations = [
+    let calls = set_up.ledger.mark();
+    let table_state = set_up.table_state().await?;
+    let observed = [
         ("databaseCalls", count(calls)),
         ("stepRows", JsonValue::Sequence(step_rows)),
     ]
@@ -220,26 +221,22 @@ pub(super) async fn run(context: &Context<'_>) -> Result<Ran, Failure> {
     .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
     .chain((!errors.is_empty()).then_some(("errors", JsonValue::Sequence(errors))))
     .chain((!units.is_empty()).then(|| ("units", object(units))))
-    .chain(table_state.map(|state| ("tableState", state)))
-    .collect();
-    Ok(Ran {
-        emissions,
-        observations,
-    })
+    .chain(table_state.map(|state| ("tableState", state)));
+    Ok(Observations::new(emissions, observed))
 }
 
 /// Refuses, before any group runs, a case grading a group an optimistic
 /// conflict rolls back under a policy that would replay it
 /// (`m-case-format` *Grouping steps into one unit of work*).
-fn refuse_a_replayable_conflict(context: &Context<'_>) -> Result<(), Failure> {
-    let Some(JsonValue::Mapping(units)) = context.case.then().get("units") else {
+fn refuse_a_replayable_conflict(set_up: &SetUpCase<'_>) -> Result<(), Failure> {
+    let Some(JsonValue::Mapping(units)) = set_up.case.then().get("units") else {
         return Ok(());
     };
     let graded = units.iter().any(|(_, unit)| {
         member(unit, "flushFailure").and_then(|failure| member(failure, "shortfall"))
             == Some(&JsonValue::String("optimisticConflict".to_owned()))
     });
-    let bound = optimistic_retries(context.options.resolved().retry_policy());
+    let bound = optimistic_retries(set_up.options.resolved().retry_policy());
     if graded && bound > 0 {
         return Err(Failure::Case(format!(
             "the case grades a group an optimistic conflict rolls back, and its transactions \
@@ -271,13 +268,6 @@ fn column(field: FieldMetadata<'_>) -> &str {
     }
 }
 
-fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
-    match value {
-        JsonValue::Mapping(fields) => fields.get(key),
-        _ => None,
-    }
-}
-
 /// The fate each group's task reports once its unit ends, by label.
 async fn fates(groups: BTreeMap<String, Group>) -> Result<Vec<(String, JsonValue)>, Failure> {
     let mut units = Vec::new();
@@ -295,8 +285,8 @@ async fn fates(groups: BTreeMap<String, Group>) -> Result<Vec<(String, JsonValue
 
 /// Whether the case states the group `label` a plain rollback: rolled back
 /// with no flush failure, so it is abandoned once its last step has run.
-fn abandons(context: &Context<'_>, label: &str) -> bool {
-    let unit = match context.case.then().get("units") {
+fn abandons(set_up: &SetUpCase<'_>, label: &str) -> bool {
+    let unit = match set_up.case.then().get("units") {
         Some(JsonValue::Mapping(units)) => units.get(label),
         _ => None,
     };
@@ -308,13 +298,13 @@ fn abandons(context: &Context<'_>, label: &str) -> bool {
 
 /// What the read or write step `index` asks of its transaction.
 fn command(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     index: usize,
     fields: &Mapping,
 ) -> Result<Option<Command>, Failure> {
     match (fields.get("objectQuery"), fields.get("write")) {
         (Some(query), None) => {
-            let (target, query) = super::query(query)?;
+            let (target, query) = object_query(query)?;
             Ok(Some(Command::Find(
                 target,
                 Box::new(query),
@@ -327,7 +317,7 @@ fn command(
                 let JsonValue::Mapping(entry) = entry else {
                     return Err(Failure::Case("a write entry is not a mapping".to_owned()));
                 };
-                writes.extend(Write::parse(&context.model, entry)?);
+                writes.extend(Write::parse(set_up.model, entry)?);
             }
             Ok(Some(Command::Write(writes)))
         }
@@ -341,7 +331,7 @@ fn command(
 /// stand-in answer it with the rows the step states, since the stand-in
 /// evaluates no SQL and a later write may settle against what it
 /// publishes.
-fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassembled> {
+fn expect_rows(set_up: &SetUpCase<'_>, fields: &Mapping) -> Result<(), Unassembled> {
     let (Some(query), Some(JsonValue::Sequence(rows)), Some(JsonValue::Sequence(statements))) = (
         fields.get("objectQuery"),
         fields.get("expectRows"),
@@ -349,11 +339,11 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
     ) else {
         return Ok(());
     };
-    if !context.offline() || statements.len() != 1 {
+    if !set_up.offline() || statements.len() != 1 {
         return Ok(());
     }
-    let entity = context.entity(target(query))?;
-    let selected = context.selected(entity, Some(query))?;
+    let entity = set_up.entity(target(query))?;
+    let selected = set_up.selected(entity, Some(query))?;
     let rows = rows
         .iter()
         .map(|row| {
@@ -371,7 +361,7 @@ fn expect_rows(context: &Context<'_>, fields: &Mapping) -> Result<(), Unassemble
             }))
         })
         .collect::<Result<_, _>>()?;
-    context.answer(rows);
+    set_up.answer(rows);
     Ok(())
 }
 
@@ -400,24 +390,24 @@ fn step_emissions<'s>(
 /// attempt of its own, which rolls back instead of committing when the step
 /// says `rollback`.
 async fn alone(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     step: usize,
     command: Command,
     rollback: bool,
 ) -> Result<Answer, Failure> {
     let writes = match command {
         Command::Find(_, query, delivery) => {
-            let delivered = delivery.read(&context.scoped, *query).await?;
+            let delivered = delivery.read(&set_up.scoped, *query).await?;
             return Ok(Some(delivered.nodes()?).into());
         }
         Command::Write(writes) => writes,
     };
     let refused = RefCell::new(Vec::new());
-    let outcome = context
+    let outcome = set_up
         .scoped
         .transact(async |tx| -> Result<(), Failure> {
             refused.borrow_mut().clear();
-            writes::submit_all(context, tx, step, &writes, |at, code| {
+            writes::submit_all(set_up, tx, step, &writes, |at, code| {
                 refused.borrow_mut().push((at, code));
             })
             .await?;
@@ -435,7 +425,7 @@ async fn alone(
     match outcome {
         Ok(()) => {
             for write in &writes {
-                context.wrote(write)?;
+                set_up.wrote(write)?;
             }
             Ok(answer)
         }
@@ -680,7 +670,7 @@ async fn perform(
 /// `source` through its `on`: the contents an `access` reaches, and none
 /// for a `mutate`.
 fn act(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     (index, action): (usize, &JsonValue),
     steps: &[JsonValue],
     source: Option<usize>,
@@ -691,13 +681,13 @@ fn act(
     };
     match action {
         JsonValue::String(action) if action == "mutate" => {
-            mutate(context, fields, read(source, published))?;
+            mutate(set_up, fields, read(source, published))?;
             Ok(None)
         }
         JsonValue::String(action) if action == "access" => {
             let source = source.ok_or_else(|| format!("step {index} accesses no read"))?;
             let reached = access(
-                context,
+                set_up,
                 fields,
                 &steps[source],
                 read(Some(source), published),
@@ -714,7 +704,7 @@ fn act(
 /// step declaring `expectGraph` observed, a read step's own or the
 /// contents `accessed` an access reached.
 fn observed(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     fields: &parallax_yaml_json::Mapping,
     outcome: Option<&Vec<Node<Wire>>>,
     accessed: Option<JsonValue>,
@@ -724,10 +714,10 @@ fn observed(
         (Some(roots), Some(query)) => {
             let target = target(query);
             let graph = graphed
-                .then(|| context.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
+                .then(|| set_up.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
                 .transpose()?;
             Ok((
-                Some(context.rows(target, Some(query), roots.iter().cloned().map(Ok), true)?),
+                Some(set_up.rows(target, Some(query), roots.iter().cloned().map(Ok), true)?),
                 graph,
             ))
         }
@@ -811,14 +801,14 @@ fn read(source: Option<usize>, published: &[Published]) -> Option<&[Node<Wire>]>
 /// rather than being a row to edit again; one setting nothing is an edit
 /// with no assignment.
 fn mutate(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     fields: &parallax_yaml_json::Mapping,
     source: Option<&[Node<Wire>]>,
 ) -> Result<(), Unassembled> {
     let Some(node) = source.and_then(<[Node<Wire>]>::first) else {
         // The stand-in answers a find with no rows, so a compile has no row
         // to edit, and an edit emits nothing either way.
-        return if context.offline() {
+        return if set_up.offline() {
             Ok(())
         } else {
             Err("a mutate names no published row".to_owned())
@@ -841,7 +831,7 @@ fn mutate(
 /// its label among `labels` names, which `groups` holds once its first
 /// step runs.
 async fn answer(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     groups: &mut BTreeMap<String, Group>,
     (labels, index): (&[Option<String>], usize),
     fields: &parallax_yaml_json::Mapping,
@@ -849,16 +839,16 @@ async fn answer(
 ) -> Result<Answer, Failure> {
     let Some(label) = &labels[index] else {
         let rollback = matches!(fields.get("rollback"), Some(JsonValue::Bool(true)));
-        return alone(context, index, command, rollback).await;
+        return alone(set_up, index, command, rollback).await;
     };
     let last = labels[index + 1..]
         .iter()
         .all(|later| later.as_deref() != Some(label));
     let group = groups.entry(label.clone()).or_insert_with(|| {
         held(
-            context.scoped.clone(),
-            context.model.clone(),
-            abandons(context, label),
+            set_up.scoped.clone(),
+            set_up.model.clone(),
+            abandons(set_up, label),
         )
     });
     group.ask(label, index, command, last).await
@@ -869,7 +859,7 @@ async fn answer(
 /// the value of the step its `on` names, among `values`, which it owns
 /// where it states `expectRows`. `read` is the read step its `on` denotes.
 fn valued(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     fields: &parallax_yaml_json::Mapping,
     rows: Option<JsonValue>,
     read: Option<&JsonValue>,
@@ -881,7 +871,7 @@ fn valued(
             let edited = on(fields)
                 .and_then(|on| values.get(on))
                 .and_then(Option::as_ref);
-            let copy = derived(context, fields, edited, target(query))?;
+            let copy = derived(set_up, fields, edited, target(query))?;
             Ok((fields.get("expectRows").map(|_| copy.clone()), Some(copy)))
         }
         _ => Ok((rows.clone(), rows)),
@@ -893,7 +883,7 @@ fn valued(
 /// replacing whole what the row publishes under that member's key; no row
 /// where the source holds none, as a compile's stand-in answers.
 fn derived(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     fields: &parallax_yaml_json::Mapping,
     source: Option<&JsonValue>,
     target: &str,
@@ -903,7 +893,7 @@ fn derived(
         _ => &[],
     };
     let row = match rows {
-        [] if context.offline() => return Ok(JsonValue::Sequence(Vec::new())),
+        [] if set_up.offline() => return Ok(JsonValue::Sequence(Vec::new())),
         [JsonValue::Mapping(row)] => row,
         _ => {
             return Err(format!(
@@ -912,7 +902,7 @@ fn derived(
             ));
         }
     };
-    let concrete = concrete_of(context.entity(target)?, row)?;
+    let concrete = concrete_of(set_up.entity(target)?, row)?;
     let set = match fields.get("set") {
         None => Vec::new(),
         Some(JsonValue::Mapping(set)) => set
@@ -945,7 +935,7 @@ fn derived(
 /// null where its branch reached none (`m-case-format` *Relationship
 /// contents at a step*).
 fn access(
-    context: &Context<'_>,
+    set_up: &SetUpCase<'_>,
     fields: &parallax_yaml_json::Mapping,
     read: &JsonValue,
     source: Option<&[Node<Wire>]>,
@@ -957,7 +947,7 @@ fn access(
         JsonValue::Mapping(read) => read.get("objectQuery").map(target),
         _ => None,
     };
-    let mut entity = context.entity(query.unwrap_or_default())?;
+    let mut entity = set_up.entity(query.unwrap_or_default())?;
     let mut reached: Vec<Option<JsonValue>> = source
         .into_iter()
         .flatten()
@@ -972,7 +962,7 @@ fn access(
         let relationship = entity
             .relationship(navigation)
             .ok_or_else(|| format!("{} has no relationship {navigation}", entity.identity()))?;
-        let many = super::reaches_many(relationship);
+        let many = reaches_many(relationship);
         fanned |= many;
         let mut next = Vec::new();
         for node in reached {

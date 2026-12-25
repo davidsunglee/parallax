@@ -6,6 +6,8 @@ use std::sync::LazyLock;
 
 use parallax_yaml_json::{JsonValue, from_value, parse_json};
 
+use crate::json::member;
+
 static CASE_SCHEMA: LazyLock<Result<JsonValue, String>> = LazyLock::new(|| {
     parse_json(include_str!(
         "../../../../../core/schemas/compatibility-case.schema.json"
@@ -19,13 +21,6 @@ static RAISED_CODES: LazyLock<Result<BTreeSet<String>, String>> = LazyLock::new(
     let schema = CASE_SCHEMA.as_ref().map_err(Clone::clone)?;
     Ok(raised_codes(schema, member(schema, "$defs")))
 });
-
-fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
-    match value {
-        JsonValue::Mapping(fields) => fields.get(key),
-        _ => None,
-    }
-}
 
 fn raised_codes(node: &JsonValue, definitions: Option<&JsonValue>) -> BTreeSet<String> {
     match node {

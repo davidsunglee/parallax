@@ -145,5 +145,4 @@ pub(crate) fn stored_text(declared: NeutralType, column: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "wire/tests.rs"]
 mod tests;

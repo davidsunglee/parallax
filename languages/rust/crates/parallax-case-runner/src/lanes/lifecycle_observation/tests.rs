@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use parallax_core::{CleanupCode, ReleaseDisposition};
@@ -8,7 +8,8 @@ use parallax_yaml_json::{JsonValue, to_json};
 
 use super::payload;
 use crate::case::Case;
-use crate::lanes::{self, Failure, Ran, drive};
+use crate::json::object;
+use crate::perform::{Failure, drive};
 
 fn compact(value: &JsonValue) -> String {
     to_json(value).unwrap().split_whitespace().collect()
@@ -27,7 +28,7 @@ fn projected(
     fields: impl IntoIterator<Item = (&'static str, FieldValue)>,
 ) -> Result<String, String> {
     let fields = fields.into_iter().collect();
-    payload(transition, &fields).map(|payload| compact(&lanes::object(payload)))
+    payload(transition, &fields).map(|payload| compact(&object(payload)))
 }
 
 #[test]
@@ -144,24 +145,23 @@ fn a_field_no_oracle_states_is_refused() {
     assert!(mistyped.unwrap_err().contains("affectedRows"));
 }
 
-fn case(name: &str) -> (PathBuf, Case) {
+fn case(name: &str) -> Case {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../..")
         .canonicalize()
         .unwrap();
     let path = root.join(format!("core/compatibility/cases/{name}.yaml"));
-    let case = Case::read(&root, &path).unwrap_or_else(|error| panic!("{name}: {error}"));
-    (root, case)
+    Case::read(&root, &path).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
 #[test]
 fn emissions_must_be_the_runs_calls_in_the_order_it_made_them() {
-    let (root, case) = case("m-execution-lifecycle-003-read-dependency");
+    let case = case("m-execution-lifecycle-003-read-dependency");
     let agrees = drive(async {
-        let context = lanes::offline(&root, &case).await?;
-        let Ran { emissions, .. } = lanes::lane(&context).await?;
+        let set_up = case.set_up_offline().await?;
+        let emissions = set_up.walk().await?.emissions;
         assert!(emissions.len() > 1);
-        let observes = |emissions: &[_]| context.ledger.observation(emissions).is_ok();
+        let observes = |emissions: &[_]| set_up.ledger.observation(emissions).is_ok();
         let reversed: Vec<_> = emissions.iter().rev().cloned().collect();
         let mut unmade = emissions.clone();
         unmade[0].call = None;
@@ -177,12 +177,12 @@ fn emissions_must_be_the_runs_calls_in_the_order_it_made_them() {
 
 #[test]
 fn a_call_the_envelope_does_not_emit_names_no_statement() {
-    let (root, case) = case("m-execution-lifecycle-001-standalone-read");
+    let case = case("m-execution-lifecycle-001-standalone-read");
     let events = drive(async {
-        let context = lanes::refusing(&root, &case).await?;
-        let failed = lanes::lane(&context).await;
+        let set_up = case.set_up_refusing().await?;
+        let failed = set_up.walk().await;
         assert!(matches!(failed, Err(Failure::Parallax(_))));
-        Ok(context.ledger.observation(&[])?)
+        Ok(set_up.ledger.observation(&[])?)
     });
     let observed = compact(&events.unwrap());
     for stated in [

@@ -3,14 +3,18 @@
 use std::error::Error;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use parallax::DomainModel;
 use parallax_yaml_json::{JsonValue, Mapping};
+
+use crate::corpus::{self, Unassembled};
 
 /// The corpus directory, relative to the repository root, beneath which every
 /// case sits: the only paths an adapter's envelope can echo
 /// (`m-conformance-adapter`).
-const CORPUS: &str = "core/compatibility/cases";
+pub(crate) const CORPUS: &str = "core/compatibility/cases";
 
 /// A case file, decoded.
 #[derive(Debug)]
@@ -22,6 +26,9 @@ pub struct Case {
     pub tags: Vec<String>,
     document: Mapping,
     when: Mapping,
+    /// The canonical root of the case's checkout.
+    root: PathBuf,
+    model: OnceLock<DomainModel>,
 }
 
 /// Why a case file cannot be read.
@@ -52,14 +59,19 @@ impl Case {
         };
         let reference = reference(root, path).map_err(unreadable)?;
         let text = fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
+        Self::decode(root, reference, &text).map_err(unreadable)
+    }
+
+    /// The case `text` spells, whose path beneath `root` is `reference`.
+    pub(crate) fn decode(root: &Path, reference: String, text: &str) -> Result<Self, String> {
         let JsonValue::Mapping(case) =
-            parallax_yaml_json::parse_yaml(&text).map_err(|error| unreadable(error.to_string()))?
+            parallax_yaml_json::parse_yaml(text).map_err(|error| error.to_string())?
         else {
-            return Err(unreadable("it is not a mapping".to_owned()));
+            return Err("it is not a mapping".to_owned());
         };
         let shape = match case.get("shape") {
             Some(JsonValue::String(shape)) => shape.clone(),
-            _ => return Err(unreadable("its shape is not a string".to_owned())),
+            _ => return Err("its shape is not a string".to_owned()),
         };
         let tags = match case.get("tags") {
             None => Vec::new(),
@@ -67,15 +79,15 @@ impl Case {
                 .iter()
                 .map(|tag| match tag {
                     JsonValue::String(tag) => Ok(tag.clone()),
-                    _ => Err(unreadable("a tag is not a string".to_owned())),
+                    _ => Err("a tag is not a string".to_owned()),
                 })
                 .collect::<Result<_, _>>()?,
-            Some(_) => return Err(unreadable("its tags are not a list".to_owned())),
+            Some(_) => return Err("its tags are not a list".to_owned()),
         };
         let when = match case.get("when") {
             None => Mapping::default(),
             Some(JsonValue::Mapping(when)) => when.clone(),
-            Some(_) => return Err(unreadable("its `when` is not a mapping".to_owned())),
+            Some(_) => return Err("its `when` is not a mapping".to_owned()),
         };
         Ok(Self {
             reference,
@@ -83,6 +95,8 @@ impl Case {
             tags,
             document: case,
             when,
+            root: root.to_path_buf(),
+            model: OnceLock::new(),
         })
     }
 
@@ -109,11 +123,37 @@ impl Case {
     /// The model path the case names, relative to the compatibility
     /// directory.
     #[must_use]
-    pub fn model(&self) -> Option<&str> {
+    pub fn model_path(&self) -> Option<&str> {
         match self.document.get("model") {
             Some(JsonValue::String(model)) => Some(model),
             _ => None,
         }
+    }
+
+    /// The model the case names, whose descriptor the first call reads and
+    /// every later one shares.
+    ///
+    /// # Errors
+    ///
+    /// The case names no model, or its descriptor is unreadable or forms none.
+    pub fn model(&self) -> Result<&DomainModel, Unassembled> {
+        if let Some(model) = self.model.get() {
+            return Ok(model);
+        }
+        let path = self
+            .model_path()
+            .ok_or_else(|| "the case names no model".to_owned())?;
+        let model = corpus::model(&self.root, path)?;
+        Ok(self.model.get_or_init(|| model))
+    }
+
+    /// The model the case names, where [`model`](Self::model) has read it.
+    pub(crate) fn held_model(&self) -> Option<&DomainModel> {
+        self.model.get()
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The Postgres binding document the case places its model with, where
@@ -182,6 +222,39 @@ impl Case {
     }
 }
 
+/// An authored statement entry: its Postgres text and its literal binds,
+/// each written once for every dialect or keyed by dialect.
+#[derive(Debug, Clone)]
+pub(crate) struct Authored {
+    pub(crate) sql: String,
+    pub(crate) binds: Vec<JsonValue>,
+}
+
+impl Authored {
+    pub(crate) fn read(entry: &JsonValue) -> Result<Self, Unassembled> {
+        let JsonValue::Mapping(entry) = entry else {
+            return Err("a statement entry is not a mapping".to_owned());
+        };
+        let sql = match entry.get("sql") {
+            Some(JsonValue::Mapping(sql)) => match sql.get("postgres") {
+                Some(JsonValue::String(sql)) => sql.clone(),
+                _ => return Err("a statement entry has no postgres text".to_owned()),
+            },
+            _ => return Err("a statement entry's sql is not dialect-keyed".to_owned()),
+        };
+        let binds = match entry.get("binds") {
+            None => Vec::new(),
+            Some(JsonValue::Sequence(binds)) => binds.clone(),
+            Some(JsonValue::Mapping(dialects)) => match dialects.get("postgres") {
+                Some(JsonValue::Sequence(binds)) => binds.clone(),
+                _ => return Err("a statement entry has no postgres binds".to_owned()),
+            },
+            Some(_) => return Err("a statement entry's binds are not a list".to_owned()),
+        };
+        Ok(Self { sql, binds })
+    }
+}
+
 /// The reserved module tag grammar `^m-[a-z0-9]+(-[a-z0-9]+)*$`
 /// (`m-case-format`); every other tag is a feature tag.
 fn names_a_module(tag: &str) -> bool {
@@ -195,15 +268,18 @@ fn names_a_module(tag: &str) -> bool {
     })
 }
 
+/// Whether `path` has a suffix a case file may have.
+pub(crate) fn is_yaml(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "yaml" || extension == "yml")
+}
+
 fn reference(root: &Path, path: &Path) -> Result<String, String> {
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     let relative = path
         .strip_prefix(root.join(CORPUS))
         .map_err(|_| format!("it is not beneath {CORPUS} of {}", root.display()))?;
-    if !path
-        .extension()
-        .is_some_and(|extension| extension == "yaml" || extension == "yml")
-    {
+    if !is_yaml(&path) {
         return Err("it is not a `.yaml` or `.yml` file".to_owned());
     }
     Ok([CORPUS.into()]
