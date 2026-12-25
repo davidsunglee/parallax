@@ -253,9 +253,10 @@ impl DomainModel {
         cursor(self.model(), id, self.facets())
     }
 
-    /// The entity a reference spells: canonically, `<namespace>.<Entity>`,
-    /// names the entity of that identity, and bare, `<Entity>`, the one
-    /// entity of that local name in any namespace.
+    /// The entity a reference spells: the one whose canonical spelling it
+    /// is, `<namespace>.<Entity>` or for an entity of no namespace
+    /// `<Entity>`, and otherwise, bare, the one entity of that local name in
+    /// any namespace.
     pub(crate) fn entity_spelled(&self, spelling: &str) -> Spelled<'_> {
         spelled(self.model(), self.facets(), spelling)
     }
@@ -266,14 +267,8 @@ fn spelled<'m, S: Stage>(
     facets: S::Facets<'m>,
     spelling: &str,
 ) -> Spelled<'m, S> {
-    if let Some((namespace, local)) = spelling.rsplit_once('.') {
-        let identity = EntityIdentity::from_strings(Some(namespace.to_owned()), local.to_owned());
-        return model
-            .by_identity
-            .get(&identity)
-            .map_or(Spelled::Unknown, |&id| {
-                Spelled::One(cursor(model, id, facets))
-            });
+    if let Some(&id) = model.by_identity.get(&EntityIdentity::parse(spelling)) {
+        return Spelled::One(cursor(model, id, facets));
     }
     let mut named = entities(model, facets).filter(|entity| entity.identity().name() == spelling);
     match (named.next(), named.next()) {
@@ -286,7 +281,8 @@ fn spelled<'m, S: Stage>(
 /// What a reference's Entity spelling names in a model.
 pub(crate) enum Spelled<'m, S: Stage = Accepted> {
     One(EntityMetadata<'m, S>),
-    /// A bare local name that entities of several namespaces share.
+    /// A bare local name that entities of several namespaces share, and no
+    /// entity without one has.
     Ambiguous,
     Unknown,
 }

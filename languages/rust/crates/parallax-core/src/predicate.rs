@@ -20,7 +20,6 @@ use crate::wire::{LiteralRefusal, ScalarInput, orders_as_text};
 mod canonical;
 
 pub use canonical::DocumentPath;
-pub(crate) use canonical::Respelling;
 
 /// Which objects a query selects, as the canonical document's nodes state it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1185,12 +1184,13 @@ impl PredicateShape {
 pub(crate) const ESCAPE: &str = "\\";
 
 /// What resolving a query gathers beside its shapes: each value its
-/// statement binds, in bind order, and for an export its respelling.
+/// statement binds, in bind order.
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub(crate) binds: Vec<OperandValue>,
-    /// None for a read, which leaves its query as authored.
-    pub(crate) respelling: Option<Respelling>,
+    /// Whether each clause is left as its canonical document states it,
+    /// where a read leaves its query as authored.
+    pub(crate) respells: bool,
 }
 
 impl Resolution {
@@ -1204,7 +1204,7 @@ impl Resolution {
     ) -> Result<Value, Error> {
         let stated = mem::replace(operand, ScalarInput::Value(Value::Null));
         let value = compared(stated, declared, subject)?;
-        if self.respelling.is_some() {
+        if self.respells {
             *operand = ScalarInput::Value(value.clone());
         }
         Ok(value)
@@ -1273,7 +1273,7 @@ impl Predicate {
                 let addressed = subject.subject_at(position, Reading::Value)?;
                 let value = resolution.admitted(operand, addressed.neutral_type, subject)?;
                 resolution.binds.push(OperandValue::Scalar(value));
-                resolution.respell_path(subject, position);
+                resolution.respell_path(subject, position)?;
                 PredicateShape::Compare(*operator, addressed.subject())
             }
             Self::Between {
@@ -1283,7 +1283,7 @@ impl Predicate {
             } => between(subject, lower, upper, position, resolution)?,
             Self::NullCheck { subject, is_null } => {
                 let addressed = subject.subject_at(position, Reading::Nullness)?;
-                resolution.respell_path(subject, position);
+                resolution.respell_path(subject, position)?;
                 PredicateShape::NullCheck {
                     subject: addressed.subject(),
                     is_null: *is_null,
@@ -1297,7 +1297,7 @@ impl Predicate {
             } => {
                 let addressed = subject.subject_at(position, Reading::Text)?;
                 let escaped = bind_pattern(*operator, pattern, resolution);
-                resolution.respell_path(subject, position);
+                resolution.respell_path(subject, position)?;
                 PredicateShape::Match {
                     subject: addressed.subject(),
                     negated: *operator == StringMatch::NotLike,
@@ -1327,7 +1327,7 @@ impl Predicate {
             } => {
                 let condition = condition.as_deref_mut();
                 let shape = quantified(*quantifier, path, condition, position, resolution)?;
-                resolution.respell_path(path, position);
+                resolution.respell_path(path, position)?;
                 shape
             }
             Self::Presence {
@@ -1337,7 +1337,7 @@ impl Predicate {
             } => {
                 let condition = condition.as_deref_mut();
                 let shape = presence(path, condition, *negated, position, resolution)?;
-                resolution.respell_path(path, position);
+                resolution.respell_path(path, position)?;
                 shape
             }
             Self::Narrow {
@@ -1347,7 +1347,7 @@ impl Predicate {
             } => {
                 let shape = narrow(path.as_ref(), selection, operand, position, resolution)?;
                 if let Some(path) = path {
-                    resolution.respell_path(path, position);
+                    resolution.respell_path(path, position)?;
                 }
                 shape
             }
@@ -1377,7 +1377,7 @@ fn between(
     resolution
         .binds
         .extend([OperandValue::Scalar(lower), OperandValue::Scalar(upper)]);
-    resolution.respell_path(subject, position);
+    resolution.respell_path(subject, position)?;
     Ok(PredicateShape::Between(addressed.subject()))
 }
 
@@ -1580,7 +1580,7 @@ fn membership(
         .iter_mut()
         .map(|operand| resolution.admitted(operand, addressed.neutral_type, subject))
         .collect::<Result<Vec<_>, _>>()?;
-    resolution.respell_path(subject, position);
+    resolution.respell_path(subject, position)?;
     let subject = addressed.subject();
     if values.is_empty() {
         return Ok(PredicateShape::EmptyMembership { subject, negated });

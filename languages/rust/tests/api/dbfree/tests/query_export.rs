@@ -470,19 +470,20 @@ fn a_guard_naming_a_queried_position_no_concrete_is_below_is_refused_as_empty() 
     assert_eq!(refused.code(), "narrow-empty-effective-set");
 }
 
-/// A model where the root `Order` has no namespace and shares its name with
-/// `sales.Order`, so no reference spells it.
-fn homonyms() -> ModelSelection<TypedModel> {
-    mod sales {
-        use parallax::prelude::*;
+mod sales {
+    use parallax::prelude::*;
 
-        #[derive(Entity)]
-        #[parallax(namespace = "sales", table = "sales_order")]
-        pub struct Order {
-            #[parallax(primary_key)]
-            pub id: i64,
-        }
+    #[derive(Entity)]
+    #[parallax(namespace = "sales", table = "sales_order")]
+    pub struct Order {
+        #[parallax(primary_key)]
+        pub id: i64,
     }
+}
+
+/// A model where the root `Order` has no namespace and shares its name with
+/// `sales.Order`.
+fn homonyms() -> ModelSelection<TypedModel> {
     let model = TypedModel::builder()
         .entity::<Buyer>()
         .entity::<Order>()
@@ -520,48 +521,47 @@ pub struct Rush {
 }
 
 #[test]
-fn a_query_naming_an_entity_no_reference_spells_has_no_document() {
+fn a_bare_name_spells_the_entity_without_a_namespace_wherever_a_document_names_one() {
     let selection = homonyms();
-    for (clause, query) in [
-        ("the target", selection.wire_query(Order::all())),
+    for (query, document) in [
         (
-            "a path its ancestor declares",
-            selection.wire_query(Rush::filter(|r| r.id.eq(1))),
+            selection.wire_query(Order::filter(|o| {
+                o.is_a_where::<Order>(|o| o.buyer_id.eq(1))
+            })),
+            json!({
+                "target": "Order",
+                "predicate": { "narrow": {
+                    "to": ["Order"],
+                    "operand": { "eq": { "path": "Order.buyerId", "value": 1 } },
+                } },
+            }),
         ),
         (
-            "a sort key",
-            selection.wire_query(Rush::all().order_by(|r| r.id.asc())),
+            selection.wire_query(
+                Rush::filter(|r| r.id.eq(1))
+                    .order_by(|r| r.id.asc())
+                    .include(|r| r.buyer()),
+            ),
+            json!({
+                "target": "Rush",
+                "predicate": { "eq": { "path": "Order.id", "value": 1 } },
+                "orderBy": [{ "attr": "Order.id", "direction": "asc" }],
+                "includes": [{ "segments": [{ "rel": "Order.buyer" }] }],
+            }),
         ),
         (
-            "an include",
-            selection.wire_query(Rush::all().include(|r| r.buyer())),
-        ),
-        (
-            "a later segment of an include",
-            selection.wire_query(read(&json!({
-                "target": "Buyer",
-                "predicate": { "true": {} },
-                "includes": [{ "segments": [
-                    { "rel": "Buyer.orders" }, { "rel": "Rush.buyer" } ] }],
-            }))),
+            selection.wire_query(sales::Order::filter(|o| o.id.eq(1))),
+            json!({
+                "target": "sales.Order",
+                "predicate": { "eq": { "path": "sales.Order.id", "value": 1 } },
+            }),
         ),
     ] {
-        let refused = query.err().unwrap_or_else(|| panic!("{clause} is spelled"));
-        assert_eq!(refused.kind(), ErrorKind::Usage, "{clause}");
-        assert_eq!(
-            refused.code(),
-            "reference-ambiguous-entity-name",
-            "{clause}"
-        );
+        let exported = serde_json::to_value(query.unwrap()).unwrap();
+        assert_eq!(exported, document);
+        let again = selection.wire_query(read(&exported)).unwrap();
+        assert_eq!(serde_json::to_value(again).unwrap(), document);
     }
-    let spelled = exported(&selection, Rush::filter(|r| r.fee.eq(1)));
-    assert_eq!(spelled["predicate"]["eq"]["path"], "Rush.fee");
-    let invalid = selection.wire_query(Rush::filter(|r| r.id.eq(1)).limit(0));
-    assert_eq!(
-        invalid.unwrap_err().code(),
-        "query-clause-invalid",
-        "a query no read admits names the read's refusal"
-    );
 }
 
 fn wire_prices(valid: impl TemporalSelection, tx: impl TemporalSelection) -> WireQuery {

@@ -42,17 +42,11 @@ impl SubtypeSelection {
             .collect()
     }
 
-    /// The selection naming `identities`, entities of `position`'s model,
-    /// each canonically.
-    pub(crate) fn naming(
-        position: EntityMetadata<'_>,
-        identities: BTreeSet<&EntityIdentity>,
-    ) -> Result<Self, Error> {
-        identities
-            .into_iter()
-            .map(|identity| spelling(position, identity))
-            .collect::<Result<_, _>>()
-            .map(|alternatives| Self { alternatives })
+    /// The selection naming `identities`, each canonically.
+    pub(crate) fn naming(identities: &BTreeSet<&EntityIdentity>) -> Self {
+        Self {
+            alternatives: identities.iter().map(ToString::to_string).collect(),
+        }
     }
 }
 
@@ -250,30 +244,6 @@ fn spelled<'m>(position: EntityMetadata<'m>, spelling: &str) -> Result<EntityMet
             ErrorKind::Usage,
             "entity-not-in-model",
             format!("the model holds no entity {spelling}, which a Subtype Selection names"),
-        )),
-    }
-}
-
-/// How a document names `identity`, an entity of `position`'s model.
-///
-/// # Errors
-///
-/// An entity with no namespace whose name another entity shares has no
-/// spelling, since every reference to it is ambiguous.
-pub(crate) fn spelling(
-    position: EntityMetadata<'_>,
-    identity: &EntityIdentity,
-) -> Result<String, Error> {
-    let spelling = identity.to_string();
-    match position.spelled(&spelling) {
-        Spelled::One(_) | Spelled::Unknown => Ok(spelling),
-        Spelled::Ambiguous => Err(Error::new(
-            ErrorKind::Usage,
-            "reference-ambiguous-entity-name",
-            format!(
-                "no document names the entity {spelling}, which has no namespace and shares its \
-                 name with an entity of another"
-            ),
         )),
     }
 }

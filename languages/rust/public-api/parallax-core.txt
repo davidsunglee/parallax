@@ -4064,7 +4064,7 @@ pub parallax_core::ObjectQuery::order_by: alloc::vec::Vec<parallax_core::SortKey
 pub parallax_core::ObjectQuery::predicate: parallax_core::Predicate
 pub parallax_core::ObjectQuery::temporal: parallax_core::TemporalSelections<parallax_core::ScalarInput>
 impl parallax_core::ObjectQuery
-pub fn parallax_core::ObjectQuery::canonical(self, parallax_core::EntityMetadata<'_>) -> core::result::Result<(alloc::string::String, Self), parallax_core::Error>
+pub fn parallax_core::ObjectQuery::canonical(self, parallax_core::EntityMetadata<'_>) -> core::result::Result<Self, parallax_core::Error>
 impl parallax_core::ObjectQuery
 pub fn parallax_core::ObjectQuery::filtered(parallax_core::Predicate) -> Self
 impl core::clone::Clone for parallax_core::ObjectQuery

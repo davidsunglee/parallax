@@ -35,6 +35,16 @@ impl EntityIdentity {
         }
     }
 
+    /// The identity `canonical` spells: the namespace before its last dot,
+    /// and the name after it.
+    pub(crate) fn parse(canonical: &str) -> Self {
+        let (namespace, name) = match canonical.rsplit_once('.') {
+            Some((namespace, name)) => (Some(namespace.to_owned()), name),
+            None => (None, canonical),
+        };
+        Self::from_strings(namespace, name.to_owned())
+    }
+
     pub(crate) fn from_names(namespace: Option<Name>, name: Name) -> Self {
         Self { namespace, name }
     }

@@ -115,7 +115,7 @@ impl Walk {
             fields.remove("entities"),
             "entities",
             |walk, key, node, at| {
-                let identity = parsed(&key);
+                let identity = EntityIdentity::parse(&key);
                 walk.issues.extend(entity_key(&identity));
                 walk.entry(node, at, "table")
                     .map(|(location, table)| (identity, TableOverride::new(location, table)))
@@ -267,18 +267,6 @@ impl Walk {
                 )
             });
         self.issues.extend(unknown);
-    }
-}
-
-/// The Entity identity `canonical` spells: its namespace before the last dot,
-/// and its name after it. Every key parses, so a malformed one is reported at
-/// the spelling it was written in.
-fn parsed(canonical: &str) -> EntityIdentity {
-    match canonical.rsplit_once('.') {
-        Some((namespace, name)) => {
-            EntityIdentity::from_strings(Some(namespace.to_owned()), name.to_owned())
-        }
-        None => EntityIdentity::from_strings(None, canonical.to_owned()),
     }
 }
 

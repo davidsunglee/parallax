@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use super::{Anchor, Element, NODE_KEYS, NodeKind, Path, Predicate, PredicateScope, Resolution};
 use crate::error::Error;
-use crate::inheritance::{SubtypeSelection, spelling};
+use crate::inheritance::SubtypeSelection;
 use crate::model::{EntityIdentity, EntityMetadata, FieldMetadata};
 
 /// How a document states a path.
@@ -20,52 +20,29 @@ pub enum DocumentPath<'p> {
     BoundElement,
 }
 
-/// A query being respelled as its canonical document while it resolves. A
-/// clause no document can spell stays as authored, so that a query the model
-/// refuses names its own rule first.
-#[derive(Debug, Default)]
-pub(crate) struct Respelling {
-    unspelled: Option<Error>,
-}
-
-impl Respelling {
-    /// `clause` in the spelling `spelled` answers, or as it stands beside
-    /// the first refusal.
-    pub(crate) fn respell<T>(&mut self, clause: &mut T, spelled: Result<T, Error>) {
-        match spelled {
-            Ok(spelled) => *clause = spelled,
-            Err(refusal) => {
-                self.unspelled.get_or_insert(refusal);
-            }
-        }
-    }
-
-    /// The refusal of the first clause no document can spell.
-    pub(crate) fn finish(self) -> Result<(), Error> {
-        self.unspelled.map_or(Ok(()), Err)
-    }
-}
-
 impl Resolution {
     /// Respells `path`, which resolved at `position`, where the query is
     /// respelled.
-    pub(crate) fn respell_path(&mut self, path: &mut Path, position: &PredicateScope<'_>) {
-        if let Some(respelling) = &mut self.respelling {
-            let spelled = path.canonical(position);
-            respelling.respell(path, spelled);
+    pub(crate) fn respell_path(
+        &self,
+        path: &mut Path,
+        position: &PredicateScope<'_>,
+    ) -> Result<(), Error> {
+        if self.respells {
+            *path = path.canonical(position)?;
         }
+        Ok(())
     }
 
     /// Respells `selection`, which resolved in the model of `position`,
     /// where the query is respelled.
     pub(crate) fn respell_selection(
-        &mut self,
+        &self,
         selection: &mut SubtypeSelection,
         position: EntityMetadata<'_>,
     ) {
-        if let Some(respelling) = &mut self.respelling {
-            let spelled = SubtypeSelection::naming(position, selection.identities(position));
-            respelling.respell(selection, spelled);
+        if self.respells {
+            *selection = SubtypeSelection::naming(&selection.identities(position));
         }
     }
 }
@@ -82,10 +59,10 @@ impl NodeKind {
 }
 
 impl Path {
-    /// The path of the field `name` of the entity `spelling` names.
-    pub(crate) fn qualified(spelling: String, name: &str) -> Self {
+    /// The path of the field `name` of `entity`.
+    pub(crate) fn qualified(entity: &EntityIdentity, name: &str) -> Self {
         Self {
-            anchor: Anchor::QueriedEntity(spelling),
+            anchor: Anchor::QueriedEntity(entity.to_string()),
             fields: vec![Cow::Owned(name.to_owned())],
         }
     }
@@ -114,7 +91,7 @@ impl Path {
                     Anchor::QueriedEntity(_) => start.identity(),
                     _ => self.declaring(start),
                 };
-                Anchor::QueriedEntity(spelling(start, named)?)
+                Anchor::QueriedEntity(named.to_string())
             }
         };
         Ok(Self {

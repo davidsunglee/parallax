@@ -303,7 +303,7 @@ pub(crate) fn ordering(
                 ),
             ));
         }
-        resolution.respell_path(&mut key.attribute, position);
+        resolution.respell_path(&mut key.attribute, position)?;
         terms.push(term);
     }
     Ok(terms)

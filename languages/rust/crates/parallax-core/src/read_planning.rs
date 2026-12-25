@@ -185,9 +185,8 @@ impl<'m> JudgedQuery<'m> {
         let sort_keys = ordering(&mut query.order_by, &position, resolution)?;
         let limit = cap(query.limit)?;
         let paths = diagnosed(&query.includes, entity, &selection)?;
-        if let Some(respelling) = &mut resolution.respelling {
-            let spelled = canonical::includes(&query.includes, &paths, entity);
-            respelling.respell(&mut query.includes, spelled);
+        if resolution.respells {
+            query.includes = canonical::includes(&query.includes, &paths, entity);
         }
         Ok(Self {
             predicate,

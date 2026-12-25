@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{database, failure, scope};
+use common::{AppError, database, failure, scope};
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, Snapshot, Value, Wire, WireQuery};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
@@ -209,4 +209,70 @@ async fn an_entity_name_two_namespaces_share_names_neither_entity() {
                 .is_empty()
         );
     }
+}
+
+/// The canonical spelling of an entity without a namespace is its bare name.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(table = "purse", optimistic_locking(version: i32))]
+pub struct Wallet {
+    #[parallax(primary_key)]
+    pub id: i64,
+    pub owner: String,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_name_reads_and_writes_the_entity_without_a_namespace() {
+    let database = provisioner().provision(&PINNED_POSTGRES).await;
+    let model = TypedModel::builder()
+        .entity::<Wallet>()
+        .entity::<sales::Wallet>()
+        .build()
+        .unwrap();
+    let binding = common::binding();
+    database
+        .create_tables(model.domain_model(), binding.clone())
+        .await;
+    database
+        .query("insert into px.wallet (id) values (1), (2)")
+        .await;
+    let db = Database::connect(common::adapter(&database), model, binding)
+        .await
+        .unwrap()
+        .using_database_login();
+    db.transact(async |tx| {
+        let wallet = |id: i64| Wire::object("Wallet").set("id", id).set("owner", "ada");
+        for id in [1, 2, 3] {
+            tx.insert(wallet(id)).await?;
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let eq = |target: &str, path: &str| {
+        document(&json!({ "target": target, "predicate": { "eq": { "path": path, "value": 2 } } }))
+    };
+    let named = db.find(eq("Wallet", "Wallet.id")).one().await.unwrap();
+    assert_eq!(named.to_wire().get("owner").unwrap(), &"ada".into());
+    assert_eq!(
+        failure(db.find(eq("sales.Wallet", "Wallet.id")).await),
+        (ErrorKind::Usage, "attribute-outside-active-position")
+    );
+    db.transact(async |tx| {
+        let node = tx.find(Wire::query("Wallet").eq("id", 1_i64)).one().await?;
+        tx.amend(node.edit(|row| row.set("owner", "grace"))).await?;
+        let stated = |id: i64| Wire::if_version("Wallet", id, "1".parse().unwrap());
+        tx.amend(stated(2).edit(|row| row.set("owner", "lin")))
+            .await?;
+        tx.delete(stated(3)).await?;
+        Ok::<_, AppError>(())
+    })
+    .await
+    .unwrap();
+    let purses = "select id, owner, version from px.purse order by id";
+    assert_eq!(
+        common::stored_rows(&database, purses).await,
+        ["1 grace 2", "2 lin 2"]
+    );
+    let wallets = "select count(*) from px.wallet";
+    assert_eq!(common::stored_rows(&database, wallets).await, ["2"]);
 }
