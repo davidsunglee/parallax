@@ -7,7 +7,8 @@ nearest public spelling of its input. `test_object_query_no_drift` and
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -16,6 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from parallax.conformance import engine
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.dormant_position_models import Concept, Prototype, Sloop, Widget
 from parallax.conformance.read_models import CardPayment, CashPayment, Magazine, Payment
@@ -30,7 +32,7 @@ from parallax.conformance.vo_models import (
 from parallax.core import EditError, Entity
 from parallax.core.internal.base import InvalidValueError, UsageError
 from parallax.core.internal.entity import AttributeAssignment
-from parallax.snapshot import ScopedDatabase, connect
+from parallax.snapshot import Database, ScopedDatabase
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
@@ -44,12 +46,20 @@ _ADDRESS = ContactAddress(
 )
 
 
-def _connected(case_id: str, profile_run: Any) -> ScopedDatabase:
+@contextmanager
+def _without_database_calls(case_id: str, profile_run: Any) -> Generator[ScopedDatabase]:
     case = corpus_case(case_id)
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    return own_root(
-        connect(profile_run.port, MODELS[Path(case.model).stem], binding=TEST_BINDING)
+    observed = LifecycleObservation()
+    yield own_root(
+        Database.connect(
+            profile_run.port,
+            MODELS[Path(case.model).stem],
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
     ).using_database_login()
+    assert observed.database_calls == 0
 
 
 def _constructed(cls: type[Any], **members: object) -> Callable[[], object]:
@@ -165,8 +175,10 @@ def test_an_abstract_position_drops_the_member_and_is_refused_as_a_target(
     amount = Decimal("200.00")
     payment = cast("Any", Payment)(id=10, amount=amount, cardNetwork="Visa")
     assert payment == Payment(id=10, amount=amount)
-    db = _connected("m-inheritance-088", profile_run)
-    with raises_code(UsageError, "abstract-write-target"):
+    with (
+        _without_database_calls("m-inheritance-088", profile_run) as db,
+        raises_code(UsageError, "abstract-write-target"),
+    ):
         db.transact(lambda tx: tx.insert(payment))
 
 
@@ -196,8 +208,10 @@ def test_an_abstract_position_drops_the_member_and_is_refused_as_a_target(
 def test_an_assignment_naming_another_classs_member_is_refused(
     case_id: str, instance: Entity, assignment: AttributeAssignment[Any], profile_run: Any
 ) -> None:
-    db = _connected(case_id, profile_run)
-    with raises_code(UsageError, "write-instruction-invalid"):
+    with (
+        _without_database_calls(case_id, profile_run) as db,
+        raises_code(UsageError, "write-instruction-invalid"),
+    ):
         db.transact(lambda tx: tx.amend(tx.insert(instance), assignment))
 
 
@@ -211,15 +225,19 @@ def test_a_native_value_outside_its_type_is_refused_as_a_value() -> None:
 
 def test_a_constructed_value_outside_its_type_is_refused_by_the_write(profile_run: Any) -> None:
     # `m-value-object-075`
-    db = _connected("m-value-object-075", profile_run)
-    with raises_code(InvalidValueError, "write-value-type-mismatch"):
+    with (
+        _without_database_calls("m-value-object-075", profile_run) as db,
+        raises_code(InvalidValueError, "write-value-type-mismatch"),
+    ):
         db.transact(lambda tx: tx.insert(Contact(id=2**63, name="Acme", address=_ADDRESS)))
 
 
 def test_a_target_write_without_its_key_is_refused(profile_run: Any) -> None:
     # `m-unit-work-096`
-    db = _connected("m-unit-work-096", profile_run)
-    with pytest.raises(TypeError, match="key"):
+    with (
+        _without_database_calls("m-unit-work-096", profile_run) as db,
+        pytest.raises(TypeError, match="key"),
+    ):
         db.transact(
             lambda tx: cast("Any", tx).amend_if(
                 Magazine, Magazine.title.set("Spring issue"), version=1

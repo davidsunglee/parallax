@@ -59,7 +59,7 @@ from parallax.conformance.read_stories import (
     ReadStory,
 )
 from parallax.conformance.stories import WRITE_STORIES_BY_ID, WriteStory
-from parallax.conformance.story_models import Order, OrderStatus
+from parallax.conformance.story_models import Order, OrderItem, OrderStatus
 from parallax.core import LATEST, DomainModel, Entity, ObjectQuery, Pin, ServingModel
 from parallax.core._execution._options import (
     OMITTED,
@@ -728,14 +728,15 @@ def test_a_multi_hop_access_drops_its_null_branches(story: GraphStory, profile_r
     db = TracedDatabase(profile_run.port, meta)
     snapshot = story.run(db)
     order = snapshot.result()
+
     # The walk the case states, performed on the developer surface: every status's
     # own `order_item` view, in traversal order, with the order-level status's
     # loaded-NULL branch dropped.
-    reached = [status.order_item for status in order.statuses if status.order_item is not None]
-    items = {item.id: item for item in reached}
-    _assert_surviving_view(
-        story.case_id, "OrderItem", reached, [items[item.id] for item in reached]
-    )
+    def walk() -> list[OrderItem]:
+        return [status.order_item for status in order.statuses if status.order_item is not None]
+
+    loaded, reached = walk(), walk()
+    _assert_surviving_view(story.case_id, "OrderItem", reached, loaded)
     assert sorted(item.id for item in reached) == [11, 11, 12]
     # What only this lane can show: the two statuses reaching item 11 reach the
     # SAME node, so the repeat in the contents is one object named twice rather
@@ -1511,7 +1512,7 @@ def test_a_wire_read_reports_its_execution_lifecycle(case_id: str, profile_run: 
     assert observation.database_calls == then["databaseCalls"]
     assert (
         execution_lifecycle_observation(
-            observation.roots, [statement["sql"]["postgres"] for statement in then["statements"]]
+            observation.roots, [statement.sql for statement in observation.statements]
         )
         == then["executionLifecycle"]
     )
