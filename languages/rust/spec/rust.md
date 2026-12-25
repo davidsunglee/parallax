@@ -254,7 +254,7 @@ declares.
 | `parallax_test_compatibility` | `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
-| `parallax_test_unit` | `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
+| `parallax_test_unit` | `parallax_case_runner`, `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 

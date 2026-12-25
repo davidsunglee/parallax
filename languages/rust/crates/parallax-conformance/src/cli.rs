@@ -33,6 +33,10 @@ usage: parallax-conformance describe
 ///
 /// A malformed command line, a non-UTF-8 argument included, exits 2 with the
 /// usage on stderr, and an unreadable case exits 2 with an `error` envelope.
+///
+/// # Panics
+///
+/// As [`Adapter::compile`] and [`Adapter::run`] do.
 #[must_use]
 pub fn command_line(
     root: &Path,

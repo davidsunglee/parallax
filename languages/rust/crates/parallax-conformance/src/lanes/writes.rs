@@ -840,8 +840,7 @@ impl Window {
     }
 }
 
-/// The single key attribute of `entity`, the one the conformance adapter
-/// finds sources by.
+/// The single key attribute of `entity`; a composite key is refused.
 pub(super) fn key(entity: EntityMetadata<'_>) -> Result<AttributeMetadata<'_>, Unassembled> {
     match entity
         .attributes()

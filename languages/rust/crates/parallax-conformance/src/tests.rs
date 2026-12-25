@@ -27,7 +27,7 @@ fn adapter(root: &Path) -> Adapter {
             dialects: texts(&["postgres"]),
             case_shapes: texts(&["read", "rejected"]),
             include: texts(&["slice-s-1"]),
-            exclude: texts(&["flaky"]),
+            exclude: texts(&["slow", "flaky"]),
             commands: texts(&["describe", "compile", "run"]),
             provisioning: "self-managed".to_owned(),
         },

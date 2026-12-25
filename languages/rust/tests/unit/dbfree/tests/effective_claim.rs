@@ -1,4 +1,4 @@
-use super::{Claim, ClaimError};
+use parallax_case_runner::claim::{Claim, ClaimError};
 
 const SLICES: &str = r#"
 ```json

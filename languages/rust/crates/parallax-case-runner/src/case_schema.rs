@@ -80,7 +80,7 @@ fn admitted(node: &JsonValue, definitions: Option<&JsonValue>) -> Vec<String> {
 /// # Errors
 ///
 /// The case schema does not read as JSON.
-pub fn names_a_raised_error(code: &str) -> Result<bool, String> {
+pub(crate) fn names_a_raised_error(code: &str) -> Result<bool, String> {
     let codes = RAISED_CODES.as_ref().map_err(Clone::clone)?;
     Ok(codes.contains(code))
 }

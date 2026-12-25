@@ -121,6 +121,11 @@ impl Adapter {
     ///
     /// [`CaseError`] when the case file is unreadable, outside the corpus, or
     /// not a `.yaml` or `.yml` file.
+    ///
+    /// # Panics
+    ///
+    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// blocks on a runtime of its own.
     pub fn compile(&self, case: &Path, dialect: &str) -> Result<Envelope, CaseError> {
         let case = Case::read(&self.root, case)?;
         Ok(match self.unclaimed(Command::Compile, dialect, &case) {
@@ -166,6 +171,11 @@ impl Adapter {
     ///
     /// [`CaseError`] when the case file is unreadable, outside the corpus, or
     /// not a `.yaml` or `.yml` file.
+    ///
+    /// # Panics
+    ///
+    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// blocks on a runtime of its own.
     pub fn run(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
         let Some(profile) = PROFILES.iter().find(|declared| declared.name == profile) else {
             return Ok(Envelope::unsupported(
@@ -237,6 +247,11 @@ impl Adapter {
     ///
     /// [`CaseError`] when the case file is unreadable, outside the corpus, or
     /// not a `.yaml` or `.yml` file.
+    ///
+    /// # Panics
+    ///
+    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// blocks on a runtime of its own.
     pub fn replay(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
         let Some(declared) = PROFILES.iter().find(|declared| declared.name == profile) else {
             return self.run(case, profile);

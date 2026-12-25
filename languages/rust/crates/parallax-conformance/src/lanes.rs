@@ -368,6 +368,11 @@ async fn table_rows(
 ///
 /// The case cannot be assembled, or a call fails where the case states no
 /// failure.
+///
+/// # Panics
+///
+/// Within an asynchronous execution context, since it blocks on a runtime of
+/// its own.
 pub fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
     drive(async {
         let (database, model, binding, resolved) = provisioned(root, case, provisioner).await?;
@@ -395,6 +400,11 @@ pub fn run(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, F
 /// # Errors
 ///
 /// The case cannot be assembled or its choreography cannot be read.
+///
+/// # Panics
+///
+/// Within an asynchronous execution context, since it blocks on a runtime of
+/// its own.
 pub fn replay(root: &Path, case: &Case, provisioner: &Provisioner) -> Result<Ran, Failure> {
     drive(async {
         let (database, model, _, resolved) = provisioned(root, case, provisioner).await?;
@@ -473,6 +483,11 @@ fn setup(
 /// # Errors
 ///
 /// The case cannot be assembled, or the API refuses it.
+///
+/// # Panics
+///
+/// Within an asynchronous execution context, since it blocks on a runtime of
+/// its own.
 pub fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure> {
     drive(async {
         if case.shape == "error" {
@@ -492,6 +507,11 @@ pub fn compile(root: &Path, case: &Case) -> Result<Vec<Emission>, Failure> {
 /// # Errors
 ///
 /// The write is admitted, refused after a statement, or cannot be read.
+///
+/// # Panics
+///
+/// Within an asynchronous execution context, since it blocks on a runtime of
+/// its own.
 pub fn rejected_write(
     root: &Path,
     case: &Case,
@@ -517,6 +537,11 @@ pub fn rejected_write(
 /// # Errors
 ///
 /// The query is admitted, refused after a statement, or cannot be read.
+///
+/// # Panics
+///
+/// Within an asynchronous execution context, since it blocks on a runtime of
+/// its own.
 pub fn rejected_query(
     root: &Path,
     case: &Case,

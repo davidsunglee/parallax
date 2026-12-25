@@ -13,6 +13,7 @@ log-bridge = ["parallax-telemetry/log"]
 allocation-counter.workspace = true
 jiff.workspace = true
 log.workspace = true
+parallax-case-runner.workspace = true
 parallax-core = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
 parallax-lifecycle-recorder.workspace = true
 parallax-telemetry.workspace = true

@@ -755,6 +755,7 @@ dependencies = [
  "allocation-counter",
  "jiff",
  "log",
+ "parallax-case-runner",
  "parallax-core",
  "parallax-lifecycle-recorder",
  "parallax-telemetry",

@@ -197,7 +197,3 @@ fn texts(parent: &Mapping, key: &str) -> Result<Vec<String>, ClaimError> {
         _ => Err(not_strings()),
     }
 }
-
-#[cfg(test)]
-#[path = "claim/tests.rs"]
-mod tests;
