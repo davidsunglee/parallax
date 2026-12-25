@@ -141,6 +141,18 @@ fn check_claimed_runs(prefix: &str) {
     assert!(graded > 0, "the claim selects a case");
 }
 
+#[tokio::test]
+async fn a_case_is_performed_on_a_runtime_its_caller_runs() {
+    let root = root();
+    for prefix in ["m-unit-work-029-", "m-db-error-001-", "m-concurrency-034-"] {
+        let case = Case::read(&root, &cases_starting_with(prefix).next().unwrap()).unwrap();
+        let set_up = case.set_up(&provisioner()).await.unwrap();
+        let observed = set_up.perform().await;
+        let observed = observed.unwrap_or_else(|failure| panic!("{prefix}: {failure}"));
+        assert_eq!(case.grade(&observed), Ok(()), "{prefix}");
+    }
+}
+
 /// What `case` answers when run from a corpus of its own, holding the claim,
 /// the default binding and `files`, each a path under `core/compatibility` and
 /// its text.

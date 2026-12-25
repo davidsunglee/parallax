@@ -57,6 +57,12 @@ impl Emission {
 
     /// The emission `reported`, an envelope's record of one, spells.
     fn read(reported: &JsonValue) -> Result<Self, String> {
+        const MEMBERS: [&str; 4] = ["casePointer", "purpose", "sql", "binds"];
+        if let JsonValue::Mapping(members) = reported
+            && let Some((unknown, _)) = members.iter().find(|(name, _)| !MEMBERS.contains(name))
+        {
+            return Err(format!("an emission holds {unknown:?}"));
+        }
         let text = |name| match member(reported, name) {
             None => Ok(None),
             Some(JsonValue::String(text)) => Ok(Some(text.clone())),

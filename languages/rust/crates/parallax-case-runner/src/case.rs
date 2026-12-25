@@ -222,8 +222,8 @@ impl Case {
     }
 }
 
-/// An authored statement entry: its Postgres text and its literal binds,
-/// each written once for every dialect or keyed by dialect.
+/// An authored statement entry: its Postgres text, and its literal binds,
+/// which it writes once for every dialect or keyed by dialect.
 #[derive(Debug, Clone)]
 pub(crate) struct Authored {
     pub(crate) sql: String,

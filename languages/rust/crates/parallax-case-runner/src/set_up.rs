@@ -94,7 +94,8 @@ impl Case {
         let standin = Arc::new(Standin::default());
         if self.loads_fixtures() {
             for (name, rows) in corpus::fixtures(self.root(), &origin.path)?.iter() {
-                standin.insert(name, starting_rows(&origin.model, name, rows)?);
+                let entity = corpus::entity(&origin.model, name)?;
+                standin.insert(&entity.identity().to_string(), starting_rows(entity, rows)?);
             }
         }
         let adapter = OfflineAdapter(StandinConnection(Arc::clone(&standin)));
@@ -163,13 +164,12 @@ impl Case {
     }
 }
 
-/// The rows the fixtures `rows` state for the entity `name`.
+/// The rows the fixtures `rows` state for `entity`.
 fn starting_rows(
-    model: &DomainModel,
-    name: &str,
+    entity: EntityMetadata<'_>,
     rows: &JsonValue,
 ) -> Result<Vec<standin::Row>, Unassembled> {
-    let entity = corpus::entity(model, name)?;
+    let name = entity.identity();
     let JsonValue::Sequence(rows) = rows else {
         return Err(format!("the fixtures of {name} are not a list"));
     };

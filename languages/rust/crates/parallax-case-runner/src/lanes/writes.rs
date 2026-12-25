@@ -185,7 +185,7 @@ impl Write {
                 } = submitted(entity, key, row)?;
                 Ok(Self {
                     mutation,
-                    entity: name.clone(),
+                    entity: entity.identity().to_string(),
                     key: key.name().to_owned(),
                     key_value,
                     fields,

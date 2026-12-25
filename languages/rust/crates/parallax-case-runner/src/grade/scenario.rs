@@ -8,7 +8,7 @@ use super::graphs::{ordered_roots, same_graph};
 use super::values::{canonical, same_rows};
 use crate::case::Case;
 use crate::corpus;
-use crate::json::{count, index, member, object, sequence, string, text};
+use crate::json::{count, index, member, object, record, sequence, string, text};
 
 pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     let Some(model) = grading.model(case) else {
@@ -16,19 +16,40 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     };
     let steps = sequence(case.when().get("scenario"));
     if !case.state_graded() {
-        grading.equal("stepDatabaseCalls", Some(&stated_calls(steps)));
+        let calls = owners(steps, |_, step| {
+            let calls = member(step, "databaseCalls").cloned();
+            Some(calls.unwrap_or_else(|| count(1)))
+        });
+        grading.per_step(
+            "stepDatabaseCalls",
+            "databaseCalls",
+            &calls,
+            |stated, calls| calls == stated,
+        );
     }
-    if let Some(errors) = stated_errors(steps) {
-        grading.equal("errors", Some(&errors));
-    }
-    if let Some(affected) = stated_affected(steps) {
-        grading.equal("stepAffectedRows", Some(&affected));
-    }
-    grading.compare("stepRows", |observed| same_step_rows(steps, observed));
-    grading.compare("stepGraphs", |observed| {
-        same_step_graphs(model, steps, observed)
+    let affected = owners(steps, |_, step| member(step, "expectAffectedRows"));
+    grading.per_step(
+        "stepAffectedRows",
+        "affectedRows",
+        &affected,
+        |stated, rows| rows == *stated,
+    );
+    let rows = owners(steps, |_, step| owns_rows(step).then_some(step));
+    grading.per_step("stepRows", "rows", &rows, |step, rows| {
+        published(step, rows)
     });
-    let rows = grading.observed("stepRows");
+    let graphs = owners(steps, |index, step| {
+        member(step, "expectGraph").map(|graph| (index, graph))
+    });
+    grading.per_step("stepGraphs", "graph", &graphs, |(index, stated), graph| {
+        graphed(model, steps, *index)
+            .is_some_and(|entity| same_graph(entity, ordered(&steps[*index]), Some(graph), stated))
+    });
+    let errors = stated_errors(steps);
+    if !errors.is_empty() {
+        grading.compare("errors", |observed| same_errors(&errors, observed));
+    }
+    let rows = grading.observations.observed().get("stepRows");
     if !same_objects(model, steps, rows) {
         grading
             .found
@@ -44,63 +65,66 @@ fn pointer(index: usize) -> String {
     format!("/scenario/{index}")
 }
 
-/// The Database Calls each step states, one where it states none.
-fn stated_calls(steps: &[JsonValue]) -> JsonValue {
-    JsonValue::Sequence(
-        steps
-            .iter()
-            .enumerate()
-            .map(|(index, step)| {
-                let calls = member(step, "databaseCalls").cloned();
-                object([
-                    ("at", string(pointer(index))),
-                    ("databaseCalls", calls.unwrap_or_else(|| count(1))),
-                ])
-            })
-            .collect(),
-    )
-}
-
-/// The count each direct predicate write states it affects, in step order; none
-/// where no step states one.
-fn stated_affected(steps: &[JsonValue]) -> Option<JsonValue> {
-    let counts: Vec<JsonValue> = steps
+/// Each step that owns an entry of a per-step array, by its pointer, and what
+/// `owned` says it states there.
+fn owners<'s, T>(
+    steps: &'s [JsonValue],
+    owned: impl Fn(usize, &'s JsonValue) -> Option<T>,
+) -> Vec<(String, T)> {
+    steps
         .iter()
         .enumerate()
-        .filter_map(|(index, step)| {
-            let affected = member(step, "expectAffectedRows")?.clone();
-            Some(object([
-                ("at", string(pointer(index))),
-                ("affectedRows", affected),
-            ]))
-        })
-        .collect();
-    (!counts.is_empty()).then_some(JsonValue::Sequence(counts))
+        .filter_map(|(index, step)| Some((pointer(index), owned(index, step)?)))
+        .collect()
 }
 
-/// Each find and each mutate stating rows owns one entry, in step order.
-fn same_step_rows(steps: &[JsonValue], observed: Option<&JsonValue>) -> bool {
-    let owners: Vec<(usize, &JsonValue)> = steps
-        .iter()
-        .enumerate()
-        .filter(|(_, step)| match member(step, "action") {
-            None => member(step, "objectQuery").is_some(),
-            action => text(action) == "mutate" && member(step, "expectRows").is_some(),
-        })
-        .collect();
-    let entries = sequence(observed);
-    entries.len() == owners.len()
-        && entries.iter().zip(owners).all(|(entry, (index, step))| {
-            text(member(entry, "at")) == pointer(index)
-                && member(step, "expectRows").is_none_or(|expected| {
-                    let actual = member(entry, "rows");
-                    if ordered(step) {
-                        actual.map(canonical) == Some(canonical(expected))
-                    } else {
-                        same_rows(actual, expected)
-                    }
-                })
-        })
+impl Grading<'_> {
+    /// Holds the per-step array `key` to `owners`: one `{at, <name>}` entry for
+    /// each, in step order, whose `name` `agrees` with what the step states. An
+    /// array no step owns an entry of is one the case does not state.
+    fn per_step<T>(
+        &mut self,
+        key: &'static str,
+        name: &str,
+        owners: &[(String, T)],
+        agrees: impl Fn(&T, &JsonValue) -> bool,
+    ) {
+        if owners.is_empty() {
+            return;
+        }
+        self.compare(key, |observed| {
+            let entries = sequence(observed);
+            entries.len() == owners.len()
+                && entries
+                    .iter()
+                    .zip(owners)
+                    .all(|(entry, (pointer, stated))| {
+                        record(entry, ["at", name]).is_some_and(|[at, observed]| {
+                            text(Some(at)) == pointer && agrees(stated, observed)
+                        })
+                    })
+        });
+    }
+}
+
+/// Whether `step` owns a `stepRows` entry: a find does, and a `mutate` stating
+/// rows.
+fn owns_rows(step: &JsonValue) -> bool {
+    match member(step, "action") {
+        None => member(step, "objectQuery").is_some(),
+        action => text(action) == "mutate" && member(step, "expectRows").is_some(),
+    }
+}
+
+/// Whether `rows` is a list of rows, and the one `step` states where it states
+/// one.
+fn published(step: &JsonValue, rows: &JsonValue) -> bool {
+    match member(step, "expectRows") {
+        None => matches!(rows, JsonValue::Sequence(rows)
+            if rows.iter().all(|row| matches!(row, JsonValue::Mapping(_)))),
+        Some(expected) if ordered(step) => canonical(rows) == canonical(expected),
+        Some(expected) => same_rows(Some(rows), expected),
+    }
 }
 
 fn ordered(step: &JsonValue) -> bool {
@@ -145,29 +169,6 @@ fn graphed<'m>(
             target(model, steps, read_step(steps, at)?)?,
             |entity, navigation| Some(entity.relationship(navigation)?.target()),
         )
-}
-
-/// Whether each step stating a graph observed the one it states, steps in
-/// order and each graph read as a whole-read graph is.
-fn same_step_graphs(
-    model: &DomainModel,
-    steps: &[JsonValue],
-    observed: Option<&JsonValue>,
-) -> bool {
-    let stated: Vec<(usize, &JsonValue)> = steps
-        .iter()
-        .enumerate()
-        .filter_map(|(index, step)| member(step, "expectGraph").map(|graph| (index, graph)))
-        .collect();
-    let entries = sequence(observed);
-    entries.len() == stated.len()
-        && entries.iter().zip(stated).all(|(entry, (index, stated))| {
-            text(member(entry, "at")) == pointer(index)
-                && graphed(model, steps, index).is_some_and(|entity| {
-                    let graph = member(entry, "graph");
-                    same_graph(entity, ordered(&steps[index]), graph, stated)
-                })
-        })
 }
 
 /// The primary-key identities of the rows the read step `at` published, in a
@@ -218,27 +219,35 @@ fn same_objects(model: &DomainModel, steps: &[JsonValue], observed: Option<&Json
     })
 }
 
-/// The refusal each submission declaring `expectError` raises, under its
-/// pointer, in step order; none where no submission declares one.
-fn stated_errors(steps: &[JsonValue]) -> Option<JsonValue> {
-    let errors: Vec<JsonValue> = steps
+/// The refusal each step or submission declaring `expectError` raises, under
+/// its pointer, in step order.
+fn stated_errors(steps: &[JsonValue]) -> Vec<(String, &JsonValue)> {
+    steps
         .iter()
         .enumerate()
         .flat_map(|(index, step)| {
             let submissions = sequence(member(step, "write")).iter().enumerate();
-            submissions.filter_map(move |(submission, entry)| {
-                let code = member(entry, "expectError")?;
-                Some(object([
-                    (
-                        "at",
-                        string(format!("{}/write/{submission}", pointer(index))),
-                    ),
-                    ("errorClass", code.clone()),
-                ]))
-            })
+            let submissions = submissions
+                .map(move |(at, entry)| (format!("{}/write/{at}", pointer(index)), entry));
+            std::iter::once((pointer(index), step)).chain(submissions)
         })
-        .collect();
-    (!errors.is_empty()).then_some(JsonValue::Sequence(errors))
+        .filter_map(|(at, declaring)| Some((at, member(declaring, "expectError")?)))
+        .collect()
+}
+
+/// Whether `observed` reports each error `stated`, in order. An entry may carry
+/// the implementation's own error as `native`, which no case states.
+fn same_errors(stated: &[(String, &JsonValue)], observed: Option<&JsonValue>) -> bool {
+    let entries = sequence(observed);
+    entries.len() == stated.len()
+        && entries.iter().zip(stated).all(|(entry, (pointer, code))| {
+            record(entry, ["at", "errorClass"])
+                .or_else(|| {
+                    let [at, class, _] = record(entry, ["at", "errorClass", "native"])?;
+                    Some([at, class])
+                })
+                .is_some_and(|[at, class]| text(Some(at)) == pointer && class == *code)
+        })
 }
 
 /// The fate of each `uow` group the scenario labels: the one `then.units`

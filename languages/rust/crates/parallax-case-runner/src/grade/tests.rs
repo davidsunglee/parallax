@@ -131,7 +131,7 @@ fn a_statement_missing_or_presented_besides_disagrees() {
     differs_on("statements", &split, &extra);
 }
 
-/// A write stating one row in one table.
+/// A write stating two rows in one table.
 const WRITE: &str = "shape: writeSequence
 then:
   databaseCalls: 1
@@ -172,6 +172,7 @@ fn an_observation_missing_or_unstated_disagrees() {
         Vec::<String>::new()
     );
     differs_on("databaseCalls", &write, &observed("databaseCalls: 2"));
+    differs_on("databaseCalls", &write, &observed("databaseCalls: 1.0"));
     differs_on(
         "databaseCalls",
         &write,
@@ -230,17 +231,22 @@ fn rows_agree_in_any_order_and_only_as_often_as_stated() {
 #[test]
 fn a_page_and_its_stored_data_issues_agree_only_as_stated() {
     let read = case(
-        "shape: read
+        "model: models/orders.yaml
+shape: read
+when:
+  objectQuery: {target: parallax.compatibility.Order}
+  page: {size: 2, offset: 0}
 then:
-  rows: []
-  page: {hasMore: true}
+  graph: {Order: [{id: 1}, null]}
+  page: {hasNext: true}
   storedDataIssues: [{ordinal: 1, issues: [{code: stored-data-family-tag-unknown}]}]",
     );
-    let observed = |more: bool, issues: &str| {
+    let observed = |next: bool, issues: &str| {
         observing(
             &read,
             &format!(
-                "{{databaseCalls: 1, rows: [], page: {{hasMore: {more}}}, storedDataIssues: [{issues}]}}"
+                "{{databaseCalls: 1, graph: {{Order: [{{id: 1}}, null]}}, \
+                 page: {{hasNext: {next}}}, storedDataIssues: [{issues}]}}"
             ),
         )
     };
@@ -327,11 +333,12 @@ fn a_refusal_agrees_only_with_its_rule_before_any_statement() {
     assert_eq!(found(&refused, &by(rule)), Vec::<String>::new());
     differs_on("rejectedRule", &refused, &by("unknown-entity"));
 
-    let called = Observations::new(
-        Vec::new(),
-        [("rejectedRule", string(rule)), ("databaseCalls", count(1))],
-    );
-    differs_on("databaseCalls", &refused, &called);
+    for calls in ["1", "0.0"] {
+        let called = parse_yaml(calls).unwrap();
+        let called = [("rejectedRule", string(rule)), ("databaseCalls", called)];
+        let called = Observations::new(Vec::new(), called);
+        differs_on("databaseCalls", &refused, &called);
+    }
     let mut presented = by(rule);
     presented.emissions = emissions(&case(&authored("m-db-error-001-")));
     differs_on("statements", &refused, &presented);
@@ -501,6 +508,7 @@ fn a_replay_raises_exactly_the_error_its_case_states() {
         "{errorClass: deadlock, nativeCode: 55P03}",
         "{errorClass: lockWaitTimeout, nativeCode: 1205}",
         "{errorClass: lockWaitTimeout}",
+        "{errorClass: lockWaitTimeout, nativeCode: 55P03, message: canceled}",
     ] {
         let found = raising(&error, 1, "B", changed);
         assert!(found[0].starts_with("error"), "{changed}: {found:?}");
@@ -545,20 +553,45 @@ fn each_replayed_step_agrees_only_with_what_it_states() {
         ),
         (
             format!("{read}, {{B: {{affectedRows: [1]}}}}, {{A: {{}}}}"),
-            "round 1 node B: never seen waiting",
+            "round 1 node B: waited",
         ),
         (
             format!("{read}, {{B: {{waited: true, affectedRows: [0]}}}}, {{A: {{}}}}"),
             "round 1 node B: affectedRows",
         ),
-        (format!("{read}, {write}"), "round 2 node A: no outcome"),
+        (
+            format!("{read}, {write}, {{}}"),
+            "round 2 node A: no outcome",
+        ),
+        (format!("{read}, {write}"), "rounds"),
         (
             format!("{read}, {write}, {{A: {{}}, B: {{}}}}"),
             "round 2 node B: an outcome",
         ),
+        (format!("{read}, {write}, {{A: {{}}}}, {{}}"), "rounds"),
         (
-            format!("{read}, {write}, {{A: {{}}}}, {{A: {{}}}}"),
-            "round 3 node A: an outcome",
+            format!("{read}, {write}, {{A: {{}}, C: {{}}}}"),
+            "round 2 node C: an outcome",
+        ),
+        (
+            format!("{read}, {write}, {{A: null}}"),
+            "round 2 node A: observed",
+        ),
+        (
+            format!("{read}, {write}, {{A: {{rows: [{{id: 99}}]}}}}"),
+            "round 2 node A: rows",
+        ),
+        (
+            format!("{read}, {write}, {{A: {{waited: true}}}}"),
+            "round 2 node A: waited",
+        ),
+        (
+            format!("{read}, {write}, {{A: {{affectedRows: [1]}}}}"),
+            "round 2 node A: affectedRows",
+        ),
+        (
+            format!("{read}, {write}, {{A: {{novel: 1}}}}"),
+            "round 2 node A: novel",
         ),
     ] {
         differs_on(key, &waiting, &ended(&rounds));
@@ -570,9 +603,35 @@ fn each_replayed_step_agrees_only_with_what_it_states() {
     let mut misbound = clean.clone();
     misbound.emissions[0].binds.push(count(1));
     differs_on("binds", &waiting, &misbound);
+    let calls = parse_yaml("2.0").unwrap();
+    let recounted = Observations::new(clean.emissions.clone(), [("databaseCalls", calls)]);
+    let recounted = ["rounds", "tableState"]
+        .into_iter()
+        .fold(recounted, |run, key| {
+            run.with(key, clean.observed().get(key).unwrap().clone())
+        });
+    differs_on("databaseCalls", &waiting, &recounted);
 }
 
-/// A scenario over orders whose steps state everything a step may.
+#[test]
+fn a_replayed_write_stating_no_counts_may_report_one_for_each_statement() {
+    let counting = case(&once(WAITING, ", affectedRows: [1]", ""));
+    let counted = |counts: &str| {
+        let write = format!("{{B: {{waited: true{counts}}}}}");
+        let rounds = format!("[{{A: {{rows: [{{id: 1}}, {{id: 2}}]}}}}, {write}, {{A: {{}}}}]");
+        replay(&counting, parse_yaml(&rounds).unwrap())
+    };
+    for admitted in ["", ", affectedRows: [0]", ", affectedRows: [7]"] {
+        assert_eq!(found(&counting, &counted(admitted)), Vec::<String>::new());
+    }
+    for counts in ["[]", "[1, 1]", "[-1]", "[1.0]", "1"] {
+        let counted = counted(&format!(", affectedRows: {counts}"));
+        differs_on("round 1 node B: affectedRows", &counting, &counted);
+    }
+}
+
+/// A scenario over orders of one read, another whose items an access observes,
+/// and a write.
 const SCENARIO: &str = "model: models/orders.yaml
 shape: scenario
 when:
@@ -581,41 +640,46 @@ when:
       databaseCalls: 2
       objectQuery: {target: parallax.compatibility.Order}
       expectRows: [{id: 1}, {id: 2}]
+    - objectQuery: {target: parallax.compatibility.Order}
     - action: access
-      'on': 0
+      'on': 1
       databaseCalls: 0
       path: items
       sameObjectAs: 0
       expectGraph: {OrderItem: [{id: 12}, {id: 11}]}
     - uow: second
       write: [{mutation: amend}, {mutation: amend, expectError: write-precondition-failed}]
-    - objectQuery: {target: parallax.compatibility.Order}
-      sameObjectAs: 0
+    - action: amend
+      databaseCalls: 0
+      expectError: write-value-not-stored
 then: {databaseCalls: 4, units: {second: {outcome: rolledBack}}}";
 
 /// What a run of [`SCENARIO`] observes, one entry to a line.
 const OBSERVED: &str = "databaseCalls: 4
 stepDatabaseCalls:
   - {at: /scenario/0, databaseCalls: 2}
-  - {at: /scenario/1, databaseCalls: 0}
-  - {at: /scenario/2, databaseCalls: 1}
+  - {at: /scenario/1, databaseCalls: 1}
+  - {at: /scenario/2, databaseCalls: 0}
   - {at: /scenario/3, databaseCalls: 1}
+  - {at: /scenario/4, databaseCalls: 0}
 stepRows:
   - {at: /scenario/0, rows: [{id: 2}, {id: 1}]}
-  - {at: /scenario/3, rows: [{id: 1}, {id: 2}]}
+  - {at: /scenario/1, rows: [{id: 1}, {id: 2}]}
 stepGraphs:
-  - {at: /scenario/1, graph: {OrderItem: [{id: 11}, {id: 12}]}}
+  - {at: /scenario/2, graph: {OrderItem: [{id: 11}, {id: 12}]}}
 errors:
-  - {at: /scenario/2/write/1, errorClass: write-precondition-failed}
+  - {at: /scenario/3/write/1, errorClass: write-precondition-failed}
+  - {at: /scenario/4, errorClass: write-value-not-stored}
 units: {first: {outcome: committed}, second: {outcome: rolledBack}}";
 
 #[test]
 fn each_scenario_step_agrees_only_with_what_it_states() {
     let scenario = case(SCENARIO);
-    assert_eq!(
-        found(&scenario, &observing(&scenario, OBSERVED)),
-        Vec::<String>::new()
-    );
+    let observing = |observed: &str| observing(&scenario, observed);
+    assert_eq!(found(&scenario, &observing(OBSERVED)), Vec::<String>::new());
+    let access = "  - {at: /scenario/2, graph: {OrderItem: [{id: 11}, {id: 12}]}}";
+    let submission = "  - {at: /scenario/3/write/1, errorClass: write-precondition-failed}\n";
+    let action = "\n  - {at: /scenario/4, errorClass: write-value-not-stored}";
     for (stated, changed, key) in [
         (
             "0, databaseCalls: 2",
@@ -623,7 +687,12 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
             "stepDatabaseCalls",
         ),
         (
-            "\n  - {at: /scenario/2, databaseCalls: 1}",
+            "0, databaseCalls: 2",
+            "0, databaseCalls: 2.0",
+            "stepDatabaseCalls",
+        ),
+        (
+            "\n  - {at: /scenario/3, databaseCalls: 1}",
             "",
             "stepDatabaseCalls",
         ),
@@ -632,39 +701,72 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
             "graph: {OrderItem: [{id: 10}",
             "stepGraphs",
         ),
-        ("/scenario/1, graph", "/scenario/2, graph", "stepGraphs"),
+        ("/scenario/2, graph", "/scenario/1, graph", "stepGraphs"),
+        ("{id: 12}]}}", "{id: 12}]}, novel: 1}", "stepGraphs"),
+        (access, "  []", "stepGraphs"),
         (
-            "\n  - {at: /scenario/1, graph: {OrderItem: [{id: 11}, {id: 12}]}}",
-            " []",
-            "stepGraphs",
+            "rows: [{id: 2}, {id: 1}]}",
+            "rows: [{id: 2}, {id: 1}], novel: 1}",
+            "stepRows",
         ),
         (
             "rows: [{id: 1}, {id: 2}]",
             "rows: [{id: 1}, {id: 3}]",
             "sameObjectAs",
         ),
-        ("/scenario/2/write/1", "/scenario/2/write/0", "errors"),
+        ("/scenario/3/write/1", "/scenario/3/write/0", "errors"),
+        (submission, "", "errors"),
+        (action, "", "errors"),
         (
-            "\n  - {at: /scenario/2/write/1, errorClass: write-precondition-failed}",
-            " []",
+            "write-value-not-stored",
+            "write-value-already-stored",
+            "errors",
+        ),
+        (
+            "write-value-not-stored}",
+            "write-value-not-stored, novel: 1}",
             "errors",
         ),
         ("outcome: rolledBack", "outcome: committed", "units"),
         ("{first: {outcome: committed}, ", "{", "units"),
     ] {
-        differs_on(
-            key,
-            &scenario,
-            &observing(&scenario, &once(OBSERVED, stated, changed)),
-        );
+        differs_on(key, &scenario, &observing(&once(OBSERVED, stated, changed)));
     }
-    let missing = once(
+    let witnessed = once(
         OBSERVED,
-        "\n  - {at: /scenario/3, rows: [{id: 1}, {id: 2}]}",
-        "",
+        "write-value-not-stored}",
+        "write-value-not-stored, native: {message: refused}}",
     );
-    let found = found(&scenario, &observing(&scenario, &missing));
-    assert!(found[0].starts_with("stepRows"), "{found:?}");
+    assert_eq!(
+        found(&scenario, &observing(&witnessed)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_read_reports_its_rows_where_its_step_states_none() {
+    let scenario = case(
+        "model: models/orders.yaml
+shape: scenario
+when: {scenario: [{objectQuery: {target: parallax.compatibility.Order}}]}",
+    );
+    let reporting = |rows: &str| {
+        let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 1}]";
+        observing(&scenario, &format!("{{databaseCalls: 1, {calls}{rows}}}"))
+    };
+    for rows in ["[]", "[{id: 1}]"] {
+        let reported = reporting(&format!(", stepRows: [{{at: /scenario/0, rows: {rows}}}]"));
+        assert_eq!(found(&scenario, &reported), Vec::<String>::new());
+    }
+    for unread in [
+        "",
+        ", stepRows: []",
+        ", stepRows: [{at: /scenario/0}]",
+        ", stepRows: [{at: /scenario/0, rows: false}]",
+        ", stepRows: [{at: /scenario/0, rows: [1]}]",
+    ] {
+        differs_on("stepRows", &scenario, &reporting(unread));
+    }
 }
 
 #[test]
@@ -672,42 +774,129 @@ fn a_predicate_write_agrees_only_with_the_count_its_step_states() {
     let scenario = case(
         "model: models/orders.yaml
 shape: scenario
-grading: state
 when: {scenario: [{write: {mutation: delete}, expectAffectedRows: 2}]}",
     );
-    let counting = |counts: &str| observing(&scenario, &format!("{{{counts}}}"));
-    let counted = "stepAffectedRows: [{at: /scenario/0, affectedRows: 2}]";
+    let counting = |counts: &str| {
+        let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 1}]";
+        observing(&scenario, &format!("{{databaseCalls: 1, {calls}{counts}}}"))
+    };
+    let counted = ", stepAffectedRows: [{at: /scenario/0, affectedRows: 2}]";
     assert_eq!(found(&scenario, &counting(counted)), Vec::<String>::new());
     for changed in [
         "",
-        "stepAffectedRows: []",
-        "stepAffectedRows: [{at: /scenario/0, affectedRows: 1}]",
-        "stepAffectedRows: [{at: /scenario/1, affectedRows: 2}]",
+        ", stepAffectedRows: []",
+        ", stepAffectedRows: [{at: /scenario/0, affectedRows: 1}]",
+        ", stepAffectedRows: [{at: /scenario/0, affectedRows: 2.0}]",
+        ", stepAffectedRows: [{at: /scenario/1, affectedRows: 2}]",
     ] {
         differs_on("stepAffectedRows", &scenario, &counting(changed));
     }
 }
 
 #[test]
-fn only_a_state_graded_scenario_leaves_its_calls_ungraded() {
-    let miscounted = once(OBSERVED, "databaseCalls: 4", "databaseCalls: 9");
-    let stated = case(SCENARIO);
-    differs_on("databaseCalls", &stated, &observing(&stated, &miscounted));
+fn a_scenario_omits_each_array_no_step_owns_an_entry_of() {
+    let write = case(
+        "model: models/orders.yaml
+shape: scenario
+grading: state
+when: {scenario: [{uow: only, write: [{mutation: amend}]}]}",
+    );
+    let observed = |array: &str| {
+        let units = "units: {only: {outcome: committed}}";
+        observing(&write, &format!("{{databaseCalls: 1, {units}{array}}}"))
+    };
+    assert_eq!(found(&write, &observed("")), Vec::<String>::new());
+    for key in ["stepRows", "stepGraphs", "stepAffectedRows", "errors"] {
+        for empty in ["[]", "null", "false", "{}"] {
+            differs_on(key, &write, &observed(&format!(", {key}: {empty}")));
+        }
+    }
+}
 
-    let state = case(&once(
-        SCENARIO,
-        "shape: scenario",
-        "shape: scenario\ngrading: state",
-    ));
-    differs_on("stepDatabaseCalls", &state, &observing(&state, OBSERVED));
-    let (calls, rest) = miscounted.split_once("stepDatabaseCalls:").unwrap();
-    let rest = &rest[rest.find("stepRows:").unwrap()..];
-    let unlisted = observing(&state, &format!("{calls}{rest}"));
+#[test]
+fn only_a_state_graded_scenario_leaves_its_number_of_calls_ungraded() {
+    let grading = |grading: &str| {
+        case(&format!(
+            "model: models/orders.yaml
+shape: scenario
+{grading}
+when:
+  scenario:
+    - uow: only
+      objectQuery: {{target: parallax.compatibility.Order}}
+      expectRows: [{{id: 1}}]
+    - {{uow: only, write: [{{mutation: amend}}]}}
+then: {{databaseCalls: 2}}"
+        ))
+    };
+    let (golden, state) = (grading(""), grading("grading: state"));
+    let steps = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 1}, \
+                 {at: /scenario/1, databaseCalls: 1}], ";
+    let observed = |case: &Case, observed: &str| {
+        let rows = "stepRows: [{at: /scenario/0, rows: [{id: 1}]}]";
+        let units = "units: {only: {outcome: committed}}";
+        observing(case, &format!("{{{observed}{rows}, {units}}}"))
+    };
+    let miscounted = format!("databaseCalls: 9, {steps}");
+    differs_on("databaseCalls", &golden, &observed(&golden, &miscounted));
+    differs_on("stepDatabaseCalls", &state, &observed(&state, &miscounted));
+    let mut unlisted = observed(&state, "databaseCalls: 9, ");
     assert_eq!(found(&state, &unlisted), Vec::<String>::new());
+    for uncounted in [
+        "",
+        "databaseCalls: '9', ",
+        "databaseCalls: -1, ",
+        "databaseCalls: 9.0, ",
+    ] {
+        differs_on("databaseCalls", &state, &observed(&state, uncounted));
+    }
 
-    let mut presented = unlisted;
-    presented.emissions = emissions(&case(&authored("m-db-error-001-")));
-    differs_on("statements", &state, &presented);
+    unlisted.emissions = emissions(&case(&authored("m-db-error-001-")));
+    differs_on("statements", &state, &unlisted);
+}
+
+#[test]
+fn a_target_agrees_by_its_bare_name_as_by_its_canonical_one() {
+    let text = "model: models/orders.yaml
+shape: scenario
+when:
+  scenario:
+    - objectQuery: {target: Order}
+      expectGraph: {Order: [{id: 1}]}
+    - {action: access, 'on': 0, path: items, sameObjectAs: 0, databaseCalls: 0}
+then: {}";
+    let scenario = case(text);
+    let observed = observing(
+        &scenario,
+        "databaseCalls: 1
+stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 1}, {at: /scenario/1, databaseCalls: 0}]
+stepRows: [{at: /scenario/0, rows: [{id: 1}]}]
+stepGraphs: [{at: /scenario/0, graph: {Order: [{id: 1}]}}]",
+    );
+    assert_eq!(found(&scenario, &observed), Vec::<String>::new());
+
+    let read = case(
+        "model: models/orders.yaml
+shape: read
+when: {objectQuery: {target: Order}}
+then: {graph: {Order: [{id: 1}]}}",
+    );
+    let observed = observing(&read, "{databaseCalls: 1, graph: {Order: [{id: 1}]}}");
+    assert_eq!(found(&read, &observed), Vec::<String>::new());
+}
+
+#[test]
+fn an_emission_holding_more_than_an_envelope_admits_is_unread() {
+    let envelope = |besides: &str| {
+        parse_yaml(&format!(
+            "{{emissions: [{{casePointer: /objectQuery, sql: select 1, binds: []{besides}}}], \
+             observations: {{databaseCalls: 1}}}}"
+        ))
+        .unwrap()
+    };
+    assert!(Observations::read(&envelope(", purpose: reservation")).is_ok());
+    let unread = Observations::read(&envelope(", novel: 1")).unwrap_err();
+    assert!(unread.contains("novel"), "{unread}");
 }
 
 /// A read graded with only the root list changed in its observations.
@@ -734,7 +923,6 @@ fn only_pages_and_streams_require_delivery_order_for_roots_and_step_rows() {
         let step = case(&format!(
             "model: models/orders.yaml
 shape: scenario
-grading: state
 when:
   scenario:
     - objectQuery: {{target: parallax.compatibility.Order}}
@@ -742,7 +930,10 @@ when:
       expectRows: {roots}"
         ));
         for (observed, agrees) in [(roots, true), (reversed, eager)] {
-            let rows = format!("{{stepRows: [{{at: /scenario/0, rows: {observed}}}]}}");
+            let rows = format!(
+                "{{databaseCalls: 1, stepDatabaseCalls: [{{at: /scenario/0, databaseCalls: 1}}], \
+                 stepRows: [{{at: /scenario/0, rows: {observed}}}]}}"
+            );
             assert_eq!(
                 agrees_on_graph(delivery, roots, observed),
                 agrees,
@@ -856,6 +1047,13 @@ fn milestone_graphs_agree_only_with_their_pins_contents_and_order() {
                 "reordered pins",
             ),
             (observed(&[]), "no pins"),
+            (
+                observed(&[
+                    early("50.00").replacen('{', "{novel: 1, ", 1),
+                    late(april, april),
+                ]),
+                "an entry holding more",
+            ),
         ] {
             assert_eq!(
                 agrees_on_graphs(delivery, STATED_MILESTONES, &changed),

@@ -12,6 +12,7 @@ use parallax::{
 use parallax_core::WIRE_TYPE_KEY;
 use parallax_fixture_db::Provisioner;
 use parallax_yaml_json::{JsonValue, Mapping, from_value};
+use tokio::task::LocalSet;
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
@@ -69,7 +70,14 @@ impl SetUpCase<'_> {
         self.walk().await
     }
 
+    /// Performs the case within a [`LocalSet`] of its own, since the tasks
+    /// holding a scenario's transactions and a replay's sessions are not
+    /// `Send`.
     pub(crate) async fn walk(&self) -> Result<Observations, Failure> {
+        LocalSet::new().run_until(self.walk_locally()).await
+    }
+
+    async fn walk_locally(&self) -> Result<Observations, Failure> {
         let observations = match self.case.shape.as_str() {
             _ if self.case.choreographed() => return self.replay().await,
             "error" => return self.trigger().await,
@@ -148,14 +156,13 @@ pub fn compile(case: &Case) -> Result<Vec<Emission>, Failure> {
     })
 }
 
-/// Runs `work` to completion on a runtime of its own, whose tasks may hold
-/// a transaction future that is not `Send`.
+/// Runs `work` to completion on a runtime of its own.
 pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result<T, Failure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| Failure::Case(format!("no runtime for the run: {error}")))?;
-    runtime.block_on(tokio::task::LocalSet::new().run_until(work))
+    runtime.block_on(work)
 }
 
 /// The query an authored Object Query document spells, read by the

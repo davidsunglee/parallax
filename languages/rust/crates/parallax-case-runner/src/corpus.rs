@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use parallax::{BindingDocument, BindingRefusal, DomainModel, EntityMetadata};
+use parallax_core::entity_named;
 use parallax_postgres::PostgresBinding;
 use parallax_yaml_json::{JsonValue, Mapping, from_value};
 
@@ -68,15 +69,13 @@ pub fn default_binding(root: &Path) -> Result<JsonValue, Unassembled> {
     }
 }
 
-/// The entity `name` spells canonically in `model`.
+/// The entity `name` spells in `model`, canonically or by a bare name, as a
+/// query's target does.
 pub(crate) fn entity<'m>(
     model: &'m DomainModel,
     name: &str,
 ) -> Result<EntityMetadata<'m>, Unassembled> {
-    model
-        .entities()
-        .find(|entity| entity.identity().to_string() == name)
-        .ok_or_else(|| format!("the model declares no entity {name}"))
+    entity_named(model, name).map_err(|error| error.to_string())
 }
 
 /// Why a binding document gives no binding.

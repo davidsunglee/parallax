@@ -212,16 +212,20 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>) -> Result<Observations, Failure>
     let units = fates(groups).await?;
     let calls = set_up.ledger.mark();
     let table_state = set_up.table_state().await?;
-    let observed = [
-        ("databaseCalls", count(calls)),
-        ("stepRows", JsonValue::Sequence(step_rows)),
+    let per_step = [
+        ("stepRows", step_rows),
+        ("stepDatabaseCalls", step_calls),
+        ("stepGraphs", step_graphs),
+        ("errors", errors),
     ]
     .into_iter()
-    .chain((!state_graded).then_some(("stepDatabaseCalls", JsonValue::Sequence(step_calls))))
-    .chain((!step_graphs.is_empty()).then_some(("stepGraphs", JsonValue::Sequence(step_graphs))))
-    .chain((!errors.is_empty()).then_some(("errors", JsonValue::Sequence(errors))))
-    .chain((!units.is_empty()).then(|| ("units", object(units))))
-    .chain(table_state.map(|state| ("tableState", state)));
+    .filter(|(_, entries)| !entries.is_empty())
+    .map(|(name, entries)| (name, JsonValue::Sequence(entries)));
+    let observed = [("databaseCalls", count(calls))]
+        .into_iter()
+        .chain(per_step)
+        .chain((!units.is_empty()).then(|| ("units", object(units))))
+        .chain(table_state.map(|state| ("tableState", state)));
     Ok(Observations::new(emissions, observed))
 }
 

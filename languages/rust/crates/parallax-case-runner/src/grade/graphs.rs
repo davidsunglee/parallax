@@ -9,7 +9,8 @@ use parallax::{
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use super::values::canonical;
-use crate::json::{member, object};
+use crate::json::{member, object, record};
+use crate::perform::concrete_of;
 
 /// Whether the roots a read or step whose fields are `read` delivers compare
 /// in order: a page's and a stream's do.
@@ -84,12 +85,7 @@ impl Graph {
         let JsonValue::Mapping(fields) = value else {
             return Some(canonical(value));
         };
-        let entity = match fields.get("_type") {
-            Some(JsonValue::String(name)) => entity
-                .concretes()
-                .find(|concrete| concrete.identity().to_string() == *name)?,
-            _ => entity,
-        };
+        let entity = concrete_of(entity, fields).ok()?;
         let entries = fields
             .iter()
             .map(|(name, value)| {
@@ -152,9 +148,10 @@ pub(super) fn same_graph(
 pub(super) type Agrees = fn(EntityMetadata<'_>, bool, Option<&JsonValue>, &JsonValue) -> bool;
 
 /// Whether a milestone-set read observed each `{pin, graph}` entry `stated`
-/// states, in its order: the same pin, the same graph as a whole read or a
-/// window compares one, and every observed root of the entry standing at
-/// its pin, its start on each declared dimension the pin's instant there.
+/// states, in its order and holding nothing else: the same pin, the same graph
+/// as a whole read or a window compares one, and every observed root of the
+/// entry standing at its pin, its start on each declared dimension the pin's
+/// instant there.
 pub(super) fn same_graphs(
     target: EntityMetadata<'_>,
     ordered: bool,
@@ -167,25 +164,23 @@ pub(super) fn same_graphs(
     };
     stated.len() == observed.len()
         && stated.iter().zip(observed).all(|(stated, observed)| {
-            let pin = member(observed, "pin");
-            pin.is_some()
-                && pin.map(canonical) == member(stated, "pin").map(canonical)
-                && member(stated, "graph").is_some_and(|graph| {
-                    same_graph(target, ordered, member(observed, "graph"), graph)
-                })
-                && stands_at(target, pin, member(observed, "graph"))
+            let (Some([pin, graph]), Some([stated_pin, stated_graph])) = (
+                record(observed, ["pin", "graph"]),
+                record(stated, ["pin", "graph"]),
+            ) else {
+                return false;
+            };
+            canonical(pin) == canonical(stated_pin)
+                && same_graph(target, ordered, Some(graph), stated_graph)
+                && stands_at(target, pin, graph)
         })
 }
 
 /// Whether every valid root of `graph` holds the instant `pin` states for
 /// each dimension `target` declares in that dimension's start, and `pin`
 /// states no other dimension. A classified root's null states no start.
-fn stands_at(
-    target: EntityMetadata<'_>,
-    pin: Option<&JsonValue>,
-    graph: Option<&JsonValue>,
-) -> bool {
-    let (Some(JsonValue::Mapping(pin)), Some(graph)) = (pin, graph) else {
+fn stands_at(target: EntityMetadata<'_>, pin: &JsonValue, graph: &JsonValue) -> bool {
+    let JsonValue::Mapping(pin) = pin else {
         return false;
     };
     let Some(JsonValue::Sequence(roots)) = member(graph, target.identity().name()) else {

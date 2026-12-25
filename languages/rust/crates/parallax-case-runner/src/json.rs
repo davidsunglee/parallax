@@ -10,6 +10,22 @@ pub(crate) fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValu
     }
 }
 
+/// The members `keys` of `value`, where it is a mapping holding those and no
+/// other.
+pub(crate) fn record<'v, const N: usize>(
+    value: &'v JsonValue,
+    keys: [&str; N],
+) -> Option<[&'v JsonValue; N]> {
+    let JsonValue::Mapping(fields) = value else {
+        return None;
+    };
+    let members: Vec<_> = keys
+        .iter()
+        .map(|key| fields.get(key))
+        .collect::<Option<_>>()?;
+    members.try_into().ok().filter(|_| fields.len() == N)
+}
+
 /// The items of `value`, none where it is no list.
 pub(crate) fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
     match value {
@@ -26,7 +42,7 @@ pub(crate) fn text(value: Option<&JsonValue>) -> &str {
     }
 }
 
-/// The index `value` states, where it states one.
+/// The index or count `value` states, where it states one.
 pub(crate) fn index(value: Option<&JsonValue>) -> Option<usize> {
     match value {
         Some(JsonValue::Integer(index)) => index.as_i64().and_then(|at| usize::try_from(at).ok()),

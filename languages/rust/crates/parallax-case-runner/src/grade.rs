@@ -20,7 +20,7 @@ use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, member, sequence, text};
+use crate::json::{count, index, member, sequence, text};
 use crate::observations::Observations;
 
 pub use statements::{comparable_binds, fetches_children};
@@ -122,6 +122,12 @@ impl<'o> Grading<'o> {
         });
     }
 
+    /// Holds the observation `key` to the count `stated`, an integer that no
+    /// float equals.
+    fn counts(&mut self, key: &'static str, stated: &JsonValue) {
+        self.compare(key, |observed| observed == Some(stated));
+    }
+
     /// The model `case` holds, whose absence is a disagreement.
     fn model<'c>(&mut self, case: &'c Case) -> Option<&'c DomainModel> {
         let model = case.held_model();
@@ -158,7 +164,7 @@ impl<'o> Grading<'o> {
             self.found
                 .push(format!("statements: a refused input presented {presented}"));
         }
-        self.equal("databaseCalls", Some(&count(0)));
+        self.counts("databaseCalls", &count(0));
         let then = case.then();
         match (then.get("rejectedRule"), then.get("rejectedIssues")) {
             (Some(rule @ JsonValue::String(_)), None) => self.equal("rejectedRule", Some(rule)),
@@ -175,9 +181,9 @@ impl<'o> Grading<'o> {
         let then = case.then();
         statements::grade(case, self);
         if case.state_graded() {
-            // Its Database Calls may be stated and are not graded
-            // (`m-case-format` *State-graded scenarios*).
-            self.graded.insert("databaseCalls");
+            // Reported whatever their number (`m-conformance-adapter` *Unit
+            // fates*).
+            self.compare("databaseCalls", |observed| index(observed).is_some());
         } else {
             let calls =
                 then.get("databaseCalls")
@@ -186,7 +192,7 @@ impl<'o> Grading<'o> {
                         "error" => count(sequence(then.get("statements")).len()),
                         _ => count(1),
                     });
-            self.equal("databaseCalls", Some(&calls));
+            self.counts("databaseCalls", &calls);
         }
         if case.shape == "conflict" {
             let last = sequence(case.when().get("attempts")).last();
