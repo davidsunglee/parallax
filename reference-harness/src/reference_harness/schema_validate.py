@@ -115,23 +115,25 @@ def _check_object_query(
     model_aware: bool = True,
     encodings: Any = None,
     encodings_label: str | None = None,
-) -> None:
-    """Leave model-aware validation of rejected queries to the rejection oracle."""
+) -> _Position | None:
+    """The position *query*'s result stands at, or ``None`` where it was refused or not
+    resolved. Model-aware validation of a rejected query is the rejection oracle's."""
+    position: _Position | None = None
     problem = validation_error(query, schema, registry)
     if problem is not None:
         errors.append(f"{label}: {problem}")
     elif model_aware and family is not None:
         try:
-            validate_query_positions(family, query)
+            position = validate_query_positions(family, query)
         except RejectionError as exc:
             errors.append(f"{label}: {exc}")
         errors.extend(
             f"{label}: {problem}" for problem in validate_temporal_selections(query, family)
         )
-    if encodings_label is None:
-        return
-    for index, encoding in enumerate(encodings or []):
-        _validate(encoding, schema, f"{encodings_label}[{index}]", errors, registry)
+    if encodings_label is not None:
+        for index, encoding in enumerate(encodings or []):
+            _validate(encoding, schema, f"{encodings_label}[{index}]", errors, registry)
+    return position
 
 
 def _validate_predicate_write(
@@ -612,7 +614,8 @@ def _validate_scenario_edit(
     label: str,
     errors: list[str],
 ) -> None:
-    """Refuse a `mutate` step whose `set` the node it edits may not admit.
+    """Refuse a `mutate` step whose `set` the node it edits may not admit, or that
+    stands where no node can.
 
     `m-case-format` makes an assignment no member of the edited Entity admits a
     **case-authoring failure** rather than a graded observation: the closed
@@ -644,12 +647,14 @@ def _validate_scenario_edit(
     refusal distinguishes the two things an author can be told
     (:func:`_edit_refusal`).
     """
-    step = steps[index]
-    assignments = step.get("set") if isinstance(step, dict) else None
-    if not isinstance(assignments, dict) or not assignments:
-        return
     position = _step_position(steps, index, family)
     if position is None:
+        return
+    if not position:
+        errors.append(f"{label}: `mutate` edits no Entity: no concrete subtype stands at its `on`")
+        return
+    assignments = steps[index].get("set")
+    if not isinstance(assignments, dict) or not assignments:
         return
     entities: list[Entity] = []
     for concrete in position:
@@ -663,15 +668,18 @@ def _validate_scenario_edit(
 
 
 def _validate_edit_case(
-    edit: Any,
+    edit: dict[str, Any],
     entity_defs: list[dict[str, Any]],
     family: Family,
+    position: _Position | None,
     label: str,
     errors: list[str],
 ) -> None:
-    """Resolve an edit case's target and refuse assignments it cannot admit."""
-    if not isinstance(edit, dict):
-        return
+    """Resolve an edit case's target and refuse assignments it cannot admit.
+
+    *position* is where a read source's query leaves off, and ``None`` for a
+    constructed source.
+    """
     source = edit.get("source")
     if not isinstance(source, dict):
         return
@@ -682,10 +690,13 @@ def _validate_edit_case(
     if root_name not in family.defs:
         errors.append(f"{label}: edit source Entity {root_name!r} is not declared")
         return
-    query = source.get("objectQuery")
-    position = _query_position(query, family) if isinstance(query, dict) else None
     if position is None:
         position = tuple(family.effective_concrete_set(root_name))
+    if not position:
+        errors.append(
+            f"{label}: edit source supplies no Entity: {root_name!r} has no concrete subtype"
+        )
+        return
     path = source.get("path")
     if isinstance(path, str):
         try:
@@ -1016,8 +1027,8 @@ class _CaseScope:
         model_aware: bool = True,
         encodings: Any = None,
         encodings_label: str | None = None,
-    ) -> None:
-        _check_object_query(
+    ) -> _Position | None:
+        return _check_object_query(
             query,
             self.object_query_schema,
             self.family,
@@ -1079,10 +1090,13 @@ def _validate_case(
 def _validate_case_edit(edit: dict[str, Any], scope: _CaseScope, errors: list[str]) -> None:
     source = edit.get("source")
     query = source.get("objectQuery") if isinstance(source, dict) else None
+    position: _Position | None = None
     if isinstance(query, dict):
-        scope.check_object_query(query, f"{scope.label} edit.source.objectQuery", errors)
+        position = scope.check_object_query(query, f"{scope.label} edit.source.objectQuery", errors)
+        if position is None:
+            return
     if scope.family is not None:
-        _validate_edit_case(edit, scope.entities, scope.family, scope.label, errors)
+        _validate_edit_case(edit, scope.entities, scope.family, position, scope.label, errors)
 
 
 def _validate_scenario_step(

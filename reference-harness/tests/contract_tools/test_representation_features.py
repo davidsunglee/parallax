@@ -621,6 +621,28 @@ def test_an_edit_is_read_where_its_query_leaves_off() -> None:
         edit("FinancialDocument", path=annotation)
 
 
+_DORMANT = "dormant-position-layout-twin-columns"
+
+
+@pytest.mark.parametrize("edit", [{"set": {"sketch": "s"}}, {}])
+def test_an_edit_whose_read_can_return_no_entity_is_a_failure(edit: dict[str, Any]) -> None:
+    query = _query("Concept")
+
+    assert "query.target.abstract-subtype" in _read(_DORMANT, query)
+    with pytest.raises(UnresolvedFeatureError, match="no concrete subtype"):
+        _edit(_DORMANT, source={"origin": "read", "objectQuery": query}, **edit)
+
+
+def test_an_access_continues_past_no_dormant_position() -> None:
+    find = {"objectQuery": _query("Workbench")}
+
+    assert "value.access.to-one-relationship" in _scenario(
+        _DORMANT, find, {"action": "access", "on": 0, "path": "concept"}
+    )
+    with pytest.raises(UnresolvedFeatureError, match="missing"):
+        _scenario(_DORMANT, find, {"action": "access", "on": 0, "path": "concept.missing"})
+
+
 # --- what carries nothing, and what cannot be read --------------------------
 
 

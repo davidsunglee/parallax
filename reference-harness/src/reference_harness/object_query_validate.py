@@ -34,8 +34,9 @@ from .value_object_resolve import (
 )
 
 
-def validate_query_positions(family: Family, query: dict[str, Any]) -> None:
-    """Check each clause where it applies, before a predicate can narrow its own scope."""
+def validate_query_positions(family: Family, query: dict[str, Any]) -> tuple[str, ...]:
+    """The concretes *query*'s result holds, once each clause is checked where it applies,
+    before a predicate can narrow its own scope."""
     target = query["target"]
     key = reference_entity(family, target, target)
     result = resolve_query_result(family, query)
@@ -46,6 +47,7 @@ def validate_query_positions(family: Family, query: dict[str, Any]) -> None:
         for _hop in include_hops(family, key, result, path):
             pass
     validate_predicate(family, scope, query.get("predicate"))
+    return scope.position
 
 
 def include_hops(
@@ -64,7 +66,7 @@ def include_hops(
                 else PATH_TARGET_KIND_MISMATCH,
                 f"include segment {segment['rel']!r} names {terminal.kind}, not a relationship",
             )
-        if family.relationship_target(segment["rel"]) is None:
+        if family.defs.canonical_key(segment["rel"].rpartition(".")[0]) != terminal.declaring:
             raise RejectionError(
                 PATH_UNKNOWN_MEMBER,
                 f"include segment {segment['rel']!r} names an inherited relationship, which "

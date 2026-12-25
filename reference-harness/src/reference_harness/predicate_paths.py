@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -100,8 +100,10 @@ class ValueObjectTerminal:
 
 @dataclass(frozen=True, slots=True)
 class RelationshipTerminal:
-    """A relationship a path ends on: ``target`` is the related Entity's key."""
+    """A relationship a path ends on: ``declaring`` is the key of the Entity that
+    declares it, and ``target`` the related Entity's."""
 
+    declaring: str
     target: str
     many: bool
 
@@ -152,15 +154,20 @@ def resolve_member(family: Family, scope: Scope, reference: str) -> Terminal:
 
 
 def navigate(
-    family: Family, position: Iterable[str], path: str
+    family: Family, position: tuple[str, ...], path: str
 ) -> tuple[tuple[RelationshipTerminal, ...], tuple[str, ...]]:
     """Every relationship ``path`` follows from the concretes of ``position``, and
     the concretes it reaches in the order they are first reached.
 
     Each hop is resolved from every concrete, because a node there may be any one of
-    them, and is taken at its target's whole effective set."""
+    them, and is taken at its target's whole effective set. A position no concrete
+    stands at has no member to follow."""
     followed: list[RelationshipTerminal] = []
     for hop in path.split("."):
+        if not position:
+            raise RejectionError(
+                PATH_UNKNOWN_MEMBER, f"{path!r}: {hop!r} is followed from no concrete Entity"
+            )
         targets: dict[str, None] = {}
         for concrete in position:
             scope = EntityScope(
@@ -179,7 +186,7 @@ def navigate(
                 reached for target in targets for reached in family.effective_concrete_set(target)
             )
         )
-    return tuple(followed), tuple(position)
+    return tuple(followed), position
 
 
 def walk_path(family: Family, scope: Scope, path: str) -> tuple[Terminal, ...]:
@@ -322,7 +329,7 @@ def _walk_entity(
             yield from _walk_value_object(path, members[index + 1 :], member)
             return
         target, many = _relationship(family, declaring, member)
-        yield RelationshipTerminal(target, many)
+        yield RelationshipTerminal(declaring, target, many)
         if last:
             return
         if many:

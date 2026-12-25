@@ -183,6 +183,19 @@ def test_an_edit_its_source_admits_is_valid(
             "is not narrowed within it",
             id="occurrence-outside-the-result",
         ),
+        pytest.param(
+            "dormant-position-layout-twin-columns",
+            {
+                "origin": "read",
+                "objectQuery": {
+                    "target": "parallax.compatibility.Concept",
+                    "predicate": {"true": {}},
+                },
+            },
+            {"sketch": "s"},
+            "edit source supplies no Entity",
+            id="read-of-a-dormant-position",
+        ),
     ],
 )
 def test_an_edit_its_source_cannot_admit_is_refused(

@@ -441,6 +441,8 @@ def _edit_case(family: Family, edit: _Document) -> Iterator[str]:
         position = yield from _query(family, source["objectQuery"], {})
     else:
         position = _entity_scope(family, root, bound=False).position
+    if not position:
+        raise UnresolvedFeatureError(f"the edit's source {root!r} has no concrete subtype")
     assigned = edit.get("set", {})
     if "path" in source:
         occurrence = edit_occurrence(family, root, position, source["path"])

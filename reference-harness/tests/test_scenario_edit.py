@@ -538,6 +538,17 @@ def test_a_step_resolving_to_no_position_is_left_to_the_on_rules(
     assert _judged("models/orders.yaml", steps, index) == []
 
 
+@pytest.mark.parametrize("edit", [{"set": {"missing": 1}}, {}])
+def test_an_edit_of_a_dormant_position_edits_no_entity(edit: dict[str, Any]) -> None:
+    steps: list[Any] = [
+        {"objectQuery": {"target": "parallax.compatibility.Concept"}},
+        {"action": "mutate", "on": 0, **edit},
+    ]
+    (reported,) = _judged("models/dormant-position-layout-twin-columns.yaml", steps, 1)
+
+    assert "`mutate` edits no Entity" in reported
+
+
 def test_a_change_free_edit_carries_nothing_to_judge() -> None:
     steps: list[Any] = [{"objectQuery": {"target": _ORDER}}, {"action": "mutate", "on": 0}]
     assert _judged("models/orders.yaml", steps, 1) == []
