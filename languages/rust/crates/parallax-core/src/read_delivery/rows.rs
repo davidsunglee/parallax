@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use crate::document_codec::FieldValue;
-use crate::error::{Error, ErrorKind};
+use crate::error::Error;
 use crate::model::{EntityId, EntityMetadata, FieldPosition, Temporality};
 use crate::port::{CellError, PortError, ResultSetRow};
-use crate::row::{EntityRow, FetchedCell};
+use crate::row::{EntityRow, FetchedCell, decode_field};
 use crate::sql::MappedConcrete;
 use crate::temporal_read::{
     self, TemporalBound, TemporalInterval, TemporalIntervals, TemporalPin, is_endpoint,
@@ -91,7 +91,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// An [`crate::ErrorKind::InvalidData`] error coded as the stored-data issue
     /// the stored value raises: a null in a field that is not nullable, a
     /// float that is not finite, or a cell the provider cannot read as the
     /// field's declared type.
@@ -104,7 +104,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error coded as the first stored-data
+    /// An [`crate::ErrorKind::InvalidData`] error coded as the first stored-data
     /// issue the stored value raises.
     pub fn field_value(&mut self, field: FieldPosition) -> Result<FieldValue, Error> {
         if let Some(resident) = resident(self.entity, field) {
@@ -133,7 +133,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// An [`crate::ErrorKind::InvalidData`] error coded as the stored-data issue
     /// the first endpoint its axis does not admit raises: a null, a start
     /// that is no instant, or an end no milestone holds.
     pub fn intervals(&self) -> Result<Option<TemporalIntervals>, Error> {
@@ -150,7 +150,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// An [`crate::ErrorKind::InvalidData`] error coded as the stored-data issue
     /// the first stored value its field does not admit raises.
     pub fn entity_row(mut self) -> Result<EntityRow, Error> {
         let row: EntityRow = (0..self.cells.len())
@@ -175,7 +175,7 @@ impl<'f> FetchedRow<'f> {
     ///
     /// # Errors
     ///
-    /// An [`ErrorKind::InvalidData`] error coded as the stored-data issue
+    /// An [`crate::ErrorKind::InvalidData`] error coded as the stored-data issue
     /// the first Attribute whose stored value its field does not admit
     /// raises.
     pub(crate) fn attributes(mut self) -> Result<EntityRow, Error> {
@@ -278,7 +278,7 @@ impl<'f> FetchedRow<'f> {
     /// # Errors
     ///
     /// The error [`value`](Self::value) gives for a stored value the field
-    /// does not admit, and an [`ErrorKind::Usage`] error when `decode`'s
+    /// does not admit, and an [`crate::ErrorKind::Usage`] error when `decode`'s
     /// type cannot hold the field's value.
     pub fn decoded<T>(
         &mut self,
@@ -289,14 +289,7 @@ impl<'f> FetchedRow<'f> {
         if self.entity.temporality() != Temporality::Nontemporal && value.holds_undeclared() {
             self.retained.push((field, value.clone()));
         }
-        decode(value).map_err(|failure| {
-            let name = self.entity.field_at(field).name();
-            Error::new(
-                ErrorKind::Usage,
-                "field-value-out-of-range",
-                format!("the field {name} holds a value its field's type cannot hold: {failure}"),
-            )
-        })
+        decode_field(self.entity, field, value, decode)
     }
 
     /// The value of `field` as the provider read it as its declared type,

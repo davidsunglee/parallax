@@ -221,8 +221,8 @@ fn a_sort_key_repeating_an_attribute_in_any_spelling_is_refused() {
                     .into_iter()
                     .map(|(attribute, direction, nulls)| SortKey {
                         attribute,
-                        direction,
-                        nulls,
+                        direction: Some(direction),
+                        nulls: Some(nulls),
                     })
                     .collect(),
                 ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -298,8 +298,8 @@ fn a_scalar_collection_read_outside_a_quantifier_is_diagnosed() {
         code(ObjectQuery {
             order_by: vec![SortKey {
                 attribute: tags(),
-                direction: SortDirection::Ascending,
-                nulls: NullPlacement::NullsLast,
+                direction: Some(SortDirection::Ascending),
+                nulls: Some(NullPlacement::NullsLast),
             }],
             ..ObjectQuery::filtered(Predicate::Constant(true))
         }),
@@ -458,8 +458,8 @@ fn a_value_object_s_field_is_one_it_declares_and_orders_no_read() {
         code(ObjectQuery {
             order_by: vec![SortKey {
                 attribute: Path::parse("Shipment.address.city").unwrap(),
-                direction: SortDirection::Ascending,
-                nulls: NullPlacement::NullsLast,
+                direction: Some(SortDirection::Ascending),
+                nulls: Some(NullPlacement::NullsLast),
             }],
             ..ObjectQuery::filtered(Predicate::Constant(true))
         }),

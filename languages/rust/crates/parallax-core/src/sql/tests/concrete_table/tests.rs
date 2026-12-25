@@ -375,8 +375,8 @@ fn a_narrowed_target_in_tables_of_their_own_is_answered_by_each_branch_of_its_su
 fn a_capped_union_bounds_each_branch_by_the_rows_its_window_reaches() {
     let title = SortKey {
         attribute: Path::field("title"),
-        direction: SortDirection::Descending,
-        nulls: NullPlacement::NullsFirst,
+        direction: Some(SortDirection::Descending),
+        nulls: Some(NullPlacement::NullsFirst),
     };
     let bounded = |order: &str| {
         let tail = if order.is_empty() {
@@ -692,8 +692,8 @@ fn vessels_read(query: ObjectQuery) -> (DomainModel, ReadPlan) {
 fn by_name() -> SortKey {
     SortKey {
         attribute: Path::field("name"),
-        direction: SortDirection::Ascending,
-        nulls: NullPlacement::NullsLast,
+        direction: Some(SortDirection::Ascending),
+        nulls: Some(NullPlacement::NullsLast),
     }
 }
 
@@ -755,7 +755,7 @@ fn an_uncapped_locking_union_locks_each_branch_inside_an_enclosure_of_its_own() 
     );
     let (model, ordered) = vessels_read(ObjectQuery {
         order_by: vec![SortKey {
-            direction: SortDirection::Descending,
+            direction: Some(SortDirection::Descending),
             ..by_name()
         }],
         ..ObjectQuery::filtered(Predicate::Constant(true))
@@ -910,7 +910,7 @@ fn a_locking_union_stream_page_seeks_in_each_candidate_branch_and_captures_over_
     );
     let (model, descending) = vessels_read(ObjectQuery {
         order_by: vec![SortKey {
-            direction: SortDirection::Descending,
+            direction: Some(SortDirection::Descending),
             ..by_name()
         }],
         ..ObjectQuery::filtered(Predicate::Constant(true))

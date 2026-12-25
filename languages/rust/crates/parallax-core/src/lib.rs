@@ -77,7 +77,8 @@ pub use object_query::{
     IncludePath, IncludeSegment, ObjectQuery, SortKey, TemporalSelection, TemporalSelections,
 };
 pub use predicate::{
-    Comparison, NodeKind, Path, Predicate, Quantifier, StringMatch, is_entity_spelling,
+    Comparison, DocumentPath, NodeKind, Path, Predicate, Quantifier, StringMatch,
+    is_entity_spelling,
 };
 pub use provenance::{AttemptId, Edition, InsertionAuthority, Origin, ReadEvidence, RootId};
 pub use read_delivery::{

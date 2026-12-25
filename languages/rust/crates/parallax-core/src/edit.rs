@@ -8,3 +8,11 @@ use crate::row::EntityRow;
 pub(crate) fn follow(under: &mut EntityRow, over: &EntityRow) {
     under.overlay(over);
 }
+
+/// The whole row `source` holds once `edit` is made of it: each field `edit`
+/// assigns, and every other as `source` holds it, its framework-owned ones
+/// among them.
+pub(crate) fn derived(mut source: EntityRow, edit: &EntityRow) -> EntityRow {
+    follow(&mut source, edit);
+    source
+}

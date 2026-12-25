@@ -9,6 +9,7 @@ publish.workspace = true
 log-bridge = ["parallax-telemetry/log"]
 
 [dev-dependencies]
+allocation-counter.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 log.workspace = true

@@ -232,8 +232,8 @@ fn an_authored_sort_key_over_a_start_is_not_appended_again() {
         ObjectQuery {
             order_by: vec![SortKey {
                 attribute: Path::field("txStart"),
-                direction: SortDirection::Descending,
-                nulls: NullPlacement::default(),
+                direction: Some(SortDirection::Descending),
+                nulls: Some(NullPlacement::default()),
             }],
             ..query(Predicate::Constant(true), None, TemporalSelection::History)
         },
@@ -271,8 +271,8 @@ fn a_stream_seeking_past_an_end_binds_its_carrier_as_the_bound_it_was_read() {
     let by_end = ObjectQuery {
         order_by: vec![SortKey {
             attribute: Path::field("txEnd"),
-            direction: SortDirection::Ascending,
-            nulls: NullPlacement::default(),
+            direction: Some(SortDirection::Ascending),
+            nulls: Some(NullPlacement::default()),
         }],
         ..query(Predicate::Constant(true), None, TemporalSelection::History)
     };

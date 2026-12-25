@@ -16,6 +16,10 @@ use crate::relationship::RelationshipNavigation;
 use crate::value::{NeutralType, Value};
 use crate::wire::{LiteralRefusal, ScalarInput, orders_as_text};
 
+mod canonical;
+
+pub use canonical::DocumentPath;
+
 /// Which objects a query selects, as the canonical document's nodes state it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Predicate {
@@ -507,6 +511,20 @@ impl Path {
                 "{self} continues past the collection{crossed}, which only a quantifier crosses"
             ),
         )
+    }
+
+    /// The element a quantifier over `ending`, which the path reaches,
+    /// binds.
+    fn element_of<'m>(&self, ending: Ending<'m>) -> Result<Element<'m>, Error> {
+        match ending {
+            Ending::Scalar {
+                neutral_type,
+                many: true,
+                ..
+            } => Ok(Element::Scalar(neutral_type)),
+            Ending::Documents(shape) => Ok(Element::Object(shape)),
+            _ => Err(self.mismatched("names no collection, which a quantifier ranges over")),
+        }
     }
 
     fn mismatched(&self, why: &str) -> Error {
@@ -1373,20 +1391,10 @@ fn quantified(
     resolution: &mut Resolution,
 ) -> Result<PredicateShape, Error> {
     let walked = path.walk(position)?;
-    let element = match walked.ending {
-        Ending::Relationship(_) => {
-            return related(quantifier, path, condition, position, resolution);
-        }
-        Ending::Scalar {
-            neutral_type,
-            many: true,
-            ..
-        } => Element::Scalar(neutral_type),
-        Ending::Documents(shape) => Element::Object(shape),
-        Ending::Entity | Ending::Scalar { .. } | Ending::Document(_) => {
-            return Err(path.mismatched("names no collection, which a quantifier ranges over"));
-        }
-    };
+    if matches!(walked.ending, Ending::Relationship(_)) {
+        return related(quantifier, path, condition, position, resolution);
+    }
+    let element = path.element_of(walked.ending)?;
     // `all` always states its condition; the bare one asks nothing of an element.
     let condition = condition
         .or_else(|| (quantifier == Quantifier::All).then(|| Box::new(Predicate::Constant(true))));

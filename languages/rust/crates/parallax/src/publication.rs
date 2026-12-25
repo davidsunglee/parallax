@@ -9,6 +9,8 @@ use std::sync::Arc;
 use parallax_core::{Binding, Edition, Error};
 
 use crate::database::RootModel;
+#[cfg(feature = "serde")]
+use crate::read::{Query, WireQuery};
 use crate::typed_model::StructIndex;
 
 /// Prepares `model`, placed through `binding`, as a selection named by
@@ -50,6 +52,26 @@ impl<M> ModelSelection<M> {
     #[must_use]
     pub fn edition(&self) -> &Edition {
         self.held.edition()
+    }
+
+    /// The canonical document of `query` under the selection's model, which
+    /// reads what `query` reads: every name spelled canonically, every
+    /// literal in its field's Wire form, the `includes` as the set they
+    /// denote and each Temporal Selection named, a pin's and a default
+    /// included. The predicate and the Sort Keys stay as they were written.
+    ///
+    /// # Errors
+    ///
+    /// The error a read of `query` under the selection reports where its
+    /// model does not admit it. A document stands for a query Parallax does
+    /// not execute yet, which only its read refuses.
+    #[cfg(feature = "serde")]
+    pub fn wire_query<Q: Query>(&self, query: Q) -> Result<WireQuery, Error> {
+        let (entity, query) = query.into_object_query(&self.held)?;
+        Ok(WireQuery::document(
+            entity.identity().to_string(),
+            query.canonical(entity)?,
+        ))
     }
 }
 

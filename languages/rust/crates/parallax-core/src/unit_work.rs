@@ -17,6 +17,7 @@ use std::task::{Poll, Waker};
 
 use crate::concurrency::Concurrency;
 use crate::document_codec::FieldValue;
+use crate::edit;
 use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition, SequencedKey, Temporality};
 use crate::object_key::ModelObjectKey;
@@ -97,6 +98,23 @@ impl<'s> Source<'s> {
 pub enum AuthoredPayload {
     Typed(Vec<(FieldPosition, Result<FieldValue, ConversionError>)>),
     Wire(WireInputs),
+}
+
+impl AuthoredPayload {
+    /// The row an edit assigning the payload's fields derives from `source`,
+    /// a complete row of `entity`, whose every other field it keeps.
+    ///
+    /// # Errors
+    ///
+    /// The error an amendment stating the payload is refused with, for a
+    /// field no write assigns or a value its field does not admit.
+    pub fn derived(
+        self,
+        entity: EntityMetadata<'_>,
+        source: EntityRow,
+    ) -> Result<EntityRow, Error> {
+        preparation::assignments(entity, self).map(|assigned| edit::derived(source, &assigned))
+    }
 }
 
 /// What a write of an existing object presents as its license.

@@ -6,6 +6,7 @@ use std::future::{Future, IntoFuture};
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use parallax_core::{
@@ -16,10 +17,11 @@ use parallax_core::{
 
 use crate::Pending;
 use crate::database::{EntityReference, TxnContext};
+use crate::edited::Edited;
 use crate::entity::Entity;
 use crate::family::ConcreteEntity;
 use crate::field_type::{CarriedScalar, FieldType, KeyFieldType};
-use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal};
+use crate::framework_owned::{Bitemporal, FrameworkOwned, Nontemporal, Temporal, framework_owned};
 use crate::key_generation::Sequenced;
 use crate::read::FieldWriter;
 use crate::read::sealed::ReadSource;
@@ -29,7 +31,10 @@ use crate::typed_model::StructIndex;
 /// One editable field of a draft: unassigned until `set`, which records
 /// the value it is handed, null included, and when the field was first
 /// assigned.
-pub struct Assignment<T>(Option<(u64, T)>);
+///
+/// The value is shared rather than cloned by a further edit of an edited
+/// value, so a field's type need not be `Clone`.
+pub struct Assignment<T>(Option<(u64, Arc<T>)>);
 
 /// The process-wide sequence an assignment's place is drawn from, so a
 /// draft's assignments sort into the order their author stated them, which
@@ -44,11 +49,17 @@ impl<T> Assignment<T> {
             || STATED.fetch_add(1, Ordering::Relaxed),
             |(stated, _)| *stated,
         );
-        self.0 = Some((stated, value.into_field()));
+        self.0 = Some((stated, Arc::new(value.into_field())));
     }
 
     pub(crate) fn value(&self) -> Option<(u64, &T)> {
-        self.0.as_ref().map(|(stated, value)| (*stated, value))
+        self.0.as_ref().map(|(stated, value)| (*stated, &**value))
+    }
+}
+
+impl<T> Clone for Assignment<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
     }
 }
 
@@ -107,7 +118,7 @@ impl Assignable<Option<String>> for &str {
 }
 
 /// The fields an edit of a Wire node assigns, by canonical name.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct WireDraft(WireInputs);
 
 impl WireDraft {
@@ -234,12 +245,8 @@ impl<T: ConcreteEntity> InsertPayload for T {
         entity: EntityMetadata<'_>,
         opened: EntityRow,
     ) -> Result<TypedObject<T>, Error> {
-        T::FrameworkOwned::of(
-            entity,
-            |field| Ok(opened.scalar(field).cloned().unwrap_or(Value::Null)),
-            opened.intervals().copied(),
-        )
-        .map(|framework_owned| TypedObject::inserted(self, framework_owned))
+        framework_owned(entity, &opened)
+            .map(|framework_owned| TypedObject::inserted(self, framework_owned))
     }
 }
 
@@ -487,15 +494,23 @@ impl Wire {
 pub struct Inserted<R: Representation>(Node<R>);
 
 impl<R: Representation> Inserted<R> {
-    /// An edit of the inserted object, as [`Node::edit`].
-    pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
-        self.0.edit(assign)
+    /// The value an edit of the inserted object derives, as [`Node::edit`].
+    pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edited<R, Self> {
+        Edited::new(self.clone(), R::Draft::default(), assign)
     }
 
     /// The inserted row's canonical Wire value.
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
         self.0.to_wire()
+    }
+
+    pub(crate) fn as_node(&self) -> &Node<R> {
+        &self.0
+    }
+
+    pub(crate) fn into_node(self) -> Node<R> {
+        self.0
     }
 }
 
@@ -519,9 +534,9 @@ impl<R: Representation> fmt::Debug for Inserted<R> {
     }
 }
 
-/// An edit of an object this attempt read or inserted, or of a stated
-/// target: the fields a draft assigns, which `amend` writes. `S` is the
-/// state its write starts in, as its stated target's.
+/// The instruction to write what an edit assigns: an edit of a stated
+/// target, or what `amend` and `replace` take from an [`Edited`] value. `S`
+/// is the state its write starts in, as its stated target's.
 pub struct Edit<R: Representation, S = Ready> {
     license: WriteLicense<R>,
     draft: R::Draft,
@@ -532,6 +547,10 @@ impl<R: Representation, S> Edit<R, S> {
     pub(crate) fn new(license: WriteLicense<R>, assign: impl FnOnce(&mut R::Draft)) -> Self {
         let mut draft = R::Draft::default();
         assign(&mut draft);
+        Self::drafted(license, draft)
+    }
+
+    pub(crate) fn drafted(license: WriteLicense<R>, draft: R::Draft) -> Self {
         Self {
             license,
             draft,
@@ -845,13 +864,14 @@ impl TxnContext {
         }
     }
 
-    /// Writes the fields `edit` assigns to the object it edits. A stated
+    /// Writes the fields `edit` assigns to the object it edits: an
+    /// [`Edited`] value, or the [`Edit`] of a stated target. A stated
     /// target of a bitemporal entity's struct is written once its
     /// Valid-Time start is given.
-    pub fn amend<R: Representation, S>(&self, edit: Edit<R, S>) -> Amend<'_, R, S> {
+    pub fn amend<R: Representation, S>(&self, edit: impl Into<Edit<R, S>>) -> Amend<'_, R, S> {
         Amend {
             context: self,
-            edit,
+            edit: edit.into(),
             window: (None, None),
         }
     }

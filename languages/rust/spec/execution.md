@@ -346,7 +346,7 @@ A Typed `insert` takes a struct with a supplied key. For a
 Each retry allocates afresh. Allocation failures match a keyless [Wire](#wire)
 insert.
 
-`Inserted<T>` dereferences to the struct and supports `edit(..)`.
+`Inserted<T>` dereferences to the struct and supports [`edit(..)`](#edit).
 Cloning the handle preserves [insertion authority](../../../core/spec/m-unit-work.md#insertion-authority).
 Copying out the struct produces a fresh value. See
 [compile-time refusals](rust.md#compile-time-refusals) for restrictions
@@ -356,8 +356,40 @@ on version and milestone access.
 
 An edit is a closure over a generated draft, `OrderDraft` for `Order`. Fields
 are assigned with `.set`, which records which fields were assigned, and the
-source is never changed. `order.edit(..)` is the input of `amend` and
-`replace`.
+source is never changed.
+
+An edit of a node or an inserted object answers an `Edited<T>`: the
+[derived value](../../../core/spec/m-edit.md#the-edit-operation), and the
+input of `amend` and `replace`.
+
+```rust
+let edited = order.edit(|o| o.status.set("approved"));
+edited.status;                 // "approved"
+edited.source().customer()?;   // the view the order's read loaded
+let edited = edited.edit(|o| o.note.set(None)); // assigns both fields
+tx.amend(edited).await?;
+```
+
+- It dereferences to the struct with every assignment applied, and
+  `to_wire()` gives its Wire value without relationships. A further `edit`
+  keeps every field assigned before it, one assigned the value it held among
+  them, and the last value of a field assigned twice.
+- `source()` answers the node or inserted object the first edit was made of,
+  which carries what no edit assigns: the loaded relationships, the version
+  and the milestone. An edit of a join field leaves the relationship its
+  source loaded. An inserted object's own
+  [restrictions](rust.md#compile-time-refusals) hold there.
+- Its value is derived when it is first read, so an edit only written copies
+  no row. It keeps its source's snapshot alive until it is dropped or
+  written.
+- An edit `amend` would refuse for what it assigns derives no value. It reads
+  as its source, whole, and `check()` answers the refusal: read an edit whose
+  assignments come from outside the program after `check()?`. Reading or
+  checking an edit changes nothing about when or how its write is refused.
+- A [stated target](#stated-targets)'s edit has no object to derive from. It
+  answers an `Edit<T>`, which `amend` and `replace` take and nothing reads.
+
+The draft of either:
 
 - The draft has a field for each field that is neither a key nor read-only
   ([Rust binding](rust.md#compile-time-refusals)).

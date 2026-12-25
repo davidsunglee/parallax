@@ -183,7 +183,7 @@ impl core::marker::UnsafeUnpin for parallax::TypedModel
 impl core::panic::unwind_safe::RefUnwindSafe for parallax::TypedModel
 impl core::panic::unwind_safe::UnwindSafe for parallax::TypedModel
 pub trait parallax::prelude::Entity: core::marker::Sized + core::marker::Send + core::marker::Sync + 'static
-pub type parallax::prelude::Entity::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
+pub type parallax::prelude::Entity::Draft: core::clone::Clone + core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::prelude::Entity::Fields<S>: Tokens
 pub type parallax::prelude::Entity::Paths<S>: Tokens
 pub const parallax::prelude::Entity::FIELDS: &'static Self::Fields
@@ -377,17 +377,19 @@ impl core::panic::unwind_safe::UnwindSafe for parallax::AsOf
 pub struct parallax::Assignment<T>(_)
 impl<T> parallax::Assignment<T>
 pub fn parallax::Assignment<T>::set(&mut self, impl parallax::Assignable<T>)
+impl<T> core::clone::Clone for parallax::Assignment<T>
+pub fn parallax::Assignment<T>::clone(&self) -> Self
 impl<T> core::default::Default for parallax::Assignment<T>
 pub fn parallax::Assignment<T>::default() -> Self
 impl<T> core::marker::Forget for parallax::Assignment<T>
-impl<T> core::marker::Freeze for parallax::Assignment<T> where T: core::marker::Freeze
+impl<T> core::marker::Freeze for parallax::Assignment<T>
 impl<T> core::marker::Move for parallax::Assignment<T>
-impl<T> core::marker::Send for parallax::Assignment<T> where T: core::marker::Send
-impl<T> core::marker::Sync for parallax::Assignment<T> where T: core::marker::Sync
-impl<T> core::marker::Unpin for parallax::Assignment<T> where T: core::marker::Unpin
-impl<T> core::marker::UnsafeUnpin for parallax::Assignment<T> where T: core::marker::UnsafeUnpin
+impl<T> core::marker::Send for parallax::Assignment<T> where T: core::marker::Send + core::marker::Sync
+impl<T> core::marker::Sync for parallax::Assignment<T> where T: core::marker::Send + core::marker::Sync
+impl<T> core::marker::Unpin for parallax::Assignment<T>
+impl<T> core::marker::UnsafeUnpin for parallax::Assignment<T>
 impl<T> core::panic::unwind_safe::RefUnwindSafe for parallax::Assignment<T> where T: core::panic::unwind_safe::RefUnwindSafe
-impl<T> core::panic::unwind_safe::UnwindSafe for parallax::Assignment<T> where T: core::panic::unwind_safe::UnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for parallax::Assignment<T> where T: core::panic::unwind_safe::RefUnwindSafe
 pub struct parallax::Bound<'s, T>(_)
 impl<'s, T> core::marker::Forget for parallax::Bound<'s, T>
 impl<'s, T> core::marker::Freeze for parallax::Bound<'s, T>
@@ -557,6 +559,8 @@ impl core::panic::unwind_safe::UnwindSafe for parallax::Direct
 pub struct parallax::Edit<R: parallax::Representation, S>
 impl core::convert::From<parallax::Edit<parallax::Wire>> for parallax::Replacement<parallax::Wire>
 pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edit<parallax::Wire>) -> Self
+impl<R: parallax::Representation, O: parallax::EditSource<R>> core::convert::From<parallax::Edited<R, O>> for parallax::Edit<R>
+pub fn parallax::Edit<R>::from(parallax::Edited<R, O>) -> Self
 impl<T: parallax::ConcreteEntity, S> core::convert::From<parallax::Edit<T, S>> for parallax::Replacement<T, S>
 pub fn parallax::Replacement<T, S>::from(parallax::Edit<T, S>) -> Self
 impl<R, S> core::marker::Forget for parallax::Edit<R, S>
@@ -568,6 +572,34 @@ impl<R, S> core::marker::Unpin for parallax::Edit<R, S> where <R as parallax::Re
 impl<R, S> core::marker::UnsafeUnpin for parallax::Edit<R, S> where <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
 impl<R, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Edit<R, S>
 impl<R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Edit<R, S>
+pub struct parallax::Edited<R: parallax::Representation, O>
+impl<R: parallax::Representation, O: parallax::EditSource<R>> parallax::Edited<R, O>
+pub fn parallax::Edited<R, O>::check(&self) -> core::result::Result<(), parallax_core::error::Error>
+pub fn parallax::Edited<R, O>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> Self
+pub fn parallax::Edited<R, O>::source(&self) -> &O
+pub fn parallax::Edited<R, O>::to_wire(&self) -> parallax::WireObject
+impl<O: parallax::EditSource<parallax::Wire>> core::convert::From<parallax::Edited<parallax::Wire, O>> for parallax::Replacement<parallax::Wire>
+pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edited<parallax::Wire, O>) -> Self
+impl<R: parallax::Representation, O: core::clone::Clone> core::clone::Clone for parallax::Edited<R, O>
+pub fn parallax::Edited<R, O>::clone(&self) -> Self
+impl<R: parallax::Representation, O: parallax::EditSource<R>> core::convert::From<parallax::Edited<R, O>> for parallax::Edit<R>
+pub fn parallax::Edit<R>::from(parallax::Edited<R, O>) -> Self
+impl<R: parallax::Representation, O: parallax::EditSource<R>> core::fmt::Debug for parallax::Edited<R, O>
+pub fn parallax::Edited<R, O>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<R: parallax::Representation, O: parallax::EditSource<R>> core::ops::deref::Deref for parallax::Edited<R, O>
+pub type parallax::Edited<R, O>::Target = <R as parallax::Representation>::Row
+pub fn parallax::Edited<R, O>::deref(&self) -> &<R as parallax::Representation>::Row
+impl<T: parallax::ConcreteEntity, O: parallax::EditSource<T>> core::convert::From<parallax::Edited<T, O>> for parallax::Replacement<T>
+pub fn parallax::Replacement<T>::from(parallax::Edited<T, O>) -> Self
+impl<R, O> core::marker::Forget for parallax::Edited<R, O>
+impl<R, O> !core::marker::Freeze for parallax::Edited<R, O>
+impl<R, O> core::marker::Move for parallax::Edited<R, O>
+impl<R, O> core::marker::Send for parallax::Edited<R, O> where O: core::marker::Send
+impl<R, O> core::marker::Sync for parallax::Edited<R, O> where O: core::marker::Sync
+impl<R, O> core::marker::Unpin for parallax::Edited<R, O> where O: core::marker::Unpin, <R as parallax::Representation>::Draft: core::marker::Unpin
+impl<R, O> core::marker::UnsafeUnpin for parallax::Edited<R, O> where O: core::marker::UnsafeUnpin, <R as parallax::Representation>::Draft: core::marker::UnsafeUnpin
+impl<R, O> !core::panic::unwind_safe::RefUnwindSafe for parallax::Edited<R, O>
+impl<R, O> !core::panic::unwind_safe::UnwindSafe for parallax::Edited<R, O>
 pub struct parallax::ElementScope<'s, L: Collection>
 impl<'s, L: Collection> core::ops::deref::Deref for parallax::ElementScope<'s, L>
 pub type parallax::ElementScope<'s, L>::Target = <L as Collection>::Tokens
@@ -770,7 +802,7 @@ impl<'t, P, S> !core::panic::unwind_safe::RefUnwindSafe for parallax::Insert<'t,
 impl<'t, P, S> !core::panic::unwind_safe::UnwindSafe for parallax::Insert<'t, P, S>
 pub struct parallax::Inserted<R: parallax::Representation>(_)
 impl<R: parallax::Representation> parallax::Inserted<R>
-pub fn parallax::Inserted<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
+pub fn parallax::Inserted<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edited<R, Self>
 pub fn parallax::Inserted<R>::to_wire(&self) -> parallax::WireObject
 impl<R: parallax::Representation> core::clone::Clone for parallax::Inserted<R>
 pub fn parallax::Inserted<R>::clone(&self) -> Self
@@ -779,6 +811,7 @@ pub fn parallax::Inserted<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core:
 impl<R: parallax::Representation> core::ops::deref::Deref for parallax::Inserted<R>
 pub type parallax::Inserted<R>::Target = <R as parallax::Representation>::Row
 pub fn parallax::Inserted<R>::deref(&self) -> &<R as parallax::Representation>::Row
+impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Inserted<R>
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Inserted<R>
 pub type &parallax::Inserted<R>::Start = parallax::Ready
 pub type &parallax::Inserted<R>::Target = R
@@ -814,6 +847,7 @@ impl core::panic::unwind_safe::UnwindSafe for parallax::Latest
 pub struct parallax::ModelSelection<M>
 impl<M> parallax::ModelSelection<M>
 pub fn parallax::ModelSelection<M>::edition(&self) -> &parallax_core::provenance::Edition
+pub fn parallax::ModelSelection<M>::wire_query<Q: parallax::Query>(&self, Q) -> core::result::Result<parallax::WireQuery, parallax_core::error::Error>
 impl<M> core::clone::Clone for parallax::ModelSelection<M>
 pub fn parallax::ModelSelection<M>::clone(&self) -> Self
 impl<M> core::fmt::Debug for parallax::ModelSelection<M>
@@ -847,7 +881,7 @@ pub fn parallax::Node<parallax::Wire>::many(&self, &str) -> core::result::Result
 pub fn parallax::Node<parallax::Wire>::one(&self, &str) -> core::result::Result<core::option::Option<Self>, parallax::Unloaded>
 pub fn parallax::Node<parallax::Wire>::temporal_pin(&self) -> core::option::Option<parallax_core::temporal_read::TemporalPin>
 impl<R: parallax::Representation> parallax::Node<R>
-pub fn parallax::Node<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edit<R>
+pub fn parallax::Node<R>::edit(&self, impl core::ops::function::FnOnce(&mut <R as parallax::Representation>::Draft)) -> parallax::Edited<R>
 pub fn parallax::Node<R>::to_wire(&self) -> parallax::WireObject
 impl<T: parallax::AbstractEntity> parallax::Node<T>
 pub fn parallax::Node<T>::variant(&self) -> <T as parallax::AbstractEntity>::Variant
@@ -866,6 +900,7 @@ pub fn parallax::Node<R>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt
 impl<R: parallax::Representation> core::ops::deref::Deref for parallax::Node<R>
 pub type parallax::Node<R>::Target = <R as parallax::Representation>::Row
 pub fn parallax::Node<R>::deref(&self) -> &<R as parallax::Representation>::Row
+impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Node<R>
 impl<R: parallax::Representation> parallax::IntoWriteLicense for &parallax::Node<R>
 pub type &parallax::Node<R>::Start = parallax::Ready
 pub type &parallax::Node<R>::Target = R
@@ -1057,6 +1092,10 @@ impl<'t, R, S> !core::panic::unwind_safe::UnwindSafe for parallax::Replace<'t, R
 pub struct parallax::Replacement<R: parallax::Representation, S>
 impl core::convert::From<parallax::Edit<parallax::Wire>> for parallax::Replacement<parallax::Wire>
 pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edit<parallax::Wire>) -> Self
+impl<O: parallax::EditSource<parallax::Wire>> core::convert::From<parallax::Edited<parallax::Wire, O>> for parallax::Replacement<parallax::Wire>
+pub fn parallax::Replacement<parallax::Wire>::from(parallax::Edited<parallax::Wire, O>) -> Self
+impl<T: parallax::ConcreteEntity, O: parallax::EditSource<T>> core::convert::From<parallax::Edited<T, O>> for parallax::Replacement<T>
+pub fn parallax::Replacement<T>::from(parallax::Edited<T, O>) -> Self
 impl<T: parallax::ConcreteEntity, S> core::convert::From<parallax::Edit<T, S>> for parallax::Replacement<T, S>
 pub fn parallax::Replacement<T, S>::from(parallax::Edit<T, S>) -> Self
 impl<R, S> core::marker::Forget for parallax::Replacement<R, S>
@@ -1290,7 +1329,7 @@ impl<S, T> core::panic::unwind_safe::RefUnwindSafe for parallax::ToOne<S, T> whe
 impl<S, T> core::panic::unwind_safe::UnwindSafe for parallax::ToOne<S, T> where <T as parallax::Entity>::Fields: core::panic::unwind_safe::UnwindSafe
 pub struct parallax::TxnContext(_)
 impl parallax::TxnContext
-pub fn parallax::TxnContext::amend<R: parallax::Representation, S>(&self, parallax::Edit<R, S>) -> parallax::Amend<'_, R, S>
+pub fn parallax::TxnContext::amend<R: parallax::Representation, S>(&self, impl core::convert::Into<parallax::Edit<R, S>>) -> parallax::Amend<'_, R, S>
 pub fn parallax::TxnContext::delete<L: parallax::IntoWriteLicense>(&self, L) -> parallax::Delete<'_, <L as parallax::IntoWriteLicense>::Target> where <L as parallax::IntoWriteLicense>::Target: NontemporalRepresentation
 pub fn parallax::TxnContext::insert<P: parallax::InsertPayload>(&self, P) -> parallax::Insert<'_, P, <P as parallax::InsertPayload>::Start>
 pub fn parallax::TxnContext::next_key<T: parallax::Entity>(&self) -> parallax::NextKey<'_, T> where <T as parallax::Entity>::KeyGeneration: Sequenced
@@ -1411,6 +1450,8 @@ pub struct parallax::WireDraft(_)
 impl parallax::WireDraft
 pub fn parallax::WireDraft::set(&mut self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<parallax_core::wire::WireFieldInput>)
 pub fn parallax::WireDraft::set_all(&mut self, parallax_core::wire::WireInputs)
+impl core::clone::Clone for parallax::WireDraft
+pub fn parallax::WireDraft::clone(&self) -> Self
 impl core::default::Default for parallax::WireDraft
 pub fn parallax::WireDraft::default() -> Self
 impl core::fmt::Debug for parallax::WireDraft
@@ -1497,6 +1538,8 @@ impl core::fmt::Debug for parallax::WireQuery
 pub fn parallax::WireQuery::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl parallax::Query for parallax::WireQuery
 pub type parallax::WireQuery::Target = parallax::Wire
+impl serde_core::ser::Serialize for parallax::WireQuery
+pub fn parallax::WireQuery::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for parallax::WireQuery
 pub fn parallax::WireQuery::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Forget for parallax::WireQuery
@@ -1563,8 +1606,11 @@ impl parallax::Assignable<core::option::Option<alloc::string::String>> for &str
 impl<S: CarriedScalar> parallax::Assignable<core::option::Option<S>> for S
 impl<T> parallax::Assignable<T> for T
 pub trait parallax::ConcreteEntity: parallax::Entity
+pub trait parallax::EditSource<R: parallax::Representation>: parallax::edited::sealed::EditSource<R> + core::clone::Clone + core::ops::deref::Deref<Target = <R as parallax::Representation>::Row>
+impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Inserted<R>
+impl<R: parallax::Representation> parallax::EditSource<R> for parallax::Node<R>
 pub trait parallax::Entity: core::marker::Sized + core::marker::Send + core::marker::Sync + 'static
-pub type parallax::Entity::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
+pub type parallax::Entity::Draft: core::clone::Clone + core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Entity::Fields<S>: Tokens
 pub type parallax::Entity::Paths<S>: Tokens
 pub const parallax::Entity::FIELDS: &'static Self::Fields
@@ -1676,7 +1722,7 @@ pub fn S::find<Q: parallax::Query>(&self, Q) -> parallax::Find<'_, Self, Q> wher
 pub fn S::page<Q: parallax::Query>(&self, Q, usize) -> parallax::Page<'_, Self, Q> where Self: core::marker::Sized
 pub fn S::stream<'r, Q: parallax::Query + 'r>(&'r self, Q) -> parallax::SnapshotStream<'r, <Q as parallax::Query>::Target> where Self: core::marker::Sized
 pub trait parallax::Representation: parallax::snapshot::sealed::Sealed + core::marker::Send + core::marker::Sync + 'static
-pub type parallax::Representation::Draft: core::default::Default + core::marker::Send + core::marker::Sync + 'static
+pub type parallax::Representation::Draft: core::clone::Clone + core::default::Default + core::marker::Send + core::marker::Sync + 'static
 pub type parallax::Representation::Row: core::marker::Send + core::marker::Sync + 'static
 impl parallax::Representation for parallax::Wire
 pub type parallax::Wire::Draft = parallax::WireDraft

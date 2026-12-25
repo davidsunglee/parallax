@@ -1,10 +1,11 @@
 //! Subtype Selection: the concretes a read of one position selects, and an
 //! authored narrowing resolved inside the position it narrows.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::error::{Error, ErrorKind};
-use crate::model::{EntityId, EntityMetadata, Spelled};
+use crate::model::{EntityId, EntityIdentity, EntityMetadata, Spelled};
 
 /// A Subtype Selection as a query states it: the entities its alternatives
 /// spell, bare or canonical, in any order, which its equality ignores.
@@ -26,6 +27,24 @@ impl SubtypeSelection {
         let mut alternatives: Vec<&str> = self.alternatives.iter().map(String::as_str).collect();
         alternatives.sort_unstable();
         alternatives
+    }
+
+    /// The entities of `position`'s model the alternatives name.
+    pub(crate) fn identities<'m>(
+        &self,
+        position: EntityMetadata<'m>,
+    ) -> Result<BTreeSet<&'m EntityIdentity>, Error> {
+        self.alternatives
+            .iter()
+            .map(|spelling| spelled(position, spelling).map(|entity| entity.identity()))
+            .collect()
+    }
+
+    /// The selection naming `identities`, each canonically.
+    pub(crate) fn naming(identities: BTreeSet<&EntityIdentity>) -> Self {
+        Self {
+            alternatives: identities.into_iter().map(ToString::to_string).collect(),
+        }
     }
 }
 

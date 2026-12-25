@@ -18,25 +18,50 @@ use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
 use crate::field_type::{FieldKind, FieldType};
-use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal};
+use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, framework_owned};
 use crate::snapshot::{Node, Publisher, Representation, Snapshot, SnapshotPage, Wire};
 use crate::stream::{SnapshotStream, StreamReadSource};
 use crate::typed_model::StructIndex;
 use crate::write::Assignment;
 
-/// One fetched row's fields, which a derived struct reads in declaration
-/// order: its scalar attributes in their order, passing over each
+/// One fetched or held row's fields, which a derived struct reads in
+/// declaration order: its scalar attributes in their order, passing over each
 /// framework-owned one, and its value objects, which follow every
 /// attribute, in theirs.
 #[doc(hidden)]
 pub struct FieldReader<'f> {
-    row: FetchedRow<'f>,
+    row: ReadRow<'f>,
     next: usize,
     next_value_object: usize,
 }
 
+/// The row a struct is read from.
+enum ReadRow<'f> {
+    Fetched(FetchedRow<'f>),
+    /// A complete row of the entity.
+    Held(EntityMetadata<'f>, EntityRow),
+}
+
+impl<'f> ReadRow<'f> {
+    fn entity(&self) -> EntityMetadata<'f> {
+        match self {
+            Self::Fetched(row) => row.entity(),
+            Self::Held(entity, _) => *entity,
+        }
+    }
+}
+
 impl<'f> FieldReader<'f> {
     pub(crate) fn new(row: FetchedRow<'f>) -> Self {
+        Self::over(ReadRow::Fetched(row))
+    }
+
+    /// A reader of `row`, a complete row of `entity`.
+    pub(crate) fn held(entity: EntityMetadata<'f>, row: EntityRow) -> Self {
+        Self::over(ReadRow::Held(entity, row))
+    }
+
+    fn over(row: ReadRow<'f>) -> Self {
         let attributes = row.entity().attributes().count();
         Self {
             row,
@@ -70,26 +95,35 @@ impl<'f> FieldReader<'f> {
         };
         // The provider reads each cell as its field's declared type, and the
         // row's shape decodes each document as the field's type declares it.
-        self.row.decoded(field, |value| {
+        let decode = |value| {
             T::CODEC
                 .decode(value)
                 .map_err(|failure| failure.unwrap_or_else(|| unreachable!()))
-        })
+        };
+        match &mut self.row {
+            ReadRow::Fetched(row) => row.decoded(field, decode),
+            ReadRow::Held(entity, row) => row.decoded(*entity, field, decode),
+        }
     }
 
     /// The values of the row's framework-owned fields.
     pub(crate) fn framework_owned<F: FrameworkOwned>(&self) -> Result<F, Error> {
-        F::of(
-            self.row.entity(),
-            |field| self.row.value(field),
-            self.row.intervals()?,
-        )
+        match &self.row {
+            ReadRow::Fetched(row) => {
+                F::of(row.entity(), |field| row.value(field), row.intervals()?)
+            }
+            ReadRow::Held(entity, row) => framework_owned(*entity, row),
+        }
     }
 
     /// What a write starting from the struct read from the row carries that
-    /// the struct cannot hold, once every field is read.
+    /// the struct cannot hold, once every field is read: nothing for a held
+    /// row, which no write starts from.
     pub(crate) fn retained(self) -> Result<Option<Box<EntityRow>>, Error> {
-        self.row.retained()
+        match self.row {
+            ReadRow::Fetched(row) => row.retained(),
+            ReadRow::Held(..) => Ok(None),
+        }
     }
 }
 
@@ -626,7 +660,7 @@ impl<T: Entity, V> TypedQuery<T, V> {
     #[must_use]
     pub fn include_for<U: IsA<T>>(self, path: impl IncludePathFrom<U>) -> Self {
         let mut guarded = path(U::FIELDS).into().into_path();
-        guarded.applies_to = Some(SubtypeSelection {
+        guarded.applies_to = (U::IDENTITY != T::IDENTITY).then(|| SubtypeSelection {
             alternatives: vec![U::IDENTITY.to_string()],
         });
         let mut includes = self.includes;
@@ -648,7 +682,9 @@ impl<T: Entity, V> TypedQuery<T, V> {
 /// A Wire query over the entity it names, which reads its rows.
 ///
 /// Behind the `serde` feature it also deserializes from a query document,
-/// the canonical Object Query a serving request carries.
+/// the canonical Object Query a serving request carries, and serializes to
+/// one where it was read from one or resolved by
+/// `ModelSelection::wire_query`.
 #[derive(Debug, Clone)]
 pub struct WireQuery {
     entity: String,
@@ -670,6 +706,13 @@ impl WireQuery {
             fluent: false,
             pinned: None,
         }
+    }
+
+    /// The target and the query of a query that names every selection
+    /// itself; none for one whose defaults its entity decides.
+    #[cfg(feature = "serde")]
+    pub(crate) fn stated(&self) -> Option<(&str, &ObjectQuery)> {
+        (!self.fluent && self.pinned.is_none()).then_some((&self.entity, &self.query))
     }
 
     fn filtered(self, predicate: parallax_core::Predicate) -> Self {
@@ -792,14 +835,26 @@ impl WireQuery {
 }
 
 pub(crate) mod sealed {
-    use super::{ModelSelection, ReadOperation, ReadPlan, StructIndex};
+    use super::{
+        EntityMetadata, ModelSelection, ObjectQuery, ReadOperation, ReadPlan, StructIndex,
+    };
 
     /// A query resolved against the model of the selection its read adopted.
-    pub trait IntoReadPlan {
+    pub trait IntoReadPlan: Sized {
+        /// The entity the query is over, and the query its author stated
+        /// with the defaults its form reads at.
+        fn into_object_query(
+            self,
+            selection: &ModelSelection<StructIndex>,
+        ) -> Result<(EntityMetadata<'_>, ObjectQuery), parallax_core::Error>;
+
         fn into_read_plan(
             self,
             selection: &ModelSelection<StructIndex>,
-        ) -> Result<ReadPlan, parallax_core::Error>;
+        ) -> Result<ReadPlan, parallax_core::Error> {
+            let (entity, query) = self.into_object_query(selection)?;
+            ReadPlan::new(entity, query)
+        }
     }
 
     /// What a read begins on: a scope, or a transaction's context.
@@ -908,7 +963,10 @@ pub trait Query: sealed::IntoReadPlan + Send {
 }
 
 impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
-    fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
+    fn into_object_query(
+        self,
+        selection: &ModelSelection<StructIndex>,
+    ) -> Result<(EntityMetadata<'_>, ObjectQuery), Error> {
         let entity = EntityReference::of::<T>().resolve(selection)?;
         let managed = |instant| ScalarInput::Value(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity));
@@ -921,7 +979,7 @@ impl<T: Entity> sealed::IntoReadPlan for TypedQuery<T> {
             includes: self.includes,
             temporal,
         };
-        ReadPlan::new(entity, query)
+        Ok((entity, query))
     }
 }
 
@@ -930,7 +988,10 @@ impl<T: Entity> Query for TypedQuery<T> {
 }
 
 impl sealed::IntoReadPlan for WireQuery {
-    fn into_read_plan(self, selection: &ModelSelection<StructIndex>) -> Result<ReadPlan, Error> {
+    fn into_object_query(
+        self,
+        selection: &ModelSelection<StructIndex>,
+    ) -> Result<(EntityMetadata<'_>, ObjectQuery), Error> {
         let entity = EntityReference::Named(self.entity).resolve(selection)?;
         let managed = |instant| ScalarInput::Value(Value::Timestamp(instant));
         let pinned = self.pinned.map(|pin| pin.selections(entity).map(managed));
@@ -939,13 +1000,11 @@ impl sealed::IntoReadPlan for WireQuery {
         } else {
             self.query.temporal
         };
-        ReadPlan::new(
-            entity,
-            ObjectQuery {
-                temporal,
-                ..self.query
-            },
-        )
+        let query = ObjectQuery {
+            temporal,
+            ..self.query
+        };
+        Ok((entity, query))
     }
 }
 

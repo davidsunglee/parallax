@@ -444,6 +444,30 @@ that is no well-formed Object Query fails as the deserializer's own error,
 with no Parallax code. What the model refuses, an entity, a path or a literal,
 fails as `parallax::Error` with core's code when the query is read.
 
+`ModelSelection::wire_query` answers the canonical document of a Typed or
+Wire query under the selection's model, database-free. Its answer is a
+`WireQuery`, which serializes:
+
+```rust
+let selection = prepare_model(model(), binding(), "2025-07")?;
+let query = selection.wire_query(Order::filter(|o| o.status.eq("open")))?;
+let text = serde_json::to_string(&query)?;
+```
+
+- The document reads what the query reads. It keeps the predicate and the
+  Sort Keys as authored, spells every name and literal canonically, states
+  the `includes` as the maximal paths they denote, and names each Temporal
+  Selection.
+- A query the model refuses fails as its read would. One this binding does
+  not execute yet still has a document.
+- A `WireQuery` read from a document serializes as it was read. One built by
+  name states defaults no document may omit, so it serializes only once
+  `wire_query` has resolved it, and fails as the serializer's own error
+  before that.
+- An exact number is written as a number, so one that needs more digits than
+  a 64-bit integer or a binary64 keeps, which only an unresolved document can
+  hold, fails as the serializer's own error rather than rounding.
+
 An integer literal within 64 bits reads exactly through any format. Any other
 number reads as precisely as the format hands it over. `serde_json` with its
 `arbitrary_precision` feature hands over the written digits when it reads

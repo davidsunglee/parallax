@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 
 use crate::document_codec::{FieldValue, UndeclaredKeys};
+use crate::error::{Error, ErrorKind};
 use crate::model::{EntityMetadata, FieldPosition};
 use crate::port::NativeCell;
 use crate::temporal_read::{TemporalBound, TemporalIntervals, axis_fields};
-use crate::value::Value;
+use crate::value::{ConversionError, Value};
 
 /// One entity's data, each field present or absent: a value for each
 /// present field, in field order. A read row has every field present but
@@ -104,6 +105,25 @@ impl EntityRow {
         self.intervals.as_ref()
     }
 
+    /// The value of `field` of `entity`, null where it is absent, decoded by
+    /// `decode`, which answers the conversion's failure for a value its type
+    /// cannot hold.
+    ///
+    /// # Errors
+    ///
+    /// An [`ErrorKind::Usage`] error when `decode`'s type cannot hold the
+    /// value.
+    pub fn decoded<T>(
+        &self,
+        entity: EntityMetadata<'_>,
+        field: FieldPosition,
+        decode: impl FnOnce(FieldValue) -> Result<T, ConversionError>,
+    ) -> Result<T, Error> {
+        let value = self.get(field).cloned();
+        let value = value.unwrap_or(FieldValue::Scalar(Value::Null));
+        decode_field(entity, field, value, decode)
+    }
+
     /// What the row holds for `field` of `entity`: a present field's
     /// value, or the endpoint of the milestone's interval it names.
     #[must_use]
@@ -127,6 +147,24 @@ impl EntityRow {
             None => self.get(field).map(RowValue::Field),
         }
     }
+}
+
+/// `value`, which `field` of `entity` holds, decoded by `decode`, or the
+/// refusal of a value its type cannot hold.
+pub(crate) fn decode_field<T>(
+    entity: EntityMetadata<'_>,
+    field: FieldPosition,
+    value: FieldValue,
+    decode: impl FnOnce(FieldValue) -> Result<T, ConversionError>,
+) -> Result<T, Error> {
+    decode(value).map_err(|failure| {
+        let name = entity.field_at(field).name();
+        Error::new(
+            ErrorKind::Usage,
+            "field-value-out-of-range",
+            format!("the field {name} holds a value its field's type cannot hold: {failure}"),
+        )
+    })
 }
 
 impl EntityRow {

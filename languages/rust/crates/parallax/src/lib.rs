@@ -3,6 +3,7 @@
 
 mod checked;
 mod database;
+mod edited;
 mod entity;
 mod family;
 mod field_type;
@@ -23,6 +24,7 @@ pub use database::{
     Connect, Database, ReadOnlyTxnContext, ReadOnlyTxnOptions, RootModel, ScopedDatabase,
     TxnContext,
 };
+pub use edited::{EditSource, Edited};
 pub use entity::{
     Bound, Direct, ElementScope, Entity, Field, IgnoringCase, IncludePath, Inner, IntoSortKeys,
     Scope, SortKey, ToMany, ToOne,

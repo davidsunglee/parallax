@@ -284,7 +284,7 @@ fn product_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     (
         quote! {
             #[doc = "The editable fields of [`Product`], which an edit assigns."]
-            #[derive(::core::default::Default)]
+            #[derive(::core::clone::Clone, ::core::default::Default)]
             pub struct ProductDraft {
                 #[doc = "The assignment of the `type` field, of type `String`."]
                 pub r#type: ::parallax::Assignment< <Product as __ProductTypes<2>>::Type>,
@@ -306,7 +306,7 @@ fn order_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
     (
         quote! {
             #[doc = "The editable fields of [`Order`], which an edit assigns."]
-            #[derive(::core::default::Default)]
+            #[derive(::core::clone::Clone, ::core::default::Default)]
             pub struct OrderDraft {}
         },
         quote! {
@@ -382,7 +382,7 @@ fn card_payment_draft() -> (proc_macro2::TokenStream, proc_macro2::TokenStream) 
     (
         quote! {
         #[doc = "The editable fields of [`CardPayment`], which an edit assigns."]
-        #[derive(::core::default::Default)]
+        #[derive(::core::clone::Clone, ::core::default::Default)]
         pub struct CardPaymentDraft {
             #[doc = "The assignment of the `last_four` field, of type `String`."]
             pub last_four: ::parallax::Assignment< <CardPayment as __CardPaymentTypes<0>>::Type>,

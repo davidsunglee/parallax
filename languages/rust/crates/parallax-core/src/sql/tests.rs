@@ -205,8 +205,8 @@ fn a_junction_joins_its_operands_as_authored_and_only_a_group_or_a_negation_pare
 fn sort(field: &'static str, direction: SortDirection, nulls: NullPlacement) -> SortKey {
     SortKey {
         attribute: Path::field(field),
-        direction,
-        nulls,
+        direction: Some(direction),
+        nulls: Some(nulls),
     }
 }
 

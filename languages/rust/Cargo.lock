@@ -655,6 +655,7 @@ dependencies = [
 name = "parallax-test-api-db"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "futures-util",
  "jiff",
  "log",
@@ -683,6 +684,7 @@ dependencies = [
  "parallax-postgres",
  "parallax-telemetry",
  "parallax-telemetry-capture",
+ "parallax-yaml-json",
  "rust_decimal",
  "serde",
  "serde_json",

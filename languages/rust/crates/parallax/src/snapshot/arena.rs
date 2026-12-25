@@ -30,6 +30,10 @@ pub(super) trait UntypedArena: Any + Send + Sync {
     /// A row holding what a write through the object at `object` carries.
     fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow>;
 
+    /// The arena holding `row`, a complete row of `entity`, alone, as the
+    /// arena's representation holds an object of it.
+    fn holding(&self, entity: EntityMetadata<'_>, row: EntityRow) -> Result<AnyObjectArena, Error>;
+
     /// Whether every object reads as the type `row`. Its objects are of one
     /// concrete, so the first answers for all.
     fn reads_as(&self, row: TypeId) -> bool;
@@ -48,6 +52,10 @@ impl<R: Representation> UntypedArena for ObjectArena<R> {
 
     fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
         R::source(&self.0[object as usize], entity)
+    }
+
+    fn holding(&self, entity: EntityMetadata<'_>, row: EntityRow) -> Result<AnyObjectArena, Error> {
+        AnyObjectArena::holding::<R>(entity, row)
     }
 
     fn reads_as(&self, row: TypeId) -> bool {
@@ -79,6 +87,10 @@ impl<R: Representation> UntypedArena for PartialObjectArena<R> {
 
     fn source(&self, object: u32, entity: EntityMetadata<'_>) -> Cow<'_, EntityRow> {
         R::source(self.object(object), entity)
+    }
+
+    fn holding(&self, entity: EntityMetadata<'_>, row: EntityRow) -> Result<AnyObjectArena, Error> {
+        AnyObjectArena::holding::<R>(entity, row)
     }
 
     fn reads_as(&self, row: TypeId) -> bool {
@@ -133,6 +145,15 @@ impl AnyObjectArena {
             .collect::<Result<_, _>>()
             .map(|objects| Self::of::<R>(rows.entity(), objects))
             .map_err(|_| PartialArena::decoded::<R>(rows))
+    }
+
+    /// The arena of the one object `R` holds for `row`, a complete row of
+    /// `entity`.
+    fn holding<R: Representation>(
+        entity: EntityMetadata<'_>,
+        row: EntityRow,
+    ) -> Result<Self, Error> {
+        R::held(entity, row).map(|object| Self::of::<R>(entity.id(), vec![object]))
     }
 
     pub(super) fn of<R: Representation>(entity: EntityId, objects: Vec<R::SnapshotObject>) -> Self {

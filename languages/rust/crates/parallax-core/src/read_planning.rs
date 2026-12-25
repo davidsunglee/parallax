@@ -30,6 +30,8 @@ use crate::temporal_read::{
 use crate::value::{Timestamp, Value};
 use crate::wire::ScalarInput;
 
+mod canonical;
+
 /// An object query over one entity, resolved: its include tree, the
 /// fetches that fill it, and the values its root statement binds apart from
 /// them.
@@ -144,6 +146,44 @@ impl Fetch {
     }
 }
 
+/// A query every clause of which the model admits, resolved.
+struct JudgedQuery<'m> {
+    selection: ConcreteSelection,
+    predicate: PredicateShape,
+    /// What the predicate's placeholders bind, in text order.
+    operands: Vec<OperandValue>,
+    sort_keys: Vec<FieldSortKey>,
+    limit: Option<u64>,
+    paths: Vec<ResolvedPath<'m>>,
+    temporal: TemporalSelections<Timestamp>,
+}
+
+impl<'m> JudgedQuery<'m> {
+    /// `query` over `entity`, or the refusal of its first clause the model
+    /// does not admit.
+    fn of(entity: EntityMetadata<'m>, query: ObjectQuery) -> Result<Self, Error> {
+        let whole = ConcreteSelection::whole(entity);
+        let selection = match &query.narrow_to {
+            None => whole,
+            Some(narrowing) => ConcreteSelection::authored(
+                entity,
+                resolve(narrowing, entity, &whole.concretes, Narrowing::Position)?,
+            ),
+        };
+        let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
+        let mut resolution = Resolution::default();
+        Ok(Self {
+            predicate: query.predicate.resolve(&position, &mut resolution)?,
+            operands: resolution.binds,
+            sort_keys: ordering(query.order_by, &position)?,
+            limit: cap(query.limit)?,
+            paths: canonical(&query.includes, entity, &selection)?,
+            temporal: temporal_read::complete(entity, query.temporal)?,
+            selection,
+        })
+    }
+}
+
 impl ReadPlan {
     /// The plan of `query` over `entity`.
     ///
@@ -168,28 +208,22 @@ impl ReadPlan {
 
     /// The plan of `query` over `entity`, its root in the query's own order.
     fn resolved(entity: EntityMetadata<'_>, query: ObjectQuery) -> Result<Self, Error> {
-        let whole = ConcreteSelection::whole(entity);
-        let selection = match &query.narrow_to {
-            None => whole,
-            Some(narrowing) => ConcreteSelection::authored(
-                entity,
-                resolve(narrowing, entity, &whole.concretes, Narrowing::Position)?,
-            ),
-        };
-        let position = PredicateScope::queried(entity, Arc::clone(&selection.concretes));
-        let mut resolution = Resolution::default();
-        let predicate = query.predicate.resolve(&position, &mut resolution)?;
-        let sort_keys: Arc<[FieldSortKey]> = ordering(query.order_by, &position)?.into();
-        let limit = cap(query.limit)?;
-        let paths = canonical(&query.includes, entity, &selection)?;
-        let temporal = temporal_read::complete(entity, query.temporal)?;
+        let JudgedQuery {
+            selection,
+            predicate,
+            operands,
+            sort_keys,
+            limit,
+            paths,
+            temporal,
+        } = JudgedQuery::of(entity, query)?;
         staged(&temporal, &paths)?;
         let dormant = selection.concretes.is_empty();
         let root = TreePositionFetch {
             selection,
             predicate: navigated(predicate, entity, temporal.shape()),
             parent_keys: None,
-            sort_keys,
+            sort_keys: sort_keys.into(),
             temporal: temporal.shape(),
         };
         let (fetches, includes) = planned(root, &paths, &temporal);
@@ -197,7 +231,7 @@ impl ReadPlan {
             includes: Arc::new(includes.standing(entity, &temporal)),
             fetches: fetches.into(),
             limit,
-            operands: resolution.binds,
+            operands,
             appended_order: appended_order(entity, &temporal),
             temporal,
             delivered_roots: DeliveredRoots::All,
@@ -597,10 +631,10 @@ struct PathNavigation<'m> {
     navigation: RelationshipNavigation,
 }
 
-impl PathNavigation<'_> {
+impl<'m> PathNavigation<'m> {
     /// The relationship's identity, by which `m-object-query` orders and
     /// collapses Include Paths.
-    fn identity(&self) -> (&EntityIdentity, &str) {
+    fn identity(&self) -> (&'m EntityIdentity, &'m str) {
         (
             self.relationship.entity().identity(),
             self.relationship.name(),
@@ -658,6 +692,49 @@ impl ResolvedPath<'_> {
     }
 }
 
+/// `path` followed from `entity`, whose read selects `selection`.
+fn followed<'m>(
+    path: &IncludePath,
+    entity: EntityMetadata<'m>,
+    selection: &ConcreteSelection,
+) -> Result<ResolvedPath<'m>, Error> {
+    let guard = path
+        .applies_to
+        .as_ref()
+        .map(|guard| resolve(guard, entity, &selection.concretes, Narrowing::Position))
+        .transpose()?;
+    let mut source = PredicateScope::queried(
+        entity,
+        guard
+            .clone()
+            .unwrap_or_else(|| Arc::clone(&selection.concretes)),
+    );
+    let navigations = path
+        .segments
+        .iter()
+        .map(|segment| {
+            let relationship = segment.relationship.segment(&source)?;
+            let target = relationship.target();
+            let whole: Arc<[EntityId]> = target.concretes().map(|concrete| concrete.id()).collect();
+            let view = segment
+                .narrow_to
+                .as_ref()
+                .map(|narrowing| resolve(narrowing, target, &whole, Narrowing::RelationshipTarget))
+                .transpose()?;
+            source = PredicateScope::queried(target, view.clone().unwrap_or(whole));
+            Ok(SegmentNavigation {
+                followed: PathNavigation {
+                    relationship,
+                    navigation: relationship.navigation(),
+                },
+                view,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let guard = guard.filter(|guard| **guard != *selection.concretes);
+    Ok(ResolvedPath { guard, navigations })
+}
+
 /// The canonical Include Path set `includes` states from `entity`, whose
 /// read selects `selection`, once every path is diagnosed: paths in
 /// Relationship Identity order, each once, and none that is a prefix of
@@ -669,46 +746,7 @@ fn canonical<'m>(
 ) -> Result<Vec<ResolvedPath<'m>>, Error> {
     let resolved = includes
         .iter()
-        .map(|path| -> Result<ResolvedPath<'m>, Error> {
-            let guard = path
-                .applies_to
-                .as_ref()
-                .map(|guard| resolve(guard, entity, &selection.concretes, Narrowing::Position))
-                .transpose()?;
-            let mut source = PredicateScope::queried(
-                entity,
-                guard
-                    .clone()
-                    .unwrap_or_else(|| Arc::clone(&selection.concretes)),
-            );
-            let navigations = path
-                .segments
-                .iter()
-                .map(|segment| {
-                    let relationship = segment.relationship.segment(&source)?;
-                    let target = relationship.target();
-                    let whole: Arc<[EntityId]> =
-                        target.concretes().map(|concrete| concrete.id()).collect();
-                    let view = segment
-                        .narrow_to
-                        .as_ref()
-                        .map(|narrowing| {
-                            resolve(narrowing, target, &whole, Narrowing::RelationshipTarget)
-                        })
-                        .transpose()?;
-                    source = PredicateScope::queried(target, view.clone().unwrap_or(whole));
-                    Ok(SegmentNavigation {
-                        followed: PathNavigation {
-                            relationship,
-                            navigation: relationship.navigation(),
-                        },
-                        view,
-                    })
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            let guard = guard.filter(|guard| **guard != *selection.concretes);
-            Ok(ResolvedPath { guard, navigations })
-        })
+        .map(|path| followed(path, entity, selection))
         .collect::<Result<Vec<_>, Error>>()?;
     for (path, resolved) in includes.iter().zip(&resolved) {
         let navigations = &resolved.navigations;

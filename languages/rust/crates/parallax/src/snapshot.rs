@@ -22,12 +22,13 @@ use parallax_core::{
     TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
 };
 
+use crate::edited::Edited;
 use crate::entity::{Accessed, Entity, Tokens};
 use crate::family::AbstractEntity;
 use crate::framework_owned::{Bitemporal, FrameworkOwned, Temporal, Versioned};
 use crate::read::{FieldReader, FieldWriter};
 use crate::typed_model::StructIndex;
-use crate::write::{Edit, WireDraft, WriteLicense};
+use crate::write::WireDraft;
 use arena::ObjectArena;
 
 pub(crate) use arena::{AnyObjectArena, PartialArena};
@@ -51,7 +52,7 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
 
     /// What an edit of a node assigns: a struct's generated draft, or a
     /// [`WireDraft`].
-    type Draft: Default + Send + Sync + 'static;
+    type Draft: Clone + Default + Send + Sync + 'static;
 
     /// What a snapshot holds for one object: the row, and for a struct the
     /// framework-owned values beside it.
@@ -64,6 +65,10 @@ pub trait Representation: sealed::Sealed + Send + Sync + 'static {
 
     #[doc(hidden)]
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error>;
+
+    /// What a snapshot holds for `row`, a complete row of `entity`.
+    #[doc(hidden)]
+    fn held(entity: EntityMetadata<'_>, row: EntityRow) -> Result<Self::SnapshotObject, Error>;
 
     /// The arena holding an object for each row `rows` holds, each decoded
     /// as the representation reads its entity, or where a row does not
@@ -110,6 +115,17 @@ pub struct TypedObject<T: Entity> {
 }
 
 impl<T: Entity> TypedObject<T> {
+    /// The object of the row `reader` reads.
+    fn read(mut reader: FieldReader<'_>) -> Result<Self, Error> {
+        let fields = T::decode(&mut reader)?;
+        let framework_owned = reader.framework_owned()?;
+        Ok(Self {
+            fields,
+            framework_owned,
+            retained: reader.retained()?,
+        })
+    }
+
     /// The object an insertion of `fields` publishes, which retains
     /// nothing: its row holds only what its author stated.
     pub(crate) fn inserted(fields: T, framework_owned: T::FrameworkOwned) -> Self {
@@ -128,14 +144,11 @@ impl<T: Entity> Representation for T {
     const PURPOSE: ReadPurpose = ReadPurpose::Typed;
 
     fn decode(row: FetchedRow<'_>) -> Result<Self::SnapshotObject, Error> {
-        let mut reader = FieldReader::new(row);
-        let fields = T::decode(&mut reader)?;
-        let framework_owned = reader.framework_owned()?;
-        Ok(TypedObject {
-            fields,
-            framework_owned,
-            retained: reader.retained()?,
-        })
+        TypedObject::read(FieldReader::new(row))
+    }
+
+    fn held(entity: EntityMetadata<'_>, row: EntityRow) -> Result<Self::SnapshotObject, Error> {
+        TypedObject::read(FieldReader::held(entity, row))
     }
 
     /// A Typed read decodes every entity it reaches with the struct its
@@ -197,6 +210,10 @@ impl Representation for Wire {
 
     fn decode(row: FetchedRow<'_>) -> Result<EntityRow, Error> {
         row.entity_row()
+    }
+
+    fn held(_: EntityMetadata<'_>, row: EntityRow) -> Result<EntityRow, Error> {
+        Ok(row)
     }
 
     fn arena(
@@ -753,10 +770,19 @@ impl<R: Representation> Node<R> {
         object: R::SnapshotObject,
         origin: Origin,
     ) -> Self {
-        let arenas = Box::new([AnyObjectArena::of::<R>(entity, vec![object])]);
-        let position_entries = Box::new([TreePositionEntries::flat(1)]);
+        Self::holding(
+            publisher,
+            AnyObjectArena::of::<R>(entity, vec![object]),
+            origin,
+        )
+    }
+
+    /// The node of the one object `arena` holds.
+    fn holding(publisher: Publisher<'_>, arena: AnyObjectArena, origin: Origin) -> Self {
         let model = publisher.selection.model();
-        let includes = Arc::new(IncludeTree::flat(model.entity_by_id(entity)));
+        let includes = Arc::new(IncludeTree::flat(model.entity_by_id(arena.entity)));
+        let arenas = Box::new([arena]);
+        let position_entries = Box::new([TreePositionEntries::flat(1)]);
         let snapshot = SnapshotGraph::new(publisher, includes, (arenas, position_entries), origin);
         Self {
             snapshot: Arc::new(snapshot),
@@ -814,10 +840,26 @@ impl<R: Representation> Node<R> {
             .pin(self.tree_position, source.intervals())
     }
 
-    /// An edit of the node's object: what `assign` assigns to a draft,
-    /// which amending writes. The object itself is never changed.
-    pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edit<R> {
-        Edit::new(WriteLicense::SourceBacked(self.clone()), assign)
+    /// A node of its own holding the node's object with what `draft`
+    /// assigns, of the same concrete entity.
+    pub(crate) fn derived(&self, draft: R::Draft) -> Result<Self, Error> {
+        let entity = self.entity();
+        let row = R::assignments(draft, entity).derived(entity, self.wire_row())?;
+        let location = self.snapshot.location(self.tree_position, self.entry);
+        let arena = self.snapshot.arena(location).objects.holding(entity, row)?;
+        let publisher = Publisher {
+            root: self.root(),
+            selection: &self.snapshot.selection,
+        };
+        Ok(Self::holding(publisher, arena, self.origin()))
+    }
+
+    /// The value an edit of the node's object derives, holding what
+    /// `assign` assigns to a draft, which amending writes. The object
+    /// itself is never changed.
+    #[must_use]
+    pub fn edit(&self, assign: impl FnOnce(&mut R::Draft)) -> Edited<R> {
+        Edited::new(self.clone(), R::Draft::default(), assign)
     }
 
     /// The object's canonical Wire value, with each relationship its read
@@ -825,6 +867,12 @@ impl<R: Representation> Node<R> {
     #[must_use]
     pub fn to_wire(&self) -> WireObject {
         self.snapshot.wire(self.tree_position, self.entry)
+    }
+
+    /// The object's canonical Wire value alone, with no relationship.
+    pub(crate) fn object_to_wire(&self) -> WireObject {
+        let location = self.snapshot.location(self.tree_position, self.entry);
+        self.snapshot.object_wire(location)
     }
 
     /// What the to-one relationship `relationship` of `node` reaches, a

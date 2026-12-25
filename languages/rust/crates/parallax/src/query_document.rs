@@ -1,4 +1,4 @@
-//! The query document reader: a canonical Object Query, as a serving request
+//! The query document reader, beside its writer: a canonical Object Query, as a serving request
 //! or a compatibility case carries it, read into a [`WireQuery`].
 //!
 //! A document that is no well-formed Object Query fails as the
@@ -21,6 +21,8 @@ use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::read::WireQuery;
+
+mod write;
 
 impl<'de> Deserialize<'de> for WireQuery {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -298,8 +300,8 @@ impl<'de> Deserialize<'de> for Key {
         } = Spelled::deserialize(deserializer)?;
         Ok(Self(SortKey {
             attribute: attr,
-            direction: direction.unwrap_or(SortDirection::Ascending),
-            nulls: nulls.unwrap_or(NullPlacement::NullsLast),
+            direction,
+            nulls,
         }))
     }
 }

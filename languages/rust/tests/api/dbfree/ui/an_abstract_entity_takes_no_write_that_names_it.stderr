@@ -52,8 +52,8 @@ help: the trait `ConcreteEntity` is not implemented for `Payment`
  7 | pub struct Payment {
    | ^^^^^^^^^^^^^^^^^^
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
-   = note: required for `Replacement<Payment>` to implement `From<Edit<Payment>>`
-   = note: required for `Edit<Payment>` to implement `Into<Replacement<Payment>>`
+   = note: required for `Replacement<Payment>` to implement `From<Edited<Payment>>`
+   = note: required for `Edited<Payment>` to implement `Into<Replacement<Payment>>`
 note: required by a bound in `parallax::write::<impl TxnContext>::replace`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |
@@ -78,8 +78,8 @@ help: the trait `ConcreteEntity` is not implemented for `OnlinePayment`
 15 | pub struct OnlinePayment {
    | ^^^^^^^^^^^^^^^^^^^^^^^^
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
-   = note: required for `Replacement<OnlinePayment>` to implement `From<Edit<OnlinePayment>>`
-   = note: required for `Edit<OnlinePayment>` to implement `Into<Replacement<OnlinePayment>>`
+   = note: required for `Replacement<OnlinePayment>` to implement `From<Edited<OnlinePayment>>`
+   = note: required for `Edited<OnlinePayment>` to implement `Into<Replacement<OnlinePayment>>`
 note: required by a bound in `parallax::write::<impl TxnContext>::replace`
   --> $WORKSPACE/crates/parallax/src/write.rs
    |

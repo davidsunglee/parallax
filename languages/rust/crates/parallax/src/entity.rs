@@ -50,7 +50,7 @@ pub trait Entity: Sized + Send + Sync + 'static {
     const IDENTITY: EntityIdentity;
 
     /// The struct's editable fields, which an edit assigns.
-    type Draft: Default + Send + Sync + 'static;
+    type Draft: Clone + Default + Send + Sync + 'static;
 
     /// The fields the framework owns, whose values a snapshot stores
     /// beside the struct.
@@ -815,8 +815,8 @@ impl<E> SortKey<E> {
         Self {
             key: parallax_core::SortKey {
                 attribute,
-                direction,
-                nulls: NullPlacement::NullsLast,
+                direction: Some(direction),
+                nulls: None,
             },
             entity: PhantomData,
         }
@@ -837,7 +837,10 @@ impl<E> SortKey<E> {
 
     fn placing(self, nulls: NullPlacement) -> Self {
         Self {
-            key: parallax_core::SortKey { nulls, ..self.key },
+            key: parallax_core::SortKey {
+                nulls: Some(nulls),
+                ..self.key
+            },
             ..self
         }
     }

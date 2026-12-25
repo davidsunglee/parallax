@@ -198,13 +198,14 @@ impl From<Path> for IncludeSegment {
     }
 }
 
-/// One ordering term: the attribute it orders by, its direction, and where
-/// it sorts a null.
+/// One ordering term: the attribute it orders by, and its direction and
+/// where it sorts a null where its author stated them, each otherwise the
+/// default.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SortKey {
     pub attribute: Path,
-    pub direction: SortDirection,
-    pub nulls: NullPlacement,
+    pub direction: Option<SortDirection>,
+    pub nulls: Option<NullPlacement>,
 }
 
 /// An ordering term resolved against the entity whose rows it orders: an
@@ -240,7 +241,20 @@ impl SortKey {
         let (entity, field) = subject
             .attribute()
             .ok_or_else(|| refused("names a value object's field"))?;
-        Ok(FieldSortKey::new(entity, field, self.direction, self.nulls))
+        Ok(FieldSortKey::new(
+            entity,
+            field,
+            self.direction.unwrap_or_default(),
+            self.nulls.unwrap_or_default(),
+        ))
+    }
+
+    /// The key as the canonical document of a query at `position` spells it.
+    pub(crate) fn canonical(self, position: &PredicateScope<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            attribute: self.attribute.canonical(position)?,
+            ..self
+        })
     }
 }
 

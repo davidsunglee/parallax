@@ -402,6 +402,7 @@ mod serde_impls {
     use serde::ser;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+    use super::number::WrittenNumber;
     use super::{Literal, LiteralNumber, ScalarInput, WireFieldInput, WireInputs};
     use crate::value::Value;
 
@@ -428,6 +429,27 @@ mod serde_impls {
                 | Self::Time(_)
                 | Self::Timestamp(_)
                 | Self::Uuid(_) => serializer.serialize_str(&self.wire_text().unwrap_or_default()),
+            }
+        }
+    }
+
+    /// A value in its canonical Wire spelling, and a literal as it was read.
+    /// A number of more digits than a 64-bit integer or a binary64 spells
+    /// refuses to serialize rather than round.
+    impl Serialize for ScalarInput {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Self::Value(value) => value.serialize(serializer),
+                Self::Literal(Literal::Boolean(boolean)) => serializer.serialize_bool(*boolean),
+                Self::Literal(Literal::String(text)) => serializer.serialize_str(text),
+                Self::Literal(Literal::Number(number)) => match number.written() {
+                    Some(WrittenNumber::Signed(integer)) => serializer.serialize_i64(integer),
+                    Some(WrittenNumber::Unsigned(integer)) => serializer.serialize_u64(integer),
+                    Some(WrittenNumber::Binary64(float)) => serializer.serialize_f64(float),
+                    None => Err(ser::Error::custom(format_args!(
+                        "{number:?} holds more digits than a serialized number keeps"
+                    ))),
+                },
             }
         }
     }

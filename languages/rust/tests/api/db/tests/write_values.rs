@@ -87,9 +87,9 @@ async fn assert_untouched(database: &TestDatabase) {
 
 /// Amends with the edit `edit` builds, in a new attempt, answering what the
 /// amendment answered.
-async fn amended_in_a_new_attempt(
+async fn amended_in_a_new_attempt<E: Into<Edit<Account>>>(
     db: &ScopedDatabase,
-    edit: impl Fn() -> Edit<Account>,
+    edit: impl Fn() -> E,
 ) -> Result<(), parallax::Error> {
     db.transact(async |tx| Ok::<_, AppError>(tx.amend(edit()).await))
         .await

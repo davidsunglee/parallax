@@ -1,7 +1,9 @@
 //! The fields the framework owns, which a Typed snapshot stores beside each
 //! struct.
 
-use parallax_core::{EntityMetadata, Error, FieldPosition, TemporalIntervals, Value, Version};
+use parallax_core::{
+    EntityMetadata, EntityRow, Error, FieldPosition, TemporalIntervals, Value, Version,
+};
 
 use crate::read::{FieldWriter, ValidTimeSelected, ValidTimeUnselected};
 use crate::write::{NeedsValidFrom, Ready};
@@ -38,6 +40,18 @@ pub trait FrameworkOwned: sealed::Sealed + Send + Sync + Sized + 'static {
 
     /// `writer` holding the values beside its struct's fields.
     fn write<'m>(&self, writer: FieldWriter<'m>) -> FieldWriter<'m>;
+}
+
+/// The values the framework-owned fields of `row`, a row of `entity`, hold.
+pub(crate) fn framework_owned<F: FrameworkOwned>(
+    entity: EntityMetadata<'_>,
+    row: &EntityRow,
+) -> Result<F, Error> {
+    F::of(
+        entity,
+        |field| Ok(row.scalar(field).cloned().unwrap_or(Value::Null)),
+        row.intervals().copied(),
+    )
 }
 
 /// The intervals an object's milestone holds where its entity has a

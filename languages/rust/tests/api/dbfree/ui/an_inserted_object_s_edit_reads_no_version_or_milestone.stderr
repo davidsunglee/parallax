@@ -1,0 +1,15 @@
+error[E0599]: no method named `version` found for reference `&Inserted<Wallet>` in the current scope
+  --> ui/an_inserted_object_s_edit_reads_no_version_or_milestone.rs:21:55
+   |
+21 |     let _ = wallet.edit(|w| w.amount.set(1)).source().version();
+   |                                                       ^^^^^^^ method not found in `&Inserted<Wallet>`
+   |
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following trait defines an item `version`, perhaps you need to implement it:
+           candidate #1: `parallax::__private::Versioned`
+
+error[E0599]: no method named `tx_start` found for reference `&Inserted<Balance>` in the current scope
+  --> ui/an_inserted_object_s_edit_reads_no_version_or_milestone.rs:22:56
+   |
+22 |     let _ = balance.edit(|b| b.amount.set(1)).source().tx_start();
+   |                                                        ^^^^^^^^ method not found in `&Inserted<Balance>`

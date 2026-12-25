@@ -16,8 +16,8 @@ fn a_null_placement_orders_a_nullable_field_alone_and_the_cap_binds_last() {
     let model = model();
     let key = |field, direction, nulls| SortKey {
         attribute: Path::field(field),
-        direction,
-        nulls,
+        direction: Some(direction),
+        nulls: Some(nulls),
     };
     let ordered = |keys: Vec<SortKey>, limit| {
         planned(
@@ -101,8 +101,8 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
     };
     let note = SortKey {
         attribute: Path::field("note"),
-        direction: SortDirection::Descending,
-        nulls: NullPlacement::NullsFirst,
+        direction: Some(SortDirection::Descending),
+        nulls: Some(NullPlacement::NullsFirst),
     };
     let by_note = paged(vec![note.clone()], None, (2, 4));
     assert_eq!(
@@ -118,8 +118,8 @@ fn a_page_orders_by_its_continuation_order_and_binds_its_window_after_its_operan
     let by_key = paged(
         vec![SortKey {
             attribute: Path::field("id"),
-            direction: SortDirection::Descending,
-            nulls: NullPlacement::NullsLast,
+            direction: Some(SortDirection::Descending),
+            nulls: Some(NullPlacement::NullsLast),
         }],
         Some(5),
         (2, 4),

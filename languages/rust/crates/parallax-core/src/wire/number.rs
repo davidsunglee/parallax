@@ -53,6 +53,36 @@ impl LiteralNumber {
     }
 }
 
+/// A number as every serde format writes one.
+#[cfg(feature = "serde")]
+pub(super) enum WrittenNumber {
+    Signed(i64),
+    Unsigned(u64),
+    Binary64(f64),
+}
+
+#[cfg(feature = "serde")]
+impl LiteralNumber {
+    /// The number as every format writes it; none for digits that no 64-bit
+    /// integer holds and no binary64 spells.
+    pub(super) fn written(&self) -> Option<WrittenNumber> {
+        match &self.0 {
+            Carrier::Integer(integer) => Some(WrittenNumber::Signed(*integer)),
+            Carrier::Binary64(float) => Some(WrittenNumber::Binary64(*float)),
+            Carrier::Digits(digits) => digits
+                .parse()
+                .map(WrittenNumber::Signed)
+                .or_else(|_| digits.parse().map(WrittenNumber::Unsigned))
+                .ok()
+                .or_else(|| {
+                    let float = digits.parse::<f64>().ok()?;
+                    (float.is_finite() && same_number(&float.to_string(), digits))
+                        .then_some(WrittenNumber::Binary64(float))
+                }),
+        }
+    }
+}
+
 impl LiteralNumber {
     /// The integer of type `T` the number is exactly. A binary64 of 2^53 or
     /// more stands for several integers, so it is out of space when it is

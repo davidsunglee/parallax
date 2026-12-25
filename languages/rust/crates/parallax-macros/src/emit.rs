@@ -232,7 +232,7 @@ fn draft(entity: &EntityInput, draft_ident: &Ident) -> Draft {
     Draft {
         items: quote! {
             #[doc = #doc]
-            #[derive(::core::default::Default)]
+            #[derive(::core::clone::Clone, ::core::default::Default)]
             #vis struct #draft_ident {
                 #(#fields)*
             }
