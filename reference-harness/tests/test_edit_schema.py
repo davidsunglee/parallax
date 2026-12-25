@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from jsonschema import Draft202012Validator
 
 from reference_harness.case import load_model
+from reference_harness.inheritance import Family
 from reference_harness.schema_validate import _validate_edit_case
 from reference_harness.schemas import build_registry, load_schemas
 
@@ -87,8 +89,27 @@ def test_model_aware_validation_rejects_an_unassignable_edit_member() -> None:
     edit["set"] = {"missing": 1}
     errors: list[str] = []
 
-    _validate_edit_case(edit, model.entity_defs, "probe", errors)
+    _validate_edit_case(edit, model.entity_defs, Family(model.entity_defs), "probe", errors)
 
     assert errors == [
         "probe: `edit` set Note.tag.missing: names no assignable attribute or value object"
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "problem"),
+    [
+        ("parallax.compatibility.Note.id", "names a scalar field, not a Value Object occurrence"),
+        ("parallax.compatibility.Note", "names an Entity and no member of it"),
+    ],
+)
+def test_an_edit_path_names_a_value_object_occurrence(path: str, problem: str) -> None:
+    model = load_model(_COMPATIBILITY_ROOT, "models/note.yaml")
+    edit = _valid_edit_case()["when"]["edit"]
+    edit["source"]["path"] = path
+    errors: list[str] = []
+
+    _validate_edit_case(edit, model.entity_defs, Family(model.entity_defs), "probe", errors)
+
+    assert len(errors) == 1
+    assert problem in errors[0]

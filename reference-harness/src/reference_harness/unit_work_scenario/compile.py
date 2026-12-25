@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import chain
@@ -13,6 +12,7 @@ from ..case import (
     Entity,
     entry_pairs,
     entry_statements,
+    named_submission,
     names_earlier_step,
     states_revision,
 )
@@ -20,7 +20,7 @@ from ..case_assertions import CaseFailure, write_value_equal
 from ..database_binding import PhysicalTable
 from ..inheritance import Family
 from ..temporality import temporal_axes
-from ..write_plan import assigns_nothing, version_column, window_instant
+from ..write_plan import OPENING_MUTATIONS, assigns_nothing, version_column, window_instant
 
 # A mutate publishes rows conditionally, only when it declares expectRows.
 _ALWAYS_ROW_PUBLISHING_ACTIONS = frozenset({"access"})
@@ -131,7 +131,7 @@ class Submission:
 
     @property
     def inserts(self) -> bool:
-        return self.kind == "keyed" and self.mutation in _INSERT_MUTATIONS
+        return self.kind == "keyed" and self.mutation in OPENING_MUTATIONS
 
     @property
     def flushes(self) -> bool:
@@ -339,7 +339,7 @@ def compile_scenario(case: Case) -> CompiledScenario:
         if isinstance(step, _GroupedWrite)
         for submission in step.submissions
     ]
-    _assert_submission_sources(case, steps, submissions)
+    _assert_submission_sources(case, submissions)
     if not state_graded:
         _assert_golden_submissions(case, steps, submissions)
     units = _unit_fates(case, steps, state_graded=state_graded)
@@ -444,10 +444,6 @@ def _settled_on(case: Case, index: int, entry: Mapping[str, Any]) -> _SettledOn 
     )
 
 
-_INSERT_MUTATIONS = frozenset({"insert", "insertUntil"})
-_POINTER = re.compile(r"^/scenario/(\d+)/write/(\d+)$")
-
-
 def _submissions(
     case: Case, index: int, entries: tuple[dict[str, Any], ...]
 ) -> tuple[Submission, ...]:
@@ -502,9 +498,7 @@ def _writes_nothing(case: Case, entry: Mapping[str, Any]) -> bool:
     )
 
 
-def _assert_submission_sources(
-    case: Case, steps: tuple[_CompiledStep, ...], submissions: list[Submission]
-) -> None:
+def _assert_submission_sources(case: Case, submissions: list[Submission]) -> None:
     """Refuse a submission ``on`` naming anything a value could not come from.
 
     An index names an earlier find, which :func:`_settled_on` bounds and
@@ -513,8 +507,6 @@ def _assert_submission_sources(
     answered, so it must address an insert submission of that group that the
     verb accepted: a refused insert answered no value to write through.
     """
-    by_pointer = {submission.pointer: submission for submission in submissions}
-    group_of = {step.index: step.group for step in steps}
     for submission in submissions:
         source = submission.entry.get("on")
         if source is None:
@@ -527,23 +519,13 @@ def _assert_submission_sources(
             )
         if not isinstance(source, str):
             continue
-        match = _POINTER.match(source)
-        named = by_pointer.get(source) if match else None
-        earlier = named is not None and (named.step, named.position) < (
-            submission.step,
-            submission.position,
-        )
-        if (
-            named is None
-            or not earlier
-            or group_of[named.step] != group_of[submission.step]
-            or not named.inserts
-        ):
+        named = named_submission(case.scenario, submission.step, submission.position, source)
+        if named is None or named["mutation"] not in OPENING_MUTATIONS:
             raise CaseFailure(
                 f"{where} writes through {source!r}, which is not an earlier insert submission "
                 f"of its own `uow` group — a pointer names the value an insert answered."
             )
-        if named.refusal is not None:
+        if "expectError" in named:
             raise CaseFailure(
                 f"{where} writes through {source!r}, a submission its verb refuses, which "
                 f"answered no value to write through."

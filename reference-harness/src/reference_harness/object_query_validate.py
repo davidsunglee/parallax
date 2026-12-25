@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from typing import Any
 
 from .case import Entity
 from .inheritance import (
     Family,
-    resolve_hop_effective_set,
+    reference_entity,
+    resolve_clamped_narrow,
     resolve_query_result,
     resolve_root_source_set,
 )
-from .predicate_paths import EntityScope, check_position, reference_entity
+from .predicate_paths import (
+    EntityScope,
+    RelationshipTerminal,
+    ValueObjectTerminal,
+    related_scope,
+    resolve_member,
+)
 from .predicate_validate import validate_predicate
 from .value_object_resolve import (
     DEEP_FETCH_VALUE_OBJECT_SEGMENT,
     FIND_ROOT_VALUE_OBJECT,
+    PATH_TARGET_KIND_MISMATCH,
     SCALAR_COLLECTION_UNQUANTIFIED,
     SORT_KEY_DUPLICATE_ATTRIBUTE,
     RejectionError,
@@ -30,19 +40,36 @@ def validate_query_positions(family: Family, query: dict[str, Any]) -> None:
     result = resolve_query_result(family, query)
     scope = EntityScope(key, tuple(result), bound=False)
     for sort in query.get("orderBy", []):
-        attr = sort["attr"]
-        owner = reference_entity(family, attr.rpartition(".")[0], attr)
-        check_position(family, key, scope.position, owner, attr)
+        resolve_member(family, scope, sort["attr"])
     for path in query.get("includes", []):
-        source = resolve_root_source_set(family, result, path)
-        for index, segment in enumerate(path["segments"]):
-            rel = segment["rel"]
-            owner = reference_entity(family, rel.rpartition(".")[0], rel)
-            if index == 0 and source is not None:
-                check_position(family, key, source, owner, rel)
-            if "narrowTo" in segment:
-                resolve_hop_effective_set(family, rel, segment["narrowTo"])
+        for _hop in include_hops(family, key, result, path):
+            pass
     validate_predicate(family, scope, query.get("predicate"))
+
+
+def include_hops(
+    family: Family, key: str, result: list[str], path: dict[str, Any]
+) -> Iterator[tuple[RelationshipTerminal, Sequence[str]]]:
+    """The relationship each segment of an Include *path* follows and the concretes it
+    leaves, from the *result* of a query of *key*, or the rule the path violates."""
+    source = resolve_root_source_set(family, result, path) or ()
+    scope = EntityScope(key, source, bound=False)
+    for segment in path["segments"]:
+        terminal = resolve_member(family, scope, segment["rel"])
+        if not isinstance(terminal, RelationshipTerminal):
+            raise RejectionError(
+                DEEP_FETCH_VALUE_OBJECT_SEGMENT
+                if isinstance(terminal, ValueObjectTerminal)
+                else PATH_TARGET_KIND_MISMATCH,
+                f"include segment {segment['rel']!r} names {terminal.kind}, not a relationship",
+            )
+        scope = replace(related_scope(family, terminal), bound=False)
+        if "narrowTo" in segment:
+            narrowed = resolve_clamped_narrow(
+                family, list(scope.position), segment["narrowTo"], scope.outside_rule
+            )
+            scope = replace(scope, position=tuple(narrowed))
+        yield terminal, scope.position
 
 
 def validate_object_query(entity_defs: list[dict[str, Any]], entity: Entity, query: Any) -> None:

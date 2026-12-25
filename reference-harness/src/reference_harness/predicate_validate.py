@@ -15,6 +15,7 @@ from .predicate_paths import (
     RelationshipTerminal,
     ScalarScope,
     Scope,
+    Terminal,
     ValueObjectTerminal,
     bound_scope,
     related_scope,
@@ -33,7 +34,7 @@ from .value_object_resolve import (
     is_string_member,
 )
 
-__all__ = ["SCALAR_OPERATION_TAGS", "narrowed_scope", "validate_predicate"]
+__all__ = ["SCALAR_OPERATION_TAGS", "narrowed_scope", "narrowed_target", "validate_predicate"]
 
 _COMPARISON_TAGS = frozenset(
     {"eq", "notEq", "greaterThan", "greaterThanEquals", "lessThan", "lessThanEquals"}
@@ -169,22 +170,29 @@ def _narrow(family: Family, scope: Scope, body: dict[str, Any]) -> None:
 def narrowed_scope(family: Family, scope: Scope, body: dict[str, Any]) -> EntityScope:
     """The scope a ``narrow`` node's operand is read in, or the rule the node violates."""
     path = body.get("path")
-    to = body.get("to", []) or []
-    if path is None:
-        if not isinstance(scope, EntityScope):
-            raise RejectionError(
-                PREDICATE_SUBJECT_OUTSIDE_SCOPE,
-                "narrow addresses an Entity position, not a bound element",
-            )
-        narrowed = resolve_clamped_narrow(family, list(scope.position), to, scope.outside_rule)
-        return EntityScope(scope.key, tuple(narrowed), scope.bound, scope.outside_rule)
-    terminal = resolve_path(family, scope, path)
+    if path is not None:
+        return narrowed_target(family, resolve_path(family, scope, path), body)
+    if not isinstance(scope, EntityScope):
+        raise RejectionError(
+            PREDICATE_SUBJECT_OUTSIDE_SCOPE,
+            "narrow addresses an Entity position, not a bound element",
+        )
+    return _narrowed(family, scope, body)
+
+
+def narrowed_target(family: Family, terminal: Terminal, body: dict[str, Any]) -> EntityScope:
+    """The scope a ``narrow`` of the ``terminal`` its path ends on is read in, or the
+    rule the node violates."""
     if not isinstance(terminal, RelationshipTerminal) or terminal.many:
         raise RejectionError(
             PATH_TARGET_KIND_MISMATCH,
-            f"{path!r} names {terminal.kind}; a path-targeted narrow reaches a single "
+            f"{body['path']!r} names {terminal.kind}; a path-targeted narrow reaches a single "
             "related Entity",
         )
-    related = related_scope(family, terminal)
-    narrowed = resolve_clamped_narrow(family, list(related.position), to, related.outside_rule)
-    return replace(related, position=tuple(narrowed))
+    return _narrowed(family, related_scope(family, terminal), body)
+
+
+def _narrowed(family: Family, scope: EntityScope, body: dict[str, Any]) -> EntityScope:
+    to = body.get("to", []) or []
+    narrowed = resolve_clamped_narrow(family, list(scope.position), to, scope.outside_rule)
+    return replace(scope, position=tuple(narrowed))

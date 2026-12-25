@@ -14,6 +14,7 @@ from reference_harness.representation_features import CaseFeatures, UnresolvedFe
 _CORE = Path(__file__).resolve().parents[3] / "core"
 _COMPATIBILITY = _CORE / "compatibility"
 _NAMESPACE = "parallax.compatibility"
+_TRUE: dict[str, Any] = {"true": {}}
 
 
 def _features(case: dict[str, Any]) -> frozenset[str]:
@@ -94,15 +95,14 @@ def _schema(schema: str) -> dict[str, Any]:
             {
                 "predicate.or",
                 "predicate.greaterThan.numeric",
-                "predicate.startsWith.string",
-                "predicate.caseInsensitive",
+                "predicate.startsWith.string.caseInsensitive",
             },
             id="operator-by-type",
         ),
         pytest.param(
             "orders",
             _query("Order", {"any": {"path": _named("Order.items")}}),
-            {"predicate.any.to-many-relationship", "predicate.any.bare"},
+            {"predicate.any.to-many-relationship.bare"},
             id="bare-relationship-quantifier",
         ),
         pytest.param(
@@ -116,7 +116,7 @@ def _schema(schema: str) -> dict[str, Any]:
                     }
                 },
             ),
-            {"predicate.exists.to-one-relationship", "predicate.eq.string"},
+            {"predicate.exists.to-one-relationship.where", "predicate.eq.string"},
             id="inherited-reverse-relationship",
         ),
         pytest.param(
@@ -147,7 +147,7 @@ def _schema(schema: str) -> dict[str, Any]:
                 "predicate.and",
                 "predicate.through.value-object",
                 "predicate.eq.int64",
-                "predicate.all.value-object[]",
+                "predicate.all.value-object[].where",
                 "predicate.isNull.int64",
             },
             id="value-object-members",
@@ -195,7 +195,7 @@ def test_a_scalar_quantifier_carries_its_collection_and_its_element() -> None:
     }
 
     assert _within(_read("predicate-collections", _query("Basket", predicate)), "predicate.") == {
-        "predicate.any.string[]",
+        "predicate.any.string[].where",
         "predicate.element",
         "predicate.like.string",
     }
@@ -364,6 +364,24 @@ def test_an_insert_carries_every_member_it_states() -> None:
     }
 
 
+def test_a_target_write_is_a_call_of_its_own() -> None:
+    keyed = {
+        "mutation": "amend",
+        "entity": _named("Account"),
+        "rows": [{"id": 1, "balance": "2.00"}],
+    }
+    target = {**keyed, "ifVersion": 1}
+    shared = {"write.temporality.nontemporal", "write.entity.standalone"}
+
+    assert _writes("account", keyed) == shared | {"write.amend", "write.amend.numeric"}
+    assert _writes("account", target) == shared | {
+        "write.target.amend",
+        "write.target.amend.numeric",
+        "write.target.ifVersion",
+        "write.target.key.int64",
+    }
+
+
 def test_a_generated_key_is_carried_whether_or_not_it_is_stated() -> None:
     insert = {"mutation": "insert", "entity": _named("Pass"), "rows": [{"holder": "Ada"}]}
     features = _writes("pk-key-sequence", insert)
@@ -413,6 +431,34 @@ def test_a_predicate_selected_write_carries_its_predicate_and_assignments() -> N
         "write.where.amend.numeric",
         "predicate.eq.string",
     }
+
+
+def test_a_predicate_replacement_carries_the_key_its_row_states() -> None:
+    write = {
+        "mutation": "replace",
+        "target": {"entity": _named("Account"), "predicate": {"true": {}}},
+        "row": {"id": 9, "owner": "Ada"},
+    }
+
+    assert _within(_scenario("account", {"write": write}), "write.") == {
+        "write.where.replace",
+        "write.where.replace.int64",
+        "write.where.replace.string",
+    }
+
+
+@pytest.mark.parametrize(
+    "attribute", [_named("Missing.balance"), _named("Order.price"), "balance", _named("Account")]
+)
+def test_an_assignment_names_a_member_of_the_predicate_target(attribute: str) -> None:
+    write = {
+        "mutation": "amend",
+        "target": {"entity": _named("Account"), "predicate": {"true": {}}},
+        "assignments": [{"attr": attribute, "value": "2.00"}],
+    }
+
+    with pytest.raises(UnresolvedFeatureError, match=attribute):
+        _scenario("account", {"write": write})
 
 
 def test_every_mutation_of_the_schema_is_read_as_its_own_verb() -> None:
@@ -468,6 +514,58 @@ def test_a_keyed_action_carries_its_verb() -> None:
     }
 
 
+_FIND = {"uow": "g", "objectQuery": _query("Account")}
+
+
+def _submission(**entry: Any) -> dict[str, Any]:
+    return {"mutation": "amend", "entity": _named("Account"), "row": {"id": 1}, **entry}
+
+
+def test_a_submission_carries_the_source_it_names() -> None:
+    inserted = _submission(mutation="insert")
+    steps = [
+        _FIND,
+        {"uow": "g", "write": [inserted, _submission(on="/scenario/1/write/0")]},
+        {"uow": "g", "write": [_submission(on=0)]},
+    ]
+
+    assert _within(_scenario("account", *steps), "write.source.") == {
+        "write.source.read",
+        "write.source.insertion",
+    }
+
+
+@pytest.mark.parametrize(
+    ("source", "inserted"),
+    [
+        pytest.param(9, {}, id="a-step-past-the-last"),
+        pytest.param(1, {}, id="a-step-that-is-no-find"),
+        pytest.param("/scenario/9/write/0", {}, id="a-submission-past-the-last"),
+        pytest.param("/scenario/1/write/1", {}, id="itself"),
+        pytest.param("/scenario/1/write/0", {"mutation": "amend"}, id="no-insert"),
+        pytest.param(
+            "/scenario/1/write/0", {"expectError": "write-evidence-already-claimed"}, id="refused"
+        ),
+    ],
+)
+def test_a_submission_source_that_answered_no_value_is_a_failure(
+    source: int | str, inserted: dict[str, Any]
+) -> None:
+    insert = _submission(**{"mutation": "insert", **inserted})
+    write = {"uow": "g", "write": [insert, _submission(on=source)]}
+
+    with pytest.raises(UnresolvedFeatureError, match=r"write\[1\]"):
+        _scenario("account", _FIND, write)
+
+
+@pytest.mark.parametrize("action", [{"action": "mutate"}, {"action": "access", "path": "pets"}])
+def test_an_action_names_an_earlier_step(action: dict[str, Any]) -> None:
+    find = {"objectQuery": _query("Person")}
+
+    with pytest.raises(UnresolvedFeatureError, match="step 1"):
+        _scenario("animal", {**action, "on": 1}, find)
+
+
 def _edit(**edit: Any) -> frozenset[str]:
     return _features({"shape": "edit", "model": "models/note.yaml", "when": {"edit": edit}})
 
@@ -489,6 +587,12 @@ def test_an_edit_carries_its_source_position_and_assignments() -> None:
     }
     assert "query.target.standalone" in nested
     assert "edit.member.string" in _edit(source=constructed, set={"tag": {"label": "b"}})
+
+
+@pytest.mark.parametrize("path", [_named("Note.id"), _named("Note"), _named("Order.items")])
+def test_an_edit_path_that_names_no_value_object_is_a_failure(path: str) -> None:
+    with pytest.raises(UnresolvedFeatureError, match=path):
+        _edit(source={"origin": "read", "objectQuery": _query("Note"), "path": path})
 
 
 # --- what carries nothing, and what cannot be read --------------------------
@@ -541,6 +645,17 @@ def test_every_action_member_of_the_case_schema_is_read_or_known_to_carry_nothin
         (_query("Order", {"resembles": {"path": _named("Order.sku")}}), "resembles"),
         (_query("Order", orderBy=[{"attr": _named("Order.missing")}]), "missing"),
         (_query("Order", includes=[{"segments": [{"rel": _named("Order.missing")}]}]), "missing"),
+        (_query("Order", orderBy=[{"attr": _named("OrderItem.quantity")}]), "OrderItem.quantity"),
+        (
+            _query(
+                "Order",
+                includes=[
+                    {"segments": [{"rel": _named("Order.items")}, {"rel": _named("Order.tags")}]}
+                ],
+            ),
+            "Order.tags",
+        ),
+        (_query("Order", temporal={"transaction-time": {"asOf": "latest"}}), "undeclared"),
     ],
 )
 def test_a_reference_that_does_not_resolve_is_a_failure(
@@ -550,12 +665,64 @@ def test_a_reference_that_does_not_resolve_is_a_failure(
         _read("orders", query)
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        _query("Animal", narrowTo=[_named("Dog"), _named("Typo")]),
+        _query(
+            "Animal",
+            includes=[
+                {
+                    "appliesTo": [_named("Dog"), _named("Typo")],
+                    "segments": [{"rel": _named("Animal.owner")}],
+                }
+            ],
+        ),
+        _query(
+            "Person",
+            includes=[
+                {
+                    "segments": [
+                        {"rel": _named("Person.pets"), "narrowTo": [_named("Dog"), _named("Typo")]}
+                    ]
+                }
+            ],
+        ),
+        _query("Animal", {"narrow": {"to": [_named("Dog"), _named("Typo")], "operand": _TRUE}}),
+    ],
+    ids=["result", "include-source", "include-target", "predicate"],
+)
+def test_every_alternative_of_a_subtype_selection_resolves(query: dict[str, Any]) -> None:
+    with pytest.raises(UnresolvedFeatureError, match="Typo"):
+        _read("animal", query)
+
+
+def test_an_include_is_read_where_the_segment_before_it_leaves_off() -> None:
+    def path(*narrow: str) -> dict[str, Any]:
+        pets = {"rel": _named("Person.pets"), "narrowTo": [_named(name) for name in narrow]}
+        return {"segments": [pets, {"rel": _named("Dog.owner")}]}
+
+    assert _read("animal", _query("Person", includes=[path("Dog")]))
+    with pytest.raises(UnresolvedFeatureError, match="Dog.owner"):
+        _read("animal", _query("Person", includes=[path("Dog", "Cat")]))
+
+
+@pytest.mark.parametrize("content", [None, "entity: ["], ids=["missing", "malformed"])
+def test_a_model_that_cannot_be_read_is_a_failure(content: str | None, tmp_path: Path) -> None:
+    if content is not None:
+        (tmp_path / "model.yaml").write_text(content)
+    case = {"shape": "read", "model": "model.yaml", "when": {"objectQuery": _query("Order")}}
+
+    with pytest.raises(UnresolvedFeatureError):
+        CaseFeatures(tmp_path, {"case": case}).of("case")
+
+
 def test_an_assignment_that_does_not_resolve_is_a_failure() -> None:
     with pytest.raises(UnresolvedFeatureError, match="missing"):
         _edit(source={"origin": "constructed", "value": {"id": 1}}, set={"missing": 1})
 
 
-def test_every_corpus_case_that_states_an_input_carries_a_feature() -> None:
+def test_exactly_the_corpus_cases_that_state_an_input_carry_a_feature() -> None:
     problems: list[Any] = []
     cases = {
         named.case_id: document
@@ -564,14 +731,12 @@ def test_every_corpus_case_that_states_an_input_carries_a_feature() -> None:
         )
     }
     features = CaseFeatures(_COMPATIBILITY, cases)
-    silent = {document["shape"] for case_id, document in cases.items() if not features.of(case_id)}
+    inputs = {"objectQuery", "write", "writeSequence", "scenario", "edit"}
+    misread = {
+        case_id: document["shape"]
+        for case_id, document in cases.items()
+        if bool(features.of(case_id)) != bool(inputs & document.get("when", {}).keys())
+    }
 
     assert not problems
-    assert silent == {
-        "boundary",
-        "concurrencySuccess",
-        "conflict",
-        "error",
-        "evolution",
-        "rejected",
-    }
+    assert not misread

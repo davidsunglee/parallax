@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from .formation import validate_formation
 from .formation_issues import MultipleIssues
 from .inheritance import (
     Family,
+    reference_entity,
     resolve_effective_definition,
     resolve_query_result,
 )
@@ -38,14 +40,16 @@ from .keyed_write_validate import (
     validate_keyed_write,
 )
 from .object_query_validate import validate_query_positions
+from .predicate_paths import EntityScope, ValueObjectTerminal, navigate, resolve_path
 from .predicate_write_validate import PredicateWriteValidationError, validate_predicate_write
 from .providers import DIALECT_CATALOG
+from .references import split_reference
 from .retry_policy_validate import retry_policy_problems
 from .schemas import CoreSchemaValidator, build_registry, load_schemas
 from .statements import dialect_problems
 from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
-from .value_object_resolve import RejectionError
+from .value_object_resolve import PATH_TARGET_KIND_MISMATCH, RejectionError
 from .write_validate import assignment_violation, target_write_violation, undeclared_members
 
 
@@ -374,8 +378,8 @@ def _validate_scenario_reference_sql(
         return
 
 
-def _validate_settled_write(steps: list[Any], index: int, label: str, errors: list[str]) -> None:
-    """Validate which find each submission of a scenario write settles against
+def settled_write_problems(steps: list[Any], index: int) -> Iterator[str]:
+    """What is wrong with the find each submission of a scenario write settles against
     (`m-case-format` *Settling against a grouped find*).
 
     The case schema settles the SHAPE of the reference — that a submission names
@@ -396,12 +400,12 @@ def _validate_settled_write(steps: list[Any], index: int, label: str, errors: li
         source = entry.get("on") if isinstance(entry, dict) else None
         if not isinstance(source, int) or isinstance(source, bool):
             continue  # a pointer names an insert, and the case schema owns the shape
-        where = f"{label} write[{position}]"
+        where = f"write[{position}]"
         if not isinstance(group, str):
-            errors.append(f"{where}: settles against step {source} from an ungrouped write")
+            yield f"{where}: settles against step {source} from an ungrouped write"
             continue
         if not names_earlier_step(source, index):
-            errors.append(
+            yield (
                 f"{where}: settles against step {source}, which is not a real EARLIER step "
                 f"(0 <= source < {index})"
             )
@@ -412,7 +416,7 @@ def _validate_settled_write(steps: list[Any], index: int, label: str, errors: li
             or "objectQuery" not in origin
             or origin.get("uow") != group
         ):
-            errors.append(
+            yield (
                 f"{where}: settles against step {source}, which is not a find step of its own "
                 f"`uow` group {group!r}"
             )
@@ -547,21 +551,10 @@ def _navigated_position(source: _Position, path: str, family: Family | None) -> 
     """
     if family is None:
         return None
-    position = source
-    for hop in path.split("."):
-        if not position:
-            return None
-        reached: list[str] = []
-        for concrete in position:
-            target = family.applicable_relationship_target(concrete, hop)
-            if target is None:
-                return None
-            reached.extend(
-                landing
-                for landing in family.effective_concrete_set(target)
-                if landing not in reached
-            )
-        position = tuple(reached)
+    try:
+        _followed, position = navigate(family, source, path)
+    except RejectionError:
+        return None
     return position
 
 
@@ -571,7 +564,7 @@ def _source_index(step: dict[str, Any]) -> int | None:
     return on if isinstance(on, int) and not isinstance(on, bool) else None
 
 
-def step_position(
+def _step_position(
     steps: list[Any], index: int, family: Family | None, visited: frozenset[int] = frozenset()
 ) -> _Position | None:
     """Where the result of the scenario step at *index* stands, or ``None``.
@@ -603,7 +596,7 @@ def step_position(
     source_index = _source_index(step)
     if source_index is None:
         return None
-    source = step_position(steps, source_index, family, visited | {index})
+    source = _step_position(steps, source_index, family, visited | {index})
     if source is None or not navigates:
         return source
     path = step.get("path")
@@ -631,7 +624,7 @@ def _validate_scenario_edit(
 
     The Entity is the one the edited node IS, which an executor resolves from the
     node's own materialized variant and this check cannot see. What it has instead
-    is the position that node stands at (:func:`step_position`) — the position the
+    is the position that node stands at (:func:`_step_position`) — the position the
     step's own ``on`` chain reaches, which is a relationship's target where the
     chain runs through a `access` and the find's own result otherwise. The
     set must be one EVERY concrete of that position admits, WHOLE. That is what
@@ -656,7 +649,7 @@ def _validate_scenario_edit(
     assignments = step.get("set") if isinstance(step, dict) else None
     if not isinstance(assignments, dict) or not assignments:
         return
-    position = step_position(steps, index, family)
+    position = _step_position(steps, index, family)
     if position is None:
         return
     entities: list[Entity] = []
@@ -674,6 +667,7 @@ def _validate_scenario_edit(
 def _validate_edit_case(
     edit: Any,
     entity_defs: list[dict[str, Any]],
+    family: Family,
     label: str,
     errors: list[str],
 ) -> None:
@@ -693,10 +687,18 @@ def _validate_edit_case(
         return
     path = source.get("path")
     if isinstance(path, str):
-        target = _edit_path_target(target, path)
-        if target is None:
-            errors.append(f"{label}: edit source path {path!r} names no Value Object occurrence")
+        try:
+            occurrence = edit_occurrence(family, root_name, path)
+        except RejectionError as exc:
+            errors.append(f"{label}: edit source {exc}")
             return
+        target = Entity(
+            definition={
+                "name": ".".join((target.name, *split_reference(path)[1])),
+                "attributes": occurrence.get("attributes", []),
+                "valueObjects": occurrence.get("valueObjects", []),
+            }
+        )
     assignments = edit.get("set")
     if not isinstance(assignments, dict) or not assignments:
         return
@@ -722,37 +724,21 @@ def edit_root_name(source: dict[str, Any], entity_defs: list[dict[str, Any]]) ->
     return None
 
 
-def _edit_path_target(root: Entity, path: str) -> Entity | None:
-    prefixes = (root.canonical_name, root.name)
-    remainder = next(
-        (path[len(prefix) + 1 :] for prefix in prefixes if path.startswith(f"{prefix}.")),
-        None,
+def edit_occurrence(family: Family, root: str, path: str) -> dict[str, Any]:
+    """The Value Object occurrence an edit source's *path* targets under its *root*
+    Entity, or the rule its resolution violates."""
+    scope = EntityScope(
+        reference_entity(family, root, root),
+        tuple(family.effective_concrete_set(root)),
+        bound=False,
     )
-    if remainder is None:
-        return None
-    current = root.runtime_facts
-    display = root.name
-    for name in remainder.split("."):
-        occurrences = current.get("valueObjects", [])
-        occurrence = next(
-            (
-                candidate
-                for candidate in occurrences
-                if isinstance(candidate, dict) and candidate.get("name") == name
-            ),
-            None,
+    terminal = resolve_path(family, scope, path)
+    if not isinstance(terminal, ValueObjectTerminal):
+        raise RejectionError(
+            PATH_TARGET_KIND_MISMATCH,
+            f"path {path!r} names {terminal.kind}, not a Value Object occurrence",
         )
-        if occurrence is None:
-            return None
-        display = f"{display}.{name}"
-        current = occurrence
-    return Entity(
-        definition={
-            "name": display,
-            "attributes": current.get("attributes", []),
-            "valueObjects": current.get("valueObjects", []),
-        }
-    )
+    return terminal.value_object
 
 
 def _first_violation(entity: Entity, assignments: dict[str, Any]) -> str | None:
@@ -1079,7 +1065,8 @@ def _validate_case_edit(edit: dict[str, Any], scope: _CaseScope, errors: list[st
     query = source.get("objectQuery") if isinstance(source, dict) else None
     if isinstance(query, dict):
         scope.check_object_query(query, f"{scope.label} edit.source.objectQuery", errors)
-    _validate_edit_case(edit, scope.entities, scope.label, errors)
+    if scope.family is not None:
+        _validate_edit_case(edit, scope.entities, scope.family, scope.label, errors)
 
 
 def _validate_scenario_step(
@@ -1101,7 +1088,9 @@ def _validate_scenario_step(
             encodings_label=f"{step_label}.equivalentEncodings",
         )
     if isinstance(step.get("write"), list):
-        _validate_settled_write(scenario, index, step_label, errors)
+        errors.extend(
+            f"{step_label} {problem}" for problem in settled_write_problems(scenario, index)
+        )
     if isinstance(step.get("write"), dict):
         _validate_predicate_write(
             step["write"],

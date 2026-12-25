@@ -553,6 +553,11 @@ def test_a_binding_that_does_not_exist_is_a_usage_error(
     assert "no language target: absent" in capsys.readouterr().err
 
 
+def test_help_is_no_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["--help"]) == 0
+    assert "usage:" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("arguments", [0, 2])
 def test_a_wrong_argument_count_is_a_usage_error(
     arguments: int, repository: Repository, capsys: pytest.CaptureFixture[str]

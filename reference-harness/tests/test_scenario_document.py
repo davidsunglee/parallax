@@ -28,7 +28,7 @@ import yaml
 from reference_harness.schema_validate import (
     _validate_identity_anchor,
     _validate_scenario_reference_sql,
-    _validate_settled_write,
+    settled_write_problems,
     validate_tree,
 )
 from reference_harness.schemas import load_schemas
@@ -47,9 +47,7 @@ _WRITE = {"uow": "g", "write": [{"mutation": "amend", "entity": "Position", "row
 def _settled(step: dict[str, Any], before: list[dict[str, Any]]) -> list[str]:
     """The problems reported for *step*, authored after the steps *before* it."""
     steps = [*before, step]
-    errors: list[str] = []
-    _validate_settled_write(steps, len(steps) - 1, "probe", errors)
-    return errors
+    return list(settled_write_problems(steps, len(steps) - 1))
 
 
 def _reference_sql(step: dict[str, Any]) -> list[str]:
@@ -77,7 +75,7 @@ def _settling(on: object, *, grouped: bool = True) -> dict[str, Any]:
 def test_a_settling_write_names_an_earlier_step() -> None:
     assert not _settled(_settling(0), [_FIND])
     assert _settled(_settling(1), [_FIND]) == [
-        "probe write[0]: settles against step 1, which is not a real EARLIER step (0 <= source < 1)"
+        "write[0]: settles against step 1, which is not a real EARLIER step (0 <= source < 1)"
     ]
     assert _settled(_settling(-1), [_FIND])
 
@@ -87,14 +85,13 @@ def test_a_settling_write_names_a_find_of_its_own_group() -> None:
     # find of another group, a step that observed nothing, and a find reached
     # from an ungrouped write all name evidence that never reaches the write.
     refusal = (
-        "probe write[0]: settles against step 0, which is not a find step of its own "
-        "`uow` group 'g'"
+        "write[0]: settles against step 0, which is not a find step of its own `uow` group 'g'"
     )
     assert not _settled(_settling(1), [_OTHER_FIND, _FIND])
     assert _settled(_settling(0), [_OTHER_FIND, _FIND]) == [refusal]
     assert _settled(_settling(0), [_WRITE, _FIND]) == [refusal]
     assert _settled(_settling(0, grouped=False), [_FIND]) == [
-        "probe write[0]: settles against step 0 from an ungrouped write"
+        "write[0]: settles against step 0 from an ungrouped write"
     ]
 
 

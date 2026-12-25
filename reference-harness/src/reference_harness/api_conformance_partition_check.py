@@ -253,7 +253,7 @@ def _check_bindings(root: Path, entrypoints: list[Path], *, structure_only: bool
     return status
 
 
-def _arguments(argv: list[str]) -> argparse.Namespace | None:
+def _arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m reference_harness.api_conformance_partition_check",
         description="Validate the API conformance partition each binding commits.",
@@ -265,10 +265,7 @@ def _arguments(argv: list[str]) -> argparse.Namespace | None:
         action="store_true",
         help="check where cases are placed without the runs a suite owes",
     )
-    try:
-        return parser.parse_args(argv)
-    except SystemExit:
-        return None
+    return parser.parse_args(argv)
 
 
 def _selected_entrypoints(languages: Path, binding: str | None) -> list[Path]:
@@ -282,13 +279,14 @@ def main(argv: list[str]) -> int:
     """Check the partitions of the repository that *argv* names.
 
     Exit codes: 0 — every selected binding claiming the suite places exactly its
-    claimed cases and exercises what it owes; 1 — a partition or an input it is
-    judged against is invalid; 2 — usage error, including a path or a binding that
-    does not exist.
+    claimed cases and, unless ``--structure-only`` leaves it unjudged, exercises what
+    it owes, or help was printed; 1 — a partition or an input it is judged against is
+    invalid; 2 — usage error, including a path or a binding that does not exist.
     """
-    arguments = _arguments(argv)
-    if arguments is None:
-        return 2
+    try:
+        arguments = _arguments(argv)
+    except SystemExit as exit_:
+        return 2 if exit_.code else 0
     root: Path = arguments.root
     for required in (
         root / "languages",

@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from .formation_issues import FormationIssues
 from .naming import default_column_name
 from .references import entity_identity
-from .value_object_resolve import RejectionError
+from .value_object_resolve import PATH_UNKNOWN_MEMBER, RejectionError
 
 if TYPE_CHECKING:
     from .case import Model
@@ -449,12 +449,10 @@ class Family:
         DECLARING ancestor's (`m-inheritance`), so this reads that one class's own
         declarations. Resolving a bare member name against a POSITION — where an
         inherited relationship must answer for every descendant — is
-        :func:`applicable_relationship_target` instead. Returns ``None`` when the
-        class or the declaration is absent: a caller resolving a whole ``rel``
-        reference has nowhere else to look and reads that as a non-polymorphic
-        target (:func:`resolve_hop_effective_set`, the read oracle's own hop
-        resolution), while :func:`applicable_relationship_target`
-        reads it as "not declared on THIS class" and keeps walking the ancestry.
+        :func:`~reference_harness.predicate_paths.navigate` instead. Returns ``None``
+        when the class or the declaration is absent, which a caller resolving a whole
+        ``rel`` reference reads as a non-polymorphic target
+        (:func:`resolve_hop_effective_set`, the read oracle's own hop resolution).
         """
         if not isinstance(rel_ref, str) or "." not in rel_ref:
             return None
@@ -474,25 +472,6 @@ class Family:
             if isinstance(reverse_of, str) and "." in reverse_of:
                 owner, _relationship_name = reverse_of.rsplit(".", 1)
                 return self.defs.canonical_key(owner)
-        return None
-
-    def applicable_relationship_target(self, position: str, local_name: str) -> str | None:
-        """The target the relationship *local_name* reaches FROM *position*.
-
-        The applicable-member lookup of `m-inheritance`: a relationship declared on
-        an ancestor is a member of every descendant under the ancestor's identity,
-        so a bare hop name is resolved across *position*'s whole ancestry chain
-        (nearest declaration first) rather than on its own declarations alone —
-        ``Dog`` reaches the ``Person`` that ``Animal.owner`` names, exactly as
-        ``Animal`` does. Ancestry-wide member-name uniqueness makes the chain
-        lookup unambiguous, and a standalone Entity's chain is itself, so this is
-        total over every declared entity. Returns ``None`` when no entity on the
-        chain declares *local_name*, which is a member the position does not have.
-        """
-        for ancestor in reversed(self.ancestry(position)):
-            target = self.relationship_target(f"{ancestor}.{local_name}")
-            if target is not None:
-                return target
         return None
 
     def canonical_concrete_order(self, concretes: list[str]) -> list[str]:
@@ -1242,41 +1221,38 @@ def resolve_hop_effective_set(
     return ordered, True
 
 
-def _check_reference_entity_name(family: Family, reference: Any, name: Any) -> None:
-    """Reject a reference position whose entity spelling names more than one entity.
+def reference_entity(
+    family: Family, named: str, path: str, undeclared_rule: str = PATH_UNKNOWN_MEMBER
+) -> str:
+    """The declared Entity *named* spells in the reference *path*, or a refusal by
+    *undeclared_rule* where it spells none.
 
-    A reference position spells its entity canonically (`<namespace>.<Entity>`) or
-    BARE, and the bare spelling is legal exactly where it resolves to one declared
-    entity — so a local name two namespaces of the model declare names no single
-    entity there and the reference resolves nowhere. Refusing it is a REFERENCE-site
-    rule: both entities stay declarable, and each stays reachable through the
-    canonical spelling, which names one of them.
+    A bare spelling is legal exactly where it names one declared Entity, so one two
+    namespaces share is refused here, where it is used, and never where the Entities
+    are declared.
     """
-    if not isinstance(name, str):
-        return
-    canonical = family.defs.ambiguous_spellings(name)
-    if canonical:
+    ambiguous = family.defs.ambiguous_spellings(named)
+    if ambiguous:
         raise RejectionError(
             REFERENCE_AMBIGUOUS_ENTITY_NAME,
-            f"{reference!r}: the bare entity spelling {name!r} is shared by "
-            f"{list(canonical)}, so it names no single entity in this model and the "
-            f"reference resolves nowhere",
+            f"{path!r}: the bare entity spelling {named!r} is shared by {list(ambiguous)}",
         )
+    if named not in family.defs:
+        raise RejectionError(undeclared_rule, f"{path!r} names no declared entity {named!r}")
+    return family.defs.canonical_key(named)
 
 
 def resolve_subtype_selection(family: Family, to_list: Any) -> list[str]:
     """Resolve one Subtype Selection after duplicate and overlap checks."""
     names = [name for name in to_list if isinstance(name, str)] if isinstance(to_list, list) else []
-    resolved_alternatives: list[tuple[str, str, list[str]]] = []
-    for name in names:
-        _check_reference_entity_name(family, name, name)
-        resolved_alternatives.append(
-            (
-                name,
-                family.defs.canonical_key(name),
-                family.effective_concrete_set(name) if name in family.defs else [],
-            )
+    resolved_alternatives = [
+        (
+            name,
+            reference_entity(family, name, name, NARROW_EMPTY_EFFECTIVE_SET),
+            family.effective_concrete_set(name),
         )
+        for name in names
+    ]
 
     seen: set[str] = set()
     for name, identity, _effective in resolved_alternatives:

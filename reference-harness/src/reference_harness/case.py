@@ -16,7 +16,8 @@ the single-entity cases always query).
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import cached_property
@@ -749,6 +750,26 @@ def names_earlier_step(source: int, step_index: int) -> bool:
     names leaves the refusal to them rather than restating the bound.
     """
     return 0 <= source < step_index
+
+
+_SUBMISSION_POINTER: Final = re.compile(r"^/scenario/(\d+)/write/(\d+)$")
+
+
+def named_submission(
+    steps: Sequence[Mapping[str, Any]], index: int, position: int, pointer: str
+) -> Mapping[str, Any] | None:
+    """The submission *pointer* names, where it is authored before submission
+    *position* of step *index* and in the same `uow` group."""
+    match = _SUBMISSION_POINTER.match(pointer)
+    if match is None:
+        return None
+    named, entry = int(match[1]), int(match[2])
+    if (named, entry) >= (index, position) or steps[named].get("uow") != steps[index].get("uow"):
+        return None
+    submissions = steps[named].get("write")
+    if not isinstance(submissions, list) or entry >= len(submissions):
+        return None
+    return submissions[entry]
 
 
 # The Database Root's built-in transaction option defaults (`m-case-format` *Root

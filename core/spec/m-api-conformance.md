@@ -96,12 +96,11 @@ input and the rule. An edit refused inside a scenario is a refused write.
 | Key | Carried by |
 |---|---|
 | `predicate.<constant or connective>` | each `true`, `false`, `and`, `or`, `not` and `group` |
-| `predicate.<operator>.<operand>` | each scalar operation, by the type it reads, and each quantifier or presence test, by what it ranges over |
-| `predicate.<operator>.bare` | a quantifier or presence test without `where` |
+| `predicate.<operator>.<operand>` | each scalar operation, by the type it reads; a case-insensitive match adds `.caseInsensitive` |
+| `predicate.<operator>.<operand>.<bare or where>` | each quantifier or presence test, by what it ranges over and whether it states a `where` |
 | `predicate.element` | an operation on the element a scalar-collection quantifier binds |
 | `predicate.through.<operand>` | each single object a path passes through |
 | `predicate.narrow.<position or path>` | each predicate narrowing |
-| `predicate.caseInsensitive` | a case-insensitive string match |
 | `query.target.<role>` | the target's inheritance role, or `standalone` |
 | `query.temporal.<temporality>.<dimension>.<selection>` | each selection: `asOf.latest`, `asOf.instant`, `asOfRange` or `history` |
 | `query.order.direction.<direction>`, `query.order.nulls.<placement>`, `query.order.multiple-keys` | the Sort Keys; `nulls` where authored |
@@ -112,9 +111,10 @@ input and the rule. An edit refused inside a scenario is a refused write.
 | `value.<operand>`, `value.nullable`, `value.nullable-value-object` | each member of each Entity the query or its includes can publish |
 | `value.version`, `value.temporality.<temporality>`, `value.layout.<strategy>` | the same Entities' version, temporality, and inheritance strategy or `standalone` |
 | `value.access.<operand>` | each relationship an `access` step follows |
-| `write.<verb>`, `write.<verb>.<operand>` | each keyed or target write, and each member it states |
+| `write.<verb>`, `write.<verb>.<operand>` | each keyed write, and each member it states |
+| `write.target.<verb>`, `write.target.<verb>.<operand>` | the same of a target write |
 | `write.where.<verb>`, `write.where.<verb>.<operand>` | the same of a predicate-selected write, which also carries its predicate's features |
-| `write.<verb>.null`, `write.<verb>.null-value-object` | a stated null; `write.where.<verb>` likewise |
+| `write.<verb>.null`, `write.<verb>.null-value-object` | a stated null; `write.target.<verb>` and `write.where.<verb>` likewise |
 | `write.key.<strategy>.<stated or omitted>` | an insert's primary key, by its generation strategy |
 | `write.target.<revision>`, `write.target.key.<operand>` | a target write's `ifVersion` or `ifTxStart`, and the key it names |
 | `write.source.<read or insertion>` | the source a submission's `on` names |

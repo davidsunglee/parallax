@@ -174,19 +174,20 @@ def _root_scope(case: Case, entity: Entity) -> EntityScope:
     return EntityScope(key, tuple(family.effective_concrete_set(key)), bound=False)
 
 
-def _reached(case: Case, scope: Scope, path: object) -> Terminal | None:
+def _reached(family: Family, scope: Scope, path: object) -> Terminal | None:
     if not isinstance(path, str):
         return None
     try:
-        return resolve_path(Family(case.model.entity_defs), scope, path)
+        return resolve_path(family, scope, path)
     except RejectionError:
         return None
 
 
 def _bound(case: Case, scope: Scope, path: object) -> Scope | None:
     """The scope a quantifier over ``path`` binds, or ``None`` where it does not resolve."""
-    terminal = _reached(case, scope, path)
-    return None if terminal is None else bound_scope(Family(case.model.entity_defs), terminal)
+    family = Family(case.model.entity_defs)
+    terminal = _reached(family, scope, path)
+    return None if terminal is None else bound_scope(family, terminal)
 
 
 def _narrowed(case: Case, scope: Scope, payload: Mapping[str, object]) -> Scope | None:
@@ -205,7 +206,7 @@ def _narrowed(case: Case, scope: Scope, payload: Mapping[str, object]) -> Scope 
             if isinstance(scope, EntityScope)
             else None
         )
-    terminal = _reached(case, scope, path)
+    terminal = _reached(family, scope, path)
     if not isinstance(terminal, RelationshipTerminal):
         return None
     return EntityScope(terminal.target, tuple(selection), bound=True)
@@ -219,7 +220,7 @@ def _predicate_comparison(
     where: str,
 ) -> None:
     if "path" in payload:
-        terminal = _reached(case, scope, payload.get("path"))
+        terminal = _reached(Family(case.model.entity_defs), scope, payload.get("path"))
         member = terminal.attribute if isinstance(terminal, FieldTerminal) else None
     else:
         member = scope.attribute if isinstance(scope, ScalarScope) else None

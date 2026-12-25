@@ -23,6 +23,7 @@ import pytest
 import reference_harness.case as case_module
 from reference_harness.case import discover_cases, load_case, load_model
 from reference_harness.inheritance import Family, resolve_effective_definition
+from reference_harness.predicate_paths import navigate
 
 COMPATIBILITY_ROOT = Path(__file__).resolve().parents[2] / "core" / "compatibility"
 
@@ -273,10 +274,8 @@ def test_model_lookups_keep_declared_and_inherited_members_distinct() -> None:
     owner = animal.relationship_metadata_by_name("owner")
     assert owner["join"]["source"]["entity"] == animal.canonical_name
     family = Family(model.entity_defs)
-    assert (
-        family.applicable_relationship_target(dog.canonical_name, "owner")
-        == model.entity("Person").canonical_name
-    )
+    followed, _reached = navigate(family, (dog.canonical_name,), "owner")
+    assert [terminal.target for terminal in followed] == [model.entity("Person").canonical_name]
     assert "ownerId" in {a["name"] for a in dog.attributes}
     model.entities.clear()
     assert model.entity("Dog") == dog

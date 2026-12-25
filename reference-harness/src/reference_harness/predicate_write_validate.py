@@ -15,7 +15,7 @@ from typing import Any
 
 from .case import Entity
 from .inheritance import Family, inheritance_of
-from .predicate_paths import EntityScope
+from .predicate_paths import EntityScope, resolve_member
 from .predicate_validate import validate_predicate
 from .query_references import collect_reference_classes
 from .storage_layout import is_scalar_collection
@@ -77,7 +77,7 @@ def validate_predicate_write(
 
     mutation = instruction.get("mutation")
     if mutation == "amend":
-        _assert_assignments(entity, instruction.get("assignments"))
+        _assert_assignments(family, scope, entity, instruction.get("assignments"))
     elif mutation == "replace":
         _assert_replacement(entity, instruction.get("row"))
 
@@ -112,7 +112,9 @@ def _assert_predicate_scope(node: Any, entity: Entity) -> None:
         )
 
 
-def _assert_assignments(entity: Entity, assignments: Any) -> None:
+def _assert_assignments(
+    family: Family, scope: EntityScope, entity: Entity, assignments: Any
+) -> None:
     if not isinstance(assignments, list):  # pragma: no cover - structural schema guard
         raise PredicateWriteValidationError("assignment-bearing predicate write needs assignments")
     seen: set[str] = set()
@@ -120,18 +122,19 @@ def _assert_assignments(entity: Entity, assignments: Any) -> None:
         if not isinstance(assignment, dict):  # pragma: no cover - structural schema guard
             raise PredicateWriteValidationError("predicate write assignment must be an object")
         ref = assignment.get("attr")
-        if not isinstance(ref, str) or "." not in ref:
-            raise PredicateWriteValidationError(f"assignment attribute {ref!r} is not qualified")
-        class_name, _, attribute_name = ref.rpartition(".")
-        if class_name not in (entity.name, entity.canonical_name):
+        if not isinstance(ref, str):  # pragma: no cover - structural schema guard
+            raise PredicateWriteValidationError(f"assignment attribute {ref!r} is not a reference")
+        try:
+            resolve_member(family, scope, ref)
+        except RejectionError as exc:
             raise PredicateWriteValidationError(
-                f"assignment {ref!r} is unassignable outside target entity {entity.name!r}"
-            )
+                f"assignment {ref!r} is unassignable on target entity {entity.name!r}: {exc}"
+            ) from exc
         if ref in seen:
             raise PredicateWriteValidationError(f"duplicate predicate write assignment {ref!r}")
         seen.add(ref)
         violation = assignment_violation(
-            entity, attribute_name, assignment.get("value"), classify_literals=True
+            entity, ref.rpartition(".")[2], assignment.get("value"), classify_literals=True
         )
         if violation is not None:
             raise PredicateWriteValidationError(violation)

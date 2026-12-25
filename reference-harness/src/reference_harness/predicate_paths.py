@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,13 +10,14 @@ from .inheritance import (
     ATTRIBUTE_OUTSIDE_ACTIVE_POSITION,
     NARROW_OUTSIDE_POSITION,
     NARROW_OUTSIDE_RELATIONSHIP_TARGET,
-    REFERENCE_AMBIGUOUS_ENTITY_NAME,
     SUBTYPE_ATTRIBUTE_OUTSIDE_NARROW_SCOPE,
     Family,
+    reference_entity,
 )
 from .references import split_reference
 from .value_object_resolve import (
     PATH_CROSSES_MANY,
+    PATH_TARGET_KIND_MISMATCH,
     PATH_UNKNOWN_MEMBER,
     PREDICATE_SUBJECT_OUTSIDE_SCOPE,
     RejectionError,
@@ -31,10 +33,11 @@ __all__ = [
     "Terminal",
     "ValueObjectTerminal",
     "bound_scope",
-    "check_position",
-    "reference_entity",
+    "navigate",
     "related_scope",
+    "resolve_member",
     "resolve_path",
+    "walk_path",
 ]
 
 
@@ -135,7 +138,52 @@ def bound_scope(family: Family, terminal: Terminal) -> Scope:
 
 def resolve_path(family: Family, scope: Scope, path: str) -> Terminal:
     """What ``path`` names from ``scope``, or the rule its resolution violates."""
+    return walk_path(family, scope, path)[-1]
+
+
+def resolve_member(family: Family, scope: Scope, reference: str) -> Terminal:
+    """The one member ``reference`` names from ``scope``, continuing past none."""
+    *crossed, terminal = walk_path(family, scope, reference)
+    if crossed:
+        raise RejectionError(
+            PATH_UNKNOWN_MEMBER, f"{reference!r} names a path where one member is read"
+        )
+    return terminal
+
+
+def navigate(
+    family: Family, position: Iterable[str], path: str
+) -> tuple[tuple[RelationshipTerminal, ...], tuple[str, ...]]:
+    """Every relationship ``path`` follows from the concretes of ``position``, and
+    the concretes it reaches in the order they are first reached.
+
+    Each hop is resolved from every concrete, because a node there may be any one of
+    them, and is taken at its target's whole effective set."""
+    followed: list[RelationshipTerminal] = []
+    for hop in path.split("."):
+        reached: dict[str, None] = {}
+        for concrete in position:
+            scope = EntityScope(
+                concrete, tuple(family.effective_concrete_set(concrete)), bound=True
+            )
+            terminal = resolve_member(family, scope, hop)
+            if not isinstance(terminal, RelationshipTerminal):
+                raise RejectionError(
+                    PATH_TARGET_KIND_MISMATCH,
+                    f"{path!r}: {hop!r} names {terminal.kind}, not a relationship",
+                )
+            followed.append(terminal)
+            reached.update(dict.fromkeys(family.effective_concrete_set(terminal.target)))
+        position = tuple(reached)
+    return tuple(followed), tuple(position)
+
+
+def walk_path(family: Family, scope: Scope, path: str) -> tuple[Terminal, ...]:
+    """Each member ``path`` passes through from ``scope``, then the one it ends on,
+    or the rule its resolution violates."""
     named, members = split_reference(path)
+    if not members:
+        raise RejectionError(PATH_UNKNOWN_MEMBER, f"{path!r} names an Entity and no member of it")
     if isinstance(scope, ScalarScope):
         raise RejectionError(
             PREDICATE_SUBJECT_OUTSIDE_SCOPE,
@@ -147,37 +195,28 @@ def resolve_path(family: Family, scope: Scope, path: str) -> Terminal:
                 PREDICATE_SUBJECT_OUTSIDE_SCOPE,
                 f"{path!r} is Entity-qualified inside a value-object quantifier",
             )
-        return _walk_value_object(path, members, scope.value_object)
+        return tuple(_walk_value_object(path, members, scope.value_object))
     if named is None:
         if not scope.bound:
             raise RejectionError(
                 PREDICATE_SUBJECT_OUTSIDE_SCOPE,
                 f"{path!r} is relative at the queried position",
             )
-        return _walk_entity(family, path, members, scope.key, scope.position, named_head=False)
-    if scope.bound:
-        raise RejectionError(
-            PREDICATE_SUBJECT_OUTSIDE_SCOPE,
-            f"{path!r} is Entity-qualified inside a bound scope",
-        )
-    key = reference_entity(family, named, path)
-    check_position(family, scope.key, scope.position, key, path)
-    return _walk_entity(family, path, members, key, scope.position, named_head=True)
+        key = scope.key
+    else:
+        if scope.bound:
+            raise RejectionError(
+                PREDICATE_SUBJECT_OUTSIDE_SCOPE,
+                f"{path!r} is Entity-qualified inside a bound scope",
+            )
+        key = reference_entity(family, named, path)
+        _check_position(family, scope.key, scope.position, key, path)
+    return tuple(
+        _walk_entity(family, path, members, key, scope.position, named_head=named is not None)
+    )
 
 
-def reference_entity(family: Family, named: str, path: str) -> str:
-    ambiguous = family.defs.ambiguous_spellings(named)
-    if ambiguous:
-        raise RejectionError(
-            REFERENCE_AMBIGUOUS_ENTITY_NAME,
-            f"{path!r}: the bare entity spelling {named!r} is shared by {list(ambiguous)}",
-        )
-    if named not in family.defs:
-        raise RejectionError(PATH_UNKNOWN_MEMBER, f"{path!r} names no declared entity {named!r}")
-    return family.defs.canonical_key(named)
-
-
-def check_position(
+def _check_position(
     family: Family, source: str, position: tuple[str, ...], key: str, reference: str
 ) -> None:
     """Only a reference within the same family can be made applicable by narrowing."""
@@ -232,7 +271,7 @@ def _family_member(
             if member is None:
                 continue
             try:
-                check_position(family, key, position, candidate, path)
+                _check_position(family, key, position, candidate, path)
             except RejectionError as outside:
                 refusal = refusal or outside
                 break
@@ -250,7 +289,7 @@ def _walk_entity(
     position: tuple[str, ...],
     *,
     named_head: bool,
-) -> Terminal:
+) -> Iterator[Terminal]:
     for index, name in enumerate(members):
         last = index == len(members) - 1
         found = (
@@ -268,26 +307,27 @@ def _walk_entity(
                 raise RejectionError(
                     PATH_UNKNOWN_MEMBER, f"{path!r}: {name!r} is a scalar but the path continues"
                 )
-            return FieldTerminal(member)
+            yield FieldTerminal(member)
+            return
         if kind == "valueObjects":
+            yield ValueObjectTerminal(member)
             if last:
-                return ValueObjectTerminal(member)
+                return
             if _many(member):
                 raise _crosses(path, name)
-            return _walk_value_object(path, members[index + 1 :], member)
+            yield from _walk_value_object(path, members[index + 1 :], member)
+            return
         target, many = _relationship(family, declaring, member)
-        if last:
-            return RelationshipTerminal(target, many)
-        if many:
+        yield RelationshipTerminal(target, many)
+        if many and not last:
             raise _crosses(path, name)
         key = target
         position = tuple(family.effective_concrete_set(target))
-    raise AssertionError("a predicate path names at least one member")  # pragma: no cover
 
 
 def _walk_value_object(
-    path: str, members: tuple[str, ...] | list[str], container: dict[str, Any]
-) -> Terminal:
+    path: str, members: tuple[str, ...], container: dict[str, Any]
+) -> Iterator[Terminal]:
     for index, name in enumerate(members):
         last = index == len(members) - 1
         attribute = _declared(container, "attributes", name)
@@ -296,18 +336,17 @@ def _walk_value_object(
                 raise RejectionError(
                     PATH_UNKNOWN_MEMBER, f"{path!r}: {name!r} is a scalar but the path continues"
                 )
-            return FieldTerminal(attribute)
+            yield FieldTerminal(attribute)
+            return
         nested = _declared(container, "valueObjects", name)
         if nested is None:
             raise RejectionError(
                 PATH_UNKNOWN_MEMBER, f"{path!r}: {name!r} names no declared member"
             )
-        if last:
-            return ValueObjectTerminal(nested)
-        if _many(nested):
+        yield ValueObjectTerminal(nested)
+        if _many(nested) and not last:
             raise _crosses(path, name)
         container = nested
-    raise AssertionError("a predicate path names at least one member")  # pragma: no cover
 
 
 def _crosses(path: str, name: str) -> RejectionError:
