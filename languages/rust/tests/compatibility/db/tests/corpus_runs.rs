@@ -7,6 +7,8 @@
 mod claim;
 #[path = "../../goldens.rs"]
 mod goldens;
+#[path = "../../shards.rs"]
+mod shards;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,33 +64,41 @@ fn disagreements(
     statements.into_iter().chain(graded).collect()
 }
 
-fn cases_starting_with(prefix: &str) -> impl Iterator<Item = PathBuf> {
+fn cases_starting_with(prefixes: &[&str]) -> impl Iterator<Item = PathBuf> {
     claim::cases(&root()).into_iter().filter(move |path| {
-        path.file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with(prefix)
+        let name = path.file_name().unwrap().to_string_lossy();
+        prefixes.iter().any(|prefix| name.starts_with(prefix))
     })
 }
 
-#[test]
-fn every_claimed_case_runs_as_it_states() {
-    check_claimed_runs("");
+/// One test for each shard, which together run every claimed case.
+macro_rules! every_claimed_case_runs_as_it_states {
+    ($($shard:ident: [$($prefix:literal),+ $(,)?],)+) => {
+        mod every_claimed_case_runs_as_it_states {
+            $(
+                #[test]
+                fn $shard() {
+                    super::check_claimed_runs(&[$($prefix),+]);
+                }
+            )+
+        }
+    };
 }
+shards::with_shards!(every_claimed_case_runs_as_it_states);
 
 #[test]
 fn each_write_sequence_entry_takes_keys_only_from_blocks_it_reserved() {
-    check_claimed_runs("m-pk-gen-026-");
+    check_claimed_runs(&["m-pk-gen-026-"]);
 }
 
-fn check_claimed_runs(prefix: &str) {
+fn check_claimed_runs(prefixes: &[&str]) {
     let root = root();
     let adapter = Adapter::load(&root)
         .unwrap()
         .with_provisioner(provisioner());
     let capabilities = claim::capabilities(&adapter);
     let mut graded = 0;
-    let failures: Vec<String> = cases_starting_with(prefix)
+    let failures: Vec<String> = cases_starting_with(prefixes)
         .filter_map(|path| {
             let case = parse_yaml(&fs::read_to_string(&path).unwrap()).unwrap();
             claim::claims(&capabilities, "run", "postgres", &case).then_some((path, case))
@@ -145,7 +155,7 @@ fn check_claimed_runs(prefix: &str) {
 async fn a_case_is_performed_on_a_runtime_its_caller_runs() {
     let root = root();
     for prefix in ["m-unit-work-029-", "m-db-error-001-", "m-concurrency-034-"] {
-        let case = Case::read(&root, &cases_starting_with(prefix).next().unwrap()).unwrap();
+        let case = Case::read(&root, &cases_starting_with(&[prefix]).next().unwrap()).unwrap();
         let set_up = case.set_up(&provisioner()).await.unwrap();
         let observed = set_up.perform().await;
         let observed = observed.unwrap_or_else(|failure| panic!("{prefix}: {failure}"));
