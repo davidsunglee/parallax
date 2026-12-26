@@ -1,8 +1,6 @@
-//! The walkers of a read, a write sequence and a scenario, the lifecycle a
-//! run delivered in the form a case states it, and the refusals of a rejected
-//! write or query.
+//! The walkers of a read, a write sequence and a scenario, and the refusals of
+//! a rejected write or query.
 
-pub(crate) mod lifecycle_observation;
 pub(crate) mod reads;
 pub(crate) mod scenario;
 pub(crate) mod writes;

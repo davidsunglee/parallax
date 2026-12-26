@@ -88,7 +88,7 @@ impl LifecycleProvider for LifecycleRecorder {
 
 /// One event, detached from what it borrowed: its transition, where it stands
 /// in its root, the statement of a Database Call, and what else it carried by
-/// name.
+/// field.
 ///
 /// It displays as `acquisitionStarted 2<1`: its transition, its activity and
 /// that one's parent, then its outcome where it has one, and the activity
@@ -101,10 +101,102 @@ pub struct RecordedEvent {
     pub activity_id: u64,
     pub parent_activity_id: Option<u64>,
     pub statement: Option<Statement>,
-    pub fields: BTreeMap<&'static str, FieldValue>,
+    pub fields: BTreeMap<EventField, FieldValue>,
 }
 
-/// What an event carried under one name.
+/// What an event can carry beyond its place in its root and its statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EventField {
+    AccessMode,
+    AffectedRows,
+    BatchSize,
+    Category,
+    CauseActivityId,
+    CauseChain,
+    Cleanup,
+    Code,
+    Concurrency,
+    Duration,
+    Edition,
+    Fallback,
+    HoldDuration,
+    Isolation,
+    Kind,
+    Message,
+    NativeCode,
+    Outcome,
+    Phase,
+    Policy,
+    Purpose,
+    Reason,
+    RetryEligible,
+    RetryPolicy,
+    ReturnedRows,
+    RollbackCode,
+    Route,
+    SharedTimingId,
+    Target,
+    Trigger,
+    Type,
+}
+
+impl EventField {
+    /// The field's name in core's spelling.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.declared().0
+    }
+
+    /// The field's name, and the one type of value it holds.
+    const fn declared(self) -> (&'static str, FieldType) {
+        match self {
+            Self::AccessMode => ("accessMode", FieldType::Text),
+            Self::AffectedRows => ("affectedRows", FieldType::Count),
+            Self::BatchSize => ("batchSize", FieldType::Count),
+            Self::Category => ("category", FieldType::Text),
+            Self::CauseActivityId => ("causeActivityId", FieldType::Count),
+            Self::CauseChain => ("causeChain", FieldType::Text),
+            Self::Cleanup => ("cleanup", FieldType::Cleanup),
+            Self::Code => ("code", FieldType::Text),
+            Self::Concurrency => ("concurrency", FieldType::Text),
+            Self::Duration => ("duration", FieldType::Duration),
+            Self::Edition => ("edition", FieldType::Text),
+            Self::Fallback => ("fallback", FieldType::Text),
+            Self::HoldDuration => ("holdDuration", FieldType::Duration),
+            Self::Isolation => ("isolation", FieldType::Text),
+            Self::Kind => ("kind", FieldType::Text),
+            Self::Message => ("message", FieldType::Text),
+            Self::NativeCode => ("nativeCode", FieldType::Text),
+            Self::Outcome => ("outcome", FieldType::Text),
+            Self::Phase => ("phase", FieldType::Text),
+            Self::Policy => ("policy", FieldType::Text),
+            Self::Purpose => ("purpose", FieldType::Text),
+            Self::Reason => ("reason", FieldType::Text),
+            Self::RetryEligible => ("retryEligible", FieldType::Flag),
+            Self::RetryPolicy => ("retryPolicy", FieldType::RetryPolicy),
+            Self::ReturnedRows => ("returnedRows", FieldType::Count),
+            Self::RollbackCode => ("rollbackCode", FieldType::Text),
+            Self::Route => ("route", FieldType::Text),
+            Self::SharedTimingId => ("sharedTimingId", FieldType::Count),
+            Self::Target => ("target", FieldType::Text),
+            Self::Trigger => ("trigger", FieldType::Text),
+            Self::Type => ("type", FieldType::Text),
+        }
+    }
+}
+
+/// The type of a [`FieldValue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldType {
+    Text,
+    Count,
+    Flag,
+    Duration,
+    RetryPolicy,
+    Cleanup,
+}
+
+/// What an event carried in one field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldValue {
     /// A text, or a value of one of core's vocabularies in core's spelling.
@@ -124,17 +216,17 @@ impl fmt::Display for RecordedEvent {
         if let Some(parent) = self.parent_activity_id {
             write!(formatter, "<{parent}")?;
         }
-        if let Some(outcome) = self.field("outcome") {
+        if let Some(outcome) = self.text(EventField::Outcome) {
             write!(formatter, " {outcome}")?;
         }
-        match self.count("causeActivityId") {
+        match self.count(EventField::CauseActivityId) {
             Some(cause) => write!(formatter, " caused by {cause}"),
             None => Ok(()),
         }
     }
 }
 
-type Field = (&'static str, FieldValue);
+type Field = (EventField, FieldValue);
 type Fields = Vec<Field>;
 
 impl RecordedEvent {
@@ -152,49 +244,102 @@ impl RecordedEvent {
         }
     }
 
-    /// The text of the field `name`, where it is one.
+    /// The text of `field`, where the event carries it.
+    ///
+    /// # Panics
+    ///
+    /// `field` holds another type of value, whether or not the event carries it.
     #[must_use]
-    pub fn field(&self, name: &str) -> Option<&str> {
-        match self.fields.get(name)? {
-            FieldValue::Text(text) => Some(text),
+    #[track_caller]
+    pub fn text(&self, field: EventField) -> Option<&str> {
+        self.read(field, FieldType::Text, |value| match value {
+            FieldValue::Text(text) => Some(text.as_str()),
             _ => None,
-        }
+        })
     }
 
-    /// The count of the field `name`, where it is one.
+    /// The count of `field`, where the event carries it.
+    ///
+    /// # Panics
+    ///
+    /// `field` holds another type of value, whether or not the event carries it.
     #[must_use]
-    pub fn count(&self, name: &str) -> Option<u64> {
-        match self.fields.get(name)? {
+    #[track_caller]
+    pub fn count(&self, field: EventField) -> Option<u64> {
+        self.read(field, FieldType::Count, |value| match value {
             FieldValue::Count(count) => Some(*count),
             _ => None,
-        }
+        })
     }
 
-    /// The flag of the field `name`, where it is one.
+    /// The flag of `field`, where the event carries it.
+    ///
+    /// # Panics
+    ///
+    /// `field` holds another type of value, whether or not the event carries it.
     #[must_use]
-    pub fn flag(&self, name: &str) -> Option<bool> {
-        match self.fields.get(name)? {
+    #[track_caller]
+    pub fn flag(&self, field: EventField) -> Option<bool> {
+        self.read(field, FieldType::Flag, |value| match value {
             FieldValue::Flag(flag) => Some(*flag),
             _ => None,
-        }
+        })
     }
 
-    /// The duration of the field `name`, where it is one.
+    /// The duration of `field`, where the event carries it.
+    ///
+    /// # Panics
+    ///
+    /// `field` holds another type of value, whether or not the event carries it.
     #[must_use]
-    pub fn duration(&self, name: &str) -> Option<Duration> {
-        match self.fields.get(name)? {
+    #[track_caller]
+    pub fn duration(&self, field: EventField) -> Option<Duration> {
+        self.read(field, FieldType::Duration, |value| match value {
             FieldValue::Duration(duration) => Some(*duration),
             _ => None,
-        }
+        })
+    }
+
+    /// The Retry Policy an invocation resolved, where the event tells of one.
+    #[must_use]
+    pub fn retry_policy(&self) -> Option<RetryPolicy> {
+        self.read(
+            EventField::RetryPolicy,
+            FieldType::RetryPolicy,
+            |value| match value {
+                FieldValue::RetryPolicy(policy) => Some(*policy),
+                _ => None,
+            },
+        )
     }
 
     /// How the release the event tells of ended, and each condition it met.
     #[must_use]
     pub fn cleanup(&self) -> Option<(ReleaseDisposition, &[CleanupCode])> {
-        match self.fields.get("cleanup")? {
-            FieldValue::Cleanup(disposition, issues) => Some((*disposition, issues)),
-            _ => None,
-        }
+        self.read(
+            EventField::Cleanup,
+            FieldType::Cleanup,
+            |value| match value {
+                FieldValue::Cleanup(disposition, issues) => Some((*disposition, issues.as_slice())),
+                _ => None,
+            },
+        )
+    }
+
+    /// What `typed` reads of the value of `field`, which holds an `asked`.
+    #[track_caller]
+    fn read<'e, T>(
+        &'e self,
+        field: EventField,
+        asked: FieldType,
+        typed: impl FnOnce(&'e FieldValue) -> Option<T>,
+    ) -> Option<T> {
+        let (name, holds) = field.declared();
+        assert_eq!(asked, holds, "{name} is read as another type");
+        let value = self.fields.get(&field)?;
+        let read = typed(value);
+        assert!(read.is_some(), "{name} holds {value:?}");
+        read
     }
 }
 
@@ -223,7 +368,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ),
         ExecutionEvent::FlushStarted(event) => (
             "flushStarted",
-            vec![("trigger", text(event.trigger().name()))],
+            vec![(EventField::Trigger, text(event.trigger().name()))],
         ),
         ExecutionEvent::FlushFinished(event) => (
             "flushFinished",
@@ -235,8 +380,8 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ExecutionEvent::DatabaseCallStarted(event) => (
             "databaseCallStarted",
             vec![
-                ("target", text(event.target().to_string())),
-                ("kind", text(event.kind().name())),
+                (EventField::Target, text(event.target().to_string())),
+                (EventField::Kind, text(event.kind().name())),
             ],
         ),
         ExecutionEvent::DatabaseCallFinished(event) => ("databaseCallFinished", answered(event)),
@@ -254,7 +399,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
         ),
         ExecutionEvent::TransactionAttemptStarted(event) => (
             "transactionAttemptStarted",
-            vec![("edition", text(event.edition().to_string()))],
+            vec![(EventField::Edition, text(event.edition().to_string()))],
         ),
         ExecutionEvent::TransactionAttemptFinished(event) => {
             ("transactionAttemptFinished", attempted(event.outcome()))
@@ -263,7 +408,7 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "streamStarted",
             with(
                 asked(event.target(), event.purpose(), event.edition()),
-                [("batchSize", FieldValue::Count(event.batch_size()))],
+                [(EventField::BatchSize, FieldValue::Count(event.batch_size()))],
             ),
         ),
         ExecutionEvent::StreamFinished(event) => (
@@ -286,14 +431,14 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             let policy = event.policy().map(|policy| text(policy.name()));
             (
                 "acquisitionStarted",
-                with([], policy.map(|policy| ("policy", policy))),
+                with([], policy.map(|policy| (EventField::Policy, policy))),
             )
         }
         ExecutionEvent::AcquisitionFinished(event) => (
             "acquisitionFinished",
             with(
                 acquired(event.outcome()),
-                [("duration", FieldValue::Duration(event.duration()))],
+                [(EventField::Duration, FieldValue::Duration(event.duration()))],
             ),
         ),
         ExecutionEvent::ReleaseStarted(_) => ("releaseStarted", Vec::new()),
@@ -301,8 +446,11 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
             "releaseFinished",
             vec![
                 cleanup(event.cleanup()),
-                ("duration", FieldValue::Duration(event.duration())),
-                ("holdDuration", FieldValue::Duration(event.hold_duration())),
+                (EventField::Duration, FieldValue::Duration(event.duration())),
+                (
+                    EventField::HoldDuration,
+                    FieldValue::Duration(event.hold_duration()),
+                ),
             ],
         ),
     }
@@ -311,24 +459,27 @@ fn described(event: &ExecutionEvent<'_>) -> (&'static str, Fields) {
 /// What a read or a stream asks for, and the edition of one that is a root.
 fn asked(target: &EntityIdentity, purpose: ReadPurpose, edition: Option<&Edition>) -> Fields {
     let fields = [
-        ("target", text(target.to_string())),
-        ("purpose", text(purpose.name())),
+        (EventField::Target, text(target.to_string())),
+        (EventField::Purpose, text(purpose.name())),
     ];
     with(
         fields,
-        edition.map(|edition| ("edition", text(edition.to_string()))),
+        edition.map(|edition| (EventField::Edition, text(edition.to_string()))),
     )
 }
 
 fn invoked(invocation: &TransactionInvocationStarted) -> Fields {
     let preferred = invocation
         .concurrency()
-        .map(|preferred| ("concurrency", text(preferred.name())));
+        .map(|preferred| (EventField::Concurrency, text(preferred.name())));
     let fields = [
-        ("accessMode", text(invocation.access_mode().name())),
-        ("isolation", text(invocation.isolation().name())),
         (
-            "retryPolicy",
+            EventField::AccessMode,
+            text(invocation.access_mode().name()),
+        ),
+        (EventField::Isolation, text(invocation.isolation().name())),
+        (
+            EventField::RetryPolicy,
             FieldValue::RetryPolicy(invocation.retry_policy()),
         ),
     ];
@@ -338,14 +489,15 @@ fn invoked(invocation: &TransactionInvocationStarted) -> Fields {
 fn answered(call: &DatabaseCallFinished<'_>) -> Fields {
     let answer = match call.outcome() {
         DatabaseCallOutcome::ReadCompleted { returned_rows } => {
-            counted("readCompleted", ("returnedRows", returned_rows))
+            counted("readCompleted", (EventField::ReturnedRows, returned_rows))
         }
         DatabaseCallOutcome::WriteCompleted { affected_rows } => {
-            counted("writeCompleted", ("affectedRows", affected_rows))
+            counted("writeCompleted", (EventField::AffectedRows, affected_rows))
         }
-        DatabaseCallOutcome::WriteRowsCompleted { returned_rows } => {
-            counted("writeRowsCompleted", ("returnedRows", returned_rows))
-        }
+        DatabaseCallOutcome::WriteRowsCompleted { returned_rows } => counted(
+            "writeRowsCompleted",
+            (EventField::ReturnedRows, returned_rows),
+        ),
         DatabaseCallOutcome::Failed(failure) => call_failure("failed", failure),
         DatabaseCallOutcome::NotExecuted => outcome("notExecuted"),
         DatabaseCallOutcome::Unconfirmed(failure) => call_failure("unconfirmed", failure),
@@ -353,10 +505,10 @@ fn answered(call: &DatabaseCallFinished<'_>) -> Fields {
     let shared = call.shared_timing_id().map(FieldValue::Count);
     with(
         answer,
-        [("duration", FieldValue::Duration(call.duration()))],
+        [(EventField::Duration, FieldValue::Duration(call.duration()))],
     )
     .into_iter()
-    .chain(shared.map(|id| ("sharedTimingId", id)))
+    .chain(shared.map(|id| (EventField::SharedTimingId, id)))
     .collect()
 }
 
@@ -365,7 +517,9 @@ fn attempted(ended: TransactionAttemptOutcome<'_>) -> Fields {
         TransactionAttemptOutcome::Committed => outcome("committed"),
         TransactionAttemptOutcome::RolledBack(failure) => attempt_failure("rolledBack", failure),
         TransactionAttemptOutcome::RollbackFailed { trigger, rollback } => {
-            let code = rollback.code().map(|code| ("rollbackCode", text(code)));
+            let code = rollback
+                .code()
+                .map(|code| (EventField::RollbackCode, text(code)));
             with(attempt_failure("rollbackFailed", trigger), code)
         }
         TransactionAttemptOutcome::BeginFailed(failure) => activity_failure("beginFailed", failure),
@@ -377,7 +531,7 @@ fn acquired(answer: AcquisitionOutcome<'_>) -> Fields {
         AcquisitionOutcome::Acquired(route) => with(outcome("acquired"), selection(route)),
         AcquisitionOutcome::Failed(failure) => failed("failed", failure.diagnostic())
             .into_iter()
-            .chain([("reason", text(failure.reason().name()))])
+            .chain([(EventField::Reason, text(failure.reason().name()))])
             .chain(failure.selection().into_iter().flat_map(selection))
             .chain(failure.cleanup().map(cleanup))
             .collect(),
@@ -393,38 +547,38 @@ fn text(text: impl Into<String>) -> FieldValue {
 }
 
 fn outcome(name: &str) -> Fields {
-    vec![("outcome", text(name))]
+    vec![(EventField::Outcome, text(name))]
 }
 
 fn selection(route: RouteSelection) -> Fields {
     let fallback = route.fallback.map(|reason| text(reason.name()));
-    [("route", text(route.route.to_string()))]
+    [(EventField::Route, text(route.route.to_string()))]
         .into_iter()
-        .chain(fallback.map(|reason| ("fallback", reason)))
+        .chain(fallback.map(|reason| (EventField::Fallback, reason)))
         .collect()
 }
 
 fn cleanup(release: &ReleaseOutcome) -> Field {
     let issues = release.issues().iter().map(CleanupIssue::code).collect();
     (
-        "cleanup",
+        EventField::Cleanup,
         FieldValue::Cleanup(release.disposition(), issues),
     )
 }
 
-fn counted(name: &str, (rows, count): (&'static str, u64)) -> Fields {
+fn counted(name: &str, (rows, count): (EventField, u64)) -> Fields {
     with(outcome(name), [(rows, FieldValue::Count(count))])
 }
 
 fn failed(outcome: &str, diagnostic: &FailureDiagnostic) -> Fields {
     [
-        ("outcome", text(outcome)),
-        ("type", text(diagnostic.type_name())),
-        ("message", text(diagnostic.message())),
-        ("causeChain", text(diagnostic.cause_chain())),
+        (EventField::Outcome, text(outcome)),
+        (EventField::Type, text(diagnostic.type_name())),
+        (EventField::Message, text(diagnostic.message())),
+        (EventField::CauseChain, text(diagnostic.cause_chain())),
     ]
     .into_iter()
-    .chain(diagnostic.code().map(|code| ("code", text(code))))
+    .chain(diagnostic.code().map(|code| (EventField::Code, text(code))))
     .collect()
 }
 
@@ -433,8 +587,8 @@ fn call_failure(outcome: &str, failure: DatabaseFailureDiagnostic<'_>) -> Fields
     let code = failure.native_code();
     failed(outcome, failure.failure())
         .into_iter()
-        .chain(category.map(|category| ("category", text(category))))
-        .chain(code.map(|code| ("nativeCode", text(code))))
+        .chain(category.map(|category| (EventField::Category, text(category))))
+        .chain(code.map(|code| (EventField::NativeCode, text(code))))
         .collect()
 }
 
@@ -442,7 +596,7 @@ fn activity_failure(outcome: &str, failure: ActivityFailure<'_>) -> Fields {
     let cause = failure.cause_activity_id().map(FieldValue::Count);
     failed(outcome, failure.diagnostic())
         .into_iter()
-        .chain(cause.map(|id| ("causeActivityId", id)))
+        .chain(cause.map(|id| (EventField::CauseActivityId, id)))
         .collect()
 }
 
@@ -450,8 +604,11 @@ fn attempt_failure(outcome: &str, failure: AttemptFailure<'_>) -> Fields {
     activity_failure(outcome, failure.failure())
         .into_iter()
         .chain([
-            ("phase", text(failure.phase().name())),
-            ("retryEligible", FieldValue::Flag(failure.retry_eligible())),
+            (EventField::Phase, text(failure.phase().name())),
+            (
+                EventField::RetryEligible,
+                FieldValue::Flag(failure.retry_eligible()),
+            ),
         ])
         .collect()
 }

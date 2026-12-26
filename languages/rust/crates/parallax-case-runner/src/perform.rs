@@ -90,7 +90,9 @@ impl SetUpCase<'_> {
         if self.case.then().get("executionLifecycle").is_none() {
             return Ok(observations);
         }
-        let delivered = self.ledger.observation(&observations.emissions)?;
+        let delivered = self
+            .ledger
+            .observation(self.case, &observations.emissions)?;
         Ok(observations.with("executionLifecycle", delivered))
     }
 

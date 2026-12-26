@@ -1,17 +1,18 @@
-//! What the modeled lanes observe of a run, read from the events a recording
+//! What the walkers observe of a run, read from the events a recording
 //! provider installed on each of its Databases receives: the Database Calls,
 //! what each served and which transaction attempt made it, and the run's
 //! `executionLifecycle` as `m-case-format` projects it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::iter::successors;
 use std::time::Duration;
 
 use parallax::{ExecutionId, LifecycleProvider};
 use parallax_core::{CleanupCode, ReleaseDisposition, RetryPolicy, Statement};
-use parallax_lifecycle_recorder::{FieldValue, LifecycleRecorder, RecordedEvent};
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use parallax_yaml_json::{Float, JsonValue};
 
+use crate::case::Case;
 use crate::case_schema;
 use crate::corpus::Unassembled;
 use crate::json::{count, object, string};
@@ -54,7 +55,10 @@ impl Purpose {
     /// What `call` served, by its own kind and the activity `parent` it ran
     /// under.
     fn of(call: &RecordedEvent, parent: &RecordedEvent) -> Self {
-        match (parent.field("purpose"), call.field("kind")) {
+        match (
+            parent.text(EventField::Purpose),
+            call.text(EventField::Kind),
+        ) {
             (Some("reservation"), _) => Self::Reservation,
             (_, Some("write")) => Self::Write,
             (Some("row-acquisition"), _) => Self::Owed,
@@ -90,7 +94,7 @@ impl Ledger {
             .collect();
         let affected: HashMap<Activity, u64> = events
             .iter()
-            .filter_map(|event| Some((activity(event), event.count("affectedRows")?)))
+            .filter_map(|event| Some((activity(event), event.count(EventField::AffectedRows)?)))
             .collect();
         let parent = |event: &RecordedEvent| {
             let parent = event.parent_activity_id?;
@@ -125,14 +129,21 @@ impl Ledger {
         started.map(activity).collect()
     }
 
-    /// The run's `executionLifecycle`, each call naming its statement by its
-    /// index in `emissions`.
+    /// The `executionLifecycle` of a run of `case`, each call naming its
+    /// statement by its index in `emissions`. On the API lane no call names
+    /// one (`m-case-format` *The execution lifecycle oracle*).
     ///
     /// # Errors
     ///
-    /// The emissions are not, one for one and in delivery order, statements of
-    /// the run's calls, or an event holds what the projection does not know.
-    pub(crate) fn observation(&self, emissions: &[Emission]) -> Result<JsonValue, Unassembled> {
+    /// Emissions the calls index are not, one for one and in delivery order,
+    /// statements of the run's calls, or the case schema does not read as
+    /// JSON.
+    pub(crate) fn observation(
+        &self,
+        case: &Case,
+        emissions: &[Emission],
+    ) -> Result<JsonValue, Unassembled> {
+        let emissions = if case.on_api_lane() { &[] } else { emissions };
         let events = self.0.events();
         let statements: HashMap<Activity, usize> = emissions
             .iter()
@@ -179,7 +190,7 @@ fn portable(event: &RecordedEvent, statement: Option<usize>) -> Result<JsonValue
     let statement = statement
         .filter(|_| calls(event))
         .map(|index| ("statement", count(index)));
-    let payload = payload(event.transition, &event.fields)?;
+    let payload = payload(event)?;
     Ok(object([
         ("sequence", count(event.sequence)),
         ("activity", count(event.activity_id)),
@@ -196,61 +207,79 @@ fn portable(event: &RecordedEvent, statement: Option<usize>) -> Result<JsonValue
 
 type Payload = Vec<(&'static str, JsonValue)>;
 
-/// The portable half of what a `transition` carries as `fields`.
-fn payload(
-    transition: &str,
-    fields: &BTreeMap<&'static str, FieldValue>,
-) -> Result<Payload, Unassembled> {
-    let mut payload = Vec::new();
-    for (&name, value) in fields {
-        match (name, value) {
-            (
-                "accessMode" | "category" | "concurrency" | "edition" | "fallback" | "isolation"
-                | "kind" | "outcome" | "phase" | "policy" | "purpose" | "reason" | "route"
-                | "target" | "trigger",
-                FieldValue::Text(text),
-            ) => payload.push((name, string(text))),
-            ("affectedRows" | "batchSize" | "returnedRows", FieldValue::Count(rows)) => {
-                payload.push((name, count(*rows)));
-            }
-            ("retryEligible", FieldValue::Flag(eligible)) => {
-                payload.push((name, JsonValue::Bool(*eligible)));
-            }
-            ("causeActivityId", FieldValue::Count(id)) => payload.push(("cause", count(*id))),
-            ("cleanup", FieldValue::Cleanup(disposition, issues)) => {
-                payload.extend(cleanup(*disposition, issues));
-            }
-            ("code" | "rollbackCode", FieldValue::Text(code)) => {
-                if case_schema::names_a_raised_error(code)? {
-                    payload.push((name, string(code)));
-                }
-            }
-            ("retryPolicy", FieldValue::RetryPolicy(policy)) => {
-                payload.extend([("invocation", string("outer")), ("retry", retry(policy))]);
-            }
-            // The diagnostic every failure carries.
-            ("type", _) => payload.extend(match (transition, fields.contains_key("category")) {
-                ("databaseCallFinished", true) => None,
-                ("databaseCallFinished", false) => Some(("category", JsonValue::Null)),
-                _ if fields.contains_key("causeActivityId") => {
-                    Some(("attribution", string("caused")))
-                }
-                _ => Some(("attribution", string("direct"))),
-            }),
-            // Never portable.
-            (
-                "causeChain" | "duration" | "holdDuration" | "message" | "nativeCode"
-                | "sharedTimingId",
-                _,
-            ) => {}
-            _ => {
-                return Err(format!(
-                    "{transition} holds {name} as {value:?}, which no oracle states"
-                ));
-            }
+/// The portable half of what `event` carries.
+fn payload(event: &RecordedEvent) -> Result<Payload, Unassembled> {
+    let fields = event.fields.keys();
+    let portable: Vec<Payload> = fields
+        .map(|field| portable_field(event, *field))
+        .collect::<Result<_, _>>()?;
+    Ok(portable.concat())
+}
+
+/// What a case states of `field`, which `event` carries: nothing where it is
+/// not portable.
+fn portable_field(event: &RecordedEvent, field: EventField) -> Result<Payload, Unassembled> {
+    let name = field.name();
+    let one = |value: Option<JsonValue>| value.map(|value| (name, value)).into_iter().collect();
+    Ok(match field {
+        EventField::AccessMode
+        | EventField::Category
+        | EventField::Concurrency
+        | EventField::Edition
+        | EventField::Fallback
+        | EventField::Isolation
+        | EventField::Kind
+        | EventField::Outcome
+        | EventField::Phase
+        | EventField::Policy
+        | EventField::Purpose
+        | EventField::Reason
+        | EventField::Route
+        | EventField::Target
+        | EventField::Trigger => one(event.text(field).map(string)),
+        EventField::AffectedRows | EventField::BatchSize | EventField::ReturnedRows => {
+            one(event.count(field).map(count))
         }
+        EventField::RetryEligible => one(event.flag(field).map(JsonValue::Bool)),
+        EventField::CauseActivityId => {
+            let cause = event.count(field).map(|id| ("cause", count(id)));
+            cause.into_iter().collect()
+        }
+        EventField::Cleanup => event
+            .cleanup()
+            .map_or_else(Vec::new, |(disposition, issues)| {
+                cleanup(disposition, issues)
+            }),
+        EventField::Code | EventField::RollbackCode => match event.text(field) {
+            Some(code) if case_schema::names_a_raised_error(code)? => one(Some(string(code))),
+            _ => Vec::new(),
+        },
+        EventField::RetryPolicy => event.retry_policy().map_or_else(Vec::new, |policy| {
+            vec![("invocation", string("outer")), ("retry", retry(&policy))]
+        }),
+        EventField::Type => attribution(event).into_iter().collect(),
+        EventField::CauseChain
+        | EventField::Duration
+        | EventField::HoldDuration
+        | EventField::Message
+        | EventField::NativeCode
+        | EventField::SharedTimingId => Vec::new(),
+    })
+}
+
+/// What a case states of the failure `event` tells of even where the event
+/// carries nothing: a Database Call's missing category, and whether any other
+/// activity's failure came from a child of its own.
+fn attribution(event: &RecordedEvent) -> Option<(&'static str, JsonValue)> {
+    let carries = |field| event.fields.contains_key(&field);
+    if event.transition == "databaseCallFinished" {
+        return (!carries(EventField::Category)).then_some(("category", JsonValue::Null));
     }
-    Ok(payload)
+    let caused = carries(EventField::CauseActivityId);
+    Some((
+        "attribution",
+        string(if caused { "caused" } else { "direct" }),
+    ))
 }
 
 /// The disposition a cleanup established, and each issue it met.

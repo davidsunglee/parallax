@@ -6,6 +6,7 @@ mod scripted_port;
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -17,7 +18,7 @@ use parallax_core::{
     ReadPurpose, ReleaseDisposition, ReleaseOutcome, RootExecution, RootExecutionKind, Runtime,
     StandaloneRead,
 };
-use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use parallax_lifecycle_recorder::{EventField, FieldValue, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
     Answer, SUSPECT, ScriptedPort, dropped_after, run, run_woken, sqlstate, suspect,
 };
@@ -65,8 +66,9 @@ fn a_read_shares_a_pipeline_s_time_among_its_calls_and_publishes_once_released()
     let root = recorder.roots()[0].id();
     assert!(events.iter().all(|event| event.execution_id == root));
     let calls = &events[3..9];
-    let told =
-        |event: &RecordedEvent| ["target", "kind"].map(|name| event.field(name).map(str::to_owned));
+    let told = |event: &RecordedEvent| {
+        [EventField::Target, EventField::Kind].map(|field| event.text(field).map(str::to_owned))
+    };
     let of = |target: &str| [target, "read"].map(|text| Some(text.to_owned()));
     assert_eq!(
         [0, 2, 3].map(|call| told(&calls[call])),
@@ -78,12 +80,15 @@ fn a_read_shares_a_pipeline_s_time_among_its_calls_and_publishes_once_released()
     }
     assert_eq!(
         [1, 4, 5].map(|call| {
-            let counted = |name| calls[call].count(name);
-            ["sharedTimingId", "returnedRows"].map(counted)
+            let counted = |field| calls[call].count(field);
+            [EventField::SharedTimingId, EventField::ReturnedRows].map(counted)
         }),
         [[Some(3), Some(2)], [Some(4), Some(1)], [Some(4), Some(0)]]
     );
-    assert_eq!(calls[4].fields["duration"], calls[5].fields["duration"]);
+    assert_eq!(
+        calls[4].duration(EventField::Duration).unwrap(),
+        calls[5].duration(EventField::Duration).unwrap()
+    );
 }
 
 #[test]
@@ -135,14 +140,42 @@ fn a_failed_call_fails_the_read_that_names_it_and_its_connection_is_released() {
     assert_eq!(transcript[7], "readFinished 1 failed caused by 3");
     let events = recorder.events();
     let (call, read) = (&events[4], &events[7]);
-    assert_eq!(call.field("category"), Some(Category::Deadlock.name()));
-    assert_eq!(call.field("nativeCode"), Some("40P01"));
-    assert_eq!(call.field("type"), Some("parallax::Error"));
-    assert_eq!(call.field("code"), Some("database-statement-failed"));
-    assert_eq!(call.field("message"), Some(&*failure.to_string()));
-    for field in ["type", "code", "message", "causeChain"] {
-        assert_eq!(call.field(field), read.field(field));
+    assert_eq!(
+        call.text(EventField::Category),
+        Some(Category::Deadlock.name())
+    );
+    assert_eq!(call.text(EventField::NativeCode), Some("40P01"));
+    assert_eq!(call.text(EventField::Type), Some("parallax::Error"));
+    assert_eq!(
+        call.text(EventField::Code),
+        Some("database-statement-failed")
+    );
+    assert_eq!(call.text(EventField::Message), Some(&*failure.to_string()));
+    for field in [
+        EventField::Type,
+        EventField::Code,
+        EventField::Message,
+        EventField::CauseChain,
+    ] {
+        assert_eq!(call.text(field), read.text(field));
     }
+}
+
+#[test]
+fn a_field_read_as_another_type_panics_whether_or_not_the_event_carries_it() {
+    let port = ScriptedPort::answering([answering([&[]])]);
+    let (recorder, runtime) = observed(&port);
+    run(read_orders(&runtime)).unwrap();
+    let started = &recorder.events()[0];
+    let panics = |read: &dyn Fn() -> bool| catch_unwind(AssertUnwindSafe(read)).is_err();
+    assert_eq!(started.text(EventField::Target), Some("sales.Order"));
+    assert!(panics(&|| started.count(EventField::Target).is_some()));
+    assert_eq!(started.count(EventField::BatchSize), None);
+    assert!(panics(&|| started.text(EventField::BatchSize).is_some()));
+    let mut mistyped = started.clone();
+    let target = FieldValue::Count(1);
+    mistyped.fields.insert(EventField::Target, target);
+    assert!(panics(&|| mistyped.text(EventField::Target).is_some()));
 }
 
 #[test]
@@ -224,8 +257,8 @@ fn a_failed_acquisition_fails_the_read_and_reports_the_connection_it_took_once()
         );
         let events = recorder.events();
         let failed = event(&events, "acquisitionFinished");
-        assert_eq!(failed.field("reason"), Some(reason));
-        assert_eq!(failed.field("route"), Some("writer"));
+        assert_eq!(failed.text(EventField::Reason), Some(reason));
+        assert_eq!(failed.text(EventField::Route), Some("writer"));
         assert_eq!(
             failed.cleanup(),
             Some((ReleaseDisposition::Invalidated, &[CleanupCode::Suspect][..]))
@@ -315,7 +348,7 @@ fn a_read_dropped_while_its_statements_run_finishes_each_activity() {
     );
     let events = recorder.events();
     for abandoned in [&events[7], events.last().unwrap()] {
-        assert_eq!(abandoned.field("code"), Some("read-abandoned"));
+        assert_eq!(abandoned.text(EventField::Code), Some("read-abandoned"));
     }
     assert_eq!(
         event(&events, "releaseFinished").cleanup(),
@@ -339,9 +372,12 @@ fn a_read_dropped_while_it_acquires_finishes_the_acquisition_and_releases_nothin
     );
     let events = recorder.events();
     let failed = event(&events, "acquisitionFinished");
-    assert_eq!(failed.field("reason"), Some("preparation-failed"));
-    assert_eq!(failed.field("code"), Some("read-abandoned"));
-    assert_eq!((failed.field("route"), failed.cleanup()), (None, None));
+    assert_eq!(failed.text(EventField::Reason), Some("preparation-failed"));
+    assert_eq!(failed.text(EventField::Code), Some("read-abandoned"));
+    assert_eq!(
+        (failed.text(EventField::Route), failed.cleanup()),
+        (None, None)
+    );
 }
 
 #[test]
@@ -360,7 +396,7 @@ fn a_read_dropped_while_its_release_runs_reports_it_not_awaited_and_its_problem_
             &[CleanupCode::NotAwaited][..]
         ))
     );
-    assert_eq!(events[7].field("code"), Some("read-abandoned"));
+    assert_eq!(events[7].text(EventField::Code), Some("read-abandoned"));
     assert_eq!(recorder.resource_reports(), []);
     port.settle(suspect());
     assert_eq!(recorder.resource_reports(), [SUSPECT]);
@@ -375,7 +411,10 @@ fn a_read_dropped_after_its_call_failed_reports_that_failure() {
     let events = recorder.events();
     let read = events.last().unwrap();
     assert_eq!(read.to_string(), "readFinished 1 failed caused by 3");
-    assert_eq!(read.field("code"), Some("database-statement-failed"));
+    assert_eq!(
+        read.text(EventField::Code),
+        Some("database-statement-failed")
+    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ use parallax::{
     Node, ReleaseDisposition, RootExecution, RootExecutionKind, ScopedDatabase, SnapshotStream,
     TxnContext, Wire,
 };
-use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::yield_now;
@@ -92,27 +92,29 @@ async fn typed_and_wire_reads_report_what_they_ran() {
     db.find(Wallet::filter(|w| w.id.eq(2))).await.unwrap();
     assert_eq!(recorder.transcript(), A_READ);
     let events = recorder.events();
-    assert_eq!(events[0].field("purpose"), Some("typed"));
-    assert_eq!(events[0].field("target"), Some("Wallet"));
-    assert_eq!(events[2].field("route"), Some("writer"));
+    assert_eq!(events[0].text(EventField::Purpose), Some("typed"));
+    assert_eq!(events[0].text(EventField::Target), Some("Wallet"));
+    assert_eq!(events[2].text(EventField::Route), Some("writer"));
     let sql = events[3].statement.as_ref().unwrap().sql();
     assert!(
         sql.starts_with("select") && sql.contains("px.wallet"),
         "{sql}"
     );
-    assert_eq!(events[4].count("returnedRows"), Some(1));
+    assert_eq!(events[4].count(EventField::ReturnedRows), Some(1));
     assert_eq!(
         events[6].cleanup(),
         Some((ReleaseDisposition::Returned, &[][..]))
     );
-    assert!(events[2].duration("duration") > Some(Duration::ZERO));
-    assert!(events[4].duration("duration") > Some(Duration::ZERO));
-    assert!(events[6].duration("holdDuration") > events[4].duration("duration"));
+    assert!(events[2].duration(EventField::Duration) > Some(Duration::ZERO));
+    assert!(events[4].duration(EventField::Duration) > Some(Duration::ZERO));
+    assert!(
+        events[6].duration(EventField::HoldDuration) > events[4].duration(EventField::Duration)
+    );
 
     db.find(Wire::query("Wallet")).await.unwrap();
     let wire = &recorder.events()[8..];
-    assert_eq!(wire[0].field("purpose"), Some("wire"));
-    assert_eq!(wire[4].count("returnedRows"), Some(2));
+    assert_eq!(wire[0].text(EventField::Purpose), Some("wire"));
+    assert_eq!(wire[4].count(EventField::ReturnedRows), Some(2));
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::Read; 2]);
 }
@@ -155,7 +157,7 @@ async fn a_read_that_finds_no_result_fails_as_its_caller_sees_it() {
     assert!(error.edition().is_some());
     let finished = last(&recorder);
     assert_eq!(finished.to_string(), "readFinished 1 failed");
-    assert_eq!(finished.field("code"), Some("no-result-found"));
+    assert_eq!(finished.text(EventField::Code), Some("no-result-found"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -166,11 +168,11 @@ async fn a_failed_statement_reports_what_the_database_said() {
     let error = db.find(Wallet::all()).await.unwrap_err();
     let events = recorder.events();
     assert_eq!(events[4].to_string(), "databaseCallFinished 3<1 failed");
-    assert_eq!(events[4].field("nativeCode"), Some("42P01"));
-    assert_eq!(events[4].field("code"), Some(error.code()));
+    assert_eq!(events[4].text(EventField::NativeCode), Some("42P01"));
+    assert_eq!(events[4].text(EventField::Code), Some(error.code()));
     assert!(
         events[4]
-            .field("causeChain")
+            .text(EventField::CauseChain)
             .unwrap()
             .contains("\ncaused by: ")
     );
@@ -187,7 +189,7 @@ async fn stored_data_that_cannot_be_published_fails_the_read_after_its_release()
     assert_eq!(recorder.transcript()[..7], A_READ[..7]);
     let finished = last(&recorder);
     assert_eq!(finished.to_string(), "readFinished 1 failed");
-    assert_eq!(finished.field("code"), Some(error.code()));
+    assert_eq!(finished.text(EventField::Code), Some(error.code()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -523,15 +525,18 @@ async fn a_transaction_reports_its_reads_and_flushes_beside_each_other() {
         ]
     );
     let events = recorder.events();
-    let named = |name| {
-        let named: Vec<_> = events
+    let carried = |field| {
+        let carried: Vec<_> = events
             .iter()
-            .filter_map(|event| event.field(name))
+            .filter_map(|event| event.text(field))
             .collect();
-        named
+        carried
     };
-    assert_eq!(named("purpose"), ["typed", "wire", "typed"]);
-    assert_eq!(named("trigger"), ["read-dependency", "pre-commit"]);
+    assert_eq!(carried(EventField::Purpose), ["typed", "wire", "typed"]);
+    assert_eq!(
+        carried(EventField::Trigger),
+        ["read-dependency", "pre-commit"]
+    );
     let released: Vec<_> = events.iter().filter_map(RecordedEvent::cleanup).collect();
     assert_eq!(released, [(ReleaseDisposition::Returned, &[][..])]);
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
@@ -546,18 +551,18 @@ async fn a_caller_s_refusal_rolls_back_and_is_told_by_its_type_alone() {
         .await
         .unwrap_err();
     let events = recorder.events();
-    assert_eq!(events[0].field("accessMode"), Some("read-only"));
+    assert_eq!(events[0].text(EventField::AccessMode), Some("read-only"));
     let attempt = &events[events.len() - 2];
     assert_eq!(
         attempt.to_string(),
         "transactionAttemptFinished 2<1 rolledBack"
     );
-    assert_eq!(attempt.field("phase"), Some("callback"));
+    assert_eq!(attempt.text(EventField::Phase), Some("callback"));
     assert_eq!(
-        attempt.field("type"),
+        attempt.text(EventField::Type),
         Some(std::any::type_name::<AppError>())
     );
-    assert_eq!(attempt.field("message"), Some("<unavailable>"));
+    assert_eq!(attempt.text(EventField::Message), Some("<unavailable>"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -584,7 +589,10 @@ async fn a_commit_the_database_refuses_is_the_attempt_s_own_failure() {
         "transactionAttemptFinished 2<1 rolledBack"
     );
     assert_eq!(
-        [attempt.field("phase"), attempt.field("code")],
+        [
+            attempt.text(EventField::Phase),
+            attempt.text(EventField::Code)
+        ],
         [Some("commit"), Some(error.code())]
     );
     assert_eq!(
@@ -624,12 +632,12 @@ async fn typed_and_wire_streams_open_at_their_first_poll_and_report_each_page() 
     assert_eq!(transcript[17..], ["streamFinished 1 exhausted"]);
     let started = &recorder.events()[0];
     assert_eq!(
-        ["target", "purpose"].map(|name| started.field(name)),
+        [EventField::Target, EventField::Purpose].map(|field| started.text(field)),
         [Some("Wallet"), Some("typed")]
     );
-    assert_eq!(started.count("batchSize"), Some(1));
+    assert_eq!(started.count(EventField::BatchSize), Some(1));
     assert_eq!(
-        started.field("edition"),
+        started.text(EventField::Edition),
         wallets.edition().map(ToString::to_string).as_deref()
     );
     drop(wallets);
@@ -637,8 +645,8 @@ async fn typed_and_wire_streams_open_at_their_first_poll_and_report_each_page() 
 
     drained(&mut db.stream(Wire::query("Wallet"))).await;
     let wire = &recorder.events()[18];
-    assert_eq!(wire.field("purpose"), Some("wire"));
-    assert_eq!(wire.count("batchSize"), Some(1024));
+    assert_eq!(wire.text(EventField::Purpose), Some("wire"));
+    assert_eq!(wire.count(EventField::BatchSize), Some(1024));
     let kinds: Vec<_> = recorder.roots().iter().map(RootExecution::kind).collect();
     assert_eq!(kinds, [RootExecutionKind::Stream; 2]);
 }
@@ -699,10 +707,10 @@ async fn a_page_reports_a_statement_for_its_roots_and_one_for_what_they_include(
     assert_eq!(transcript[11..21], page(7));
     assert_eq!(transcript[21..], ["streamFinished 1 exhausted"]);
     let events = recorder.events();
-    assert_eq!(events[2].field("policy"), Some("writer-only"));
+    assert_eq!(events[2].text(EventField::Policy), Some("writer-only"));
     let returned: Vec<_> = events
         .iter()
-        .filter_map(|event| event.count("returnedRows"))
+        .filter_map(|event| event.count(EventField::ReturnedRows))
         .collect();
     assert_eq!(returned, [4, 4, 1, 0]);
 }
@@ -780,10 +788,11 @@ async fn each_page_of_a_transaction_s_stream_follows_a_flush_beside_the_stream()
     );
     let started = &recorder.events()[12];
     assert_eq!(
-        ["target", "purpose", "edition"].map(|name| started.field(name)),
+        [EventField::Target, EventField::Purpose, EventField::Edition]
+            .map(|field| started.text(field)),
         [Some("Wallet"), Some("typed"), None]
     );
-    assert_eq!(started.count("batchSize"), Some(1));
+    assert_eq!(started.count(EventField::BatchSize), Some(1));
     assert_eq!(recorder.roots().len(), 1);
 }
 
@@ -798,7 +807,7 @@ async fn a_root_that_cannot_be_published_fails_its_stream_once_the_page_complete
     assert_eq!(recorder.transcript()[1..9], streamed_page(2));
     let ended = last(&recorder);
     assert_eq!(ended.to_string(), "streamFinished 1 failed");
-    assert_eq!(ended.field("code"), Some(error.code()));
+    assert_eq!(ended.text(EventField::Code), Some(error.code()));
 
     let (roots, ended) = drained_checked(&mut db.stream(Wallet::all()).checked()).await;
     assert_eq!((roots.len(), ended.is_none()), (2, true));
@@ -835,7 +844,7 @@ async fn a_stream_that_cannot_go_past_a_page_fails_once_its_roots_are_handed_out
     let error = wallets.try_next().await.unwrap_err();
     let ended = last(&recorder);
     assert_eq!(ended.to_string(), "streamFinished 1 failed");
-    assert_eq!(ended.field("code"), Some(error.code()));
+    assert_eq!(ended.text(EventField::Code), Some(error.code()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -856,7 +865,7 @@ async fn a_page_the_database_refuses_fails_and_the_stream_with_it() {
     );
     assert_eq!(stream.to_string(), "streamFinished 1 failed caused by 6");
     for ended in [batch, stream] {
-        assert_eq!(ended.field("code"), Some(error.code()));
+        assert_eq!(ended.text(EventField::Code), Some(error.code()));
     }
 }
 
@@ -895,7 +904,7 @@ async fn a_dropped_try_next_ends_its_page_and_stream_at_once() {
     assert_eq!(abandoned.code(), "stream-abandoned");
     let events = recorder.events();
     assert_eq!(events.len(), 10);
-    assert_eq!(events[8].field("code"), Some("stream-abandoned"));
+    assert_eq!(events[8].text(EventField::Code), Some("stream-abandoned"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

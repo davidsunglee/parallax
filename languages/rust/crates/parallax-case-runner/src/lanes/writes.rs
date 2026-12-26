@@ -17,9 +17,9 @@ use parallax::{
 use parallax_core::{Assignments, AuthoredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 
-use super::lifecycle_observation::{Call, Purpose};
 use crate::corpus::{self, Unassembled};
 use crate::json::count;
+use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations};
 use crate::perform::{Failure, concrete_of, reaches_many};
 use crate::set_up::{SetUpCase, given};

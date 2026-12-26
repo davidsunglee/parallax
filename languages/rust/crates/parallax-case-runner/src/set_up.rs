@@ -22,8 +22,8 @@ use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::lanes::lifecycle_observation::Ledger;
 use crate::lanes::writes;
+use crate::observations::lifecycle::Ledger;
 use crate::perform::Failure;
 use crate::wire;
 use clock::ScriptedClock;

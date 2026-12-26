@@ -18,7 +18,7 @@ use parallax_core::{
     RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
     TransactionError, TxnAttempt, TxnOptions, Value,
 };
-use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
     Answer, PortCall, SUSPECT, ScriptedPort, ScriptedRows, both, database_failure, dropped_after,
     run, run_woken, sqlstate, suspect, yielded,
@@ -140,9 +140,9 @@ fn last(observed: &Observed, transition: &str) -> RecordedEvent {
     events.find(|event| event.transition == transition).unwrap()
 }
 
-/// The fields of `event` that `names` names, where it has them.
-fn fields<'e, const N: usize>(event: &'e RecordedEvent, names: [&str; N]) -> [Option<&'e str>; N] {
-    names.map(|name| event.field(name))
+/// The texts of `fields`, where `event` carries them.
+fn texts<const N: usize>(event: &RecordedEvent, fields: [EventField; N]) -> [Option<&str>; N] {
+    fields.map(|field| event.text(field))
 }
 
 fn one_order() -> Answer {
@@ -167,7 +167,14 @@ fn a_read_only_transaction_reports_no_concurrency_preference() {
     run(observed.transact(AccessMode::ReadOnly, &options, async |_| Ok::<_, Error>(()))).unwrap();
     let events = observed.recorder.events();
     assert_eq!(
-        fields(&events[0], ["accessMode", "isolation", "concurrency"]),
+        texts(
+            &events[0],
+            [
+                EventField::AccessMode,
+                EventField::Isolation,
+                EventField::Concurrency
+            ]
+        ),
         [Some("read-only"), Some("serializable"), None]
     );
 }
@@ -215,23 +222,29 @@ fn each_flush_precedes_what_waits_on_it_and_holds_the_calls_it_makes() {
         ]
     );
     let events = observed.recorder.events();
-    let triggers: Vec<_> = events.iter().filter_map(|e| e.field("trigger")).collect();
+    let triggers: Vec<_> = events
+        .iter()
+        .filter_map(|e| e.text(EventField::Trigger))
+        .collect();
     assert_eq!(triggers, ["read-dependency", "pre-commit"]);
     let alone = &events[6];
     assert_eq!(
-        ["affectedRows", "sharedTimingId"].map(|name| alone.count(name)),
+        [EventField::AffectedRows, EventField::SharedTimingId].map(|field| alone.count(field)),
         [Some(1), None]
     );
     let [first, second] = [&events[15], &events[16]];
     for call in [first, second] {
         assert_eq!(
-            ["affectedRows", "sharedTimingId"].map(|name| call.count(name)),
+            [EventField::AffectedRows, EventField::SharedTimingId].map(|field| call.count(field)),
             [Some(1), Some(9)]
         );
     }
-    assert_eq!(first.fields["duration"], second.fields["duration"]);
     assert_eq!(
-        fields(&events[13], ["target", "kind"]),
+        first.duration(EventField::Duration).unwrap(),
+        second.duration(EventField::Duration).unwrap()
+    );
+    assert_eq!(
+        texts(&events[13], [EventField::Target, EventField::Kind]),
         [Some("sales.Account"), Some("write")]
     );
 }
@@ -265,12 +278,12 @@ fn each_attempt_reports_the_verdict_on_its_failure_whatever_retries_are_left() {
     let events = observed.recorder.events();
     for attempt in [&events[6], &events[12]] {
         assert_eq!(
-            fields(attempt, ["phase", "code"]),
+            texts(attempt, [EventField::Phase, EventField::Code]),
             [Some("commit"), Some(failure.code())]
         );
-        assert_eq!(attempt.flag("retryEligible"), Some(true));
+        assert_eq!(attempt.flag(EventField::RetryEligible), Some(true));
     }
-    assert_eq!(events[7].field("edition"), Some("scripted"));
+    assert_eq!(events[7].text(EventField::Edition), Some("scripted"));
 }
 
 #[test]
@@ -298,7 +311,10 @@ fn a_failed_read_ends_its_attempt_in_the_callback_whatever_the_closure_returns()
             );
             let attempt = last(&observed, "transactionAttemptFinished");
             assert_eq!(
-                (attempt.field("phase"), attempt.flag("retryEligible")),
+                (
+                    attempt.text(EventField::Phase),
+                    attempt.flag(EventField::RetryEligible)
+                ),
                 (Some("callback"), Some(eligible))
             );
         }
@@ -338,7 +354,7 @@ fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_repl
         wrapped.to_string(),
         "transactionAttemptFinished 2<1 rolledBack caused by 4"
     );
-    assert_eq!(wrapped.flag("retryEligible"), Some(true));
+    assert_eq!(wrapped.flag(EventField::RetryEligible), Some(true));
 
     let refusing = failing();
     run(refusing.writing(0, async |txn| {
@@ -352,7 +368,10 @@ fn an_attempt_blames_a_failure_its_caller_propagates_and_not_one_its_caller_repl
         "transactionAttemptFinished 2<1 rolledBack"
     );
     assert_eq!(
-        (refused.field("code"), refused.flag("retryEligible")),
+        (
+            refused.text(EventField::Code),
+            refused.flag(EventField::RetryEligible)
+        ),
         (None, Some(false))
     );
     assert_eq!(
@@ -389,12 +408,15 @@ fn an_attempt_that_cannot_begin_is_caused_by_its_acquisition_and_has_no_verdict(
             ]
         );
         assert_eq!(
-            last(&observed, "acquisitionFinished").field("reason"),
+            last(&observed, "acquisitionFinished").text(EventField::Reason),
             Some(reason)
         );
         let attempt = last(&observed, "transactionAttemptFinished");
         assert_eq!(
-            (attempt.field("phase"), attempt.flag("retryEligible")),
+            (
+                attempt.text(EventField::Phase),
+                attempt.flag(EventField::RetryEligible)
+            ),
             (None, None)
         );
     }
@@ -420,12 +442,15 @@ fn a_failed_rollback_is_told_beside_what_the_attempt_rolled_back_for() {
         "transactionAttemptFinished 2<1 rollbackFailed caused by 4"
     );
     assert_eq!(
-        fields(&attempt, ["phase", "rollbackCode"]),
+        texts(&attempt, [EventField::Phase, EventField::RollbackCode]),
         [Some("callback"), Some("database-statement-failed")]
     );
-    assert_eq!(attempt.flag("retryEligible"), Some(true));
+    assert_eq!(attempt.flag(EventField::RetryEligible), Some(true));
     let finished = last(&observed, "transactionInvocationFinished");
-    assert_eq!(finished.field("message"), attempt.field("message"));
+    assert_eq!(
+        finished.text(EventField::Message),
+        attempt.text(EventField::Message)
+    );
 }
 
 #[test]
@@ -447,10 +472,10 @@ fn a_transaction_dropped_in_an_operation_finishes_it_first_and_blames_it() {
     );
     let attempt = last(&observed, "transactionAttemptFinished");
     assert_eq!(
-        fields(&attempt, ["phase", "code"]),
+        texts(&attempt, [EventField::Phase, EventField::Code]),
         [Some("callback"), Some("attempt-rollback-only")]
     );
-    assert_eq!(attempt.flag("retryEligible"), Some(false));
+    assert_eq!(attempt.flag(EventField::RetryEligible), Some(false));
     assert_eq!(
         last(&observed, "releaseFinished").cleanup(),
         Some(NOT_AWAITED)
@@ -476,7 +501,7 @@ fn a_transaction_dropped_between_operations_is_abandoned_in_its_callback() {
         attempt.to_string(),
         "transactionAttemptFinished 2<1 rolledBack"
     );
-    assert_eq!(attempt.field("phase"), Some("callback"));
+    assert_eq!(attempt.text(EventField::Phase), Some("callback"));
 }
 
 #[test]
@@ -493,7 +518,10 @@ fn an_operation_a_closure_drops_ends_its_attempt_with_the_failure_the_caller_see
         attempt.to_string(),
         "transactionAttemptFinished 2<1 rolledBack caused by 4"
     );
-    assert_eq!(attempt.field("message"), Some(&*failure.to_string()));
+    assert_eq!(
+        attempt.text(EventField::Message),
+        Some(&*failure.to_string())
+    );
 }
 
 #[test]
@@ -537,7 +565,7 @@ fn a_transaction_dropped_in_its_last_flush_leaves_its_ordered_calls_unconfirmed(
         ]
     );
     assert_eq!(
-        last(&observed, "transactionAttemptFinished").field("phase"),
+        last(&observed, "transactionAttemptFinished").text(EventField::Phase),
         Some("pre-commit")
     );
 }
@@ -557,7 +585,7 @@ fn a_transaction_dropped_as_it_commits_reports_no_commit() {
     );
     let attempt = last(&observed, "transactionAttemptFinished");
     assert_eq!(
-        fields(&attempt, ["phase", "code"]),
+        texts(&attempt, [EventField::Phase, EventField::Code]),
         [Some("commit"), Some("attempt-rollback-only")]
     );
 }
@@ -600,7 +628,10 @@ fn a_transaction_dropped_as_it_rolls_back_reports_what_it_rolled_back_for() {
         "transactionAttemptFinished 2<1 rolledBack caused by 4"
     );
     assert_eq!(
-        (attempt.flag("retryEligible"), attempt.field("code")),
+        (
+            attempt.flag(EventField::RetryEligible),
+            attempt.text(EventField::Code)
+        ),
         (Some(true), Some("database-statement-failed"))
     );
 }
@@ -619,7 +650,7 @@ fn a_transaction_dropped_as_it_backs_off_is_abandoned_with_no_attempt_to_blame()
         ]
     );
     assert_eq!(
-        last(&observed, "transactionInvocationFinished").field("code"),
+        last(&observed, "transactionInvocationFinished").text(EventField::Code),
         Some("attempt-rollback-only")
     );
 }
@@ -640,8 +671,8 @@ fn flushed(amended: &[(i64, &'static str)], answer: Answer) -> (Vec<String>, Obs
     let finished = |event: &String| event.contains("Finished") && of_flush(event);
     let flush = transcript.into_iter().filter(finished).collect();
     let attempt = last(&observed, "transactionAttemptFinished");
-    assert_eq!(attempt.field("phase"), Some("pre-commit"));
-    assert_eq!(attempt.count("causeActivityId"), Some(4));
+    assert_eq!(attempt.text(EventField::Phase), Some("pre-commit"));
+    assert_eq!(attempt.count(EventField::CauseActivityId), Some(4));
     (flush, observed)
 }
 
@@ -659,7 +690,7 @@ fn a_count_that_falls_short_is_blamed_on_the_completed_call_that_answered_it() {
         ]
     );
     assert_eq!(
-        last(&observed, "databaseCallFinished").count("affectedRows"),
+        last(&observed, "databaseCallFinished").count(EventField::AffectedRows),
         Some(0)
     );
 
@@ -690,7 +721,7 @@ fn a_missing_ordinal_is_blamed_on_its_call_and_an_impossible_one_on_the_flush() 
         ]
     );
     assert_eq!(
-        last(&observed, "databaseCallFinished").count("returnedRows"),
+        last(&observed, "databaseCallFinished").count(EventField::ReturnedRows),
         Some(1)
     );
 
@@ -703,7 +734,7 @@ fn a_missing_ordinal_is_blamed_on_its_call_and_an_impossible_one_on_the_flush() 
         ]
     );
     assert_eq!(
-        last(&observed, "flushFinished").field("code"),
+        last(&observed, "flushFinished").text(EventField::Code),
         Some("write-result-integrity-violated")
     );
 }
@@ -737,8 +768,8 @@ fn a_failed_write_is_blamed_on_its_call_and_what_follows_it_did_not_run() {
     let not_executed = last(&observed, "databaseCallFinished");
     assert_eq!(
         (
-            not_executed.count("affectedRows"),
-            not_executed.field("message")
+            not_executed.count(EventField::AffectedRows),
+            not_executed.text(EventField::Message)
         ),
         (None, None)
     );
@@ -766,12 +797,12 @@ fn what_leaves_a_call_unconfirmed_is_the_flush_s_own_failure() {
     let events = observed.recorder.events();
     let unconfirmed = events
         .iter()
-        .find(|event| event.field("outcome") == Some("unconfirmed"))
+        .find(|event| event.text(EventField::Outcome) == Some("unconfirmed"))
         .unwrap();
-    assert_eq!(unconfirmed.field("nativeCode"), Some("08006"));
+    assert_eq!(unconfirmed.text(EventField::NativeCode), Some("08006"));
     assert_eq!(
-        unconfirmed.field("message"),
-        event(&events, "flushFinished").field("message")
+        unconfirmed.text(EventField::Message),
+        event(&events, "flushFinished").text(EventField::Message)
     );
 
     let malformed = OrderedWriteResult::Complete(vec![StatementOutcome::Affected(1)]);
@@ -785,7 +816,7 @@ fn what_leaves_a_call_unconfirmed_is_the_flush_s_own_failure() {
         ]
     );
     assert_eq!(
-        last(&observed, "databaseCallFinished").field("code"),
+        last(&observed, "databaseCallFinished").text(EventField::Code),
         Some("write-result-integrity-violated")
     );
 }
@@ -833,11 +864,11 @@ fn only_a_spent_reservation_is_read_and_on_a_connection_of_its_own() {
     let events = observed.recorder.events();
     assert_eq!(events.len(), 16);
     assert_eq!(
-        fields(&events[4], ["target", "purpose"]),
+        texts(&events[4], [EventField::Target, EventField::Purpose]),
         [Some("sales.Ticket"), Some("reservation")]
     );
-    assert_eq!(events[5].field("policy"), None);
-    assert_eq!(events[6].field("route"), Some("writer"));
+    assert_eq!(events[5].text(EventField::Policy), None);
+    assert_eq!(events[6].text(EventField::Route), Some("writer"));
 }
 
 #[test]
@@ -857,7 +888,10 @@ fn a_reservation_reports_the_database_s_failure_and_its_caller_an_exhausted_sequ
     let events = observed.recorder.events();
     let read = event(&events, "readFinished");
     assert_eq!(read.to_string(), "readFinished 4<2 failed caused by 6");
-    assert_eq!(read.field("code"), Some("database-statement-failed"));
+    assert_eq!(
+        read.text(EventField::Code),
+        Some("database-statement-failed")
+    );
     assert_eq!(
         last(&observed, "transactionAttemptFinished").to_string(),
         "transactionAttemptFinished 2<1 committed"
@@ -919,7 +953,7 @@ fn a_write_that_locks_its_row_reads_it_apart_from_any_flush() {
     );
     let events = observed.recorder.events();
     assert_eq!(
-        fields(&events[4], ["target", "purpose"]),
+        texts(&events[4], [EventField::Target, EventField::Purpose]),
         [Some("sales.Account"), Some("row-acquisition")]
     );
 }
@@ -931,8 +965,8 @@ fn a_connection_is_held_from_before_its_transaction_begins() {
     run(observed.writing(0, async |_| Ok::<_, Error>(()))).unwrap();
     let events = observed.recorder.events();
     let least = Some(begins_in);
-    assert!(event(&events, "acquisitionFinished").duration("duration") >= least);
-    assert!(event(&events, "releaseFinished").duration("holdDuration") >= least);
+    assert!(event(&events, "acquisitionFinished").duration(EventField::Duration) >= least);
+    assert!(event(&events, "releaseFinished").duration(EventField::HoldDuration) >= least);
 }
 
 /// A provider whose handlers panic on the event at the sequence it holds.
@@ -1138,7 +1172,7 @@ fn a_page_a_closure_drops_fails_alone_and_the_attempt_opens_no_other_stream() {
     );
     for ended in ["streamBatchFinished", "transactionAttemptFinished"] {
         assert_eq!(
-            last(&observed, ended).field("code"),
+            last(&observed, ended).text(EventField::Code),
             Some("attempt-rollback-only")
         );
     }

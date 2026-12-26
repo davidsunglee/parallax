@@ -11,7 +11,7 @@ use parallax_core::{
     AcquisitionError, AcquisitionReason, CellError, CleanupCode, NeutralType, PortError,
     ReleaseDisposition, ReleaseOutcome, Runtime,
 };
-use parallax_lifecycle_recorder::{LifecycleRecorder, RecordedEvent};
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
     Answer, PortCall, SUSPECT, ScriptedPort, dropped_after, run, run_woken, suspect,
 };
@@ -71,7 +71,7 @@ fn a_failed_statement_fails_its_page_and_that_the_stream() {
         ]
     );
     for ended in ending(&recorder) {
-        assert_eq!(ended.field("code"), Some(failure.code()));
+        assert_eq!(ended.text(EventField::Code), Some(failure.code()));
     }
 }
 
@@ -112,7 +112,7 @@ fn abandoned(
     dropped_after(polls, stream_orders(&runtime, 1));
     let rest = recorder.transcript().split_off(skipped);
     let [batch, stream] = ending(&recorder);
-    assert_eq!(batch.field("code"), Some("stream-abandoned"));
+    assert_eq!(batch.text(EventField::Code), Some("stream-abandoned"));
     assert_eq!(stream.to_string(), "streamFinished 1 closedEarly");
     (rest, recorder)
 }
@@ -145,7 +145,7 @@ fn a_stream_dropped_in_a_page_fails_the_page_and_is_closed_early() {
         ]
     );
     assert_eq!(
-        recorder.events()[3].field("reason"),
+        recorder.events()[3].text(EventField::Reason),
         Some("preparation-failed")
     );
 

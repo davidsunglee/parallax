@@ -22,7 +22,7 @@ use parallax_core::{
     StatedKey, StatedRevision, StreamRead, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
     WireInputs, WriteEvidence, WriteIntent,
 };
-use parallax_lifecycle_recorder::LifecycleRecorder;
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
 use scripted_port::{Answer, PortCall, SUSPECT, ScriptedPort, run, suspect};
 
 type Handle = Box<dyn FnMut(&ExecutionEvent<'_>) -> Result<(), BoxError> + Send>;
@@ -448,7 +448,10 @@ fn a_publication_that_panics_finishes_its_read_as_abandoned() {
     catch_unwind(AssertUnwindSafe(|| run(publishing))).unwrap_err();
     let events = recorder.events();
     assert_eq!(events.last().unwrap().to_string(), "readFinished 1 failed");
-    assert_eq!(events.last().unwrap().field("code"), Some("read-abandoned"));
+    assert_eq!(
+        events.last().unwrap().text(EventField::Code),
+        Some("read-abandoned")
+    );
 }
 
 /// What reading the root `slot` holds comes to, inside a callback of it.

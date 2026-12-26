@@ -11,7 +11,7 @@ use parallax::{
 use parallax_fixture_db::{
     DEFAULT_ROLE, PINNED_POSTGRES, Route, TENANT_ROLE, TcpRelay, provisioner,
 };
-use parallax_lifecycle_recorder::LifecycleRecorder;
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
 use parallax_postgres::{PostgresAdapter, PostgresRole, ReaderStartup};
 
 /// An object of a view that answers what each session reading it is.
@@ -347,7 +347,8 @@ fn acquired(recorder: &LifecycleRecorder) -> Vec<(String, Option<String>, Option
         .filter(|event| event.transition == "acquisitionFinished")
         .map(|event| {
             let [route, reason, fallback] =
-                ["route", "reason", "fallback"].map(|name| event.field(name).map(str::to_owned));
+                [EventField::Route, EventField::Reason, EventField::Fallback]
+                    .map(|field| event.text(field).map(str::to_owned));
             (route.unwrap(), reason, fallback)
         })
         .collect()

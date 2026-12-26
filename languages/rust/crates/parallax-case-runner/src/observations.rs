@@ -1,14 +1,15 @@
 //! What performing a case observed: the statements it presented and the
 //! observations object a `run` envelope reports of it.
 
+pub(crate) mod lifecycle;
 mod table_state;
 
 use parallax_core::Bind;
 use parallax_yaml_json::{JsonValue, Mapping, parse_json};
 
 use crate::json::{count, mapping, member};
-use crate::lanes::lifecycle_observation::{Activity, Call, Purpose};
 use crate::wire;
+use lifecycle::{Activity, Call, Purpose};
 
 /// One statement the run presented to the database, under the case pointer
 /// of the step that presented it, and what it served where that was other
