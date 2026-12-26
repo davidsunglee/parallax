@@ -9,7 +9,7 @@ publish.workspace = true
 parallax-core.workspace = true
 parallax-fixture-db.workspace = true
 parallax-postgres.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true

@@ -14,6 +14,7 @@ use parallax_core::{
 };
 use parallax_fixture_db::{REFUSED_ROLE, TENANT_ROLE, TestDatabase};
 use parallax_postgres::PostgresRole;
+use tokio::time::{advance, pause, sleep};
 
 const ROUTES: [Route; 2] = [Route::Writer, Route::Reader];
 
@@ -315,10 +316,11 @@ async fn a_role_taken_on_a_runtime_closed_meanwhile_is_disposed_of_with_its_sess
 }
 
 // One thread, so that the waiter is next polled with its capacity granted and
-// its budget spent.
+// its budget spent, and so that the clock can stop once the connection is held,
+// which leaves only the test to spend that budget.
 #[tokio::test]
 async fn a_connection_granted_too_late_is_reported_as_returned() {
-    let budget = Duration::from_millis(300);
+    let budget = Duration::from_secs(10);
     let database = database().await;
     let runtime = open_routes_within(
         database.endpoint(),
@@ -328,10 +330,11 @@ async fn a_connection_granted_too_late_is_reported_as_returned() {
     .await
     .unwrap();
     let held = lease_on(runtime.as_ref(), Route::Reader).await.unwrap();
+    pause();
     let returning = async {
-        tokio::time::sleep(budget / 3).await;
+        sleep(budget / 3).await;
         released(held.release()).await;
-        std::thread::sleep(budget);
+        advance(budget).await;
     };
     let acquiring = lease_on(runtime.as_ref(), Route::Reader);
     let (late, ()) = tokio::join!(acquiring, returning);
