@@ -133,6 +133,12 @@ fn an_amendment_is_stored_only_where_its_boundary_commits() {
         });
         assert_eq!(found, [""; 0], "{outcome}");
     }
+    let twice = run("m-unit-work-004", |text| {
+        let text = once(text, "outcome: aborted", "outcome: committed");
+        let text = once(&text, "databaseCalls: 3", "databaseCalls: 4");
+        once(&text, "then:\n", "    - action: amend\nthen:\n")
+    });
+    assert_eq!(twice, [""; 0]);
     let balances = EntityCalls::new(
         |ids| Balance::filter(|b| b.id.is_in(ids)),
         |_| Err("the case inserts nothing".to_owned()),

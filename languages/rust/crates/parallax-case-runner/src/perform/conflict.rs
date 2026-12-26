@@ -130,20 +130,10 @@ fn attempts(
                 JsonValue::Mapping(attempt) => attempt.get(name),
                 _ => None,
             };
-            let row = field("write")
-                .cloned()
-                .ok_or_else(|| format!("attempt {index} states no write"))?;
-            let entry = parallax_yaml_json::Mapping::from_entries([
-                ("mutation".to_owned(), JsonValue::String("amend".to_owned())),
-                (
-                    "entity".to_owned(),
-                    JsonValue::String(target.identity().to_string()),
-                ),
-                ("row".to_owned(), row),
-            ])
-            .map_err(|repeated| format!("attempt {index} repeats {}", repeated.key()))?;
-            let [write] = <[Write; 1]>::try_from(Write::parse(set_up.model, &entry)?)
-                .map_err(|_| format!("attempt {index} writes no single row"))?;
+            let Some(JsonValue::Mapping(row)) = field("write") else {
+                return Err(format!("attempt {index} states no row to write"));
+            };
+            let write = Write::of(Mutation::Amend, target, row)?;
             let affected = match field("affectedRows") {
                 Some(JsonValue::Integer(rows)) => rows
                     .as_i64()

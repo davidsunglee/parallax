@@ -165,7 +165,6 @@ impl Write {
             Some(JsonValue::String(code)) => Some(code.clone()),
             Some(_) => return Err("a write's expectError is not a code".to_owned()),
         };
-        let key = key(entity)?;
         let (valid_from, until, at) = (
             instant(fields, "validFrom")?,
             instant(fields, "until")?,
@@ -176,20 +175,14 @@ impl Write {
         }
         rows.into_iter()
             .map(|row| {
-                let (key_value, row, observed) = submitted(entity, key, row);
                 Ok(Self {
-                    mutation,
-                    entity: entity.identity().to_string(),
-                    key: key.name().to_owned(),
-                    key_value,
-                    row,
                     condition,
-                    observed,
                     on: on.clone(),
                     refusal: refusal.clone(),
                     valid_from,
                     until,
                     at,
+                    ..Self::of(mutation, entity, row)?
                 })
             })
             .collect()
@@ -198,11 +191,19 @@ impl Write {
     /// A bare row: an insertion of the model's default write root
     /// (`m-case-format` *Rejected write inputs*).
     fn bare(model: &DomainModel, row: &Mapping) -> Result<Self, Unassembled> {
-        let entity = default_root(model)?;
+        Self::of(Mutation::Insert, default_root(model)?, row)
+    }
+
+    /// The write of `row`, one of `entity`, that states nothing beside it.
+    pub(crate) fn of(
+        mutation: Mutation,
+        entity: EntityMetadata<'_>,
+        row: &Mapping,
+    ) -> Result<Self, Unassembled> {
         let key = key(entity)?;
         let (key_value, row, observed) = submitted(entity, key, row);
         Ok(Self {
-            mutation: Mutation::Insert,
+            mutation,
             entity: entity.identity().to_string(),
             key: key.name().to_owned(),
             key_value,

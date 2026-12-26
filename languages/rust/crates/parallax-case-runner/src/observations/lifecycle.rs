@@ -129,6 +129,16 @@ impl Ledger {
         started.map(activity).collect()
     }
 
+    /// How `attempt` ended, in core's spelling, where it has.
+    pub(crate) fn outcome(&self, attempt: Activity) -> Option<String> {
+        let events = self.0.events();
+        let mut finished = events
+            .iter()
+            .filter(|event| event.transition == "transactionAttemptFinished");
+        let finished = finished.find(|event| activity(event) == attempt)?;
+        finished.text(EventField::Outcome).map(str::to_owned)
+    }
+
     /// The `executionLifecycle` of a run of `case`, each call naming its
     /// statement by its index in `emissions`. On the API lane no call names
     /// one (`m-case-format` *The execution lifecycle oracle*).

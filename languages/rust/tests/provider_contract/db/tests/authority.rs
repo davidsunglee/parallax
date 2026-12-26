@@ -117,6 +117,20 @@ async fn a_reused_session_runs_each_lease_as_its_own_role_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_login_itself_may_use_no_table_of_a_role_it_may_take() {
+    let database = database().await;
+    for role in [TENANT_ROLE, QUOTED_ROLE] {
+        table_of(&database, "note", role).await;
+        for (holder, held) in [(role, "t"), (APPLICATION_LOGIN, "f"), (DEFAULT_ROLE, "f")] {
+            let asked = format!("select has_table_privilege('{holder}', 'note', 'select, insert')");
+            let answered = database.query(&asked).await;
+            assert_eq!(answered, [[Some(held.to_owned())]], "{holder} of {role}'s");
+        }
+        database.query("drop table note").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_role_named_by_a_word_the_server_reserves_is_taken() {
     let role = "current_user";
     let database = database().await;

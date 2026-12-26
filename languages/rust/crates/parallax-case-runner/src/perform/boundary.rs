@@ -16,12 +16,13 @@ use parallax_yaml_json::{JsonValue, Mapping};
 use super::Failure;
 use super::read::{Delivery, Reader};
 use super::sessions;
-use super::write_sequence::{Evidence, Write, key, submit};
+use super::write_sequence::{Evidence, Mutation, Write, key, submit};
 use crate::api_calls::objects::Object;
 use crate::api_calls::{ApiCalls, ReadCall};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, mapping, member, object, sequence, string, text};
+use crate::json::{count, mapping, member, object, only, sequence, string, text};
+use crate::observations::lifecycle::{Call, Ledger};
 use crate::observations::{Emission, Observations};
 use crate::set_up::options::Options;
 use crate::set_up::{SetUpCase, Store};
@@ -115,7 +116,7 @@ fn amount(hundredths: i128) -> JsonValue {
 }
 
 /// One action of a boundary's body.
-enum Action {
+enum Action<'c> {
     Read,
     Amend,
     /// The rest of the body run by a function that takes the transaction's
@@ -123,7 +124,7 @@ enum Action {
     Join,
     Allocate,
     /// An insertion of a row stating these members beside its key.
-    Insert(Mapping),
+    Insert(&'c Mapping),
 }
 
 /// How a boundary that no fault meets ends.
@@ -157,17 +158,25 @@ impl Outcome {
             Self::Aborted => "aborted",
         }
     }
+
+    /// How the attempt of a boundary with this outcome ends.
+    pub(crate) fn ended(self) -> &'static str {
+        match self {
+            Self::Committed => "committed",
+            Self::Aborted => "rolledBack",
+        }
+    }
 }
 
 /// A boundary a case states and Rust performs whole.
-pub(crate) struct Boundary {
-    actions: Vec<Action>,
+pub(crate) struct Boundary<'c> {
+    actions: Vec<Action<'c>>,
     outcome: Outcome,
 }
 
-impl Boundary {
+impl<'c> Boundary<'c> {
     /// The boundary `case` states, which takes `options`.
-    pub(crate) fn of(case: &Case, options: &Options) -> Result<Self, Unassembled> {
+    pub(crate) fn of(case: &'c Case, options: &Options) -> Result<Self, Unassembled> {
         if case.given().get("fault").is_some() {
             return Err("no boundary is performed under the fault the case states".to_owned());
         }
@@ -213,16 +222,20 @@ impl Boundary {
         case: &Case,
     ) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
         let actions = self.actions.iter().enumerate();
-        let reads: Vec<_> = actions
+        let mut reads = actions
             .filter(|(_, action)| matches!(action, Action::Read))
             .map(|(step, _)| step)
-            .collect();
-        if reads.is_empty() {
+            .peekable();
+        if reads.peek().is_none() {
             return Ok(BTreeMap::new());
         }
         let query = Target::of(case)?.query(case.model()?)?;
-        let reads = reads.into_iter().map(|step| (step, query.clone()));
-        Ok(reads.collect())
+        Ok(reads.map(|step| (step, query.clone())).collect())
+    }
+
+    fn inserts(&self) -> bool {
+        let mut actions = self.actions.iter();
+        actions.any(|action| matches!(action, Action::Insert(_)))
     }
 }
 
@@ -239,9 +252,9 @@ fn joins(root: &JsonValue) -> bool {
     })
 }
 
-impl Action {
+impl<'c> Action<'c> {
     /// The action `step` states, in a transaction taking `options`.
-    fn of(step: &JsonValue, options: &Options) -> Result<Self, Unassembled> {
+    fn of(step: &'c JsonValue, options: &Options) -> Result<Self, Unassembled> {
         let JsonValue::Mapping(step) = step else {
             return Err("a boundary step is not a mapping".to_owned());
         };
@@ -250,7 +263,7 @@ impl Action {
             "amend" => (Self::Amend, &[]),
             "allocate" => (Self::Allocate, &[]),
             "insert" => match step.get("row") {
-                Some(JsonValue::Mapping(row)) => (Self::Insert(row.clone()), &["row"]),
+                Some(JsonValue::Mapping(row)) => (Self::Insert(row), &["row"]),
                 _ => return Err("an insert step states no row".to_owned()),
             },
             "join" => {
@@ -270,15 +283,6 @@ impl Action {
         let stated = [&["action", "note"], members].concat();
         only(step, &stated, "a boundary step")?;
         Ok(action)
-    }
-}
-
-/// Refuses `stated` where it states a member beside `read`, which would
-/// otherwise pass unread.
-fn only(stated: &Mapping, read: &[&str], place: &str) -> Result<(), Unassembled> {
-    match stated.iter().find(|(name, _)| !read.contains(name)) {
-        Some((name, _)) => Err(format!("{place} states {name}, which no boundary reads")),
-        None => Ok(()),
     }
 }
 
@@ -327,7 +331,14 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
         reads: calls.reads(queries.keys().copied())?,
         queries,
     };
-    let before = set_up.stored().await?;
+    let snapshot = async || {
+        if boundary.inserts() {
+            // Graded by the tables the case states.
+            return Ok(None);
+        }
+        set_up.stored().await
+    };
+    let before = snapshot().await?;
     let scoped = &set_up.scoped;
     let ended = match set_up.options.transaction() {
         Some(AccessMode::ReadOnly) => {
@@ -345,21 +356,25 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
         Err(Ended::Failed(failure)) => return Err(failure),
     };
     let presented = set_up.ledger.since(0);
-    let after = set_up.stored().await?;
+    let after = snapshot().await?;
 
     let emissions = presented.iter().map(|call| Emission::of("/boundary", call));
     let observations = Observations::new(
         emissions.collect(),
         [
             ("outcome", string(outcome.name())),
-            ("attempts", count(set_up.ledger.attempts().len())),
+            ("attempts", attempts(&set_up.ledger, &presented)),
             ("databaseCalls", count(presented.len())),
             ("reads", JsonValue::Sequence(seen.reads)),
             ("keys", JsonValue::Sequence(seen.keys)),
-            ("removed", less(before.as_ref(), after.as_ref())),
-            ("added", less(after.as_ref(), before.as_ref())),
         ],
     );
+    let observations = match (before, after) {
+        (Some(before), Some(after)) => observations
+            .with("removed", less(&before, &after))
+            .with("added", less(&after, &before)),
+        _ => observations,
+    };
     let observations = match set_up.table_state().await? {
         Some(state) => observations.with("tableState", state),
         None => observations,
@@ -371,13 +386,24 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
     Ok(observations.with("sessionDefault", default))
 }
 
+/// How each attempt of `ledger` ended, and how many of `calls` it made, so
+/// that a call made outside every attempt is counted in none.
+fn attempts(ledger: &Ledger, calls: &[Call]) -> JsonValue {
+    let attempts = ledger.attempts().into_iter().map(|attempt| {
+        let made = calls.iter().filter(|call| call.attempt == Some(attempt));
+        let ended = ledger.outcome(attempt).map_or(JsonValue::Null, string);
+        object([("outcome", ended), ("databaseCalls", count(made.count()))])
+    });
+    JsonValue::Sequence(attempts.collect())
+}
+
 /// Each row of the tables `stored` that `other` does not hold.
-fn less(stored: Option<&JsonValue>, other: Option<&JsonValue>) -> JsonValue {
-    let Some(JsonValue::Mapping(tables)) = stored else {
-        return JsonValue::Sequence(Vec::new());
+fn less(stored: &JsonValue, other: &JsonValue) -> JsonValue {
+    let JsonValue::Mapping(tables) = stored else {
+        unreachable!("a store is read back by table");
     };
     let rows = tables.iter().flat_map(|(table, rows)| {
-        let held = sequence(other.and_then(|other| member(other, table)));
+        let held = sequence(member(other, table));
         let rows = sequence(Some(rows)).iter();
         rows.filter(|row| !held.contains(row)).cloned()
     });
@@ -403,7 +429,7 @@ struct Held {
 impl Body<'_> {
     /// Performs every action of `boundary` through `context`, then ends as the
     /// case has the body end.
-    async fn run(&self, context: Reader<'_>, boundary: &Boundary) -> Result<Seen, Ended> {
+    async fn run(&self, context: Reader<'_>, boundary: &Boundary<'_>) -> Result<Seen, Ended> {
         let mut held = Held {
             evidence: Evidence::new(self.set_up.model.clone(), self.calls.writers()),
             amount: 0,
@@ -422,7 +448,7 @@ impl Body<'_> {
         &self,
         context: Reader<'_>,
         first: usize,
-        actions: &[Action],
+        actions: &[Action<'_>],
         held: &mut Held,
     ) -> Result<(), Failure> {
         for (index, action) in actions.iter().enumerate() {
@@ -466,11 +492,11 @@ impl Body<'_> {
     async fn amend(&self, tx: &TxnContext, step: usize, held: &mut Held) -> Result<(), Failure> {
         let target = Target::of(self.set_up.case)?;
         let entity = target.entity(self.set_up.model)?;
-        let raised = [
+        let raised = mapping([
             (key(entity)?.name(), Target::key()),
             (target.amount, amount(held.amount + RAISE)),
-        ];
-        let write = self.write("amend", target.entity, object(raised))?;
+        ]);
+        let write = Write::of(Mutation::Amend, entity, &raised)?;
         submit(tx, &write, pointer(step), &mut held.evidence).await
     }
 
@@ -497,21 +523,9 @@ impl Body<'_> {
             return Err(Failure::Case(format!("an insert states its own {key}")));
         }
         let members = row.iter().map(|(name, value)| (name, value.clone()));
-        let row = object(members.chain([(key, allocated)]));
-        let write = self.write("insert", &entity.identity().to_string(), row)?;
+        let row = mapping(members.chain([(key, allocated)]));
+        let write = Write::of(Mutation::Insert, entity, &row)?;
         submit(tx, &write, pointer(step), &mut held.evidence).await
-    }
-
-    /// The write a case would author as `mutation` of `row`, one of `entity`.
-    fn write(&self, mutation: &str, entity: &str, row: JsonValue) -> Result<Write, Unassembled> {
-        let authored = mapping([
-            ("mutation", string(mutation)),
-            ("entity", string(entity)),
-            ("row", row),
-        ]);
-        Write::parse(self.set_up.model, &authored)?
-            .pop()
-            .ok_or_else(|| format!("no {mutation} was authored"))
     }
 }
 

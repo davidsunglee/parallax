@@ -12,7 +12,7 @@ use parallax_yaml_json::JsonValue;
 
 use super::Failure;
 use super::read::{Delivered, Delivery, Reader};
-use super::write_sequence::{Write, default_root, key};
+use super::write_sequence::{Mutation, Write, default_root, key};
 use crate::api_calls::objects::{Object, Writers};
 use crate::api_calls::{ReadCall, Row};
 use crate::case::Case;
@@ -103,21 +103,13 @@ fn insertion(case: &Case) -> Result<Write, Unassembled> {
         let attribute = entity.attribute(name);
         attribute.is_some_and(|attribute| attribute.optimistic_locking())
     };
-    let row = object(
+    let row = mapping(
         row.iter()
             .filter(|(name, _)| *name != key.name() && !owned(name))
             .map(|(name, value)| (name, value.clone()))
             .chain([(key.name(), JsonValue::Integer((last + 1).into()))]),
     );
-    let entry = mapping([
-        ("mutation", string("insert")),
-        ("entity", string(entity.identity().to_string())),
-        ("row", row),
-    ]);
-    let mut writes = Write::parse(case.model()?, &entry)?;
-    writes
-        .pop()
-        .ok_or_else(|| "an insertion states no row".to_owned())
+    Write::of(Mutation::Insert, entity, &row)
 }
 
 /// What a step's verb answered, less what arranging its object did.

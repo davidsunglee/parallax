@@ -218,6 +218,25 @@ fn a_join_selecting_another_value_is_refused_and_one_repeating_its_own_is_not() 
         let expected = selected.map_or(Ok(()), other);
         assert_eq!(joined(id, bare, selector), expected, "{id}: {selector}");
     }
+    for (id, selector, refusal) in [
+        (
+            "m-execution-002",
+            "concurrency: optimistic",
+            "a read-only invocation requests no concurrency preference",
+        ),
+        (
+            "m-execution-lifecycle-006",
+            "retry: {maxRetires: 0}",
+            "a retry policy states maxRetires, which nothing reads",
+        ),
+        (
+            "m-execution-lifecycle-006",
+            "retry: {backoff: {baseDelay: 0.0080000001}}",
+            "a backoff's baseDelay is no delay",
+        ),
+    ] {
+        assert_eq!(joined(id, bare, selector), Err(refusal.to_owned()), "{id}");
+    }
     let (role, _checkout) = altered("m-execution-authority-001", |text| {
         let fixture = "      databaseAuthorization: role-a";
         once(text, fixture, "      databaseAuthorization: role-b")

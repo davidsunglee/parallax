@@ -2,14 +2,14 @@
 //! actions its case states. The amounts and keys follow from the row and the key
 //! sequence those actions address, which no case states.
 
-use parallax::{DomainModel, TemporalDimension};
+use parallax::{AttributeMetadata, DomainModel, TemporalDimension};
 use parallax_yaml_json::{Integer, JsonValue};
 
 use super::Grading;
-use super::values::same_table_state;
+use super::values::{same_rows, same_table_state};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{count, index, member, sequence, string, text};
+use crate::json::{index, member, object, sequence, string, text};
 use crate::perform::boundary::{Outcome, Target, sequenced};
 use crate::perform::write_sequence::key;
 
@@ -43,11 +43,18 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
 
     let outcome = Outcome::of(case)?;
     grading.equal("outcome", Some(&string(outcome.name())));
-    grading.counts("attempts", &count(1));
     match then.get("databaseCalls") {
         Some(stated) => grading.counts("databaseCalls", stated),
         None => grading.compare("databaseCalls", |observed| index(observed).is_some()),
     }
+    let calls = then
+        .get("databaseCalls")
+        .or_else(|| grading.observed("databaseCalls"));
+    let attempt = object([
+        ("outcome", string(outcome.ended())),
+        ("databaseCalls", calls.cloned().unwrap_or(JsonValue::Null)),
+    ]);
+    grading.equal("attempts", Some(&JsonValue::Sequence(vec![attempt])));
     grading.equal("reads", Some(&answered(case, &actions)?));
     grading.equal("keys", Some(&allocated(model, &actions)?));
     grading.equal("sessionDefault", case.given().get("sessionDefault"));
@@ -55,39 +62,44 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
         grading.equal("executionLifecycle", Some(stated));
     }
 
-    let amendments = match outcome {
-        Outcome::Committed => amendments(&actions),
-        Outcome::Aborted => 0,
-    };
     let stored = then.get("tableState");
     if let Some(stated) = stored {
         grading.compare("tableState", |observed| same_table_state(observed, stated));
     }
-    let changed = Changed {
-        removed: sequence(grading.observed("removed")),
-        added: sequence(grading.observed("added")),
+    if actions.contains(&"insert") {
+        // Its rows are graded by the tables the case states.
+        if stored.is_none() {
+            let unstated = "stored: the case states no tables for what it inserts";
+            grading.found.push(unstated.to_owned());
+        }
+        return Ok(());
+    }
+    let amendments = match outcome {
+        Outcome::Committed => amendments(&actions),
+        Outcome::Aborted => 0,
     };
-    let left = if actions.contains(&"insert") {
-        // Its keys are graded by the tables the case states.
-        stored.is_some()
-    } else if amendments == 0 {
-        changed.removed.is_empty() && changed.added.is_empty()
-    } else {
-        changed.amends(model, Target::of(case)?, amendments)?
+    let (removed, added) = (grading.observed("removed"), grading.observed("added"));
+    let left = match (removed, added) {
+        (Some(JsonValue::Sequence(removed)), Some(JsonValue::Sequence(added))) => {
+            if amendments == 0 {
+                removed.is_empty() && added.is_empty()
+            } else {
+                amends(model, Target::of(case)?, amendments, (removed, added))?
+            }
+        }
+        _ => false,
     };
     if !left {
         grading.found.push(format!(
-            "stored: the boundary {} and removed {:?} and added {:?}",
-            outcome.name(),
-            changed.removed,
-            changed.added
+            "stored: the boundary {} and removed {removed:?} and added {added:?}",
+            outcome.name()
         ));
     }
     Ok(())
 }
 
-fn amendments(actions: &[&str]) -> i128 {
-    let amendments = actions.iter().map(|action| i128::from(*action == "amend"));
+fn amendments(actions: &[&str]) -> i64 {
+    let amendments = actions.iter().map(|action| i64::from(*action == "amend"));
     amendments.sum()
 }
 
@@ -96,7 +108,7 @@ fn answered(case: &Case, actions: &[&str]) -> Result<JsonValue, Unassembled> {
     let reads = actions.iter().enumerate();
     let amounts = reads
         .filter(|(_, action)| **action == "read")
-        .map(|(step, _)| Ok(Target::of(case)?.after(amendments(&actions[..step]))));
+        .map(|(step, _)| Ok(Target::of(case)?.after(amendments(&actions[..step]).into())));
     amounts.collect::<Result<_, _>>().map(JsonValue::Sequence)
 }
 
@@ -112,40 +124,66 @@ fn allocated(model: &DomainModel, actions: &[&str]) -> Result<JsonValue, Unassem
     keys.collect::<Result<_, _>>().map(JsonValue::Sequence)
 }
 
-/// The rows a boundary's tables lost and gained.
-struct Changed<'o> {
-    removed: &'o [JsonValue],
-    added: &'o [JsonValue],
+/// Whether a boundary's tables `removed` and `added` what `amendments` of
+/// `target` leave and no more. The one row removed is the target as it started.
+/// Its amount is raised, its version with it, and nothing else of it changes. A
+/// row with Transaction Time is also kept as it was, but closed where the one
+/// that follows it starts.
+fn amends(
+    model: &DomainModel,
+    target: &Target,
+    amendments: i64,
+    (removed, added): (&[JsonValue], &[JsonValue]),
+) -> Result<bool, Unassembled> {
+    let entity = target.entity(model)?;
+    let [before] = removed else {
+        return Ok(false);
+    };
+    let amount = entity.attribute(target.amount);
+    let amount = amount.ok_or_else(|| format!("{} has no {}", entity.identity(), target.amount))?;
+    let (key, amount) = (key(entity)?.column(), amount.column());
+    if member(before, key) != Some(&Target::key())
+        || member(before, amount) != Some(&target.after(0))
+    {
+        return Ok(false);
+    }
+    let version = entity
+        .attributes()
+        .find(AttributeMetadata::optimistic_locking)
+        .map(|version| version.column());
+    let raised = revised(before, |column, held| match held {
+        _ if column == amount => Some(target.after(amendments.into())),
+        JsonValue::Integer(held) if Some(column) == version => {
+            let raised = held.as_i64()?.checked_add(amendments)?;
+            Some(JsonValue::Integer(raised.into()))
+        }
+        _ => None,
+    });
+    let left = match entity.as_of_axis(TemporalDimension::TransactionTime) {
+        None => vec![raised],
+        Some(axis) => {
+            let (start, end) = (axis.start().column(), axis.end().column());
+            let mut starts = added.iter().filter_map(|row| member(row, start));
+            let Some(at) = starts.find(|at| Some(*at) != member(before, start)) else {
+                return Ok(false);
+            };
+            let bound =
+                |bound, row| revised(row, |column, _| (column == bound).then(|| at.clone()));
+            vec![bound(end, before), bound(start, &raised)]
+        }
+    };
+    let added = JsonValue::Sequence(added.to_vec());
+    Ok(same_rows(Some(&added), &JsonValue::Sequence(left)))
 }
 
-impl Changed<'_> {
-    /// Whether they are what `amendments` of `target` leave and no more: one
-    /// current row that held the amount it started at and one that holds the
-    /// amount raised, beside the milestones closed, each a row of `target`.
-    fn amends(
-        &self,
-        model: &DomainModel,
-        target: &Target,
-        amendments: i128,
-    ) -> Result<bool, Unassembled> {
-        let entity = target.entity(model)?;
-        let named = |name| {
-            let attribute = entity.attribute(name);
-            attribute.ok_or_else(|| format!("{} has no {name}", entity.identity()))
-        };
-        let (key, amount) = (key(entity)?.column(), named(target.amount)?.column());
-        let ends = entity.as_of_axis(TemporalDimension::TransactionTime);
-        let ends = ends.map(|axis| axis.end().column());
-        let current = |rows: &[JsonValue]| -> Vec<JsonValue> {
-            let rows = rows
-                .iter()
-                .filter(|row| ends.is_none_or(|ends| text(member(row, ends)) == "infinity"));
-            rows.filter_map(|row| member(row, amount).cloned())
-                .collect()
-        };
-        let mut rows = self.removed.iter().chain(self.added);
-        Ok(rows.all(|row| member(row, key) == Some(&Target::key()))
-            && current(self.removed) == [target.after(0)]
-            && current(self.added) == [target.after(amendments)])
-    }
+/// `row` with each column `change` answers a value for holding that value.
+fn revised(row: &JsonValue, change: impl Fn(&str, &JsonValue) -> Option<JsonValue>) -> JsonValue {
+    let JsonValue::Mapping(columns) = row else {
+        return row.clone();
+    };
+    let columns = columns.iter().map(|(column, held)| {
+        let held = change(column, held).unwrap_or_else(|| held.clone());
+        (column, held)
+    });
+    object(columns)
 }

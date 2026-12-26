@@ -123,3 +123,48 @@ fn an_option_no_vocabulary_spells_is_refused() {
         assert!(options(name, "{}", when).is_err(), "{name}");
     }
 }
+
+#[test]
+fn a_member_no_option_is_read_from_is_refused_by_name() {
+    let refused = [
+        ("root", "{ databaseOptions: { novel: 1 } }", "{}"),
+        (
+            "root policy",
+            "{ databaseOptions: { retry: { novel: 1 } } }",
+            "{}",
+        ),
+        ("invocation", "{}", "{ uow: { novel: 1 } }"),
+        (
+            "invocation backoff",
+            "{}",
+            "{ uow: { retry: { backoff: { novel: 1 } } } }",
+        ),
+        (
+            "actor",
+            "{}",
+            "{ actorIdentity: { kind: database-login, novel: 1 } }",
+        ),
+    ];
+    for (name, given, when) in refused {
+        let refusal = options(name, given, when).unwrap_err();
+        assert!(refusal.contains("states novel"), "{name}: {refusal}");
+    }
+}
+
+#[test]
+fn a_delay_finer_than_a_policy_holds_is_refused() {
+    let delayed = |name, delay| {
+        let when = format!("{{ uow: {{ retry: {{ backoff: {{ baseDelay: {delay} }} }} }} }}");
+        options(name, "{}", &when)
+    };
+    delayed("held", "0.008000001").unwrap();
+    let refusal = delayed("finer", "0.0080000001").unwrap_err();
+    assert!(refusal.contains("baseDelay"), "{refusal}");
+}
+
+#[test]
+fn a_read_only_invocation_naming_a_concurrency_preference_is_refused() {
+    let when = "{ uow: { accessMode: read-only, concurrency: optimistic } }";
+    let refusal = options("read-only preference", "{}", when).unwrap_err();
+    assert!(refusal.contains("concurrency preference"), "{refusal}");
+}

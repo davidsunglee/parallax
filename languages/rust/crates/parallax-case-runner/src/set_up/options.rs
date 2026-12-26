@@ -18,7 +18,7 @@ use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{member, text};
+use crate::json::{member, only, text};
 
 /// The options of one case, read once from both placements.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +45,9 @@ impl Actor {
         let fixture = fields.get("databaseAuthorization");
         if identity.is_none() && fixture.is_none() {
             return Ok(None);
+        }
+        if let Some(JsonValue::Mapping(identity)) = identity {
+            only(identity, &["kind", "value"], "actorIdentity")?;
         }
         let stated = |name| identity.and_then(|identity| member(identity, name));
         let role = match fixture.map(|fixture| text(Some(fixture))) {
@@ -100,6 +103,24 @@ struct Request {
     settings: Vec<Setting>,
 }
 
+impl Request {
+    /// What `fields`, a case's `when.uow` or a joining step, requests of an
+    /// invocation whose access mode is `access` where they name none.
+    fn of(fields: &Mapping, access: AccessMode) -> Result<Self, Unassembled> {
+        let access = access_mode(fields)?.unwrap_or(access);
+        if access == AccessMode::ReadOnly && fields.get("concurrency").is_some() {
+            return Err("a read-only invocation requests no concurrency preference".to_owned());
+        }
+        Ok(Self {
+            access,
+            settings: settings(fields)?,
+        })
+    }
+}
+
+/// The options a root and an invocation alike may author.
+const OPTIONS: [&str; 3] = ["isolation", "concurrency", "retry"];
+
 /// One authored option.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Setting {
@@ -147,15 +168,22 @@ impl Options {
     pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
         let root = match case.given().get("databaseOptions") {
             None => Vec::new(),
-            Some(JsonValue::Mapping(fields)) => settings(fields)?,
+            Some(JsonValue::Mapping(fields)) => {
+                only(fields, &OPTIONS, "databaseOptions")?;
+                settings(fields)?
+            }
             Some(_) => return Err("databaseOptions is not a mapping".to_owned()),
         };
         let requested = match case.when().get("uow") {
             None => None,
-            Some(JsonValue::Mapping(fields)) => Some(Request {
-                access: access_mode(fields)?.unwrap_or(AccessMode::ReadWrite),
-                settings: settings(fields)?,
-            }),
+            Some(JsonValue::Mapping(fields)) => {
+                only(
+                    fields,
+                    &[&["accessMode"], &OPTIONS[..]].concat(),
+                    "when.uow",
+                )?;
+                Some(Request::of(fields, AccessMode::ReadWrite)?)
+            }
             Some(_) => return Err("when.uow is not a mapping".to_owned()),
         };
         Ok(Self {
@@ -189,13 +217,14 @@ impl Options {
     pub(crate) fn joined_by(&self, step: &Mapping) -> Result<(), Unassembled> {
         let resolved = self.resolved();
         let access = self.transaction().unwrap_or(AccessMode::ReadWrite);
-        let settings = settings(step)?;
-        let mut other = settings
+        let requested = Request::of(step, access)?;
+        let mut other = requested
+            .settings
             .iter()
             .filter(|setting| setting.record(resolved.clone()) != resolved);
         let selected = if Actor::of(step)?.is_some_and(|actor| actor != self.actor) {
             "actor"
-        } else if access_mode(step)?.is_some_and(|mode| mode != access) {
+        } else if requested.access != access {
             "access mode"
         } else if let Some(setting) = other.next() {
             setting.name()
@@ -299,6 +328,15 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Unassembled> {
     let JsonValue::Mapping(policy) = policy else {
         return Err("a retry policy is not a mapping".to_owned());
     };
+    let fields = [
+        "maxRetries",
+        "retryDeadlocks",
+        "retryOptimisticConflicts",
+        "retryTemporalConflicts",
+        "retryExclusionConflicts",
+        "backoff",
+    ];
+    only(policy, &fields, "a retry policy")?;
     let built_in = RetryPolicy::default();
     let max_retries = match policy.get("maxRetries") {
         None => built_in.max_retries(),
@@ -310,11 +348,14 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Unassembled> {
     };
     let backoff = match policy.get("backoff") {
         None => built_in.backoff(),
-        Some(JsonValue::Mapping(backoff)) => AdaptiveBackoff::new(
-            seconds(backoff, "baseDelay")?.unwrap_or(built_in.backoff().base_delay()),
-            seconds(backoff, "maxDelay")?.unwrap_or(built_in.backoff().max_delay()),
-        )
-        .map_err(|error| error.to_string())?,
+        Some(JsonValue::Mapping(backoff)) => {
+            only(backoff, &["baseDelay", "maxDelay"], "a backoff")?;
+            AdaptiveBackoff::new(
+                seconds(backoff, "baseDelay")?.unwrap_or(built_in.backoff().base_delay()),
+                seconds(backoff, "maxDelay")?.unwrap_or(built_in.backoff().max_delay()),
+            )
+            .map_err(|error| error.to_string())?
+        }
         Some(_) => return Err("a backoff is not a mapping".to_owned()),
     };
     let enabled = |field: &str, default| match policy.get(field) {
@@ -339,7 +380,8 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Unassembled> {
         )?))
 }
 
-/// The delay `backoff` authors at `field`, in seconds.
+/// The delay `backoff` authors at `field`, in seconds. One finer than a policy
+/// holds is refused, since it would compare equal to another.
 fn seconds(backoff: &Mapping, field: &str) -> Result<Option<Duration>, Unassembled> {
     let seconds = match backoff.get(field) {
         None => return Ok(None),
@@ -348,7 +390,11 @@ fn seconds(backoff: &Mapping, field: &str) -> Result<Option<Duration>, Unassembl
         Some(_) => None,
     };
     seconds
-        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .and_then(|seconds| {
+            let delay = Duration::try_from_secs_f64(seconds).ok()?;
+            let held = delay.as_secs_f64().total_cmp(&seconds).is_eq();
+            held.then_some(delay)
+        })
         .map(Some)
         .ok_or_else(|| format!("a backoff's {field} is no delay"))
 }

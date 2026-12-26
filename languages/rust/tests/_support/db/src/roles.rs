@@ -17,7 +17,8 @@ pub const QUOTED_ROLE: &str = "Parallax \"Quoted\" Tenant";
 pub const REFUSED_ROLE: &str = "parallax_refused";
 
 /// Creates the login and the roles where the server lacks them, in one
-/// transaction, so a login that answers has its roles.
+/// transaction, so a login that answers has its roles. The login may do what a
+/// role may only by taking it.
 pub(crate) fn setup() -> String {
     let creations = [
         (DEFAULT_ROLE, String::new()),
@@ -38,7 +39,7 @@ pub(crate) fn setup() -> String {
         .join(", ");
     format!(
         "do $$ begin {creations} end $$; \
-         grant {granted} to {APPLICATION_LOGIN}; \
+         grant {granted} to {APPLICATION_LOGIN} with inherit false; \
          alter role {APPLICATION_LOGIN} set role to '{DEFAULT_ROLE}'"
     )
 }

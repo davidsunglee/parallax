@@ -26,6 +26,15 @@ pub(crate) fn record<'v, const N: usize>(
     members.try_into().ok().filter(|_| fields.len() == N)
 }
 
+/// Refuses `stated`, what a case states at `place`, where it holds a member
+/// beside those `read`, which would otherwise pass unread.
+pub(crate) fn only(stated: &Mapping, read: &[&str], place: &str) -> Result<(), String> {
+    match stated.iter().find(|(name, _)| !read.contains(name)) {
+        Some((name, _)) => Err(format!("{place} states {name}, which nothing reads")),
+        None => Ok(()),
+    }
+}
+
 /// The items of `value`, none where it is no list.
 pub(crate) fn sequence(value: Option<&JsonValue>) -> &[JsonValue] {
     match value {
