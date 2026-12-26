@@ -25,8 +25,8 @@ use crate::corpus::{self, Unassembled};
 use crate::json::{count, mapping, member, sequence as list};
 use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations};
-use crate::perform::read::{Root, tree};
-use crate::perform::{Failure, concrete_of};
+use crate::perform::read::Root;
+use crate::perform::{Failure, concrete_in};
 use crate::set_up::{SetUpCase, given};
 use crate::wire;
 
@@ -761,11 +761,9 @@ impl Write {
 /// calls follow nowhere reaches none.
 fn reach(entity: EntityMetadata<'_>, object: &Rc<dyn Object>, reached: &mut Vec<Reached>) {
     reached.push((entity.identity().to_string(), Rc::clone(object)));
-    let concrete = match tree(&object.to_wire()) {
-        Ok(JsonValue::Mapping(fields)) => concrete_of(entity, &fields).ok(),
-        _ => None,
-    };
-    if let Some(concrete) = concrete.filter(|concrete| concrete.id() != entity.id()) {
+    if let Ok(concrete) = concrete_in(entity, object.as_ref())
+        && concrete.id() != entity.id()
+    {
         reached.push((concrete.identity().to_string(), Rc::clone(object)));
     }
     for relationship in entity.relationships() {

@@ -19,6 +19,7 @@ use parallax_fixture_db::Provisioner;
 use parallax_yaml_json::{JsonValue, Mapping, from_value};
 use tokio::task::LocalSet;
 
+use crate::api_calls::objects::Object;
 use crate::api_calls::{ApiCalls, Form};
 use crate::case::Case;
 use crate::corpus::Unassembled;
@@ -250,12 +251,34 @@ pub(crate) fn concrete_of<'m>(
     target: EntityMetadata<'m>,
     fields: &Mapping,
 ) -> Result<EntityMetadata<'m>, String> {
-    let Some(JsonValue::String(named)) = fields.get(WIRE_TYPE_KEY) else {
-        return Ok(target);
-    };
-    let named = Value::String(named.clone());
+    match fields.get(WIRE_TYPE_KEY) {
+        Some(JsonValue::String(named)) => {
+            concrete_named(target, Some(&Value::String(named.clone())))
+        }
+        _ => Ok(target),
+    }
+}
+
+/// The concrete entity of `object`, one a read of `target` reached, whose Wire
+/// value is projected only where the target selects several.
+pub(crate) fn concrete_in<'m>(
+    target: EntityMetadata<'m>,
+    object: &dyn Object,
+) -> Result<EntityMetadata<'m>, String> {
+    let mut concretes = target.concretes();
+    match (concretes.next(), concretes.next()) {
+        (Some(only), None) => Ok(only),
+        _ => concrete_named(target, object.to_wire().get(WIRE_TYPE_KEY)),
+    }
+}
+
+/// The concrete entity `target` selects whose `_type` is `named`.
+fn concrete_named<'m>(
+    target: EntityMetadata<'m>,
+    named: Option<&Value>,
+) -> Result<EntityMetadata<'m>, String> {
     target
         .concretes()
-        .find(|concrete| concrete.wire_type() == Some(&named))
+        .find(|concrete| concrete.wire_type() == named)
         .ok_or_else(|| format!("{} selects no concrete {named:?}", target.identity()))
 }

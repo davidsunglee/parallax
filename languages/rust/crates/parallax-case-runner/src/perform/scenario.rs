@@ -14,8 +14,10 @@
 //! ran. A submission declaring the refusal its verb raises is caught at the
 //! call and reported under `errors`, and its unit carries on.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::iter;
 use std::rc::Rc;
 
 use parallax::{DomainModel, EntityMetadata, ScopedDatabase, Timestamp, TxnContext, Value};
@@ -25,7 +27,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::read::{Delivery, Reader, Root, tree};
 use super::write_sequence::{Evidence, Write, submit_all, submit_each, units};
-use super::{Failure, concrete_of, provenance, queried, reaches_many, stated_reads};
+use super::{Failure, concrete_in, concrete_of, provenance, queried, reaches_many, stated_reads};
 use crate::api_calls::objects::{EditedObject, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, ReadCall, Row};
 use crate::corpus::{self, Unassembled};
@@ -432,10 +434,12 @@ impl<'w> Walk<'w> {
         };
         let answer = self.asked(at, command).await?;
         let objects = answer.published.unwrap_or_default();
-        let reached = Reached::read(self.set_up.model, self.query(at)?, &objects)?;
+        let roots = objects.iter().map(|root| Root::of(root.as_ref()));
+        let roots = roots.collect::<Result<Vec<_>, _>>()?;
+        let concrete = |entity, root: usize| roots[root].concrete(entity);
+        let reached = Reached::read(self.set_up.model, self.query(at)?, &objects, concrete)?;
         let target = reached.entity.identity().to_string();
-        let roots = objects.iter().map(|root| Root::of(root.as_ref()).map(Ok));
-        let roots = roots.collect::<Result<Vec<_>, Unassembled>>()?;
+        let roots: Vec<_> = roots.into_iter().map(Ok).collect();
         let query = step.get("objectQuery");
         let rows = self.set_up.rows(&target, query, &roots, true)?;
         self.observed.rows.push(entry(at, "rows", rows));
@@ -600,18 +604,12 @@ struct Reached<'w> {
     as_included: bool,
 }
 
-/// A way followed from one root.
+/// Where a way followed from one root ends.
 #[derive(Clone)]
-struct Branch<'w> {
-    end: End,
-    /// What each Include Path of the read that covers the way follows from here.
-    included: Vec<&'w [JsonValue]>,
-}
-
-/// Where a branch ends.
-#[derive(Clone)]
-enum End {
-    Object(Rc<dyn Object>),
+enum Branch<'w> {
+    /// At an object, with what each Include Path of the read that covers the
+    /// way follows from it.
+    Object(Rc<dyn Object>, Vec<&'w [JsonValue]>),
     /// At a to-one relationship reaching none.
     Null,
     /// At a relationship the read did not load.
@@ -619,26 +617,28 @@ enum End {
 }
 
 impl<'w> Reached<'w> {
-    /// The roots `objects` that the read `query` states published.
+    /// The roots `objects` that the read `query` states published. `concrete`
+    /// answers the concrete entity of the one at an index, under the entity
+    /// read, and is asked only where an Include Path has a guard.
     fn read(
         model: &'w DomainModel,
         query: &'w JsonValue,
         objects: &[Rc<dyn Object>],
+        concrete: impl Fn(EntityMetadata<'w>, usize) -> Result<EntityMetadata<'w>, Unassembled>,
     ) -> Result<Self, Unassembled> {
         let entity = corpus::entity(model, queried(query)?)?;
         let paths = sequence(member(query, "includes"));
-        let branches = objects.iter().map(|object| {
-            let concrete = Root::of(object.as_ref())?.concrete(entity)?;
+        let guarded = paths.iter().any(|path| member(path, "appliesTo").is_some());
+        let branches = objects.iter().enumerate().map(|(at, object)| {
+            let concrete = guarded.then(|| concrete(entity, at)).transpose()?;
             let included = paths.iter().filter_map(|include| {
                 let segments = sequence(member(include, "segments"));
                 applies(model, include, concrete)
                     .map(|applies| applies.then_some(segments))
                     .transpose()
             });
-            Ok(Branch {
-                end: End::Object(Rc::clone(object)),
-                included: included.collect::<Result<_, _>>()?,
-            })
+            let included = included.collect::<Result<_, _>>()?;
+            Ok(Branch::Object(Rc::clone(object), included))
         });
         Ok(Self {
             entity,
@@ -652,75 +652,81 @@ impl<'w> Reached<'w> {
     /// relationship reaches its non-null terminals, and one of to-one
     /// relationships alone one terminal per root, null where its branch reached
     /// none (`m-case-format` *Relationship contents at a step*).
-    fn follow<'p>(&self, path: impl Iterator<Item = &'p str>) -> Result<Self, Unassembled> {
-        let mut reached = self.clone();
-        for navigation in path {
-            let entity = reached.entity;
-            let relationship = entity
-                .relationship(navigation)
-                .ok_or_else(|| format!("{} has no relationship {navigation}", entity.identity()))?;
-            let mut branches = Vec::new();
-            for branch in reached.branches {
-                let End::Object(object) = &branch.end else {
-                    branches.push(branch);
-                    continue;
-                };
-                let related = object.related(navigation)?;
-                let included = branch.included.iter();
-                let included: Vec<_> = included.filter_map(|path| past(path, navigation)).collect();
-                reached.as_included &= related.is_some() != included.is_empty();
-                let below = |end| Branch {
-                    end,
-                    included: included.clone(),
-                };
-                match related {
-                    None => branches.push(below(End::Unloaded)),
-                    Some(Related::One(one)) => {
-                        branches.push(below(one.map_or(End::Null, End::Object)));
-                    }
-                    Some(Related::Many(many)) => {
-                        branches.extend(many.into_iter().map(End::Object).map(below));
-                    }
+    fn follow<'p>(&self, mut path: impl Iterator<Item = &'p str>) -> Result<Self, Unassembled> {
+        path.try_fold(Cow::Borrowed(self), |from, navigation| {
+            from.across(navigation).map(Cow::Owned)
+        })
+        .map(Cow::into_owned)
+    }
+
+    /// What the relationship `navigation` reaches from the objects.
+    fn across(&self, navigation: &str) -> Result<Self, Unassembled> {
+        let relationship = self.entity.relationship(navigation).ok_or_else(|| {
+            let entity = self.entity.identity();
+            format!("{entity} has no relationship {navigation}")
+        })?;
+        let mut as_included = self.as_included;
+        let mut branches = Vec::new();
+        for branch in &self.branches {
+            let Branch::Object(object, included) = branch else {
+                branches.push(branch.clone());
+                continue;
+            };
+            let related = object.related(navigation)?;
+            let included = included.iter().filter_map(|path| past(path, navigation));
+            let included: Vec<_> = included.collect();
+            as_included &= related.is_some() != included.is_empty();
+            match related {
+                None => branches.push(Branch::Unloaded),
+                Some(Related::One(None)) => branches.push(Branch::Null),
+                Some(Related::One(Some(one))) => branches.push(Branch::Object(one, included)),
+                Some(Related::Many(many)) => {
+                    let included = iter::repeat_n(included, many.len());
+                    let many = many.into_iter().zip(included);
+                    branches
+                        .extend(many.map(|(object, included)| Branch::Object(object, included)));
                 }
             }
-            reached.branches = branches;
-            reached.fanned |= reaches_many(relationship);
-            reached.entity = relationship.target();
         }
-        if reached.fanned {
-            let branches = &mut reached.branches;
-            branches.retain(|branch| !matches!(branch.end, End::Null));
+        let fanned = self.fanned || reaches_many(relationship);
+        if fanned {
+            branches.retain(|branch| !matches!(branch, Branch::Null));
         }
-        Ok(reached)
+        Ok(Self {
+            entity: relationship.target(),
+            branches,
+            fanned,
+            as_included,
+        })
     }
 
     fn objects(&self) -> impl Iterator<Item = &Rc<dyn Object>> {
-        self.branches.iter().filter_map(|branch| match &branch.end {
-            End::Object(object) => Some(object),
-            End::Null | End::Unloaded => None,
+        self.branches.iter().filter_map(|branch| match branch {
+            Branch::Object(object, _) => Some(object),
+            Branch::Null | Branch::Unloaded => None,
         })
     }
 
     /// Whether these are the very objects `before` holds, along ways the read
     /// loaded at least one of.
     fn keeps(&self, before: &Self) -> bool {
-        let unloaded = |branch: &Branch<'_>| matches!(branch.end, End::Unloaded);
+        let unloaded = |branch: &Branch<'_>| matches!(branch, Branch::Unloaded);
         (self.branches.is_empty() || !self.branches.iter().all(unloaded))
             && self.branches.len() == before.branches.len()
             && self
                 .branches
                 .iter()
                 .zip(&before.branches)
-                .all(|(now, before)| now.end.is(&before.end))
+                .all(|(now, before)| now.ends_with(before))
     }
 
     /// The contents of the objects, `None` where the read left some of them
     /// unloaded.
     fn graph(&self) -> Result<Option<JsonValue>, Unassembled> {
-        let terminals = self.branches.iter().filter_map(|branch| match &branch.end {
-            End::Object(object) => Some(tree(&object.to_wire())),
-            End::Null => Some(Ok(JsonValue::Null)),
-            End::Unloaded => None,
+        let terminals = self.branches.iter().filter_map(|branch| match branch {
+            Branch::Object(object, _) => Some(tree(&object.to_wire())),
+            Branch::Null => Some(Ok(JsonValue::Null)),
+            Branch::Unloaded => None,
         });
         let terminals = terminals.collect::<Result<Vec<_>, _>>()?;
         Ok((terminals.len() == self.branches.len()).then(|| {
@@ -730,24 +736,25 @@ impl<'w> Reached<'w> {
     }
 }
 
-impl End {
-    /// Whether both ends are one, an object by where its row is held.
-    fn is(&self, other: &Self) -> bool {
+impl Branch<'_> {
+    /// Whether both end at one place, an object by where its row is held.
+    fn ends_with(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Object(one), Self::Object(other)) => one.row() == other.row(),
+            (Self::Object(one, _), Self::Object(other, _)) => one.row() == other.row(),
             (Self::Null, Self::Null) | (Self::Unloaded, Self::Unloaded) => true,
             _ => false,
         }
     }
 }
 
-/// Whether the Include Path `include` starts at a root of `concrete`.
+/// Whether the Include Path `include` starts at a root of `concrete`, which one
+/// with no guard does at any.
 fn applies(
     model: &DomainModel,
     include: &JsonValue,
-    concrete: EntityMetadata<'_>,
+    concrete: Option<EntityMetadata<'_>>,
 ) -> Result<bool, Unassembled> {
-    let Some(guard) = member(include, "appliesTo") else {
+    let Some((guard, concrete)) = member(include, "appliesTo").zip(concrete) else {
         return Ok(true);
     };
     for position in sequence(Some(guard)) {
@@ -799,10 +806,9 @@ fn edit<'w>(
     let derived = Root::unpinned(&edited.to_wire()?)?;
     let before = Root::unpinned(&before)?;
     writers.hold(of.entity, assigned, Some(&before), &derived)?;
-    let edits = |branch: &&Branch<'w>| matches!(branch.end, End::Object(_));
-    let branches = of.branches.iter().filter(edits).map(|branch| Branch {
-        end: End::Object(edited.source()),
-        included: branch.included.clone(),
+    let branches = of.branches.iter().filter_map(|branch| match branch {
+        Branch::Object(_, included) => Some(Branch::Object(edited.source(), included.clone())),
+        Branch::Null | Branch::Unloaded => None,
     });
     let of = Reached {
         branches: branches.collect(),
@@ -1286,7 +1292,9 @@ async fn refused_amendment(
     (read, query): (usize, &JsonValue),
     derivations: &[Derivation],
 ) -> Result<Option<&'static str>, Failure> {
-    let roots = Reached::read(evidence.model(), query, evidence.roots(read)?)?;
+    let objects = evidence.roots(read)?;
+    let concrete = |entity, root: usize| concrete_in(entity, objects[root].as_ref());
+    let roots = Reached::read(evidence.model(), query, objects, concrete)?;
     let mut held = Held::Objects(roots);
     for derivation in derivations {
         held = match derivation {
