@@ -1,6 +1,8 @@
+use parallax_fixture_db::TestDatabase;
 use parallax_yaml_json::{JsonValue, to_json};
 
 use super::{SetUpCase, Store};
+use crate::case::Case;
 use crate::corpus::Unassembled;
 use crate::perform::Failure;
 
@@ -34,6 +36,27 @@ pub(crate) async fn apply(set_up: &SetUpCase<'_>) -> Result<(), Failure> {
             database.query(&sql).await;
         }
     }
+    Ok(())
+}
+
+/// Has every session opened on `database` from here on default to the isolation
+/// level `given.sessionDefault` names, where `case` states one.
+pub(crate) async fn default_isolation(
+    case: &Case,
+    database: &TestDatabase,
+) -> Result<(), Unassembled> {
+    let level = match case.given().get("sessionDefault") {
+        None => return Ok(()),
+        Some(JsonValue::String(level)) if level == "read-uncommitted" => "read uncommitted",
+        Some(level) => return Err(format!("no session default is spelled {level:?}")),
+    };
+    database
+        .query(&format!(
+            "do $$ begin execute format( \
+             'alter database %I set default_transaction_isolation to %L', \
+             current_database(), '{level}'); end $$"
+        ))
+        .await;
     Ok(())
 }
 

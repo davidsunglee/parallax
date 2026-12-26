@@ -180,6 +180,11 @@ pub(crate) trait Writer<R: Representation> {
         Ok(None)
     }
 
+    /// The literal of a key allocated ahead of its insertion.
+    fn allocate<'a>(&self, _: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
+        Err("the calls allocate no key ahead of its insertion".to_owned())
+    }
+
     fn insert<'a>(
         &self,
         tx: &'a TxnContext,
@@ -377,6 +382,8 @@ pub(crate) trait AnyWriter: Any {
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
 
+    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled>;
+
     fn insert<'a>(
         &self,
         tx: &'a TxnContext,
@@ -414,6 +421,10 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>> {
         self.0.current(tx, keyed, writers)
+    }
+
+    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
+        self.0.allocate(tx)
     }
 
     fn insert<'a>(

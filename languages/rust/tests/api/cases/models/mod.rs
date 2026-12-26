@@ -8,5 +8,6 @@ pub mod identifier_tph_document;
 pub mod identifier_types;
 pub mod note;
 pub mod orders;
+pub mod pass;
 pub mod position;
 pub mod scalars;

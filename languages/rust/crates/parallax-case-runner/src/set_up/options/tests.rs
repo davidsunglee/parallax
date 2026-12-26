@@ -24,7 +24,6 @@ fn options(name: &str, given: &str, when: &str) -> Result<Options, String> {
     )
     .unwrap();
     Options::of(&Case::read(&root.canonicalize().unwrap(), &path).unwrap())
-        .map_err(|failure| failure.to_string())
 }
 
 #[test]

@@ -5,6 +5,7 @@
 //! SQL text is the adapter grade's to compare, so what is graded here of a
 //! statement is its binds.
 
+mod boundary;
 mod edit;
 mod graphs;
 mod replay;
@@ -49,14 +50,14 @@ impl fmt::Display for Disagreements {
 impl Error for Disagreements {}
 
 impl Case {
-    /// Reads the model the case's oracle compares by, where it states graphs
-    /// or a scenario. A case that was set up holds it already.
+    /// Reads the model the case's oracle compares by, where it states graphs,
+    /// a scenario or a boundary. A case that was set up holds it already.
     ///
     /// # Errors
     ///
     /// The case names no model, or its descriptor is unreadable or forms none.
     pub fn resolve_oracle(&self) -> Result<(), Unassembled> {
-        let compares_by_model = self.shape == "scenario"
+        let compares_by_model = matches!(self.shape.as_str(), "scenario" | "boundary")
             || ["graph", "graphs"]
                 .iter()
                 .any(|key| self.then().get(key).is_some());
@@ -87,6 +88,7 @@ impl Case {
                 grading.modeled(self);
             }
             "edit" => edit::grade(self, &mut grading),
+            "boundary" => boundary::grade(self, &mut grading),
             shape => grading
                 .found
                 .push(format!("shape: Rust grades no {shape} case")),

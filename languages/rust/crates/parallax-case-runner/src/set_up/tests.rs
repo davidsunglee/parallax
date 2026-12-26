@@ -11,6 +11,7 @@ use parallax_core::{
     TxnOpening, acquire_routed,
 };
 
+use super::options::Options;
 use super::{Placement, Store};
 use crate::api_calls::ApiCalls;
 use crate::case::Case;
@@ -116,9 +117,9 @@ async fn an_input_whose_call_is_granted_no_connection_is_not_refused() {
     let write = "{ write: { mutation: amend, entity: parallax.compatibility.ScalarThing, row: { id: 1 } } }";
     for (input, when) in [("query", query), ("write", write)] {
         let case = case(when);
-        let placement = Placement::of(&case).unwrap();
+        let placed = (Options::of(&case).unwrap(), Placement::of(&case).unwrap());
         let set_up = case
-            .connect(placement, Store::Offline(Arc::default()), Unreachable)
+            .connect(placed, Store::Offline(Arc::default()), Unreachable)
             .await
             .unwrap();
         let Err(failure) = set_up.perform(&ApiCalls::wire()).await else {

@@ -8,6 +8,7 @@ pub mod balance;
 pub mod identifiers;
 pub mod note;
 pub mod orders;
+pub mod pass;
 pub mod position;
 pub mod scalars;
 

@@ -29,6 +29,11 @@ pub fn second_account() -> TypedCalls {
     ApiCalls::typed().read(|| Account::filter(|a| a.id.eq(2)))
 }
 
+/// A boundary's reads and amendments of the second account.
+pub fn boundary() -> TypedCalls {
+    writes().read(|| Account::filter(|a| a.id.eq(2)))
+}
+
 pub fn first_and_second_account() -> TypedCalls {
     let account = |id: i64| move || Account::filter(|a| a.id.eq(id));
     writes().read_step(0, account(1)).read_step(2, account(2))

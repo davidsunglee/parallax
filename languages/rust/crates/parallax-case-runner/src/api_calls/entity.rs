@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use parallax::__private::{FrameworkOwned, KeyFieldType};
+use parallax::__private::{FrameworkOwned, KeyFieldType, Sequenced};
 use parallax::Readable as _;
 use parallax::{
     ConcreteEntity, Edit, Entity, EntityMetadata, InsertPayload, Inserted, Node, NodeList,
@@ -61,6 +61,7 @@ type Select<T> = dyn Fn(Vec<<T as Entity>::Key>) -> TypedQuery<T, Selection<T>>;
 type Construct<T> = dyn Fn(&Row) -> Result<T, Unassembled>;
 type Assign<T> = dyn Fn(&mut <T as Entity>::Draft, &Row) -> Result<(), Unassembled>;
 type Read<T> = dyn Fn(&T) -> Result<JsonValue, Unassembled>;
+type Allocate = for<'t> fn(&'t TxnContext) -> Pending<'t, JsonValue>;
 type Follow<T> = dyn Fn(&Node<T>, &Rc<Writers>) -> Option<Related>;
 
 /// The calls a Typed run makes on the objects of `T`, shared by every case
@@ -70,6 +71,7 @@ pub struct EntityCalls<T: ConcreteEntity> {
     construct: Box<Construct<T>>,
     assign: Box<Assign<T>>,
     members: Option<Box<Read<T>>>,
+    allocate: Option<Allocate>,
     follows: Vec<(&'static str, Box<Follow<T>>)>,
 }
 
@@ -88,6 +90,7 @@ impl<T: ConcreteEntity> EntityCalls<T> {
             construct: Box::new(construct),
             assign: Box::new(assign),
             members: None,
+            allocate: None,
             follows: Vec::new(),
         }
     }
@@ -104,6 +107,23 @@ impl<T: ConcreteEntity> EntityCalls<T> {
             move |object: &T| to_value(read(object).as_ref()).map_err(|error| error.to_string());
         Self {
             members: Some(Box::new(read)),
+            ..self
+        }
+    }
+
+    /// These calls, allocating the key of an object ahead of its insertion.
+    #[must_use]
+    pub fn allocating(self) -> Self
+    where
+        T: Entity<KeyGeneration: Sequenced<Key: Serialize>>,
+    {
+        Self {
+            allocate: Some(|tx| {
+                Box::pin(async {
+                    let key = tx.next_key::<T>().await?;
+                    Ok(to_value(&key).map_err(|error| error.to_string())?)
+                })
+            }),
             ..self
         }
     }
@@ -216,6 +236,14 @@ where
             let found = tx.find(self.query(keyed)?).await?;
             Ok(found.iter().map(|node| held(node, writers)).collect())
         })
+    }
+
+    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
+        let allocate = self.allocate.ok_or_else(|| {
+            let entity = T::IDENTITY;
+            format!("the typed calls allocate no key of {entity} ahead of its insertion")
+        })?;
+        Ok(allocate(tx))
     }
 
     fn insert<'a>(

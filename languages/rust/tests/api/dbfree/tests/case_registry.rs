@@ -1,6 +1,8 @@
 //! The registry of the suite's cases: which tests its harness makes, how a
 //! runner selects them, and what fails one.
 
+#[path = "../../cases/altered.rs"]
+mod altered;
 #[path = "../../cases/registry.rs"]
 mod registry;
 
@@ -14,6 +16,7 @@ use parallax::{BuildError, Numeric};
 use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
+use altered::{altered, once, without_lifecycle};
 use registry::models::account::{self, Account};
 use registry::models::orders::{self, Order};
 use registry::{CaseRegistry, Pair, Placement, RecordedDifference, case_registry};
@@ -62,6 +65,205 @@ fn every_read_scenario_and_edit_only_the_suite_can_run_is_answered_once_in_each_
         }
         assert!(stated > 0, "the corpus states a {shape} on the lane");
     }
+}
+
+/// What performing a boundary meets.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    Performed,
+    /// A join states what passing a context cannot select or deliver.
+    JoinedOtherwise,
+    Faulted,
+}
+
+fn reach(case: &Case) -> Reach {
+    match case.check_calls(&ApiCalls::wire()) {
+        Ok(()) => Reach::Performed,
+        Err(refusal) => match refusal.to_string() {
+            joined if joined.starts_with("passing a context") => Reach::JoinedOtherwise,
+            faulted if faulted.contains("under the fault") => Reach::Faulted,
+            other => panic!("{}: {other}", case.reference),
+        },
+    }
+}
+
+/// The registry lists the boundaries by ID, and `reach` reads what each states.
+#[test]
+fn a_boundary_is_run_once_unless_its_joins_or_its_fault_leave_it_out() {
+    let registry = case_registry();
+    let pairs: Vec<_> = registry.pairs().unwrap().collect();
+    let cases = Case::all(&root()).unwrap();
+    let mut reached = Vec::new();
+    for case in cases.iter().filter(|case| case.shape == "boundary") {
+        let placed: Vec<_> = pairs
+            .iter()
+            .filter(|pair| Some(pair.case) == case.id())
+            .map(|pair| match pair.placement {
+                Placement::Unreachable(form, difference) => (form, Some(difference)),
+                Placement::Typed { .. } | Placement::Wire => (pair.form(), None),
+            })
+            .collect();
+        let joins = Some(RecordedDifference::JoinsPassTheContext);
+        let reach = reach(case);
+        let owed = match reach {
+            Reach::Performed => vec![(Form::Typed, None)],
+            Reach::JoinedOtherwise => vec![(Form::Typed, joins), (Form::Wire, joins)],
+            Reach::Faulted => Vec::new(),
+        };
+        assert_eq!(placed, owed, "{}", case.reference);
+        reached.push(reach);
+    }
+    for reach in [Reach::Performed, Reach::JoinedOtherwise, Reach::Faulted] {
+        assert!(reached.contains(&reach), "no boundary is {reach:?}");
+    }
+}
+
+#[test]
+fn a_changed_join_or_oracle_moves_a_boundary_between_run_and_left_out() {
+    type Change = fn(&str) -> String;
+    let changed: [(&str, Change, Reach); 5] = [
+        (
+            "m-execution-authority-001",
+            |text| {
+                let other = "      actorIdentity: {kind: subject, value: bob}";
+                let text = once(
+                    text,
+                    "      actorIdentity: {kind: subject, value: alice}",
+                    other,
+                );
+                once(&text, "outcome: committed", "outcome: authority-mismatch")
+            },
+            Reach::JoinedOtherwise,
+        ),
+        (
+            "m-execution-authority-002",
+            |text| {
+                let text = once(text, "value: bob", "value: alice");
+                let text = once(&text, "outcome: authority-mismatch", "outcome: committed");
+                once(&text, "databaseCalls: 1", "databaseCalls: 2")
+            },
+            Reach::Performed,
+        ),
+        ("m-execution-002", without_lifecycle, Reach::Performed),
+        ("m-auto-retry-015", without_lifecycle, Reach::Performed),
+        (
+            "m-execution-lifecycle-006",
+            without_lifecycle,
+            Reach::Performed,
+        ),
+    ];
+    for (id, change, expected) in changed {
+        let authored = match expected {
+            Reach::Performed => Reach::JoinedOtherwise,
+            _ => Reach::Performed,
+        };
+        assert_eq!(reach(&altered(id, str::to_owned).0), authored, "{id}");
+        assert_eq!(reach(&altered(id, change).0), expected, "{id}");
+    }
+}
+
+#[test]
+fn a_join_selecting_another_value_is_refused_and_one_repeating_its_own_is_not() {
+    let joined = |id: &str, join: &str, selector: &str| {
+        let (case, _checkout) = altered(id, |text| {
+            let selecting = format!("{join}\n      {selector}");
+            once(&without_lifecycle(text), join, &selecting)
+        });
+        let checked = case.check_calls(&ApiCalls::wire());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    let bare = "- action: join";
+    let other = |selected: &str| {
+        Err(format!(
+            "passing a context selects no other {selected}, which a join states"
+        ))
+    };
+    for (id, selector, selected) in [
+        ("m-execution-002", "accessMode: read-only", None),
+        (
+            "m-execution-002",
+            "accessMode: read-write",
+            Some("access mode"),
+        ),
+        ("m-execution-002", "isolation: repeatable-read", None),
+        (
+            "m-execution-002",
+            "isolation: read-committed",
+            Some("isolation level"),
+        ),
+        (
+            "m-execution-002",
+            "actorIdentity: {kind: database-login}",
+            None,
+        ),
+        (
+            "m-execution-002",
+            "actorIdentity: {kind: subject, value: alice}\n      databaseAuthorization: role-a",
+            Some("actor"),
+        ),
+        ("m-execution-lifecycle-006", "accessMode: read-write", None),
+        ("m-execution-lifecycle-006", "concurrency: locking", None),
+        (
+            "m-execution-lifecycle-006",
+            "concurrency: optimistic",
+            Some("concurrency preference"),
+        ),
+        ("m-execution-lifecycle-006", "retry: {maxRetries: 10}", None),
+        (
+            "m-execution-lifecycle-006",
+            "retry: {backoff: {maxDelay: 0.5}}",
+            Some("retry policy"),
+        ),
+    ] {
+        let expected = selected.map_or(Ok(()), other);
+        assert_eq!(joined(id, bare, selector), expected, "{id}: {selector}");
+    }
+    let (role, _checkout) = altered("m-execution-authority-001", |text| {
+        let fixture = "      databaseAuthorization: role-a";
+        once(text, fixture, "      databaseAuthorization: role-b")
+    });
+    let refusal = role.check_calls(&ApiCalls::wire()).unwrap_err();
+    assert_eq!(Err(refusal.to_string()), other("actor"));
+}
+
+#[test]
+fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
+    type Change = fn(&str) -> String;
+    let stated: [(&str, Change, &str); 3] = [
+        (
+            "m-execution-authority-001",
+            |text| once(text, "outcome: committed", "outcome: authority-mismatch"),
+            "no boundary Rust opens without a fault ends in authority-mismatch",
+        ),
+        (
+            "m-unit-work-036",
+            |text| once(text, "    postgres: committed\n", ""),
+            "the case states no outcome on postgres",
+        ),
+        (
+            "m-unit-work-036",
+            |text| once(text, "- action: read", "- action: join"),
+            "an amend follows no read of the object it edits",
+        ),
+    ];
+    for (id, change, refusal) in stated {
+        let (case, _checkout) = altered(id, change);
+        let refused = case.check_calls(&ApiCalls::wire());
+        assert_eq!(refused.unwrap_err().to_string(), refusal, "{id}");
+    }
+}
+
+#[test]
+fn a_boundary_reads_the_row_its_model_has_for_it() {
+    let boundary = Case::identified(&root(), "m-unit-work-004").unwrap();
+    let boundary = boundary.mirrored_by(account::model().unwrap()).unwrap();
+    let checked = |id: i64| {
+        let calls = ApiCalls::typed().read(move || Account::filter(|a| a.id.eq(id)));
+        boundary.check_calls(&calls.into())
+    };
+    checked(2).unwrap();
+    let drift = checked(1).unwrap_err().to_string();
+    assert!(drift.starts_with("the typed query is"), "{drift}");
 }
 
 #[test]

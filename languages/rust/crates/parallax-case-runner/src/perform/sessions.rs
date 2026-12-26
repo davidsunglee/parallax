@@ -24,7 +24,7 @@ use tokio::time::{Instant, timeout};
 use super::Failure;
 use crate::case::{Authored, Case};
 use crate::corpus::Unassembled;
-use crate::json::{count, object, string};
+use crate::json::{count, member, object, string};
 use crate::observations::{Emission, Observations};
 use crate::wire;
 
@@ -446,6 +446,29 @@ async fn open(database: &TestDatabase) -> Result<Box<dyn DatabasePort>, Failure>
         .open(NonZeroUsize::MIN, ResourceReportSink::inert())
         .await
         .map_err(failed)
+}
+
+/// The isolation level a new session of `database` defaults to, as a case
+/// spells one.
+pub(crate) async fn default_isolation(database: &TestDatabase) -> Result<JsonValue, Failure> {
+    let port = open(database).await?;
+    let session = Session::open(port.as_ref(), None).await?;
+    let setting = Typed {
+        statement: Statement::new(
+            "select replace(current_setting('default_transaction_isolation'), ' ', '-')",
+            Vec::new(),
+        ),
+        columns: vec![("level".to_owned(), Some(NeutralType::String))],
+    };
+    let answer = session.send(Kind::Read, vec![setting], false).await;
+    session.close().await;
+    port.close();
+    let outcome = answer.unwrap_or_else(|_| Err(ended()))?;
+    let rows = outcome.rows.unwrap_or_default();
+    let level = rows.first().and_then(|row| member(row, "level"));
+    level
+        .cloned()
+        .ok_or_else(|| Failure::Case("no session answers its isolation level".to_owned()))
 }
 
 /// One node's step in one round.

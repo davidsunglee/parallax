@@ -71,7 +71,7 @@ impl Case {
     ///
     /// What the case runs against cannot be assembled.
     pub async fn set_up(&self, provisioner: &Provisioner) -> Result<SetUpCase<'_>, Unassembled> {
-        let placement = Placement::of(self)?;
+        let (options, placement) = (Options::of(self)?, Placement::of(self)?);
         let origin = Origin::of(self, &placement)?;
         let database = provisioner.provision(&PINNED_POSTGRES).await;
         database
@@ -83,9 +83,12 @@ impl Case {
         if let Some(entries) = self.given().get("corrupt") {
             fixtures::corrupt(&database, (&origin.model, &origin.resolved), entries).await?;
         }
-        let adapter = PostgresAdapter::builder(database.endpoint()).build();
-        self.connect(placement, Store::Live(Box::new(database)), adapter)
-            .await
+        given::default_isolation(self, &database).await?;
+        let placed = (&origin.model, &origin.resolved);
+        let endpoint = options.actor().endpoint(&database, placed).await;
+        let adapter = PostgresAdapter::builder(endpoint).build();
+        let store = Store::Live(Box::new(database));
+        self.connect((options, placement), store, adapter).await
     }
 
     /// Sets the case up on the stand-in, which holds its starting rows and
@@ -95,7 +98,7 @@ impl Case {
     ///
     /// What the case runs against cannot be assembled.
     pub async fn set_up_offline(&self) -> Result<SetUpCase<'_>, Unassembled> {
-        let placement = Placement::of(self)?;
+        let (options, placement) = (Options::of(self)?, Placement::of(self)?);
         let origin = Origin::of(self, &placement)?;
         let standin = Arc::new(Standin::default());
         if self.loads_fixtures() {
@@ -105,32 +108,33 @@ impl Case {
             }
         }
         let adapter = OfflineAdapter(StandinConnection(Arc::clone(&standin)));
-        self.connect(placement, Store::Offline(standin), adapter)
-            .await
+        let store = Store::Offline(standin);
+        self.connect((options, placement), store, adapter).await
     }
 
     /// Sets the case up on a port that fails every statement, holding no
     /// rows.
     pub(crate) async fn set_up_refusing(&self) -> Result<SetUpCase<'_>, Unassembled> {
         let adapter = OfflineAdapter(RefusingConnection);
-        self.connect(Placement::of(self)?, Store::Refusing, adapter)
-            .await
+        let placed = (Options::of(self)?, Placement::of(self)?);
+        self.connect(placed, Store::Refusing, adapter).await
     }
 
     async fn connect<'c, A: DatabaseAdapter + Clone + 'static>(
         &'c self,
-        placement: Placement<'c>,
+        (options, placement): (Options, Placement<'c>),
         store: Store,
         adapter: A,
     ) -> Result<SetUpCase<'c>, Unassembled> {
         let ledger = Ledger::default();
-        let options = Options::of(self).map_err(|failure| failure.to_string())?;
         let clock = ScriptedClock::default();
         let connector = match PreparedModel::placed(self, placement.binding)? {
             PreparedModel::Mirror(model) => connector(adapter, model, &ledger, &clock),
             PreparedModel::Described(model) => connector(adapter, model, &ledger, &clock),
         };
-        let scoped = options.scope(connector().await.map_err(refused)?);
+        let scoped = options
+            .scope(connector().await.map_err(refused)?)
+            .map_err(refused)?;
         Ok(SetUpCase {
             case: self,
             model: placement.model,
@@ -314,7 +318,7 @@ impl SetUpCase<'_> {
     /// reserved, taking the options the case requests.
     pub(crate) async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {
         let database = (self.connector)().await?;
-        Ok(self.options.scope(database))
+        Ok(self.options.scope(database)?)
     }
 
     /// Before a read of `entity`'s objects keyed `keys`, has the

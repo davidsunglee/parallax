@@ -196,7 +196,7 @@ fn an_observation_missing_or_unstated_disagrees() {
 #[test]
 fn a_shape_rust_does_not_perform_never_agrees() {
     let nothing = Observations::new(Vec::new(), []);
-    for shape in ["boundary", "concurrencySuccess", "novel"] {
+    for shape in ["concurrencySuccess", "novel"] {
         differs_on("shape", &case(&format!("shape: {shape}")), &nothing);
     }
 }
@@ -1254,4 +1254,160 @@ fn a_carried_role_not_recorded_as_inapplicable_is_owed() {
     );
     let owing = case(&owing);
     differs_on("carry.provenance", &owing, &observing(&owing, EDITED));
+}
+
+/// What a run of `m-unit-work-036`, a committed read and amendment, observes.
+const COMMITTED: &str = "
+outcome: committed
+attempts: 1
+databaseCalls: 2
+reads: ['250.00']
+keys: []
+sessionDefault: read-uncommitted
+removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]
+added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
+
+/// Holds each of `changes`, a run of `boundary` that observed `met` but for one
+/// respect, to the key it differs on.
+fn differ_each(boundary: &Case, met: &str, changes: &[(&str, &str, &str)]) {
+    let agreed = found(boundary, &observing(boundary, met));
+    assert_eq!(agreed, Vec::<String>::new());
+    for (key, stated, changed) in changes {
+        let observed = observing(boundary, &once(met, stated, changed));
+        differs_on(key, boundary, &observed);
+    }
+}
+
+#[test]
+fn a_committed_boundary_is_held_to_one_attempt_and_its_one_amendment() {
+    const ADDED: &str = "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
+    const REMOVED: &str = "removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]";
+    let stored = |changed| ("stored", ADDED, changed);
+    differ_each(
+        &case(&authored("m-unit-work-036-")),
+        COMMITTED,
+        &[
+            ("outcome", "outcome: committed", "outcome: aborted"),
+            ("attempts", "attempts: 1", "attempts: 2"),
+            ("reads", "['250.00']", "['251.00']"),
+            ("keys", "keys: []", "keys: [100]"),
+            (
+                "sessionDefault",
+                "sessionDefault: read-uncommitted",
+                "sessionDefault: read-committed",
+            ),
+            ("sessionDefault", "sessionDefault: read-uncommitted\n", ""),
+            stored("added: []"),
+            stored("added: [{id: 2, owner: Linus, balance: '252.00', version: 2}]"),
+            stored("added: [{id: 1, owner: Ada, balance: '251.00', version: 2}]"),
+            stored(
+                "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}, \
+                 {id: 1, owner: Ada, balance: '101.00', version: 2}]",
+            ),
+            ("stored", REMOVED, "removed: []"),
+        ],
+    );
+}
+
+#[test]
+fn an_aborted_boundary_leaves_every_row_as_it_was() {
+    let aborted = "
+outcome: aborted
+attempts: 1
+databaseCalls: 3
+reads: ['250.00', '251.00']
+keys: []
+removed: []
+added: []";
+    differ_each(
+        &case(&authored("m-unit-work-004-")),
+        aborted,
+        &[
+            ("outcome", "outcome: aborted", "outcome: committed"),
+            ("databaseCalls", "databaseCalls: 3", "databaseCalls: 2"),
+            ("reads", "['250.00', '251.00']", "['250.00', '250.00']"),
+            (
+                "stored",
+                "removed: []",
+                "removed: [{id: 2, balance: '250.00'}]",
+            ),
+            ("stored", "added: []", "added: [{id: 2, balance: '251.00'}]"),
+        ],
+    );
+}
+
+#[test]
+fn an_amended_milestone_is_closed_and_followed_by_one_current() {
+    const CLOSED: &str =
+        "{bal_id: 2, val: '200.00', in_z: '2024-02-01T00:00:00Z', out_z: '2024-03-01T00:00:00Z'}";
+    let milestone = authored("m-temporal-read-011-");
+    let milestone = once(
+        &milestone,
+        "given:\n  fault: optimistic-lock-conflict\n",
+        "",
+    );
+    let milestone = once(&milestone, "databaseCalls: 5", "databaseCalls: 3");
+    let committed = format!(
+        "
+outcome: committed
+attempts: 1
+databaseCalls: 3
+reads: ['200.00']
+keys: []
+removed: [{{bal_id: 2, val: '200.00', out_z: infinity}}]
+added: [{CLOSED}, {{bal_id: 2, val: '201.00', out_z: infinity}}]"
+    );
+    let open = "{bal_id: 2, val: '201.00', out_z: infinity}";
+    differ_each(
+        &case(&milestone),
+        &committed,
+        &[
+            (
+                "stored",
+                open,
+                "{bal_id: 2, val: '200.00', out_z: infinity}",
+            ),
+            (
+                "stored",
+                open,
+                "{bal_id: 2, val: '201.00', out_z: '2024-03-01T00:00:00Z'}",
+            ),
+            (
+                "stored",
+                CLOSED,
+                "{bal_id: 2, val: '200.00', out_z: infinity}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn keys_are_held_to_the_order_their_sequence_allocates_them_in() {
+    let passes = "px: {pass: [{id: 100, holder: Bo}, {id: 120, holder: Cy}]}";
+    let allocated = format!(
+        "
+outcome: committed
+attempts: 1
+databaseCalls: 2
+reads: []
+keys: [100, 110, 120]
+tableState: {{{passes}}}
+removed: []
+added: [{{id: 100, holder: Bo}}, {{id: 120, holder: Cy}}]"
+    );
+    let text = authored("m-pk-gen-025-");
+    differ_each(
+        &case(&text),
+        &allocated,
+        &[
+            ("keys", "[100, 110, 120]", "[110, 100, 120]"),
+            ("keys", "[100, 110, 120]", "[100, 110]"),
+            ("tableState", passes, "px: {pass: [{id: 100, holder: Bo}]}"),
+        ],
+    );
+    let (_, rows) = text.split_once("  tableState:\n").unwrap();
+    let (rows, _) = rows.split_once("  databaseCalls:").unwrap();
+    let unstated = case(&once(&text, &format!("  tableState:\n{rows}"), ""));
+    let observed = once(&allocated, &format!("tableState: {{{passes}}}\n"), "");
+    differs_on("stored", &unstated, &observing(&unstated, &observed));
 }

@@ -19,7 +19,7 @@ use parallax::{BuildError, TypedModel};
 use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
-use calls::{account, balance, identifiers, note, orders, position, scalars};
+use calls::{account, balance, identifiers, note, orders, pass, position, scalars};
 
 /// The model of the structs that mirror a corpus model.
 pub type Mirror = fn() -> Result<TypedModel, BuildError>;
@@ -166,9 +166,9 @@ pub fn run(check: Check) -> ExitCode {
 }
 
 pub fn case_registry() -> CaseRegistry {
-    edits(rejections(write_sequences(scenarios(reads(
+    boundaries(edits(rejections(write_sequences(scenarios(reads(
         CaseRegistry::default(),
-    )))))
+    ))))))
 }
 
 fn reads(registry: CaseRegistry) -> CaseRegistry {
@@ -380,6 +380,49 @@ fn edits(registry: CaseRegistry) -> CaseRegistry {
                 "m-edit-007",
                 "m-edit-008",
                 "m-edit-012",
+            ],
+        )
+}
+
+/// A boundary states no query or row the forms differ in, so one form performs
+/// it for both.
+fn boundaries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::account::model,
+            account::boundary,
+            &[
+                "m-auto-retry-012",
+                "m-auto-retry-013",
+                "m-auto-retry-014",
+                "m-execution-001",
+                "m-execution-authority-001",
+                "m-execution-authority-005",
+                "m-unit-work-004",
+                "m-unit-work-036",
+            ],
+        )
+        .typed(models::pass::model, pass::writes, &["m-pk-gen-025"])
+        .unreachable(
+            RecordedDifference::JoinsPassTheContext,
+            &[
+                "m-auto-retry-015",
+                "m-auto-retry-016",
+                "m-auto-retry-022",
+                "m-execution-002",
+                "m-execution-003",
+                "m-execution-004",
+                "m-execution-authority-002",
+                "m-execution-authority-003",
+                "m-execution-authority-004",
+                "m-execution-authority-006",
+                "m-execution-authority-007",
+                "m-execution-lifecycle-006",
+                "m-unit-work-035",
+                "m-unit-work-037",
+                "m-unit-work-038",
+                "m-unit-work-040",
+                "m-unit-work-041",
             ],
         )
 }

@@ -10,6 +10,7 @@ slice, including unclaimed features. For available signatures see the
   "slice": "slice-snapshot-1",
   "differences": {
     "inserts-take-constructed-values": "rust.md#compile-time-refusals",
+    "joins-pass-the-context": "rust.md#where-rust-differs-from-core-and-from-python",
     "struct-update-edits-plain-values": "execution.md#edit"
   },
   "unclaimed": [
@@ -129,7 +130,8 @@ order.
 
 - [Transactions](execution.md#transactions) join by passing the context
   explicitly. It carries actor, mode and options, so there is no ambient
-  join or comparison of options. Rollback-only refusal still applies
+  join or comparison of options, and no lifecycle provider is told of a joined
+  invocation. Rollback-only refusal still applies
   ([Join authority](../../../core/spec/m-execution-authority.md#join-authority)).
 - Typed structs always contain their key. [Insert](execution.md#insert)
   offers `next_key` instead of a keyless draft. [Stated targets](execution.md#stated-targets)

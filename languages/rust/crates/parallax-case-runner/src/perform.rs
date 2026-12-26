@@ -1,6 +1,7 @@
 //! A set-up case performed once: its `when` driven in the case's shape through
 //! the shipped API, or replayed on raw sessions of the shipped port.
 
+pub(crate) mod boundary;
 pub(crate) mod conflict;
 mod edit;
 pub(crate) mod provenance;
@@ -27,7 +28,9 @@ use crate::case::Case;
 use crate::corpus::Unassembled;
 use crate::json::{member, sequence};
 use crate::observations::{Emission, Observations};
+use crate::set_up::options::Options;
 use crate::set_up::{SetUpCase, Store};
+use boundary::Boundary;
 pub use rejected::{refuse, rejected_model};
 
 /// Why performing a case produced no observations.
@@ -94,7 +97,7 @@ impl SetUpCase<'_> {
                 if calls.form() == Form::Typed
                     && !matches!(
                         shape,
-                        "read" | "writeSequence" | "scenario" | "rejected" | "edit"
+                        "read" | "writeSequence" | "scenario" | "rejected" | "edit" | "boundary"
                     ) =>
             {
                 return Err(Failure::Case(format!(
@@ -109,6 +112,7 @@ impl SetUpCase<'_> {
             "conflict" => conflict::run(self, calls).await?,
             "rejected" => rejected::run(self, calls).await?,
             "edit" => edit::run(self, calls).await?,
+            "boundary" => boundary::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
         }
         .through(calls.form());
@@ -201,11 +205,15 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
 /// The Object Query each reading step of `case` states, by its index: a read
 /// case's one read as step 0, as the read of the object an edit case edits is, a
 /// scenario's finds, and the read arranging the object a keyed write action is
-/// handed.
+/// handed. A boundary's reads name no query, and are of the row its model has for
+/// them.
 pub(crate) fn stated_reads(case: &Case) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
     let when = case.when();
     if case.shape == "edit" {
         return Ok(BTreeMap::from([(0, edit::source(case)?.clone())]));
+    }
+    if case.shape == "boundary" {
+        return Boundary::of(case, &Options::of(case)?)?.stated_reads(case);
     }
     if case.shape != "scenario" {
         return Ok(when
