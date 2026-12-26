@@ -67,9 +67,11 @@ core's names:
   that path. A relationship's closure binds a scope of its own, distinct from
   every enclosing scope even where both reach one entity, so a token of
   another scope does not compile inside it.
-- A token names the entity whose struct declares its field in full, namespace
+- Where core has a path
+  [name its entity](../../../core/spec/m-predicate.md#paths-and-scopes), a
+  token names the one whose struct declares the path's first field, namespace
   included, so a Typed query never states a local name that two namespaces
-  share.
+  share. A path core has relative to a bound scope names no entity.
 - A helper used inside a relationship's closure is generic over the scope
   and called through a closure: `fn is_open<S>(o: &OrderFields<S>) ->
   Predicate<S>` serves `Order::filter(is_open)` and `c.orders().any(|o|

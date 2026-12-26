@@ -252,20 +252,12 @@ pub(crate) async fn read(
     let stated = when
         .get("objectQuery")
         .ok_or_else(|| "the read names no objectQuery".to_owned())?;
-    let encodings = match when.get("equivalentEncodings") {
-        None => &[][..],
-        Some(_) if calls.form() == Form::Typed => {
-            return Err(Failure::Case(
-                "a Typed read has no other encoding of its query".to_owned(),
-            ));
-        }
-        Some(JsonValue::Sequence(encodings)) => encodings,
-        Some(_) => {
-            return Err(Failure::Case(
-                "equivalentEncodings is not a list".to_owned(),
-            ));
-        }
-    };
+    let encodings = equivalent_encodings(when.get("equivalentEncodings"))?;
+    if calls.form() == Form::Typed && !encodings.is_empty() {
+        return Err(Failure::Case(
+            "a Typed read has no other encoding of its query".to_owned(),
+        ));
+    }
     let (emissions, published) = read_once(set_up, reading, stated, delivery).await?;
     let presented = emissions.len();
     let unordered = |emissions: &[Emission]| -> Vec<Emission> {
@@ -305,6 +297,18 @@ pub(crate) async fn read(
             .into_iter()
             .chain([("databaseCalls", count(presented))]),
     ))
+}
+
+/// The other encodings of one Object Query that `stated`, the
+/// `equivalentEncodings` beside it, holds.
+pub(crate) fn equivalent_encodings(
+    stated: Option<&JsonValue>,
+) -> Result<&[JsonValue], Unassembled> {
+    match stated {
+        None => Ok(&[]),
+        Some(JsonValue::Sequence(encodings)) => Ok(encodings),
+        Some(_) => Err("equivalentEncodings is not a list".to_owned()),
+    }
 }
 
 /// What a call presents and publishes, read once for the Object Query

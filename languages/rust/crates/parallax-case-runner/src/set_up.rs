@@ -19,7 +19,7 @@ use parallax::{
     Database, DomainModel, EntityMetadata, ModelSelection, Query, RootModel, ScopedDatabase,
     ServingModel, TypedModel, prepare_model,
 };
-use parallax_core::{Binding, DatabaseAdapter, ResolvedBinding};
+use parallax_core::{Binding, DatabaseAdapter, ObjectQuery, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::JsonValue;
@@ -29,9 +29,9 @@ use crate::api_calls::authored::Asked;
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::observations::lifecycle::Ledger;
-use crate::perform::Failure;
 use crate::perform::boundary::Outcome;
 use crate::perform::write_sequence::{Mutation, Write};
+use crate::perform::{Failure, object_query};
 use crate::wire;
 use clock::ScriptedClock;
 use fault::{Fault, FaultingAdapter};
@@ -223,6 +223,17 @@ impl PreparedModel {
             Some(mirror) => prepare_model(mirror.clone(), binding, &edition).map(Self::Mirror),
             None => prepare_model(case.model()?.clone(), binding, &edition).map(Self::Described),
         }
+        .map_err(refused)
+    }
+
+    /// The Object Query `document` spells, as its author stated it.
+    pub(crate) fn stated(&self, document: &JsonValue) -> Result<ObjectQuery, Unassembled> {
+        let query = object_query(document)?;
+        match self {
+            Self::Mirror(model) => authored_query(model, query),
+            Self::Described(model) => authored_query(model, query),
+        }
+        .map(|(_, query)| query)
         .map_err(refused)
     }
 

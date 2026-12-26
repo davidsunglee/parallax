@@ -28,7 +28,7 @@ slice, including unclaimed features. For available signatures see the
 }
 ```
 
-A case that one of these differences rules out is left out of
+A form of a case that one of these differences rules out is left out of
 [the API surface's cases](../TESTING.md#the-cases-of-the-api-surface).
 
 ## Public contracts

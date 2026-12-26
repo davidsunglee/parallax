@@ -728,46 +728,37 @@ fn a_pair_is_left_out_only_for_a_difference_the_binding_records() {
     assert_eq!(stated.collect::<BTreeSet<_>>(), recorded);
 }
 
-/// The modules whose cases the registry answers for ahead of the claim.
-const AHEAD: [&str; 4] = [
-    "m-api-conformance",
-    "m-case-format",
-    "m-conformance-adapter",
-    "m-execution-authority",
-];
-
 /// A case the registry places nowhere in the Typed form is covered there
-/// without a run, so what the case states is held to what Typed calls can.
+/// without a run, so what the case states is held to what Typed calls can. Each
+/// case the binding claims is, and each the registry places.
 #[test]
-fn a_claimed_case_is_left_out_of_the_typed_form_only_and_always_for_a_difference_it_meets() {
+fn a_case_is_left_out_of_the_typed_form_only_and_always_for_a_difference_it_meets() {
     let root = root();
     let cases = Case::all(&root).unwrap();
     let registry = case_registry();
-    let mut placed: BTreeMap<_, _> = registry
+    let placed: BTreeMap<_, _> = registry
         .pairs()
         .unwrap()
         .map(|pair| ((pair.case, pair.form() == Form::Typed), pair.placement))
         .collect();
-    let mut claim = Claim::load(&root).unwrap();
-    claim.modules.extend(AHEAD.map(str::to_owned));
+    let claim = Claim::load(&root).unwrap();
     let mut reasons = BTreeSet::new();
-    let claimed = cases.iter().filter(|case| claim.excludes(case).is_none());
-    for case in claimed {
+    for case in &cases {
         let id = case.id().unwrap();
-        let [typed, wire] = [true, false].map(|typed| placed.remove(&(id, typed)));
-        if matches!(wire, Some(Placement::Unreachable(..))) {
+        let [typed, wire] = [true, false].map(|typed| placed.get(&(id, typed)));
+        let answered = typed.or(wire).is_some() || claim.excludes(case).is_none();
+        if !answered || matches!(wire, Some(Placement::Unreachable(..))) {
             continue;
         }
         let met = case.met_in_typed();
         let met = met.unwrap_or_else(|unread| panic!("{id}: {unread}"));
         if let Some(Placement::Unreachable(_, difference)) = typed {
-            assert!(met.contains(&difference), "{id}: {met:?}");
-            reasons.insert(difference);
+            assert!(met.contains(difference), "{id}: {met:?}");
+            reasons.insert(*difference);
         } else {
             assert_eq!(met, BTreeSet::new(), "{id} is not left out");
         }
     }
-    assert_eq!(placed.keys().collect::<Vec<_>>(), Vec::<&_>::new());
     assert_eq!(reasons.len(), 7, "{reasons:?}");
 }
 
