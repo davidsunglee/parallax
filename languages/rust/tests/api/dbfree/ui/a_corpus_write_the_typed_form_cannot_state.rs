@@ -2,19 +2,24 @@
 
 #[path = "../../cases/models/account.rs"]
 mod account;
-#[path = "../../cases/models/customer.rs"]
-mod customer;
+#[path = "../../cases/models/animal.rs"]
+mod animal;
+#[path = "../../cases/models/contact.rs"]
+mod contact;
 #[path = "../../cases/models/position.rs"]
 mod position;
-#[path = "../../cases/models/predicate_traversal.rs"]
-mod predicate_traversal;
+#[path = "../../cases/models/shipment.rs"]
+mod shipment;
+
+use std::collections::BTreeMap;
 
 use account::Account;
-use customer::{Address, Customer};
+use animal::{Dog, Pet};
+use contact::{Address, Contact, Geo, Phone, Point};
 use parallax::prelude::*;
-use parallax::{Node, Numeric, Timestamp, TxnContext};
+use parallax::{Node, Numeric, Timestamp, TxnContext, Version};
 use position::Position;
-use predicate_traversal::{Car, Pet, Vehicle};
+use shipment::Shipment;
 
 /// A member the framework owns, assigned.
 fn framework_owned(account: &Node<Account>, position: &Node<Position>, at: Timestamp) {
@@ -25,29 +30,53 @@ fn framework_owned(account: &Node<Account>, position: &Node<Position>, at: Times
     let _ = position.edit(|p| p.valid_end.set(at));
 }
 
-/// A literal of another type than its member's.
-fn mistyped(account: &Node<Account>) {
-    let _ = account.edit(|a| a.balance.set("5.00"));
-    let _ = Account::if_version("bad-key", account.version());
+/// A target's key null, left out, or of another type.
+fn aimed_amiss(seen: Version, at: Timestamp) {
+    let _ = Account::if_version(None, seen);
+    let _ = Position::if_tx_start(None, at);
+    let _ = Account::if_version(seen);
+    let _ = Account::if_version("bad-key", seen);
 }
 
-/// A key left out, null, or past its type.
-fn keyed_amiss(owner: String, balance: Numeric) {
-    let _ = Account { owner, balance };
-    let _ = Account { id: None, owner, balance };
-    let _ = Account { id: 9_223_372_036_854_775_808_i128, owner, balance };
+/// An inserted key left out, null, of another type, or past its own.
+fn keyed_amiss(name: String) {
+    let _ = Contact { name, address: None };
+    let _ = Contact { id: None, name, address: None };
+    let _ = Contact { id: "five", name, address: None };
+    let _ = Contact { id: 9_223_372_036_854_775_808_i128, name, address: None };
 }
 
-/// A member left out, null, of the wrong kind, or undeclared.
-fn shaped_amiss(vehicle: Vehicle, name: String, balance: Numeric) {
-    let _ = Account { id: 7, owner: name, balance, version: 1 };
-    let _ = Car { vehicle, seats: Some(4), gears: 3 };
-    let _ = Car { vehicle, seats: Some(4), tag_value: "car" };
-    let _ = Address { city: None, geo: None, phones: Vec::new() };
-    let _ = Address { street: None, city: None, geo: None, phones: Vec::new() };
-    let _ = Address { street: name, city: None, geo: None, phones: 555 };
-    let _ = Address { street: name, city: None, geo: None, phones: vec![555] };
-    let _ = Customer { id: 1, name, address: Some("1 Main St") };
+/// A member's value of another type than its field's.
+fn mistyped(account: &Node<Account>, city: String, geo: Geo) {
+    let _ = account.edit(|a| a.balance.set(BTreeMap::from([("increment", 5)])));
+    let _ = Address { street: 42, city, geo, phones: Vec::new() };
+}
+
+/// A required member left out, at each depth.
+fn left_out(text: String, point: Point, phones: Vec<Phone>) {
+    let _ = Contact { id: 1, address: None };
+    let _ = Shipment { id: 5, name: text };
+    let _ = Address { street: text, city: text, phones };
+    let _ = Address { city: text, geo: Geo { country: text, point }, phones };
+    let _ = Geo { point };
+    let _ = Point { lon: 5.3 };
+}
+
+/// A value object or a list of them, stated in another form.
+fn misshapen(text: String, geo: Geo) {
+    let _ = Contact { id: 1, name: text, address: Some("1 Main St") };
+    let _ = Address { street: text, city: text, geo, phones: "555" };
+    let _ = Address { street: text, city: text, geo, phones: vec!["555"] };
+}
+
+/// A member the struct does not declare: the version, a sibling subtype's, or
+/// what the framework tells a subtype by.
+fn undeclared(dog: &Node<Dog>, pet: Pet, owner: String, balance: Numeric) {
+    let _ = Account { id: 7, owner, balance, version: 1 };
+    let _ = Dog { pet, bark_volume: None, indoor: Some(true) };
+    let _ = dog.edit(|d| d.indoor.set(true));
+    let _ = Dog { pet, bark_volume: None, tag_value: "dog" };
+    let _ = Dog { pet, bark_volume: None, _type: "parallax.compatibility.Dog" };
 }
 
 async fn abstractly(tx: &TxnContext, pet: Pet) {

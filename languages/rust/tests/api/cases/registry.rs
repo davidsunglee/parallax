@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use parallax::{BuildError, TypedModel};
-use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
+use parallax_case_runner::api_calls::{ApiCalls, Form, RecordedDifference, TypedCalls};
 use parallax_case_runner::case::Case;
 
 use calls::{
@@ -28,36 +28,6 @@ use calls::{
 
 /// The model of the structs that mirror a corpus model.
 pub type Mirror = fn() -> Result<TypedModel, BuildError>;
-
-/// A difference `spec/rust.md` records, which leaves a case no public call to
-/// make.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordedDifference {
-    CallsAreCheckedByTheCompiler,
-    FieldsHoldNativeValues,
-    InsertsTakeConstructedValues,
-    JoinsPassTheContext,
-    QueriesNarrowByNamingTheSubtype,
-    StructUpdateEditsPlainValues,
-    StructsAlwaysHoldTheirKey,
-    StructsHoldTheirDeclaredMembers,
-}
-
-impl RecordedDifference {
-    /// The ID the binding's manifest records the difference under.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::CallsAreCheckedByTheCompiler => "calls-are-checked-by-the-compiler",
-            Self::FieldsHoldNativeValues => "fields-hold-native-values",
-            Self::InsertsTakeConstructedValues => "inserts-take-constructed-values",
-            Self::JoinsPassTheContext => "joins-pass-the-context",
-            Self::QueriesNarrowByNamingTheSubtype => "queries-narrow-by-naming-the-subtype",
-            Self::StructUpdateEditsPlainValues => "struct-update-edits-plain-values",
-            Self::StructsAlwaysHoldTheirKey => "structs-always-hold-their-key",
-            Self::StructsHoldTheirDeclaredMembers => "structs-hold-their-declared-members",
-        }
-    }
-}
 
 /// What the suite does with a case in one form.
 #[derive(Clone, Copy)]
@@ -971,6 +941,9 @@ fn queries_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
                 "m-inheritance-042",
                 "m-inheritance-052",
                 "m-inheritance-053",
+                "m-inheritance-066",
+                "m-inheritance-073",
+                "m-inheritance-077",
                 "m-inheritance-107",
                 "m-inheritance-109",
                 "m-inheritance-132",
@@ -981,8 +954,33 @@ fn queries_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
                 "m-inheritance-187",
                 "m-inheritance-188",
                 "m-object-query-009",
+                "m-read-planning-033",
+                "m-read-planning-034",
+                "m-read-planning-035",
+                "m-read-planning-036",
                 "m-snapshot-read-034",
             ],
+        )
+        .unreachable_typed(
+            RecordedDifference::SortKeysStateTheirDirection,
+            &[
+                "m-inheritance-191",
+                "m-snapshot-read-032",
+                "m-snapshot-read-039",
+                "m-snapshot-read-040",
+                "m-snapshot-read-041",
+                "m-snapshot-read-042",
+                "m-snapshot-read-043",
+                "m-snapshot-read-044",
+                "m-snapshot-read-045",
+                "m-snapshot-read-047",
+                "m-snapshot-read-048",
+                "m-snapshot-read-049",
+            ],
+        )
+        .unreachable_typed(
+            RecordedDifference::TokensNameTheirEntity,
+            &["m-predicate-048"],
         )
         .unreachable_typed(
             RecordedDifference::CallsAreCheckedByTheCompiler,
@@ -996,7 +994,6 @@ fn queries_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
                 "m-predicate-044",
                 "m-predicate-045",
                 "m-predicate-047",
-                "m-predicate-048",
                 "m-predicate-049",
                 "m-predicate-050",
                 "m-predicate-052",
@@ -1026,7 +1023,7 @@ fn writes_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
     registry
         .unreachable_typed(
             RecordedDifference::CallsAreCheckedByTheCompiler,
-            &["m-inheritance-088"],
+            &["m-inheritance-088", "m-unit-work-070"],
         )
         .unreachable_typed(
             RecordedDifference::FieldsHoldNativeValues,
@@ -1064,6 +1061,8 @@ fn writes_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
                 "m-unit-work-093",
                 "m-unit-work-094",
                 "m-unit-work-095",
+                "m-unit-work-096",
+                "m-unit-work-097",
                 "m-unit-work-120",
             ],
         )

@@ -57,15 +57,19 @@ core's names:
   in the order it was written: `a.or(b).and(c)` requires `c` of either side.
   `Predicate::always()` and `Predicate::never()` are the constants.
 - `.order_by(..)` returns one Sort Key or a tuple of them, most significant
-  first: `.order_by(|o| (o.placed_at.desc(), o.id.asc()))`. A key sorts its
-  nulls last unless `.nulls_first()` says otherwise. `.limit(n)` caps the
-  roots. Each replaces what an earlier call set.
+  first: `.order_by(|o| (o.placed_at.desc(), o.id.asc()))`. A key always
+  states its direction, and sorts its nulls last unless `.nulls_first()` says
+  otherwise. `.limit(n)` caps the roots. Each replaces what an earlier call
+  set.
 - Tokens are generic over the scope whose predicate they build, which
   defaults to their own entity, so `&OrderFields` names the queried scope's.
   A token reached through a relationship builds the scope's predicate along
   that path. A relationship's closure binds a scope of its own, distinct from
   every enclosing scope even where both reach one entity, so a token of
   another scope does not compile inside it.
+- A token names the entity whose struct declares its field in full, namespace
+  included, so a Typed query never states a local name that two namespaces
+  share.
 - A helper used inside a relationship's closure is generic over the scope
   and called through a closure: `fn is_open<S>(o: &OrderFields<S>) ->
   Predicate<S>` serves `Order::filter(is_open)` and `c.orders().any(|o|

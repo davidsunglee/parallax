@@ -6,23 +6,28 @@ mod altered;
 #[path = "../../cases/registry.rs"]
 mod registry;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Conclusion, Failed};
 use parallax::prelude::*;
 use parallax::{BuildError, Numeric};
-use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
+use parallax_case_runner::api_calls::{ApiCalls, Form, RecordedDifference, TypedCalls};
 use parallax_case_runner::case::Case;
+use parallax_case_runner::claim::Claim;
 
 use altered::{altered, once, without_lifecycle};
 use registry::models::account::{self, Account};
 use registry::models::animal::{self, Cat, Dog, Pet};
 use registry::models::orders::{self, Order};
 use registry::models::predicate_traversal::{self, Car, Parking};
-use registry::models::{buffered_sequence, scalar_collections, unchanged_milestone};
-use registry::{CaseRegistry, Pair, Placement, RecordedDifference, case_registry};
+use registry::models::shared_local_name::archive::SharedVariant;
+use registry::models::{
+    buffered_sequence, contact, scalar_collections, shared_local_name, shipment,
+    unchanged_milestone,
+};
+use registry::{CaseRegistry, Pair, Placement, case_registry};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -723,96 +728,81 @@ fn a_pair_is_left_out_only_for_a_difference_the_binding_records() {
     assert_eq!(stated.collect::<BTreeSet<_>>(), recorded);
 }
 
-/// The rules whose rejected inputs no Typed call states: a mistake against any
-/// of the first does not compile, a field's type has no value for one against
-/// the second, and a struct has no member for one against the third.
-const COMPILED: &[&str] = &[
-    "abstract-write-target",
-    "attribute-outside-active-position",
-    "deep-fetch-value-object-segment",
-    "narrow-outside-relationship-target",
-    "null-check-non-nullable-member",
-    "path-crosses-many",
-    "path-target-kind-mismatch",
-    "path-unknown-member",
-    "predicate-subject-outside-scope",
-    "reference-ambiguous-entity-name",
-    "scalar-collection-unquantified",
-    "string-predicate-non-string-member",
-    "subtype-attribute-outside-narrow-scope",
-    "temporal-read-dimension-selection-cardinality",
-];
-const NATIVE: &[&str] = &[
-    "neutral-literal-noncanonical",
-    "neutral-literal-out-of-space",
-    "neutral-literal-type-mismatch",
-];
-const DECLARED: &[&str] = &[
-    "framework-owned-member-assigned",
-    "subtype-write-metadata-field",
-    "subtype-write-sibling-attribute",
-    "write-required-attribute-missing",
-    "write-required-value-object-missing",
-    "write-value-type-mismatch",
+/// The modules whose cases the registry answers for ahead of the claim.
+const AHEAD: [&str; 4] = [
+    "m-api-conformance",
+    "m-case-format",
+    "m-conformance-adapter",
+    "m-execution-authority",
 ];
 
-/// The rows `case` writes.
-fn rows(case: &serde_json::Value) -> Vec<&serde_json::Value> {
-    let when = &case["when"];
-    let entries = when["writeSequence"].as_array();
-    let sequenced = entries.into_iter().flatten().flat_map(|entry| {
-        let rows = entry["rows"].as_array();
-        rows.expect("an insertion states its rows")
-    });
-    let write = when.get("write");
-    let rejected = write.map(|write| write.get("row").unwrap_or(write));
-    sequenced.chain(rejected).collect()
-}
-
+/// A case the registry places nowhere in the Typed form is covered there
+/// without a run, so what the case states is held to what Typed calls can.
 #[test]
-fn an_input_left_out_of_the_typed_form_alone_is_one_its_difference_leaves_no_call_for() {
+fn a_claimed_case_is_left_out_of_the_typed_form_only_and_always_for_a_difference_it_meets() {
+    let root = root();
+    let cases = Case::all(&root).unwrap();
     let registry = case_registry();
-    let wire_left_out: BTreeSet<_> = registry
+    let mut placed: BTreeMap<_, _> = registry
         .pairs()
         .unwrap()
-        .filter(|pair| matches!(pair.placement, Placement::Unreachable(Form::Wire, _)))
-        .map(|pair| pair.case)
+        .map(|pair| ((pair.case, pair.form() == Form::Typed), pair.placement))
         .collect();
+    let mut claim = Claim::load(&root).unwrap();
+    claim.modules.extend(AHEAD.map(str::to_owned));
     let mut reasons = BTreeSet::new();
-    for pair in registry.pairs().unwrap() {
-        let Placement::Unreachable(Form::Typed, difference) = pair.placement else {
-            continue;
-        };
-        if wire_left_out.contains(pair.case) {
+    let claimed = cases.iter().filter(|case| claim.excludes(case).is_none());
+    for case in claimed {
+        let id = case.id().unwrap();
+        let [typed, wire] = [true, false].map(|typed| placed.remove(&(id, typed)));
+        if matches!(wire, Some(Placement::Unreachable(..))) {
             continue;
         }
-        let case = Case::identified(&root(), pair.case).unwrap();
-        let text = fs::read_to_string(root().join(&case.reference)).unwrap();
-        let case: serde_json::Value =
-            parallax_yaml_json::from_value(&parallax_yaml_json::parse_yaml(&text).unwrap())
-                .unwrap();
-        let rejected = |rules: &[&str]| {
-            let rule = case["then"]["rejectedRule"].as_str();
-            rule.is_some_and(|rule| rules.contains(&rule))
-        };
-        let stated = match difference {
-            RecordedDifference::CallsAreCheckedByTheCompiler => rejected(COMPILED),
-            RecordedDifference::FieldsHoldNativeValues => rejected(NATIVE),
-            RecordedDifference::StructsHoldTheirDeclaredMembers => rejected(DECLARED),
-            RecordedDifference::QueriesNarrowByNamingTheSubtype => {
-                case["when"]["objectQuery"]["narrowTo"].is_array()
-            }
-            RecordedDifference::StructsAlwaysHoldTheirKey => {
-                rows(&case).into_iter().any(|row| row["id"].is_null())
-            }
-            RecordedDifference::InsertsTakeConstructedValues
-            | RecordedDifference::JoinsPassTheContext
-            | RecordedDifference::StructUpdateEditsPlainValues => false,
-        };
-        assert!(stated, "{}: {difference:?}", pair.case);
-        reasons.insert(difference.id());
+        let met = case.met_in_typed();
+        let met = met.unwrap_or_else(|unread| panic!("{id}: {unread}"));
+        if let Some(Placement::Unreachable(_, difference)) = typed {
+            assert!(met.contains(&difference), "{id}: {met:?}");
+            reasons.insert(difference);
+        } else {
+            assert_eq!(met, BTreeSet::new(), "{id} is not left out");
+        }
     }
-    assert_eq!(reasons.len(), 5, "{reasons:?}");
+    assert_eq!(placed.keys().collect::<Vec<_>>(), Vec::<&_>::new());
+    assert_eq!(reasons.len(), 7, "{reasons:?}");
+}
+
+/// No registered case reads or writes through these, so a run of one would never
+/// tell that they drifted.
+#[test]
+fn the_structs_only_a_refused_call_names_mirror_their_models() {
+    let mirrors: [(&str, registry::Mirror); 2] = [
+        ("m-value-object-039", contact::model),
+        ("m-value-object-044", shipment::model),
+    ];
+    for (id, mirror) in mirrors {
+        let case = Case::identified(&root(), id).unwrap();
+        case.mirrored_by(mirror().unwrap()).unwrap();
+    }
+}
+
+/// Two entities share the local name `m-predicate-048` states bare. The filter it
+/// means compiles, and states the name of `m-predicate-051`.
+#[test]
+fn a_token_names_its_entity_where_a_bare_name_is_ambiguous() {
+    let checked = |id: &str| {
+        let labelled = || SharedVariant::filter(|v| v.archive_label.eq("A-1"));
+        let case = Case::identified(&root(), id).unwrap();
+        let case = case.mirrored_by(shared_local_name::model().unwrap());
+        let calls = ApiCalls::typed().read(labelled).into();
+        let checked = case.unwrap().check_calls(&calls);
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(checked("m-predicate-051"), Ok(()));
+    let drift = checked("m-predicate-048").unwrap_err();
+    assert!(
+        drift.contains("archive.SharedVariant.archiveLabel"),
+        "{drift}"
+    );
 }
 
 /// `m-value-object-074` states a zero with a sign, which no field can hold.
@@ -883,7 +873,7 @@ fn a_query_selecting_the_rows_of_the_one_stated_is_not_it() {
         "m-predicate-130",
         orders::model,
         read().read(|| Order::filter(|o| o.sku.is_in(Vec::<String>::new()).not())),
-        read().read(Order::all),
+        read().read(|| Order::filter(|o| o.sku.is_not_null())),
     );
     differs(
         "m-predicate-105",

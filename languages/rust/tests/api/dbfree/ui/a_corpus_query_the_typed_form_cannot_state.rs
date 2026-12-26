@@ -2,6 +2,8 @@
 
 #[path = "../../cases/models/animal.rs"]
 mod animal;
+#[path = "../../cases/models/contact.rs"]
+mod contact;
 #[path = "../../cases/models/customer.rs"]
 mod customer;
 #[path = "../../cases/models/orders.rs"]
@@ -13,7 +15,8 @@ mod predicate_collections;
 #[path = "../../cases/models/scalar_collections.rs"]
 mod scalar_collections;
 
-use animal::{Animal, Dog, Person, WildBoar};
+use animal::{Animal, Cat, Dog, Person, WildBoar};
+use contact::Contact;
 use customer::Customer;
 use orders::{Order, OrderItem};
 use parallax::prelude::*;
@@ -37,6 +40,11 @@ fn main() {
     // A narrowing outside what the relationship reaches, and one of the result.
     let _ = Person::filter(|p| p.pets().any(|pet| pet.is_a::<WildBoar>()));
     let _ = Animal::all().narrow::<Dog>();
+    // A narrowing or a guard naming two subtypes.
+    let _ = Person::all().include(|p| p.pets().narrow::<(Cat, Dog)>());
+    let _ = Animal::all().include_for::<(Cat, Dog)>(|a| a.owner());
+    // A Sort Key without a direction.
+    let _ = Order::all().order_by(|o| o.sku);
     // A null check of a member that is never null.
     let _ = Order::filter(|o| o.name.is_null());
     // A path that crosses a list or a to-many relationship unquantified.
@@ -63,8 +71,10 @@ fn main() {
     let _ = CollectionTwinItem::filter(|c| c.tags.eq("urgent"));
     let _ = CollectionTwinItem::filter(|c| c.detail.labels.eq("x"));
     let _ = CollectionTwinItem::all().order_by(|c| c.counts.asc());
-    // A string operator on a number, and an operand of another type.
+    // A string operator on a number or a date, and an operand of another type.
     let _ = Customer::filter(|c| c.address.geo.elevation.starts_with("1"));
+    let _ = Contact::filter(|c| c.address.phones.any(|p| p.expires.starts_with("2024")));
+    let _ = Contact::filter(|c| c.address.phones.any(|p| p.expires.ends_with("-01")));
     let _ = Customer::filter(|c| c.address.city.eq(42));
     let _ = Customer::filter(|c| c.address.phones.any(|p| p.number.between(42, 7)));
 }

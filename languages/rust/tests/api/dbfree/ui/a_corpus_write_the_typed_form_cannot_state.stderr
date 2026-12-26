@@ -1,31 +1,30 @@
 error[E0277]: `Pet` is no concrete entity's struct, so no write names it
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:54:16
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:83:16
    |
-54 |     let _ = tx.insert(pet).await;
+83 |     let _ = tx.insert(pet).await;
    |                ^^^^^^ an abstract entity, or no entity's struct
    |
 help: the trait `ConcreteEntity` is not implemented for `Pet`
-  --> ui/../../cases/models/predicate_traversal.rs
+  --> ui/../../cases/models/animal.rs
    |
    | pub struct Pet {
    | ^^^^^^^^^^^^^^
    = note: an insertion, a replacement and a stated target each name a concrete subtype or an entity outside any family, and an insertion never takes a node or an inserted object
    = help: the following other types implement trait `ConcreteEntity`:
              Account
-             Bike
-             Car
              Cat
-             Collar
-             Customer
-             Dealer
-             Depot
-           and $N others
+             Contact
+             Dog
+             Person
+             Position
+             Shipment
+             WildBoar
    = note: required for `Pet` to implement `InsertPayload`
 
 error[E0277]: `Insert<'_, Pet>` is not a future
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:54:28
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:83:28
    |
-54 |     let _ = tx.insert(pet).await;
+83 |     let _ = tx.insert(pet).await;
    |                            ^^^^^ `Insert<'_, Pet>` is not a future
    |
    = help: the trait `IntoFuture` is not implemented for `Insert<'_, Pet>`
@@ -39,55 +38,144 @@ help: the trait `IntoFuture` is conditionally implemented for `Insert<'_, P>`
    |             unsatisfied requirement introduced here: `Pet: InsertPayload`
 help: remove the `.await`
    |
-54 -     let _ = tx.insert(pet).await;
-54 +     let _ = tx.insert(pet);
+83 -     let _ = tx.insert(pet).await;
+83 +     let _ = tx.insert(pet);
    |
 
 error[E0609]: no field `version` on type `&mut AccountDraft`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:21:32
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:26:32
    |
-21 |     let _ = account.edit(|a| a.version.set(2));
+26 |     let _ = account.edit(|a| a.version.set(2));
    |                                ^^^^^^^ unknown field
    |
    = note: available fields are: `owner`, `balance`
 
 error[E0609]: no field `tx_start` on type `&mut PositionDraft`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:22:33
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:27:33
    |
-22 |     let _ = position.edit(|p| p.tx_start.set(at));
+27 |     let _ = position.edit(|p| p.tx_start.set(at));
    |                                 ^^^^^^^^ unknown field
    |
    = note: available fields are: `acct_num`, `value`
 
 error[E0609]: no field `tx_end` on type `&mut PositionDraft`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:23:33
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:28:33
    |
-23 |     let _ = position.edit(|p| p.tx_end.set(at));
+28 |     let _ = position.edit(|p| p.tx_end.set(at));
    |                                 ^^^^^^ unknown field
    |
    = note: available fields are: `acct_num`, `value`
 
 error[E0609]: no field `valid_start` on type `&mut PositionDraft`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:24:33
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:29:33
    |
-24 |     let _ = position.edit(|p| p.valid_start.set(at));
+29 |     let _ = position.edit(|p| p.valid_start.set(at));
    |                                 ^^^^^^^^^^^ unknown field
    |
    = note: available fields are: `acct_num`, `value`
 
 error[E0609]: no field `valid_end` on type `&mut PositionDraft`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:25:33
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:30:33
    |
-25 |     let _ = position.edit(|p| p.valid_end.set(at));
+30 |     let _ = position.edit(|p| p.valid_end.set(at));
    |                                 ^^^^^^^^^ unknown field
    |
    = note: available fields are: `acct_num`, `value`
 
-error[E0277]: the trait bound `&str: Assignable<parallax::Numeric>` is not satisfied
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:30:44
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:35:33
    |
-30 |     let _ = account.edit(|a| a.balance.set("5.00"));
-   |                                        --- ^^^^^^ the trait `Assignable<parallax::Numeric>` is not implemented for `&str`
+35 |     let _ = Account::if_version(None, seen);
+   |             ------------------- ^^^^ expected `i64`, found `Option<_>`
+   |             |
+   |             arguments to this function are incorrect
+   |
+   = note: expected type `i64`
+              found enum `Option<_>`
+note: associated function defined here
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+   |        ^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:36:35
+   |
+36 |     let _ = Position::if_tx_start(None, at);
+   |             --------------------- ^^^^ expected `i64`, found `Option<_>`
+   |             |
+   |             arguments to this function are incorrect
+   |
+   = note: expected type `i64`
+              found enum `Option<_>`
+note: associated function defined here
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   |     fn if_tx_start(
+   |        ^^^^^^^^^^^
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:37:13
+   |
+37 |     let _ = Account::if_version(seen);
+   |             ^^^^^^^^^^^^^^^^^^^ ---- argument #1 of type `i64` is missing
+   |
+note: associated function defined here
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+   |        ^^^^^^^^^^
+help: provide the argument
+   |
+37 |     let _ = Account::if_version(/* i64 */, seen);
+   |                                 ++++++++++
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:38:33
+   |
+38 |     let _ = Account::if_version("bad-key", seen);
+   |             ------------------- ^^^^^^^^^ expected `i64`, found `&str`
+   |             |
+   |             arguments to this function are incorrect
+   |
+note: associated function defined here
+  --> $WORKSPACE/crates/parallax/src/family.rs
+   |
+   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
+   |        ^^^^^^^^^^
+
+error[E0063]: missing field `id` in initializer of `Contact`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:43:13
+   |
+43 |     let _ = Contact { name, address: None };
+   |             ^^^^^^^ missing `id`
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:44:27
+   |
+44 |     let _ = Contact { id: None, name, address: None };
+   |                           ^^^^ expected `i64`, found `Option<_>`
+   |
+   = note: expected type `i64`
+              found enum `Option<_>`
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:45:27
+   |
+45 |     let _ = Contact { id: "five", name, address: None };
+   |                           ^^^^^^ expected `i64`, found `&str`
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:46:27
+   |
+46 |     let _ = Contact { id: 9_223_372_036_854_775_808_i128, name, address: None };
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `i64`, found `i128`
+
+error[E0277]: the trait bound `BTreeMap<&str, {integer}>: Assignable<parallax::Numeric>` is not satisfied
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:51:44
+   |
+51 |     let _ = account.edit(|a| a.balance.set(BTreeMap::from([("increment", 5)])));
+   |                                        --- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `Assignable<parallax::Numeric>` is not implemented for `BTreeMap<&str, {integer}>`
    |                                        |
    |                                        required by a bound introduced by this call
    |
@@ -108,111 +196,126 @@ note: required by a bound in `Assignment::<T>::set`
    |                                       ^^^^^^^^^^^^^ required by this bound in `Assignment::<T>::set`
 
 error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:31:33
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:52:31
    |
-31 |     let _ = Account::if_version("bad-key", account.version());
-   |             ------------------- ^^^^^^^^^ expected `i64`, found `&str`
-   |             |
-   |             arguments to this function are incorrect
+52 |     let _ = Address { street: 42, city, geo, phones: Vec::new() };
+   |                               ^^ expected `String`, found integer
    |
-note: associated function defined here
-  --> $WORKSPACE/crates/parallax/src/family.rs
+help: try using a conversion method
    |
-   |     fn if_version(key: Self::Key, version: Version) -> StatedTarget<Self>
-   |        ^^^^^^^^^^
+52 |     let _ = Address { street: 42.to_string(), city, geo, phones: Vec::new() };
+   |                                 ++++++++++++
 
-error[E0063]: missing field `id` in initializer of `Account`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:36:13
+error[E0063]: missing field `name` in initializer of `Contact`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:57:13
    |
-36 |     let _ = Account { owner, balance };
-   |             ^^^^^^^ missing `id`
+57 |     let _ = Contact { id: 1, address: None };
+   |             ^^^^^^^ missing `name`
 
-error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:37:27
+error[E0063]: missing field `destination` in initializer of `Shipment`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:58:13
    |
-37 |     let _ = Account { id: None, owner, balance };
-   |                           ^^^^ expected `i64`, found `Option<_>`
-   |
-   = note: expected type `i64`
-              found enum `Option<_>`
+58 |     let _ = Shipment { id: 5, name: text };
+   |             ^^^^^^^^ missing `destination`
 
-error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:38:27
+error[E0063]: missing field `geo` in initializer of `Address`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:59:13
    |
-38 |     let _ = Account { id: 9_223_372_036_854_775_808_i128, owner, balance };
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `i64`, found `i128`
-
-error[E0560]: struct `Account` has no field named `version`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:43:52
-   |
-43 |     let _ = Account { id: 7, owner: name, balance, version: 1 };
-   |                                                    ^^^^^^^ `Account` does not have this field
-   |
-   = note: all struct fields are already assigned
-
-error[E0560]: struct `Car` has no field named `gears`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:44:44
-   |
-44 |     let _ = Car { vehicle, seats: Some(4), gears: 3 };
-   |                                            ^^^^^ `Car` does not have this field
-   |
-   = note: all struct fields are already assigned
-
-error[E0560]: struct `Car` has no field named `tag_value`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:45:44
-   |
-45 |     let _ = Car { vehicle, seats: Some(4), tag_value: "car" };
-   |                                            ^^^^^^^^^ `Car` does not have this field
-   |
-   = note: all struct fields are already assigned
+59 |     let _ = Address { street: text, city: text, phones };
+   |             ^^^^^^^ missing `geo`
 
 error[E0063]: missing field `street` in initializer of `Address`
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:46:13
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:60:13
    |
-46 |     let _ = Address { city: None, geo: None, phones: Vec::new() };
+60 |     let _ = Address { city: text, geo: Geo { country: text, point }, phones };
    |             ^^^^^^^ missing `street`
 
-error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:47:31
+error[E0063]: missing field `country` in initializer of `Geo`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:61:13
    |
-47 |     let _ = Address { street: None, city: None, geo: None, phones: Vec::new() };
-   |                               ^^^^ expected `String`, found `Option<_>`
+61 |     let _ = Geo { point };
+   |             ^^^ missing `country`
+
+error[E0063]: missing field `lat` in initializer of `Point`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:62:13
    |
-   = note: expected struct `std::string::String`
-                found enum `Option<_>`
+62 |     let _ = Point { lon: 5.3 };
+   |             ^^^^^ missing `lat`
 
 error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:48:68
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:67:56
    |
-48 |     let _ = Address { street: name, city: None, geo: None, phones: 555 };
-   |                                                                    ^^^ expected `Vec<Phone>`, found integer
-   |
-   = note: expected struct `Vec<Phone>`
-                found type `{integer}`
-
-error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:49:73
-   |
-49 |     let _ = Address { street: name, city: None, geo: None, phones: vec![555] };
-   |                                                                         ^^^ expected `Phone`, found integer
-
-error[E0308]: mismatched types
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:50:51
-   |
-50 |     let _ = Customer { id: 1, name, address: Some("1 Main St") };
-   |                                              ---- ^^^^^^^^^^^ expected `Address`, found `&str`
-   |                                              |
-   |                                              arguments to this enum variant are incorrect
+67 |     let _ = Contact { id: 1, name: text, address: Some("1 Main St") };
+   |                                                   ---- ^^^^^^^^^^^ expected `Address`, found `&str`
+   |                                                   |
+   |                                                   arguments to this enum variant are incorrect
    |
 help: the type constructed contains `&'static str` due to the type of the argument passed
-  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:50:46
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:67:51
    |
-50 |     let _ = Customer { id: 1, name, address: Some("1 Main St") };
-   |                                              ^^^^^-----------^
-   |                                                   |
-   |                                                   this argument influences the type of `Some`
+67 |     let _ = Contact { id: 1, name: text, address: Some("1 Main St") };
+   |                                                   ^^^^^-----------^
+   |                                                        |
+   |                                                        this argument influences the type of `Some`
 note: tuple variant defined here
   --> $RUST/core/src/option.rs
    |
    |     Some(#[stable(feature = "rust1", since = "1.0.0")] T),
    |     ^^^^
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:68:62
+   |
+68 |     let _ = Address { street: text, city: text, geo, phones: "555" };
+   |                                                              ^^^^^ expected `Vec<Phone>`, found `&str`
+   |
+   = note: expected struct `Vec<Phone>`
+           found reference `&'static str`
+
+error[E0308]: mismatched types
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:69:67
+   |
+69 |     let _ = Address { street: text, city: text, geo, phones: vec!["555"] };
+   |                                                                   ^^^^^ expected `Phone`, found `&str`
+
+error[E0560]: struct `Account` has no field named `version`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:75:46
+   |
+75 |     let _ = Account { id: 7, owner, balance, version: 1 };
+   |                                              ^^^^^^^ `Account` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0560]: struct `Dog` has no field named `indoor`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:76:43
+   |
+76 |     let _ = Dog { pet, bark_volume: None, indoor: Some(true) };
+   |                                           ^^^^^^ `Dog` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0609]: no field `indoor` on type `&mut DogDraft`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:77:28
+   |
+77 |     let _ = dog.edit(|d| d.indoor.set(true));
+   |                            ^^^^^^ unknown field
+   |
+   = note: available fields are: `bark_volume`, `pet`
+   = note: available fields are: `license_id`, `animal`
+   = note: available fields are: `name`, `owner_id`
+
+error[E0560]: struct `Dog` has no field named `tag_value`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:78:43
+   |
+78 |     let _ = Dog { pet, bark_volume: None, tag_value: "dog" };
+   |                                           ^^^^^^^^^ `Dog` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0560]: struct `Dog` has no field named `_type`
+  --> ui/a_corpus_write_the_typed_form_cannot_state.rs:79:43
+   |
+79 |     let _ = Dog { pet, bark_volume: None, _type: "parallax.compatibility.Dog" };
+   |                                           ^^^^^ `Dog` does not have this field
+   |
+   = note: all struct fields are already assigned

@@ -4,6 +4,7 @@
 //! runs or when.
 
 pub(crate) mod authored;
+mod differences;
 mod entity;
 pub(crate) mod objects;
 mod profile;
@@ -29,6 +30,7 @@ use crate::perform::write_sequence::Mutation;
 use crate::perform::{Failure, object_query, stated_reads, write_sequence};
 use crate::set_up::PreparedModel;
 use authored::{Asked, Speller};
+pub use differences::RecordedDifference;
 pub use entity::EntityCalls;
 use objects::{Object, Pending, WriterOf, Writers, published};
 use profile::Profile;

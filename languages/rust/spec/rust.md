@@ -14,9 +14,11 @@ slice, including unclaimed features. For available signatures see the
     "inserts-take-constructed-values": "rust.md#compile-time-refusals",
     "joins-pass-the-context": "rust.md#where-rust-differs-from-core-and-from-python",
     "queries-narrow-by-naming-the-subtype": "queries-and-results.md#narrowing",
+    "sort-keys-state-their-direction": "queries-and-results.md#authoring",
     "struct-update-edits-plain-values": "execution.md#edit",
     "structs-always-hold-their-key": "rust.md#where-rust-differs-from-core-and-from-python",
-    "structs-hold-their-declared-members": "rust.md#where-rust-differs-from-core-and-from-python"
+    "structs-hold-their-declared-members": "rust.md#where-rust-differs-from-core-and-from-python",
+    "tokens-name-their-entity": "queries-and-results.md#authoring"
   },
   "unclaimed": [
     "m-api-conformance", "m-case-format", "m-conformance-adapter",
