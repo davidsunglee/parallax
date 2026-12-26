@@ -496,19 +496,22 @@ fn owed(model: &DomainModel, writes: &[Write]) -> Result<Vec<Keyed>, Unassembled
         .collect()
 }
 
-/// Each read of rows by their keys that the writes a case authors owe. A
-/// write naming evidence of its own unit's finds owes none.
-pub(crate) fn keyed_reads(case: &Case) -> Result<Vec<Keyed>, Unassembled> {
+/// Each read of rows by their keys that `units`, the writes `case` authors, owe.
+/// A write naming evidence of its own unit's finds owes none.
+pub(crate) fn keyed_reads(
+    case: &Case,
+    units: &BTreeMap<usize, Vec<Write>>,
+) -> Result<Vec<Keyed>, Unassembled> {
     let model = case.model()?;
     let grouped = |index: usize| {
         let step = list(case.when().get("scenario")).get(index);
         step.is_some_and(|step| member(step, "uow").is_some())
     };
-    units(case)?
-        .into_iter()
-        .filter(|(index, _)| !grouped(*index))
+    units
+        .iter()
+        .filter(|(index, _)| !grouped(**index))
         .try_fold(Vec::new(), |mut reads, (_, writes)| {
-            reads.extend(owed(model, &writes)?);
+            reads.extend(owed(model, writes)?);
             Ok(reads)
         })
 }

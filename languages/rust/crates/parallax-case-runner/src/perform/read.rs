@@ -473,6 +473,14 @@ impl Root {
         }
     }
 
+    /// The root of an object no read answered, from the `members` it is built of.
+    pub(crate) fn built(members: Mapping) -> Self {
+        Self {
+            wire: JsonValue::Mapping(members),
+            pin: None,
+        }
+    }
+
     /// The root of the value `wire` alone, with no account of where it stands.
     pub(crate) fn unpinned(wire: &WireObject) -> Result<Self, Unassembled> {
         Ok(Self {

@@ -1,5 +1,5 @@
-use parallax::TypedQuery;
 use parallax::prelude::*;
+use parallax::{Numeric, TypedQuery};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
 
 use super::super::models::orders::{
@@ -87,6 +87,13 @@ pub fn first_item_with_its_order() -> TypedCalls {
 
 pub fn order_whose_items_return_to_it() -> TypedCalls {
     ApiCalls::typed().read(|| Order::filter(|o| o.id.eq(1)).include(|o| o.items().order()))
+}
+
+/// The lower bound of the range is above its upper one.
+pub fn orders_in_an_inverted_price_range() -> TypedCalls {
+    let price = |amount: &str| amount.parse::<Numeric>().unwrap();
+    ApiCalls::typed()
+        .read(move || Order::filter(|o| o.price.between(price("50.75"), price("20.00"))))
 }
 
 pub fn items_sharing_an_order() -> TypedCalls {

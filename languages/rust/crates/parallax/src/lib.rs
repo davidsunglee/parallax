@@ -123,6 +123,7 @@ pub mod __private {
     pub use crate::key_generation::{
         ApplicationAssigned, KeyGeneration, SequenceAllocated, Sequenced,
     };
+    pub use crate::publication::authored_query;
     pub use crate::read::{FieldReader, FieldWriter};
     pub use crate::typed_model::StructType;
     pub use crate::value_object::{DocumentReader, DocumentWriter};

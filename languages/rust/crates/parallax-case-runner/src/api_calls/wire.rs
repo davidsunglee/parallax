@@ -8,6 +8,7 @@ use parallax::{
     TxnContext, Value, Wire, WireDraft, WireQuery,
 };
 
+use super::authored::Asked;
 use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
 use super::row::Row;
 use crate::corpus::Unassembled;
@@ -83,8 +84,8 @@ impl Writer<Wire> for WireWriter {
         Ok(related.ok())
     }
 
-    fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure> {
-        Ok(model.wire_query(query(keyed))?)
+    fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure> {
+        model.asked(|| Ok(query(keyed)))
     }
 
     fn current<'a>(

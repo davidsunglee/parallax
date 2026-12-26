@@ -13,15 +13,17 @@ use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use parallax::__private::authored_query;
 use parallax::{
     Database, DomainModel, EntityMetadata, ModelSelection, Query, RootModel, ScopedDatabase,
-    ServingModel, TypedModel, WireQuery, prepare_model,
+    ServingModel, TypedModel, prepare_model,
 };
 use parallax_core::{Binding, DatabaseAdapter, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::JsonValue;
 
+use crate::api_calls::authored::Asked;
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::observations::lifecycle::Ledger;
@@ -206,11 +208,26 @@ impl PreparedModel {
         .map_err(refused)
     }
 
-    /// The canonical document of `query` under the model.
-    pub(crate) fn wire_query<Q: Query>(&self, query: Q) -> Result<WireQuery, parallax::Error> {
+    /// The query `author` answers, as a read under the model would take it.
+    pub(crate) fn asked<Q: Query>(
+        &self,
+        author: impl Fn() -> Result<Q, Unassembled>,
+    ) -> Result<Asked, Failure> {
+        fn under<M, Q: Query>(
+            model: &ModelSelection<M>,
+            (stated, exported): (Q, Q),
+        ) -> Result<Asked, Failure> {
+            let (entity, query) = authored_query(model, stated)?;
+            Ok(Asked {
+                entity: entity.identity().clone(),
+                query,
+                exported: model.wire_query(exported),
+            })
+        }
+        let queries = (author()?, author()?);
         match self {
-            Self::Mirror(model) => model.wire_query(query),
-            Self::Described(model) => model.wire_query(query),
+            Self::Mirror(model) => under(model, queries),
+            Self::Described(model) => under(model, queries),
         }
     }
 }

@@ -6,11 +6,12 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use parallax_core::{Binding, Edition, Error};
+use parallax_core::{Binding, Edition, EntityMetadata, Error, ObjectQuery};
 
 use crate::database::RootModel;
+use crate::read::Query;
 #[cfg(feature = "serde")]
-use crate::read::{Query, WireQuery};
+use crate::read::WireQuery;
 use crate::typed_model::StructIndex;
 
 /// Prepares `model`, placed through `binding`, as a selection named by
@@ -67,12 +68,26 @@ impl<M> ModelSelection<M> {
     /// not execute yet, which only its read refuses.
     #[cfg(feature = "serde")]
     pub fn wire_query<Q: Query>(&self, query: Q) -> Result<WireQuery, Error> {
-        let (entity, query) = query.into_object_query(&self.held)?;
+        let (entity, query) = authored_query(self, query)?;
         Ok(WireQuery::document(
             entity.identity().to_string(),
             query.canonical(entity)?,
         ))
     }
+}
+
+/// The entity `query` is over under the model of `selection`, and `query` as its
+/// author stated it, with the defaults a read takes and nothing judged.
+///
+/// # Errors
+///
+/// The model holds no such entity, or the query holds an operand Parallax
+/// cannot store.
+pub fn authored_query<M, Q: Query>(
+    selection: &ModelSelection<M>,
+    query: Q,
+) -> Result<(EntityMetadata<'_>, ObjectQuery), Error> {
+    query.into_object_query(&selection.held)
 }
 
 impl<M> Clone for ModelSelection<M> {

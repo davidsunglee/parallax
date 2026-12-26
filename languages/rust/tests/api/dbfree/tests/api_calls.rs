@@ -405,3 +405,90 @@ fn a_rejected_write_is_held_to_the_row_it_addresses() {
     let refusal = checked(|_| ScalarThing::all()).unwrap_err();
     assert!(refusal.starts_with("the typed query is"), "{refusal}");
 }
+
+/// `m-predicate-039` ranges a price from a lower bound above its upper one, and
+/// `m-read-planning-032` includes past the order an item returns to.
+#[test]
+fn a_rejected_query_is_held_to_the_one_its_case_states() {
+    fn priced(lower: &str, upper: &str) -> TypedQuery<Order> {
+        let [lower, upper] = [lower, upper].map(|amount| amount.parse::<Numeric>().unwrap());
+        Order::filter(|o| o.price.between(lower, upper))
+    }
+    type Author = fn() -> TypedQuery<Order>;
+    let cases: [(&str, Author, &[Author]); 2] = [
+        (
+            "m-predicate-039",
+            || priced("50.75", "20.00"),
+            &[
+                || priced("50.75", "20.01"),
+                || priced("9.00", "1.00"),
+                || Order::filter(|o| o.qty.between(9, 1)),
+            ],
+        ),
+        (
+            "m-read-planning-032",
+            || Order::all().include(|o| o.items().order().items()),
+            &[
+                || Order::all().include(|o| o.items().order().statuses()),
+                || Order::filter(|o| o.id.eq(1)).include(|o| o.items().order().items()),
+            ],
+        ),
+    ];
+    for (id, stated, others) in cases {
+        let rejected = case(id).mirrored_by(orders::model().unwrap()).unwrap();
+        let checked = |query: Author| {
+            let checked = rejected.check_calls(&ApiCalls::typed().read(query).into());
+            checked.map_err(|refusal| refusal.to_string())
+        };
+        assert_eq!(checked(stated), Ok(()), "{id}");
+        for other in others {
+            let refusal = checked(*other).unwrap_err();
+            assert!(refusal.starts_with("the typed query is"), "{id}: {refusal}");
+        }
+    }
+}
+
+/// `m-unit-work-066` inserts a scalar row into an entity that accepts none, so
+/// no call answers the object the insertion builds.
+#[test]
+fn a_rejected_insertion_is_held_to_the_row_its_case_states() {
+    type Amiss = fn(&mut ScalarThing);
+    let inserted = case("m-unit-work-066")
+        .mirrored_by(scalars::model().unwrap())
+        .unwrap();
+    let checked = |amiss: Amiss| {
+        let calls = ApiCalls::typed().objects(EntityCalls::new(
+            |ids| ScalarThing::filter(|s| s.id.is_in(ids)),
+            move |row| {
+                let mut built = ScalarThing {
+                    id: row.get("id")?,
+                    f32: row.get("f32")?,
+                    f64: row.get("f64")?,
+                    payload: vec![1, 2, 3, 4],
+                    local_time: row.get("localTime")?,
+                    external_id: row.get("externalId")?,
+                };
+                amiss(&mut built);
+                Ok(built)
+            },
+            |_, _| Ok(()),
+        ));
+        let checked = inserted.check_calls(&calls.into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(checked(|_| ()), Ok(()));
+    let mistakes: [(&str, Amiss); 4] = [
+        ("id", |built| built.id = 3),
+        ("f32", |built| built.f32 = 1.25),
+        ("payload", |built| built.payload = vec![1, 2, 3]),
+        ("localTime", |built| {
+            built.local_time = "12:34:57".parse().unwrap();
+        }),
+    ];
+    for (member, amiss) in mistakes {
+        let refusal = checked(amiss).unwrap_err();
+        let stated =
+            format!("the typed calls state {member} of parallax.compatibility.ScalarThing");
+        assert!(refusal.starts_with(&stated), "{refusal}");
+    }
+}

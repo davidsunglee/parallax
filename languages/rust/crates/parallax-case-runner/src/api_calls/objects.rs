@@ -9,14 +9,15 @@ use std::rc::Rc;
 
 use parallax::__private::{NontemporalRepresentation, TemporalRepresentation};
 use parallax::{
-    Delete, Edit, Edited, EntityMetadata, Inserted, Node, Representation, TemporalDimension,
-    TemporalPin, Terminate, Timestamp, TxnContext, Value, WireObject, WireQuery,
+    Delete, DomainModel, Edit, Edited, EntityMetadata, Inserted, Node, Representation,
+    TemporalDimension, TemporalPin, Terminate, Timestamp, TxnContext, Value, WireObject,
 };
-use parallax_yaml_json::JsonValue;
+use parallax_yaml_json::{JsonValue, Mapping};
 
 use super::Form;
+use super::authored::Asked;
 use super::row::Row;
-use crate::corpus::Unassembled;
+use crate::corpus::{self, Unassembled};
 use crate::grade::canonical;
 use crate::json::{member, object, string};
 use crate::perform::Failure;
@@ -141,8 +142,8 @@ pub(crate) trait Writer<R: Representation> {
         writers: &Rc<Writers>,
     ) -> Result<Option<Related>, Unassembled>;
 
-    /// The canonical document of the query [`current`](Self::current) reads.
-    fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure>;
+    /// The query [`current`](Self::current) reads.
+    fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure>;
 
     fn current<'a>(
         &'a self,
@@ -150,6 +151,12 @@ pub(crate) trait Writer<R: Representation> {
         keyed: &'a Keyed,
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
+
+    /// The members of the object of `entity` an insertion of `row` builds, by
+    /// name and judged by nothing. None where the call hands over the row itself.
+    fn built(&self, _: EntityMetadata<'_>, _: &Row) -> Result<Option<Mapping>, Unassembled> {
+        Ok(None)
+    }
 
     fn insert<'a>(
         &self,
@@ -252,6 +259,30 @@ impl Writers {
         Ok(())
     }
 
+    /// Holds the object of `model` that the insertion `write` builds to its row:
+    /// each member the row states, and no other but a null one.
+    pub(super) fn hold_insertion(
+        &self,
+        model: &DomainModel,
+        write: &Write,
+    ) -> Result<(), Unassembled> {
+        let entity = corpus::entity(model, &write.entity)?;
+        let Some(built) = self.of(&write.entity)?.built(entity, &write.row)? else {
+            return Ok(());
+        };
+        let unstated = |(name, value): &(&str, &JsonValue)| {
+            !write.row.states(name) && !matches!(value, JsonValue::Null)
+        };
+        if let Some((name, value)) = built.iter().find(unstated) {
+            return Err(format!(
+                "the {} calls insert {name} of {} as {value:?}, and the row states no {name}",
+                self.form,
+                entity.identity()
+            ));
+        }
+        self.hold(entity, &write.row, None, &Root::built(built))
+    }
+
     /// The one writer of `entity`.
     pub(crate) fn of(&self, entity: &str) -> Result<&dyn AnyWriter, Unassembled> {
         let writers = self.writers.iter().map(AsRef::as_ref);
@@ -303,7 +334,9 @@ fn present(value: &JsonValue) -> JsonValue {
 pub(crate) trait AnyWriter: Any {
     fn writes(&self, entity: &str) -> bool;
 
-    fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure>;
+    fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure>;
+
+    fn built(&self, entity: EntityMetadata<'_>, row: &Row) -> Result<Option<Mapping>, Unassembled>;
 
     fn current<'a>(
         &'a self,
@@ -330,8 +363,12 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
         self.0.writes(entity)
     }
 
-    fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure> {
-        self.0.canonical(keyed, model)
+    fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure> {
+        self.0.asked(keyed, model)
+    }
+
+    fn built(&self, entity: EntityMetadata<'_>, row: &Row) -> Result<Option<Mapping>, Unassembled> {
+        self.0.built(entity, row)
     }
 
     fn current<'a>(

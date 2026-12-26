@@ -347,9 +347,15 @@ fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
 /// An amendment assigning nothing is refused as an insertion is, so it does not
 /// pass as work there is none of.
 fn rejections(registry: CaseRegistry) -> CaseRegistry {
-    registry.typed(
-        models::scalars::model,
-        scalars::writes,
-        &["m-unit-work-066", "m-unit-work-067"],
-    )
+    registry
+        .typed(
+            models::orders::model,
+            orders::orders_in_an_inverted_price_range,
+            &["m-predicate-039"],
+        )
+        .typed(
+            models::scalars::model,
+            scalars::writes,
+            &["m-unit-work-066", "m-unit-work-067"],
+        )
 }

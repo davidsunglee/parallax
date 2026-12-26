@@ -3,6 +3,7 @@
 //! it, so a table of calls decides what a step asks for and never whether it
 //! runs or when.
 
+pub(crate) mod authored;
 mod entity;
 pub(crate) mod objects;
 mod profile;
@@ -15,17 +16,19 @@ use std::rc::Rc;
 
 use parallax::__private::KeyFieldType;
 use parallax::{
-    ConcreteEntity, Entity, Node, Query, Representation, TemporalPin, TypedQuery, Wire, WireQuery,
+    ConcreteEntity, Entity, Node, Query, Representation, TemporalPin, TypedModel, TypedQuery, Wire,
 };
-use parallax_yaml_json::{JsonValue, to_value};
+use parallax_yaml_json::JsonValue;
 use serde::de::DeserializeOwned;
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
 use crate::grade::canonical;
 use crate::perform::read::{Delivered, Delivery, Reader};
+use crate::perform::write_sequence::Mutation;
 use crate::perform::{Failure, object_query, stated_reads, write_sequence};
 use crate::set_up::PreparedModel;
+use authored::{Asked, Speller};
 pub use entity::EntityCalls;
 use objects::{Object, Pending, WriterOf, Writers, published};
 use profile::Profile;
@@ -201,35 +204,56 @@ impl Case {
     /// Holds each query `calls` reads with to what the case states of it,
     /// canonically and with no database, since two queries that select the
     /// same rows may still differ: a step's to its Object Query, and a
-    /// write's read of the rows it addresses to those rows' keys.
+    /// write's read of the rows it addresses to those rows' keys. A Typed query
+    /// is spelled here as its author stated it, so that one the case rejects is
+    /// held too, and every one the model admits is spelled as
+    /// [`wire_query`](parallax::ModelSelection::wire_query) writes it. No call
+    /// answers the object of a rejected insertion, so what builds it is held to
+    /// the row here.
     ///
     /// # Errors
     ///
-    /// A query differs, a step's call is missing or held twice, or the model
-    /// does not admit the query.
+    /// A query or an insertion differs, a step's call is missing or held twice,
+    /// the runner cannot spell what one states, or the model does not admit a
+    /// query the case does not reject.
     pub fn check_calls(&self, calls: &ApiCalls) -> Result<(), Failure> {
-        let model = PreparedModel::of(self)?;
-        let stated = stated_reads(self)?;
-        let mut reads = calls.reads(stated.keys().copied())?;
-        let form = calls.form();
-        let agree = |authored: &WireQuery, stated: &JsonValue| {
-            let authored = to_value(authored).map_err(|error| error.to_string())?;
-            if canonical(&authored) == canonical(stated) {
+        self.check_calls_spelled_by(calls, authored::document)
+    }
+
+    fn check_calls_spelled_by(&self, calls: &ApiCalls, speller: Speller) -> Result<(), Failure> {
+        let (prepared, model, form) = (PreparedModel::of(self)?, self.model()?, calls.form());
+        let rejected = self.shape == "rejected";
+        let agree = |asked: Asked, stated: &JsonValue, refusable: bool| {
+            let made = match form {
+                Form::Typed => asked.authored(model, speller, refusable)?,
+                Form::Wire => asked.exported()?,
+            };
+            if canonical(&made) == canonical(stated) {
                 Ok(())
             } else {
                 Err(Failure::Case(format!(
-                    "the {form} query is {authored:?}, and the case states {stated:?}"
+                    "the {form} query is {made:?}, and the case states {stated:?}"
                 )))
             }
         };
+        let stated = stated_reads(self)?;
+        let mut reads = calls.reads(stated.keys().copied())?;
         for (step, stated) in &stated {
             if let Some(call) = reads.remove(step) {
-                agree(&call.canonical(stated, &model)?, stated)?;
+                agree(call.asked(stated, &prepared)?, stated, rejected)?;
             }
         }
-        for keyed in write_sequence::keyed_reads(self)? {
+        let units = write_sequence::units(self)?;
+        for keyed in write_sequence::keyed_reads(self, &units)? {
             let writer = calls.writers.of(&keyed.entity)?;
-            agree(&writer.canonical(&keyed, &model)?, &keyed.stated())?;
+            agree(writer.asked(&keyed, &prepared)?, &keyed.stated(), false)?;
+        }
+        if rejected {
+            let served = self.mirror().map_or(model, TypedModel::domain_model);
+            let writes = units.values().flatten();
+            for write in writes.filter(|write| write.mutation == Mutation::Insert) {
+                calls.writers.hold_insertion(served, write)?;
+            }
         }
         Ok(())
     }
@@ -238,9 +262,9 @@ impl Case {
 /// A read whose representation is erased, so one walker performs it in either
 /// form.
 pub(crate) trait ReadCall {
-    /// The canonical document, under `model`, of the query the call reads with
-    /// at a step stating the Object Query `stated`.
-    fn canonical(&self, stated: &JsonValue, model: &PreparedModel) -> Result<WireQuery, Failure>;
+    /// The query the call reads with, under `model`, at a step stating the
+    /// Object Query `stated`.
+    fn asked(&self, stated: &JsonValue, model: &PreparedModel) -> Result<Asked, Failure>;
 
     /// What `reader` delivers at a step stating the Object Query `stated`, each
     /// object holding `writers`.
@@ -265,8 +289,8 @@ where
     A: Fn(&JsonValue) -> Result<Q, Unassembled>,
     Q: Query,
 {
-    fn canonical(&self, stated: &JsonValue, model: &PreparedModel) -> Result<WireQuery, Failure> {
-        Ok(model.wire_query((self.author)(stated)?)?)
+    fn asked(&self, stated: &JsonValue, model: &PreparedModel) -> Result<Asked, Failure> {
+        model.asked(|| (self.author)(stated))
     }
 
     fn deliver<'c>(
@@ -290,3 +314,6 @@ where
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

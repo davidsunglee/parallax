@@ -72,11 +72,14 @@ mirror their models, and the calls that perform them. Its harness makes one
 test of each case in each form, named as in `typed::m-snapshot-read-011`, so a
 runner schedules, selects and reports each alone. One registration gives a
 case both of its tests: the `dbfree` package holds the structs to the case's
-model, each query to its Object Query and each read a write resolves its
-objects by to their keys, and the `db` package performs the case's steps in
-order on a database of its own and grades what they observed. A case that a
-difference [the binding page](spec/rust.md) records rules out is registered
-as left out, with that difference.
+model, each query to its Object Query, each read a write resolves its objects
+by to their keys and what a rejected insertion builds to its row, and the `db`
+package performs the case's steps in order on a database of its own and grades
+what they observed. A Typed query is held as its author stated it, so a
+rejected one is held too, and one the model admits must also be the document
+`ModelSelection::wire_query` writes. A case that a difference
+[the binding page](spec/rust.md) records rules out is registered as left out,
+with that difference.
 
 ## Scheduling classes
 
