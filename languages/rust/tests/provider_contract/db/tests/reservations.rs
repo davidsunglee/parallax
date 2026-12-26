@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use common::{
     RETURNED, WriterLeases, acquisition_reason, backend, column, database, eventually, invalidated,
-    open, open_within, released,
+    open, open_within, refused_after, released,
 };
 use parallax_core::{
     AcquisitionReason, CleanupCode, NeutralType, PortConnection, PortError, Value,
 };
-use tokio::time::{sleep, timeout};
+use tokio::time::{pause, sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reservation_connection_opens_on_first_use_beside_a_full_main_pool() {
@@ -79,16 +79,19 @@ async fn reservations_take_turns_on_one_connection() {
     assert_eq!((released, second), (RETURNED, session));
 }
 
-#[tokio::test(flavor = "multi_thread")]
+// One thread, so that the clock can stop once the reservation is held. How long
+// its connection and the runtime's took to open then spends none of the waiter's
+// budget.
+#[tokio::test]
 async fn a_reservation_waiting_past_its_budget_times_out() {
+    let budget = Duration::from_secs(10);
     let database = database().await;
-    let runtime = open_within(database.endpoint(), Duration::from_millis(300))
-        .await
-        .unwrap();
+    let runtime = open_within(database.endpoint(), budget).await.unwrap();
     let _held = runtime.acquire_for_reservation().await.unwrap();
-    let refused = runtime.acquire_for_reservation().await.err();
+    pause();
+    let refused = refused_after(budget, runtime.acquire_for_reservation()).await;
     assert_eq!(
-        refused.as_ref().and_then(acquisition_reason),
+        acquisition_reason(&refused),
         Some(AcquisitionReason::Timeout)
     );
 }

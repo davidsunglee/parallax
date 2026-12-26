@@ -21,7 +21,7 @@ use parallax_core::{
 };
 use parallax_fixture_db::{PINNED_POSTGRES, TcpRelay, TestDatabase, provisioner};
 use parallax_postgres::{PostgresAdapter, PostgresAdapterBuilder, PostgresEndpoint, ReaderStartup};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 /// How a client's request for TLS begins, which a relay stalls at to leave the
 /// dial unanswered.
@@ -335,6 +335,22 @@ pub fn acquisition_reason(error: &PortError) -> Option<AcquisitionReason> {
         PortError::Acquisition(error) => Some(error.reason()),
         _ => None,
     }
+}
+
+/// How `waiting` was refused, which must be once it has spent `budget` and no
+/// later. The caller stops the clock first, so that nothing but the wait spends
+/// it.
+pub async fn refused_after<T>(
+    budget: Duration,
+    waiting: impl Future<Output = Result<T, PortError>>,
+) -> PortError {
+    let asked = Instant::now();
+    let refused = timeout(budget * 2, waiting).await.unwrap().err().unwrap();
+    let waited = asked.elapsed();
+    // A timer fires on the first millisecond at or past its deadline.
+    let rounding = Duration::from_millis(2);
+    assert!((budget..=budget + rounding).contains(&waited), "{waited:?}");
+    refused
 }
 
 pub fn configuration(error: Option<&PortError>) -> Option<ConfigurationError> {

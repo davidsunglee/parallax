@@ -3,10 +3,11 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    RETURNED, WriterLeases, acquisition_reason, backend, database, open, open_within, released,
+    RETURNED, WriterLeases, acquisition_reason, backend, database, ended, lease_on, open,
+    open_within, refused_after, released,
 };
-use parallax_core::AcquisitionReason;
-use tokio::time::{Instant, pause, sleep, timeout};
+use parallax_core::{AcquisitionReason, Route};
+use tokio::time::{advance, pause, resume, sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_returned_connection_serves_the_next_lease() {
@@ -51,22 +52,14 @@ async fn a_caller_that_waits_past_its_budget_times_out() {
         .unwrap();
     let _held = runtime.login_source().lease(None).await.unwrap();
     pause();
-    let asked = Instant::now();
-    let refused = timeout(budget * 2, runtime.login_source().lease(None))
-        .await
-        .unwrap()
-        .err();
-    let waited = asked.elapsed();
-    // A timer fires on the first millisecond at or past its deadline.
-    let rounding = Duration::from_millis(2);
-    assert!((budget..=budget + rounding).contains(&waited), "{waited:?}");
+    let refused = refused_after(budget, runtime.login_source().lease(None)).await;
     assert_eq!(
-        refused.as_ref().and_then(acquisition_reason),
+        acquisition_reason(&refused),
         Some(AcquisitionReason::Timeout)
     );
     assert_eq!(
-        refused.map(|error| error.to_string()).as_deref(),
-        Some("no connection was acquired: the acquisition budget was spent")
+        refused.to_string(),
+        "no connection was acquired: the acquisition budget was spent"
     );
 }
 
@@ -110,27 +103,40 @@ async fn a_queue_of_zero_refuses_to_wait() {
     );
 }
 
+// One thread, so that the waiter is next polled with its capacity granted and
+// its budget spent, and so that the clock can stop once the connection is held,
+// which leaves only the test to spend that budget.
 #[tokio::test]
 async fn a_lease_granted_after_the_budget_is_spent_is_refused_as_a_timeout() {
+    let budget = Duration::from_secs(10);
     let database = database().await;
-    let runtime = open_within(database.endpoint().max_size(1), Duration::from_millis(300))
+    let runtime = open_within(database.endpoint().max_size(1), budget)
         .await
         .unwrap();
     let held = runtime.login_source().lease(None).await.unwrap();
     let session = backend(held.as_ref()).await;
+    pause();
     let returning = async {
-        sleep(Duration::from_millis(100)).await;
+        sleep(budget / 3).await;
         let released = released(held.release()).await;
-        // Blocks the one runtime thread, so the waiter is next polled with
-        // its capacity granted and its budget spent.
-        std::thread::sleep(Duration::from_millis(400));
+        advance(budget).await;
         released
     };
-    let source = runtime.login_source();
-    let (late, released) = tokio::join!(source.lease(None), returning);
+    let acquiring = lease_on(runtime.as_ref(), Route::Writer);
+    let (late, released) = tokio::join!(acquiring, returning);
+    // A stopped clock would run on to the next timer while the server answers.
+    resume();
+    // Only a connection that was granted has a release to report.
     assert_eq!(
-        (late.err().as_ref().and_then(acquisition_reason), released),
-        (Some(AcquisitionReason::Timeout), RETURNED)
+        (ended(&late.err().unwrap()), released),
+        (
+            (
+                Route::Writer,
+                Some(AcquisitionReason::Timeout),
+                Some(RETURNED)
+            ),
+            RETURNED
+        )
     );
     let next = runtime.login_source().lease(None).await.unwrap();
     assert_eq!(backend(next.as_ref()).await, session);
