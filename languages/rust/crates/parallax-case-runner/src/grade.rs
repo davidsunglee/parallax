@@ -52,7 +52,7 @@ impl Case {
     ///
     /// # Errors
     ///
-    /// As [`Case::model`].
+    /// The case names no model, or its descriptor is unreadable or forms none.
     pub fn resolve_oracle(&self) -> Result<(), Unassembled> {
         let compares_by_model = self.shape == "scenario"
             || ["graph", "graphs"]

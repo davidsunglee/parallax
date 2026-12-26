@@ -4,7 +4,7 @@
 use std::error::Error;
 use std::fmt;
 
-use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
+use parallax_core::{DomainModel, ModelIssue, ModelIssues, ModelLocation};
 use parallax_yaml_json::JsonValue;
 
 use crate::element::Element;
@@ -15,8 +15,8 @@ use crate::violation::{PathSegment, Violation, Violations};
 /// Why a descriptor has no one diagnosed issue.
 #[derive(Debug)]
 pub enum Undiagnosed {
-    /// Formation accepted the model. A diagnosis never yields one.
-    Accepted,
+    /// Formation accepted the descriptor as this model.
+    Accepted(DomainModel),
     /// An ingestion phase refused the descriptor, a schema violation outside
     /// the admitted family shapes included.
     Descriptor(DescriptorError),
@@ -40,7 +40,7 @@ pub enum Undiagnosed {
 /// [`Undiagnosed`] says why no single issue answers.
 pub fn diagnose(descriptor: &JsonValue) -> Result<ModelIssue, Undiagnosed> {
     match crate::ingest::formed(descriptor) {
-        Ok(_) => Err(Undiagnosed::Accepted),
+        Ok(model) => Err(Undiagnosed::Accepted(model)),
         Err(LoadError::Model(issues)) => sole(issues),
         Err(LoadError::Descriptor(DescriptorError::Schema(violations))) => {
             family_shape(descriptor, &violations)
@@ -103,7 +103,7 @@ fn admitted(violation: &Violation) -> Option<(usize, &'static [&'static str])> {
 impl fmt::Display for Undiagnosed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Accepted => formatter.write_str("formation accepted the model"),
+            Self::Accepted(_) => formatter.write_str("formation accepted the model"),
             Self::Descriptor(error) => error.fmt(formatter),
             Self::Several(issues) => issues.fmt(formatter),
         }
@@ -113,7 +113,7 @@ impl fmt::Display for Undiagnosed {
 impl Error for Undiagnosed {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Accepted => None,
+            Self::Accepted(_) => None,
             Self::Descriptor(error) => Some(error),
             Self::Several(issues) => Some(issues),
         }

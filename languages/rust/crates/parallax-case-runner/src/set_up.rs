@@ -8,6 +8,7 @@ pub(crate) mod given;
 pub(crate) mod options;
 pub(crate) mod standin;
 
+use std::borrow::Cow;
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -142,10 +143,10 @@ impl Case {
 
     /// The document of the binding the case places its model with: the one it
     /// names, else the corpus-wide default.
-    pub(crate) fn placed_by(&self) -> Result<JsonValue, Unassembled> {
+    pub(crate) fn placed_by(&self) -> Result<Cow<'_, JsonValue>, Unassembled> {
         match self.binding() {
-            Some(binding) => Ok(binding.clone()),
-            None => corpus::default_binding(self.root()),
+            Some(binding) => Ok(Cow::Borrowed(binding)),
+            None => corpus::default_binding(self.root()).map(Cow::Owned),
         }
     }
 
@@ -254,7 +255,7 @@ impl<'c> Placement<'c> {
 
 /// The binding `case` places its model with.
 fn binding_of(case: &Case) -> Result<PostgresBinding, Unassembled> {
-    Ok(corpus::binding(&case.placed_by()?)?)
+    Ok(corpus::binding(case.placed_by()?.as_ref())?)
 }
 
 /// What a case's store is laid out from: its setup model and that model's

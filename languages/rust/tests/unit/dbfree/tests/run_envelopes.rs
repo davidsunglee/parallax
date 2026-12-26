@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use parallax_case_runner::case::Case;
 use parallax_case_runner::observations::Observations;
+use parallax_case_runner::perform;
 use parallax_yaml_json::{JsonValue, parse_json, parse_yaml, to_json};
 
 #[test]
@@ -120,5 +121,28 @@ fn a_run_that_delivers_its_events_in_another_order_disagrees() {
             panic!("{at}: {found:?}");
         };
         assert!(only.starts_with("executionLifecycle"), "{at}: {only}");
+    }
+}
+
+/// `m-relationship-017` states an issue of each of two relationships.
+#[test]
+fn a_refusal_missing_any_issue_its_case_states_disagrees() {
+    let case = Case::identified(&root(), "m-relationship-017").unwrap();
+    let refused = perform::refuse(&case).unwrap();
+    assert_eq!(case.grade(&refused), Ok(()));
+    let issues = sequence(refused.observed().get("rejectedIssues").unwrap());
+    assert_eq!(issues.len(), 2);
+    for held in issues {
+        let envelope = format!(
+            r#"{{"emissions": [], "observations": {{"rejectedIssues": [{}], "databaseCalls": 0}}}}"#,
+            to_json(held).unwrap(),
+        );
+        let observed = Observations::read(&parse_json(&envelope).unwrap()).unwrap();
+        let found = case.grade(&observed).unwrap_err();
+        let found: Vec<_> = found.iter().collect();
+        let [only] = found[..] else {
+            panic!("{found:?}");
+        };
+        assert!(only.starts_with("rejectedIssues"), "{only}");
     }
 }

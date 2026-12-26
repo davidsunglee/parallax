@@ -165,7 +165,7 @@ impl Case {
     }
 
     /// The tags that name a module.
-    pub fn module_tags(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn module_tags(&self) -> impl Iterator<Item = &str> {
         self.tags
             .iter()
             .map(String::as_str)
@@ -186,8 +186,7 @@ impl Case {
 
     /// The model path the case names, relative to the compatibility
     /// directory.
-    #[must_use]
-    pub fn model_path(&self) -> Option<&str> {
+    pub(crate) fn model_path(&self) -> Option<&str> {
         match self.document.get("model") {
             Some(JsonValue::String(model)) => Some(model),
             _ => None,
@@ -200,7 +199,7 @@ impl Case {
     /// # Errors
     ///
     /// The case names no model, or its descriptor is unreadable or forms none.
-    pub fn model(&self) -> Result<&DomainModel, Unassembled> {
+    pub(crate) fn model(&self) -> Result<&DomainModel, Unassembled> {
         if let Some(model) = self.model.get() {
             return Ok(model);
         }
@@ -248,8 +247,7 @@ impl Case {
 
     /// The Postgres binding document the case places its model with, where
     /// it names one.
-    #[must_use]
-    pub fn binding(&self) -> Option<&JsonValue> {
+    pub(crate) fn binding(&self) -> Option<&JsonValue> {
         match self.document.get("binding") {
             Some(JsonValue::Mapping(bindings)) => bindings.get("postgres"),
             _ => None,
@@ -304,10 +302,8 @@ impl Case {
 
     /// The single input a `rejected` case presents, by its `when` key.
     pub(crate) fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
-        match self.when.iter().collect::<Vec<_>>()[..] {
-            [(kind, input)] => Some((kind, input)),
-            _ => None,
-        }
+        let mut inputs = self.when.iter();
+        inputs.next().filter(|_| inputs.next().is_none())
     }
 }
 

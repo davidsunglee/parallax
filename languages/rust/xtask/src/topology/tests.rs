@@ -314,9 +314,11 @@ fn a_manifest_within_its_allowance_still_fails_a_row_naming_more() {
 #[test]
 fn a_development_dependency_is_no_artifact_dependency() {
     let mut repository = Fixture::repository();
+    repository.depend("parallax", "parallax-macros", Some("dev"));
+    assert_eq!(repository.violations(), []);
+
     repository.undepend("parallax", "parallax-macros");
     repository.depend("parallax", "parallax-macros", Some("dev"));
-
     assert_eq!(
         repository.violations(),
         [Violation::ArtifactDependencies {

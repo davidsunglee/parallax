@@ -286,7 +286,7 @@ fn a_schema_valid_model_is_diagnosed_by_formation() {
     let accepted = undiagnosed(
         "entities:\n  - { name: Tag, table: tags, attributes: [{ name: code, type: string, primaryKey: true }] }\n",
     );
-    assert!(matches!(accepted, Undiagnosed::Accepted));
+    assert!(matches!(accepted, Undiagnosed::Accepted(_)));
     assert_eq!(accepted.to_string(), "formation accepted the model");
     assert!(accepted.source().is_none());
 }
