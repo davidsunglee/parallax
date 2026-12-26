@@ -23,9 +23,9 @@ use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::lanes::writes;
 use crate::observations::lifecycle::Ledger;
 use crate::perform::Failure;
+use crate::perform::write_sequence::{Mutation, Write};
 use crate::wire;
 use clock::ScriptedClock;
 use options::Options;
@@ -325,16 +325,16 @@ impl SetUpCase<'_> {
 
     /// After a committed write, has the stand-in hold what it wrote, as a
     /// fixture would state it.
-    pub(crate) fn wrote(&self, write: &writes::Write) -> Result<(), Unassembled> {
+    pub(crate) fn wrote(&self, write: &Write) -> Result<(), Unassembled> {
         if let Store::Offline(standin) = &self.store {
-            let row = fixtures::row(self.entity(&write.entity)?, &write.authored)?;
+            let row = fixtures::row(self.entity(&write.entity)?, write.row.stated())?;
             let (entity, key, rows) = (&write.entity, &write.key, std::slice::from_ref(&row));
             match write.mutation {
-                writes::Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
-                writes::Mutation::Amend | writes::Mutation::Replace => {
+                Mutation::Insert => standin.insert(entity, rows.iter().cloned()),
+                Mutation::Amend | Mutation::Replace => {
                     standin.amend(entity, key, rows);
                 }
-                writes::Mutation::Delete | writes::Mutation::Terminate => {
+                Mutation::Delete | Mutation::Terminate => {
                     standin.delete(entity, key, rows);
                 }
             }

@@ -1,6 +1,6 @@
 //! The cases the suite answers for, each in each form it states, and the
 //! harness that makes one test of each pair it runs. Both API packages compile
-//! it, so a query is checked and performed from one registration.
+//! it, so a call is checked and performed from one registration.
 
 #![allow(
     dead_code,
@@ -19,7 +19,7 @@ use parallax::{BuildError, TypedModel};
 use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
-use calls::{account, identifiers, orders};
+use calls::{account, balance, identifiers, note, orders, position};
 
 /// The model of the structs that mirror a corpus model.
 pub type Mirror = fn() -> Result<TypedModel, BuildError>;
@@ -29,6 +29,7 @@ pub type Mirror = fn() -> Result<TypedModel, BuildError>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordedDifference {
     JoinsPassTheContext,
+    InsertsTakeConstructedValues,
 }
 
 /// What the suite does with a case in one form.
@@ -164,7 +165,11 @@ pub fn run(check: Check) -> ExitCode {
 }
 
 pub fn case_registry() -> CaseRegistry {
-    CaseRegistry::default()
+    write_sequences(scenarios(reads(CaseRegistry::default())))
+}
+
+fn reads(registry: CaseRegistry) -> CaseRegistry {
+    registry
         .typed_and_wire(
             models::account::model,
             account::second_account,
@@ -209,5 +214,132 @@ pub fn case_registry() -> CaseRegistry {
             models::orders::model,
             orders::items_sharing_an_order,
             &["m-snapshot-read-056"],
+        )
+}
+
+/// Each step's identity and refusals are observed on the live objects of its
+/// form, so a scenario the corpus adapter runs too is performed here in both.
+fn scenarios(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed_and_wire(
+            models::orders::model,
+            orders::first_order,
+            &[
+                "m-snapshot-read-009",
+                "m-snapshot-read-010",
+                "m-snapshot-read-015",
+            ],
+        )
+        .typed_and_wire(
+            models::orders::model,
+            orders::third_order,
+            &["m-snapshot-read-019"],
+        )
+        .typed_and_wire(
+            models::orders::model,
+            orders::first_order_with_its_items,
+            &["m-snapshot-read-016", "m-snapshot-read-022"],
+        )
+        .typed_and_wire(
+            models::orders::model,
+            orders::first_order_then_the_items_left,
+            &["m-snapshot-read-020"],
+        )
+        .typed_and_wire(
+            models::orders::model,
+            orders::third_order_with_its_items,
+            &["m-snapshot-read-018"],
+        )
+        .typed_and_wire(
+            models::orders::model,
+            orders::first_item_with_its_order,
+            &["m-snapshot-read-017"],
+        )
+        .typed_and_wire(
+            models::note::model,
+            note::first_note,
+            &["m-edit-010", "m-edit-011"],
+        )
+        .typed_and_wire(
+            models::position::model,
+            position::first_valid_in_march,
+            &["m-temporal-write-031"],
+        )
+        .typed_and_wire(
+            models::position::model,
+            position::first_known_in_february,
+            &["m-temporal-write-032"],
+        )
+        .typed_and_wire(
+            models::position::model,
+            position::first_at_each_pin,
+            &["m-temporal-write-039"],
+        )
+        .typed_and_wire(
+            models::balance::model,
+            balance::first_as_of_march,
+            &["m-temporal-write-092"],
+        )
+        .typed_and_wire(
+            models::account::model,
+            account::writes,
+            &["m-unit-work-017"],
+        )
+        .typed_and_wire(
+            models::account::model,
+            account::first_account,
+            &[
+                "m-unit-work-020",
+                "m-unit-work-055",
+                "m-unit-work-056",
+                "m-unit-work-057",
+            ],
+        )
+        .unreachable(
+            RecordedDifference::InsertsTakeConstructedValues,
+            &["m-unit-work-018", "m-unit-work-019"],
+        )
+        .typed(
+            models::account::model,
+            account::first_and_second_account,
+            &["m-unit-work-121"],
+        )
+}
+
+fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::account::model,
+            account::writes,
+            &[
+                "m-concurrency-002",
+                "m-concurrency-027",
+                "m-concurrency-028",
+                "m-concurrency-039",
+                "m-unit-work-104",
+            ],
+        )
+        .typed(
+            models::balance::model,
+            balance::writes,
+            &[
+                "m-temporal-write-002",
+                "m-temporal-write-003",
+                "m-temporal-write-016",
+                "m-temporal-write-069",
+            ],
+        )
+        .typed(
+            models::position::model,
+            position::writes,
+            &[
+                "m-temporal-write-017",
+                "m-temporal-write-018",
+                "m-temporal-write-019",
+                "m-temporal-write-022",
+                "m-temporal-write-023",
+                "m-temporal-write-042",
+                "m-temporal-write-043",
+            ],
         )
 }

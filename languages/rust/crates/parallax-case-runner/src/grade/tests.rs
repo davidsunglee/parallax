@@ -6,7 +6,7 @@ use parallax_yaml_json::{JsonValue, parse_yaml};
 use super::statements::stated;
 use crate::case::{CORPUS, Case};
 use crate::json::{count, member, object, sequence, string};
-use crate::observations::{Emission, Observations};
+use crate::observations::{Emission, Observations, Witnessed};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -129,6 +129,27 @@ fn a_statement_missing_or_presented_besides_disagrees() {
     let mut extra = run();
     extra.emissions.push(extra.emissions[0].clone());
     differs_on("statements", &split, &extra);
+}
+
+#[test]
+fn an_insertion_may_bind_null_only_to_a_column_the_case_leaves_out() {
+    let scenario = case(&authored("m-snapshot-read-019-"));
+    let inserting = |columns: &str, binds: &str| {
+        let mut emissions = emissions(&scenario);
+        emissions[1].sql = format!("insert into px.order_item({columns}) values (?, ?, ?, ?, ?)");
+        emissions[1].binds = sequence(Some(&parse_yaml(binds).unwrap())).to_vec();
+        let steps = [("databaseCalls", count(2))];
+        let found = found(&scenario, &Observations::new(emissions, steps));
+        !found.iter().any(|found| found.starts_with("binds"))
+    };
+    let columns = "id, order_id, sku, quantity, shipped_on";
+    assert!(inserting(columns, "[31, 3, C-300, 7, null]"));
+    assert!(!inserting(columns, "[31, 3, C-300, 7, '2024-01-01']"));
+    assert!(!inserting(columns, "[31, 3, C-300, null, null]"));
+    assert!(!inserting(
+        "id, order_id, sku, shipped_on, quantity",
+        "[31, 3, C-300, 7, null]"
+    ));
 }
 
 /// A write stating two rows in one table.
@@ -710,6 +731,40 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
         ("{first: {outcome: committed}, ", "{", "units"),
     ] {
         differs_on(key, &scenario, &observing(&once(OBSERVED, stated, changed)));
+    }
+}
+
+#[test]
+fn a_run_must_witness_each_access_reaching_the_rows_it_did_before() {
+    let scenario = case(SCENARIO);
+    let witnessing = |kept: Vec<(usize, bool)>| {
+        observing(&scenario, OBSERVED).witnessing(Witnessed {
+            kept,
+            unchanged: Vec::new(),
+        })
+    };
+    let same = witnessing(vec![(2, true)]);
+    assert_eq!(found(&scenario, &same), Vec::<String>::new());
+    for kept in [vec![], vec![(2, false)], vec![(1, true)]] {
+        differs_on("sameObjectAs", &scenario, &witnessing(kept));
+    }
+}
+
+#[test]
+fn a_run_must_witness_a_store_each_write_action_left_unchanged() {
+    let accepted = case(&authored("m-unit-work-020-"));
+    let witnessing = |unchanged: Vec<(usize, bool)>| {
+        let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 0}]";
+        let observed = observing(&accepted, &format!("{{databaseCalls: 0, {calls}}}"));
+        observed.witnessing(Witnessed {
+            kept: Vec::new(),
+            unchanged,
+        })
+    };
+    let untouched = witnessing(vec![(0, true)]);
+    assert_eq!(found(&accepted, &untouched), Vec::<String>::new());
+    for unchanged in [vec![], vec![(0, false)]] {
+        differs_on("storage", &accepted, &witnessing(unchanged));
     }
 }
 

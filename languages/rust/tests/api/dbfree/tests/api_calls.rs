@@ -1,15 +1,18 @@
 //! What a table of API calls performs, and what it is refused: a run that
 //! skipped a step, or made it in the other form, would be graded as this one.
 
+#[path = "../../cases/models/balance.rs"]
+mod balance;
 #[path = "../../cases/models/orders.rs"]
 mod orders;
 
 use std::path::Path;
 
+use balance::Balance;
 use orders::{Order, OrderFields};
-use parallax::TypedQuery;
 use parallax::prelude::*;
-use parallax_case_runner::api_calls::ApiCalls;
+use parallax::{Numeric, TypedQuery};
+use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
 use parallax_case_runner::case::Case;
 
 fn case(id: &str) -> Case {
@@ -52,7 +55,7 @@ async fn a_read_whose_call_is_missing_or_repeated_is_refused() {
     ] {
         let calls = calls.into();
         let unperformed = presented(&case, &calls).await.unwrap_err();
-        let unchecked = case.check_query(&calls).unwrap_err().to_string();
+        let unchecked = case.check_calls(&calls).unwrap_err().to_string();
         for refusal in [unperformed, unchecked] {
             assert!(refusal.starts_with(held), "{refusal}");
         }
@@ -64,7 +67,7 @@ fn a_query_that_reads_the_same_graph_is_still_not_the_one_stated() {
     let case = mirrored();
     let checked = |query: fn() -> TypedQuery<Order>| {
         let calls = ApiCalls::typed().read(query);
-        case.check_query(&calls.into())
+        case.check_calls(&calls.into())
             .map_err(|drift| drift.to_string())
     };
     assert_eq!(checked(stated), Ok(()));
@@ -92,13 +95,7 @@ async fn typed_calls_reach_only_a_case_that_serves_their_structs() {
 
 #[tokio::test]
 async fn a_shape_with_no_typed_walker_is_refused_typed_calls() {
-    for id in [
-        "m-unit-work-029",
-        "m-pk-gen-026",
-        "m-db-error-001",
-        "m-auto-retry-017",
-        "m-concurrency-034",
-    ] {
+    for id in ["m-db-error-001", "m-auto-retry-017", "m-concurrency-034"] {
         let case = case(id);
         let refusal = presented(&case, &ApiCalls::typed().read(stated).into()).await;
         assert_eq!(
@@ -122,4 +119,146 @@ async fn a_query_with_another_encoding_is_refused_typed_calls() {
         presented(&mirrored, &typed.into()).await,
         Err("a Typed read has no other encoding of its query".to_owned())
     );
+}
+
+/// The writes of a balance, stating the value `read` answers for the one a step
+/// states.
+fn balances(read: fn(Numeric) -> Numeric) -> EntityCalls<Balance> {
+    EntityCalls::new(
+        |ids| Balance::filter(|b| b.id.is_in(ids)),
+        move |row| {
+            Ok(Balance {
+                id: row.get("id")?,
+                acct_num: row.get("acctNum")?,
+                value: read(row.get("value")?),
+            })
+        },
+        |_, _| Ok(()),
+    )
+}
+
+#[tokio::test]
+async fn an_insertion_states_what_its_step_does_through_the_one_table_of_its_entity() {
+    let inserted = case("m-temporal-write-001")
+        .mirrored_by(balance::model().unwrap())
+        .unwrap();
+    let stated = || ApiCalls::typed().objects(balances(|value| value));
+    assert_eq!(presented(&inserted, &stated().into()).await, Ok(1));
+    let writers = "the typed calls state parallax.compatibility.Balance";
+    for (calls, refused) in [
+        (
+            ApiCalls::typed().objects(balances(|_| "7.00".parse().unwrap())),
+            "the typed calls state value of parallax.compatibility.Balance as".to_owned(),
+        ),
+        (ApiCalls::typed(), format!("{writers} 0 times")),
+        (
+            stated().objects(balances(|value| value)),
+            format!("{writers} 2 times"),
+        ),
+        (
+            stated().read(|| Balance::filter(|b| b.id.eq(1))),
+            "the typed calls hold a read no step makes".to_owned(),
+        ),
+    ] {
+        let refusal = presented(&inserted, &calls.into()).await.unwrap_err();
+        assert!(refusal.starts_with(&refused), "{refusal}");
+    }
+}
+
+/// The calls of a read of order 1 whose edits assign the name an edit states
+/// only where `assigned`, and which follow no relationship.
+fn first_order(assigned: bool) -> TypedCalls {
+    let orders = EntityCalls::new(
+        |ids| Order::filter(|o| o.id.is_in(ids)),
+        |_| Err("no step inserts an order".to_owned()),
+        move |draft, row| {
+            if assigned {
+                row.assign("name", &mut draft.name)?;
+            }
+            Ok(())
+        },
+    );
+    ApiCalls::typed()
+        .read(|| Order::filter(|o| o.id.eq(1)))
+        .objects(orders)
+}
+
+#[tokio::test]
+async fn an_edit_assigns_what_its_step_does_and_an_access_follows_the_path_its_step_names() {
+    let mirrored = |id| case(id).mirrored_by(orders::model().unwrap()).unwrap();
+    let edited = mirrored("m-snapshot-read-010");
+    assert_eq!(presented(&edited, &first_order(true).into()).await, Ok(2));
+    let unwritten = ApiCalls::typed().read(|| Order::filter(|o| o.id.eq(1)));
+    for (case, calls, refused) in [
+        (
+            edited,
+            first_order(false),
+            "the typed calls state name of parallax.compatibility.Order as",
+        ),
+        (
+            mirrored("m-snapshot-read-010"),
+            unwritten,
+            "the typed calls state no ",
+        ),
+        (
+            mirrored("m-snapshot-read-009"),
+            first_order(true),
+            "the typed calls follow parallax.compatibility.Order.statuses nowhere",
+        ),
+    ] {
+        let refusal = presented(&case, &calls.into()).await.unwrap_err();
+        assert!(refusal.starts_with(refused), "{refusal}");
+    }
+}
+
+#[test]
+fn a_step_makes_its_own_read_before_the_one_naming_no_step() {
+    let twice = case("m-snapshot-read-010")
+        .mirrored_by(orders::model().unwrap())
+        .unwrap();
+    let first = || Order::filter(|o| o.id.eq(1));
+    let checked = |calls: TypedCalls| {
+        let checked = twice.check_calls(&calls.into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    let reads = || ApiCalls::typed().read(first);
+    assert_eq!(checked(reads()), Ok(()));
+    assert_eq!(checked(reads().read_step(2, first)), Ok(()));
+    let other = || Order::filter(|o| o.id.eq(2));
+    for (calls, refused) in [
+        (reads().read_step(2, other), "the typed query is"),
+        (
+            ApiCalls::typed().read_step(0, first),
+            "the typed calls hold 0 reads",
+        ),
+        (
+            reads().read_step(1, first),
+            "the typed calls hold a read no step makes",
+        ),
+    ] {
+        let refusal = checked(calls).unwrap_err();
+        assert!(refusal.starts_with(refused), "{refusal}");
+    }
+}
+
+#[test]
+fn a_write_reads_the_rows_its_step_addresses() {
+    let amended = case("m-temporal-write-002")
+        .mirrored_by(balance::model().unwrap())
+        .unwrap();
+    let checked = |calls: TypedCalls| {
+        let checked = amended.check_calls(&calls.into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(
+        checked(ApiCalls::typed().objects(balances(|value| value))),
+        Ok(())
+    );
+    let every = EntityCalls::new(
+        |_| Balance::all(),
+        |_| Err("the check inserts nothing".to_owned()),
+        |_, _| Ok(()),
+    );
+    let refusal = checked(ApiCalls::typed().objects(every)).unwrap_err();
+    assert!(refusal.starts_with("the typed query is"), "{refusal}");
 }

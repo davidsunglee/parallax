@@ -1,7 +1,8 @@
-use parallax::{DomainModel, Value, Version, WireInputs};
-use parallax_yaml_json::{Integer, JsonValue, from_value, parse_yaml};
+use parallax::{DomainModel, Value, Version};
+use parallax_yaml_json::{Integer, JsonValue, parse_yaml};
 
 use super::{Condition, Mutation, Write};
+use crate::api_calls::Row;
 
 fn model() -> DomainModel {
     parallax_descriptor::from_yaml(
@@ -10,9 +11,12 @@ fn model() -> DomainModel {
     .unwrap()
 }
 
-/// The change document `document` spells.
-fn document(document: &str) -> WireInputs {
-    from_value(&parse_yaml(document).unwrap()).unwrap()
+/// The row stating the fields `fields` spells.
+fn stated(fields: &str) -> Row {
+    let JsonValue::Mapping(fields) = parse_yaml(fields).unwrap() else {
+        panic!("a row is a mapping");
+    };
+    Row::new(fields)
 }
 
 fn parse(fields: &str) -> Result<Vec<Write>, String> {
@@ -50,8 +54,8 @@ fn an_observed_version_is_context_beside_the_row_and_no_field() {
     let version = |version: i64| Some(JsonValue::Integer(Integer::from(version)));
     assert_eq!(observed, [version(1), version(4)]);
     assert!(writes.iter().all(Write::owes_a_read));
-    assert_eq!(writes[0].fields, document("{ id: 1 }"));
-    assert_eq!(writes[0].assigned, WireInputs::default());
+    assert_eq!(writes[0].row, stated("{ id: 1 }"));
+    assert_eq!(writes[0].assigned(), Row::default());
 }
 
 #[test]
@@ -66,8 +70,8 @@ fn a_literal_reaches_the_verb_as_written() {
         write.key_value(),
         Some(&Value::String("bad-key".to_owned()))
     );
-    assert_eq!(write.fields, document("{ id: bad-key, owner: Ada }"));
-    assert_eq!(write.assigned, document("{ owner: Ada }"));
+    assert_eq!(write.row, stated("{ id: bad-key, owner: Ada }"));
+    assert_eq!(write.assigned(), stated("{ owner: Ada }"));
 }
 
 #[test]
@@ -77,10 +81,7 @@ fn a_row_naming_neither_mutation_nor_entity_opens_the_default_write_root() {
 
     assert_eq!(write.mutation, Mutation::Insert);
     assert_eq!(write.entity, "parallax.compatibility.Account");
-    assert_eq!(
-        write.fields,
-        document("{ id: 7, balance: '5.00', version: 1 }")
-    );
+    assert_eq!(write.row, stated("{ id: 7, balance: '5.00', version: 1 }"));
     assert_eq!(write.key_value(), Some(&Value::Int64(7)));
 }
 

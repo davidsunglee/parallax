@@ -2,9 +2,13 @@
 //! the shipped API, or replayed on raw sessions of the shipped port.
 
 pub(crate) mod conflict;
+pub(crate) mod provenance;
 pub(crate) mod read;
+pub(crate) mod scenario;
 pub(crate) mod sessions;
+pub(crate) mod write_sequence;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use parallax::{
@@ -18,8 +22,7 @@ use tokio::task::LocalSet;
 use crate::api_calls::{ApiCalls, Form};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::member;
-use crate::lanes::{scenario, writes};
+use crate::json::{member, sequence};
 use crate::observations::{Emission, Observations};
 use crate::set_up::{SetUpCase, Store};
 
@@ -83,7 +86,10 @@ impl SetUpCase<'_> {
 
     async fn walk_locally(&self, calls: &ApiCalls) -> Result<Observations, Failure> {
         let observations = match self.case.shape.as_str() {
-            shape if shape != "read" && calls.form() == Form::Typed => {
+            shape
+                if calls.form() == Form::Typed
+                    && !matches!(shape, "read" | "writeSequence" | "scenario") =>
+            {
                 return Err(Failure::Case(format!(
                     "Rust performs no {shape} case through Typed calls"
                 )));
@@ -91,9 +97,9 @@ impl SetUpCase<'_> {
             _ if self.case.choreographed() => return self.replay().await,
             "error" => return self.trigger().await,
             "read" => read::read(self, calls).await?,
-            "writeSequence" => writes::sequence(self).await?,
-            "scenario" => scenario::run(self).await?,
-            "conflict" => conflict::run(self).await?,
+            "writeSequence" => write_sequence::run(self, calls).await?,
+            "scenario" => scenario::run(self, calls).await?,
+            "conflict" => conflict::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
         };
         if self.case.then().get("executionLifecycle").is_none() {
@@ -180,6 +186,33 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
         .build()
         .map_err(|error| Failure::Case(format!("no runtime for the run: {error}")))?;
     runtime.block_on(work)
+}
+
+/// The Object Query each reading step of `case` states, by its index: a read
+/// case's one read as step 0, a scenario's finds, and the read arranging the
+/// object a keyed write action is handed.
+pub(crate) fn stated_reads(case: &Case) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
+    let when = case.when();
+    if case.shape != "scenario" {
+        return Ok(when
+            .get("objectQuery")
+            .cloned()
+            .into_iter()
+            .map(|query| (0, query))
+            .collect());
+    }
+    let steps = sequence(when.get("scenario")).iter().enumerate();
+    steps
+        .filter_map(|(index, step)| {
+            let query = match member(step, "objectQuery") {
+                Some(query) => Ok(Some(query.clone())),
+                None => provenance::arranging_read(case, step),
+            };
+            query
+                .map(|query| query.map(|query| (index, query)))
+                .transpose()
+        })
+        .collect()
 }
 
 /// The query an authored Object Query document spells, read by the

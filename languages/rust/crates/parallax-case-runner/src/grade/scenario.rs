@@ -9,6 +9,7 @@ use super::values::{canonical, same_rows};
 use crate::case::Case;
 use crate::corpus;
 use crate::json::{count, index, member, object, record, sequence, string, text};
+use crate::observations::Witnessed;
 
 pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     let Some(model) = grading.model(case) else {
@@ -57,6 +58,23 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     }
     if let Some(units) = stated_units(case, steps) {
         grading.equal("units", Some(&units));
+    }
+    if let Some(witnessed) = grading.observations.witnessed() {
+        let Witnessed { kept, unchanged } = witnessed;
+        let naming = |name: &'static str| {
+            let naming = steps.iter().enumerate();
+            naming.filter(move |(_, step)| member(step, name).is_some())
+        };
+        for (key, witnessed, stating) in [
+            ("sameObjectAs", kept, naming("sameObjectAs")),
+            ("storage", unchanged, naming("value")),
+        ] {
+            let stated: Vec<_> = stating.map(|(at, _)| (at, true)).collect();
+            if *witnessed != stated {
+                let found = format!("{key}: the run witnessed {witnessed:?}");
+                grading.found.push(found);
+            }
+        }
     }
 }
 

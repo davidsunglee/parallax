@@ -95,6 +95,20 @@ fn document(text: Option<&str>) -> JsonValue {
 pub struct Observations {
     pub emissions: Vec<Emission>,
     observed: Mapping,
+    /// None for the observations an envelope reports.
+    witnessed: Option<Witnessed>,
+}
+
+/// What a scenario's run saw of its live objects and its store, which the
+/// values an envelope reports cannot show.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Witnessed {
+    /// Each `access` stating `sameObjectAs`, by its index, and whether it
+    /// reached the very rows it did when the step it names had run.
+    pub(crate) kept: Vec<(usize, bool)>,
+    /// Each step handing a verb a value of stated provenance, by its index,
+    /// and whether every table held the same rows after it as before.
+    pub(crate) unchanged: Vec<(usize, bool)>,
 }
 
 impl Observations {
@@ -105,7 +119,20 @@ impl Observations {
         Self {
             emissions,
             observed: mapping(observed),
+            witnessed: None,
         }
+    }
+
+    /// These observations beside what the run `witnessed`.
+    pub(crate) fn witnessing(self, witnessed: Witnessed) -> Self {
+        Self {
+            witnessed: Some(witnessed),
+            ..self
+        }
+    }
+
+    pub(crate) fn witnessed(&self) -> Option<&Witnessed> {
+        self.witnessed.as_ref()
     }
 
     /// What a rejected case observes when `refusal` refuses its input ahead of
@@ -117,16 +144,13 @@ impl Observations {
 
     /// These observations and `value`, observed under `name` besides.
     pub(crate) fn with(self, name: &str, value: JsonValue) -> Self {
-        let Self {
-            emissions,
-            observed,
-        } = self;
-        let held = observed
+        let held = self
+            .observed
             .iter()
             .map(|(name, value)| (name.to_owned(), value.clone()));
         Self {
-            emissions,
             observed: mapping(held.chain([(name.to_owned(), value)])),
+            ..self
         }
     }
 
@@ -149,6 +173,7 @@ impl Observations {
                 .map(Emission::read)
                 .collect::<Result<_, _>>()?,
             observed: observed.clone(),
+            witnessed: None,
         })
     }
 

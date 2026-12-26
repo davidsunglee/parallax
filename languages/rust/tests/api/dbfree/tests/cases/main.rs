@@ -7,5 +7,5 @@ mod registry;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    registry::run(|case, calls| Ok(case.check_query(calls)?))
+    registry::run(|case, calls| Ok(case.check_calls(calls)?))
 }

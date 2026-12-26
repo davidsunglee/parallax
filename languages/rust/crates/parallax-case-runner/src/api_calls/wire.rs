@@ -1,0 +1,177 @@
+//! The Wire writer: every value a step states, read from its own document.
+
+use std::rc::Rc;
+
+use parallax::Readable as _;
+use parallax::{
+    Edit, Inserted, Node, Replacement, StatedTarget, Timestamp, TxnContext, Value, Wire, WireDraft,
+    WireQuery,
+};
+
+use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
+use super::row::Row;
+use crate::corpus::Unassembled;
+use crate::perform::Failure;
+use crate::perform::write_sequence::{Condition, Mutation, Write};
+use crate::set_up::PreparedModel;
+
+/// The writer of every entity, by the names a document states.
+pub(super) struct WireWriter;
+
+fn held(node: Node<Wire>, writers: &Rc<Writers>) -> Rc<dyn Object> {
+    let pin = node.temporal_pin();
+    published(node, pin, writers)
+}
+
+/// `$request` over the Valid-Time window a write states: the start only a
+/// stated target or an insertion may state, and the end any may.
+macro_rules! over {
+    ($request:expr, $valid_from:expr, $until:expr) => {{
+        let request = $request;
+        let request = match $valid_from {
+            Some(start) => request.valid_from(start),
+            None => request,
+        };
+        match $until {
+            Some(end) => request.until(end),
+            None => request,
+        }
+    }};
+}
+
+impl Writer<Wire> for WireWriter {
+    fn writes(&self, _: &str) -> bool {
+        true
+    }
+
+    fn draft(&self, assigned: &Row) -> Result<WireDraft, Unassembled> {
+        let mut draft = WireDraft::default();
+        draft.set_all(assigned.inputs()?);
+        Ok(draft)
+    }
+
+    fn related(
+        &self,
+        node: &Node<Wire>,
+        relationship: &str,
+        writers: &Rc<Writers>,
+    ) -> Result<Option<Related>, Unassembled> {
+        let one = node.one(relationship).map(|reached| {
+            let reached = reached.map(|node| held(node, writers));
+            Related::One(reached)
+        });
+        let related = one.or_else(|_| {
+            node.many(relationship).map(|reached| {
+                let reached = reached.iter().map(|node| held(node, writers));
+                Related::Many(reached.collect())
+            })
+        });
+        Ok(related.ok())
+    }
+
+    fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure> {
+        Ok(model.wire_query(keyed.query.clone())?)
+    }
+
+    fn current<'a>(
+        &'a self,
+        tx: &'a TxnContext,
+        keyed: &'a Keyed,
+        writers: &'a Rc<Writers>,
+    ) -> Pending<'a, Vec<Rc<dyn Object>>> {
+        Box::pin(async move {
+            let found = tx.find(keyed.query.clone()).await?;
+            Ok(found.iter().map(|node| held(node, writers)).collect())
+        })
+    }
+
+    fn insert<'a>(
+        &self,
+        tx: &'a TxnContext,
+        write: &Write,
+    ) -> Result<Pending<'a, Inserted<Wire>>, Unassembled> {
+        let object = Wire::object(write.entity.clone()).set_all(write.row.inputs()?);
+        let insert = over!(tx.insert(object), write.valid_from, write.until);
+        Ok(Box::pin(async move { Ok(insert.await?) }))
+    }
+
+    fn target<'a>(
+        &self,
+        tx: &'a TxnContext,
+        write: &Write,
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let (start, end) = (write.valid_from, write.until);
+        Ok(match write.mutation {
+            Mutation::Insert => return Err("an insertion states no revision".to_owned()),
+            Mutation::Amend => {
+                let draft = self.draft(&write.assigned())?;
+                let edit = target(write)?.edit(|assigned| *assigned = draft);
+                let amend = over!(tx.amend(edit), start, end);
+                Box::pin(async move { Ok(amend.await?) })
+            }
+            Mutation::Replace => {
+                let object = Wire::object(write.entity.clone()).set_all(write.row.inputs()?);
+                let replace = over!(tx.replace(target(write)?.with(object)), start, end);
+                Box::pin(async move { Ok(replace.await?) })
+            }
+            Mutation::Delete => {
+                let delete = tx.delete(target(write)?);
+                Box::pin(async move { Ok(delete.await?) })
+            }
+            Mutation::Terminate => {
+                let terminate = over!(tx.terminate(target(write)?), start, end);
+                Box::pin(async move { Ok(terminate.await?) })
+            }
+        })
+    }
+
+    fn amend<'a>(
+        &self,
+        tx: &'a TxnContext,
+        edit: Edit<Wire>,
+        until: Option<Timestamp>,
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let amend = over!(tx.amend(edit), None, until);
+        Ok(Box::pin(async move { Ok(amend.await?) }))
+    }
+
+    fn replace<'a>(
+        &self,
+        tx: &'a TxnContext,
+        edit: Edit<Wire>,
+        until: Option<Timestamp>,
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let replace = over!(tx.replace(Replacement::from(edit)), None, until);
+        Ok(Box::pin(async move { Ok(replace.await?) }))
+    }
+
+    fn delete<'a>(
+        &self,
+        tx: &'a TxnContext,
+        source: &Source<Wire>,
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let delete = source.delete(tx);
+        Ok(Box::pin(async move { Ok(delete.await?) }))
+    }
+
+    fn terminate<'a>(
+        &self,
+        tx: &'a TxnContext,
+        source: &Source<Wire>,
+        until: Option<Timestamp>,
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let terminate = over!(source.terminate(tx), None, until);
+        Ok(Box::pin(async move { Ok(terminate.await?) }))
+    }
+}
+
+/// The target `write` states by its key and its caller's revision.
+fn target(write: &Write) -> Result<StatedTarget<Wire>, Unassembled> {
+    let entity = write.entity.clone();
+    let key = write.key_value().cloned().unwrap_or(Value::Null);
+    match write.condition {
+        Some(Condition::Version(version)) => Ok(Wire::if_version(entity, key, version)),
+        Some(Condition::TxStart(start)) => Ok(Wire::if_tx_start(entity, key, start)),
+        None => Err("a target write states no revision".to_owned()),
+    }
+}

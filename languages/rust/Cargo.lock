@@ -703,6 +703,7 @@ dependencies = [
  "parallax-lifecycle-recorder",
  "parallax-postgres",
  "parallax-yaml-json",
+ "serde",
  "tokio",
 ]
 

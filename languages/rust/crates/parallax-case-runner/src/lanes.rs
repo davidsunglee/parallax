@@ -1,14 +1,10 @@
-//! The walkers of a write sequence and a scenario, and the refusals of a
-//! rejected write or query.
-
-pub(crate) mod scenario;
-pub(crate) mod writes;
+//! The refusals of a rejected write or query.
 
 use parallax::Readable;
 use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
-use crate::perform::{Failure, drive, object_query};
+use crate::perform::{Failure, drive, object_query, write_sequence};
 
 /// The code of the refusal the shipped API answers the rejected write
 /// `write` with, through a port that fails every statement: a refusal
@@ -25,7 +21,7 @@ use crate::perform::{Failure, drive, object_query};
 pub fn rejected_write(case: &Case, write: &JsonValue) -> Result<&'static str, Failure> {
     drive(async {
         let set_up = case.set_up_refusing().await?;
-        let refused = writes::rejected(&set_up, write).await;
+        let refused = write_sequence::rejected(&set_up, write).await;
         match (refused, set_up.ledger.mark()) {
             (Err(Failure::Parallax(error)), 0) => Ok(error.code()),
             (Err(failure @ Failure::Case(_)), _) => Err(failure),

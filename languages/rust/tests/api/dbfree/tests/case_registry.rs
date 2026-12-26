@@ -26,26 +26,31 @@ fn root() -> PathBuf {
 }
 
 #[test]
-fn every_read_only_the_suite_can_run_runs_once_in_each_form() {
+fn every_read_and_scenario_only_the_suite_can_run_is_answered_once_in_each_form() {
     let registry = case_registry();
     let pairs: Vec<_> = registry.pairs().unwrap().collect();
     let cases = Case::all(&root()).unwrap();
-    let reads: Vec<_> = cases
-        .iter()
-        .filter(|case| case.shape == "read" && case.on_api_lane())
-        .collect();
-    assert!(!reads.is_empty(), "the corpus states a read on the lane");
-    for case in reads {
-        let run = |form| {
-            let exercised = pairs.iter().filter(|pair| {
-                pair.form() == form
-                    && !matches!(pair.placement, Placement::Unreachable(..))
-                    && Some(pair.case) == case.id()
-            });
-            exercised.count()
-        };
-        let runs = (run(Form::Typed), run(Form::Wire));
-        assert_eq!(runs, (1, 1), "{}", case.reference);
+    let unreachable = ["m-unit-work-018", "m-unit-work-019"];
+    for shape in ["read", "scenario"] {
+        let cases = cases
+            .iter()
+            .filter(|case| case.shape == shape && case.on_api_lane());
+        let mut stated = 0;
+        for case in cases {
+            stated += 1;
+            let answered = |form| {
+                let answers = pairs
+                    .iter()
+                    .filter(|pair| pair.form() == form && Some(pair.case) == case.id());
+                answers
+                    .map(|pair| !matches!(pair.placement, Placement::Unreachable(..)))
+                    .collect::<Vec<_>>()
+            };
+            let run = case.id().is_some_and(|id| !unreachable.contains(&id));
+            let answers = (answered(Form::Typed), answered(Form::Wire));
+            assert_eq!(answers, (vec![run], vec![run]), "{}", case.reference);
+        }
+        assert!(stated > 0, "the corpus states a {shape} on the lane");
     }
 }
 
@@ -92,7 +97,7 @@ fn a_pair_placed_twice_is_refused() {
 }
 
 fn check(case: &Case, calls: &ApiCalls) -> Result<(), Failed> {
-    Ok(case.check_query(calls)?)
+    Ok(case.check_calls(calls)?)
 }
 
 /// What the harness of `registry` concludes and writes when a runner passes it

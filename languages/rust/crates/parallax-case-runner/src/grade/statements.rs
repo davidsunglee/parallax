@@ -60,7 +60,15 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
     for (emission, (authored, children)) in presented.iter().zip(&stated) {
         let binds = comparable_binds(&emission.binds, *children);
         let expected = comparable_binds(&authored.binds, *children);
-        if binds != expected {
+        let omitted = || {
+            let inserted = inserted(&emission.sql, &binds)?;
+            let stated = inserted_columns(&authored.sql)?;
+            let written = inserted
+                .filter(|(column, bind)| **bind != JsonValue::Null || stated.contains(column))
+                .map(|(_, bind)| bind);
+            Some(written.eq(&expected))
+        };
+        if binds != expected && omitted() != Some(true) {
             found.push(format!(
                 "binds: {} bound {binds:?}, stated {expected:?}",
                 emission.pointer
@@ -69,6 +77,24 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
     }
     grading.found.extend(found);
     Some(stated.len())
+}
+
+/// Each column `sql`, an insertion of one row, writes with the one of `binds`
+/// it binds there. An insertion binding null to a column stores the row one
+/// leaving the column out does, and a struct states every member it has, so
+/// which of the two an insertion presents is its text and not its binds.
+fn inserted<'s>(
+    sql: &'s str,
+    binds: &'s [JsonValue],
+) -> Option<impl Iterator<Item = (&'s str, &'s JsonValue)>> {
+    let columns = inserted_columns(sql)?;
+    (columns.len() == binds.len()).then(|| columns.into_iter().zip(binds))
+}
+
+fn inserted_columns(sql: &str) -> Option<Vec<&str>> {
+    let (_, columns) = sql.strip_prefix("insert into ")?.split_once('(')?;
+    let (columns, _) = columns.split_once(") values ")?;
+    Some(columns.split(", ").collect())
 }
 
 /// Each statement the case states, in the order a run presents them, and

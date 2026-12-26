@@ -13,7 +13,7 @@ use parallax_yaml_json::{JsonValue, Mapping, parse_json, to_json};
 use super::standin::Row;
 use crate::corpus::{self, Unassembled};
 use crate::json::object;
-use crate::lanes::writes;
+use crate::perform::write_sequence;
 use crate::wire;
 
 /// Loads `fixtures` over the control connection: each row inserted into
@@ -434,7 +434,7 @@ fn target<'c>(corruption: &'c Corruption<'_>) -> Result<(&'c str, Vec<JsonValue>
 /// literal of the key it names.
 fn row_key<'c>(corruption: &'c Corruption<'_>) -> Result<(&'c str, String), Unassembled> {
     let entity = corruption.entity;
-    let key = writes::key(entity)?;
+    let key = write_sequence::key(entity)?;
     let cell = wire::cell(entity, key, corruption.key).ok_or_else(|| {
         format!(
             "given.corrupt key {:?} is not its declared type",

@@ -12,9 +12,10 @@ use parallax::{Concurrency, EntityMetadata, IsolationLevel, RetryPolicy};
 use parallax_yaml_json::JsonValue;
 
 use super::Failure;
+use super::write_sequence::{Mutation, Write, resolving_reads, submit};
+use crate::api_calls::ApiCalls;
 use crate::corpus::Unassembled;
 use crate::json::count;
-use crate::lanes::writes::{self, Mutation, Write};
 use crate::observations::lifecycle::Purpose;
 use crate::observations::{Emission, Observations};
 use crate::set_up::options::optimistic_retries;
@@ -29,7 +30,7 @@ struct Attempt {
 /// The code a gated write that comes up short fails with.
 const CONFLICT: &str = "optimistic-lock-conflict";
 
-pub(crate) async fn run(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Observations, Failure> {
     let target = set_up
         .model
         .entities()
@@ -51,11 +52,11 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>) -> Result<Observations, Failure>
             })?;
             set_up.clock.set(attempt.write.at);
             let unit = std::slice::from_ref(&attempt.write);
-            let mut evidence = writes::resolving_reads(set_up, tx, 0, unit).await?;
+            let mut evidence = resolving_reads(set_up, (tx, calls.writers()), 0, unit).await?;
             if !interfered.replace(true) {
                 given::apply(set_up).await?;
             }
-            writes::submit(tx, &attempt.write, String::new(), &mut evidence).await
+            submit(tx, &attempt.write, String::new(), &mut evidence).await
         })
         .await;
     match invoked {

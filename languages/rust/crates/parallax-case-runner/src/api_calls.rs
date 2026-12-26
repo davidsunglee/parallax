@@ -3,18 +3,33 @@
 //! it, so a table of calls decides what a step asks for and never whether it
 //! runs or when.
 
-use std::fmt;
-use std::pin::Pin;
+mod entity;
+pub(crate) mod objects;
+mod profile;
+mod row;
+mod wire;
 
-use parallax::{Entity, Node, Query, Representation, TemporalPin, TypedQuery, Wire, WireQuery};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use parallax::__private::KeyFieldType;
+use parallax::{
+    ConcreteEntity, Entity, Node, Query, Representation, TemporalPin, TypedQuery, Wire, WireQuery,
+};
 use parallax_yaml_json::{JsonValue, to_value};
+use serde::de::DeserializeOwned;
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
 use crate::grade::canonical;
-use crate::perform::read::{Delivered, Delivery, Reader, Root};
-use crate::perform::{Failure, object_query};
+use crate::perform::read::{Delivered, Delivery, Reader};
+use crate::perform::{Failure, object_query, stated_reads, write_sequence};
 use crate::set_up::PreparedModel;
+pub use entity::EntityCalls;
+use objects::{Object, Pending, WriterOf, Writers, published};
+use profile::Profile;
+pub use row::Row;
 
 /// The form a developer works in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,11 +47,17 @@ impl fmt::Display for Form {
     }
 }
 
-/// The calls that perform the steps of a case in one form. A step whose call
-/// the table lacks, or holds twice, is refused when it is reached.
+/// The read of one step, or of each step that names none of its own.
+struct StepRead {
+    step: Option<usize>,
+    call: Rc<dyn ReadCall>,
+}
+
+/// The calls that perform the steps of a case in one form. A case is refused
+/// where a step's call is missing or held twice.
 pub struct ApiCalls {
-    form: Form,
-    reads: Vec<Box<dyn ReadCall>>,
+    reads: Vec<StepRead>,
+    writers: Rc<Writers>,
 }
 
 impl ApiCalls {
@@ -45,11 +66,17 @@ impl ApiCalls {
     #[must_use]
     pub fn wire() -> Self {
         Self {
-            form: Form::Wire,
-            reads: vec![Box::new(QueryCall {
-                author: object_query,
-                pin: Node::<Wire>::temporal_pin,
-            })],
+            reads: vec![StepRead {
+                step: None,
+                call: Rc::new(QueryCall {
+                    author: object_query,
+                    pin: Node::<Wire>::temporal_pin,
+                }),
+            }],
+            writers: Rc::new(Writers::new(
+                Form::Wire,
+                vec![Box::new(WriterOf::<Wire>(Box::new(wire::WireWriter)))],
+            )),
         }
     }
 
@@ -57,40 +84,106 @@ impl ApiCalls {
     /// [`mirrored_by`](Case::mirrored_by) the model its structs compose.
     #[must_use]
     pub fn typed() -> TypedCalls {
-        TypedCalls { reads: Vec::new() }
+        TypedCalls {
+            reads: Vec::new(),
+            writers: Vec::new(),
+        }
     }
 
     pub(crate) fn form(&self) -> Form {
-        self.form
+        self.writers.form()
     }
 
-    /// The call of a step that reads.
-    pub(crate) fn read_call(&self) -> Result<&dyn ReadCall, Unassembled> {
-        match &self.reads[..] {
-            [call] => Ok(call.as_ref()),
-            calls => Err(format!(
-                "the {} calls hold {} reads for a step that reads once",
-                self.form,
-                calls.len()
-            )),
+    pub(crate) fn writers(&self) -> &Rc<Writers> {
+        &self.writers
+    }
+
+    /// The read each of `steps` makes: the one naming the step, else the one
+    /// naming none. A Typed read no step makes is refused, since it was
+    /// written for a step the case lacks.
+    pub(crate) fn reads(
+        &self,
+        steps: impl IntoIterator<Item = usize>,
+    ) -> Result<BTreeMap<usize, Rc<dyn ReadCall>>, Unassembled> {
+        let mut made = vec![false; self.reads.len()];
+        let held = |step: Option<usize>| -> Vec<usize> {
+            let reads = self.reads.iter().enumerate();
+            reads
+                .filter(|(_, read)| read.step == step)
+                .map(|(index, _)| index)
+                .collect()
+        };
+        let mut calls = BTreeMap::new();
+        for step in steps {
+            let named = held(Some(step));
+            let reads = if named.is_empty() { held(None) } else { named };
+            let [read] = reads[..] else {
+                return Err(format!(
+                    "the {} calls hold {} reads for a step that reads once",
+                    self.form(),
+                    reads.len()
+                ));
+            };
+            made[read] = true;
+            calls.insert(step, Rc::clone(&self.reads[read].call));
         }
+        if self.form() == Form::Typed && made.contains(&false) {
+            return Err("the typed calls hold a read no step makes".to_owned());
+        }
+        Ok(calls)
     }
 }
 
 /// A table of Typed calls, apart from [`ApiCalls`] so that what states a Typed
 /// run cannot be given the Wire ones.
 pub struct TypedCalls {
-    reads: Vec<Box<dyn ReadCall>>,
+    reads: Vec<StepRead>,
+    writers: Vec<Box<dyn objects::AnyWriter>>,
 }
 
 impl TypedCalls {
-    /// The table with a read of what `query` authors.
+    /// The table with a read of what `query` authors, which every step that
+    /// reads makes unless it has [one of its own](Self::read_step).
     #[must_use]
-    pub fn read<T: Entity>(mut self, query: impl Fn() -> TypedQuery<T> + 'static) -> Self {
-        self.reads.push(Box::new(QueryCall {
+    pub fn read<T: Entity<FrameworkOwned: Profile>>(
+        self,
+        query: impl Fn() -> TypedQuery<T> + 'static,
+    ) -> Self {
+        self.reading(None, query)
+    }
+
+    /// The table with the read of what `query` authors that the step at the
+    /// index `step` makes.
+    #[must_use]
+    pub fn read_step<T: Entity<FrameworkOwned: Profile>>(
+        self,
+        step: usize,
+        query: impl Fn() -> TypedQuery<T> + 'static,
+    ) -> Self {
+        self.reading(Some(step), query)
+    }
+
+    fn reading<T: Entity<FrameworkOwned: Profile>>(
+        mut self,
+        step: Option<usize>,
+        query: impl Fn() -> TypedQuery<T> + 'static,
+    ) -> Self {
+        let call = Rc::new(QueryCall {
             author: move |_: &JsonValue| Ok(query()),
-            pin: |_: &Node<T>| None,
-        }));
+            pin: T::FrameworkOwned::pin::<T>,
+        });
+        self.reads.push(StepRead { step, call });
+        self
+    }
+
+    /// The table with the writes, edits and relationships of the objects of
+    /// `T`.
+    #[must_use]
+    pub fn objects<T>(mut self, calls: EntityCalls<T>) -> Self
+    where
+        T: ConcreteEntity<FrameworkOwned: Profile, Key: KeyFieldType + DeserializeOwned>,
+    {
+        self.writers.push(Box::new(WriterOf::<T>(Box::new(calls))));
         self
     }
 }
@@ -98,37 +191,49 @@ impl TypedCalls {
 impl From<TypedCalls> for ApiCalls {
     fn from(calls: TypedCalls) -> Self {
         Self {
-            form: Form::Typed,
             reads: calls.reads,
+            writers: Rc::new(Writers::new(Form::Typed, calls.writers)),
         }
     }
 }
 
 impl Case {
-    /// Holds the query `calls` read with to the Object Query the case states,
-    /// canonically and with no database: two queries that select the same rows
-    /// may still differ.
+    /// Holds each query `calls` reads with to what the case states of it,
+    /// canonically and with no database, since two queries that select the
+    /// same rows may still differ: a step's to its Object Query, and a
+    /// write's read of the rows it addresses to those rows' keys.
     ///
     /// # Errors
     ///
-    /// They differ, the case is no read, or the model does not admit the
-    /// query.
-    pub fn check_query(&self, calls: &ApiCalls) -> Result<(), Failure> {
-        let stated = self
-            .when()
-            .get("objectQuery")
-            .ok_or_else(|| format!("{} states no objectQuery to read", self.reference))?;
+    /// A query differs, a step's call is missing or held twice, or the model
+    /// does not admit the query.
+    pub fn check_calls(&self, calls: &ApiCalls) -> Result<(), Failure> {
         let model = PreparedModel::of(self)?;
-        let query = calls.read_call()?.canonical(stated, &model)?;
-        let authored = to_value(&query).map_err(|error| error.to_string())?;
-        if canonical(&authored) == canonical(stated) {
-            Ok(())
-        } else {
-            Err(Failure::Case(format!(
-                "the {} query is {authored:?}, and the case states {stated:?}",
-                calls.form
-            )))
+        let stated = stated_reads(self)?;
+        let mut reads = calls.reads(stated.keys().copied())?;
+        let form = calls.form();
+        let agree = |authored: &WireQuery, stated: &JsonValue| {
+            let authored = to_value(authored).map_err(|error| error.to_string())?;
+            if canonical(&authored) == canonical(stated) {
+                Ok(())
+            } else {
+                Err(Failure::Case(format!(
+                    "the {form} query is {authored:?}, and the case states {stated:?}"
+                )))
+            }
+        };
+        for (step, stated) in &stated {
+            if let Some(call) = reads.remove(step) {
+                agree(&call.canonical(stated, &model)?, stated)?;
+            }
         }
+        for keyed in write_sequence::keyed_reads(self)? {
+            let writer = calls.writers.of(&keyed.entity)?;
+            let stated = model.wire_query(keyed.query.clone())?;
+            let stated = to_value(&stated).map_err(|error| error.to_string())?;
+            agree(&writer.canonical(&keyed, &model)?, &stated)?;
+        }
+        Ok(())
     }
 }
 
@@ -139,19 +244,21 @@ pub(crate) trait ReadCall {
     /// at a step stating the Object Query `stated`.
     fn canonical(&self, stated: &JsonValue, model: &PreparedModel) -> Result<WireQuery, Failure>;
 
-    /// What `reader` delivers at a step stating the Object Query `stated`.
+    /// What `reader` delivers at a step stating the Object Query `stated`, each
+    /// object holding `writers`.
     fn deliver<'c>(
         &'c self,
         stated: &'c JsonValue,
         reader: Reader<'c>,
         delivery: Delivery,
-    ) -> Pin<Box<dyn Future<Output = Result<Delivered<Root>, Failure>> + 'c>>;
+        writers: &'c Rc<Writers>,
+    ) -> Pending<'c, Delivered<Rc<dyn Object>>>;
 }
 
 /// The read of the query `author` answers for the Object Query a step states.
 struct QueryCall<A, R: Representation> {
     author: A,
-    /// Where a root stands, for a representation that tells it of any node.
+    /// Where a node stands, for one of a temporal entity.
     pin: fn(&Node<R>) -> Option<TemporalPin>,
 }
 
@@ -169,7 +276,8 @@ where
         stated: &'c JsonValue,
         reader: Reader<'c>,
         delivery: Delivery,
-    ) -> Pin<Box<dyn Future<Output = Result<Delivered<Root>, Failure>> + 'c>> {
+        writers: &'c Rc<Writers>,
+    ) -> Pending<'c, Delivered<Rc<dyn Object>>> {
         Box::pin(async move {
             let query = (self.author)(stated)?;
             let delivered = match reader {
@@ -177,7 +285,10 @@ where
                 Reader::Writable(transaction) => delivery.read(transaction, query).await?,
                 Reader::ReadOnly(transaction) => delivery.read(transaction, query).await?,
             };
-            Ok(delivered.observed(self.pin)?)
+            Ok(delivered.map(|node| {
+                let pin = (self.pin)(&node);
+                published(node, pin, writers)
+            }))
         })
     }
 }

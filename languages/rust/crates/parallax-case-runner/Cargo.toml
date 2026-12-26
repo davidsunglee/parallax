@@ -13,6 +13,7 @@ parallax-fixture-db.workspace = true
 parallax-lifecycle-recorder.workspace = true
 parallax-postgres.workspace = true
 parallax-yaml-json.workspace = true
+serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 
 [lints]

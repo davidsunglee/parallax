@@ -72,8 +72,11 @@ mirror their models, and the calls that perform them. Its harness makes one
 test of each case in each form, named as in `typed::m-snapshot-read-011`, so a
 runner schedules, selects and reports each alone. One registration gives a
 case both of its tests: the `dbfree` package holds the structs to the case's
-model and the query to its Object Query, and the `db` package performs the
-query on a database of its own and grades what it observed.
+model, each query to its Object Query and each read a write resolves its
+objects by to their keys, and the `db` package performs the case's steps in
+order on a database of its own and grades what they observed. A case that a
+difference [the binding page](spec/rust.md) records rules out is registered
+as left out, with that difference.
 
 ## Scheduling classes
 

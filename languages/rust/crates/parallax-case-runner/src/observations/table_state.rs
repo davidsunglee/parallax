@@ -22,6 +22,23 @@ impl SetUpCase<'_> {
             Store::Offline(_) => Ok(None),
         }
     }
+
+    /// Every row of every table the model's entities own, read back over the
+    /// control connection, by table.
+    pub(crate) async fn stored(&self) -> Result<Option<JsonValue>, Unassembled> {
+        let Store::Live(database) = &self.store else {
+            return Ok(None);
+        };
+        let mut tables = Vec::new();
+        for owner in self.model.entities() {
+            if let Some(table) = self.resolved.table(owner) {
+                let reference = table.sql_reference();
+                let rows = table_rows(database, owner, reference).await?;
+                tables.push((reference, JsonValue::Sequence(rows)));
+            }
+        }
+        Ok(Some(object(tables)))
+    }
 }
 
 /// The tables `case`'s `then.tableState` states, each read back in full

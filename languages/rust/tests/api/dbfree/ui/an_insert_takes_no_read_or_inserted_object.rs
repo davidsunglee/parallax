@@ -1,5 +1,5 @@
 use parallax::prelude::*;
-use parallax::ScopedDatabase;
+use parallax::{Inserted, Node, ScopedDatabase, TxnContext, Wire};
 
 #[derive(Entity)]
 #[parallax(table = "wallet")]
@@ -20,6 +20,16 @@ async fn insert(db: &ScopedDatabase, other: &ScopedDatabase) -> Result<(), paral
         Ok(())
     })
     .await
+}
+
+async fn insert_wire(
+    tx: &TxnContext,
+    read: Node<Wire>,
+    inserted: Inserted<Wire>,
+) -> Result<(), parallax::Error> {
+    tx.insert(read).await?;
+    tx.insert(inserted).await?;
+    Ok(())
 }
 
 fn main() {}
