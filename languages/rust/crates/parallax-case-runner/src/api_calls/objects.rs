@@ -3,6 +3,8 @@
 //! either form.
 
 use std::any::Any;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::pin::Pin;
 use std::ptr;
 use std::rc::Rc;
@@ -12,7 +14,7 @@ use parallax::{
     Delete, DomainModel, Edit, Edited, EntityMetadata, Inserted, Node, Representation,
     TemporalDimension, TemporalPin, Terminate, Timestamp, TxnContext, Value, WireObject,
 };
-use parallax_yaml_json::{JsonValue, Mapping};
+use parallax_yaml_json::JsonValue;
 
 use super::Form;
 use super::authored::Asked;
@@ -27,6 +29,9 @@ use crate::set_up::PreparedModel;
 use crate::wire;
 
 pub(crate) type Pending<'a, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + 'a>>;
+
+/// The members of an object a call builds, by name and judged by nothing.
+pub(crate) type Members<'m> = BTreeMap<&'m str, Value>;
 
 /// What a relationship an object's read loaded reaches.
 pub enum Related {
@@ -152,9 +157,13 @@ pub(crate) trait Writer<R: Representation> {
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
 
-    /// The members of the object of `entity` an insertion of `row` builds, by
-    /// name and judged by nothing. None where the call hands over the row itself.
-    fn built(&self, _: EntityMetadata<'_>, _: &Row) -> Result<Option<Mapping>, Unassembled> {
+    /// The members of the object of `entity` an insertion of `row` builds. None
+    /// where the call hands over the row itself.
+    fn built<'m>(
+        &self,
+        _: EntityMetadata<'m>,
+        _: &Row,
+    ) -> Result<Option<Members<'m>>, Unassembled> {
         Ok(None)
     }
 
@@ -233,11 +242,7 @@ impl Writers {
                 None => canonical(&present(literal)) == canonical(&present(held)),
             };
             if !same {
-                return Err(format!(
-                    "the {} calls state {name} of {} as {held:?}, and the step as {literal:?}",
-                    self.form,
-                    entity.identity()
-                ));
+                return Err(self.misstated(entity, name, held, literal));
             }
         }
         let Some(source) = source else {
@@ -270,9 +275,8 @@ impl Writers {
         let Some(built) = self.of(&write.entity)?.built(entity, &write.row)? else {
             return Ok(());
         };
-        let unstated = |(name, value): &(&str, &JsonValue)| {
-            !write.row.states(name) && !matches!(value, JsonValue::Null)
-        };
+        let unstated =
+            |(name, value): &(&&str, &Value)| !write.row.states(name) && **value != Value::Null;
         if let Some((name, value)) = built.iter().find(unstated) {
             return Err(format!(
                 "the {} calls insert {name} of {} as {value:?}, and the row states no {name}",
@@ -280,7 +284,32 @@ impl Writers {
                 entity.identity()
             ));
         }
-        self.hold(entity, &write.row, None, &Root::built(built))
+        for (name, literal) in write.row.stated().iter() {
+            let stated = entity
+                .attribute(name)
+                .and_then(|attribute| wire::value(attribute.neutral_type(), literal));
+            let held = built.get(name).unwrap_or(&Value::Null);
+            if stated.as_ref() != Some(held) {
+                return Err(self.misstated(entity, name, held, literal));
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a call that states `name` of `entity` as `held` is refused, where its
+    /// step states `literal`.
+    fn misstated(
+        &self,
+        entity: EntityMetadata<'_>,
+        name: &str,
+        held: &dyn fmt::Debug,
+        literal: &JsonValue,
+    ) -> Unassembled {
+        format!(
+            "the {} calls state {name} of {} as {held:?}, and the step as {literal:?}",
+            self.form,
+            entity.identity()
+        )
     }
 
     /// The one writer of `entity`.
@@ -336,7 +365,11 @@ pub(crate) trait AnyWriter: Any {
 
     fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure>;
 
-    fn built(&self, entity: EntityMetadata<'_>, row: &Row) -> Result<Option<Mapping>, Unassembled>;
+    fn built<'m>(
+        &self,
+        entity: EntityMetadata<'m>,
+        row: &Row,
+    ) -> Result<Option<Members<'m>>, Unassembled>;
 
     fn current<'a>(
         &'a self,
@@ -367,7 +400,11 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
         self.0.asked(keyed, model)
     }
 
-    fn built(&self, entity: EntityMetadata<'_>, row: &Row) -> Result<Option<Mapping>, Unassembled> {
+    fn built<'m>(
+        &self,
+        entity: EntityMetadata<'m>,
+        row: &Row,
+    ) -> Result<Option<Members<'m>>, Unassembled> {
         self.0.built(entity, row)
     }
 

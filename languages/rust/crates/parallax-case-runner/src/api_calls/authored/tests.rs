@@ -80,41 +80,46 @@ struct Price {
     ratio: f32,
 }
 
-fn model() -> TypedModel {
-    TypedModel::builder()
-        .entity::<Owner>()
-        .entity::<Animal>()
-        .entity::<Dog>()
-        .entity::<Cat>()
-        .entity::<Price>()
-        .build()
-        .unwrap()
+/// The model of every entity here, and its one selection.
+struct Kennel {
+    model: TypedModel,
+    selection: ModelSelection<TypedModel>,
 }
 
-fn selected(model: TypedModel) -> ModelSelection<TypedModel> {
-    let binding = PostgresBinding::default().default_schema("px");
-    prepare_model(model, binding, "a").unwrap()
-}
+impl Kennel {
+    fn new() -> Self {
+        let model = TypedModel::builder()
+            .entity::<Owner>()
+            .entity::<Animal>()
+            .entity::<Dog>()
+            .entity::<Cat>()
+            .entity::<Price>()
+            .build()
+            .unwrap();
+        let binding = PostgresBinding::default().default_schema("px");
+        let selection = prepare_model(model.clone(), binding, "a").unwrap();
+        Self { model, selection }
+    }
 
-fn spelled(query: impl Query) -> Result<JsonValue, String> {
-    let model = model();
-    let selection = selected(model.clone());
-    let (entity, query) = authored_query(&selection, query).unwrap();
-    document(model.domain_model(), entity.identity(), query)
-}
+    fn spelled(&self, query: impl Query) -> Result<JsonValue, String> {
+        let (entity, query) = authored_query(&self.selection, query).unwrap();
+        document(self.model.domain_model(), entity.identity(), query)
+    }
 
-/// Whether the runner spells the query `author` answers as the public export
-/// writes it.
-fn assert_agrees<Q: Query>(author: impl Fn() -> Q) {
-    let exported = selected(model()).wire_query(author()).unwrap();
-    assert_eq!(
-        canonical(&spelled(author()).unwrap()),
-        canonical(&to_value(&exported).unwrap())
-    );
+    /// Whether the runner spells the query `author` answers as the public export
+    /// writes it.
+    fn assert_agrees<Q: Query>(&self, author: impl Fn() -> Q) {
+        let exported = self.selection.wire_query(author()).unwrap();
+        assert_eq!(
+            canonical(&self.spelled(author()).unwrap()),
+            canonical(&to_value(&exported).unwrap())
+        );
+    }
 }
 
 #[test]
 fn each_typed_predicate_is_spelled_as_the_public_export_writes_it() {
+    let kennel = Kennel::new();
     let authors: [fn() -> TypedQuery<Owner>; 15] = [
         Owner::all,
         || Owner::filter(|o| o.favorite_id.is_null().and(o.favorite_id.is_not_null())),
@@ -151,15 +156,16 @@ fn each_typed_predicate_is_spelled_as_the_public_export_writes_it() {
         },
     ];
     for author in authors {
-        assert_agrees(author);
+        kennel.assert_agrees(author);
     }
-    assert_agrees(|| {
+    kennel.assert_agrees(|| {
         Animal::filter(|a| a.is_a_where::<Dog>(|d| d.bark.gt(3).and(d.name.eq("Rex"))))
     });
 }
 
 #[test]
 fn a_literal_an_order_and_an_include_set_are_spelled_as_the_public_export_writes_them() {
+    let kennel = Kennel::new();
     let animals = || {
         Animal::all()
             .order_by(|a| {
@@ -171,8 +177,8 @@ fn a_literal_an_order_and_an_include_set_are_spelled_as_the_public_export_writes
             })
             .limit(3)
     };
-    assert_agrees(animals);
-    assert_agrees(|| {
+    kennel.assert_agrees(animals);
+    kennel.assert_agrees(|| {
         animals()
             .include_for::<Dog>(|d| d.owner().favorite().narrow::<Cat>())
             .include_for::<Dog>(|d| d.owner())
@@ -182,17 +188,18 @@ fn a_literal_an_order_and_an_include_set_are_spelled_as_the_public_export_writes
             .include(|a| a.owner().animals())
     });
     let amount = || "12.5".parse::<Numeric>().unwrap();
-    assert_agrees(|| Price::filter(|p| p.amount.eq(amount())).valid_time(Latest));
-    assert_agrees(|| Price::filter(|p| p.ratio.eq(0.1_f32)).valid_time(Latest));
+    kennel.assert_agrees(|| Price::filter(|p| p.amount.eq(amount())).valid_time(Latest));
+    kennel.assert_agrees(|| Price::filter(|p| p.ratio.eq(0.1_f32)).valid_time(Latest));
     let june: Timestamp = "2024-06-01T00:00:00Z".parse().unwrap();
     let july: Timestamp = "2024-07-01T00:00:00.500Z".parse().unwrap();
-    assert_agrees(|| Price::all().valid_time(AsOf(june)));
-    assert_agrees(|| Price::all().valid_time(june..july).tx_time(History));
+    kennel.assert_agrees(|| Price::all().valid_time(AsOf(june)));
+    kennel.assert_agrees(|| Price::all().valid_time(june..july).tx_time(History));
 }
 
 /// A document states forms no Typed builder does.
 #[test]
 fn a_form_no_typed_query_states_is_an_error_and_never_a_document() {
+    let kennel = Kennel::new();
     for (document, refused) in [
         (
             "{target: kennel.Animal, narrowTo: [kennel.Dog], predicate: {'true': {}}}",
@@ -209,7 +216,7 @@ fn a_form_no_typed_query_states_is_an_error_and_never_a_document() {
     ] {
         let query = object_query(&parse_yaml(document).unwrap()).unwrap();
         assert_eq!(
-            spelled(query),
+            kennel.spelled(query),
             Err(format!("the runner spells no {refused} in a typed query"))
         );
     }

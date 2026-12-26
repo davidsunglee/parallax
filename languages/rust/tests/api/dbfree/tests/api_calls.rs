@@ -477,9 +477,11 @@ fn a_rejected_insertion_is_held_to_the_row_its_case_states() {
         checked.map_err(|refusal| refusal.to_string())
     };
     assert_eq!(checked(|_| ()), Ok(()));
-    let mistakes: [(&str, Amiss); 4] = [
+    let mistakes: [(&str, Amiss); 6] = [
         ("id", |built| built.id = 3),
         ("f32", |built| built.f32 = 1.25),
+        ("f32", |built| built.f32 = f32::INFINITY),
+        ("f64", |built| built.f64 = f64::NAN),
         ("payload", |built| built.payload = vec![1, 2, 3]),
         ("localTime", |built| {
             built.local_time = "12:34:57".parse().unwrap();

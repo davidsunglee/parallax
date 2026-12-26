@@ -72,6 +72,7 @@ impl ApiCalls {
             reads: vec![StepRead {
                 step: None,
                 call: Rc::new(QueryCall {
+                    form: Form::Wire,
                     author: object_query,
                     pin: Node::<Wire>::temporal_pin,
                 }),
@@ -172,6 +173,7 @@ impl TypedCalls {
         query: impl Fn() -> TypedQuery<T> + 'static,
     ) -> Self {
         let call = Rc::new(QueryCall {
+            form: Form::Typed,
             author: move |_: &JsonValue| Ok(query()),
             pin: T::FrameworkOwned::pin::<T>,
         });
@@ -224,11 +226,8 @@ impl Case {
         let (prepared, model, form) = (PreparedModel::of(self)?, self.model()?, calls.form());
         let rejected = self.shape == "rejected";
         let agree = |asked: Asked, stated: &JsonValue, refusable: bool| {
-            let made = match form {
-                Form::Typed => asked.authored(model, speller, refusable)?,
-                Form::Wire => asked.exported()?,
-            };
-            if canonical(&made) == canonical(stated) {
+            let made = asked.document(model, speller, refusable)?;
+            if made == canonical(stated) {
                 Ok(())
             } else {
                 Err(Failure::Case(format!(
@@ -279,6 +278,7 @@ pub(crate) trait ReadCall {
 
 /// The read of the query `author` answers for the Object Query a step states.
 struct QueryCall<A, R: Representation> {
+    form: Form,
     author: A,
     /// Where a node stands, for one of a temporal entity.
     pin: fn(&Node<R>) -> Option<TemporalPin>,
@@ -290,7 +290,7 @@ where
     Q: Query,
 {
     fn asked(&self, stated: &JsonValue, model: &PreparedModel) -> Result<Asked, Failure> {
-        model.asked(|| (self.author)(stated))
+        model.asked(self.form, || (self.author)(stated))
     }
 
     fn deliver<'c>(

@@ -10,15 +10,16 @@ use parallax::{
     Replacement, Timestamp, TxnContext, TypedQuery, Unloaded,
 };
 use parallax_core::{AuthoredPayload, FieldValue};
-use parallax_yaml_json::Mapping;
 use serde::de::DeserializeOwned;
 
+use super::Form;
 use super::authored::Asked;
-use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
+use super::objects::{
+    Keyed, Members, Object, Pending, Related, Source, Writer, Writers, published,
+};
 use super::profile::{Profile, Verb, Window};
 use super::row::Row;
 use crate::corpus::Unassembled;
-use crate::json::mapping;
 use crate::perform::Failure;
 use crate::perform::write_sequence::{Mutation, Write};
 use crate::set_up::PreparedModel;
@@ -152,17 +153,21 @@ where
     }
 
     fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure> {
-        model.asked(|| self.query(keyed))
+        model.asked(Form::Typed, || self.query(keyed))
     }
 
-    fn built(&self, entity: EntityMetadata<'_>, row: &Row) -> Result<Option<Mapping>, Unassembled> {
+    fn built<'m>(
+        &self,
+        entity: EntityMetadata<'m>,
+        row: &Row,
+    ) -> Result<Option<Members<'m>>, Unassembled> {
         let AuthoredPayload::Typed(stated) = (self.construct)(row)?.payload(entity) else {
             unreachable!("a struct states its members as managed values")
         };
         let members = stated.into_iter().map(|(field, value)| {
             let name = entity.field_at(field).name();
             match value {
-                Ok(FieldValue::Scalar(value)) => Ok((name, wire::literal(&value))),
+                Ok(FieldValue::Scalar(value)) => Ok((name, value)),
                 Ok(_) => Err(format!(
                     "the runner reads no {name} of a struct it is not a scalar of"
                 )),
@@ -171,7 +176,7 @@ where
                 )),
             }
         });
-        Ok(Some(mapping(members.collect::<Result<Vec<_>, _>>()?)))
+        members.collect::<Result<_, _>>().map(Some)
     }
 
     fn current<'a>(

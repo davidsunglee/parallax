@@ -8,6 +8,7 @@ use parallax::{
     TxnContext, Value, Wire, WireDraft, WireQuery,
 };
 
+use super::Form;
 use super::authored::Asked;
 use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
 use super::row::Row;
@@ -85,7 +86,7 @@ impl Writer<Wire> for WireWriter {
     }
 
     fn asked(&self, keyed: &Keyed, model: &PreparedModel) -> Result<Asked, Failure> {
-        model.asked(|| Ok(query(keyed)))
+        model.asked(Form::Wire, || Ok(query(keyed)))
     }
 
     fn current<'a>(

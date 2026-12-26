@@ -23,6 +23,7 @@ use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
 use parallax_postgres::{PostgresAdapter, PostgresBinding};
 use parallax_yaml_json::JsonValue;
 
+use crate::api_calls::Form;
 use crate::api_calls::authored::Asked;
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
@@ -208,26 +209,33 @@ impl PreparedModel {
         .map_err(refused)
     }
 
-    /// The query `author` answers, as a read under the model would take it.
+    /// The query `author` answers in `form`, as a read under the model would
+    /// take it.
     pub(crate) fn asked<Q: Query>(
         &self,
+        form: Form,
         author: impl Fn() -> Result<Q, Unassembled>,
     ) -> Result<Asked, Failure> {
         fn under<M, Q: Query>(
             model: &ModelSelection<M>,
-            (stated, exported): (Q, Q),
+            form: Form,
+            author: impl Fn() -> Result<Q, Unassembled>,
         ) -> Result<Asked, Failure> {
-            let (entity, query) = authored_query(model, stated)?;
+            let stated = match form {
+                Form::Typed => {
+                    let (entity, query) = authored_query(model, author()?)?;
+                    Some((entity.identity().clone(), query))
+                }
+                Form::Wire => None,
+            };
             Ok(Asked {
-                entity: entity.identity().clone(),
-                query,
-                exported: model.wire_query(exported),
+                stated,
+                exported: model.wire_query(author()?),
             })
         }
-        let queries = (author()?, author()?);
         match self {
-            Self::Mirror(model) => under(model, queries),
-            Self::Described(model) => under(model, queries),
+            Self::Mirror(model) => under(model, form, author),
+            Self::Described(model) => under(model, form, author),
         }
     }
 }

@@ -26,34 +26,32 @@ pub(super) type Speller =
 
 /// A query a call reads with.
 pub(crate) struct Asked {
-    pub(crate) entity: EntityIdentity,
-    /// The query as its author stated it, judged by nothing.
-    pub(crate) query: ObjectQuery,
+    /// The entity of a Typed query and the query as its author stated it, judged
+    /// by nothing. None for a Wire one, which states its own document.
+    pub(crate) stated: Option<(EntityIdentity, ObjectQuery)>,
     /// What the public export answers for the query.
     pub(crate) exported: Result<WireQuery, parallax::Error>,
 }
 
 impl Asked {
-    /// The document the public export writes.
-    pub(super) fn exported(self) -> Result<JsonValue, Failure> {
-        Ok(to_value(&self.exported?).map_err(|error| error.to_string())?)
-    }
-
-    /// The document `speller` writes under `model`, which the one the public
-    /// export writes must equal. The export may refuse the query only where
-    /// `refusable`.
-    pub(super) fn authored(
+    /// The [`canonical`] document of the query. A Typed one's is what `speller`
+    /// writes under `model`, which the one the public export writes must equal.
+    /// The export may refuse it only where `refusable`.
+    pub(super) fn document(
         self,
         model: &DomainModel,
         speller: Speller,
         refusable: bool,
     ) -> Result<JsonValue, Failure> {
-        let authored = speller(model, &self.entity, self.query)?;
+        let Some((entity, query)) = self.stated else {
+            return Ok(written(&self.exported?)?);
+        };
+        let authored = canonical(&speller(model, &entity, query)?);
         let exported = match self.exported {
             Err(_) if refusable => return Ok(authored),
-            exported => to_value(&exported?).map_err(|error| error.to_string())?,
+            exported => written(&exported?)?,
         };
-        if canonical(&authored) == canonical(&exported) {
+        if authored == exported {
             Ok(authored)
         } else {
             Err(Failure::Case(format!(
@@ -61,6 +59,12 @@ impl Asked {
             )))
         }
     }
+}
+
+/// The [`canonical`] document `query` serializes as.
+fn written(query: &WireQuery) -> Result<JsonValue, Unassembled> {
+    let document = to_value(query).map_err(|error| error.to_string())?;
+    Ok(canonical(&document))
 }
 
 /// The document of `query` over `entity`, one of `model`. Names and literals
