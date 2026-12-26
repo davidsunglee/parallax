@@ -14,6 +14,7 @@ when:
       - attr: parallax.compatibility.Order.qty
         direction: desc
       - attr: parallax.compatibility.Order.name
+        direction: asc
       - attr: parallax.compatibility.Order.qty
         direction: asc
         nulls: first

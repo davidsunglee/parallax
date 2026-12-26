@@ -18,7 +18,7 @@ when:
       eq:
         path: parallax.compatibility.StreamCoordinate.day
         value: "2026-01-15"
-    orderBy: [{ attr: parallax.compatibility.StreamCoordinate.day }]
+    orderBy: [{ attr: parallax.compatibility.StreamCoordinate.day, direction: asc }]
   stream: { batchSize: 1 }
 then:
   statements:
