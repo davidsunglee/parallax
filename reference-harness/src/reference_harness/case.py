@@ -1605,8 +1605,14 @@ class Case:
         pins the declared value to ``0`` there, so the shape-aware default is the
         same number a declaration would carry — and it is the number those cases
         actually answer, since none of them declares the field.
+
+        Raises :class:`ValueError` for a count a boundary case keys by dialect,
+        which is no one number.
         """
-        return self.then.get("databaseCalls", 0 if self.is_rejected or self.is_evolution else 1)
+        declared = self.then.get("databaseCalls", 0 if self.is_rejected or self.is_evolution else 1)
+        if isinstance(declared, dict):
+            raise ValueError(f"{self.path.name}: then.databaseCalls is keyed by dialect")
+        return declared
 
     @property
     def tolerance(self) -> Decimal | None:

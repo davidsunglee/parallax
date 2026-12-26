@@ -297,14 +297,12 @@ def test_boundary_case_runs_through_the_shipped_surface(
         fault=fault, outcome_kind=outcome, policy=effective.retry
     ), case.case_id
 
-    then = cast("dict[str, Any]", case_document(case)["then"])
-    expected_database_calls = then.get("databaseCalls")
-    if expected_database_calls is not None:
-        assert observed.database_calls == expected_database_calls, case.case_id
+    assert observed.database_calls == boundary_runner.database_calls(case, dialect), case.case_id
 
     # The stream itself, where the case authors it. A boundary case carries no
     # golden SQL, so every Database Call names its statement by no index at all
     # — `kind` and the outcome are the whole portable oracle here.
+    then = cast("dict[str, Any]", case_document(case)["then"])
     expected_lifecycle = then.get("executionLifecycle")
     if expected_lifecycle is not None:
         assert execution_lifecycle_observation(observed.roots, []) == expected_lifecycle, (

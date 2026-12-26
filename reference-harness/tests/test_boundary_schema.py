@@ -173,10 +173,10 @@ def test_schema_rejects_a_session_default_inside_the_portable_vocabulary() -> No
 
 
 def test_schema_admits_zero_database_calls_only_for_a_boundary_that_never_opened() -> None:
-    unopened = _valid_boundary_case()
-    unopened["given"] = {"fault": "isolation-setup-failure"}
-    unopened["then"] = {"outcome": "boundary-failed", "databaseCalls": 0}
-    assert list(_case_validator().iter_errors(unopened)) == []
+    for outcome in ("boundary-failed", "connection-refused"):
+        unopened = _valid_boundary_case()
+        unopened["then"] = {"outcome": outcome, "databaseCalls": 0}
+        assert list(_case_validator().iter_errors(unopened)) == [], outcome
 
     opened = _valid_boundary_case()
     opened["then"]["databaseCalls"] = 0
@@ -190,7 +190,7 @@ def test_schema_admits_zero_database_calls_for_a_dialect_keyed_unopened_boundary
     whose every named dialect fails to open costs zero on each of them."""
     for outcome in (
         {"mariadb": "boundary-failed"},
-        {"postgres": "boundary-failed", "mariadb": "boundary-failed"},
+        {"postgres": "boundary-failed", "mariadb": "connection-refused"},
     ):
         case = _valid_boundary_case()
         case["given"] = {"fault": "isolation-setup-failure"}
@@ -209,6 +209,35 @@ def test_schema_rejects_zero_database_calls_where_one_dialect_opened_its_boundar
     assert list(_case_validator().iter_errors(case)), (
         "Schema should reject zero Database Calls where a named dialect's boundary opened"
     )
+
+
+_BY_DIALECT = {"postgres": "committed", "mariadb": "connection-refused"}
+
+
+def test_schema_accepts_a_count_keyed_by_dialect() -> None:
+    case = _valid_boundary_case()
+    case["then"] = {"outcome": _BY_DIALECT, "databaseCalls": {"postgres": 2, "mariadb": 0}}
+    assert list(_case_validator().iter_errors(case)) == []
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [{}, {"sqlite": 2}, {"postgres": "2"}, {"postgres": None}, {"postgres": -1}, {"postgres": 1.5}],
+    ids=["empty", "unknown-dialect", "text", "null", "negative", "fraction"],
+)
+def test_schema_rejects_a_malformed_count_keyed_by_dialect(counts: dict[str, Any]) -> None:
+    case = _valid_boundary_case()
+    case["then"] = {"outcome": _BY_DIALECT, "databaseCalls": counts}
+    assert list(_case_validator().iter_errors(case))
+
+
+def test_schema_rejects_a_count_keyed_by_dialect_on_another_shape() -> None:
+    cases = _SCHEMA_PATH.parents[1] / "compatibility" / "cases"
+    case = read_corpus_yaml(cases / "m-core-001-scalar-types-roundtrip.yaml")
+    case["then"]["databaseCalls"] = 1
+    assert list(_case_validator().iter_errors(case)) == []
+    case["then"]["databaseCalls"] = {"postgres": 1}
+    assert list(_case_validator().iter_errors(case))
 
 
 # --- root configuration and the three-field join (m-case-format *Root configuration*)

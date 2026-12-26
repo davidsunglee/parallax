@@ -2,7 +2,7 @@
 
 Pins what the real-database suite (`tests/api/test_boundary_run.py`) composes
 but cannot observe: the `given.sessionDefault` reading no case's outcome
-reveals, the `then.outcome` map, the fault-injecting decorators' firing at
+reveals, the `then.outcome` and `then.databaseCalls` maps, the fault-injecting decorators' firing at
 every seam, and the attempt-count formula.
 """
 
@@ -129,6 +129,35 @@ def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
     # different answer from an outcome it expects.
     case = _case({"then": {"outcome": {"mariadb": "connection-refused"}}})
     assert boundary_runner.outcome(case, POSTGRES) is None
+
+
+@pytest.mark.parametrize(
+    ("then", "expected"),
+    [
+        ({"databaseCalls": 4}, 4),
+        ({}, 1),
+        ({"databaseCalls": {"mariadb": 0, "postgres": 2}}, 2),
+        ({"databaseCalls": {"mariadb": 2, "postgres": 0}}, 0),
+    ],
+    ids=["one-number", "omitted", "keyed", "keyed-at-zero"],
+)
+def test_database_calls_reads_the_running_dialects_count(
+    then: dict[str, Any], expected: int
+) -> None:
+    assert boundary_runner.database_calls(_case({"then": then}), POSTGRES) == expected
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [{"mariadb": 0}, {}, {"postgres": None}, {"postgres": "2"}, None, True, 2.0],
+    ids=["another-dialect", "no-dialect", "null-entry", "text-entry", "null", "boolean", "float"],
+)
+def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
+    declared: object,
+) -> None:
+    case = _case({"then": {"databaseCalls": declared}})
+    with pytest.raises(ValueError, match="states no count on postgres"):
+        boundary_runner.database_calls(case, POSTGRES)
 
 
 # --------------------------------------------------------------------------- #

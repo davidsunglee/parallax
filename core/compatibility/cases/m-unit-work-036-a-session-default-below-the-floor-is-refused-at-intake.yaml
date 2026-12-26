@@ -21,3 +21,6 @@ then:
   outcome:
     postgres: committed
     mariadb: connection-refused
+  databaseCalls:
+    postgres: 2
+    mariadb: 0

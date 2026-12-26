@@ -9,7 +9,7 @@ use super::Grading;
 use super::values::{same_rows, same_table_state};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{index, member, object, sequence, string, text};
+use crate::json::{count, index, member, object, on_postgres, sequence, string, text};
 use crate::perform::boundary::{Outcome, Target, sequenced};
 use crate::perform::write_sequence::key;
 
@@ -43,16 +43,11 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
 
     let outcome = Outcome::of(case)?;
     grading.equal("outcome", Some(&string(outcome.name())));
-    match then.get("databaseCalls") {
-        Some(stated) => grading.counts("databaseCalls", stated),
-        None => grading.compare("databaseCalls", |observed| index(observed).is_some()),
-    }
-    let calls = then
-        .get("databaseCalls")
-        .or_else(|| grading.observed("databaseCalls"));
+    let calls = calls(case)?;
+    grading.counts("databaseCalls", &calls);
     let attempt = object([
         ("outcome", string(outcome.ended())),
-        ("databaseCalls", calls.cloned().unwrap_or(JsonValue::Null)),
+        ("databaseCalls", calls),
     ]);
     grading.equal("attempts", Some(&JsonValue::Sequence(vec![attempt])));
     grading.equal("reads", Some(&answered(case, &actions)?));
@@ -96,6 +91,16 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
         ));
     }
     Ok(())
+}
+
+/// The Database Calls `case` costs on Postgres, one where it states no count.
+fn calls(case: &Case) -> Result<JsonValue, Unassembled> {
+    let Some(stated) = case.then().get("databaseCalls") else {
+        return Ok(count(1));
+    };
+    index(on_postgres(stated))
+        .map(count)
+        .ok_or_else(|| format!("databaseCalls states no count on postgres: {stated:?}"))
 }
 
 fn amendments(actions: &[&str]) -> i64 {

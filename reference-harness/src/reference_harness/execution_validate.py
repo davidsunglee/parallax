@@ -72,6 +72,7 @@ mirrored wrongly — validates and then asserts nothing about the run it grades.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -220,7 +221,9 @@ def validate_execution(case: dict[str, Any]) -> list[str]:
     if not isinstance(then, dict) or "executionLifecycle" not in then:
         return []
     space = _StatementSpace(_authored_golden_kinds(case), "golden statement", "the case authors")
-    return _check_record(then.get("executionLifecycle"), space, then.get("databaseCalls", 1), case)
+    declared = then.get("databaseCalls", 1)
+    counts: dict[str | None, Any] = declared if isinstance(declared, dict) else {None: declared}
+    return _check_record(then.get("executionLifecycle"), space, counts, case)
 
 
 def validate_execution_observation(envelope: dict[str, Any]) -> list[str]:
@@ -237,13 +240,20 @@ def validate_execution_observation(envelope: dict[str, Any]) -> list[str]:
         return []
     space = _StatementSpace(_entry_kinds(envelope, "emissions"), "emission", "the envelope reports")
     return _check_record(
-        observations.get("executionLifecycle"), space, observations.get("databaseCalls")
+        observations.get("executionLifecycle"),
+        space,
+        {None: observations.get("databaseCalls")},
     )
 
 
 def _check_record(
-    lifecycle: Any, space: _StatementSpace, declared: Any, case: dict[str, Any] | None = None
+    lifecycle: Any,
+    space: _StatementSpace,
+    declared: Mapping[str | None, Any],
+    case: dict[str, Any] | None = None,
 ) -> list[str]:
+    """Every problem of *lifecycle*, whose calls agree with each count *declared*,
+    by the dialect it is stated for or ``None`` where it holds for every one."""
     if not isinstance(lifecycle, dict):
         return []
     roots = lifecycle.get("roots")
@@ -261,7 +271,8 @@ def _check_record(
             )
         calls.extend(_check_root(root, f"roots[{index}]", problems, case))
     _check_statements(calls, space, problems)
-    _check_total(len(calls), declared, problems)
+    for dialect, count in declared.items():
+        _check_total(len(calls), dialect, count, problems)
     return problems
 
 
@@ -1183,13 +1194,14 @@ def _check_statement_kinds(named: list[_Call], space: _StatementSpace, problems:
         )
 
 
-def _check_total(calls: int, declared: Any, problems: list[str]) -> None:
+def _check_total(calls: int, dialect: str | None, declared: Any, problems: list[str]) -> None:
     if calls != declared:
+        where = "" if dialect is None else f" on {dialect}"
         problems.append(
             f"the lifecycle opens {calls} Database Call(s) but the record declares databaseCalls "
-            f"{declared}; `then.databaseCalls` (or the envelope's `observations.databaseCalls`) is "
-            f"the sole count oracle and the lifecycle counts the same calls, so a record "
-            f"authoring both states one number twice"
+            f"{declared}{where}; `then.databaseCalls` (or the envelope's "
+            f"`observations.databaseCalls`) is the sole count oracle and the lifecycle counts "
+            f"the same calls, so a record authoring both states one number twice"
         )
 
 

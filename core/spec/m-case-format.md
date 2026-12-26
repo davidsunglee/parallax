@@ -248,9 +248,8 @@ the read page and deep-fetch counts. State-graded scenarios do not grade counts.
 
 Where graded, the count defaults to `1` except for `rejected` and `evolution`,
 which always cost `0`. A read with empty `then.statements` declares `0`. A golden-graded scenario
-can total `0` when every step costs nothing. A `boundary-failed` outcome costs
-`0` because the callback never runs. For a dialect-keyed outcome this applies
-only when every named dialect fails to open.
+can total `0` when every step costs nothing. A boundary can cost `0`, and only
+a boundary case can key its count by dialect (*Boundary cases*).
 
 #### How a case spells an Entity
 
@@ -1531,6 +1530,13 @@ about the connection an attempt holds rather than about the work it does
   case makes no claim about. That is how a nonportable engine floor is graded
   where it holds without asserting anything about an engine that meets it another
   way.
+- `then.databaseCalls` is one number, which holds on every dialect the case
+  applies to, or a **dialect-keyed map** naming exactly the dialects a keyed
+  `then.outcome` names. A dialect whose outcome is `boundary-failed` or
+  `connection-refused` costs `0`, because the callback never runs, and every other
+  dialect costs at least `1`. A case whose boundary opens on some of its dialects
+  alone therefore keys its count. A runner compares the count of the dialect it
+  runs.
 
 #### Keys handed out ahead of an insert
 

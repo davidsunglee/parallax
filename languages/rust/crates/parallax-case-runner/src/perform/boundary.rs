@@ -21,7 +21,7 @@ use crate::api_calls::objects::Object;
 use crate::api_calls::{ApiCalls, ReadCall};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, mapping, member, object, only, sequence, string, text};
+use crate::json::{count, mapping, member, object, on_postgres, only, sequence, string, text};
 use crate::observations::lifecycle::{Call, Ledger};
 use crate::observations::{Emission, Observations};
 use crate::set_up::options::Options;
@@ -138,11 +138,7 @@ pub(crate) enum Outcome {
 impl Outcome {
     /// The outcome `case` states on Postgres.
     pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
-        let stated = match case.then().get("outcome") {
-            Some(JsonValue::Mapping(dialects)) => dialects.get("postgres"),
-            stated => stated,
-        };
-        match text(stated) {
+        match text(case.then().get("outcome").and_then(on_postgres)) {
             "committed" => Ok(Self::Committed),
             "aborted" => Ok(Self::Aborted),
             "" => Err("the case states no outcome on postgres".to_owned()),

@@ -51,6 +51,7 @@ sessionDefault: read-uncommitted
 removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]
 added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
     const ATTEMPT: &str = "{outcome: committed, databaseCalls: 2}";
+    const CALLS: &str = "\ndatabaseCalls: 2\n";
     const ADDED: &str = "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
     const REMOVED: &str = "removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]\n";
     let stored = |changed| ("stored", ADDED, changed);
@@ -65,6 +66,9 @@ added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
                 ATTEMPT,
                 "{outcome: committed, databaseCalls: 2}, {outcome: committed, databaseCalls: 0}",
             ),
+            ("databaseCalls", CALLS, "\ndatabaseCalls: 1\n"),
+            ("databaseCalls", CALLS, "\ndatabaseCalls: 3\n"),
+            ("databaseCalls", CALLS, "\n"),
             ("reads", "['250.00']", "['251.00']"),
             ("keys", "keys: []", "keys: [100]"),
             (
@@ -88,6 +92,58 @@ added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
             ("stored", REMOVED, ""),
         ],
     );
+}
+
+/// The run of `m-execution-authority-001`, whose one read is its one call.
+const READ_ONCE: &str = "
+outcome: committed
+attempts: [{outcome: committed, databaseCalls: 1}]
+databaseCalls: 1
+reads: ['250.00']
+keys: []
+removed: []
+added: []";
+
+#[test]
+fn a_boundary_that_states_no_count_is_held_to_one_call() {
+    differ_each(
+        "m-execution-authority-001",
+        |text| once(text, "  databaseCalls: 1\n", ""),
+        READ_ONCE,
+        &[
+            ("databaseCalls", "\ndatabaseCalls: 1", "\ndatabaseCalls: 2"),
+            ("databaseCalls", "\ndatabaseCalls: 1", "\ndatabaseCalls: 0"),
+            (
+                "attempts",
+                "committed, databaseCalls: 1",
+                "committed, databaseCalls: 2",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_count_that_states_none_on_postgres_is_found_and_not_defaulted() {
+    for stated in [
+        "{mariadb: 1}",
+        "{}",
+        "{postgres: null}",
+        "{postgres: '1'}",
+        "{postgres: -1}",
+        "null",
+        "1.0",
+    ] {
+        let (boundary, _checkout) = altered("m-execution-authority-001", |text| {
+            let changed = format!("  databaseCalls: {stated}\n");
+            once(text, "  databaseCalls: 1\n", &changed)
+        });
+        boundary.resolve_oracle().unwrap();
+        let found = found(&boundary, READ_ONCE);
+        assert!(
+            found[0].starts_with("boundary: databaseCalls states no count on postgres"),
+            "{stated}: {found:?}"
+        );
+    }
 }
 
 #[test]

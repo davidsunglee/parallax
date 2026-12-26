@@ -5,7 +5,7 @@ use parallax_yaml_json::{JsonValue, Mapping};
 use super::values::{same_rows, same_table_state};
 use super::{Grading, native_code, statements};
 use crate::case::Case;
-use crate::json::{count, index, member, record, sequence, text};
+use crate::json::{count, index, member, on_postgres, record, sequence, text};
 
 const NODES: [&str; 2] = ["A", "B"];
 
@@ -30,11 +30,7 @@ pub(super) fn steps(case: &Case) -> impl Iterator<Item = (usize, &'static str, &
 
 /// Whether `step` is marked `raises` for Postgres.
 fn marked_to_raise(step: &JsonValue) -> bool {
-    let marked = match member(step, "raises") {
-        Some(marks @ JsonValue::Mapping(_)) => member(marks, "postgres"),
-        marked => marked,
-    };
-    marked == Some(&JsonValue::Bool(true))
+    member(step, "raises").and_then(on_postgres) == Some(&JsonValue::Bool(true))
 }
 
 /// Grades a replay: every stated statement presented, the [`outcomes`] its

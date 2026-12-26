@@ -548,11 +548,11 @@
                   "properties": {
                     "outcome": {
                       "anyOf": [
-                        { "const": "boundary-failed" },
+                        { "$ref": "#/$defs/unopenedBoundaryOutcome" },
                         {
                           "type": "object",
                           "minProperties": 1,
-                          "additionalProperties": { "const": "boundary-failed" }
+                          "additionalProperties": { "$ref": "#/$defs/unopenedBoundaryOutcome" }
                         }
                       ]
                     }
@@ -566,6 +566,19 @@
       "then": {
         "properties": { "then": { "properties": { "databaseCalls": { "minimum": 1 } } } }
       }
+    },
+    {
+      "description": "A dialect-keyed `then.databaseCalls` belongs to the `boundary` shape alone (m-case-format *Boundary cases*). That it names the dialects `then.outcome` names, and what each may cost there, relate two members, so a validator reading both establishes them.",
+      "if": {
+        "required": ["then"],
+        "properties": {
+          "then": {
+            "required": ["databaseCalls"],
+            "properties": { "databaseCalls": { "type": "object" } }
+          }
+        }
+      },
+      "then": { "required": ["shape"], "properties": { "shape": { "const": "boundary" } } }
     },
     {
       "description": "An empty `then.statements` belongs to the `read` shape alone (m-case-format *Structurally empty reads*). A read whose queried position has no concrete subtype issues no statement, and so does a page whose `when.page.offset` is at or past the query's declared `limit`; each states so: zero declared Database Calls, no naive `referenceSql` (no statement runs for one to cross-check), and no `storedDataIssues` (no row reaches delivery). Every other shape asserts at least one statement wherever it authors `then.statements`. Whether the queried position is in fact empty, or the page in fact spent, is a model- and query-aware fact the schema cannot see, so a validator holding the model establishes it.",
@@ -1864,9 +1877,16 @@
           ]
         },
         "databaseCalls": {
-          "description": "Declared number of SQL statements for the operation. For a deep-fetch read case this MUST equal the number of authored/executed `then.statements` for each dialect; child SQL is omitted when an earlier level gathers no parent keys, a level's target position has no concrete subtype, or a level is a back-reference. For a writeSequence case it MUST equal the number of ordered DML statements; for a scenario case it MUST equal the SUM of the steps' per-step databaseCalls — which is ZERO for a scenario whose every step costs none (a keyed write action step observes a value's provenance and emits no statement either way). A `rejected` case costs zero too: its input is refused pre-SQL, so the top-level `allOf` pins it to 0 rather than merely admitting it. A case whose `then.outcome` is `boundary-failed` costs zero as well, its boundary having never opened and its callback never run, and so does a `read` stating an empty `then.statements`, whose queried position has no concrete subtype or whose page starts at or past its declared `limit`. Those two shapes, that one outcome, and that one read are the whole of the relaxation — the same `allOf` keeps the minimum of 1 everywhere else — and the default of 1 below describes the shapes that reach the database, so a consumer deriving an effective count for an undeclared `rejected` case reads ZERO rather than that default.",
-          "type": "integer",
-          "minimum": 0,
+          "description": "Declared number of SQL statements for the operation. For a deep-fetch read case this MUST equal the number of authored/executed `then.statements` for each dialect; child SQL is omitted when an earlier level gathers no parent keys, a level's target position has no concrete subtype, or a level is a back-reference. For a writeSequence case it MUST equal the number of ordered DML statements; for a scenario case it MUST equal the SUM of the steps' per-step databaseCalls — which is ZERO for a scenario whose every step costs none (a keyed write action step observes a value's provenance and emits no statement either way). A `rejected` case costs zero too: its input is refused pre-SQL, so the top-level `allOf` pins it to 0 rather than merely admitting it. A case whose `then.outcome` is `boundary-failed` or `connection-refused` costs zero as well, its boundary having never opened and its callback never run, and so does a `read` stating an empty `then.statements`, whose queried position has no concrete subtype or whose page starts at or past its declared `limit`. Those two shapes, those two outcomes, and that one read are the whole of the relaxation — the same `allOf` keeps the minimum of 1 everywhere else — and the default of 1 below describes the shapes that reach the database, so a consumer deriving an effective count for an undeclared `rejected` case reads ZERO rather than that default. A DIALECT-KEYED map, which only a `boundary` case states, gives each dialect a keyed `then.outcome` names its own count.",
+          "oneOf": [
+            { "type": "integer", "minimum": 0 },
+            {
+              "type": "object",
+              "propertyNames": { "enum": ["postgres", "mariadb"] },
+              "additionalProperties": { "type": "integer", "minimum": 0 },
+              "minProperties": 1
+            }
+          ],
           "default": 1
         },
         "executionLifecycle": {
@@ -2933,6 +2953,10 @@
         "boundary-failed",
         "connection-refused"
       ]
+    },
+    "unopenedBoundaryOutcome": {
+      "description": "An outcome whose boundary never opened, so that its callback never ran and presented no statement.",
+      "enum": ["boundary-failed", "connection-refused"]
     },
     "lifecycleInvocationStarted": {
       "description": "One call to callback demarcation opened, as exactly one of the two invocation kinds. An `outer` invocation opened the boundary and is therefore the root activity, so it states the RESOLVED retry policy it runs under and, for a read/write invocation, its RESOLVED Concurrency Preference — resolved values only, never whether the caller supplied them — plus the Access Mode and Isolation Level it REQUESTED. A Database-driven invocation always states both, because its entrypoint fixes the mode and it always resolves a level — the explicit level, else the Database Root's default (`read-committed` on an unconfigured root); the two stay optional because the lifecycle vocabulary also serves a lower-level caller that asks the port for neither, and then each is absent rather than a default nothing here established. A read-only invocation resolves no Concurrency Preference and states none. A `joined` invocation shares the outer root, attempt, and transaction, runs no Transaction Attempt of its own, and states none of these: all were resolved or requested by the invocation it joined, which a joined boundary may not renegotiate.",

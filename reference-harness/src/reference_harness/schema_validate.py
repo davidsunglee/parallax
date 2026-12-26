@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 from referencing import Registry
 
+from .boundary_calls_validate import boundary_call_problems
 from .case import (
     Entity,
     Model,
@@ -1056,6 +1057,7 @@ def _validate_case(
         errors.extend(f"{scope.label}: {problem}" for problem in dialect_problems(case))
         errors.extend(f"{scope.label}: {problem}" for problem in validate_execution(case))
         errors.extend(f"{scope.label}: {problem}" for problem in retry_policy_problems(case))
+        errors.extend(f"{scope.label}: {problem}" for problem in boundary_call_problems(case))
         errors.extend(
             f"{scope.label}: {problem}"
             for problem in _structurally_empty_read_problems(case, scope.family)

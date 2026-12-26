@@ -18,6 +18,7 @@ from jsonschema.exceptions import best_match
 
 from . import errors, serde
 from ._case_execution import CaseExecution
+from .boundary_calls_validate import boundary_call_problems
 from .case import Case, Entity, Model, entry_pairs, entry_statements, states_revision
 from .case_assertions import CaseFailure, Grading
 from .case_preflight import preflight_case_literals
@@ -202,6 +203,9 @@ def _assert_boundary_shape(case: Case) -> None:
         raise CaseFailure(f"{case.path.name}: boundary case has no actions")
     if not case.outcome:
         raise CaseFailure(f"{case.path.name}: boundary case missing outcome")
+    problem = next(boundary_call_problems(case.raw), None)
+    if problem is not None:
+        raise CaseFailure(f"{case.path.name}: {problem}")
 
 
 def _assert_edit_shape(case: Case) -> None:

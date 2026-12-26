@@ -10,6 +10,15 @@ pub(crate) fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValu
     }
 }
 
+/// What `stated` says of Postgres: its entry there where it is keyed by dialect,
+/// and otherwise itself, which holds on every dialect.
+pub(crate) fn on_postgres(stated: &JsonValue) -> Option<&JsonValue> {
+    match stated {
+        JsonValue::Mapping(dialects) => dialects.get("postgres"),
+        stated => Some(stated),
+    }
+}
+
 /// The members `keys` of `value`, where it is a mapping holding those and no
 /// other.
 pub(crate) fn record<'v, const N: usize>(
