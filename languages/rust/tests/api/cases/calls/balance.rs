@@ -1,5 +1,5 @@
-use parallax::AsOf;
 use parallax::prelude::*;
+use parallax::{AsOf, History};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
 
 use super::super::models::balance::Balance;
@@ -30,4 +30,14 @@ pub fn boundary() -> TypedCalls {
 
 pub fn first_as_of_march() -> TypedCalls {
     writes().read(|| Balance::filter(|b| b.id.eq(1)).tx_time(AsOf(instant("2024-03-01T00:00:00Z"))))
+}
+
+pub fn history_of_the_first() -> TypedCalls {
+    ApiCalls::typed().read(|| Balance::filter(|b| b.id.eq(1)).tx_time(History))
+}
+
+pub fn known_in_late_june() -> TypedCalls {
+    ApiCalls::typed().read(|| {
+        Balance::all().tx_time(instant("2024-06-15T00:00:00Z")..instant("2024-07-01T00:00:00Z"))
+    })
 }

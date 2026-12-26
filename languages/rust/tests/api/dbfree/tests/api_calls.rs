@@ -5,12 +5,16 @@
 mod account;
 #[path = "../../cases/models/balance.rs"]
 mod balance;
+#[path = "../../cases/models/instrument.rs"]
+mod instrument;
 #[path = "../../cases/models/note.rs"]
 mod note;
 #[path = "../../cases/models/orders.rs"]
 mod orders;
 #[path = "../../cases/models/position.rs"]
 mod position;
+#[path = "../../cases/models/scalar_collections.rs"]
+mod scalar_collections;
 #[path = "../../cases/models/scalars.rs"]
 mod scalars;
 
@@ -18,13 +22,15 @@ use std::path::Path;
 
 use account::Account;
 use balance::Balance;
+use instrument::Bond;
 use note::Note;
 use orders::{Order, OrderFields};
 use parallax::prelude::*;
-use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery};
+use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery, ValidTimeUnselected};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 use parallax_case_runner::case::Case;
 use position::Position;
+use scalar_collections::CollectionTwinItem;
 use scalars::ScalarThing;
 
 fn case(id: &str) -> Case {
@@ -234,6 +240,62 @@ async fn an_insertion_states_what_its_step_does_through_the_one_table_of_its_ent
     }
 }
 
+/// `m-storage-layout-037` inserts an item stating some of its lists.
+#[tokio::test]
+async fn an_inserted_list_is_held_element_by_element_and_in_order() {
+    type Reads = fn(&Row) -> Result<Vec<String>, String>;
+    let inserted = case("m-storage-layout-037")
+        .mirrored_by(scalar_collections::model().unwrap())
+        .unwrap();
+    let presented = async |tags: Reads| {
+        let items = EntityCalls::new(
+            |ids| CollectionTwinItem::filter(|c| c.id.is_in(ids)),
+            move |row| {
+                Ok(CollectionTwinItem {
+                    id: row.get("id")?,
+                    flags: row.get("flags")?,
+                    smalls: Vec::new(),
+                    counts: Vec::new(),
+                    ratios: Vec::new(),
+                    scores: Vec::new(),
+                    amounts: row.get("amounts")?,
+                    tags: tags(row)?,
+                    blobs: Vec::new(),
+                    days: Vec::new(),
+                    clocks: Vec::new(),
+                    instants: Vec::new(),
+                    tokens: Vec::new(),
+                    detail: None,
+                    parts: Vec::new(),
+                })
+            },
+            |_, _| Ok(()),
+        );
+        let calls = ApiCalls::typed().objects(items).into();
+        presented(&inserted, &calls).await.unwrap_err()
+    };
+    let held = |member: &str| {
+        format!("the typed calls state {member} of parallax.compatibility.CollectionTwinItem as")
+    };
+    let stated = presented(|row| row.get("tags")).await;
+    assert!(stated.starts_with(&held("detail")), "{stated}");
+    let others: [Reads; 3] = [
+        |row| {
+            let tags: Vec<String> = row.get("tags")?;
+            Ok(tags.into_iter().rev().collect())
+        },
+        |row| {
+            let tags: Vec<String> = row.get("tags")?;
+            Ok(tags.into_iter().skip(1).collect())
+        },
+        |_| Ok(Vec::new()),
+    ];
+    for other in others {
+        let refusal = presented(other).await;
+        assert!(refusal.starts_with(&held("tags")), "{refusal}");
+    }
+}
+
 /// How a table makes an edit of a step's values.
 type Assign<T> = fn(&mut <T as Entity>::Draft, &Row) -> Result<(), String>;
 
@@ -421,6 +483,26 @@ fn a_write_reads_the_rows_its_step_addresses() {
         |_, _| Ok(()),
     );
     let refusal = checked(ApiCalls::typed().objects(every)).unwrap_err();
+    assert!(refusal.starts_with("the typed query is"), "{refusal}");
+}
+
+/// `m-inheritance-094` ends a bond, whose key its root declares.
+#[test]
+fn a_write_of_a_subtype_reads_its_rows_by_the_key_its_family_declares() {
+    let ended = case("m-inheritance-094")
+        .mirrored_by(instrument::model().unwrap())
+        .unwrap();
+    let checked = |keyed: fn(Vec<i64>) -> TypedQuery<Bond, ValidTimeUnselected>| {
+        let bonds = EntityCalls::new(
+            keyed,
+            |_| Err("the check inserts nothing".to_owned()),
+            |_, _| Ok(()),
+        );
+        let checked = ended.check_calls(&ApiCalls::typed().objects(bonds).into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(checked(|ids| Bond::filter(|b| b.id.is_in(ids))), Ok(()));
+    let refusal = checked(|_| Bond::all()).unwrap_err();
     assert!(refusal.starts_with("the typed query is"), "{refusal}");
 }
 

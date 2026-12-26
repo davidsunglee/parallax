@@ -1,0 +1,562 @@
+error[E0277]: `TypedQuery<Position, ValidTimeUnselected>` is not a query
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:26:21
+   |
+26 |     let _ = db.find(Position::all().tx_time(Latest)).await;
+   |                ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not a query
+   |                |
+   |                required by a bound introduced by this call
+   |
+   = help: the trait `Query` is not implemented for `TypedQuery<Position, ValidTimeUnselected>`
+   = note: a read takes `Order::filter(..)`, `Order::all()` or a `WireQuery`
+   = note: a read of a bitemporal entity first selects its Valid Time: `.valid_time(AsOf(instant))` or `.valid_time(Latest)`
+help: the trait `Query` is implemented for `TypedQuery<T>`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity> Query for TypedQuery<T> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Readable::find`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | pub trait Readable: sealed::ReadSource {
+   |     /// Every row `query` selects, read when the request is awaited.
+   |     fn find<Q: Query>(&self, query: Q) -> Find<'_, Self, Q>
+   |                ^^^^^ required by this bound in `Readable::find`
+
+error[E0277]: `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>` is not a future
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:26:54
+   |
+26 |     let _ = db.find(Position::all().tx_time(Latest)).await;
+   |                                                      ^^^^^ `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>` is not a future
+   |
+   = help: the trait `IntoFuture` is not implemented for `Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>>`
+   = note: Find<'_, ScopedDatabase, TypedQuery<Position, ValidTimeUnselected>> must be a future or must implement `IntoFuture` to be awaited
+help: the trait `IntoFuture` is conditionally implemented for `Find<'_, S, Q>`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<'r, S: sealed::ReadSource, Q: Query + 'r> IntoFuture for Find<'r, S, Q> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                                    |
+   |                                    unsatisfied requirement introduced here: `TypedQuery<Position, ValidTimeUnselected>: Query`
+help: remove the `.await`
+   |
+26 -     let _ = db.find(Position::all().tx_time(Latest)).await;
+26 +     let _ = db.find(Position::all().tx_time(Latest));
+   |
+
+error[E0277]: the trait bound `SortKey<Person>: IntoSortKeys<Animal>` is not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:31:27
+   |
+31 |     let _ = Animal::all().order_by(|_| Person::FIELDS.name.asc());
+   |                           ^^^^^^^^ the trait `IntoSortKeys<Animal>` is not implemented for `SortKey<Person>`
+   |
+help: the trait `IntoSortKeys<Animal>` is not implemented for `SortKey<Person>`
+      but trait `IntoSortKeys<Person>` is implemented for it
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<E> IntoSortKeys<E> for SortKey<E> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for that trait implementation, expected `Person`, found `Animal`
+note: required by a bound in `TypedQuery::<T, V>::order_by`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity, V> TypedQuery<T, V> {
+...
+   |     pub fn order_by<K: IntoSortKeys<T>>(self, keys: impl FnOnce(&T::Fields<T>) -> K) -> Self {
+   |                        ^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T, V>::order_by`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:32:52
+   |
+32 |     let _ = Animal::filter(|_| Person::FIELDS.name.eq("Ada"));
+   |                                                    ^^ this token does not belong to the closure's scope
+   |
+help: the trait `parallax::__private::Within<Animal>` is not implemented for `Person`
+  --> ui/../../cases/models/animal.rs
+   |
+   | pub struct Person {
+   | ^^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:33:53
+   |
+33 |     let _ = Order::filter(|_| OrderItem::FIELDS.sku.eq("SKU-1"));
+   |                                                     ^^ this token does not belong to the closure's scope
+   |
+help: the trait `parallax::__private::Within<Order>` is not implemented for `OrderItem`
+  --> ui/../../cases/models/orders.rs
+   |
+   | pub struct OrderItem {
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0609]: no field `bark_volume` on type `&AnimalFields`
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:35:34
+   |
+35 |     let _ = Animal::filter(|a| a.bark_volume.gt(5));
+   |                                  ^^^^^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `name`, `owner_id`, `owner`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:36:49
+   |
+36 |     let _ = Animal::filter(|_| Dog::FIELDS.name.eq("Rex"));
+   |                                                 ^^ this token does not belong to the closure's scope
+   |
+help: the trait `parallax::__private::Within<Animal>` is not implemented for `Dog`
+  --> ui/../../cases/models/animal.rs
+   |
+   | pub struct Dog {
+   | ^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: `Animal` is not `Pet` or one of its subtypes
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:38:62
+   |
+38 |     let _ = Person::filter(|p| p.pets().any(|pet| pet.is_a::<WildBoar>()));
+   |                                                       ----   ^^^^^^^^ not a `Pet`
+   |                                                       |
+   |                                                       required by a bound introduced by this call
+   |
+help: the trait `IsA<Pet>` is not implemented for `Animal`
+  --> ui/../../cases/models/animal.rs
+   |
+   | pub struct Animal {
+   | ^^^^^^^^^^^^^^^^^
+help: the following other types implement trait `IsA<P>`
+  --> ui/../../cases/models/animal.rs
+   |
+   | #[derive(Entity)]
+   |          ^^^^^^ `Pet`
+...
+   | #[derive(Entity)]
+   |          ^^^^^^ `Dog`
+...
+   | #[derive(Entity)]
+   |          ^^^^^^ `Cat`
+...
+   | #[derive(Entity)]
+   |          ^^^^^^ `WildBoar`
+   = note: there's an inherent method on `AnimalFields<parallax::Bound<'_, Pet>, Pet>` of the same name, which can be auto-dereferenced from `&AnimalFields<S, P>`
+note: required for `WildBoar` to implement `IsA<Pet>`
+  --> ui/../../cases/models/animal.rs
+   |
+   | #[derive(Entity)]
+   |          ------ type parameter would need to implement `IsA<Pet>`
+   | #[parallax(namespace = "parallax.compatibility", tag_value = "boar")]
+   | pub struct WildBoar {
+   |            ^^^^^^^^
+note: required by a bound in `PetFields::<S, P>::is_a`
+  --> ui/../../cases/models/animal.rs
+   |
+   | #[derive(Entity)]
+   |          ^^^^^^ required by this bound in `PetFields::<S, P>::is_a`
+   = note: this error originates in the derive macro `Entity` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: to access the inherent method on `AnimalFields<parallax::Bound<'_, Pet>, Pet>`, use the fully-qualified path
+   |
+38 -     let _ = Person::filter(|p| p.pets().any(|pet| pet.is_a::<WildBoar>()));
+38 +     let _ = Person::filter(|p| p.pets().any(|pet| AnimalFields::is_a(&pet)));
+   |
+
+error[E0599]: no method named `narrow` found for struct `TypedQuery<T, V>` in the current scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:39:27
+   |
+39 |     let _ = Animal::all().narrow::<Dog>();
+   |                           ^^^^^^
+   |
+help: there is a method `borrow` with a similar name
+   |
+39 -     let _ = Animal::all().narrow::<Dog>();
+39 +     let _ = Animal::all().borrow::<Dog>();
+   |
+
+error[E0277]: `std::string::String` is never null
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:41:38
+   |
+41 |     let _ = Order::filter(|o| o.name.is_null());
+   |                                      ^^^^^^^ not optional
+   |
+   = help: the trait `parallax::__private::Nullable` is not implemented for `std::string::String`
+   = note: a null check reads an optional field, whose type is `Option<..>`
+help: the trait `parallax::__private::Nullable` is implemented for `Option<T>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl<T> Nullable for Option<T> where Self: Comparable {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Field::<S, T, R>::is_null`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn is_null<O>(&self) -> Predicate<O>
+   |     where
+   |         T: Nullable,
+   |            ^^^^^^^^ required by this bound in `Field::<S, T, R>::is_null`
+
+error[E0609]: no field `r#type` on type `parallax::Field<Customer, Vec<Phone>, Inner>`
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:43:51
+   |
+43 |     let _ = Customer::filter(|c| c.address.phones.r#type.eq("home"));
+   |                                                   ^^^^^^ unknown field
+
+error[E0609]: no field `sku` on type `parallax::ToMany<Order, OrderItem>`
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:44:41
+   |
+44 |     let _ = Order::filter(|o| o.items().sku.eq("A-100"));
+   |                                         ^^^ unknown field
+
+error[E0599]: no method named `exists` found for struct `parallax::ToMany<Order, OrderItem>` in the current scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:46:41
+   |
+46 |     let _ = Order::filter(|o| o.items().exists());
+   |                                         ^^^^^^ method not found in `parallax::ToMany<Order, OrderItem>`
+
+error[E0599]: no method named `exists_where` found for struct `parallax::Field<Customer, Option<Geo>, Inner>` in the current scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:47:48
+   |
+47 |     let _ = Customer::filter(|c| c.address.geo.exists_where(|g| g.country.eq("US")));
+   |                                                ^^^^^^^^^^^^
+   |
+help: there is a method `exists` with a similar name, but with different arguments
+  --> $WORKSPACE/crates/parallax/src/entity/value_objects.rs
+   |
+   | /     pub fn exists<O>(&self) -> Predicate<O>
+   | |     where
+   | |         S: Within<O>,
+   | |_____________________^
+
+error[E0599]: the method `any` exists for struct `parallax::Field<Customer, Option<Address>>`, but its trait bounds were not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:48:44
+   |
+48 |     let _ = Customer::filter(|c| c.address.any(|_| Predicate::always()));
+   |                                            ^^^ method cannot be called on `parallax::Field<Customer, Option<Address>>` due to unsatisfied trait bounds
+   |
+  ::: $RUST/core/src/option.rs
+   |
+   | pub enum Option<T> {
+   | ------------------ doesn't satisfy `Option<Address>: parallax::__private::Collection`
+   |
+   = note: the following trait bounds were not satisfied:
+           `Option<Address>: parallax::__private::Collection`
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following trait defines an item `any`, perhaps you need to implement it:
+           candidate #1: `Iterator`
+
+error[E0609]: no field `contact` on type `&CustomerFields`
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:49:36
+   |
+49 |     let _ = Customer::filter(|c| c.contact.city.eq("Oslo"));
+   |                                    ^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `name`, `address`, `locations`, `depots`
+
+error[E0277]: the trait bound `IncludePath<Customer>: From<parallax::Field<Customer, Option<Address>>>` is not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:50:29
+   |
+50 |     let _ = Customer::all().include(|c| c.address);
+   |                             ^^^^^^^ the trait `From<parallax::Field<Customer, Option<Address>>>` is not implemented for `IncludePath<Customer>`
+   |
+help: `IncludePath<S>` implements trait `From<T>`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: Entity> From<ToOne<S, T>> for IncludePath<S> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<parallax::ToOne<S, T>>`
+...
+   | impl<S, T: Entity> From<ToMany<S, T>> for IncludePath<S> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `From<parallax::ToMany<S, T>>`
+   = note: required for `parallax::Field<Customer, Option<Address>>` to implement `Into<IncludePath<Customer>>`
+note: required by a bound in `TypedQuery::<T, V>::include`
+  --> $WORKSPACE/crates/parallax/src/read.rs
+   |
+   | impl<T: Entity, V> TypedQuery<T, V> {
+...
+   |     pub fn include<P: Into<TypedIncludePath<T>>>(
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TypedQuery::<T, V>::include`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:52:56
+   |
+52 |     let _ = Order::filter(|o| o.items().any(|_| o.name.eq("Ada")));
+   |                                                        ^^ this token does not belong to the closure's scope
+   |
+help: the trait `parallax::__private::Within<parallax::Bound<'_, OrderItem>>` is not implemented for `Order`
+  --> ui/../../cases/models/orders.rs
+   |
+   | pub struct Order {
+   | ^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:53:67
+   |
+53 |     let _ = Basket::filter(|b| b.owner().exists_where(|_| b.label.eq("one")));
+   |                                                                   ^^ this token does not belong to the closure's scope
+   |
+help: the trait `parallax::__private::Within<parallax::Bound<'_, Owner>>` is not implemented for `Basket`
+  --> ui/../../cases/models/predicate_collections.rs
+   |
+   | pub struct Basket {
+   | ^^^^^^^^^^^^^^^^^
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: this predicate reads a token from another scope
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:57:27
+   |
+57 |             element = tag.eq("urgent");
+   |                           ^^ this token does not belong to the closure's scope
+   |
+   = help: the trait `parallax::__private::Within<CollectionTwinItem>` is not implemented for `parallax::Bound<'_, std::string::String>`
+   = note: use the closure's own scope parameter
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+...
+   |         S: Within<O>,
+   |            ^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: `Vec<std::string::String>` is not a field type a comparison or ordering reads
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:63:51
+   |
+63 |     let _ = CollectionTwinItem::filter(|c| c.tags.eq("urgent"));
+   |                                                   ^^ not comparable
+   |
+   = help: the trait `parallax::__private::Comparable` is not implemented for `Vec<std::string::String>`
+   = note: a scalar collection is compared through a quantifier, not directly
+help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   |               impl Comparable for $field_type {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / carried_scalars! {
+   | |     bool => Boolean,
+   | |     i32 => Int32,
+   | |     i64 => Int64,
+...  |
+   | |     Uuid => Uuid,
+   | | }
+   | |_- in this macro invocation
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+   |     where
+   |         T: Comparable,
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+   = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<std::string::String>` is not a field type a comparison or ordering reads
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:64:60
+   |
+64 |     let _ = CollectionTwinItem::filter(|c| c.detail.labels.eq("x"));
+   |                                                            ^^ not comparable
+   |
+   = help: the trait `parallax::__private::Comparable` is not implemented for `Vec<std::string::String>`
+   = note: a scalar collection is compared through a quantifier, not directly
+help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   |               impl Comparable for $field_type {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / carried_scalars! {
+   | |     bool => Boolean,
+   | |     i32 => Int32,
+   | |     i64 => Int64,
+...  |
+   | |     Uuid => Uuid,
+   | | }
+   | |_- in this macro invocation
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+   |     where
+   |         T: Comparable,
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+   = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<i64>` is not a field type a comparison or ordering reads
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:65:61
+   |
+65 |     let _ = CollectionTwinItem::all().order_by(|c| c.counts.asc());
+   |                                                             ^^^ not comparable
+   |
+   = help: the trait `parallax::__private::Comparable` is not implemented for `Vec<i64>`
+   = note: a scalar collection is compared through a quantifier, not directly
+help: the trait `parallax::__private::Comparable` is implemented for `Vec<u8>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   |               impl Comparable for $field_type {
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   | / carried_scalars! {
+   | |     bool => Boolean,
+   | |     i32 => Int32,
+   | |     i64 => Int64,
+...  |
+   | |     Uuid => Uuid,
+   | | }
+   | |_- in this macro invocation
+note: required by a bound in `parallax::Field::<S, T>::asc`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType> Field<S, T> {
+...
+   |     pub fn asc(&self) -> SortKey<S>
+   |     where
+   |         T: Comparable,
+   |            ^^^^^^^^^^ required by this bound in `Field::<S, T>::asc`
+   = note: this error originates in the macro `comparable` which comes from the expansion of the macro `carried_scalars` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Option<f64>` is not a string field type
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:67:58
+   |
+67 |     let _ = Customer::filter(|c| c.address.geo.elevation.starts_with("1"));
+   |                                                          ^^^^^^^^^^^ not a string
+   |
+   = help: the trait `parallax::__private::Textual` is not implemented for `Option<f64>`
+   = note: a string operator matches the text of a `String` or `Option<String>` field
+help: the trait `parallax::__private::Textual` is implemented for `Option<std::string::String>`
+  --> $WORKSPACE/crates/parallax/src/field_type.rs
+   |
+   | impl Textual for Option<String> {}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `parallax::Field::<S, T, R>::starts_with`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn starts_with<O>(&self, prefix: impl Into<String>) -> Predicate<O>
+   |     where
+   |         T: Textual,
+   |            ^^^^^^^ required by this bound in `Field::<S, T, R>::starts_with`
+
+error[E0277]: the trait bound `std::string::String: From<{integer}>` is not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:68:52
+   |
+68 |     let _ = Customer::filter(|c| c.address.city.eq(42));
+   |                                                 -- ^^ the trait `From<{integer}>` is not implemented for `std::string::String`
+   |                                                 |
+   |                                                 required by a bound introduced by this call
+   |
+   = help: `std::string::String` implements trait `From<T>`:
+             From<&mut str>
+             From<&std::string::String>
+             From<&str>
+             From<Box<str>>
+             From<Cow<'_, str>>
+             From<char>
+   = note: required for `{integer}` to implement `Into<std::string::String>`
+note: required by a bound in `parallax::Field::<S, T, R>::eq`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn eq<O>(&self, value: impl Into<T::Operand>) -> Predicate<O>
+   |                                     ^^^^^^^^^^^^^^^^ required by this bound in `Field::<S, T, R>::eq`
+
+error[E0277]: the trait bound `std::string::String: From<{integer}>` is not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:69:76
+   |
+69 |     let _ = Customer::filter(|c| c.address.phones.any(|p| p.number.between(42, 7)));
+   |                                                                    ------- ^^ the trait `From<{integer}>` is not implemented for `std::string::String`
+   |                                                                    |
+   |                                                                    required by a bound introduced by this call
+   |
+   = help: `std::string::String` implements trait `From<T>`:
+             From<&mut str>
+             From<&std::string::String>
+             From<&str>
+             From<Box<str>>
+             From<Cow<'_, str>>
+             From<char>
+   = note: required for `{integer}` to implement `Into<std::string::String>`
+note: required by a bound in `parallax::Field::<S, T, R>::between`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn between<O>(
+   |         &self,
+   |         low: impl Into<T::Operand>,
+   |                   ^^^^^^^^^^^^^^^^ required by this bound in `Field::<S, T, R>::between`
+
+error[E0277]: the trait bound `std::string::String: From<{integer}>` is not satisfied
+  --> ui/a_corpus_query_the_typed_form_cannot_state.rs:69:80
+   |
+69 |     let _ = Customer::filter(|c| c.address.phones.any(|p| p.number.between(42, 7)));
+   |                                                                    -------     ^ the trait `From<{integer}>` is not implemented for `std::string::String`
+   |                                                                    |
+   |                                                                    required by a bound introduced by this call
+   |
+   = help: `std::string::String` implements trait `From<T>`:
+             From<&mut str>
+             From<&std::string::String>
+             From<&str>
+             From<Box<str>>
+             From<Cow<'_, str>>
+             From<char>
+   = note: required for `{integer}` to implement `Into<std::string::String>`
+note: required by a bound in `parallax::Field::<S, T, R>::between`
+  --> $WORKSPACE/crates/parallax/src/entity.rs
+   |
+   | impl<S, T: FieldType, R> Field<S, T, R> {
+...
+   |     pub fn between<O>(
+...
+   |         high: impl Into<T::Operand>,
+   |                    ^^^^^^^^^^^^^^^^ required by this bound in `Field::<S, T, R>::between`

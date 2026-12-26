@@ -10,7 +10,7 @@
 mod calls;
 pub mod models;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -19,7 +19,12 @@ use parallax::{BuildError, TypedModel};
 use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
-use calls::{account, balance, identifiers, note, orders, pass, position, scalars};
+use calls::{
+    account, animal, balance, buffered_sequence, customer, document_codec, event, identifiers,
+    instrument, note, orders, pass, position, predicate_collections, predicate_traversal,
+    scalar_collections, scalars, stream_coordinates, temporal_authored_index, unchanged_milestone,
+    writable_scalars,
+};
 
 /// The model of the structs that mirror a corpus model.
 pub type Mirror = fn() -> Result<TypedModel, BuildError>;
@@ -28,9 +33,30 @@ pub type Mirror = fn() -> Result<TypedModel, BuildError>;
 /// make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordedDifference {
-    JoinsPassTheContext,
+    CallsAreCheckedByTheCompiler,
+    FieldsHoldNativeValues,
     InsertsTakeConstructedValues,
+    JoinsPassTheContext,
+    QueriesNarrowByNamingTheSubtype,
     StructUpdateEditsPlainValues,
+    StructsAlwaysHoldTheirKey,
+    StructsHoldTheirDeclaredMembers,
+}
+
+impl RecordedDifference {
+    /// The ID the binding's manifest records the difference under.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::CallsAreCheckedByTheCompiler => "calls-are-checked-by-the-compiler",
+            Self::FieldsHoldNativeValues => "fields-hold-native-values",
+            Self::InsertsTakeConstructedValues => "inserts-take-constructed-values",
+            Self::JoinsPassTheContext => "joins-pass-the-context",
+            Self::QueriesNarrowByNamingTheSubtype => "queries-narrow-by-naming-the-subtype",
+            Self::StructUpdateEditsPlainValues => "struct-update-edits-plain-values",
+            Self::StructsAlwaysHoldTheirKey => "structs-always-hold-their-key",
+            Self::StructsHoldTheirDeclaredMembers => "structs-hold-their-declared-members",
+        }
+    }
 }
 
 /// What the suite does with a case in one form.
@@ -64,8 +90,22 @@ impl Pair {
     }
 
     pub fn name(&self) -> String {
-        format!("{}::{}", self.form(), self.case)
+        name(self.form(), self.case)
     }
+
+    /// What the suite's partition states of the pair.
+    fn placed(&self) -> String {
+        match self.placement {
+            Placement::Typed { .. } | Placement::Wire => "exercised".to_owned(),
+            Placement::Unreachable(_, difference) => {
+                format!("{{unreachable: {}}}", difference.id())
+            }
+        }
+    }
+}
+
+fn name(form: Form, case: &str) -> String {
+    format!("{form}::{case}")
 }
 
 #[derive(Default)]
@@ -92,8 +132,13 @@ impl CaseRegistry {
 
     /// Leaves `cases` out in both forms, for `difference`.
     pub fn unreachable(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
-        self.placed(Placement::Unreachable(Form::Typed, difference), cases)
+        self.unreachable_typed(difference, cases)
             .placed(Placement::Unreachable(Form::Wire, difference), cases)
+    }
+
+    /// Leaves `cases` out in the Typed form alone, for `difference`.
+    pub fn unreachable_typed(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
+        self.placed(Placement::Unreachable(Form::Typed, difference), cases)
     }
 
     fn placed(mut self, placement: Placement, cases: &[&'static str]) -> Self {
@@ -113,6 +158,40 @@ impl CaseRegistry {
             Some(repeated) => Err(format!("{} is registered twice", repeated.name())),
             None => Ok(self.pairs.iter()),
         }
+    }
+
+    /// The suite's partition of the cases `claimed`: a line for each, in the
+    /// order of their IDs, stating where each form of it is placed. A form the
+    /// registry does not place is covered without a run of its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`pairs`](Self::pairs), or a pair is of no claimed case.
+    pub fn partition(&self, claimed: &[Case]) -> Result<String, String> {
+        let claimed = claimed.iter().map(|case| {
+            let id = case.id();
+            id.ok_or_else(|| format!("{} has no case ID", case.reference))
+        });
+        let claimed = claimed.collect::<Result<BTreeSet<_>, _>>()?;
+        let mut placed = BTreeMap::new();
+        for pair in self.pairs()? {
+            if !claimed.contains(pair.case) {
+                return Err(format!(
+                    "{} is registered, and its case unclaimed",
+                    pair.name()
+                ));
+            }
+            placed.insert(pair.name(), pair.placed());
+        }
+        let lines = claimed.into_iter().map(|id| {
+            let [typed, wire] = [Form::Typed, Form::Wire].map(|form| {
+                let placed = placed.get(&name(form, id));
+                let placed = placed.map_or("already-covered", String::as_str);
+                format!("{form}: {placed}")
+            });
+            [id, ": {", &typed, ", ", &wire, "}\n"].concat()
+        });
+        Ok(lines.collect())
     }
 
     /// One test for each pair the registry runs, which hands `check` the case
@@ -166,9 +245,26 @@ pub fn run(check: Check) -> ExitCode {
 }
 
 pub fn case_registry() -> CaseRegistry {
-    boundaries(edits(rejections(write_sequences(scenarios(reads(
-        CaseRegistry::default(),
-    ))))))
+    let groups = [
+        reads,
+        order_queries,
+        collection_queries,
+        value_object_queries,
+        family_queries,
+        milestone_and_stream_queries,
+        scenarios,
+        write_scenarios,
+        milestone_write_scenarios,
+        write_sequences,
+        rejections,
+        edits,
+        boundaries,
+        queries_no_typed_call_states,
+        writes_no_typed_call_states,
+    ];
+    groups
+        .into_iter()
+        .fold(CaseRegistry::default(), |registry, group| group(registry))
 }
 
 fn reads(registry: CaseRegistry) -> CaseRegistry {
@@ -217,6 +313,302 @@ fn reads(registry: CaseRegistry) -> CaseRegistry {
             models::orders::model,
             orders::items_sharing_an_order,
             &["m-snapshot-read-056"],
+        )
+}
+
+fn order_queries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::orders::model,
+            orders::orders_with_a_large_item,
+            &["m-navigate-004"],
+        )
+        .typed(
+            models::orders::model,
+            orders::active_orders_without_an_item,
+            &["m-navigate-006"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_without_a_tracked_item,
+            &["m-navigate-010"],
+        )
+        .typed(
+            models::orders::model,
+            orders::two_orders_by_sku,
+            &["m-object-query-005"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_of_another_quantity,
+            &["m-predicate-003"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_in_a_price_range,
+            &["m-predicate-008"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_with_a_sku,
+            &["m-predicate-010"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_like_a_sku,
+            &["m-predicate-011"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_unlike_a_sku,
+            &["m-predicate-012"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_whose_sku_contains_a_wildcard,
+            &["m-predicate-015"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_named_ada_in_any_case,
+            &["m-predicate-016"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_beside_three_keys,
+            &["m-predicate-019"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_of_an_extreme_quantity,
+            &["m-predicate-021"],
+        )
+        .typed(
+            models::orders::model,
+            orders::no_orders,
+            &["m-predicate-023"],
+        )
+        .typed(
+            models::orders::model,
+            orders::large_orders_and_small_active_ones,
+            &["m-predicate-025"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_beside_two_skus,
+            &["m-predicate-030"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_not_among_no_skus,
+            &["m-predicate-130"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_active_first_then_by_sku,
+            &["m-read-delivery-009"],
+        )
+}
+
+fn collection_queries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::a_score_strictly_inside,
+            &["m-predicate-063"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::a_score_between,
+            &["m-predicate-064"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::every_score_over_ten,
+            &["m-predicate-065"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::no_score_over_ten,
+            &["m-predicate-066"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::a_parcel_noting_nothing_urgent,
+            &["m-predicate-069"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::a_price_and_a_flag,
+            &["m-predicate-072"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::every_parcel_filled,
+            &["m-predicate-073"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::ownerless,
+            &["m-predicate-079"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::an_untagged_owner,
+            &["m-predicate-081"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::an_owner_managed_by_bob_or_an_undecided_one,
+            &["m-predicate-110"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::an_inactive_owner_other_than_cy,
+            &["m-predicate-111"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::an_owner_tagged_with_v_alone,
+            &["m-predicate-121"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::an_owner_whose_baskets_all_end_in_e,
+            &["m-predicate-122"],
+        )
+        .typed(
+            models::predicate_collections::model,
+            predicate_collections::a_tagged_owner,
+            &["m-predicate-123"],
+        )
+        .typed(
+            models::scalar_collections::model,
+            scalar_collections::an_element_of_each_type,
+            &["m-predicate-096"],
+        )
+}
+
+fn value_object_queries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::customer::model,
+            customer::placed,
+            &["m-predicate-098"],
+        )
+        .typed(
+            models::customer::model,
+            customer::unplaced,
+            &["m-predicate-099"],
+        )
+        .typed(
+            models::customer::model,
+            customer::higher_than_eight,
+            &["m-value-object-009"],
+        )
+        .typed(
+            models::customer::model,
+            customer::lower_than_eight,
+            &["m-value-object-010"],
+        )
+        .typed(
+            models::customer::model,
+            customer::from_the_north,
+            &["m-value-object-011"],
+        )
+        .typed(
+            models::customer::model,
+            customer::up_to_the_fiftieth_parallel,
+            &["m-value-object-012"],
+        )
+        .typed(
+            models::customer::model,
+            customer::with_a_phone,
+            &["m-value-object-015"],
+        )
+        .typed(
+            models::customer::model,
+            customer::without_the_number,
+            &["m-value-object-022"],
+        )
+        .typed(
+            models::customer::model,
+            customer::between_five_and_twelve_high,
+            &["m-value-object-048"],
+        )
+        .typed(
+            models::customer::model,
+            customer::with_a_number_in_a_range,
+            &["m-value-object-050"],
+        )
+        .typed(
+            models::customer::model,
+            customer::without_a_country_or_a_phone,
+            &["m-value-object-079"],
+        )
+        .typed(
+            models::document_codec::model,
+            document_codec::over_a_ratio,
+            &["m-document-codec-005"],
+        )
+        .typed(
+            models::document_codec::model,
+            document_codec::over_an_amount,
+            &["m-document-codec-006"],
+        )
+        .typed(
+            models::document_codec::model,
+            document_codec::after_a_day,
+            &["m-document-codec-008"],
+        )
+}
+
+fn family_queries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::predicate_traversal::model,
+            predicate_traversal::holding_a_car,
+            &["m-database-binding-014"],
+        )
+        .typed(
+            models::predicate_traversal::model,
+            predicate_traversal::holding_a_car_of_more_than_two_seats,
+            &["m-predicate-105"],
+        )
+        .typed(models::animal::model, animal::pets, &["m-inheritance-011"])
+        .typed(
+            models::animal::model,
+            animal::animals_and_the_dogs_of_each_pet_s_owner,
+            &["m-inheritance-076"],
+        )
+}
+
+fn milestone_and_stream_queries(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::position::model,
+            position::history_of_the_first,
+            &["m-snapshot-read-037"],
+        )
+        .typed(
+            models::position::model,
+            position::first_over_a_range_of_each_dimension,
+            &["m-temporal-read-023"],
+        )
+        .typed(
+            models::balance::model,
+            balance::history_of_the_first,
+            &["m-temporal-read-004"],
+        )
+        .typed(
+            models::balance::model,
+            balance::known_in_late_june,
+            &["m-temporal-read-006"],
+        )
+        .typed(
+            models::stream_coordinates::model,
+            stream_coordinates::of_one_day,
+            &["m-snapshot-read-038"],
         )
 }
 
@@ -309,6 +701,90 @@ fn scenarios(registry: CaseRegistry) -> CaseRegistry {
         )
 }
 
+fn write_scenarios(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::orders::model,
+            orders::orders_containing_a_name_in_any_case,
+            &["m-predicate-126"],
+        )
+        .typed(models::orders::model, orders::an_item, &["m-unit-work-026"])
+        .typed(
+            models::customer::model,
+            customer::customers_with_and_without_an_address,
+            &["m-value-object-077"],
+        )
+        .typed(
+            models::scalar_collections::model,
+            scalar_collections::writes,
+            &["m-storage-layout-037"],
+        )
+        .typed(
+            models::buffered_sequence::model,
+            buffered_sequence::account_writes,
+            &["m-unit-work-071"],
+        )
+        .typed(
+            models::account::model,
+            account::two_accounts_then_the_small_ones,
+            &["m-unit-work-009"],
+        )
+        .typed(
+            models::account::model,
+            account::fifth_account,
+            &["m-unit-work-110"],
+        )
+}
+
+fn milestone_write_scenarios(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed(
+            models::buffered_sequence::model,
+            buffered_sequence::ninth_span_valid_in_march,
+            &["m-temporal-write-053"],
+        )
+        .typed(
+            models::buffered_sequence::model,
+            buffered_sequence::span_writes,
+            &["m-temporal-write-070", "m-temporal-write-093"],
+        )
+        .typed(
+            models::buffered_sequence::model,
+            buffered_sequence::spans_read_between_tags,
+            &["m-temporal-write-074"],
+        )
+        .typed(
+            models::buffered_sequence::model,
+            buffered_sequence::each_span_before_its_writes,
+            &["m-unit-work-045"],
+        )
+        .typed(
+            models::unchanged_milestone::model,
+            unchanged_milestone::each_milestone_before_its_amendment,
+            &["m-concurrency-065"],
+        )
+        .typed(
+            models::unchanged_milestone::model,
+            unchanged_milestone::writes,
+            &["m-unit-work-078"],
+        )
+        .typed(
+            models::temporal_authored_index::model,
+            temporal_authored_index::writes,
+            &["m-unit-work-152"],
+        )
+        .typed(
+            models::temporal_authored_index::model,
+            temporal_authored_index::first_valid_in_march,
+            &["m-unit-work-161"],
+        )
+        .typed(
+            models::instrument::model,
+            instrument::writes,
+            &["m-unit-work-129"],
+        )
+}
+
 fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
     registry
         .typed(
@@ -345,6 +821,22 @@ fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
                 "m-temporal-write-043",
             ],
         )
+        .typed(
+            models::customer::model,
+            customer::writes,
+            &["m-value-object-027"],
+        )
+        .typed(
+            models::document_codec::model,
+            document_codec::writes,
+            &["m-document-codec-001"],
+        )
+        .typed(models::event::model, event::writes, &["m-core-002"])
+        .typed(
+            models::writable_scalars::model,
+            writable_scalars::writes,
+            &["m-core-006"],
+        )
 }
 
 /// An amendment assigning nothing is refused as an insertion is, so it does not
@@ -360,6 +852,16 @@ fn rejections(registry: CaseRegistry) -> CaseRegistry {
             models::scalars::model,
             scalars::writes,
             &["m-unit-work-066", "m-unit-work-067"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_sorted_twice_by_quantity,
+            &["m-object-query-011"],
+        )
+        .typed(
+            models::orders::model,
+            orders::orders_whose_items_return_past_them,
+            &["m-read-planning-032"],
         )
 }
 
@@ -450,6 +952,145 @@ fn boundaries(registry: CaseRegistry) -> CaseRegistry {
                 "m-unit-work-038",
                 "m-unit-work-040",
                 "m-unit-work-041",
+            ],
+        )
+}
+
+/// Queries a developer states in the Wire form alone. A feature only these cases
+/// carry is one no Typed query has.
+fn queries_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .unreachable_typed(
+            RecordedDifference::QueriesNarrowByNamingTheSubtype,
+            &[
+                "m-inheritance-012",
+                "m-inheritance-013",
+                "m-inheritance-014",
+                "m-inheritance-016",
+                "m-inheritance-040",
+                "m-inheritance-042",
+                "m-inheritance-052",
+                "m-inheritance-053",
+                "m-inheritance-107",
+                "m-inheritance-109",
+                "m-inheritance-132",
+                "m-inheritance-133",
+                "m-inheritance-178",
+                "m-inheritance-185",
+                "m-inheritance-186",
+                "m-inheritance-187",
+                "m-inheritance-188",
+                "m-object-query-009",
+                "m-snapshot-read-034",
+            ],
+        )
+        .unreachable_typed(
+            RecordedDifference::CallsAreCheckedByTheCompiler,
+            &[
+                "m-inheritance-041",
+                "m-inheritance-064",
+                "m-object-query-008",
+                "m-object-query-010",
+                "m-predicate-042",
+                "m-predicate-043",
+                "m-predicate-044",
+                "m-predicate-045",
+                "m-predicate-047",
+                "m-predicate-048",
+                "m-predicate-049",
+                "m-predicate-050",
+                "m-predicate-052",
+                "m-predicate-053",
+                "m-predicate-054",
+                "m-predicate-055",
+                "m-predicate-056",
+                "m-predicate-057",
+                "m-predicate-058",
+                "m-predicate-107",
+                "m-predicate-108",
+                "m-temporal-read-024",
+                "m-value-object-034",
+                "m-value-object-035",
+                "m-value-object-036",
+            ],
+        )
+        .unreachable_typed(
+            RecordedDifference::FieldsHoldNativeValues,
+            &["m-predicate-041", "m-value-object-038"],
+        )
+}
+
+/// Writes a developer states in the Wire form alone. A feature only these cases
+/// carry is one no Typed write has.
+fn writes_no_typed_call_states(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .unreachable_typed(
+            RecordedDifference::CallsAreCheckedByTheCompiler,
+            &["m-inheritance-088"],
+        )
+        .unreachable_typed(
+            RecordedDifference::FieldsHoldNativeValues,
+            &[
+                "m-pk-gen-024",
+                "m-unit-work-098",
+                "m-value-object-043",
+                "m-value-object-070",
+                "m-value-object-074",
+                "m-value-object-075",
+            ],
+        )
+        .unreachable_typed(
+            RecordedDifference::StructsAlwaysHoldTheirKey,
+            &[
+                "m-inheritance-089",
+                "m-pk-gen-004",
+                "m-pk-gen-005",
+                "m-pk-gen-006",
+                "m-pk-gen-007",
+                "m-pk-gen-008",
+                "m-pk-gen-009",
+                "m-pk-gen-010",
+                "m-pk-gen-011",
+                "m-pk-gen-012",
+                "m-pk-gen-014",
+                "m-pk-gen-020",
+                "m-pk-gen-021",
+                "m-pk-gen-022",
+                "m-pk-gen-023",
+                "m-pk-gen-026",
+                "m-unit-work-090",
+                "m-unit-work-091",
+                "m-unit-work-092",
+                "m-unit-work-093",
+                "m-unit-work-094",
+                "m-unit-work-095",
+                "m-unit-work-120",
+            ],
+        )
+        .unreachable_typed(
+            RecordedDifference::StructsHoldTheirDeclaredMembers,
+            &[
+                "m-concurrency-044",
+                "m-inheritance-086",
+                "m-inheritance-087",
+                "m-inheritance-131",
+                "m-inheritance-169",
+                "m-inheritance-189",
+                "m-inheritance-190",
+                "m-temporal-write-086",
+                "m-temporal-write-087",
+                "m-temporal-write-088",
+                "m-temporal-write-089",
+                "m-unit-work-099",
+                "m-value-object-039",
+                "m-value-object-040",
+                "m-value-object-041",
+                "m-value-object-042",
+                "m-value-object-044",
+                "m-value-object-069",
+                "m-value-object-071",
+                "m-value-object-072",
+                "m-value-object-073",
             ],
         )
 }

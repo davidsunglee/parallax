@@ -18,7 +18,10 @@ use parallax_case_runner::case::Case;
 
 use altered::{altered, once, without_lifecycle};
 use registry::models::account::{self, Account};
+use registry::models::animal::{self, Cat, Dog, Pet};
 use registry::models::orders::{self, Order};
+use registry::models::predicate_traversal::{self, Car, Parking};
+use registry::models::{buffered_sequence, scalar_collections, unchanged_milestone};
 use registry::{CaseRegistry, Pair, Placement, RecordedDifference, case_registry};
 
 fn root() -> PathBuf {
@@ -621,4 +624,282 @@ fn a_pair_that_fails_says_why_and_fails_alone() {
     for name in ["typed::m-concurrency-049", "typed::m-snapshot-read-011"] {
         assert_eq!(outcome(name), "ok", "{written}");
     }
+}
+
+/// The checkout's cases named `ids`, in that order.
+fn cases(ids: &[&str]) -> Vec<Case> {
+    let identified = |id: &&str| Case::identified(&root(), id).unwrap();
+    ids.iter().map(identified).collect()
+}
+
+fn sampled() -> CaseRegistry {
+    CaseRegistry::default()
+        .typed(orders::model, first_order, &["m-snapshot-read-011"])
+        .typed_and_wire(account::model, account_two, &["m-concurrency-046"])
+        .unreachable(
+            RecordedDifference::JoinsPassTheContext,
+            &["m-unit-work-035"],
+        )
+        .unreachable_typed(
+            RecordedDifference::StructsAlwaysHoldTheirKey,
+            &["m-pk-gen-004"],
+        )
+}
+
+#[test]
+fn a_partition_places_each_claimed_case_once_whatever_order_states_it() {
+    let mut claimed = cases(&[
+        "m-unit-work-035",
+        "m-pk-gen-004",
+        "m-snapshot-read-011",
+        "m-predicate-001",
+        "m-concurrency-046",
+    ]);
+    let rendered = "\
+m-concurrency-046: {typed: exercised, wire: exercised}
+m-pk-gen-004: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
+m-predicate-001: {typed: already-covered, wire: already-covered}
+m-snapshot-read-011: {typed: exercised, wire: already-covered}
+m-unit-work-035: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
+";
+    assert_eq!(sampled().partition(&claimed).as_deref(), Ok(rendered));
+    claimed.reverse();
+    assert_eq!(sampled().partition(&claimed).as_deref(), Ok(rendered));
+}
+
+#[test]
+fn a_partition_is_refused_a_pair_placed_twice_or_of_no_claimed_case() {
+    let claimed = [
+        "m-concurrency-046",
+        "m-pk-gen-004",
+        "m-snapshot-read-011",
+        "m-unit-work-035",
+    ];
+    let refused =
+        |registry: CaseRegistry, claimed: &[&str]| registry.partition(&cases(claimed)).err();
+    let joins = RecordedDifference::JoinsPassTheContext;
+    assert_eq!(refused(sampled(), &claimed), None);
+    assert_eq!(
+        refused(
+            sampled().unreachable_typed(joins, &["m-concurrency-046"]),
+            &claimed
+        ),
+        Some("typed::m-concurrency-046 is registered twice".to_owned())
+    );
+    for (left_out, stale) in [
+        ("m-concurrency-046", "typed::m-concurrency-046"),
+        ("m-unit-work-035", "typed::m-unit-work-035"),
+        ("m-snapshot-read-011", "typed::m-snapshot-read-011"),
+    ] {
+        let kept: Vec<_> = claimed.into_iter().filter(|id| *id != left_out).collect();
+        let refusal = format!("{stale} is registered, and its case unclaimed");
+        assert_eq!(refused(sampled(), &kept), Some(refusal));
+    }
+    assert_eq!(
+        refused(
+            sampled().unreachable_typed(joins, &["m-snapshot-read-999"]),
+            &claimed
+        ),
+        Some("typed::m-snapshot-read-999 is registered, and its case unclaimed".to_owned())
+    );
+}
+
+#[test]
+fn a_pair_is_left_out_only_for_a_difference_the_binding_records() {
+    let page = fs::read_to_string(root().join("languages/rust/spec/rust.md")).unwrap();
+    let manifest = page.split("```language-binding\n").nth(1).unwrap();
+    let manifest = manifest.split("```").next().unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+    let recorded = manifest["differences"].as_object().unwrap().keys();
+    let recorded: BTreeSet<_> = recorded.map(String::as_str).collect();
+    let registry = case_registry();
+    let stated = registry
+        .pairs()
+        .unwrap()
+        .filter_map(|pair| match pair.placement {
+            Placement::Unreachable(_, difference) => Some(difference.id()),
+            Placement::Typed { .. } | Placement::Wire => None,
+        });
+    assert_eq!(stated.collect::<BTreeSet<_>>(), recorded);
+}
+
+/// The rules whose rejected inputs no Typed call states: a mistake against any
+/// of the first does not compile, a field's type has no value for one against
+/// the second, and a struct has no member for one against the third.
+const COMPILED: &[&str] = &[
+    "abstract-write-target",
+    "attribute-outside-active-position",
+    "deep-fetch-value-object-segment",
+    "narrow-outside-relationship-target",
+    "null-check-non-nullable-member",
+    "path-crosses-many",
+    "path-target-kind-mismatch",
+    "path-unknown-member",
+    "predicate-subject-outside-scope",
+    "reference-ambiguous-entity-name",
+    "scalar-collection-unquantified",
+    "string-predicate-non-string-member",
+    "subtype-attribute-outside-narrow-scope",
+    "temporal-read-dimension-selection-cardinality",
+];
+const NATIVE: &[&str] = &[
+    "neutral-literal-noncanonical",
+    "neutral-literal-out-of-space",
+    "neutral-literal-type-mismatch",
+];
+const DECLARED: &[&str] = &[
+    "framework-owned-member-assigned",
+    "subtype-write-metadata-field",
+    "subtype-write-sibling-attribute",
+    "write-required-attribute-missing",
+    "write-required-value-object-missing",
+    "write-value-type-mismatch",
+];
+
+/// The rows `case` writes.
+fn rows(case: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let when = &case["when"];
+    let entries = when["writeSequence"].as_array();
+    let sequenced = entries.into_iter().flatten().flat_map(|entry| {
+        let rows = entry["rows"].as_array();
+        rows.expect("an insertion states its rows")
+    });
+    let write = when.get("write");
+    let rejected = write.map(|write| write.get("row").unwrap_or(write));
+    sequenced.chain(rejected).collect()
+}
+
+#[test]
+fn an_input_left_out_of_the_typed_form_alone_is_one_its_difference_leaves_no_call_for() {
+    let registry = case_registry();
+    let wire_left_out: BTreeSet<_> = registry
+        .pairs()
+        .unwrap()
+        .filter(|pair| matches!(pair.placement, Placement::Unreachable(Form::Wire, _)))
+        .map(|pair| pair.case)
+        .collect();
+    let mut reasons = BTreeSet::new();
+    for pair in registry.pairs().unwrap() {
+        let Placement::Unreachable(Form::Typed, difference) = pair.placement else {
+            continue;
+        };
+        if wire_left_out.contains(pair.case) {
+            continue;
+        }
+        let case = Case::identified(&root(), pair.case).unwrap();
+        let text = fs::read_to_string(root().join(&case.reference)).unwrap();
+        let case: serde_json::Value =
+            parallax_yaml_json::from_value(&parallax_yaml_json::parse_yaml(&text).unwrap())
+                .unwrap();
+        let rejected = |rules: &[&str]| {
+            let rule = case["then"]["rejectedRule"].as_str();
+            rule.is_some_and(|rule| rules.contains(&rule))
+        };
+        let stated = match difference {
+            RecordedDifference::CallsAreCheckedByTheCompiler => rejected(COMPILED),
+            RecordedDifference::FieldsHoldNativeValues => rejected(NATIVE),
+            RecordedDifference::StructsHoldTheirDeclaredMembers => rejected(DECLARED),
+            RecordedDifference::QueriesNarrowByNamingTheSubtype => {
+                case["when"]["objectQuery"]["narrowTo"].is_array()
+            }
+            RecordedDifference::StructsAlwaysHoldTheirKey => {
+                rows(&case).into_iter().any(|row| row["id"].is_null())
+            }
+            RecordedDifference::InsertsTakeConstructedValues
+            | RecordedDifference::JoinsPassTheContext
+            | RecordedDifference::StructUpdateEditsPlainValues => false,
+        };
+        assert!(stated, "{}: {difference:?}", pair.case);
+        reasons.insert(difference.id());
+    }
+    assert_eq!(reasons.len(), 5, "{reasons:?}");
+}
+
+/// `m-value-object-074` states a zero with a sign, which no field can hold.
+#[test]
+fn a_zero_with_a_sign_is_no_numeric() {
+    let refusal = "-0.00".parse::<Numeric>().unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "`-0.00` is no Numeric: a zero has no sign"
+    );
+}
+
+/// The structs of one model mirror no other, its document-layout twin of the
+/// same members included.
+#[test]
+fn a_model_s_structs_do_not_mirror_its_twin_of_another_layout() {
+    type Twins = (&'static str, &'static str, registry::Mirror);
+    let twins: [Twins; 3] = [
+        (
+            "m-storage-layout-037",
+            "m-storage-layout-038",
+            scalar_collections::model,
+        ),
+        (
+            "m-unit-work-045",
+            "m-unit-work-046",
+            buffered_sequence::model,
+        ),
+        (
+            "m-unit-work-078",
+            "m-unit-work-079",
+            unchanged_milestone::model,
+        ),
+    ];
+    for (mirrored, twin, mirror) in twins {
+        let held = |id: &str| {
+            let case = Case::identified(&root(), id).unwrap();
+            let held = case.mirrored_by(mirror().unwrap());
+            held.err()
+        };
+        assert_eq!(held(mirrored), None, "{mirrored}");
+        let refusal = held(twin).unwrap();
+        assert!(
+            refusal.starts_with("the structs do not mirror"),
+            "{twin}: {refusal}"
+        );
+    }
+}
+
+/// Each pair of queries selects the same rows of the case's data.
+#[test]
+fn a_query_selecting_the_rows_of_the_one_stated_is_not_it() {
+    let differs = |id: &str, mirror: registry::Mirror, stated: TypedCalls, other: TypedCalls| {
+        let case = Case::identified(&root(), id).unwrap();
+        let case = case.mirrored_by(mirror().unwrap()).unwrap();
+        case.check_calls(&stated.into()).unwrap();
+        let drift = case.check_calls(&other.into()).unwrap_err().to_string();
+        assert!(drift.starts_with("the typed query is"), "{id}: {drift}");
+    };
+    let read = || ApiCalls::typed();
+    differs(
+        "m-predicate-021",
+        orders::model,
+        read().read(|| Order::filter(|o| o.qty.lt(10).or(o.qty.gt(25)))),
+        read().read(|| Order::filter(|o| o.qty.between(10, 25).not())),
+    );
+    differs(
+        "m-predicate-130",
+        orders::model,
+        read().read(|| Order::filter(|o| o.sku.is_in(Vec::<String>::new()).not())),
+        read().read(Order::all),
+    );
+    differs(
+        "m-predicate-105",
+        predicate_traversal::model,
+        read().read(|| {
+            Parking::filter(|p| {
+                p.vehicle()
+                    .exists_where(|v| v.is_a_where::<Car>(|c| c.seats.gt(2)))
+            })
+        }),
+        read().read(|| Parking::filter(|p| p.vehicle().is_a_where::<Car>(|c| c.seats.gt(2)))),
+    );
+    differs(
+        "m-inheritance-011",
+        animal::model,
+        read().read(Pet::all),
+        read().read(|| Pet::filter(|p| p.is_a::<Dog>().or(p.is_a::<Cat>()))),
+    );
 }

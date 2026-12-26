@@ -485,9 +485,11 @@ fn owed(model: &DomainModel, writes: &[Write]) -> Result<Vec<Keyed>, Unassembled
     owed.into_iter()
         .map(|(name, valid_at, keys)| {
             let entity = corpus::entity(model, name)?;
+            let key = key(entity)?;
             Ok(Keyed {
                 entity: name.to_owned(),
-                key: key(entity)?.name().to_owned(),
+                key: key.name().to_owned(),
+                declaring: key.entity().to_string(),
                 keys,
                 dimensions: entity.as_of_axes().map(|axis| axis.dimension()).collect(),
                 valid_at,

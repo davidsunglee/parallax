@@ -80,9 +80,11 @@ rejected one is held too, and one the model admits must also be the document
 `ModelSelection::wire_query` writes. A boundary case names no row for its
 actions to read and amend, so the case runner has one for each model and holds
 the reads to it. The fault one states is injected over the shipped adapter,
-which answers whatever the fault does not meet. A case that a difference
-[the binding page](spec/rust.md) records rules out is registered as left out,
-with that difference.
+which answers whatever the fault does not meet. A form of a case that a
+difference [the binding page](spec/rust.md) records rules out is registered as
+left out, with that difference, and the registry renders the suite's partition
+of the claimed cases from what it holds. Where the compiler is what rules a
+Typed call out, a fixture of `dbfree/ui/` attempts it.
 
 ## Scheduling classes
 

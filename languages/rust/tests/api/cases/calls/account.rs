@@ -1,3 +1,4 @@
+use parallax::Numeric;
 use parallax::prelude::*;
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
 
@@ -37,4 +38,18 @@ pub fn boundary() -> TypedCalls {
 pub fn first_and_second_account() -> TypedCalls {
     let account = |id: i64| move || Account::filter(|a| a.id.eq(id));
     writes().read_step(0, account(1)).read_step(2, account(2))
+}
+
+pub fn fifth_account() -> TypedCalls {
+    writes().read(|| Account::filter(|a| a.id.eq(5)))
+}
+
+pub fn two_accounts_then_the_small_ones() -> TypedCalls {
+    let account = |id: i64| move || Account::filter(|a| a.id.eq(id));
+    writes()
+        .read_step(0, account(1))
+        .read_step(1, account(3))
+        .read_step(3, || {
+            Account::filter(|a| a.balance.lt("50.00".parse::<Numeric>().unwrap()))
+        })
 }

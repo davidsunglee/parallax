@@ -9,9 +9,14 @@ slice, including unclaimed features. For available signatures see the
 {
   "slice": "slice-snapshot-1",
   "differences": {
+    "calls-are-checked-by-the-compiler": "rust.md#compile-time-refusals",
+    "fields-hold-native-values": "declarations.md#scalar-types",
     "inserts-take-constructed-values": "rust.md#compile-time-refusals",
     "joins-pass-the-context": "rust.md#where-rust-differs-from-core-and-from-python",
-    "struct-update-edits-plain-values": "execution.md#edit"
+    "queries-narrow-by-naming-the-subtype": "queries-and-results.md#narrowing",
+    "struct-update-edits-plain-values": "execution.md#edit",
+    "structs-always-hold-their-key": "rust.md#where-rust-differs-from-core-and-from-python",
+    "structs-hold-their-declared-members": "rust.md#where-rust-differs-from-core-and-from-python"
   },
   "unclaimed": [
     "m-api-conformance", "m-case-format", "m-conformance-adapter",

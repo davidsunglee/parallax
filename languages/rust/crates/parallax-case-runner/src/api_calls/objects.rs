@@ -11,8 +11,9 @@ use std::rc::Rc;
 
 use parallax::__private::{NontemporalRepresentation, TemporalRepresentation};
 use parallax::{
-    Delete, DomainModel, Edit, Edited, EntityMetadata, Inserted, Node, Representation,
-    TemporalDimension, TemporalPin, Terminate, Timestamp, TxnContext, Value, WireObject,
+    AttributeMetadata, Delete, DomainModel, Edit, Edited, EntityMetadata, Inserted, Multiplicity,
+    Node, Representation, TemporalDimension, TemporalPin, Terminate, Timestamp, TxnContext, Value,
+    WireObject,
 };
 use parallax_yaml_json::JsonValue;
 
@@ -125,6 +126,8 @@ pub(crate) struct Keyed {
     pub(crate) entity: String,
     /// The name of the entity's key attribute.
     pub(crate) key: String,
+    /// The entity declaring the key: the root of a family, for its subtypes.
+    pub(crate) declaring: String,
     pub(crate) keys: Vec<Value>,
     /// Each dimension the entity's rows are versioned on.
     pub(crate) dimensions: Vec<TemporalDimension>,
@@ -138,7 +141,7 @@ impl Keyed {
     pub(crate) fn stated(&self) -> JsonValue {
         let values = self.keys.iter().map(wire::literal).collect();
         let keyed = object([
-            ("path", string(format!("{}.{}", self.entity, self.key))),
+            ("path", string(format!("{}.{}", self.declaring, self.key))),
             ("values", JsonValue::Sequence(values)),
         ]);
         let pins = self.dimensions.iter().map(|dimension| match dimension {
@@ -271,10 +274,8 @@ impl Writers {
         for (name, literal) in stated.stated().iter() {
             let held = member(&observed.wire, name).unwrap_or(&JsonValue::Null);
             let same = match entity.attribute(name) {
-                Some(attribute) => {
-                    let value = |literal| wire::value(attribute.neutral_type(), literal);
-                    value(literal).is_some_and(|stated| Some(stated) == value(held))
-                }
+                Some(attribute) => elements(attribute, literal)
+                    .is_some_and(|stated| Some(stated) == elements(attribute, held)),
                 None => canonical(&present(literal)) == canonical(&present(held)),
             };
             if !same {
@@ -378,6 +379,17 @@ impl Writers {
                 others + usize::from(first.is_some())
             )),
         }
+    }
+}
+
+/// The values `literal` spells for `attribute`: the elements of a list, the one
+/// value of any other, or `None` where it spells no value of either.
+fn elements(attribute: AttributeMetadata<'_>, literal: &JsonValue) -> Option<Vec<Value>> {
+    let value = |literal| wire::value(attribute.neutral_type(), literal);
+    match (attribute.multiplicity(), literal) {
+        (Multiplicity::One, literal) => value(literal).map(|value| vec![value]),
+        (Multiplicity::Many, JsonValue::Sequence(elements)) => elements.iter().map(value).collect(),
+        (Multiplicity::Many, _) => None,
     }
 }
 
