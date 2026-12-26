@@ -20,6 +20,7 @@ pub mod pass;
 pub mod position;
 pub mod predicate_collections;
 pub mod predicate_traversal;
+pub mod scalar_collection_lifecycle;
 pub mod scalar_collections;
 pub mod scalars;
 pub mod stream_coordinates;

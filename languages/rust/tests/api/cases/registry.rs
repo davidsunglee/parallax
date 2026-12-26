@@ -22,8 +22,8 @@ use parallax_case_runner::case::Case;
 use calls::{
     account, animal, balance, buffered_sequence, customer, document_codec, event, identifiers,
     instrument, note, orders, pass, position, predicate_collections, predicate_traversal,
-    scalar_collections, scalars, stream_coordinates, temporal_authored_index, unchanged_milestone,
-    writable_scalars,
+    scalar_collection_lifecycle, scalar_collections, scalars, stream_coordinates,
+    temporal_authored_index, unchanged_milestone, writable_scalars,
 };
 
 /// The model of the structs that mirror a corpus model.
@@ -709,6 +709,11 @@ fn write_scenarios(registry: CaseRegistry) -> CaseRegistry {
 fn milestone_write_scenarios(registry: CaseRegistry) -> CaseRegistry {
     registry
         .typed(
+            models::scalar_collection_lifecycle::model,
+            scalar_collection_lifecycle::milestone_writes,
+            &["m-temporal-write-059"],
+        )
+        .typed(
             models::buffered_sequence::model,
             buffered_sequence::ninth_span_valid_in_march,
             &["m-temporal-write-053"],
@@ -757,6 +762,11 @@ fn milestone_write_scenarios(registry: CaseRegistry) -> CaseRegistry {
 
 fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
     registry
+        .typed(
+            models::scalar_collection_lifecycle::model,
+            scalar_collection_lifecycle::inherited_writes,
+            &["m-inheritance-143"],
+        )
         .typed(
             models::account::model,
             account::writes,
