@@ -315,12 +315,13 @@ fn carried(literal: &JsonValue) -> Option<Value> {
 pub(crate) fn units(case: &Case) -> Result<Vec<(usize, Vec<Write>)>, Unassembled> {
     let model = case.model()?;
     let parse = |entries: &[JsonValue]| -> Result<Vec<Write>, Unassembled> {
-        let writes = entries.iter().map(|entry| match entry {
-            JsonValue::Mapping(entry) => Write::parse(model, entry),
-            _ => Err("a write entry is not a mapping".to_owned()),
-        });
-        let writes = writes.collect::<Result<Vec<_>, _>>()?;
-        Ok(writes.into_iter().flatten().collect())
+        entries.iter().try_fold(Vec::new(), |mut writes, entry| {
+            let JsonValue::Mapping(entry) = entry else {
+                return Err("a write entry is not a mapping".to_owned());
+            };
+            writes.extend(Write::parse(model, entry)?);
+            Ok(writes)
+        })
     };
     let entries = list(case.when().get("writeSequence"))
         .iter()
@@ -548,15 +549,13 @@ pub(crate) fn keyed_reads(case: &Case) -> Result<Vec<Keyed>, Unassembled> {
         let step = list(case.when().get("scenario")).get(index);
         step.is_some_and(|step| member(step, "uow").is_some())
     };
-    let units = units(case)?.into_iter();
-    let reads = units
-        .filter(|(index, _)| !grouped(*index))
-        .map(|(_, writes)| owed(model, &writes));
-    Ok(reads
-        .collect::<Result<Vec<_>, _>>()?
+    units(case)?
         .into_iter()
-        .flatten()
-        .collect())
+        .filter(|(index, _)| !grouped(*index))
+        .try_fold(Vec::new(), |mut reads, (_, writes)| {
+            reads.extend(owed(model, &writes)?);
+            Ok(reads)
+        })
 }
 
 /// Whether `entity` has Valid Time.
@@ -565,14 +564,21 @@ fn valid(entity: EntityMetadata<'_>) -> bool {
 }
 
 /// What a unit of work holds to write against, in the order it met them:
-/// each object a find's graph reaches, under the find's step and the
-/// object's entity, and each object an insert answered under the insert's
-/// pointer and entity.
+/// what each find read, and each object an insert answered under the
+/// insert's pointer and entity.
 pub(crate) struct Evidence {
     model: DomainModel,
     writers: Rc<Writers>,
-    readings: Vec<(usize, Vec<Reached>)>,
+    readings: Vec<Reading>,
     inserted: Vec<(String, Reached)>,
+}
+
+/// What the find at `step` read: its roots in the order it published them, and
+/// each object its graph reaches.
+struct Reading {
+    step: usize,
+    roots: Vec<Rc<dyn Object>>,
+    reached: Vec<Reached>,
 }
 
 /// An object a unit of work met, under its entity's name.
@@ -601,21 +607,25 @@ impl Evidence {
         for root in roots {
             reach(entity, root, &mut reached);
         }
-        self.readings.push((step, reached));
+        self.readings.push(Reading {
+            step,
+            roots: roots.to_vec(),
+            reached,
+        });
         Ok(())
     }
 
-    /// The first object the find at step `step` published, and the entity it
-    /// targets.
-    pub(crate) fn root(
-        &self,
-        step: usize,
-    ) -> Result<(EntityMetadata<'_>, Rc<dyn Object>), Unassembled> {
-        let mut readings = self.readings.iter().filter(|(read, _)| *read == step);
-        let (entity, root) = readings
-            .find_map(|(_, reached)| reached.first())
-            .ok_or_else(|| format!("step {step} read no object"))?;
-        Ok((corpus::entity(&self.model, entity)?, Rc::clone(root)))
+    pub(crate) fn model(&self) -> &DomainModel {
+        &self.model
+    }
+
+    /// The roots the find at step `step` published, in its order.
+    pub(crate) fn roots(&self, step: usize) -> Result<&[Rc<dyn Object>], Unassembled> {
+        let mut readings = self.readings.iter();
+        readings
+            .find(|reading| reading.step == step)
+            .map(|reading| &reading.roots[..])
+            .ok_or_else(|| format!("step {step} read nothing"))
     }
 
     /// Whether the calls spell the members of a write in code, which may state
@@ -710,9 +720,9 @@ impl Evidence {
             .readings
             .iter()
             .rev()
-            .filter(|(read, _)| step.is_none_or(|step| *read == step))
-            .find_map(|(_, objects)| {
-                objects.iter().rev().find(|(entity, object)| {
+            .filter(|reading| step.is_none_or(|step| reading.step == step))
+            .find_map(|reading| {
+                reading.reached.iter().rev().find(|(entity, object)| {
                     *entity == write.entity
                         && write.names(&object.to_wire())
                         && pinned(object.as_ref())

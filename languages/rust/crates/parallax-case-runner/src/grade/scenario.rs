@@ -65,17 +65,14 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
             loaded,
             unchanged,
         } = witnessed;
-        let naming = |name: &'static str, stated: &dyn Fn(usize) -> bool| -> Vec<_> {
-            let naming = steps.iter().enumerate();
-            let naming = naming.filter(|(_, step)| member(step, name).is_some());
-            naming.map(|(at, _)| (at, stated(at))).collect()
-        };
-        for (key, witnessed, stated) in [
-            ("sameObjectAs", kept, naming("sameObjectAs", &|_| true)),
-            ("path", loaded, naming("path", &|at| included(steps, at))),
-            ("storage", unchanged, naming("value", &|_| true)),
+        for (key, naming, witnessed) in [
+            ("sameObjectAs", "sameObjectAs", kept),
+            ("path", "path", loaded),
+            ("storage", "value", unchanged),
         ] {
-            if *witnessed != stated {
+            let owed = steps.iter().enumerate();
+            let owed = owed.filter(|(_, step)| member(step, naming).is_some());
+            if !owed.map(|(at, _)| (at, true)).eq(witnessed.iter().copied()) {
                 let found = format!("{key}: the run witnessed {witnessed:?}");
                 grading.found.push(found);
             }
@@ -180,22 +177,6 @@ fn path(steps: &[JsonValue], at: usize) -> Vec<&str> {
     let own = text(member(step, "path")).split('.');
     let own = own.filter(|navigation| !navigation.is_empty());
     before.into_iter().chain(own).collect()
-}
-
-/// Whether an Include Path of the read the access `at` denotes covers the
-/// relationships it follows. A narrowed segment loads a view of its own.
-fn included(steps: &[JsonValue], at: usize) -> bool {
-    let read = read_step(steps, at).and_then(|read| member(&steps[read], "objectQuery"));
-    let includes = sequence(read.and_then(|query| member(query, "includes")));
-    let path = path(steps, at);
-    includes.iter().any(|include| {
-        let segments = sequence(member(include, "segments"));
-        segments.len() >= path.len()
-            && segments.iter().zip(&path).all(|(segment, navigation)| {
-                let relationship = text(member(segment, "rel")).rsplit('.').next();
-                relationship == Some(navigation) && member(segment, "narrowTo").is_none()
-            })
-    })
 }
 
 /// The entity the read step `at` targets.

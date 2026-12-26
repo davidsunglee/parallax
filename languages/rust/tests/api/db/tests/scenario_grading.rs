@@ -12,9 +12,10 @@ use std::rc::Rc;
 
 use orders::{
     Order, OrderFields, OrderItem, OrderItemFields, OrderItemRelationships, OrderRelationships,
+    OrderStatus, OrderStatusRelationships,
 };
 use parallax::prelude::*;
-use parallax::{AsOf, Latest, Node, Timestamp};
+use parallax::{AsOf, Latest, Node, NodeList, Timestamp, Unloaded};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
 use parallax_case_runner::case::Case;
 use parallax_case_runner::perform;
@@ -87,6 +88,62 @@ fn a_relationship_answering_an_equal_object_in_place_of_the_one_read_is_found() 
         found(&case, rebuilt),
         ["sameObjectAs: the run witnessed [(2, false)]"]
     );
+}
+
+/// The calls on order 1 and its statuses, which follow an order to its statuses
+/// by `statuses` and a status to its item by `item`.
+fn order_and_its_statuses(
+    statuses: impl Fn(&Node<Order>) -> Result<NodeList<OrderStatus>, Unloaded> + 'static,
+    item: impl Fn(&Node<OrderStatus>) -> Result<Option<Node<OrderItem>>, Unloaded> + 'static,
+) -> TypedCalls {
+    let orders = EntityCalls::new(
+        |ids| Order::filter(|o| o.id.is_in(ids)),
+        |_| Err("no step inserts an order".to_owned()),
+        |_, _| Ok(()),
+    );
+    let held = EntityCalls::new(
+        |ids| OrderStatus::filter(|s| s.id.is_in(ids)),
+        |_| Err("no step inserts a status".to_owned()),
+        |_, _| Ok(()),
+    );
+    ApiCalls::typed()
+        .objects(orders.follow("statuses", statuses))
+        .objects(held.follow("orderItem", item))
+}
+
+/// `m-snapshot-read-026` reads order 1 with its statuses and their items, and
+/// `m-snapshot-read-009` reads it alone.
+#[test]
+fn a_relationship_answering_other_than_its_read_loaded_it_is_found() {
+    let first = || Order::filter(|o| o.id.eq(1));
+    let including = move || first().include(|o| o.statuses().order_item());
+    let included = mirrored("m-snapshot-read-026", orders::model().unwrap());
+    let read = Rc::new(Cell::new(None));
+    let kept = Rc::clone(&read);
+    let statuses = move |order: &Node<Order>| {
+        let statuses = order.statuses()?;
+        kept.set(Some(statuses.clone()));
+        Ok(statuses)
+    };
+    let own = order_and_its_statuses(statuses, OrderStatusRelationships::order_item);
+    assert_eq!(found(&included, own.read(including)), Vec::<String>::new());
+
+    let left_out = |status: &Node<OrderStatus>| {
+        status.order()?;
+        status.order_item()
+    };
+    let lost = order_and_its_statuses(OrderRelationships::statuses, left_out);
+    let lost = found(&included, lost.read(including));
+    let witnessed = "path: the run witnessed [(1, false)]".to_owned();
+    assert!(lost.contains(&witnessed), "{lost:?}");
+
+    let alone = mirrored("m-snapshot-read-009", orders::model().unwrap());
+    let statuses = read.take().unwrap();
+    let loaded = order_and_its_statuses(
+        move |_| Ok(statuses.clone()),
+        OrderStatusRelationships::order_item,
+    );
+    assert_eq!(found(&alone, loaded.read(first)), [witnessed]);
 }
 
 /// `m-snapshot-read-022` renames an order and then edits the renamed value,

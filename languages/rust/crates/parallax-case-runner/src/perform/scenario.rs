@@ -18,9 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use parallax::{
-    DomainModel, EntityMetadata, RelationshipMetadata, ScopedDatabase, Timestamp, TxnContext, Value,
-};
+use parallax::{DomainModel, EntityMetadata, ScopedDatabase, Timestamp, TxnContext, Value};
 use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping};
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -46,10 +44,11 @@ enum Command {
         delivery: Delivery,
     },
     Write(Vec<Write>),
-    /// The edit that `derivations` derive, one after another, from the object
-    /// the step `read` found, whose amendment the step awaits.
+    /// The edit that `derivations` derive, one after another, from what the
+    /// step `read` found for `query`, whose amendment the step awaits.
     Amend {
         read: usize,
+        query: JsonValue,
         derivations: Vec<Derivation>,
     },
 }
@@ -168,22 +167,20 @@ impl Group {
 }
 
 /// What a step leaves for the later ones that name it.
-enum Held {
-    /// The objects a read published or an access reached, none in the place of
-    /// each branch that reached no object.
-    Objects(Vec<Option<Rc<dyn Object>>>),
-    Edited(Box<dyn EditedObject>),
+enum Held<'w> {
+    /// What a read published or an access reached.
+    Objects(Reached<'w>),
+    /// An edit, and the one object it was made of.
+    Edited(Box<dyn EditedObject>, Reached<'w>),
     Nothing,
 }
 
-impl Held {
-    /// The objects whose relationships an access of the step navigates: the
-    /// ones it holds, or the one its edit was made of.
-    fn objects(&self) -> Vec<Option<Rc<dyn Object>>> {
+impl<'w> Held<'w> {
+    /// The objects whose relationships an access of the step navigates.
+    fn reached(&self) -> Option<&Reached<'w>> {
         match self {
-            Self::Objects(objects) => objects.clone(),
-            Self::Edited(edited) => vec![Some(edited.source())],
-            Self::Nothing => Vec::new(),
+            Self::Objects(reached) | Self::Edited(_, reached) => Some(reached),
+            Self::Nothing => None,
         }
     }
 }
@@ -195,10 +192,10 @@ struct Walk<'w> {
     steps: &'w [JsonValue],
     units: Vec<Option<Unit>>,
     groups: BTreeMap<Unit, Group>,
-    held: Vec<Held>,
+    held: Vec<Held<'w>>,
     /// What each access stating `sameObjectAs` reached once the step it names
     /// had run, by the access.
-    reached: BTreeMap<usize, Option<Reached<'w>>>,
+    reached: BTreeMap<usize, Reached<'w>>,
     /// How many calls arranged a step's object.
     arranging: usize,
     observed: Observed,
@@ -336,6 +333,17 @@ fn derived(steps: &[JsonValue], at: usize) -> Option<(usize, Vec<usize>)> {
     }
 }
 
+/// The read step what step `at` holds derives from, and the relationships
+/// leading from its roots to those objects.
+fn way(steps: &[JsonValue], at: usize) -> Result<(usize, Vec<&str>), Unassembled> {
+    let (read, derivations) =
+        derived(steps, at).ok_or_else(|| format!("step {at} names no read"))?;
+    let paths = derivations
+        .iter()
+        .map(|step| text(member(&steps[*step], "path")));
+    Ok((read, paths.flat_map(navigations).collect()))
+}
+
 /// The relationships `path` follows, dotted where it follows several.
 fn navigations(path: &str) -> impl Iterator<Item = &str> {
     path.split('.').filter(|navigation| !navigation.is_empty())
@@ -351,20 +359,16 @@ fn assigned(step: &JsonValue) -> Result<Row, Unassembled> {
 }
 
 impl<'w> Walk<'w> {
-    /// Where the objects step `at` holds stand.
-    fn position(&self, at: usize) -> Result<Position<'w>, Unassembled> {
-        let (read, derivations) =
-            derived(self.steps, at).ok_or_else(|| format!("step {at} names no read"))?;
-        let query = member(&self.steps[read], "objectQuery")
-            .ok_or_else(|| format!("step {read} reads nothing"))?;
-        let accesses = derivations
-            .iter()
-            .map(|step| text(member(&self.steps[*step], "path")));
-        Ok(Position {
-            query,
-            target: self.set_up.entity(queried(query)?)?,
-            path: accesses.flat_map(navigations).collect(),
-        })
+    /// The Object Query step `read` states.
+    fn query(&self, read: usize) -> Result<&'w JsonValue, Unassembled> {
+        member(&self.steps[read], "objectQuery").ok_or_else(|| format!("step {read} reads nothing"))
+    }
+
+    /// The objects the step that the `on` of step `at` names holds.
+    fn source(&self, at: usize) -> Result<&Held<'w>, Unassembled> {
+        index(member(&self.steps[at], "on"))
+            .and_then(|on| self.held.get(on))
+            .ok_or_else(|| format!("step {at} names no step before it"))
     }
 
     /// What step `at` answers running `command`, in the group of its unit,
@@ -416,7 +420,7 @@ impl<'w> Walk<'w> {
         at: usize,
         call: Rc<dyn ReadCall>,
         stated: JsonValue,
-    ) -> Result<Held, Failure> {
+    ) -> Result<Held<'w>, Failure> {
         let JsonValue::Mapping(step) = &self.steps[at] else {
             return Err(Failure::Case(format!("step {at} is not a mapping")));
         };
@@ -428,7 +432,8 @@ impl<'w> Walk<'w> {
         };
         let answer = self.asked(at, command).await?;
         let objects = answer.published.unwrap_or_default();
-        let target = self.position(at)?.target.identity().to_string();
+        let reached = Reached::read(self.set_up.model, self.query(at)?, &objects)?;
+        let target = reached.entity.identity().to_string();
         let roots = objects.iter().map(|root| Root::of(root.as_ref()).map(Ok));
         let roots = roots.collect::<Result<Vec<_>, Unassembled>>()?;
         let query = step.get("objectQuery");
@@ -438,10 +443,10 @@ impl<'w> Walk<'w> {
             let graph = self.set_up.graph(&target, roots)?;
             self.observed.graphs.push(entry(at, "graph", graph));
         }
-        Ok(Held::Objects(objects.into_iter().map(Some).collect()))
+        Ok(Held::Objects(reached))
     }
 
-    async fn write(&mut self, at: usize, writes: Vec<Write>) -> Result<Held, Failure> {
+    async fn write(&mut self, at: usize, writes: Vec<Write>) -> Result<Held<'w>, Failure> {
         self.asked(at, Command::Write(writes)).await?;
         Ok(Held::Nothing)
     }
@@ -451,7 +456,7 @@ impl<'w> Walk<'w> {
     /// read it is told no rows of with none, so there an edit may have nothing
     /// to derive from. One declaring a refusal asks its unit to await the
     /// edit's amendment besides.
-    async fn mutate(&mut self, at: usize) -> Result<Held, Failure> {
+    async fn mutate(&mut self, at: usize) -> Result<Held<'w>, Failure> {
         let step = &self.steps[at];
         if member(step, "expectError").is_some() {
             let (read, derivations) = derived(self.steps, at)
@@ -461,58 +466,56 @@ impl<'w> Walk<'w> {
                 .map(|step| Derivation::of(&self.steps[step]));
             let command = Command::Amend {
                 read,
+                query: self.query(read)?.clone(),
                 derivations: derivations.collect::<Result<_, _>>()?,
             };
             self.asked(at, command).await?;
             return Ok(Held::Nothing);
         }
         let mark = self.set_up.ledger.mark();
-        let source = index(member(step, "on")).and_then(|on| self.held.get(on));
-        let source = source.ok_or_else(|| format!("step {at} edits no step before it"))?;
-        if self.set_up.offline() && source.objects().iter().all(Option::is_none) {
+        let source = self.source(at)?;
+        if self.set_up.offline()
+            && let Held::Objects(reached) = source
+            && reached.objects().next().is_none()
+        {
+            let nothing = Held::Objects(reached.clone());
             self.called(at, &[]);
-            return Ok(Held::Nothing);
+            return Ok(nothing);
         }
-        let position = self.position(at)?;
-        let entity = position.entity()?;
-        let (edited, derived) = edit(self.calls.writers(), entity, source, &assigned(step)?)?;
+        let (edited, of, derived) = edit(self.calls.writers(), source, &assigned(step)?)?;
         if member(step, "expectRows").is_some() {
-            let target = entity.identity().to_string();
-            let query = position.path.is_empty().then_some(position.query);
+            let target = of.entity.identity().to_string();
+            let (read, path) = way(self.steps, at)?;
+            let query = path.is_empty().then(|| self.query(read)).transpose()?;
             let rows = self.set_up.rows(&target, query, &[Ok(derived)], true)?;
             self.observed.rows.push(entry(at, "rows", rows));
         }
         self.called(at, &self.set_up.ledger.since(mark));
-        Ok(Held::Edited(edited))
+        Ok(Held::Edited(edited, of))
     }
 
     /// An `access`: the contents its `path` reaches from the objects the step
     /// its `on` names holds, which later steps may edit or navigate on from,
     /// observed where the step states them.
-    fn access(&mut self, at: usize) -> Result<Held, Failure> {
+    fn access(&mut self, at: usize) -> Result<Held<'w>, Failure> {
         let mark = self.set_up.ledger.mark();
         let step = &self.steps[at];
-        let on = index(member(step, "on")).filter(|on| *on < at);
-        let on = on.ok_or_else(|| format!("step {at} accesses no step before it"))?;
-        let path = navigations(text(member(step, "path")));
-        let from = self.position(on)?.entity()?;
-        let reached = navigate(from, self.held[on].objects(), path)?;
+        let from = self.source(at)?.reached();
+        let from = from.ok_or_else(|| format!("step {at} accesses no object"))?;
+        let reached = from.follow(navigations(text(member(step, "path"))))?;
         if let Some(before) = self.reached.remove(&at) {
-            let kept = before
-                .zip(reached.as_ref())
-                .is_some_and(|(before, now)| before.rows().eq(now.rows()));
-            self.observed.witnessed.kept.push((at, kept));
+            let kept = (at, reached.keeps(&before));
+            self.observed.witnessed.kept.push(kept);
         }
-        let loaded = (at, reached.is_some());
+        let loaded = (at, reached.as_included);
         self.observed.witnessed.loaded.push(loaded);
-        if let Some(reached) = &reached
-            && member(step, "expectGraph").is_some()
+        if member(step, "expectGraph").is_some()
+            && let Some(graph) = reached.graph()?
         {
-            let graph = reached.graph()?;
             self.observed.graphs.push(entry(at, "graph", graph));
         }
         self.called(at, &self.set_up.ledger.since(mark));
-        Ok(reached.map_or(Held::Nothing, |reached| Held::Objects(reached.terminals)))
+        Ok(Held::Objects(reached))
     }
 
     /// Hands `amend` the object of the provenance step `at` states, which
@@ -521,7 +524,7 @@ impl<'w> Walk<'w> {
         &mut self,
         at: usize,
         read: Option<(&dyn ReadCall, &JsonValue)>,
-    ) -> Result<Held, Failure> {
+    ) -> Result<Held<'w>, Failure> {
         let step = &self.steps[at];
         let amended = provenance::amend(self.set_up, self.calls.writers(), step, read).await?;
         self.arranging += amended.arranging;
@@ -540,13 +543,13 @@ impl<'w> Walk<'w> {
     fn remember(&mut self, at: usize) -> Result<(), Unassembled> {
         for (access, step) in self.steps.iter().enumerate().skip(at + 1) {
             if index(member(step, "sameObjectAs")) == Some(at) {
-                let from = self.position(at)?;
-                let whole = self.position(access)?.path;
-                let left = whole.strip_prefix(&from.path[..]).ok_or_else(|| {
+                let (_, path) = way(self.steps, at)?;
+                let (_, whole) = way(self.steps, access)?;
+                let left = whole.strip_prefix(&path[..]);
+                let (from, left) = self.held[at].reached().zip(left).ok_or_else(|| {
                     format!("step {at} holds nothing on the way to what step {access} accesses")
                 })?;
-                let objects = self.held[at].objects();
-                let reached = navigate(from.entity()?, objects, left.iter().copied())?;
+                let reached = from.follow(left.iter().copied())?;
                 self.reached.insert(access, reached);
             }
         }
@@ -584,85 +587,198 @@ impl<'w> Walk<'w> {
     }
 }
 
-/// Where the objects a step holds stand: at the relationships `path` follows
-/// from the roots of `query`, a read of `target`.
-struct Position<'w> {
-    query: &'w JsonValue,
-    target: EntityMetadata<'w>,
-    path: Vec<&'w str>,
+/// What following relationships from the roots of one read reaches.
+#[derive(Clone)]
+struct Reached<'w> {
+    /// The entity of the objects.
+    entity: EntityMetadata<'w>,
+    branches: Vec<Branch<'w>>,
+    /// Whether a relationship followed from the roots is to-many.
+    fanned: bool,
+    /// Whether the read had loaded each relationship followed on just the
+    /// objects one of its Include Paths covers it on.
+    as_included: bool,
 }
 
-impl<'w> Position<'w> {
-    /// The entity of the objects.
-    fn entity(&self) -> Result<EntityMetadata<'w>, Unassembled> {
-        self.path.iter().try_fold(self.target, |entity, step| {
-            Ok(relationship(entity, step)?.target())
+/// A way followed from one root.
+#[derive(Clone)]
+struct Branch<'w> {
+    end: End,
+    /// What each Include Path of the read that covers the way follows from here.
+    included: Vec<&'w [JsonValue]>,
+}
+
+/// Where a branch ends.
+#[derive(Clone)]
+enum End {
+    Object(Rc<dyn Object>),
+    /// At a to-one relationship reaching none.
+    Null,
+    /// At a relationship the read did not load.
+    Unloaded,
+}
+
+impl<'w> Reached<'w> {
+    /// The roots `objects` that the read `query` states published.
+    fn read(
+        model: &'w DomainModel,
+        query: &'w JsonValue,
+        objects: &[Rc<dyn Object>],
+    ) -> Result<Self, Unassembled> {
+        let entity = corpus::entity(model, queried(query)?)?;
+        let paths = sequence(member(query, "includes"));
+        let branches = objects.iter().map(|object| {
+            let concrete = Root::of(object.as_ref())?.concrete(entity)?;
+            let included = paths.iter().filter_map(|include| {
+                let segments = sequence(member(include, "segments"));
+                applies(model, include, concrete)
+                    .map(|applies| applies.then_some(segments))
+                    .transpose()
+            });
+            Ok(Branch {
+                end: End::Object(Rc::clone(object)),
+                included: included.collect::<Result<_, _>>()?,
+            })
+        });
+        Ok(Self {
+            entity,
+            branches: branches.collect::<Result<_, Unassembled>>()?,
+            fanned: false,
+            as_included: true,
         })
     }
-}
 
-fn relationship<'m>(
-    entity: EntityMetadata<'m>,
-    name: &str,
-) -> Result<RelationshipMetadata<'m>, Unassembled> {
-    entity
-        .relationship(name)
-        .ok_or_else(|| format!("{} has no relationship {name}", entity.identity()))
-}
-
-/// What `path` reaches from `objects`, each of `entity`, `None` where a read
-/// did not load a relationship along it. A path through any to-many
-/// relationship reaches its non-null terminals, and one of to-one relationships
-/// alone one terminal per object, null where its branch reached none
-/// (`m-case-format` *Relationship contents at a step*).
-fn navigate<'m, 'p>(
-    mut entity: EntityMetadata<'m>,
-    objects: Vec<Option<Rc<dyn Object>>>,
-    path: impl Iterator<Item = &'p str>,
-) -> Result<Option<Reached<'m>>, Unassembled> {
-    let mut terminals = objects;
-    let mut fanned = false;
-    for navigation in path {
-        let relationship = relationship(entity, navigation)?;
-        let many = reaches_many(relationship);
-        fanned |= many;
-        let mut next = Vec::new();
-        for terminal in terminals {
-            match terminal
-                .map(|object| object.related(navigation))
-                .transpose()?
-            {
-                None if many => {}
-                None => next.push(None),
-                Some(None) => return Ok(None),
-                Some(Some(Related::One(reached))) => next.push(reached),
-                Some(Some(Related::Many(reached))) => {
-                    next.extend(reached.into_iter().map(Some));
+    /// What `path` reaches from the objects. A way through any to-many
+    /// relationship reaches its non-null terminals, and one of to-one
+    /// relationships alone one terminal per root, null where its branch reached
+    /// none (`m-case-format` *Relationship contents at a step*).
+    fn follow<'p>(&self, path: impl Iterator<Item = &'p str>) -> Result<Self, Unassembled> {
+        let mut reached = self.clone();
+        for navigation in path {
+            let entity = reached.entity;
+            let relationship = entity
+                .relationship(navigation)
+                .ok_or_else(|| format!("{} has no relationship {navigation}", entity.identity()))?;
+            let mut branches = Vec::new();
+            for branch in reached.branches {
+                let End::Object(object) = &branch.end else {
+                    branches.push(branch);
+                    continue;
+                };
+                let related = object.related(navigation)?;
+                let included = branch.included.iter();
+                let included: Vec<_> = included.filter_map(|path| past(path, navigation)).collect();
+                reached.as_included &= related.is_some() != included.is_empty();
+                let below = |end| Branch {
+                    end,
+                    included: included.clone(),
+                };
+                match related {
+                    None => branches.push(below(End::Unloaded)),
+                    Some(Related::One(one)) => {
+                        branches.push(below(one.map_or(End::Null, End::Object)));
+                    }
+                    Some(Related::Many(many)) => {
+                        branches.extend(many.into_iter().map(End::Object).map(below));
+                    }
                 }
             }
+            reached.branches = branches;
+            reached.fanned |= reaches_many(relationship);
+            reached.entity = relationship.target();
         }
-        terminals = next;
-        entity = relationship.target();
+        if reached.fanned {
+            let branches = &mut reached.branches;
+            branches.retain(|branch| !matches!(branch.end, End::Null));
+        }
+        Ok(reached)
     }
-    if fanned {
-        terminals.retain(Option::is_some);
+
+    fn objects(&self) -> impl Iterator<Item = &Rc<dyn Object>> {
+        self.branches.iter().filter_map(|branch| match &branch.end {
+            End::Object(object) => Some(object),
+            End::Null | End::Unloaded => None,
+        })
     }
-    Ok(Some(Reached { entity, terminals }))
+
+    /// Whether these are the very objects `before` holds, along ways the read
+    /// loaded at least one of.
+    fn keeps(&self, before: &Self) -> bool {
+        let unloaded = |branch: &Branch<'_>| matches!(branch.end, End::Unloaded);
+        (self.branches.is_empty() || !self.branches.iter().all(unloaded))
+            && self.branches.len() == before.branches.len()
+            && self
+                .branches
+                .iter()
+                .zip(&before.branches)
+                .all(|(now, before)| now.end.is(&before.end))
+    }
+
+    /// The contents of the objects, `None` where the read left some of them
+    /// unloaded.
+    fn graph(&self) -> Result<Option<JsonValue>, Unassembled> {
+        let terminals = self.branches.iter().filter_map(|branch| match &branch.end {
+            End::Object(object) => Some(tree(&object.to_wire())),
+            End::Null => Some(Ok(JsonValue::Null)),
+            End::Unloaded => None,
+        });
+        let terminals = terminals.collect::<Result<Vec<_>, _>>()?;
+        Ok((terminals.len() == self.branches.len()).then(|| {
+            let terminals = JsonValue::Sequence(terminals);
+            object([(self.entity.identity().name(), terminals)])
+        }))
+    }
+}
+
+impl End {
+    /// Whether both ends are one, an object by where its row is held.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Object(one), Self::Object(other)) => one.row() == other.row(),
+            (Self::Null, Self::Null) | (Self::Unloaded, Self::Unloaded) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Whether the Include Path `include` starts at a root of `concrete`.
+fn applies(
+    model: &DomainModel,
+    include: &JsonValue,
+    concrete: EntityMetadata<'_>,
+) -> Result<bool, Unassembled> {
+    let Some(guard) = member(include, "appliesTo") else {
+        return Ok(true);
+    };
+    for position in sequence(Some(guard)) {
+        let mut selected = corpus::entity(model, text(Some(position)))?.concretes();
+        if selected.any(|selected| selected.id() == concrete.id()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What `segments` of an Include Path follow past `navigation`, where they
+/// start with it. A narrowed segment loads a view of its own.
+fn past<'s>(segments: &&'s [JsonValue], navigation: &str) -> Option<&'s [JsonValue]> {
+    let (first, rest) = segments.split_first()?;
+    let relationship = text(member(first, "rel")).rsplit('.').next();
+    (relationship == Some(navigation) && member(first, "narrowTo").is_none()).then_some(rest)
 }
 
 /// The edit assigning `assigned` of what `source` holds, its one object, which
-/// the edit leaves as it was, or an earlier edit, and the value it derives, held
-/// to both ([`Writers::hold`]).
-fn edit(
+/// the edit leaves as it was, or an earlier edit, with the object it is of and
+/// the value it derives, held to both ([`Writers::hold`]).
+fn edit<'w>(
     writers: &Writers,
-    entity: EntityMetadata<'_>,
-    source: &Held,
+    source: &Held<'w>,
     assigned: &Row,
-) -> Result<(Box<dyn EditedObject>, Root), Failure> {
-    let (before, edited) = match source {
-        Held::Edited(source) => (source.to_wire()?, source.edit(assigned)?),
-        Held::Objects(objects) => {
-            let objects: Vec<_> = objects.iter().flatten().collect();
+) -> Result<(Box<dyn EditedObject>, Reached<'w>, Root), Failure> {
+    let (before, edited, of) = match source {
+        Held::Edited(source, of) => (source.to_wire()?, source.edit(assigned)?, of),
+        Held::Objects(of) => {
+            let objects: Vec<_> = of.objects().collect();
             let [object] = objects[..] else {
                 let found = objects.len();
                 return Err(Failure::Case(format!(
@@ -676,39 +792,23 @@ fn edit(
                     "an edit changed the object it edits".to_owned(),
                 ));
             }
-            (before, edited)
+            (before, edited, of)
         }
         Held::Nothing => return Err(Failure::Case("an edit is of no object".to_owned())),
     };
     let derived = Root::unpinned(&edited.to_wire()?)?;
-    writers.hold(entity, assigned, Some(&Root::unpinned(&before)?), &derived)?;
-    Ok((edited, derived))
-}
-
-/// The objects an access's path ends at.
-struct Reached<'m> {
-    entity: EntityMetadata<'m>,
-    terminals: Vec<Option<Rc<dyn Object>>>,
-}
-
-impl Reached<'_> {
-    /// Where each terminal's row is held.
-    fn rows(&self) -> impl Iterator<Item = Option<*const ()>> {
-        let terminals = self.terminals.iter();
-        terminals.map(|terminal| terminal.as_ref().map(|object| object.row()))
-    }
-
-    fn graph(&self) -> Result<JsonValue, Unassembled> {
-        let terminals = self.terminals.iter().map(|terminal| match terminal {
-            Some(object) => tree(&object.to_wire()),
-            None => Ok(JsonValue::Null),
-        });
-        let terminals = terminals.collect::<Result<_, _>>()?;
-        Ok(object([(
-            self.entity.identity().name(),
-            JsonValue::Sequence(terminals),
-        )]))
-    }
+    let before = Root::unpinned(&before)?;
+    writers.hold(of.entity, assigned, Some(&before), &derived)?;
+    let edits = |branch: &&Branch<'w>| matches!(branch.end, End::Object(_));
+    let branches = of.branches.iter().filter(edits).map(|branch| Branch {
+        end: End::Object(edited.source()),
+        included: branch.included.clone(),
+    });
+    let of = Reached {
+        branches: branches.collect(),
+        ..*of
+    };
+    Ok((edited, of, derived))
 }
 
 /// Refuses, before any group runs, a case grading a group an optimistic
@@ -1157,8 +1257,13 @@ async fn perform(
                 refused,
             })
         }
-        Command::Amend { read, derivations } => {
-            let refusal = refused_amendment(tx, evidence, entities, *read, derivations).await?;
+        Command::Amend {
+            read,
+            query,
+            derivations,
+        } => {
+            let read = (*read, query);
+            let refusal = refused_amendment(tx, evidence, entities, read, derivations).await?;
             Ok(Answer {
                 published: None,
                 refused: refusal
@@ -1171,29 +1276,32 @@ async fn perform(
 }
 
 /// The code of the refusal `amend` answers for the edit that `derivations`
-/// derive in turn from the object the step `read` found. An edit that derives no
-/// value is a failure, since the refusal a step states is its write's.
+/// derive in turn from what the step `read` found for `query`. An edit that
+/// derives no value is a failure, since the refusal a step states is its
+/// write's.
 async fn refused_amendment(
     tx: &TxnContext,
     evidence: &Evidence,
     writers: &Writers,
-    read: usize,
+    (read, query): (usize, &JsonValue),
     derivations: &[Derivation],
 ) -> Result<Option<&'static str>, Failure> {
-    let (mut entity, object) = evidence.root(read)?;
-    let mut held = Held::Objects(vec![Some(object)]);
+    let roots = Reached::read(evidence.model(), query, evidence.roots(read)?)?;
+    let mut held = Held::Objects(roots);
     for derivation in derivations {
         held = match derivation {
             Derivation::Access(path) => {
-                let reached = navigate(entity, held.objects(), navigations(path))?
-                    .ok_or_else(|| format!("step {read} loaded no {path}"))?;
-                entity = reached.entity;
-                Held::Objects(reached.terminals)
+                let from = held.reached();
+                let from = from.ok_or_else(|| "an amendment follows no object".to_owned())?;
+                Held::Objects(from.follow(navigations(path))?)
             }
-            Derivation::Mutate(assigned) => Held::Edited(edit(writers, entity, &held, assigned)?.0),
+            Derivation::Mutate(assigned) => {
+                let (edited, of, _) = edit(writers, &held, assigned)?;
+                Held::Edited(edited, of)
+            }
         };
     }
-    let Held::Edited(edited) = held else {
+    let Held::Edited(edited, _) = held else {
         return Err(Failure::Case("an amendment edits nothing".to_owned()));
     };
     match edited.amend(tx, None)?.await {

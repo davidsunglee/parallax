@@ -60,19 +60,29 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
     for (emission, (authored, children)) in presented.iter().zip(&stated) {
         let binds = comparable_binds(&emission.binds, *children);
         let expected = comparable_binds(&authored.binds, *children);
-        let omitted = || {
-            let stated = inserted(&authored.sql, &expected)?;
-            let mut written = inserted(&emission.sql, &binds)?;
-            written.retain(|(column, bind)| {
-                **bind != JsonValue::Null || stated.iter().any(|(stated, _)| stated == column)
-            });
-            Some(written == stated)
-        };
-        if binds != expected && omitted() != Some(true) {
-            found.push(format!(
-                "binds: {} bound {binds:?}, stated {expected:?}",
-                emission.pointer
-            ));
+        let pointer = &emission.pointer;
+        match inserted(&authored.sql, &expected).zip(inserted(&emission.sql, &binds)) {
+            Some((stated, written)) => {
+                let agrees = written
+                    .clone()
+                    .filter(|(column, bind)| {
+                        **bind != JsonValue::Null
+                            || stated.clone().any(|(stated, _)| stated == *column)
+                    })
+                    .eq(stated.clone());
+                if !agrees {
+                    let (written, stated): (Vec<_>, Vec<_>) = (written.collect(), stated.collect());
+                    found.push(format!(
+                        "binds: {pointer} bound {written:?}, stated {stated:?}"
+                    ));
+                }
+            }
+            None if binds != expected => {
+                found.push(format!(
+                    "binds: {pointer} bound {binds:?}, stated {expected:?}"
+                ));
+            }
+            None => {}
         }
     }
     grading.found.extend(found);
@@ -80,14 +90,18 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
 }
 
 /// Each column `sql`, an insertion of one row, writes with the one of `binds`
-/// it binds there. An insertion binding null to a column stores the row one
-/// leaving the column out does, and a struct states every member it has, so
-/// which of the two an insertion presents is its text and not its binds.
-fn inserted<'s>(sql: &'s str, binds: &'s [JsonValue]) -> Option<Vec<(&'s str, &'s JsonValue)>> {
+/// it binds there, since the binds alone do not tell two columns apart. An
+/// insertion binding null to a column stores the row one leaving the column out
+/// does, and a struct states every member it has, so which of the two an
+/// insertion presents is its text and not its binds.
+fn inserted<'s>(
+    sql: &'s str,
+    binds: &'s [JsonValue],
+) -> Option<impl Iterator<Item = (&'s str, &'s JsonValue)> + Clone> {
     let (_, columns) = sql.strip_prefix("insert into ")?.split_once('(')?;
     let (columns, _) = columns.split_once(") values ")?;
-    let columns: Vec<_> = columns.split(", ").collect();
-    (columns.len() == binds.len()).then(|| columns.into_iter().zip(binds).collect())
+    let columns = columns.split(", ");
+    (columns.clone().count() == binds.len()).then(|| columns.zip(binds))
 }
 
 /// Each statement the case states, in the order a run presents them, and

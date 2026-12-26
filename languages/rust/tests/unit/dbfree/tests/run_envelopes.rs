@@ -44,15 +44,16 @@ fn root() -> PathBuf {
 /// `m-snapshot-read-019` reads order 3 and inserts an item of it whose golden
 /// leaves the nullable `shipped_on` out.
 #[test]
-fn an_insertion_may_bind_null_only_to_a_column_the_case_leaves_out() {
+fn an_insertion_binds_each_column_as_stated_and_null_to_any_left_out() {
     let case = Case::identified(&root(), "m-snapshot-read-019").unwrap();
     case.resolve_oracle().unwrap();
     let inserting = |columns: &str, binds: &str| {
+        let values = vec!["?"; columns.split(", ").count()].join(", ");
         let envelope = format!(
             "emissions:
   - {{casePointer: /scenario/0/objectQuery, sql: ungraded, binds: [3]}}
   - casePointer: /scenario/1/write
-    sql: insert into px.order_item({columns}) values (?, ?, ?, ?, ?)
+    sql: insert into px.order_item({columns}) values ({values})
     binds: {binds}
 observations:
   databaseCalls: 2
@@ -71,9 +72,12 @@ observations:
             found.join("; ")
         })
     };
+    let stated = "id, order_id, sku, quantity";
+    assert_eq!(inserting(stated, "[31, 3, C-300, 7]"), Ok(()));
     let columns = "id, order_id, sku, quantity, shipped_on";
     assert_eq!(inserting(columns, "[31, 3, C-300, 7, null]"), Ok(()));
     for (columns, binds) in [
+        ("order_id, id, sku, quantity", "[31, 3, C-300, 7]"),
         (columns, "[31, 3, C-300, 7, '2024-01-01']"),
         (columns, "[31, 3, C-300, null, null]"),
         (

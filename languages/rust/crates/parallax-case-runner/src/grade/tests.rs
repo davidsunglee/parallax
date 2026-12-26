@@ -748,32 +748,6 @@ fn a_run_must_witness_each_access_reaching_the_rows_it_did_before() {
 }
 
 #[test]
-fn a_run_must_witness_a_relationship_its_read_left_out_as_unloaded() {
-    let unloaded = case(&authored("m-snapshot-read-019-"));
-    let witnessing = |loaded: Vec<(usize, bool)>| {
-        observing(
-            &unloaded,
-            "databaseCalls: 2
-stepDatabaseCalls:
-  - {at: /scenario/0, databaseCalls: 1}
-  - {at: /scenario/1, databaseCalls: 1}
-  - {at: /scenario/2, databaseCalls: 0}
-stepRows:
-  - at: /scenario/0
-    rows:
-      - {id: 3, name: ada, sku: A-300, qty: 15, price: '30.25', active: false, ordered_on: 2024-03-15}",
-        )
-        .witnessing(Witnessed {
-            loaded,
-            ..Witnessed::default()
-        })
-    };
-    let absent = witnessing(vec![(2, false)]);
-    assert_eq!(found(&unloaded, &absent), Vec::<String>::new());
-    differs_on("path", &unloaded, &witnessing(vec![(2, true)]));
-}
-
-#[test]
 fn a_run_must_witness_a_store_each_write_action_left_unchanged() {
     let accepted = case(&authored("m-unit-work-020-"));
     let witnessing = |unchanged: Vec<(usize, bool)>| {
