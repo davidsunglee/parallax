@@ -56,21 +56,8 @@ impl ApiCalls {
     /// A table of Typed calls holding none yet, for a case
     /// [`mirrored_by`](Case::mirrored_by) the model its structs compose.
     #[must_use]
-    pub fn typed() -> Self {
-        Self {
-            form: Form::Typed,
-            reads: Vec::new(),
-        }
-    }
-
-    /// The table with a read of what `query` authors.
-    #[must_use]
-    pub fn read<T: Entity>(mut self, query: impl Fn() -> TypedQuery<T> + 'static) -> Self {
-        self.reads.push(Box::new(QueryCall {
-            author: move |_: &JsonValue| Ok(query()),
-            pin: |_: &Node<T>| None,
-        }));
-        self
+    pub fn typed() -> TypedCalls {
+        TypedCalls { reads: Vec::new() }
     }
 
     pub(crate) fn form(&self) -> Form {
@@ -86,6 +73,33 @@ impl ApiCalls {
                 self.form,
                 calls.len()
             )),
+        }
+    }
+}
+
+/// A table of Typed calls, apart from [`ApiCalls`] so that what states a Typed
+/// run cannot be given the Wire ones.
+pub struct TypedCalls {
+    reads: Vec<Box<dyn ReadCall>>,
+}
+
+impl TypedCalls {
+    /// The table with a read of what `query` authors.
+    #[must_use]
+    pub fn read<T: Entity>(mut self, query: impl Fn() -> TypedQuery<T> + 'static) -> Self {
+        self.reads.push(Box::new(QueryCall {
+            author: move |_: &JsonValue| Ok(query()),
+            pin: |_: &Node<T>| None,
+        }));
+        self
+    }
+}
+
+impl From<TypedCalls> for ApiCalls {
+    fn from(calls: TypedCalls) -> Self {
+        Self {
+            form: Form::Typed,
+            reads: calls.reads,
         }
     }
 }

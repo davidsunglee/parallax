@@ -125,7 +125,7 @@ impl Case {
         let ledger = Ledger::default();
         let options = Options::of(self).map_err(|failure| failure.to_string())?;
         let clock = ScriptedClock::default();
-        let connector = match placement.prepare(self)? {
+        let connector = match PreparedModel::placed(self, placement.binding)? {
             PreparedModel::Mirror(model) => connector(adapter, model, &ledger, &clock),
             PreparedModel::Described(model) => connector(adapter, model, &ledger, &clock),
         };
@@ -185,7 +185,18 @@ pub(crate) enum PreparedModel {
 impl PreparedModel {
     /// The model of `case`, which reaches no database.
     pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
-        Placement::of(case)?.prepare(case)
+        Self::placed(case, binding_of(case)?)
+    }
+
+    /// The model of `case` placed by `binding`, under the edition its
+    /// descriptor names.
+    fn placed(case: &Case, binding: PostgresBinding) -> Result<Self, Unassembled> {
+        let edition = corpus::stem(case.model_path().unwrap_or_default());
+        match case.mirror() {
+            Some(mirror) => prepare_model(mirror.clone(), binding, &edition).map(Self::Mirror),
+            None => prepare_model(case.model()?.clone(), binding, &edition).map(Self::Described),
+        }
+        .map_err(refused)
     }
 
     /// The canonical document of `query` under the model.
@@ -224,10 +235,7 @@ struct Placement<'c> {
 impl<'c> Placement<'c> {
     fn of(case: &'c Case) -> Result<Self, Unassembled> {
         let model = case.model()?;
-        let binding = corpus::binding(&match case.binding() {
-            Some(binding) => binding.clone(),
-            None => corpus::default_binding(case.root())?,
-        })?;
+        let binding = binding_of(case)?;
         let resolved = parallax_core::resolve(&Binding::from(binding.clone()), model)
             .map_err(|refusal| format!("the case binding does not place the model: {refusal}"))?;
         Ok(Self {
@@ -236,22 +244,16 @@ impl<'c> Placement<'c> {
             resolved,
         })
     }
+}
 
-    /// The model the roots of `case` serve, under the edition its descriptor
-    /// names.
-    fn prepare(&self, case: &Case) -> Result<PreparedModel, Unassembled> {
-        let edition = corpus::stem(case.model_path().unwrap_or_default());
-        let binding = self.binding.clone();
-        match case.mirror() {
-            Some(mirror) => {
-                prepare_model(mirror.clone(), binding, &edition).map(PreparedModel::Mirror)
-            }
-            None => {
-                prepare_model(self.model.clone(), binding, &edition).map(PreparedModel::Described)
-            }
-        }
-        .map_err(refused)
-    }
+/// The binding `case` places its model with: the one it names, else the
+/// corpus-wide default.
+fn binding_of(case: &Case) -> Result<PostgresBinding, Unassembled> {
+    let document = match case.binding() {
+        Some(binding) => binding.clone(),
+        None => corpus::default_binding(case.root())?,
+    };
+    Ok(corpus::binding(&document)?)
 }
 
 /// What a case's store is laid out from: its setup model, that model's

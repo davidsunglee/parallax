@@ -1,6 +1,27 @@
+use std::path::Path;
+
 use parallax_yaml_json::{JsonValue, parse_json};
 
 use super::{Delivery, MilestonePin, milestone_graphs};
+use crate::api_calls::ApiCalls;
+use crate::case::Case;
+use crate::perform::drive;
+
+#[test]
+fn each_encoding_of_a_query_is_read_and_the_stated_querys_read_alone_is_reported() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../..")
+        .canonicalize()
+        .unwrap();
+    let case = Case::identified(&root, "m-predicate-024").unwrap();
+    let (reported, made) = drive(async {
+        let set_up = case.set_up_offline().await?;
+        let observed = set_up.walk(&ApiCalls::wire()).await?;
+        Ok((observed.emissions.len(), set_up.ledger.mark()))
+    })
+    .unwrap();
+    assert_eq!((reported, made), (1, 3));
+}
 
 #[test]
 fn a_page_window_reads_any_count_the_page_api_accepts() {

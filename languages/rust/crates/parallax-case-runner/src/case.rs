@@ -75,19 +75,34 @@ impl Case {
         let unidentified = |reason: String| CaseError {
             message: format!("cannot find case {id}: {reason}"),
         };
-        let titled = format!("{id}-");
         let named = corpus::files(&root.join(CORPUS))
             .map_err(|error| unidentified(error.to_string()))?
             .into_iter()
-            .filter(|path| {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                stem == id || stem.starts_with(&titled)
-            })
+            .filter(|path| identity(path) == Some(id))
             .collect::<Vec<_>>();
         match &named[..] {
             [path] => Self::read(root, path),
             paths => Err(unidentified(format!("{} files name it", paths.len()))),
         }
+    }
+
+    /// Every case of the checkout whose canonical root is `root`, by path.
+    ///
+    /// # Errors
+    ///
+    /// The corpus is unreadable, or holds a case [`read`](Self::read) refuses.
+    pub fn all(root: &Path) -> Result<Vec<Self>, CaseError> {
+        let mut paths = corpus::files(&root.join(CORPUS)).map_err(|error| CaseError {
+            message: format!("cannot read {CORPUS}: {error}"),
+        })?;
+        paths.sort();
+        paths.iter().map(|path| Self::read(root, path)).collect()
+    }
+
+    /// The case's ID, as `m-navigate-003`, where its file is named by one.
+    #[must_use]
+    pub fn id(&self) -> Option<&str> {
+        identity(Path::new(&self.reference))
     }
 
     /// The case, whose database serves `mirror` in place of the model the
@@ -318,6 +333,21 @@ fn names_a_module(tag: &str) -> bool {
                     .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         })
     })
+}
+
+/// The case ID the file at `path` is named by: the `<module>-NNN` before its
+/// slug (`m-case-format`).
+fn identity(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    stem.match_indices('-')
+        .map(|(end, _)| &stem[..end])
+        .find(|prefix| {
+            prefix.rsplit_once('-').is_some_and(|(module, sequence)| {
+                names_a_module(module)
+                    && sequence.len() == 3
+                    && sequence.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
 }
 
 /// Whether `path` has a suffix a case file may have.

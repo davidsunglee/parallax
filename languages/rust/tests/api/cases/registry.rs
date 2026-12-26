@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use libtest_mimic::{Arguments, Failed, Trial};
 use parallax::{BuildError, TypedModel};
-use parallax_case_runner::api_calls::{ApiCalls, Form};
+use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
 use calls::{account, identifiers, orders};
@@ -34,26 +34,35 @@ pub enum RecordedDifference {
 /// What the suite does with a case in one form.
 #[derive(Clone, Copy)]
 pub enum Placement {
-    /// Performed through `calls`, over the structs of `mirror` where they are
-    /// Typed.
-    Exercised {
-        mirror: Option<Mirror>,
-        calls: fn() -> ApiCalls,
+    /// Performed through the Typed `calls`, over the structs of `mirror`.
+    Typed {
+        mirror: Mirror,
+        calls: fn() -> TypedCalls,
     },
-    Unreachable(RecordedDifference),
+    /// Performed through the Wire calls.
+    Wire,
+    /// Left out in the form, for the difference.
+    Unreachable(Form, RecordedDifference),
 }
 
 /// One case in one form.
 #[derive(Clone, Copy)]
 pub struct Pair {
     pub case: &'static str,
-    pub form: Form,
     pub placement: Placement,
 }
 
 impl Pair {
+    pub fn form(&self) -> Form {
+        match self.placement {
+            Placement::Typed { .. } => Form::Typed,
+            Placement::Wire => Form::Wire,
+            Placement::Unreachable(form, _) => form,
+        }
+    }
+
     pub fn name(&self) -> String {
-        format!("{}::{}", self.form, self.case)
+        format!("{}::{}", self.form(), self.case)
     }
 }
 
@@ -64,39 +73,30 @@ pub struct CaseRegistry {
 
 impl CaseRegistry {
     /// Runs `cases` through the Typed `calls` alone.
-    pub fn typed(self, mirror: Mirror, calls: fn() -> ApiCalls, cases: &[&'static str]) -> Self {
-        let mirror = Some(mirror);
-        self.placed(Form::Typed, Placement::Exercised { mirror, calls }, cases)
+    pub fn typed(self, mirror: Mirror, calls: fn() -> TypedCalls, cases: &[&'static str]) -> Self {
+        self.placed(Placement::Typed { mirror, calls }, cases)
     }
 
     /// Runs `cases` through the Typed `calls`, and through the Wire ones.
     pub fn typed_and_wire(
         self,
         mirror: Mirror,
-        calls: fn() -> ApiCalls,
+        calls: fn() -> TypedCalls,
         cases: &[&'static str],
     ) -> Self {
-        let wire = Placement::Exercised {
-            mirror: None,
-            calls: ApiCalls::wire,
-        };
         self.typed(mirror, calls, cases)
-            .placed(Form::Wire, wire, cases)
+            .placed(Placement::Wire, cases)
     }
 
     /// Leaves `cases` out in both forms, for `difference`.
     pub fn unreachable(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
-        let placement = Placement::Unreachable(difference);
-        self.placed(Form::Typed, placement, cases)
-            .placed(Form::Wire, placement, cases)
+        self.placed(Placement::Unreachable(Form::Typed, difference), cases)
+            .placed(Placement::Unreachable(Form::Wire, difference), cases)
     }
 
-    fn placed(mut self, form: Form, placement: Placement, cases: &[&'static str]) -> Self {
-        self.pairs.extend(cases.iter().map(|case| Pair {
-            case,
-            form,
-            placement,
-        }));
+    fn placed(mut self, placement: Placement, cases: &[&'static str]) -> Self {
+        self.pairs
+            .extend(cases.iter().map(|case| Pair { case, placement }));
         self
     }
 
@@ -123,12 +123,19 @@ impl CaseRegistry {
     pub fn trials(&self, check: Check) -> Result<Vec<Trial>, String> {
         Ok(self
             .pairs()?
-            .filter_map(|pair| match pair.placement {
-                Placement::Unreachable(_) => None,
-                Placement::Exercised { mirror, calls } => {
-                    let case = pair.case;
-                    let test = move || check(&registered(case, mirror)?, &calls());
-                    Some(Trial::test(pair.name(), test))
+            .filter_map(|pair| {
+                let case = pair.case;
+                match pair.placement {
+                    Placement::Typed { mirror, calls } => {
+                        Some(Trial::test(pair.name(), move || {
+                            let case = registered(case)?.mirrored_by(mirror()?)?;
+                            check(&case, &calls().into())
+                        }))
+                    }
+                    Placement::Wire => Some(Trial::test(pair.name(), move || {
+                        check(&registered(case)?, &ApiCalls::wire())
+                    })),
+                    Placement::Unreachable(..) => None,
                 }
             })
             .collect())
@@ -138,16 +145,11 @@ impl CaseRegistry {
 /// What a harness asks of a case and the calls that perform it.
 pub type Check = fn(&Case, &ApiCalls) -> Result<(), Failed>;
 
-/// The case `id`, serving the structs of `mirror` where it has one.
-fn registered(id: &str, mirror: Option<Mirror>) -> Result<Case, Failed> {
+fn registered(id: &str) -> Result<Case, Failed> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../..")
         .canonicalize()?;
-    let case = Case::identified(&root, id)?;
-    Ok(match mirror {
-        Some(mirror) => case.mirrored_by(mirror()?)?,
-        None => case,
-    })
+    Ok(Case::identified(&root, id)?)
 }
 
 /// Runs the tests of the suite's registry that the command line selects.

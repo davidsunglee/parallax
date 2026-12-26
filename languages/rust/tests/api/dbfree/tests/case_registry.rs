@@ -4,18 +4,19 @@
 #[path = "../../cases/registry.rs"]
 mod registry;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use libtest_mimic::{Arguments, Conclusion, Failed};
 use parallax::prelude::*;
 use parallax::{BuildError, Numeric};
-use parallax_case_runner::api_calls::{ApiCalls, Form};
+use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
 use registry::models::account::{self, Account};
 use registry::models::orders::{self, Order};
-use registry::{CaseRegistry, Placement, RecordedDifference, case_registry};
+use registry::{CaseRegistry, Pair, Placement, RecordedDifference, case_registry};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -26,36 +27,47 @@ fn root() -> PathBuf {
 
 #[test]
 fn every_read_only_the_suite_can_run_runs_once_in_each_form() {
-    let root = root();
     let registry = case_registry();
     let pairs: Vec<_> = registry.pairs().unwrap().collect();
-    let mut reads = 0;
-    for entry in fs::read_dir(root.join("core/compatibility/cases")).unwrap() {
-        let path = entry.unwrap().path();
-        let case = Case::read(&root, &path).unwrap();
-        if case.shape != "read" || !case.on_api_lane() {
-            continue;
-        }
-        reads += 1;
-        let stem = path.file_stem().unwrap().to_string_lossy();
+    let cases = Case::all(&root()).unwrap();
+    let reads: Vec<_> = cases
+        .iter()
+        .filter(|case| case.shape == "read" && case.on_api_lane())
+        .collect();
+    assert!(!reads.is_empty(), "the corpus states a read on the lane");
+    for case in reads {
         let run = |form| {
             let exercised = pairs.iter().filter(|pair| {
-                pair.form == form
-                    && matches!(pair.placement, Placement::Exercised { .. })
-                    && stem.starts_with(&format!("{}-", pair.case))
+                pair.form() == form
+                    && !matches!(pair.placement, Placement::Unreachable(..))
+                    && Some(pair.case) == case.id()
             });
             exercised.count()
         };
-        assert_eq!((run(Form::Typed), run(Form::Wire)), (1, 1), "{stem}");
+        let runs = (run(Form::Typed), run(Form::Wire));
+        assert_eq!(runs, (1, 1), "{}", case.reference);
     }
-    assert!(reads > 0, "the corpus states a read on the lane");
 }
 
-fn account_two() -> ApiCalls {
+#[test]
+fn every_registered_case_is_named_by_the_id_of_one_the_corpus_holds() {
+    let cases = Case::all(&root()).unwrap();
+    let ids: BTreeSet<_> = cases.iter().filter_map(Case::id).collect();
+    let registry = case_registry();
+    let unknown: Vec<_> = registry
+        .pairs()
+        .unwrap()
+        .filter(|pair| !ids.contains(pair.case))
+        .map(Pair::name)
+        .collect();
+    assert_eq!(unknown, Vec::<String>::new());
+}
+
+fn account_two() -> TypedCalls {
     ApiCalls::typed().read(|| Account::filter(|a| a.id.eq(2)))
 }
 
-fn first_order() -> ApiCalls {
+fn first_order() -> TypedCalls {
     ApiCalls::typed().read(|| Order::filter(|o| o.id.eq(1)).include(|o| o.items().order()))
 }
 
@@ -162,11 +174,19 @@ fn a_pair_that_fails_says_why_and_fails_alone() {
         .typed(account::model, by_owner, &["m-concurrency-046"])
         .typed(account::model, account_two, &["m-concurrency-049"])
         .typed(orders::model, first_order, &["m-snapshot-read-999"])
-        .typed(orders::model, first_order, &["m-snapshot-read"])
+        .typed(
+            orders::model,
+            first_order,
+            &[
+                "m-snapshot-read",
+                "m-snapshot-read-011-back-reference",
+                "m-snapshot-read-011-back-reference-cycle",
+            ],
+        )
         .typed(wider_balance::model, account_two, &["m-concurrency-045"])
         .typed(orders::model, first_order, &["m-snapshot-read-011"]);
     let (conclusion, written) = harness(&registry, "failures", &["--test-threads", "1"]);
-    assert_eq!((conclusion.num_passed, conclusion.num_failed), (2, 4));
+    assert_eq!((conclusion.num_passed, conclusion.num_failed), (2, 6));
     let outcome = |name: &str| {
         let started = format!("test {name} ");
         let line = written.lines().find(|line| line.starts_with(&started));
@@ -175,7 +195,15 @@ fn a_pair_that_fails_says_why_and_fails_alone() {
     for (name, reason) in [
         ("typed::m-concurrency-046", "the typed query is"),
         ("typed::m-snapshot-read-999", "0 files name it"),
-        ("typed::m-snapshot-read", "files name it"),
+        ("typed::m-snapshot-read", "0 files name it"),
+        (
+            "typed::m-snapshot-read-011-back-reference",
+            "0 files name it",
+        ),
+        (
+            "typed::m-snapshot-read-011-back-reference-cycle",
+            "0 files name it",
+        ),
         (
             "typed::m-concurrency-045",
             "the structs do not mirror models/account.yaml",

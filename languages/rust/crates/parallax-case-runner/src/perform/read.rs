@@ -73,18 +73,18 @@ impl SetUpCase<'_> {
     fn published(
         &self,
         target: &str,
-        roots: &[Result<Root, InvalidRoot>],
+        roots: Vec<Result<Root, InvalidRoot>>,
         delivery: Delivery,
     ) -> Result<Vec<(&'static str, JsonValue)>, Unassembled> {
         let then = self.case.then();
-        let issues = stored_data_issues(self.model, roots);
+        let issues = stored_data_issues(self.model, &roots);
         let result = if then.get("graphs").is_some() {
             ("graphs", self.graphs(target, roots, delivery)?)
         } else if then.get("graph").is_some() {
             ("graph", self.graph(target, roots)?)
         } else {
             let query = self.case.when().get("objectQuery");
-            ("rows", self.rows(target, query, roots, false)?)
+            ("rows", self.rows(target, query, &roots, false)?)
         };
         Ok(std::iter::once(result)
             .chain(
@@ -100,17 +100,17 @@ impl SetUpCase<'_> {
     fn graphs(
         &self,
         target: &str,
-        roots: &[Result<Root, InvalidRoot>],
+        roots: Vec<Result<Root, InvalidRoot>>,
         delivery: Delivery,
     ) -> Result<JsonValue, Unassembled> {
         let pinned = roots
-            .iter()
+            .into_iter()
             .map(|root| match root {
                 Ok(root) => {
                     let pin = root.pin.and_then(MilestonePin::of).ok_or_else(|| {
                         "a milestone-set root stands at no milestone pin".to_owned()
                     })?;
-                    Ok((pin, root.wire.clone()))
+                    Ok((pin, root.wire))
                 }
                 Err(invalid) => {
                     let pin = invalid
@@ -146,14 +146,11 @@ impl SetUpCase<'_> {
     pub(crate) fn graph(
         &self,
         target: &str,
-        roots: &[Result<Root, InvalidRoot>],
+        roots: Vec<Result<Root, InvalidRoot>>,
     ) -> Result<JsonValue, Unassembled> {
         let roots = roots
-            .iter()
-            .map(|root| match root {
-                Ok(root) => root.wire.clone(),
-                Err(_) => JsonValue::Null,
-            })
+            .into_iter()
+            .map(|root| root.map_or(JsonValue::Null, |root| root.wire))
             .collect();
         let name = self.entity(target)?.identity().name().to_owned();
         Ok(object(vec![(name, JsonValue::Sequence(roots))]))
@@ -340,7 +337,7 @@ async fn read_once(
         }
     };
     let published = set_up
-        .published(queried(stated)?, &delivered.roots, delivery)?
+        .published(queried(stated)?, delivered.roots, delivery)?
         .into_iter()
         .chain(
             delivered

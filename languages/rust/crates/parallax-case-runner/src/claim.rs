@@ -10,8 +10,7 @@ use std::path::Path;
 
 use parallax_yaml_json::{JsonValue, Mapping};
 
-use crate::case::{CORPUS, Case, CaseError};
-use crate::corpus;
+use crate::case::{Case, CaseError};
 
 /// The binding page whose manifest narrows the claim, beneath the root.
 const BINDING_PAGE: &str = "languages/rust/spec/rust.md";
@@ -175,22 +174,13 @@ impl Claim {
 /// unreadable.
 pub fn claimed_cases(root: &Path) -> Result<Vec<Case>, ClaimError> {
     let claim = Claim::load(root)?;
-    let unreadable =
-        |path: &Path, error: &io::Error| ClaimError::unreadable(&path.display().to_string(), error);
     let root = root
         .canonicalize()
-        .map_err(|error| unreadable(root, &error))?;
-    let directory = root.join(CORPUS);
-    let mut paths = corpus::files(&directory).map_err(|error| unreadable(&directory, &error))?;
-    paths.sort();
-    let mut cases = Vec::new();
-    for path in paths {
-        let case = Case::read(&root, &path)?;
-        if claim.excludes(&case).is_none() {
-            cases.push(case);
-        }
-    }
-    Ok(cases)
+        .map_err(|error| ClaimError::unreadable(&root.display().to_string(), &error))?;
+    Ok(Case::all(&root)?
+        .into_iter()
+        .filter(|case| claim.excludes(case).is_none())
+        .collect())
 }
 
 /// The capabilities of the one claim in `slices` that includes `slice`.

@@ -45,12 +45,12 @@ async fn presented(case: &Case, calls: &ApiCalls) -> Result<usize, String> {
 async fn a_read_whose_call_is_missing_or_repeated_is_refused() {
     let case = mirrored();
     let read = || ApiCalls::typed().read(stated);
-    assert_eq!(presented(&case, &read()).await, Ok(1));
+    assert_eq!(presented(&case, &read().into()).await, Ok(1));
     for (calls, held) in [
         (ApiCalls::typed(), "the typed calls hold 0 reads"),
         (read().read(stated), "the typed calls hold 2 reads"),
-        (ApiCalls::wire().read(stated), "the wire calls hold 2 reads"),
     ] {
+        let calls = calls.into();
         let unperformed = presented(&case, &calls).await.unwrap_err();
         let unchecked = case.check_query(&calls).unwrap_err().to_string();
         for refusal in [unperformed, unchecked] {
@@ -64,7 +64,8 @@ fn a_query_that_reads_the_same_graph_is_still_not_the_one_stated() {
     let case = mirrored();
     let checked = |query: fn() -> TypedQuery<Order>| {
         let calls = ApiCalls::typed().read(query);
-        case.check_query(&calls).map_err(|drift| drift.to_string())
+        case.check_query(&calls.into())
+            .map_err(|drift| drift.to_string())
     };
     assert_eq!(checked(stated), Ok(()));
     assert_eq!(checked(|| stated().include(OrderFields::items)), Ok(()));
@@ -82,7 +83,7 @@ fn a_query_that_reads_the_same_graph_is_still_not_the_one_stated() {
 async fn typed_calls_reach_only_a_case_that_serves_their_structs() {
     let refusal = presented(
         &case("m-snapshot-read-011"),
-        &ApiCalls::typed().read(stated),
+        &ApiCalls::typed().read(stated).into(),
     )
     .await;
     let refusal = refusal.unwrap_err();
@@ -99,7 +100,7 @@ async fn a_shape_with_no_typed_walker_is_refused_typed_calls() {
         "m-concurrency-034",
     ] {
         let case = case(id);
-        let refusal = presented(&case, &ApiCalls::typed().read(stated)).await;
+        let refusal = presented(&case, &ApiCalls::typed().read(stated).into()).await;
         assert_eq!(
             refusal,
             Err(format!(
@@ -112,14 +113,13 @@ async fn a_shape_with_no_typed_walker_is_refused_typed_calls() {
 }
 
 #[tokio::test]
-async fn an_encoding_of_a_query_is_read_only_through_wire_calls() {
-    let encoded = || case("m-predicate-024");
+async fn a_query_with_another_encoding_is_refused_typed_calls() {
+    let encoded = case("m-predicate-024");
     let typed = ApiCalls::typed()
         .read(|| Order::filter(|o| (o.qty.ge(25).or(o.qty.le(5))).and(o.active.eq(true))));
-    let mirrored = encoded().mirrored_by(orders::model().unwrap()).unwrap();
+    let mirrored = encoded.mirrored_by(orders::model().unwrap()).unwrap();
     assert_eq!(
-        presented(&mirrored, &typed).await,
+        presented(&mirrored, &typed.into()).await,
         Err("a Typed read has no other encoding of its query".to_owned())
     );
-    assert_eq!(presented(&encoded(), &ApiCalls::wire()).await, Ok(1));
 }

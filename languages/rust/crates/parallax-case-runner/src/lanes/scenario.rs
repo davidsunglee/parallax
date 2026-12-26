@@ -718,8 +718,9 @@ fn observed(
                 .iter()
                 .map(|node| Root::of(node, node.temporal_pin()).map(Ok))
                 .collect::<Result<Vec<_>, _>>()?;
-            let graph = graphed.then(|| set_up.graph(target, &roots)).transpose()?;
-            Ok((Some(set_up.rows(target, Some(query), &roots, true)?), graph))
+            let rows = set_up.rows(target, Some(query), &roots, true)?;
+            let graph = graphed.then(|| set_up.graph(target, roots)).transpose()?;
+            Ok((Some(rows), graph))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
     }
