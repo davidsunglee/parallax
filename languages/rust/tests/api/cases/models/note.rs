@@ -1,19 +1,19 @@
 use parallax::BuildError;
 use parallax::prelude::*;
 
-#[derive(ValueObject, Debug)]
+#[derive(ValueObject, Clone, Debug)]
 pub struct Tag {
     pub label: String,
     pub weight: Option<i64>,
 }
 
-#[derive(ValueObject, Debug)]
+#[derive(ValueObject, Clone, Debug)]
 pub struct Mark {
     pub kind: String,
     pub weight: Option<i64>,
 }
 
-#[derive(Entity, Debug)]
+#[derive(Entity, Clone, Debug)]
 #[parallax(namespace = "parallax.compatibility", table = "note")]
 pub struct Note {
     #[parallax(primary_key)]

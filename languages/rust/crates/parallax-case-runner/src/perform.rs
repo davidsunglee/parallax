@@ -2,6 +2,7 @@
 //! the shipped API, or replayed on raw sessions of the shipped port.
 
 pub(crate) mod conflict;
+mod edit;
 pub(crate) mod provenance;
 pub(crate) mod read;
 mod rejected;
@@ -91,7 +92,10 @@ impl SetUpCase<'_> {
         let observations = match self.case.shape.as_str() {
             shape
                 if calls.form() == Form::Typed
-                    && !matches!(shape, "read" | "writeSequence" | "scenario" | "rejected") =>
+                    && !matches!(
+                        shape,
+                        "read" | "writeSequence" | "scenario" | "rejected" | "edit"
+                    ) =>
             {
                 return Err(Failure::Case(format!(
                     "Rust performs no {shape} case through Typed calls"
@@ -104,6 +108,7 @@ impl SetUpCase<'_> {
             "scenario" => scenario::run(self, calls).await?,
             "conflict" => conflict::run(self, calls).await?,
             "rejected" => rejected::run(self, calls).await?,
+            "edit" => edit::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
         }
         .through(calls.form());
@@ -194,10 +199,14 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
 }
 
 /// The Object Query each reading step of `case` states, by its index: a read
-/// case's one read as step 0, a scenario's finds, and the read arranging the
-/// object a keyed write action is handed.
+/// case's one read as step 0, as the read of the object an edit case edits is, a
+/// scenario's finds, and the read arranging the object a keyed write action is
+/// handed.
 pub(crate) fn stated_reads(case: &Case) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
     let when = case.when();
+    if case.shape == "edit" {
+        return Ok(BTreeMap::from([(0, edit::source(case)?.clone())]));
+    }
     if case.shape != "scenario" {
         return Ok(when
             .get("objectQuery")

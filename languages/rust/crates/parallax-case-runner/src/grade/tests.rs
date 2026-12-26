@@ -196,7 +196,7 @@ fn an_observation_missing_or_unstated_disagrees() {
 #[test]
 fn a_shape_rust_does_not_perform_never_agrees() {
     let nothing = Observations::new(Vec::new(), []);
-    for shape in ["boundary", "edit", "concurrencySuccess", "novel"] {
+    for shape in ["boundary", "concurrencySuccess", "novel"] {
         differs_on("shape", &case(&format!("shape: {shape}")), &nothing);
     }
 }
@@ -1197,4 +1197,61 @@ fn a_classified_milestone_agrees_only_as_null_at_its_own_pin() {
     ] {
         assert!(!agrees(&observed), "{what}");
     }
+}
+
+/// What a run of `m-edit-006`, an edit assigning nothing, observes: the weight
+/// one mark lacks is null in the value's own members and left out of its Wire
+/// value.
+const EDITED: &str = "
+result.members: {id: 1, title: alpha, body: first, tag: {label: a, weight: 3}, marks: [{kind: pin, weight: 2}, {kind: flag, weight: null}]}
+result.wire: {id: 1, title: alpha, body: first, tag: {label: a, weight: 3}, marks: [{kind: pin, weight: 2}, {kind: flag}]}
+result.distinct: true
+source.unchanged: true
+databaseCalls: 1";
+
+#[test]
+fn an_edit_is_held_to_both_forms_of_its_value_and_to_its_source() {
+    const OWN: &str = "[{kind: pin, weight: 2}, {kind: flag, weight: null}]";
+    const WIRE: &str = "[{kind: pin, weight: 2}, {kind: flag}]";
+    let edit = case(&authored("m-edit-006-"));
+    assert_eq!(
+        found(&edit, &observing(&edit, EDITED)),
+        Vec::<String>::new()
+    );
+    for (key, stated, changed) in [
+        ("result.members", OWN, WIRE),
+        (
+            "result.members",
+            OWN,
+            "[{kind: flag, weight: null}, {kind: pin, weight: 2}]",
+        ),
+        ("result.members", OWN, "[{kind: pin, weight: 2}]"),
+        ("result.wire", WIRE, OWN),
+        (
+            "result.wire",
+            WIRE,
+            "[{kind: flag}, {kind: pin, weight: 2}]",
+        ),
+        ("result.distinct", "distinct: true", "distinct: false"),
+        ("source.unchanged", "unchanged: true", "unchanged: false"),
+        ("databaseCalls", "databaseCalls: 1", "databaseCalls: 2"),
+    ] {
+        differs_on(
+            key,
+            &edit,
+            &observing(&edit, &once(EDITED, stated, changed)),
+        );
+    }
+}
+
+#[test]
+fn a_carried_role_not_recorded_as_inapplicable_is_owed() {
+    let text = authored("m-edit-006-");
+    let owing = once(
+        &text,
+        "    derivedCache:",
+        "    provenance: kept\n    derivedCache:",
+    );
+    let owing = case(&owing);
+    differs_on("carry.provenance", &owing, &observing(&owing, EDITED));
 }

@@ -1,5 +1,6 @@
 use parallax::prelude::*;
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
+use serde_json::{Value as Json, json};
 
 use super::super::models::note::{Mark, Note, Tag};
 
@@ -21,6 +22,21 @@ fn marks(row: &Row) -> Result<Vec<Mark>, String> {
         })
     });
     marks.collect()
+}
+
+/// Every field of `note`, one with no value as null.
+pub fn members(note: &Note) -> Json {
+    let tag = note.tag.as_ref();
+    let marks = note.marks.iter();
+    json!({
+        "id": note.id,
+        "title": note.title,
+        "body": note.body,
+        "tag": tag.map(|tag| json!({ "label": tag.label, "weight": tag.weight })),
+        "marks": marks
+            .map(|mark| json!({ "kind": mark.kind, "weight": mark.weight }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 pub fn first_note() -> TypedCalls {
@@ -49,5 +65,5 @@ pub fn first_note() -> TypedCalls {
     );
     ApiCalls::typed()
         .read(|| Note::filter(|n| n.id.eq(1)))
-        .objects(notes)
+        .objects(notes.members(members))
 }

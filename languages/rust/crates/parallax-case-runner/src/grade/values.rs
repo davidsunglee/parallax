@@ -29,6 +29,20 @@ pub fn canonical(value: &JsonValue) -> JsonValue {
     }
 }
 
+/// `value` less each null member of a value object, which a Wire value omits.
+pub(crate) fn present(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Mapping(members) => object(
+            members
+                .iter()
+                .filter(|(_, member)| !matches!(member, JsonValue::Null))
+                .map(|(name, member)| (name, present(member))),
+        ),
+        JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(present).collect()),
+        scalar => scalar.clone(),
+    }
+}
+
 /// The integer `float` is, where it is one other than negative zero: its
 /// spelling, the shortest of its binary64 or the number written where that
 /// binary64 could misread it, read exactly as a decimal is an integer.

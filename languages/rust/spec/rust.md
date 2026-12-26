@@ -9,7 +9,8 @@ slice, including unclaimed features. For available signatures see the
 {
   "slice": "slice-snapshot-1",
   "differences": {
-    "inserts-take-constructed-values": "rust.md#compile-time-refusals"
+    "inserts-take-constructed-values": "rust.md#compile-time-refusals",
+    "struct-update-edits-plain-values": "execution.md#edit"
   },
   "unclaimed": [
     "m-api-conformance", "m-case-format", "m-conformance-adapter",
@@ -136,6 +137,12 @@ order.
 - An [edit](execution.md#edit) accepts any assignment and judges them when its
   value is first read or its write is awaited, so an edit only written copies
   no row. Python's `edit` raises where it is called.
+- A struct holds its declared public fields alone, each of a
+  [type Parallax supports](#compile-time-refusals), and a Wire row its
+  entity's declared members alone. Nothing declares a derived cache and
+  nothing intercepts an assignment. The `auxiliary`, `derivedCache` and
+  `hooks` [witness roles](../../../core/spec/m-edit.md#language-neutral-witness-roles)
+  are therefore inapplicable.
 - Rust exposes no [Sharing Scope](../../../core/spec/m-snapshot-read.md#node-sharing)
   option or comparable node identity. [JSON](declarations.md#json) requires
   explicit projection with `to_wire()`.

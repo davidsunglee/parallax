@@ -26,12 +26,22 @@ fn root() -> PathBuf {
 }
 
 #[test]
-fn every_read_and_scenario_only_the_suite_can_run_is_answered_once_in_each_form() {
+fn every_read_scenario_and_edit_only_the_suite_can_run_is_answered_once_in_each_form() {
     let registry = case_registry();
     let pairs: Vec<_> = registry.pairs().unwrap().collect();
     let cases = Case::all(&root()).unwrap();
-    let unreachable = ["m-unit-work-018", "m-unit-work-019"];
-    for shape in ["read", "scenario"] {
+    let unreachable = [
+        "m-edit-001",
+        "m-edit-002",
+        "m-edit-003",
+        "m-edit-004",
+        "m-edit-007",
+        "m-edit-008",
+        "m-edit-012",
+        "m-unit-work-018",
+        "m-unit-work-019",
+    ];
+    for shape in ["read", "scenario", "edit"] {
         let cases = cases
             .iter()
             .filter(|case| case.shape == shape && case.on_api_lane());

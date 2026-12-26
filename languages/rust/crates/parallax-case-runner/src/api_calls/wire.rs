@@ -4,18 +4,22 @@ use std::rc::Rc;
 
 use parallax::Readable as _;
 use parallax::{
-    AsOf, Edit, Inserted, Latest, Node, Replacement, StatedTarget, TemporalDimension, Timestamp,
-    TxnContext, Value, Wire, WireDraft, WireQuery,
+    AsOf, Edit, EntityMetadata, EntityRow, FieldPosition, Inserted, Latest, Node, Replacement,
+    StatedTarget, TemporalDimension, Timestamp, TxnContext, Value, Wire, WireDraft, WireQuery,
 };
+use parallax_core::{Document, DocumentShape, FieldForm, FieldShape, FieldValue, RowValue};
+use parallax_yaml_json::JsonValue;
 
 use super::Form;
 use super::authored::Asked;
 use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
 use super::row::Row;
 use crate::corpus::Unassembled;
+use crate::json::object;
 use crate::perform::Failure;
 use crate::perform::write_sequence::{Condition, Mutation, Write};
 use crate::set_up::PreparedModel;
+use crate::wire;
 
 /// The writer of every entity, by the names a document states.
 pub(super) struct WireWriter;
@@ -37,6 +41,29 @@ fn query(keyed: &Keyed) -> WireQuery {
             (TemporalDimension::ValidTime, None) => rows.valid_time(Latest),
             (TemporalDimension::TransactionTime, _) => rows.tx_time(Latest),
         })
+}
+
+/// What `value`, which a field of `shape` holds, is as a member, a value object's
+/// own members with no value as null besides.
+fn held_by(shape: &FieldShape, value: &FieldValue) -> JsonValue {
+    let members = |shape: &DocumentShape, document: &Document| {
+        let fields = shape.fields().iter().zip(document.fields());
+        object(fields.map(|(shape, value)| (shape.name(), held_by(shape, value))))
+    };
+    match (shape.form(), value) {
+        (_, FieldValue::Scalar(value)) => wire::literal(value),
+        (_, FieldValue::Scalars(values)) => {
+            JsonValue::Sequence(values.iter().map(wire::literal).collect())
+        }
+        (FieldForm::Document(shape), FieldValue::Document(Some(document))) => {
+            members(shape, document)
+        }
+        (FieldForm::Documents(shape), FieldValue::Documents(documents)) => {
+            let documents = documents.iter().map(|document| members(shape, document));
+            JsonValue::Sequence(documents.collect())
+        }
+        _ => JsonValue::Null,
+    }
 }
 
 /// `$request` over the Valid-Time window a write states: the start only a
@@ -64,6 +91,26 @@ impl Writer<Wire> for WireWriter {
         let mut draft = WireDraft::default();
         draft.set_all(assigned.inputs()?);
         Ok(draft)
+    }
+
+    fn members(
+        &self,
+        entity: EntityMetadata<'_>,
+        row: &EntityRow,
+    ) -> Result<JsonValue, Unassembled> {
+        let mapping = entity
+            .mapping()
+            .ok_or_else(|| format!("{} holds no rows", entity.identity()))?;
+        let fields = (0..entity.field_count()).map(FieldPosition::new);
+        Ok(object(fields.map(|field| {
+            let shape = mapping.shape(field);
+            let member = match row.row_value(entity, field) {
+                Some(RowValue::Field(value)) => held_by(shape, value),
+                Some(RowValue::TemporalBound(bound)) => wire::bound(bound),
+                None => JsonValue::Null,
+            };
+            (shape.name(), member)
+        })))
     }
 
     fn related(

@@ -10,6 +10,8 @@ use parallax::{
     Replacement, Timestamp, TxnContext, TypedQuery, Unloaded,
 };
 use parallax_core::{AuthoredPayload, FieldValue};
+use parallax_yaml_json::{JsonValue, to_value};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::Form;
@@ -57,6 +59,7 @@ impl<T: Entity<FrameworkOwned: Profile>> Reached for NodeList<T> {
 type Select<T> = dyn Fn(Vec<<T as Entity>::Key>) -> TypedQuery<T, Selection<T>>;
 type Construct<T> = dyn Fn(&Row) -> Result<T, Unassembled>;
 type Assign<T> = dyn Fn(&mut <T as Entity>::Draft, &Row) -> Result<(), Unassembled>;
+type Read<T> = dyn Fn(&T) -> Result<JsonValue, Unassembled>;
 type Follow<T> = dyn Fn(&Node<T>, &Rc<Writers>) -> Option<Related>;
 
 /// The calls a Typed run makes on the objects of `T`, shared by every case
@@ -65,6 +68,7 @@ pub struct EntityCalls<T: ConcreteEntity> {
     keyed: Box<Select<T>>,
     construct: Box<Construct<T>>,
     assign: Box<Assign<T>>,
+    members: Option<Box<Read<T>>>,
     follows: Vec<(&'static str, Box<Follow<T>>)>,
 }
 
@@ -82,7 +86,19 @@ impl<T: ConcreteEntity> EntityCalls<T> {
             keyed: Box::new(keyed),
             construct: Box::new(construct),
             assign: Box::new(assign),
+            members: None,
             follows: Vec::new(),
+        }
+    }
+
+    /// These calls, reading a struct by `read`, which answers every field it
+    /// declares under its canonical name, one with no value as null.
+    #[must_use]
+    pub fn members<V: Serialize>(self, read: impl Fn(&T) -> V + 'static) -> Self {
+        let read = move |object: &T| to_value(&read(object)).map_err(|error| error.to_string());
+        Self {
+            members: Some(Box::new(read)),
+            ..self
         }
     }
 
@@ -130,6 +146,11 @@ where
         let mut draft = T::Draft::default();
         (self.assign)(&mut draft, assigned)?;
         Ok(draft)
+    }
+
+    fn members(&self, _: EntityMetadata<'_>, row: &T) -> Result<JsonValue, Unassembled> {
+        let read = self.members.as_ref();
+        read.ok_or_else(|| format!("the typed calls read no member of {}", T::IDENTITY))?(row)
     }
 
     fn related(

@@ -353,12 +353,13 @@ fn navigations(path: &str) -> impl Iterator<Item = &str> {
     path.split('.').filter(|navigation| !navigation.is_empty())
 }
 
-/// What the `mutate` `step` assigns, nothing where it states no `set`.
-fn assigned(step: &JsonValue) -> Result<Row, Unassembled> {
-    match member(step, "set") {
+/// What `edit`, a `mutate` step or an edit case's one edit, assigns: nothing
+/// where it states no `set`.
+pub(super) fn assigned(edit: &JsonValue) -> Result<Row, Unassembled> {
+    match member(edit, "set") {
         None => Ok(Row::default()),
         Some(JsonValue::Mapping(set)) => Ok(Row::new(set.clone())),
-        Some(_) => Err("a mutate's set is not a mapping".to_owned()),
+        Some(_) => Err("an edit's set is not a mapping".to_owned()),
     }
 }
 
@@ -786,8 +787,13 @@ fn edit<'w>(
     source: &Held<'w>,
     assigned: &Row,
 ) -> Result<(Box<dyn EditedObject>, Reached<'w>, Root), Failure> {
-    let (before, edited, of) = match source {
-        Held::Edited(source, of) => (source.to_wire()?, source.edit(assigned)?, of),
+    let (before, edited, derived, of) = match source {
+        Held::Edited(source, of) => {
+            let before = source.to_wire()?;
+            let edited = source.edit(assigned)?;
+            let derived = edited.to_wire()?;
+            (before, edited, derived, of)
+        }
         Held::Objects(of) => {
             let objects: Vec<_> = of.objects().collect();
             let [object] = objects[..] else {
@@ -798,16 +804,17 @@ fn edit<'w>(
             };
             let before = object.to_wire();
             let edited = object.edit(assigned)?;
+            let derived = edited.to_wire()?;
             if object.to_wire() != before {
                 return Err(Failure::Case(
                     "an edit changed the object it edits".to_owned(),
                 ));
             }
-            (before, edited, of)
+            (before, edited, derived, of)
         }
         Held::Nothing => return Err(Failure::Case("an edit is of no object".to_owned())),
     };
-    let derived = Root::unpinned(&edited.to_wire()?)?;
+    let derived = Root::unpinned(&derived)?;
     let before = Root::unpinned(&before)?;
     writers.hold(of.entity, assigned, Some(&before), &derived)?;
     let branches = of.branches.iter().filter_map(|branch| match branch {

@@ -5,6 +5,8 @@
 mod account;
 #[path = "../../cases/models/balance.rs"]
 mod balance;
+#[path = "../../cases/models/note.rs"]
+mod note;
 #[path = "../../cases/models/orders.rs"]
 mod orders;
 #[path = "../../cases/models/position.rs"]
@@ -16,6 +18,7 @@ use std::path::Path;
 
 use account::Account;
 use balance::Balance;
+use note::Note;
 use orders::{Order, OrderFields};
 use parallax::prelude::*;
 use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery};
@@ -133,6 +136,44 @@ async fn an_inline_model_or_a_binding_is_an_input_no_call_takes() {
                 )),
                 "{id}"
             );
+        }
+    }
+}
+
+/// `m-edit-005` edits a note a read answers.
+#[test]
+fn an_edit_reads_the_object_its_case_does() {
+    let edited = case("m-edit-005");
+    edited.check_calls(&ApiCalls::wire()).unwrap();
+    let edited = edited.mirrored_by(note::model().unwrap()).unwrap();
+    let checked = |query: fn() -> TypedQuery<Note>| {
+        let checked = edited.check_calls(&ApiCalls::typed().read(query).into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(checked(|| Note::filter(|n| n.id.eq(1))), Ok(()));
+    let refusal = checked(|| Note::filter(|n| n.id.is_in([1_i64]))).unwrap_err();
+    assert!(refusal.starts_with("the typed query is"), "{refusal}");
+}
+
+#[tokio::test]
+async fn an_edit_of_a_constructed_value_or_a_value_object_is_one_no_call_makes() {
+    for id in [
+        "m-edit-001",
+        "m-edit-002",
+        "m-edit-003",
+        "m-edit-004",
+        "m-edit-007",
+        "m-edit-008",
+        "m-edit-012",
+    ] {
+        let edited = case(id);
+        let typed = ApiCalls::typed().read(|| Note::filter(|n| n.id.eq(1)));
+        for calls in [ApiCalls::wire(), typed.into()] {
+            let refused = "no API call edits a constructed value or a value object";
+            let unperformed = presented(&edited, &calls).await;
+            assert_eq!(unperformed, Err(refused.to_owned()), "{id}");
+            let unchecked = edited.check_calls(&calls).unwrap_err().to_string();
+            assert_eq!(unchecked, refused, "{id}");
         }
     }
 }

@@ -391,6 +391,17 @@ tx.amend(edited).await?;
   answers an `Edit<T, S>`, which `amend` and `replace` take and nothing reads.
   `S` is whether the write still needs its [`valid_from`](#valid-time).
 
+Only an object a read or an insertion answered is edited this way. A struct an
+application built and a value object are plain values, which Parallax has no
+call to edit. Where the struct derives `Clone`, Rust's struct update derives
+one from another:
+
+```rust
+let heavier = Tag { weight: Some(5), ..tag.clone() };
+```
+
+In Wire both are [inputs](#wire), which are stated and never read back.
+
 The draft of either:
 
 - The draft has a field for each field that is neither a key nor read-only

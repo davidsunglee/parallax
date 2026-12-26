@@ -5,6 +5,7 @@
 //! SQL text is the adapter grade's to compare, so what is graded here of a
 //! statement is its binds.
 
+mod edit;
 mod graphs;
 mod replay;
 mod scenario;
@@ -25,6 +26,7 @@ use crate::observations::Observations;
 
 pub use statements::{comparable_binds, fetches_children};
 pub use values::canonical;
+pub(crate) use values::present;
 use values::{same_rows, same_table_state};
 
 /// Every respect in which a run differs from what its case states, each
@@ -84,6 +86,7 @@ impl Case {
             "read" | "writeSequence" | "scenario" | "conflict" | "error" => {
                 grading.modeled(self);
             }
+            "edit" => edit::grade(self, &mut grading),
             shape => grading
                 .found
                 .push(format!("shape: Rust grades no {shape} case")),

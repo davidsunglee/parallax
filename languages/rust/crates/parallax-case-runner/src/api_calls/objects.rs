@@ -20,7 +20,7 @@ use super::Form;
 use super::authored::Asked;
 use super::row::Row;
 use crate::corpus::{self, Unassembled};
-use crate::grade::canonical;
+use crate::grade::{canonical, present};
 use crate::json::{member, object, string};
 use crate::perform::Failure;
 use crate::perform::read::Root;
@@ -49,6 +49,10 @@ pub trait Object {
     /// Where the object's row is held, which tells it from an equal one.
     fn row(&self) -> *const ();
 
+    /// What the object's struct or Wire row, one of `entity`, holds for each
+    /// member it declares, a member with no value as null.
+    fn members(&self, entity: EntityMetadata<'_>) -> Result<JsonValue, Unassembled>;
+
     /// What the relationship `relationship` reaches, `None` where the object's
     /// read did not load it.
     fn related(&self, relationship: &str) -> Result<Option<Related>, Unassembled>;
@@ -68,6 +72,12 @@ pub trait Object {
 /// The value an edit of an [`Object`] derives.
 pub trait EditedObject {
     fn to_wire(&self) -> Result<WireObject, parallax::Error>;
+
+    /// Where the value's row is held.
+    fn row(&self) -> Result<*const (), parallax::Error>;
+
+    /// The value's members, as [`Object::members`] reads them.
+    fn members(&self, entity: EntityMetadata<'_>) -> Result<JsonValue, Failure>;
 
     /// The object edited.
     fn source(&self) -> Rc<dyn Object>;
@@ -138,6 +148,9 @@ pub(crate) trait Writer<R: Representation> {
 
     /// The draft assigning `assigned`.
     fn draft(&self, assigned: &Row) -> Result<R::Draft, Unassembled>;
+
+    /// What `row`, one of `entity`, holds for each member it declares.
+    fn members(&self, entity: EntityMetadata<'_>, row: &R::Row) -> Result<JsonValue, Unassembled>;
 
     /// What the relationship `relationship` of `node` reaches.
     fn related(
@@ -345,20 +358,6 @@ impl Writers {
     }
 }
 
-/// `value` less each null member of a value object, which a Wire value omits.
-fn present(value: &JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Mapping(members) => object(
-            members
-                .iter()
-                .filter(|(_, member)| !matches!(member, JsonValue::Null))
-                .map(|(name, member)| (name, present(member))),
-        ),
-        JsonValue::Sequence(items) => JsonValue::Sequence(items.iter().map(present).collect()),
-        scalar => scalar.clone(),
-    }
-}
-
 /// A [`Writer`] whose representation is erased.
 pub(crate) trait AnyWriter: Any {
     fn writes(&self, entity: &str) -> bool;
@@ -451,6 +450,13 @@ pub enum Source<R: Representation> {
 }
 
 impl<R: Representation> Source<R> {
+    fn row(&self) -> &R::Row {
+        match self {
+            Self::Read(node) => node,
+            Self::Inserted(inserted) => inserted,
+        }
+    }
+
     pub(crate) fn delete<'t>(&self, tx: &'t TxnContext) -> Delete<'t, R>
     where
         R: NontemporalRepresentation,
@@ -505,11 +511,12 @@ impl<R: Representation> Object for Held<R> {
     }
 
     fn row(&self) -> *const () {
-        let row: &R::Row = match &self.source {
-            Source::Read(node) => node,
-            Source::Inserted(inserted) => inserted,
-        };
-        ptr::from_ref(row).cast()
+        ptr::from_ref(self.source.row()).cast()
+    }
+
+    fn members(&self, entity: EntityMetadata<'_>) -> Result<JsonValue, Unassembled> {
+        let writer = self.writers.writer::<R>()?;
+        writer.members(entity, self.source.row())
     }
 
     fn related(&self, relationship: &str) -> Result<Option<Related>, Unassembled> {
@@ -564,6 +571,13 @@ struct HeldEdit<R: Representation> {
 }
 
 impl<R: Representation> HeldEdit<R> {
+    fn value(&self) -> Result<&R::Row, parallax::Error> {
+        match &self.edited {
+            EditedSource::Read(edited) => edited.value(),
+            EditedSource::Inserted(edited) => edited.value(),
+        }
+    }
+
     fn into_edit(self) -> (Edit<R>, Rc<Writers>) {
         let edit = match self.edited {
             EditedSource::Read(edited) => edited.into(),
@@ -579,6 +593,15 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
             EditedSource::Read(edited) => edited.to_wire(),
             EditedSource::Inserted(edited) => edited.to_wire(),
         }
+    }
+
+    fn row(&self) -> Result<*const (), parallax::Error> {
+        Ok(ptr::from_ref(self.value()?).cast())
+    }
+
+    fn members(&self, entity: EntityMetadata<'_>) -> Result<JsonValue, Failure> {
+        let writer = self.writers.writer::<R>()?;
+        Ok(writer.members(entity, self.value()?)?)
     }
 
     fn source(&self) -> Rc<dyn Object> {

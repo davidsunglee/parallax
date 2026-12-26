@@ -7,7 +7,7 @@
     reason = "each test binary uses its own share of the registry"
 )]
 
-mod calls;
+pub mod calls;
 pub mod models;
 
 use std::collections::BTreeSet;
@@ -30,6 +30,7 @@ pub type Mirror = fn() -> Result<TypedModel, BuildError>;
 pub enum RecordedDifference {
     JoinsPassTheContext,
     InsertsTakeConstructedValues,
+    StructUpdateEditsPlainValues,
 }
 
 /// What the suite does with a case in one form.
@@ -165,7 +166,9 @@ pub fn run(check: Check) -> ExitCode {
 }
 
 pub fn case_registry() -> CaseRegistry {
-    rejections(write_sequences(scenarios(reads(CaseRegistry::default()))))
+    edits(rejections(write_sequences(scenarios(reads(
+        CaseRegistry::default(),
+    )))))
 }
 
 fn reads(registry: CaseRegistry) -> CaseRegistry {
@@ -357,5 +360,26 @@ fn rejections(registry: CaseRegistry) -> CaseRegistry {
             models::scalars::model,
             scalars::writes,
             &["m-unit-work-066", "m-unit-work-067"],
+        )
+}
+
+fn edits(registry: CaseRegistry) -> CaseRegistry {
+    registry
+        .typed_and_wire(
+            models::note::model,
+            note::first_note,
+            &["m-edit-005", "m-edit-006", "m-edit-009"],
+        )
+        .unreachable(
+            RecordedDifference::StructUpdateEditsPlainValues,
+            &[
+                "m-edit-001",
+                "m-edit-002",
+                "m-edit-003",
+                "m-edit-004",
+                "m-edit-007",
+                "m-edit-008",
+                "m-edit-012",
+            ],
         )
 }
