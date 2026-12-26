@@ -131,32 +131,49 @@ def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
     assert boundary_runner.outcome(case, POSTGRES) is None
 
 
-def _ending(then: dict[str, Any]) -> case_format.Case:
-    """`m-unit-work-036` with ``then`` as its whole oracle."""
-    case = corpus_case("m-unit-work-036")
-    return replace(case, document={**case.document, "then": then})
+_MARIADB = replace(POSTGRES, name="mariadb")
 
 
-_OPENED = {"mariadb": "connection-refused", "postgres": "committed"}
-_UNOPENED = {"mariadb": "committed", "postgres": "connection-refused"}
+def _then(case: case_format.Case) -> dict[str, Any]:
+    return cast("dict[str, Any]", case.document["then"])
 
 
 @pytest.mark.parametrize(
-    ("then", "expected"),
+    ("case_id", "dialect", "expected"),
     [
-        ({"outcome": "committed", "databaseCalls": 4}, 4),
-        ({"outcome": "committed"}, 1),
-        ({"outcome": _OPENED, "databaseCalls": {"mariadb": 0, "postgres": 2}}, 2),
-        ({"outcome": _UNOPENED, "databaseCalls": {"mariadb": 2, "postgres": 0}}, 0),
-        ({"outcome": "committed", "databaseCalls": 3.0}, 3),
-        ({"outcome": _OPENED, "databaseCalls": {"mariadb": 0, "postgres": 2.0}}, 2),
+        ("m-auto-retry-001", POSTGRES, 4),
+        ("m-unit-work-036", POSTGRES, 2),
+        ("m-unit-work-036", _MARIADB, 0),
     ],
-    ids=["one-number", "omitted", "keyed", "keyed-at-zero", "integral-float", "keyed-float"],
+    ids=["one-number", "keyed", "keyed-at-zero"],
 )
 def test_database_calls_reads_the_running_dialects_count(
-    then: dict[str, Any], expected: int
+    case_id: str, dialect: Dialect, expected: int
 ) -> None:
-    assert boundary_runner.database_calls(_ending(then), POSTGRES) == expected
+    assert boundary_runner.database_calls(corpus_case(case_id), dialect) == expected
+
+
+def test_database_calls_reads_an_omitted_count_as_one() -> None:
+    case = corpus_case("m-execution-authority-001")
+    assert _then(case).pop("databaseCalls") == 1
+    assert boundary_runner.database_calls(case, POSTGRES) == 1
+
+
+@pytest.mark.parametrize(
+    ("case_id", "respelled", "expected"),
+    [
+        ("m-unit-work-004", 3.0, 3),
+        ("m-unit-work-036", {"mariadb": 0, "postgres": 2.0}, 2),
+    ],
+    ids=["one-number", "keyed"],
+)
+def test_database_calls_reads_an_integral_float_as_its_integer(
+    case_id: str, respelled: object, expected: int
+) -> None:
+    case = corpus_case(case_id)
+    assert _then(case)["databaseCalls"] == respelled
+    _then(case)["databaseCalls"] = respelled
+    assert boundary_runner.database_calls(case, POSTGRES) == expected
 
 
 @pytest.mark.parametrize(
@@ -175,7 +192,8 @@ def test_database_calls_reads_the_running_dialects_count(
 def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
     declared: object,
 ) -> None:
-    case = _ending({"outcome": _OPENED, "databaseCalls": declared})
+    case = corpus_case("m-unit-work-036")
+    _then(case)["databaseCalls"] = declared
     with pytest.raises(ValueError, match="states no count on postgres"):
         boundary_runner.database_calls(case, POSTGRES)
 

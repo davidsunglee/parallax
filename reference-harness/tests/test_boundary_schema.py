@@ -133,9 +133,18 @@ def test_schema_admits_a_row_on_an_insert_step_alone(step: dict[str, Any]) -> No
     )
 
 
-def test_schema_accepts_a_dialect_keyed_outcome() -> None:
-    case = _valid_boundary_case()
-    case["then"]["outcome"] = {"postgres": "committed", "mariadb": "aborted"}
+def _case_keyed_by_dialect() -> dict[str, Any]:
+    """The corpus case whose outcome and count both differ by dialect."""
+    cases = _SCHEMA_PATH.parents[1] / "compatibility" / "cases"
+    return read_corpus_yaml(next(cases.glob("m-unit-work-036-*")))
+
+
+def test_schema_accepts_an_outcome_and_a_count_keyed_by_dialect() -> None:
+    case = _case_keyed_by_dialect()
+    assert case["then"] == {
+        "outcome": {"postgres": "committed", "mariadb": "connection-refused"},
+        "databaseCalls": {"postgres": 2, "mariadb": 0},
+    }
     assert list(_case_validator().iter_errors(case)) == []
 
 
@@ -173,10 +182,10 @@ def test_schema_rejects_a_session_default_inside_the_portable_vocabulary() -> No
 
 
 def test_schema_admits_zero_database_calls_only_for_a_boundary_that_never_opened() -> None:
-    for outcome in ("boundary-failed", "connection-refused"):
-        unopened = _valid_boundary_case()
-        unopened["then"] = {"outcome": outcome, "databaseCalls": 0}
-        assert list(_case_validator().iter_errors(unopened)) == [], outcome
+    unopened = _valid_boundary_case()
+    unopened["given"] = {"fault": "isolation-setup-failure"}
+    unopened["then"] = {"outcome": "boundary-failed", "databaseCalls": 0}
+    assert list(_case_validator().iter_errors(unopened)) == []
 
     opened = _valid_boundary_case()
     opened["then"]["databaseCalls"] = 0
@@ -188,12 +197,14 @@ def test_schema_admits_zero_database_calls_only_for_a_boundary_that_never_opened
 def test_schema_admits_zero_database_calls_for_a_dialect_keyed_unopened_boundary() -> None:
     """The relaxation follows the OUTCOME, not the form it is stated in: a case
     whose every named dialect fails to open costs zero on each of them."""
-    for outcome in (
-        {"mariadb": "boundary-failed"},
-        {"postgres": "boundary-failed", "mariadb": "connection-refused"},
+    setup_fails = {"fault": "isolation-setup-failure"}
+    for given, outcome in (
+        (setup_fails, {"mariadb": "boundary-failed"}),
+        (setup_fails, {"postgres": "boundary-failed", "mariadb": "boundary-failed"}),
+        ({"sessionDefault": "read-uncommitted"}, {"mariadb": "connection-refused"}),
     ):
         case = _valid_boundary_case()
-        case["given"] = {"fault": "isolation-setup-failure"}
+        case["given"] = given
         case["then"] = {"outcome": outcome, "databaseCalls": 0}
         assert list(_case_validator().iter_errors(case)) == [], outcome
 
@@ -211,23 +222,14 @@ def test_schema_rejects_zero_database_calls_where_one_dialect_opened_its_boundar
     )
 
 
-_BY_DIALECT = {"postgres": "committed", "mariadb": "connection-refused"}
-
-
-def test_schema_accepts_a_count_keyed_by_dialect() -> None:
-    case = _valid_boundary_case()
-    case["then"] = {"outcome": _BY_DIALECT, "databaseCalls": {"postgres": 2, "mariadb": 0}}
-    assert list(_case_validator().iter_errors(case)) == []
-
-
 @pytest.mark.parametrize(
     "counts",
     [{}, {"sqlite": 2}, {"postgres": "2"}, {"postgres": None}, {"postgres": -1}, {"postgres": 1.5}],
     ids=["empty", "unknown-dialect", "text", "null", "negative", "fraction"],
 )
 def test_schema_rejects_a_malformed_count_keyed_by_dialect(counts: dict[str, Any]) -> None:
-    case = _valid_boundary_case()
-    case["then"] = {"outcome": _BY_DIALECT, "databaseCalls": counts}
+    case = _case_keyed_by_dialect()
+    case["then"]["databaseCalls"] = counts
     assert list(_case_validator().iter_errors(case))
 
 

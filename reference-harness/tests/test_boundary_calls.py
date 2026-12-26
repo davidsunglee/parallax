@@ -20,74 +20,105 @@ from reference_harness.schema_validate import validate_tree
 _CORE = Path(__file__).resolve().parents[2] / "core"
 _COMPATIBILITY = _CORE / "compatibility"
 _KEYED = next((_COMPATIBILITY / "cases").glob("m-unit-work-036-*"))
-_OUTCOMES = {"postgres": "committed", "mariadb": "connection-refused"}
 
 
-def _problems(outcome: Any, **calls: Any) -> list[str]:
-    then = {"outcome": outcome, **calls}
-    return list(boundary_call_problems({**read_corpus_yaml(_KEYED), "then": then}))
+def _authored(case_id: str) -> dict[str, Any]:
+    return read_corpus_yaml(next((_COMPATIBILITY / "cases").glob(f"{case_id}-*")))
+
+
+def _problems(case_id: str, *, counted: bool = True, **then: Any) -> list[str]:
+    """The problems of the corpus case with *then* over the members it states,
+    less its count unless *counted*."""
+    case = _authored(case_id)
+    if not counted:
+        del case["then"]["databaseCalls"]
+    case["then"].update(then)
+    return list(boundary_call_problems(case))
+
+
+def _on_both(outcome: str) -> dict[str, str]:
+    return {"postgres": outcome, "mariadb": outcome}
+
+
+@pytest.mark.parametrize("case_id", ["m-auto-retry-001", "m-execution-005", "m-unit-work-036"])
+def test_a_count_that_keeps_to_its_outcome_is_no_problem(case_id: str) -> None:
+    assert _problems(case_id) == []
+
+
+def test_one_count_answers_for_every_dialect_an_outcome_names() -> None:
+    assert _problems("m-auto-retry-001", outcome=_on_both("committed")) == []
+    assert _problems("m-execution-005", outcome=_on_both("boundary-failed")) == []
+
+
+def test_an_omitted_count_is_the_one_call_an_opened_boundary_may_cost() -> None:
+    assert _problems("m-execution-authority-001", counted=False) == []
+    keyed = _on_both("committed")
+    assert _problems("m-execution-authority-001", counted=False, outcome=keyed) == []
 
 
 @pytest.mark.parametrize(
-    ("outcome", "calls"),
+    ("case_id", "then", "counted", "named"),
     [
-        ("committed", {"databaseCalls": 2}),
-        ("committed", {}),
-        ("boundary-failed", {"databaseCalls": 0}),
-        ("connection-refused", {"databaseCalls": 0}),
-        (_OUTCOMES, {"databaseCalls": {"mariadb": 0, "postgres": 2}}),
-        ({"postgres": "committed", "mariadb": "aborted"}, {"databaseCalls": 2}),
-        ({"postgres": "committed", "mariadb": "aborted"}, {}),
-        ({"postgres": "boundary-failed"}, {"databaseCalls": 0}),
-    ],
-)
-def test_a_count_that_keeps_to_its_outcome_is_no_problem(
-    outcome: Any, calls: dict[str, Any]
-) -> None:
-    assert _problems(outcome, **calls) == []
-
-
-@pytest.mark.parametrize(
-    ("outcome", "counts", "named"),
-    [
-        (_OUTCOMES, {"postgres": 2}, "['mariadb', 'postgres']"),
-        (_OUTCOMES, {"mariadb": 0}, "['mariadb', 'postgres']"),
-        ({"postgres": "committed"}, {"postgres": 2, "mariadb": 0}, "['postgres']"),
-        ("committed", {"postgres": 2, "mariadb": 2}, "[]"),
+        (
+            "m-unit-work-036",
+            {"databaseCalls": {"postgres": 2}},
+            ["postgres"],
+            ["mariadb", "postgres"],
+        ),
+        (
+            "m-unit-work-036",
+            {"databaseCalls": {"mariadb": 0}},
+            ["mariadb"],
+            ["mariadb", "postgres"],
+        ),
+        (
+            "m-unit-work-036",
+            {"outcome": {"postgres": "committed"}},
+            ["mariadb", "postgres"],
+            ["postgres"],
+        ),
+        (
+            "m-auto-retry-001",
+            {"databaseCalls": {"postgres": 4, "mariadb": 4}},
+            ["mariadb", "postgres"],
+            [],
+        ),
     ],
     ids=["omits-the-unopened", "omits-the-opened", "names-another", "outcome-names-none"],
 )
 def test_a_keyed_count_names_exactly_the_dialects_its_outcome_names(
-    outcome: Any, counts: dict[str, int], named: str
+    case_id: str, then: dict[str, Any], counted: list[str], named: list[str]
 ) -> None:
-    (problem,) = _problems(outcome, databaseCalls=counts)
+    (problem,) = _problems(case_id, **then)
     assert problem.startswith(
-        f"then.databaseCalls names the dialects {sorted(counts)}, but then.outcome names {named};"
+        f"then.databaseCalls names the dialects {counted}, but then.outcome names {named};"
     )
 
 
-@pytest.mark.parametrize("unopened", ["boundary-failed", "connection-refused"])
-def test_a_dialect_that_fails_to_open_costs_nothing(unopened: str) -> None:
-    outcomes = {"postgres": "committed", "mariadb": unopened}
-    (problem,) = _problems(outcomes, databaseCalls={"postgres": 2, "mariadb": 1})
+def test_a_dialect_that_fails_to_open_costs_nothing() -> None:
+    (problem,) = _problems("m-unit-work-036", databaseCalls={"postgres": 2, "mariadb": 1})
     assert "is 1 on mariadb" in problem
-    for everywhere in ({"databaseCalls": 2}, {}):
-        (problem,) = _problems(outcomes, **everywhere)
+    for (problem,) in (
+        _problems("m-unit-work-036", databaseCalls=2),
+        _problems("m-unit-work-036", counted=False),
+    ):
         assert "on mariadb" in problem
-        (problem,) = _problems(unopened, **everywhere)
+    for (problem,) in (
+        _problems("m-execution-005", databaseCalls=2),
+        _problems("m-execution-005", counted=False),
+    ):
         assert problem.endswith("costs 0")
 
 
 def test_a_dialect_that_opens_costs_at_least_one_call() -> None:
-    (problem,) = _problems(_OUTCOMES, databaseCalls={"postgres": 0, "mariadb": 0})
+    (problem,) = _problems("m-unit-work-036", databaseCalls={"postgres": 0, "mariadb": 0})
     assert "is 0 on postgres" in problem
-    (problem,) = _problems("aborted", databaseCalls=0)
+    (problem,) = _problems("m-unit-work-004", databaseCalls=0)
     assert problem.endswith("costs at least 1")
 
 
 def test_another_shape_is_not_held_to_an_outcome() -> None:
-    rejected = next((_COMPATIBILITY / "cases").glob("m-database-binding-001-*"))
-    assert list(boundary_call_problems(read_corpus_yaml(rejected))) == []
+    assert _problems("m-database-binding-001") == []
 
 
 def _miscounted() -> Case:
@@ -124,9 +155,9 @@ def test_a_count_keyed_by_dialect_is_no_one_number() -> None:
 
 
 def test_a_lifecycle_agrees_with_the_count_of_every_dialect() -> None:
-    case = read_corpus_yaml(next((_COMPATIBILITY / "cases").glob("m-auto-retry-015-*")))
+    case = _authored("m-auto-retry-015")
     assert case["then"]["databaseCalls"] == 2
-    case["then"]["outcome"] = {"postgres": "committed", "mariadb": "committed"}
+    case["then"]["outcome"] = _on_both("committed")
     case["then"]["databaseCalls"] = {"postgres": 2, "mariadb": 2}
     assert list(boundary_call_problems(case)) == []
     assert validate_execution(case) == []
