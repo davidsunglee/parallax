@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -131,22 +131,32 @@ def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
     assert boundary_runner.outcome(case, POSTGRES) is None
 
 
+def _ending(then: dict[str, Any]) -> case_format.Case:
+    """`m-unit-work-036` with ``then`` as its whole oracle."""
+    case = corpus_case("m-unit-work-036")
+    return replace(case, document={**case.document, "then": then})
+
+
+_OPENED = {"mariadb": "connection-refused", "postgres": "committed"}
+_UNOPENED = {"mariadb": "committed", "postgres": "connection-refused"}
+
+
 @pytest.mark.parametrize(
     ("then", "expected"),
     [
-        ({"databaseCalls": 4}, 4),
-        ({}, 1),
-        ({"databaseCalls": {"mariadb": 0, "postgres": 2}}, 2),
-        ({"databaseCalls": {"mariadb": 2, "postgres": 0}}, 0),
-        ({"databaseCalls": 3.0}, 3),
-        ({"databaseCalls": {"mariadb": 0, "postgres": 2.0}}, 2),
+        ({"outcome": "committed", "databaseCalls": 4}, 4),
+        ({"outcome": "committed"}, 1),
+        ({"outcome": _OPENED, "databaseCalls": {"mariadb": 0, "postgres": 2}}, 2),
+        ({"outcome": _UNOPENED, "databaseCalls": {"mariadb": 2, "postgres": 0}}, 0),
+        ({"outcome": "committed", "databaseCalls": 3.0}, 3),
+        ({"outcome": _OPENED, "databaseCalls": {"mariadb": 0, "postgres": 2.0}}, 2),
     ],
     ids=["one-number", "omitted", "keyed", "keyed-at-zero", "integral-float", "keyed-float"],
 )
 def test_database_calls_reads_the_running_dialects_count(
     then: dict[str, Any], expected: int
 ) -> None:
-    assert boundary_runner.database_calls(_case({"then": then}), POSTGRES) == expected
+    assert boundary_runner.database_calls(_ending(then), POSTGRES) == expected
 
 
 @pytest.mark.parametrize(
@@ -165,7 +175,7 @@ def test_database_calls_reads_the_running_dialects_count(
 def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
     declared: object,
 ) -> None:
-    case = _case({"then": {"databaseCalls": declared}})
+    case = _ending({"outcome": _OPENED, "databaseCalls": declared})
     with pytest.raises(ValueError, match="states no count on postgres"):
         boundary_runner.database_calls(case, POSTGRES)
 

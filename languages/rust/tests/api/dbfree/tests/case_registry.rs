@@ -271,9 +271,9 @@ fn an_option_or_actor_that_nothing_takes_as_stated_is_refused() {
             unread("a retry policy"),
         ),
         (
-            "m-execution-001",
-            "    retry: {maxRetries: 2}\n",
-            "    retry: {backoff: {baseDelay: 0.0080000001}}\n",
+            "m-execution-authority-005",
+            "when:\n",
+            "given:\n  databaseOptions:\n    retry: {backoff: {baseDelay: 0.0080000001}}\nwhen:\n",
             finer(),
         ),
         (
@@ -289,9 +289,9 @@ fn an_option_or_actor_that_nothing_takes_as_stated_is_refused() {
             unread("a backoff"),
         ),
         (
-            "m-auto-retry-012",
-            uow,
-            "    retry: {backoff: {baseDelay: 0.0080000001}}\n",
+            "m-execution-authority-005",
+            "when:\n",
+            "when:\n  uow:\n    retry: {backoff: {baseDelay: 0.0080000001}}\n",
             finer(),
         ),
         (

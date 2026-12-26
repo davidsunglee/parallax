@@ -135,7 +135,7 @@ def test_schema_admits_a_row_on_an_insert_step_alone(step: dict[str, Any]) -> No
 
 def test_schema_accepts_a_dialect_keyed_outcome() -> None:
     case = _valid_boundary_case()
-    case["then"]["outcome"] = {"postgres": "committed", "mariadb": "connection-refused"}
+    case["then"]["outcome"] = {"postgres": "committed", "mariadb": "aborted"}
     assert list(_case_validator().iter_errors(case)) == []
 
 

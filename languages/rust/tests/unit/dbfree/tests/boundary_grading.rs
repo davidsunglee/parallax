@@ -39,9 +39,8 @@ fn differ_each(
     }
 }
 
-#[test]
-fn a_committed_boundary_is_held_to_one_attempt_and_its_one_amendment() {
-    const COMMITTED: &str = "
+/// The run of `m-unit-work-036`, which amends the row it read.
+const COMMITTED: &str = "
 outcome: committed
 attempts: [{outcome: committed, databaseCalls: 2}]
 databaseCalls: 2
@@ -50,6 +49,19 @@ keys: []
 sessionDefault: read-uncommitted
 removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]
 added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
+
+/// The run of `m-unit-work-004`, which reads its own amendment and aborts.
+const ABORTED: &str = "
+outcome: aborted
+attempts: [{outcome: rolledBack, databaseCalls: 3}]
+databaseCalls: 3
+reads: ['250.00', '251.00']
+keys: []
+removed: []
+added: []";
+
+#[test]
+fn a_committed_boundary_is_held_to_one_attempt_and_its_one_amendment() {
     const ATTEMPT: &str = "{outcome: committed, databaseCalls: 2}";
     const CALLS: &str = "\ndatabaseCalls: 2\n";
     const ADDED: &str = "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
@@ -124,23 +136,26 @@ fn a_boundary_that_states_no_count_is_held_to_one_call() {
 
 #[test]
 fn a_count_stated_as_an_integral_float_is_the_integer_it_is() {
-    for stated in ["1.0", "{postgres: 1.0, mariadb: 1.0}"] {
-        differ_each(
-            "m-execution-authority-001",
-            |text| {
-                let changed = format!("  databaseCalls: {stated}\n");
-                once(text, "  databaseCalls: 1\n", &changed)
-            },
-            READ_ONCE,
-            &[
-                ("databaseCalls", "\ndatabaseCalls: 1", "\ndatabaseCalls: 2"),
-                (
-                    "databaseCalls",
-                    "\ndatabaseCalls: 1",
-                    "\ndatabaseCalls: 1.0",
-                ),
-            ],
-        );
+    for (id, stated, float, met, observed, others) in [
+        (
+            "m-unit-work-004",
+            "  databaseCalls: 3\n",
+            "  databaseCalls: 3.0\n",
+            ABORTED,
+            "\ndatabaseCalls: 3\n",
+            ["\ndatabaseCalls: 1\n", "\ndatabaseCalls: 3.0\n"],
+        ),
+        (
+            "m-unit-work-036",
+            "    postgres: 2\n",
+            "    postgres: 2.0\n",
+            COMMITTED,
+            "\ndatabaseCalls: 2\n",
+            ["\ndatabaseCalls: 1\n", "\ndatabaseCalls: 2.0\n"],
+        ),
+    ] {
+        let changes = others.map(|other| ("databaseCalls", observed, other));
+        differ_each(id, |text| once(text, stated, float), met, &changes);
     }
 }
 
@@ -171,18 +186,10 @@ fn a_count_that_states_none_on_postgres_is_found_and_not_defaulted() {
 
 #[test]
 fn an_aborted_boundary_rolls_back_and_leaves_every_row_as_it_was() {
-    let aborted = "
-outcome: aborted
-attempts: [{outcome: rolledBack, databaseCalls: 3}]
-databaseCalls: 3
-reads: ['250.00', '251.00']
-keys: []
-removed: []
-added: []";
     differ_each(
         "m-unit-work-004",
         str::to_owned,
-        aborted,
+        ABORTED,
         &[
             ("outcome", "outcome: aborted", "outcome: committed"),
             ("attempts", "rolledBack", "rollbackFailed"),

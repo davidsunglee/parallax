@@ -24,9 +24,8 @@ _OUTCOMES = {"postgres": "committed", "mariadb": "connection-refused"}
 
 
 def _problems(outcome: Any, **calls: Any) -> list[str]:
-    return list(
-        boundary_call_problems({"shape": "boundary", "then": {"outcome": outcome, **calls}})
-    )
+    then = {"outcome": outcome, **calls}
+    return list(boundary_call_problems({**read_corpus_yaml(_KEYED), "then": then}))
 
 
 @pytest.mark.parametrize(
@@ -87,7 +86,8 @@ def test_a_dialect_that_opens_costs_at_least_one_call() -> None:
 
 
 def test_another_shape_is_not_held_to_an_outcome() -> None:
-    assert list(boundary_call_problems({"shape": "rejected", "then": {}})) == []
+    rejected = next((_COMPATIBILITY / "cases").glob("m-database-binding-001-*"))
+    assert list(boundary_call_problems(read_corpus_yaml(rejected))) == []
 
 
 def _miscounted() -> Case:
