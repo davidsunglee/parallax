@@ -5,6 +5,7 @@ use parallax_yaml_json::JsonValue;
 
 use super::Grading;
 use super::values::canonical;
+use crate::api_calls::Form;
 use crate::case::{Authored, Case};
 use crate::corpus::Unassembled;
 use crate::json::{member, sequence};
@@ -49,6 +50,7 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
         }
     };
     let presented = &grading.observations.emissions;
+    let typed = grading.observations.form() == Form::Typed;
     let mut found = Vec::new();
     if presented.len() != stated.len() {
         found.push(format!(
@@ -66,7 +68,8 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
                 let agrees = written
                     .clone()
                     .filter(|(column, bind)| {
-                        **bind != JsonValue::Null
+                        !typed
+                            || **bind != JsonValue::Null
                             || stated.clone().any(|(stated, _)| stated == *column)
                     })
                     .eq(stated.clone());
@@ -90,10 +93,10 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
 }
 
 /// Each column `sql`, an insertion of one row, writes with the one of `binds`
-/// it binds there, since the binds alone do not tell two columns apart. An
-/// insertion binding null to a column stores the row one leaving the column out
-/// does, and a struct states every member it has, so which of the two an
-/// insertion presents is its text and not its binds.
+/// it binds there, since the binds alone do not tell two columns apart. A
+/// struct states every member it has, so a Typed insertion may bind null to a
+/// column its case leaves out, which stores the same row. A Wire insertion can
+/// leave the column out too, so it may not.
 fn inserted<'s>(
     sql: &'s str,
     binds: &'s [JsonValue],

@@ -44,7 +44,7 @@ fn root() -> PathBuf {
 /// `m-snapshot-read-019` reads order 3 and inserts an item of it whose golden
 /// leaves the nullable `shipped_on` out.
 #[test]
-fn an_insertion_binds_each_column_as_stated_and_null_to_any_left_out() {
+fn an_insertion_binds_the_stated_columns_and_no_other() {
     let case = Case::identified(&root(), "m-snapshot-read-019").unwrap();
     case.resolve_oracle().unwrap();
     let inserting = |columns: &str, binds: &str| {
@@ -75,19 +75,10 @@ observations:
     let stated = "id, order_id, sku, quantity";
     assert_eq!(inserting(stated, "[31, 3, C-300, 7]"), Ok(()));
     let columns = "id, order_id, sku, quantity, shipped_on";
-    assert_eq!(inserting(columns, "[31, 3, C-300, 7, null]"), Ok(()));
     for (columns, binds) in [
         ("order_id, id, sku, quantity", "[31, 3, C-300, 7]"),
+        (columns, "[31, 3, C-300, 7, null]"),
         (columns, "[31, 3, C-300, 7, '2024-01-01']"),
-        (columns, "[31, 3, C-300, null, null]"),
-        (
-            "id, order_id, sku, shipped_on, quantity",
-            "[31, 3, C-300, 7, null]",
-        ),
-        (
-            "quantity, order_id, sku, id, shipped_on",
-            "[31, 3, C-300, 7, null]",
-        ),
     ] {
         let found = inserting(columns, binds).unwrap_err();
         assert!(

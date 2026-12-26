@@ -7,6 +7,7 @@ mod table_state;
 use parallax_core::Bind;
 use parallax_yaml_json::{JsonValue, Mapping, parse_json};
 
+use crate::api_calls::Form;
 use crate::json::{count, mapping, member};
 use crate::wire;
 use lifecycle::{Activity, Call, Purpose};
@@ -95,6 +96,9 @@ fn document(text: Option<&str>) -> JsonValue {
 pub struct Observations {
     pub emissions: Vec<Emission>,
     observed: Mapping,
+    /// The form of the calls that performed the case, which is Wire for the
+    /// observations an envelope reports.
+    form: Form,
     /// None for the observations an envelope reports.
     witnessed: Option<Witnessed>,
 }
@@ -123,8 +127,18 @@ impl Observations {
         Self {
             emissions,
             observed: mapping(observed),
+            form: Form::Wire,
             witnessed: None,
         }
+    }
+
+    /// These observations, made through calls in `form`.
+    pub(crate) fn through(self, form: Form) -> Self {
+        Self { form, ..self }
+    }
+
+    pub(crate) fn form(&self) -> Form {
+        self.form
     }
 
     /// These observations beside what the run `witnessed`.
@@ -177,6 +191,7 @@ impl Observations {
                 .map(Emission::read)
                 .collect::<Result<_, _>>()?,
             observed: observed.clone(),
+            form: Form::Wire,
             witnessed: None,
         })
     }

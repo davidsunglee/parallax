@@ -102,7 +102,8 @@ impl SetUpCase<'_> {
             "scenario" => scenario::run(self, calls).await?,
             "conflict" => conflict::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
-        };
+        }
+        .through(calls.form());
         if self.case.then().get("executionLifecycle").is_none() {
             return Ok(observations);
         }
