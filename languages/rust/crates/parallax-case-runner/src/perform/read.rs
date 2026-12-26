@@ -1,20 +1,22 @@
-//! The read lane: one find, page or stream of a read case's query, and
+//! A read performed: one find, page or stream of a query in either form, and
 //! what it published in the shape the case states, which a scenario's read
 //! steps share.
 
 use std::collections::{BTreeSet, HashMap};
 
 use parallax::{
-    AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, ObjectKey, Readable,
-    StoredDataIssue, TemporalCoordinate, TemporalDimension, Timestamp, Wire, WireQuery,
+    AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, ObjectKey, Query,
+    ReadOnlyTxnContext, Readable, Representation, ScopedDatabase, StoredDataIssue,
+    TemporalCoordinate, TemporalDimension, TemporalPin, Timestamp, TxnContext,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 
+use crate::api_calls::{ApiCalls, Form, ReadCall};
 use crate::corpus::Unassembled;
 use crate::json::{count, object};
 use crate::observations::{Emission, Observations};
-use crate::perform::{Failure, concrete_of, object_query};
+use crate::perform::{Failure, concrete_of, queried};
 use crate::set_up::SetUpCase;
 use crate::wire;
 
@@ -68,21 +70,21 @@ impl SetUpCase<'_> {
     /// the queried entity's local name where it states a graph; else its
     /// rows. Each form also states the issues of each invalid root where
     /// there is one.
-    pub(crate) fn published(
+    fn published(
         &self,
         target: &str,
-        roots: Vec<Result<Node<Wire>, InvalidRoot>>,
+        roots: &[Result<Root, InvalidRoot>],
         delivery: Delivery,
     ) -> Result<Vec<(&'static str, JsonValue)>, Unassembled> {
         let then = self.case.then();
-        let issues = stored_data_issues(self.model, &roots);
+        let issues = stored_data_issues(self.model, roots);
         let result = if then.get("graphs").is_some() {
             ("graphs", self.graphs(target, roots, delivery)?)
         } else if then.get("graph").is_some() {
-            ("graph", self.graph(target, &roots)?)
+            ("graph", self.graph(target, roots)?)
         } else {
             let query = self.case.when().get("objectQuery");
-            ("rows", self.rows(target, query, roots.into_iter(), false)?)
+            ("rows", self.rows(target, query, roots, false)?)
         };
         Ok(std::iter::once(result)
             .chain(
@@ -98,21 +100,17 @@ impl SetUpCase<'_> {
     fn graphs(
         &self,
         target: &str,
-        roots: Vec<Result<Node<Wire>, InvalidRoot>>,
+        roots: &[Result<Root, InvalidRoot>],
         delivery: Delivery,
     ) -> Result<JsonValue, Unassembled> {
         let pinned = roots
-            .into_iter()
+            .iter()
             .map(|root| match root {
-                Ok(node) => {
-                    let pin = node
-                        .temporal_pin()
-                        .and_then(MilestonePin::of)
-                        .ok_or_else(|| {
-                            "a milestone-set root stands at no milestone pin".to_owned()
-                        })?;
-                    let value = to_value(&node.to_wire()).map_err(|error| error.to_string())?;
-                    Ok((pin, value))
+                Ok(root) => {
+                    let pin = root.pin.and_then(MilestonePin::of).ok_or_else(|| {
+                        "a milestone-set root stands at no milestone pin".to_owned()
+                    })?;
+                    Ok((pin, root.wire.clone()))
                 }
                 Err(invalid) => {
                     let pin = invalid
@@ -148,21 +146,21 @@ impl SetUpCase<'_> {
     pub(crate) fn graph(
         &self,
         target: &str,
-        roots: &[Result<Node<Wire>, InvalidRoot>],
+        roots: &[Result<Root, InvalidRoot>],
     ) -> Result<JsonValue, Unassembled> {
         let roots = roots
             .iter()
             .map(|root| match root {
-                Ok(node) => to_value(&node.to_wire()).map_err(|error| error.to_string()),
-                Err(_) => Ok(JsonValue::Null),
+                Ok(root) => root.wire.clone(),
+                Err(_) => JsonValue::Null,
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         let name = self.entity(target)?.identity().name().to_owned();
         Ok(object(vec![(name, JsonValue::Sequence(roots))]))
     }
 
     /// The rows of the roots `roots` of `query`, a read of `target`, each
-    /// node's Wire value keyed by its concrete entity's attribute and
+    /// one's Wire value keyed by its concrete entity's attribute and
     /// value-object columns, and a family participant's by `_type` besides,
     /// the shape a case states rows in. A row carries null in each column
     /// another concrete the query selects stores, and what a root's
@@ -173,7 +171,7 @@ impl SetUpCase<'_> {
         &self,
         target: &str,
         query: Option<&JsonValue>,
-        roots: impl Iterator<Item = Result<Node<Wire>, InvalidRoot>>,
+        roots: &[Result<Root, InvalidRoot>],
         value_objects: bool,
     ) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(target)?;
@@ -192,20 +190,19 @@ impl SetUpCase<'_> {
             })
             .collect();
         let rows = roots
+            .iter()
             .map(|root| {
-                let node = match root {
-                    Ok(node) => node,
-                    Err(invalid) if !value_objects => return key_row(entity, &invalid),
+                let root = match root {
+                    Ok(root) => root,
+                    Err(invalid) if !value_objects => return key_row(entity, invalid),
                     Err(invalid) => {
                         return Err(format!("a read delivered an invalid root: {invalid}"));
                     }
                 };
-                let JsonValue::Mapping(fields) =
-                    to_value(&node.to_wire()).map_err(|error| error.to_string())?
-                else {
+                let JsonValue::Mapping(fields) = &root.wire else {
                     return Err("a Wire value is not a mapping".to_owned());
                 };
-                let concrete = concrete_of(entity, &fields)?;
+                let concrete = concrete_of(entity, fields)?;
                 let mut row = fields
                     .iter()
                     .filter(|(name, _)| concrete.relationship(name).is_none())
@@ -245,20 +242,27 @@ impl SetUpCase<'_> {
 /// `when.stream` states, standalone or in the transaction `when.uow` puts
 /// it in, and the same read of each equivalent encoding the case states,
 /// which must present the same statements and publish the same rows or
-/// graph. An included tree position's binds are the keys its fetch
+/// graph. An encoding is a document, which only the Wire calls read. An
+/// included tree position's binds are the keys its fetch
 /// gathered, a set whose order is no part of the statement
 /// (`m-case-format`), so they compare in any order.
-pub(crate) async fn read(set_up: &SetUpCase<'_>) -> Result<Observations, Failure> {
+pub(crate) async fn read(
+    set_up: &SetUpCase<'_>,
+    calls: &ApiCalls,
+) -> Result<Observations, Failure> {
     let when = set_up.case.when();
     let delivery = Delivery::of(when)?;
-    let (target, query) = object_query(
-        when.get("objectQuery")
-            .ok_or_else(|| "the read names no objectQuery".to_owned())?,
-    )?;
-    let (emissions, published) = read_once(set_up, &target, query, delivery).await?;
-    let calls = emissions.len();
+    let call = calls.read_call()?;
+    let stated = when
+        .get("objectQuery")
+        .ok_or_else(|| "the read names no objectQuery".to_owned())?;
     let encodings = match when.get("equivalentEncodings") {
         None => &[][..],
+        Some(_) if calls.form() == Form::Typed => {
+            return Err(Failure::Case(
+                "a Typed read has no other encoding of its query".to_owned(),
+            ));
+        }
         Some(JsonValue::Sequence(encodings)) => encodings,
         Some(_) => {
             return Err(Failure::Case(
@@ -266,6 +270,8 @@ pub(crate) async fn read(set_up: &SetUpCase<'_>) -> Result<Observations, Failure
             ));
         }
     };
+    let (emissions, published) = read_once(set_up, call, stated, delivery).await?;
+    let presented = emissions.len();
     let unordered = |emissions: &[Emission]| -> Vec<Emission> {
         emissions
             .iter()
@@ -289,8 +295,8 @@ pub(crate) async fn read(set_up: &SetUpCase<'_>) -> Result<Observations, Failure
             .collect()
     };
     for (index, encoding) in encodings.iter().enumerate() {
-        let (target, query) = object_query(&set_up.authored(encoding)?)?;
-        let (presented, publishing) = read_once(set_up, &target, query, delivery).await?;
+        let encoded = set_up.authored(encoding)?;
+        let (presented, publishing) = read_once(set_up, call, &encoded, delivery).await?;
         if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
@@ -301,37 +307,40 @@ pub(crate) async fn read(set_up: &SetUpCase<'_>) -> Result<Observations, Failure
         emissions,
         published
             .into_iter()
-            .chain([("databaseCalls", count(calls))]),
+            .chain([("databaseCalls", count(presented))]),
     ))
 }
 
-/// What one read of `query`, over `target`, presents and publishes:
-/// standalone on the scope, or in a transaction of the access mode
+/// What `call` presents and publishes, read once for the Object Query
+/// `stated`: standalone on the scope, or in a transaction of the access mode
 /// `when.uow` requests.
 async fn read_once(
     set_up: &SetUpCase<'_>,
-    target: &str,
-    query: WireQuery,
+    call: &dyn ReadCall,
+    stated: &JsonValue,
     delivery: Delivery,
 ) -> Result<(Vec<Emission>, Vec<(&'static str, JsonValue)>), Failure> {
     let mark = set_up.ledger.mark();
     let delivered = match set_up.options.transaction() {
-        None => delivery.read(&set_up.scoped, query).await?,
+        None => {
+            let reader = Reader::Scope(&set_up.scoped);
+            call.deliver(stated, reader, delivery).await?
+        }
         Some(AccessMode::ReadWrite) => {
             set_up
                 .scoped
-                .transact(async |tx| delivery.read(tx, query.clone()).await)
+                .transact(async |tx| call.deliver(stated, Reader::Writable(tx), delivery).await)
                 .await?
         }
         Some(AccessMode::ReadOnly) => {
             set_up
                 .scoped
-                .read_only(async |tx| delivery.read(tx, query.clone()).await)
+                .read_only(async |tx| call.deliver(stated, Reader::ReadOnly(tx), delivery).await)
                 .await?
         }
     };
     let published = set_up
-        .published(target, delivered.roots, delivery)?
+        .published(queried(stated)?, &delivered.roots, delivery)?
         .into_iter()
         .chain(
             delivered
@@ -389,21 +398,61 @@ pub(crate) enum Delivery {
     Stream(usize),
 }
 
-/// The roots a read delivered, each a node or an invalid root in its place,
-/// and for a page whether another root follows it.
-pub(crate) struct Delivered {
-    pub(crate) roots: Vec<Result<Node<Wire>, InvalidRoot>>,
-    pub(crate) has_next: Option<bool>,
+/// What a read runs on.
+#[derive(Clone, Copy)]
+pub(crate) enum Reader<'r> {
+    Scope(&'r ScopedDatabase),
+    Writable(&'r TxnContext),
+    ReadOnly(&'r ReadOnlyTxnContext),
 }
 
-impl Delivered {
+/// The roots a read delivered, each an `N` or an invalid root in its place,
+/// and for a page whether another root follows it.
+pub(crate) struct Delivered<N> {
+    roots: Vec<Result<N, InvalidRoot>>,
+    has_next: Option<bool>,
+}
+
+impl<R: Representation> Delivered<Node<R>> {
     /// The nodes delivered, refused at the first invalid root as a read's
     /// unchecked delivery refuses it.
-    pub(crate) fn nodes(self) -> Result<Vec<Node<Wire>>, parallax::Error> {
+    pub(crate) fn nodes(self) -> Result<Vec<Node<R>>, parallax::Error> {
         self.roots
             .into_iter()
             .map(|root| root.map_err(parallax::Error::from))
             .collect()
+    }
+
+    /// What is observed of each root delivered, which `pin` tells the pin of.
+    pub(crate) fn observed(
+        self,
+        pin: impl Fn(&Node<R>) -> Option<TemporalPin>,
+    ) -> Result<Delivered<Root>, Unassembled> {
+        let roots = self.roots.into_iter().map(|root| match root {
+            Ok(node) => Root::of(&node, pin(&node)).map(Ok),
+            Err(invalid) => Ok(Err(invalid)),
+        });
+        Ok(Delivered {
+            roots: roots.collect::<Result<_, _>>()?,
+            has_next: self.has_next,
+        })
+    }
+}
+
+/// A root as a case states one, whichever form read it: its canonical Wire
+/// value, and where it stands, for a read that tells.
+pub(crate) struct Root {
+    wire: JsonValue,
+    pin: Option<TemporalPin>,
+}
+
+impl Root {
+    pub(crate) fn of<R: Representation>(
+        node: &Node<R>,
+        pin: Option<TemporalPin>,
+    ) -> Result<Self, Unassembled> {
+        let wire = to_value(&node.to_wire()).map_err(|error| error.to_string())?;
+        Ok(Self { wire, pin })
     }
 }
 
@@ -426,11 +475,11 @@ impl Delivery {
     /// delivers invalid roots in place: every root it selects, the page
     /// this delivery sizes and offsets, or every root a stream of pages of
     /// the size it states delivers.
-    pub(crate) async fn read<R: Readable>(
+    pub(crate) async fn read<R: Readable, Q: Query>(
         self,
         reader: &R,
-        query: WireQuery,
-    ) -> Result<Delivered, parallax::Error> {
+        query: Q,
+    ) -> Result<Delivered<Node<Q::Target>>, parallax::Error> {
         Ok(match self {
             Self::Whole => Delivered {
                 roots: reader.find(query).checked().await?.iter().collect(),
@@ -477,10 +526,7 @@ fn key_row(entity: EntityMetadata<'_>, invalid: &InvalidRoot) -> Result<JsonValu
 /// The `storedDataIssues` observation of `roots`: for each invalid root, its
 /// ordinal and its distinct issues, each by its code, entity, member and
 /// Object Key, in code, member and entity order.
-fn stored_data_issues(
-    model: &DomainModel,
-    roots: &[Result<Node<Wire>, InvalidRoot>],
-) -> Vec<JsonValue> {
+fn stored_data_issues(model: &DomainModel, roots: &[Result<Root, InvalidRoot>]) -> Vec<JsonValue> {
     roots
         .iter()
         .filter_map(|root| root.as_ref().err())

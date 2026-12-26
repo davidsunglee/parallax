@@ -43,7 +43,9 @@ Prove a behavior at the most public seam that can observe it:
    [effective claim](../../core/spec/slices.md#adopting-a-slice) selects.
 2. **`tests/api`** for public Rust behavior, through the public API and the
    shipped adapter. Provider-specific behavior goes to
-   `tests/provider_contract`.
+   `tests/provider_contract`. A case of the `api-conformance` lane is
+   registered once in `tests/api/cases/`, as described
+   [below](#the-cases-of-the-api-surface).
 3. **The unit surface** for what neither can show: an input space too large to
    spell case by case, a failure a real database cannot provoke, and the
    grading logic of `parallax-case-runner`, `parallax-conformance` and `xtask`,
@@ -61,6 +63,17 @@ owner in the
 by. It grades them claimed or not, through the same model diagnosis `run` answers
 with. Formation's rules are then graded before the concept
 modules that own them leave `unclaimed`.
+
+### The cases of the API surface
+
+`tests/api/cases/` is source both API packages compile by path, and no package
+of its own: a registry of the cases the surface answers for, the structs that
+mirror their models, and the calls that perform them. Its harness makes one
+test of each case in each form, named as in `typed::m-snapshot-read-011`, so a
+runner schedules, selects and reports each alone. One registration gives a
+case both of its tests: the `dbfree` package holds the structs to the case's
+model and the query to its Object Query, and the `db` package performs the
+query on a database of its own and grades what it observed.
 
 ## Scheduling classes
 

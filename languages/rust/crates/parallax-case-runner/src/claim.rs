@@ -6,11 +6,12 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use parallax_yaml_json::{JsonValue, Mapping};
 
-use crate::case::{CORPUS, Case, CaseError, is_yaml};
+use crate::case::{CORPUS, Case, CaseError};
+use crate::corpus;
 
 /// The binding page whose manifest narrows the claim, beneath the root.
 const BINDING_PAGE: &str = "languages/rust/spec/rust.md";
@@ -179,8 +180,8 @@ pub fn claimed_cases(root: &Path) -> Result<Vec<Case>, ClaimError> {
     let root = root
         .canonicalize()
         .map_err(|error| unreadable(root, &error))?;
-    let corpus = root.join(CORPUS);
-    let mut paths = files(&corpus).map_err(|error| unreadable(&corpus, &error))?;
+    let directory = root.join(CORPUS);
+    let mut paths = corpus::files(&directory).map_err(|error| unreadable(&directory, &error))?;
     paths.sort();
     let mut cases = Vec::new();
     for path in paths {
@@ -190,20 +191,6 @@ pub fn claimed_cases(root: &Path) -> Result<Vec<Case>, ClaimError> {
         }
     }
     Ok(cases)
-}
-
-/// The YAML files beneath `directory`, at any depth.
-fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            found.extend(files(&path)?);
-        } else if is_yaml(&path) {
-            found.push(path);
-        }
-    }
-    Ok(found)
 }
 
 /// The capabilities of the one claim in `slices` that includes `slice`.

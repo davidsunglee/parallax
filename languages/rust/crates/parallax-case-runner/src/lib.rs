@@ -1,8 +1,9 @@
 //! The compatibility case format (`core/spec/m-case-format.md`): a case file
 //! read, set up on a database or a stand-in, performed once through the
-//! shipped Wire API, and graded on what performing it observed. No production
-//! crate depends on it.
+//! shipped API in either form, and graded on what performing it observed. No
+//! production crate depends on it.
 
+pub mod api_calls;
 pub mod case;
 pub mod case_schema;
 pub mod claim;

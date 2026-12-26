@@ -3,37 +3,19 @@
 //! fixture rows. Every write here is refused or assigns nothing, so none
 //! reaches a statement.
 
+#[path = "../../cases/models/account.rs"]
+mod account;
 mod common;
 
 use std::path::Path;
 use std::sync::OnceLock;
 
+use account::Account;
 use common::{AppError, TestDatabase, adapter, binding, failure, log_writes, logged_writes};
 use parallax::prelude::*;
-use parallax::{Database, DomainModel, Edit, ErrorKind, Numeric, ScopedDatabase, TypedQuery};
+use parallax::{Database, DomainModel, Edit, ErrorKind, ScopedDatabase, TypedQuery};
 use parallax_descriptor::{check_drift, from_yaml};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
-
-/// The corpus's `Account`, declared as an application would.
-#[derive(Entity, Debug)]
-#[parallax(
-    namespace = "parallax.compatibility",
-    table = "account",
-    optimistic_locking(version: i32)
-)]
-#[parallax(index("account_owner", attributes(owner)))]
-pub struct Account {
-    #[parallax(primary_key)]
-    pub id: i64,
-    #[parallax(max_length = 64)]
-    pub owner: String,
-    #[parallax(numeric(18, 2))]
-    pub balance: Numeric,
-}
-
-fn model() -> TypedModel {
-    TypedModel::builder().entity::<Account>().build().unwrap()
-}
 
 fn shared_model() -> DomainModel {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -45,7 +27,7 @@ fn shared_model() -> DomainModel {
 /// logs every statement that writes them.
 async fn database() -> TestDatabase {
     let shared = shared_model();
-    check_drift(model().domain_model(), &shared).unwrap();
+    check_drift(account::model().unwrap().domain_model(), &shared).unwrap();
     let database = provisioner().provision(&PINNED_POSTGRES).await;
     database.create_tables(&shared, binding()).await;
     database
@@ -59,7 +41,7 @@ async fn database() -> TestDatabase {
 }
 
 async fn connect(database: &TestDatabase) -> Database {
-    Database::connect(adapter(database), model(), binding())
+    Database::connect(adapter(database), account::model().unwrap(), binding())
         .await
         .unwrap()
 }

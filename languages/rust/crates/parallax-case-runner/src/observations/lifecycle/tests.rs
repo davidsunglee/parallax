@@ -6,6 +6,7 @@ use parallax_lifecycle_recorder::{EventField, FieldValue, RecordedEvent};
 use parallax_yaml_json::{JsonValue, parse_yaml, to_json};
 
 use super::{payload, portable};
+use crate::api_calls::ApiCalls;
 use crate::case::Case;
 use crate::grade::canonical;
 use crate::json::{count, index, member, object, sequence};
@@ -47,12 +48,17 @@ fn released<const N: usize>(disposition: ReleaseDisposition, issues: [CleanupCod
 /// The fields of a failure that ended an activity as `outcome`: a diagnostic
 /// no case states, under a code this binding authors, beside `more`.
 fn failed(outcome: &str, more: impl IntoIterator<Item = Field>) -> Vec<Field> {
+    failed_as("database-statement-failed", outcome, more)
+}
+
+/// [`failed`], under the code `code`.
+fn failed_as(code: &str, outcome: &str, more: impl IntoIterator<Item = Field>) -> Vec<Field> {
     [
         text(EventField::Outcome, outcome),
         text(EventField::Type, "parallax::Error"),
         text(EventField::Message, "scripted"),
         text(EventField::CauseChain, "scripted: refused"),
-        text(EventField::Code, "database-statement-failed"),
+        text(EventField::Code, code),
     ]
     .into_iter()
     .chain(more)
@@ -64,7 +70,7 @@ fn recorded(transition: &'static str, fields: Vec<Field>) -> RecordedEvent {
     let case = case("m-execution-lifecycle-001-standalone-read");
     let events = drive(async {
         let set_up = case.set_up_offline().await?;
-        set_up.walk().await?;
+        set_up.walk(&ApiCalls::wire()).await?;
         Ok(set_up.ledger.0.events())
     });
     RecordedEvent {
@@ -204,7 +210,8 @@ fn a_cleanup_states_each_issue_in_the_order_it_met_them() {
 fn only_a_code_core_authors_is_portable() {
     let (core, binding) = ("write-evidence-unavailable", "database-statement-failed");
     for (code, rollback, stated) in [(core, binding, "code"), (binding, core, "rollbackCode")] {
-        let fields = failed(
+        let fields = failed_as(
+            code,
             "rollbackFailed",
             [
                 text(EventField::Phase, "callback"),
@@ -212,10 +219,9 @@ fn only_a_code_core_authors_is_portable() {
                 text(EventField::RollbackCode, rollback),
             ],
         );
-        let coded = fields.into_iter().chain([text(EventField::Code, code)]);
         projects(
             "transactionAttemptFinished",
-            coded.collect(),
+            fields,
             &format!(
                 "{{outcome: rollbackFailed, phase: callback, retryEligible: false, \
                  attribution: direct, {stated}: {core}}}"
@@ -254,7 +260,7 @@ fn emissions_must_be_the_runs_calls_in_the_order_it_made_them() {
     let case = case("m-execution-lifecycle-003-read-dependency");
     let agrees = drive(async {
         let set_up = case.set_up_offline().await?;
-        let emissions = set_up.walk().await?.emissions;
+        let emissions = set_up.walk(&ApiCalls::wire()).await?.emissions;
         assert!(emissions.len() > 1);
         let observes = |emissions: &[_]| set_up.ledger.observation(&case, emissions).is_ok();
         let reversed: Vec<_> = emissions.iter().rev().cloned().collect();
@@ -276,7 +282,7 @@ fn a_call_names_its_statement_except_on_the_api_lane() {
     let api = case("m-execution-lifecycle-010-cleanup-after-commit-preserves-the-outcome");
     let lifecycles = drive(async {
         let set_up = harness.set_up_offline().await?;
-        let emissions = set_up.walk().await?.emissions;
+        let emissions = set_up.walk(&ApiCalls::wire()).await?.emissions;
         let observed = |case| set_up.ledger.observation(case, &emissions);
         Ok([observed(&harness)?, observed(&api)?])
     });
@@ -290,7 +296,7 @@ fn a_call_the_envelope_does_not_emit_names_no_statement() {
     let case = case("m-execution-lifecycle-001-standalone-read");
     let events = drive(async {
         let set_up = case.set_up_refusing().await?;
-        let failed = set_up.walk().await;
+        let failed = set_up.walk(&ApiCalls::wire()).await;
         assert!(matches!(failed, Err(Failure::Parallax(_))));
         Ok(set_up.ledger.observation(&case, &[])?)
     });

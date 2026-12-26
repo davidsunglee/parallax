@@ -10,6 +10,7 @@ mod envelope;
 use std::path::{Path, PathBuf};
 
 use parallax::DomainModel;
+use parallax_case_runner::api_calls::ApiCalls;
 use parallax_case_runner::case::Case;
 use parallax_case_runner::claim::{Claim, Exclusion};
 use parallax_case_runner::observations::Observations;
@@ -218,7 +219,7 @@ impl Adapter {
             )),
             _ => match &self.provisioner {
                 None => failed("the adapter was given no provisioner".to_owned()),
-                Some(provisioner) => match perform::run(&case, provisioner) {
+                Some(provisioner) => match perform::run(&case, &ApiCalls::wire(), provisioner) {
                     Ok(observations) => {
                         Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
                     }
@@ -261,17 +262,19 @@ impl Adapter {
                 Command::Run,
                 Diagnostic::new("run-failed", "the adapter was given no provisioner"),
             ),
-            (Some(provisioner), true) => match perform::run(&read, provisioner) {
-                Ok(observations) => Envelope::ran(
-                    Echo::new(&read, declared.dialect()),
-                    declared.name,
-                    observations,
-                ),
-                Err(failure) => Envelope::failed(
-                    Command::Run,
-                    Diagnostic::new("run-failed", failure.to_string()),
-                ),
-            },
+            (Some(provisioner), true) => {
+                match perform::run(&read, &ApiCalls::wire(), provisioner) {
+                    Ok(observations) => Envelope::ran(
+                        Echo::new(&read, declared.dialect()),
+                        declared.name,
+                        observations,
+                    ),
+                    Err(failure) => Envelope::failed(
+                        Command::Run,
+                        Diagnostic::new("run-failed", failure.to_string()),
+                    ),
+                }
+            }
         })
     }
 

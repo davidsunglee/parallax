@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use goldens::{Read, emitted, get, root, sequence, stated, text};
+use parallax_case_runner::api_calls::ApiCalls;
 use parallax_case_runner::case::Case;
 use parallax_case_runner::grade::{comparable_binds, fetches_children};
 use parallax_case_runner::observations::Observations;
@@ -157,7 +158,7 @@ async fn a_case_is_performed_on_a_runtime_its_caller_runs() {
     for prefix in ["m-unit-work-029-", "m-db-error-001-", "m-concurrency-034-"] {
         let case = Case::read(&root, &cases_starting_with(&[prefix]).next().unwrap()).unwrap();
         let set_up = case.set_up(&provisioner()).await.unwrap();
-        let observed = set_up.perform().await;
+        let observed = set_up.perform(&ApiCalls::wire()).await;
         let observed = observed.unwrap_or_else(|failure| panic!("{prefix}: {failure}"));
         assert_eq!(case.grade(&observed), Ok(()), "{prefix}");
     }

@@ -1,7 +1,6 @@
-//! The walkers of a read, a write sequence and a scenario, and the refusals of
-//! a rejected write or query.
+//! The walkers of a write sequence and a scenario, and the refusals of a
+//! rejected write or query.
 
-pub(crate) mod reads;
 pub(crate) mod scenario;
 pub(crate) mod writes;
 
@@ -51,7 +50,7 @@ pub fn rejected_write(case: &Case, write: &JsonValue) -> Result<&'static str, Fa
 /// its own.
 pub fn rejected_query(case: &Case, document: &JsonValue) -> Result<&'static str, Failure> {
     drive(async {
-        let (_, query) = object_query(document)?;
+        let query = object_query(document)?;
         let set_up = case.set_up_refusing().await?;
         let found = set_up.scoped.find(query).await;
         match (found, set_up.ledger.mark()) {

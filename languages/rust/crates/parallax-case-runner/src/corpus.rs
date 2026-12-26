@@ -2,18 +2,35 @@
 //! that model's rows start from, and the binding that places it.
 
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use parallax::{BindingDocument, BindingRefusal, DomainModel, EntityMetadata};
 use parallax_core::entity_named;
 use parallax_postgres::PostgresBinding;
 use parallax_yaml_json::{JsonValue, Mapping, from_value};
 
+use crate::case::is_yaml;
+
 /// The compatibility directory, relative to the repository root.
 const COMPATIBILITY: &str = "core/compatibility";
 
 /// Why what a case runs against cannot be assembled.
 pub type Unassembled = String;
+
+/// The YAML files beneath `directory`, at any depth.
+pub(crate) fn files(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(files(&path)?);
+        } else if is_yaml(&path) {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
 
 /// The YAML document at `path` beneath the compatibility directory.
 fn document(root: &Path, path: &str) -> Result<JsonValue, Unassembled> {

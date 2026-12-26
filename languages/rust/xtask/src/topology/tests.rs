@@ -406,6 +406,9 @@ fn a_scope_follows_the_library_name_source_imports() {
 #[test]
 fn a_canonical_module_without_a_row_fails() {
     let mut repository = Fixture::repository();
+    for surface in ["parallax-test-api-db", "parallax-test-api-dbfree"] {
+        repository.undepend(surface, "parallax-case-runner");
+    }
     replace_once(
         &mut repository.page,
         "| `m-api-conformance` | `parallax_test_api` |\n",
@@ -751,11 +754,8 @@ fn a_test_package_is_held_to_its_surface_scope() {
 }
 
 #[test]
-fn the_api_surface_may_reach_the_case_runner_and_never_the_adapter() {
+fn the_api_surface_never_reaches_the_adapter() {
     let mut repository = Fixture::repository();
-    repository.depend("parallax-test-api-db", "parallax-case-runner", Some("dev"));
-    assert_eq!(repository.violations(), []);
-
     repository.depend("parallax-test-api-db", "parallax-conformance", Some("dev"));
 
     assert_eq!(

@@ -13,7 +13,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use parallax::{
-    Database, DomainModel, EntityMetadata, ScopedDatabase, ServingModel, prepare_model,
+    Database, DomainModel, EntityMetadata, ModelSelection, Query, RootModel, ScopedDatabase,
+    ServingModel, TypedModel, WireQuery, prepare_model,
 };
 use parallax_core::{Binding, DatabaseAdapter, ResolvedBinding};
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestDatabase};
@@ -121,32 +122,18 @@ impl Case {
         store: Store,
         adapter: A,
     ) -> Result<SetUpCase<'c>, Unassembled> {
-        let refused = |error| Failure::Parallax(error).to_string();
-        let Placement {
-            model,
-            binding,
-            resolved,
-        } = placement;
         let ledger = Ledger::default();
         let options = Options::of(self).map_err(|failure| failure.to_string())?;
-        let edition = corpus::stem(self.model_path().unwrap_or_default());
-        let prepared = prepare_model(model.clone(), binding, &edition).map_err(refused)?;
-        let serving_model = ServingModel::new(prepared);
-        let provided = ledger.clone();
         let clock = ScriptedClock::default();
-        let read = clock.clone();
-        let connector: Connector = Box::new(move || {
-            let read = read.clone();
-            Database::connect_serving_model(adapter.clone(), &serving_model)
-                .clock(move || read.now())
-                .add_lifecycle_provider(provided.provider())
-                .into_future()
-        });
+        let connector = match placement.prepare(self)? {
+            PreparedModel::Mirror(model) => connector(adapter, model, &ledger, &clock),
+            PreparedModel::Described(model) => connector(adapter, model, &ledger, &clock),
+        };
         let scoped = options.scope(connector().await.map_err(refused)?);
         Ok(SetUpCase {
             case: self,
-            model,
-            resolved,
+            model: placement.model,
+            resolved: placement.resolved,
             store,
             ledger,
             options,
@@ -161,6 +148,52 @@ impl Case {
     fn loads_fixtures(&self) -> bool {
         !matches!(self.shape.as_str(), "writeSequence" | "error")
             || matches!(self.given().get("fixtures"), Some(JsonValue::Bool(true)))
+    }
+}
+
+/// What connects a root serving `model` through `adapter`, on `clock` and
+/// observed into `ledger`.
+fn connector<A: DatabaseAdapter + Clone + 'static, M: RootModel + Send + 'static>(
+    adapter: A,
+    model: ModelSelection<M>,
+    ledger: &Ledger,
+    clock: &ScriptedClock,
+) -> Connector {
+    let serving_model = ServingModel::new(model);
+    let (ledger, clock) = (ledger.clone(), clock.clone());
+    Box::new(move || {
+        let clock = clock.clone();
+        Database::connect_serving_model(adapter.clone(), &serving_model)
+            .clock(move || clock.now())
+            .add_lifecycle_provider(ledger.provider())
+            .into_future()
+    })
+}
+
+fn refused(error: parallax::Error) -> Unassembled {
+    Failure::Parallax(error).to_string()
+}
+
+/// The model a case's roots serve, prepared under the case's binding.
+pub(crate) enum PreparedModel {
+    /// The one its mirror's structs compose.
+    Mirror(ModelSelection<TypedModel>),
+    /// The one its descriptor forms, which serves no Typed read.
+    Described(ModelSelection<DomainModel>),
+}
+
+impl PreparedModel {
+    /// The model of `case`, which reaches no database.
+    pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
+        Placement::of(case)?.prepare(case)
+    }
+
+    /// The canonical document of `query` under the model.
+    pub(crate) fn wire_query<Q: Query>(&self, query: Q) -> Result<WireQuery, parallax::Error> {
+        match self {
+            Self::Mirror(model) => model.wire_query(query),
+            Self::Described(model) => model.wire_query(query),
+        }
     }
 }
 
@@ -202,6 +235,22 @@ impl<'c> Placement<'c> {
             binding,
             resolved,
         })
+    }
+
+    /// The model the roots of `case` serve, under the edition its descriptor
+    /// names.
+    fn prepare(&self, case: &Case) -> Result<PreparedModel, Unassembled> {
+        let edition = corpus::stem(case.model_path().unwrap_or_default());
+        let binding = self.binding.clone();
+        match case.mirror() {
+            Some(mirror) => {
+                prepare_model(mirror.clone(), binding, &edition).map(PreparedModel::Mirror)
+            }
+            None => {
+                prepare_model(self.model.clone(), binding, &edition).map(PreparedModel::Described)
+            }
+        }
+        .map_err(refused)
     }
 }
 

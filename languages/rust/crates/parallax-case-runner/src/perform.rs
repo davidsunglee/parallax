@@ -1,7 +1,8 @@
 //! A set-up case performed once: its `when` driven in the case's shape through
-//! the shipped Wire API, or replayed on raw sessions of the shipped port.
+//! the shipped API, or replayed on raw sessions of the shipped port.
 
 pub(crate) mod conflict;
+pub(crate) mod read;
 pub(crate) mod sessions;
 
 use std::future::Future;
@@ -14,9 +15,11 @@ use parallax_fixture_db::Provisioner;
 use parallax_yaml_json::{JsonValue, Mapping, from_value};
 use tokio::task::LocalSet;
 
+use crate::api_calls::{ApiCalls, Form};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::lanes::{reads, scenario, writes};
+use crate::json::member;
+use crate::lanes::{scenario, writes};
 use crate::observations::{Emission, Observations};
 use crate::set_up::{SetUpCase, Store};
 
@@ -58,30 +61,36 @@ impl std::fmt::Display for Failure {
 }
 
 impl SetUpCase<'_> {
-    /// Performs the case once, and observes the lifecycle it delivered where
-    /// the case states one. On the stand-in, an error case presents its
-    /// trigger and observes nothing.
+    /// Performs the case once through `calls`, and observes the lifecycle it
+    /// delivered where the case states one. On the stand-in, an error case
+    /// presents its trigger and observes nothing.
     ///
     /// # Errors
     ///
-    /// A call fails where the case states no failure, or the case states what
-    /// Rust does not perform.
-    pub async fn perform(self) -> Result<Observations, Failure> {
-        self.walk().await
+    /// A call fails where the case states no failure, `calls` does not hold
+    /// the one call a step makes, or the case states what Rust does not
+    /// perform in their form.
+    pub async fn perform(self, calls: &ApiCalls) -> Result<Observations, Failure> {
+        self.walk(calls).await
     }
 
     /// Performs the case within a [`LocalSet`] of its own, since the tasks
     /// holding a scenario's transactions and a replay's sessions are not
     /// `Send`.
-    pub(crate) async fn walk(&self) -> Result<Observations, Failure> {
-        LocalSet::new().run_until(self.walk_locally()).await
+    pub(crate) async fn walk(&self, calls: &ApiCalls) -> Result<Observations, Failure> {
+        LocalSet::new().run_until(self.walk_locally(calls)).await
     }
 
-    async fn walk_locally(&self) -> Result<Observations, Failure> {
+    async fn walk_locally(&self, calls: &ApiCalls) -> Result<Observations, Failure> {
         let observations = match self.case.shape.as_str() {
+            shape if shape != "read" && calls.form() == Form::Typed => {
+                return Err(Failure::Case(format!(
+                    "Rust performs no {shape} case through Typed calls"
+                )));
+            }
             _ if self.case.choreographed() => return self.replay().await,
             "error" => return self.trigger().await,
-            "read" => reads::read(self).await?,
+            "read" => read::read(self, calls).await?,
             "writeSequence" => writes::sequence(self).await?,
             "scenario" => scenario::run(self).await?,
             "conflict" => conflict::run(self).await?,
@@ -125,7 +134,8 @@ impl SetUpCase<'_> {
     }
 }
 
-/// Sets `case` up on a database `provisioner` makes, and performs it.
+/// Sets `case` up on a database `provisioner` makes, and performs it through
+/// `calls`.
 ///
 /// # Errors
 ///
@@ -136,8 +146,12 @@ impl SetUpCase<'_> {
 ///
 /// Within an asynchronous execution context, since it blocks on a runtime of
 /// its own.
-pub fn run(case: &Case, provisioner: &Provisioner) -> Result<Observations, Failure> {
-    drive(async { case.set_up(provisioner).await?.perform().await })
+pub fn run(
+    case: &Case,
+    calls: &ApiCalls,
+    provisioner: &Provisioner,
+) -> Result<Observations, Failure> {
+    drive(async { case.set_up(provisioner).await?.perform(calls).await })
 }
 
 /// Compiles `case`: the statements the shipped API presents to the stand-in,
@@ -153,7 +167,8 @@ pub fn run(case: &Case, provisioner: &Provisioner) -> Result<Observations, Failu
 /// its own.
 pub fn compile(case: &Case) -> Result<Vec<Emission>, Failure> {
     drive(async {
-        let observations = case.set_up_offline().await?.perform().await?;
+        let set_up = case.set_up_offline().await?;
+        let observations = set_up.perform(&ApiCalls::wire()).await?;
         Ok(observations.emissions)
     })
 }
@@ -168,18 +183,18 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
 }
 
 /// The query an authored Object Query document spells, read by the
-/// production reader, and the target it names.
-pub(crate) fn object_query(document: &JsonValue) -> Result<(String, WireQuery), Unassembled> {
-    let target = match document {
-        JsonValue::Mapping(fields) => match fields.get("target") {
-            Some(JsonValue::String(target)) => target.clone(),
-            _ => return Err("an objectQuery names no target".to_owned()),
-        },
-        _ => return Err("an objectQuery is not a mapping".to_owned()),
-    };
-    let query = from_value::<WireQuery>(document)
-        .map_err(|error| format!("the objectQuery is no Object Query: {error}"))?;
-    Ok((target, query))
+/// production reader.
+pub(crate) fn object_query(document: &JsonValue) -> Result<WireQuery, Unassembled> {
+    from_value::<WireQuery>(document)
+        .map_err(|error| format!("the objectQuery is no Object Query: {error}"))
+}
+
+/// The target an authored Object Query document names.
+pub(crate) fn queried(document: &JsonValue) -> Result<&str, Unassembled> {
+    match member(document, "target") {
+        Some(JsonValue::String(target)) => Ok(target),
+        _ => Err("an objectQuery names no target".to_owned()),
+    }
 }
 
 /// Whether `relationship` reaches many entities from one.

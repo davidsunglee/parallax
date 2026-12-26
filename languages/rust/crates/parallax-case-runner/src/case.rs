@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use parallax::DomainModel;
+use parallax::{DomainModel, TypedModel};
+use parallax_descriptor::check_drift;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::corpus::{self, Unassembled};
@@ -29,6 +30,7 @@ pub struct Case {
     /// The canonical root of the case's checkout.
     root: PathBuf,
     model: OnceLock<DomainModel>,
+    mirror: Option<TypedModel>,
 }
 
 /// Why a case file cannot be read.
@@ -60,6 +62,50 @@ impl Case {
         let reference = reference(root, path).map_err(unreadable)?;
         let text = fs::read_to_string(path).map_err(|error| unreadable(error.to_string()))?;
         Self::decode(root, reference, &text).map_err(unreadable)
+    }
+
+    /// The one case `id` identifies, as `m-navigate-003` does, in the checkout
+    /// whose canonical root is `root`.
+    ///
+    /// # Errors
+    ///
+    /// The corpus is unreadable or holds no such case or several, or the case
+    /// is one [`read`](Self::read) refuses.
+    pub fn identified(root: &Path, id: &str) -> Result<Self, CaseError> {
+        let unidentified = |reason: String| CaseError {
+            message: format!("cannot find case {id}: {reason}"),
+        };
+        let titled = format!("{id}-");
+        let named = corpus::files(&root.join(CORPUS))
+            .map_err(|error| unidentified(error.to_string()))?
+            .into_iter()
+            .filter(|path| {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                stem == id || stem.starts_with(&titled)
+            })
+            .collect::<Vec<_>>();
+        match &named[..] {
+            [path] => Self::read(root, path),
+            paths => Err(unidentified(format!("{} files name it", paths.len()))),
+        }
+    }
+
+    /// The case, whose database serves `mirror` in place of the model the
+    /// corpus describes, so that Typed calls reach the structs it composes.
+    ///
+    /// # Errors
+    ///
+    /// The mirror is not the model the case names, or that model cannot be
+    /// read.
+    pub fn mirrored_by(self, mirror: TypedModel) -> Result<Self, Unassembled> {
+        check_drift(mirror.domain_model(), self.model()?).map_err(|error| {
+            let path = self.model_path().unwrap_or_default();
+            format!("the structs do not mirror {path}: {error}")
+        })?;
+        Ok(Self {
+            mirror: Some(mirror),
+            ..self
+        })
     }
 
     /// The case `text` spells, whose path beneath `root` is `reference`.
@@ -97,6 +143,7 @@ impl Case {
             when,
             root: root.to_path_buf(),
             model: OnceLock::new(),
+            mirror: None,
         })
     }
 
@@ -150,6 +197,11 @@ impl Case {
     /// The model the case names, where [`model`](Self::model) has read it.
     pub(crate) fn held_model(&self) -> Option<&DomainModel> {
         self.model.get()
+    }
+
+    /// The model [`mirrored_by`](Self::mirrored_by) had the case serve.
+    pub(crate) fn mirror(&self) -> Option<&TypedModel> {
+        self.mirror.as_ref()
     }
 
     pub(crate) fn root(&self) -> &Path {

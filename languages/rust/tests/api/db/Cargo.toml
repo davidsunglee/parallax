@@ -12,8 +12,10 @@ log-bridge = ["parallax-telemetry/log"]
 allocation-counter.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+libtest-mimic.workspace = true
 log.workspace = true
 parallax = { workspace = true, features = ["jiff", "rust_decimal", "serde", "uuid"] }
+parallax-case-runner.workspace = true
 parallax-descriptor.workspace = true
 parallax-fixture-db.workspace = true
 parallax-lifecycle-recorder.workspace = true
@@ -25,6 +27,10 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
+
+[[test]]
+name = "cases"
+harness = false
 
 [lints]
 workspace = true

@@ -21,13 +21,13 @@ use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping, from_value, to_value};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use super::reads::{Delivered, Delivery};
 use super::writes::{self, Evidence, Write};
 use crate::corpus::{self, Unassembled};
 use crate::json::{count, member, object};
 use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations};
-use crate::perform::{Failure, concrete_of, object_query, reaches_many};
+use crate::perform::read::{Delivered, Delivery, Root};
+use crate::perform::{Failure, concrete_of, object_query, queried, reaches_many};
 use crate::set_up::options::optimistic_retries;
 use crate::set_up::{SetUpCase, fixtures, given};
 use crate::wire;
@@ -307,14 +307,11 @@ fn command(
     fields: &Mapping,
 ) -> Result<Option<Command>, Failure> {
     match (fields.get("objectQuery"), fields.get("write")) {
-        (Some(query), None) => {
-            let (target, query) = object_query(query)?;
-            Ok(Some(Command::Find(
-                target,
-                Box::new(query),
-                Delivery::of(fields)?,
-            )))
-        }
+        (Some(query), None) => Ok(Some(Command::Find(
+            queried(query)?.to_owned(),
+            Box::new(object_query(query)?),
+            Delivery::of(fields)?,
+        ))),
         (None, Some(JsonValue::Sequence(entries))) => {
             let mut writes = Vec::new();
             for entry in entries {
@@ -717,13 +714,12 @@ fn observed(
     match (outcome, fields.get("objectQuery")) {
         (Some(roots), Some(query)) => {
             let target = target(query);
-            let graph = graphed
-                .then(|| set_up.graph(target, &roots.iter().cloned().map(Ok).collect::<Vec<_>>()))
-                .transpose()?;
-            Ok((
-                Some(set_up.rows(target, Some(query), roots.iter().cloned().map(Ok), true)?),
-                graph,
-            ))
+            let roots = roots
+                .iter()
+                .map(|node| Root::of(node, node.temporal_pin()).map(Ok))
+                .collect::<Result<Vec<_>, _>>()?;
+            let graph = graphed.then(|| set_up.graph(target, &roots)).transpose()?;
+            Ok((Some(set_up.rows(target, Some(query), &roots, true)?), graph))
         }
         _ => Ok((None, accessed.filter(|_| graphed))),
     }
