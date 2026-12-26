@@ -7,13 +7,13 @@ use std::rc::Rc;
 
 use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InvalidRoot, Node, ObjectKey, Query,
-    ReadOnlyTxnContext, Readable, ScopedDatabase, StoredDataIssue, TemporalCoordinate,
-    TemporalDimension, TemporalPin, Timestamp, TxnContext, WireObject,
+    ReadOnlyTxnContext, Readable, ScopedDatabase, StoredDataIssue, TemporalCoordinate, TemporalPin,
+    Timestamp, TxnContext, WireObject,
 };
 use parallax_core::{AccessMode, WIRE_TYPE_KEY};
 use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 
-use crate::api_calls::objects::{Object, Writers};
+use crate::api_calls::objects::{Object, Writers, default_transaction_time};
 use crate::api_calls::{ApiCalls, Form, ReadCall};
 use crate::corpus::Unassembled;
 use crate::json::{count, object};
@@ -21,9 +21,6 @@ use crate::observations::{Emission, Observations};
 use crate::perform::{Failure, concrete_of, queried};
 use crate::set_up::SetUpCase;
 use crate::wire;
-
-/// The key naming Transaction Time in an Object Query's `temporal`.
-pub(super) const TRANSACTION_TIME: &str = "transaction-time";
 
 impl SetUpCase<'_> {
     /// The Object Query document an alternate authoring encoding normalizes
@@ -36,26 +33,22 @@ impl SetUpCase<'_> {
         let Some(JsonValue::String(target)) = document.get("target") else {
             return Err("an equivalent encoding names no target".to_owned());
         };
-        let transaction = self
-            .entity(target)?
-            .as_of_axis(TemporalDimension::TransactionTime)
-            .is_some();
+        let default = default_transaction_time(self.entity(target)?);
         let temporal = match document.get("temporal") {
             None => None,
             Some(JsonValue::Mapping(temporal)) => Some(temporal),
             Some(_) => return Ok(encoding.clone()),
         };
-        if !transaction || temporal.is_some_and(|temporal| temporal.get(TRANSACTION_TIME).is_some())
-        {
+        let omitted = |dimension: &str| temporal.is_none_or(|t| t.get(dimension).is_none());
+        let Some((dimension, latest)) = default.filter(|(dimension, _)| omitted(dimension)) else {
             return Ok(encoding.clone());
-        }
-        let latest = object([("asOf", JsonValue::String("latest".to_owned()))]);
+        };
         let temporal = object(
             temporal
                 .into_iter()
                 .flat_map(Mapping::iter)
                 .map(|(dimension, selection)| (dimension.to_owned(), selection.clone()))
-                .chain([(TRANSACTION_TIME.to_owned(), latest)]),
+                .chain([(dimension.to_owned(), latest)]),
         );
         Ok(object(
             document

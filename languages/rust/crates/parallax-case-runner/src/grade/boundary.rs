@@ -3,7 +3,7 @@
 //! sequence those actions address, and the attempts from the case's fault,
 //! outcome and Retry Policy. No case states any of these.
 
-use parallax::{AttributeMetadata, DomainModel, KeySequence, TemporalDimension};
+use parallax::{AttributeMetadata, DomainModel, KeySequence, RetryPolicy, TemporalDimension};
 use parallax_yaml_json::{Integer, JsonValue};
 
 use super::Grading;
@@ -44,11 +44,13 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
     let ungraded = ungraded.map(|(name, _)| format!("{name}: no boundary is graded by it"));
     grading.found.extend(ungraded);
 
-    let outcome = Outcome::of(case)?;
+    let (fault, options) = (Fault::of(case)?, Options::of(case)?);
+    let outcome = Outcome::of(case, fault, &options)?;
     grading.equal("outcome", Some(&string(outcome.name())));
     let stated = calls(case)?;
     grading.counts("databaseCalls", &count(stated));
-    let runs = runs(case, &actions, outcome, stated)?;
+    let policy = options.resolved().retry_policy();
+    let runs = runs(&actions, (fault, policy), outcome, stated)?;
     let attempts = attempts(model, &runs, stated)?;
     grading.equal("attempts", Some(&attempts));
     grading.counts("runs", &count(runs.len()));
@@ -120,35 +122,30 @@ struct Run<'a> {
     struck: bool,
 }
 
-/// Each time the body of `case`, which states `actions`, runs on the way to
-/// `outcome`, in `stated` calls. A fault of the work strikes the first run of a
-/// boundary that commits. Otherwise it strikes the first and every replay the
-/// policy admits. A boundary that never opened runs none.
+/// Each time a body of `actions` runs on the way to `outcome`, under `fault` and
+/// the Retry Policy `policy`, in `stated` calls. A fault of the work strikes the
+/// first run of a boundary that commits. Otherwise it strikes the first and every
+/// replay the policy admits. A boundary that never opened runs none.
 fn runs<'a>(
-    case: &Case,
     actions: &'a [&'a str],
+    (fault, policy): (Option<Fault>, RetryPolicy),
     outcome: Outcome,
     stated: usize,
 ) -> Result<Vec<Run<'a>>, Unassembled> {
-    let fault = Fault::of(case)?.filter(|fault| fault.meets_work());
-    let flushed = fault.and_then(|_| first_flush(actions, outcome));
-    let struck = match (fault, outcome) {
-        (Some(_), Outcome::Committed) => usize::from(flushed.is_some()),
-        (Some(fault), Outcome::Faulted(_)) => {
-            let policy = Options::of(case)?.resolved().retry_policy();
-            usize::try_from(fault.retries(policy)).map_or(usize::MAX, |retries| retries + 1)
-        }
+    let struck = match (fault.filter(|fault| fault.meets_work()), outcome) {
+        (Some(_), Outcome::Committed) => 1,
+        (Some(fault), Outcome::Faulted(_)) => u64::from(fault.retries(policy)) + 1,
         _ => 0,
     };
-    if struck > stated {
-        return Err(too_few(stated));
-    }
+    let struck = usize::try_from(struck).ok();
+    let struck = struck.filter(|struck| *struck <= stated);
+    let struck = struck.ok_or_else(|| too_few(stated))?;
     let last = match outcome {
         Outcome::Committed => Some("committed"),
         Outcome::Aborted => Some("rolledBack"),
         Outcome::Faulted(_) => None,
     };
-    let performed = &actions[..flushed.unwrap_or(actions.len())];
+    let performed = &actions[..first_flush(actions)];
     let struck = std::iter::repeat_n((performed, "rolledBack", true), struck);
     let runs = struck.chain(last.map(|ended| (actions, ended, false)));
     Ok(runs
@@ -160,16 +157,16 @@ fn runs<'a>(
         .collect())
 }
 
-/// How many of `actions` a run performs ahead of the flush that presents its
-/// first write: those before the read that sees the write, or all of them where
-/// the commit does. None where the body ends with the write still buffered.
-fn first_flush(actions: &[&str], outcome: Outcome) -> Option<usize> {
+/// How many of `actions` a run that returns performs ahead of the flush that
+/// presents its first write: those before the read that sees the write, or all of
+/// them where the commit does.
+fn first_flush(actions: &[&str]) -> usize {
     let write = actions
         .iter()
-        .position(|action| matches!(*action, "amend" | "insert"))?;
+        .position(|action| matches!(*action, "amend" | "insert"))
+        .unwrap_or(actions.len());
     let read = actions[write..].iter().position(|action| *action == "read");
-    read.map(|read| write + read)
-        .or((outcome != Outcome::Aborted).then_some(actions.len()))
+    read.map_or(actions.len(), |read| write + read)
 }
 
 /// How each attempt of `runs` ended, and its share of the `stated` calls. One

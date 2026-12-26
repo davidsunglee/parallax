@@ -106,6 +106,16 @@ impl Fault {
         }
     }
 
+    /// Whether an invocation under `policy` commits all the same, by replaying
+    /// the work the fault met once or because the fault meets none of it.
+    pub(crate) fn admits_commit(self, policy: RetryPolicy) -> bool {
+        match self {
+            Self::Write(_) | Self::Conflict => self.retries(policy) > 0,
+            Self::SetUp(_) | Self::Acquisition => false,
+            Self::Release => true,
+        }
+    }
+
     /// The server's refusal the fault injects, where it injects one.
     fn refusal(self) -> Option<DatabaseError> {
         let code = match self {
@@ -399,22 +409,24 @@ impl PortConnection for FaultingConnection {
     }
 
     /// Ends the transaction as the shipped adapter does. Under a fault of the
-    /// release, one that gave the connection back is reported as not confirmed.
+    /// release, one that gave the connection back after a commit is reported as
+    /// not confirmed.
     fn finish(self: Box<Self>, end: TransactionEnd) -> EndingFuture {
         let Self {
             inner, armed, sink, ..
         } = *self;
         let ending = inner.finish(end);
-        if armed.fault != Fault::Release {
+        if armed.fault != Fault::Release || end != TransactionEnd::Commit {
             return ending;
         }
         Box::pin(async move {
             let EndedTransaction { result, release } = ending.await;
-            let release = match release.await {
-                returned if returned.disposition() == ReleaseDisposition::Returned => {
-                    ReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())
-                }
-                otherwise => otherwise,
+            let release = release.await;
+            let returned = release.disposition() == ReleaseDisposition::Returned;
+            let release = if result.is_ok() && returned {
+                ReleaseOutcome::unconfirmed(CleanupCode::HandoffFailed.into())
+            } else {
+                release
             };
             EndedTransaction {
                 result,

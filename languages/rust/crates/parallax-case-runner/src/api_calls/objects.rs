@@ -98,6 +98,27 @@ pub trait EditedObject {
     ) -> Result<Pending<'_, ()>, Unassembled>;
 }
 
+/// The Temporal Selection of the latest milestone.
+fn latest() -> JsonValue {
+    object([("asOf", string("latest"))])
+}
+
+/// The member of an Object Query's `temporal` that selects the latest
+/// Transaction Time.
+fn latest_transaction_time() -> (&'static str, JsonValue) {
+    ("transaction-time", latest())
+}
+
+/// The Transaction Time an Object Query over `entity` takes where it states none
+/// (`m-object-query`), as a member of its `temporal`. None where the entity has
+/// no such dimension.
+pub(crate) fn default_transaction_time(
+    entity: EntityMetadata<'_>,
+) -> Option<(&'static str, JsonValue)> {
+    let axis = entity.as_of_axis(TemporalDimension::TransactionTime);
+    axis.map(|_| latest_transaction_time())
+}
+
 /// The current rows of one entity that a unit's writes address by key.
 #[derive(Debug)]
 pub(crate) struct Keyed {
@@ -120,16 +141,13 @@ impl Keyed {
             ("path", string(format!("{}.{}", self.entity, self.key))),
             ("values", JsonValue::Sequence(values)),
         ]);
-        let pins = self.dimensions.iter().map(|dimension| {
-            let (name, instant) = match dimension {
-                TemporalDimension::ValidTime => ("valid-time", self.valid_at),
-                TemporalDimension::TransactionTime => ("transaction-time", None),
-            };
-            let at = instant.map_or_else(
-                || string("latest"),
-                |instant| wire::literal(&Value::Timestamp(instant)),
-            );
-            (name, object([("asOf", at)]))
+        let pins = self.dimensions.iter().map(|dimension| match dimension {
+            TemporalDimension::ValidTime => {
+                let at = self.valid_at.map(Value::Timestamp);
+                let pin = at.map(|at| object([("asOf", wire::literal(&at))]));
+                ("valid-time", pin.unwrap_or_else(latest))
+            }
+            TemporalDimension::TransactionTime => latest_transaction_time(),
         });
         let temporal = (!self.dimensions.is_empty()).then(|| ("temporal", object(pins)));
         let query = [

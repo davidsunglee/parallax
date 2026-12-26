@@ -96,7 +96,8 @@ impl Case {
         match Fault::of(self)? {
             None => self.connect(placed, store, adapter).await,
             Some(fault) => {
-                let commits = Outcome::of(self)? == Outcome::Committed;
+                let outcome = Outcome::of(self, Some(fault), &placed.0)?;
+                let commits = outcome == Outcome::Committed;
                 let adapter = FaultingAdapter::new(adapter, fault, commits);
                 self.connect(placed, store, adapter).await
             }

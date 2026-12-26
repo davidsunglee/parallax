@@ -255,6 +255,55 @@ fn a_replayed_boundary_is_held_to_its_struck_attempt_and_one_amendment() {
     );
 }
 
+/// `REPLAYED` and `ABORTED` are what a runtime that ignored the policy, or a run
+/// that never committed, would leave.
+#[test]
+fn a_run_its_fault_and_policy_do_not_admit_is_found() {
+    type Change = fn(&str) -> String;
+    let ended = "no boundary Rust opens under the case's fault ends in";
+    let changed: [(&str, Change, &str, String); 4] = [
+        (
+            "m-auto-retry-001",
+            |text| once(text, "  uow:\n", "  uow:\n    retry: {maxRetries: 0}\n"),
+            REPLAYED,
+            format!("{ended} committed"),
+        ),
+        (
+            "m-auto-retry-001",
+            |text| {
+                once(
+                    text,
+                    "fault: serialization-failure",
+                    "fault: lock-wait-timeout",
+                )
+            },
+            REPLAYED,
+            format!("{ended} committed"),
+        ),
+        (
+            "m-unit-work-004",
+            |text| {
+                let fault = "given:\n  fault: connection-cleanup-failure\nwhen:\n";
+                once(text, "when:\n", fault)
+            },
+            ABORTED,
+            format!("{ended} aborted"),
+        ),
+        (
+            "m-execution-authority-001",
+            |text| once(text, "when:\n", "given:\n  fault: deadlock\nwhen:\n"),
+            READ_ONCE,
+            "databaseCalls states 1, fewer than its struck attempts make".to_owned(),
+        ),
+    ];
+    for (id, change, observed, ungraded) in changed {
+        let (boundary, _checkout) = altered(id, change);
+        boundary.resolve_oracle().unwrap();
+        let found = found(&boundary, observed);
+        assert_eq!(found[0], format!("boundary: {ungraded}"), "{id}");
+    }
+}
+
 /// The run of `m-auto-retry-005`, whose every write a fault refuses.
 const EXHAUSTED: &str = "
 outcome: serialization-failure

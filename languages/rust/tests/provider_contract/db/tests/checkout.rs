@@ -6,7 +6,7 @@ use common::{
     RETURNED, WriterLeases, acquisition_reason, backend, database, open, open_within, released,
 };
 use parallax_core::AcquisitionReason;
-use tokio::time::{pause, sleep, timeout};
+use tokio::time::{Instant, pause, sleep, timeout};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_returned_connection_serves_the_next_lease() {
@@ -51,10 +51,15 @@ async fn a_caller_that_waits_past_its_budget_times_out() {
         .unwrap();
     let _held = runtime.login_source().lease(None).await.unwrap();
     pause();
+    let asked = Instant::now();
     let refused = timeout(budget * 2, runtime.login_source().lease(None))
         .await
         .unwrap()
         .err();
+    let waited = asked.elapsed();
+    // A timer fires on the first millisecond at or past its deadline.
+    let rounding = Duration::from_millis(2);
+    assert!((budget..=budget + rounding).contains(&waited), "{waited:?}");
     assert_eq!(
         refused.as_ref().and_then(acquisition_reason),
         Some(AcquisitionReason::Timeout)

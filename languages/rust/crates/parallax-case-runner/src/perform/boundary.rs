@@ -10,17 +10,15 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use parallax::{
-    DomainModel, EntityMetadata, Numeric, TemporalDimension, TransactionError, TxnContext, Value,
-};
+use parallax::{DomainModel, EntityMetadata, Numeric, TransactionError, TxnContext, Value};
 use parallax_core::AccessMode;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use super::Failure;
-use super::read::{Delivery, Reader, TRANSACTION_TIME};
+use super::read::{Delivery, Reader};
 use super::sessions;
 use super::write_sequence::{Evidence, Mutation, Write, key, submit};
-use crate::api_calls::objects::Object;
+use crate::api_calls::objects::{Object, default_transaction_time};
 use crate::api_calls::{ApiCalls, ReadCall};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
@@ -97,9 +95,8 @@ impl Target {
         let entity = self.entity(model)?;
         let path = format!("{}.{}", self.entity, key(entity)?.name());
         let keyed = object([("path", string(path)), ("value", Self::key())]);
-        let milestones = entity.as_of_axis(TemporalDimension::TransactionTime);
-        let latest = milestones.map(|_| object([("asOf", string("latest"))]));
-        let temporal = latest.map(|latest| ("temporal", object([(TRANSACTION_TIME, latest)])));
+        let latest = default_transaction_time(entity);
+        let temporal = latest.map(|latest| ("temporal", object([latest])));
         let query = [
             ("target", string(self.entity)),
             ("predicate", object([("eq", keyed)])),
@@ -147,22 +144,30 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    /// The outcome `case` states on Postgres.
-    pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
-        let fault = Fault::of(case)?;
-        let faulted = fault.and_then(Fault::outcome);
-        match text(case.then().get("outcome").and_then(on_postgres)) {
-            "committed" => Ok(Self::Committed),
-            "aborted" => Ok(Self::Aborted),
-            "" => Err("the case states no outcome on postgres".to_owned()),
-            outcome => faulted
-                .filter(|faulted| *faulted == outcome)
-                .map(Self::Faulted)
-                .ok_or_else(|| {
-                    let under = fault.map_or("without a fault", |_| "under the case's fault");
-                    format!("no boundary Rust opens {under} ends in {outcome}")
-                }),
-        }
+    /// The outcome `case`, whose fault is `fault`, states on Postgres, where a
+    /// boundary taking `options` can end in it. No fault leaves a body to abort of
+    /// its own accord.
+    pub(crate) fn of(
+        case: &Case,
+        fault: Option<Fault>,
+        options: &Options,
+    ) -> Result<Self, Unassembled> {
+        let policy = options.resolved().retry_policy();
+        let stated = text(case.then().get("outcome").and_then(on_postgres));
+        let outcome = match (stated, fault) {
+            ("", _) => return Err("the case states no outcome on postgres".to_owned()),
+            ("committed", None) => Some(Self::Committed),
+            ("committed", Some(fault)) => fault.admits_commit(policy).then_some(Self::Committed),
+            ("aborted", None) => Some(Self::Aborted),
+            (stated, fault) => fault
+                .and_then(Fault::outcome)
+                .filter(|ended| *ended == stated)
+                .map(Self::Faulted),
+        };
+        outcome.ok_or_else(|| {
+            let under = fault.map_or("without a fault", |_| "under the case's fault");
+            format!("no boundary Rust opens {under} ends in {stated}")
+        })
     }
 
     pub(crate) fn name(self) -> &'static str {
@@ -177,6 +182,7 @@ impl Outcome {
 /// A boundary a case states and Rust performs whole.
 pub(crate) struct Boundary<'c> {
     actions: Vec<Action<'c>>,
+    fault: Option<Fault>,
     outcome: Outcome,
 }
 
@@ -212,8 +218,22 @@ impl<'c> Boundary<'c> {
                     .to_owned(),
             );
         }
-        let outcome = Outcome::of(case)?;
-        Ok(Self { actions, outcome })
+        let fault = Fault::of(case)?;
+        let outcome = Outcome::of(case, fault, options)?;
+        Ok(Self {
+            actions,
+            fault,
+            outcome,
+        })
+    }
+
+    /// Whether `failure` is what the case has its fault end the boundary in. One
+    /// under a fault that the boundary outlasts is a failure of the run.
+    fn ends_in(&self, failure: &Failure) -> bool {
+        match (self.outcome, self.fault, failure) {
+            (Outcome::Faulted(_), Some(fault), Failure::Parallax(error)) => fault.raised(error),
+            _ => false,
+        }
     }
 
     /// The Object Query of each reading step, by its index.
@@ -357,7 +377,8 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
     let outcome = match ended {
         Ok(()) => Outcome::Committed,
         Err(Ended::Aborted) => Outcome::Aborted,
-        Err(Ended::Failed(failure)) => faulted(case, &failure)?.ok_or(failure)?,
+        Err(Ended::Failed(failure)) if boundary.ends_in(&failure) => boundary.outcome,
+        Err(Ended::Failed(failure)) => return Err(failure),
     };
     let seen = body.seen.into_inner();
     let presented = set_up.ledger.since(0);
@@ -390,14 +411,6 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
     }
     let default = sessions::default_isolation(database).await?;
     Ok(observations.with("sessionDefault", default))
-}
-
-/// The outcome the fault of `case` ended its boundary in, where `failure` is what
-/// that fault raised.
-fn faulted(case: &Case, failure: &Failure) -> Result<Option<Outcome>, Unassembled> {
-    let raised = |fault: &Fault| matches!(failure, Failure::Parallax(error) if fault.raised(error));
-    let raised = Fault::of(case)?.filter(raised);
-    Ok(raised.and_then(Fault::outcome).map(Outcome::Faulted))
 }
 
 /// How each attempt of `ledger` ended, and how many of `calls` it made, so

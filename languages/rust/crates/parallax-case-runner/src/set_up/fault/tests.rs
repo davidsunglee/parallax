@@ -1,18 +1,20 @@
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use parallax_core::OrderedWriteResult::{self, Complete, Interrupted};
 use parallax_core::{
-    AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, DatabaseAdapter,
-    EndedTransaction, EndingFuture, IsolationLevel, OrderedWriteFuture, OrderedWriteTransport,
-    PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy, ReleaseDisposition,
-    ReleaseOutcome, ResourceReportSink, ResultSet, Statement, StatementOutcome, TransactionEnd,
-    TxnMode, TxnOpening,
+    AccessMode, AcquisitionError, AcquisitionReason, CleanupCode, ConnectionSource,
+    DatabaseAdapter, EndedTransaction, EndingFuture, IsolationLevel, OrderedWriteFuture,
+    OrderedWriteTransport, PendingRelease, PortConnection, PortError, PortFuture, ReadPolicy,
+    ReleaseDisposition, ReleaseOutcome, ResourceReportSink, ResultSet, Statement, StatementOutcome,
+    TransactionEnd, TxnMode, TxnOpening,
 };
 
 use super::super::standin::{OfflineAdapter, RefusingConnection};
 use super::{Armed, Fault, FaultingAdapter, FaultingConnection, Refusal};
+use crate::case::Case;
 
 const DEADLOCK: Fault = Fault::Write(Refusal::Deadlock);
 
@@ -26,8 +28,10 @@ struct Recording {
     /// Whether its transport is lost after the first statement of an ordered
     /// write.
     lost: bool,
-    /// Whether its transactions fail to end, which has it disposed of.
+    /// Whether its transactions fail to end as asked.
     unended: bool,
+    /// Why releasing it disposes of it, where it does.
+    unfit: Option<CleanupCode>,
 }
 
 impl Recording {
@@ -75,11 +79,9 @@ impl PortConnection for Recording {
     }
 
     fn release(self: Box<Self>) -> PendingRelease {
-        let outcome = if self.unended {
-            ReleaseOutcome::invalidated(CleanupCode::NotIdle.into())
-        } else {
-            ReleaseOutcome::returned()
-        };
+        let outcome = self.unfit.map_or_else(ReleaseOutcome::returned, |code| {
+            ReleaseOutcome::invalidated(code.into())
+        });
         PendingRelease::settled(outcome, &ResourceReportSink::inert())
     }
 
@@ -165,6 +167,30 @@ fn code(refusal: &PortError) -> String {
     }
 }
 
+/// The fault the corpus case `id` states.
+fn stated(id: &str) -> Fault {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+    let case = Case::identified(&root.canonicalize().unwrap(), id).unwrap();
+    Fault::of(&case).unwrap().unwrap()
+}
+
+/// The login source of an adapter whose every attempt meets `fault`, over a
+/// connection that opens every transaction and refuses every statement.
+async fn source_under(fault: Fault) -> Arc<dyn ConnectionSource> {
+    let adapter = FaultingAdapter::new(OfflineAdapter(RefusingConnection), fault, false);
+    let port = adapter.open(NonZeroUsize::MIN, ResourceReportSink::inert());
+    port.await.unwrap().login_source()
+}
+
+/// The opening of a transaction, which tells `checked_out` of its checkout.
+fn opening(checked_out: &(dyn Fn() + Send + Sync)) -> TxnOpening<'_> {
+    let mode = TxnMode {
+        access: AccessMode::ReadOnly,
+        isolation: IsolationLevel::ReadCommitted,
+    };
+    TxnOpening { mode, checked_out }
+}
+
 async fn ordered(connection: &FaultingConnection, statements: &[Statement]) -> Vec<String> {
     let transport = connection.ordered_write_transport().unwrap();
     told(&transport.execute_ordered_writes(statements).await)
@@ -246,75 +272,80 @@ async fn a_connection_whose_fault_meets_no_write_presents_each_as_given() {
 }
 
 #[tokio::test]
-async fn only_a_release_that_gave_its_connection_back_goes_unconfirmed() {
+async fn only_a_commit_that_gave_its_connection_back_goes_unconfirmed() {
+    const RETURNED: (ReleaseDisposition, Option<CleanupCode>) =
+        (ReleaseDisposition::Returned, None);
+    let whole = Recording::default();
     let unended = Recording {
         unended: true,
         ..Recording::default()
     };
-    for (fault, inner, ends, disposition, code) in [
-        (
-            Fault::Release,
-            Recording::default(),
-            true,
-            ReleaseDisposition::Unconfirmed,
-            Some(CleanupCode::HandoffFailed),
-        ),
-        (
-            Fault::Release,
-            unended,
-            false,
-            ReleaseDisposition::Invalidated,
-            Some(CleanupCode::NotIdle),
-        ),
-        (
-            DEADLOCK,
-            Recording::default(),
-            true,
-            ReleaseDisposition::Returned,
-            None,
-        ),
+    let unfit = Recording {
+        unfit: Some(CleanupCode::NotIdle),
+        ..Recording::default()
+    };
+    let unconfirmed = (
+        ReleaseDisposition::Unconfirmed,
+        Some(CleanupCode::HandoffFailed),
+    );
+    let invalidated = (ReleaseDisposition::Invalidated, Some(CleanupCode::NotIdle));
+    for (fault, inner, end, established) in [
+        (Fault::Release, &whole, TransactionEnd::Commit, unconfirmed),
+        (Fault::Release, &whole, TransactionEnd::Rollback, RETURNED),
+        (Fault::Release, &unended, TransactionEnd::Commit, RETURNED),
+        (Fault::Release, &unfit, TransactionEnd::Commit, invalidated),
+        (DEADLOCK, &whole, TransactionEnd::Commit, RETURNED),
     ] {
-        let connection = attempts(fault, true, &inner).next().unwrap();
-        let EndedTransaction { result, release } = connection.finish(TransactionEnd::Commit).await;
+        let connection = attempts(fault, true, inner).next().unwrap();
+        let EndedTransaction { result, release } = connection.finish(end).await;
         let release = release.await;
-        assert_eq!(result.is_ok(), ends, "{disposition:?}");
-        assert_eq!(release.disposition(), disposition);
-        assert_eq!(release.problems().next(), code);
+        assert_eq!(result.is_err(), inner.unended, "{fault:?}: {end:?}");
+        let released = (release.disposition(), release.problems().next());
+        assert_eq!(released, established, "{fault:?}: {end:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_case_s_work_fault_answers_a_write_under_the_code_of_its_name() {
+    let [write] = statements(["write"]);
+    for (id, answered) in [
+        ("m-auto-retry-021", Err("40001")),
+        ("m-execution-lifecycle-005", Err("40P01")),
+        ("m-execution-lifecycle-016", Err("55P03")),
+        ("m-concurrency-010", Ok(0)),
+    ] {
+        let source = source_under(stated(id)).await;
+        let granted = source.acquire(ReadPolicy::WriterOnly, Some(opening(&|| {})));
+        let connection = granted.await.ok().unwrap().connection;
+        let met = connection.execute_count(&write).await;
+        let met = met.map_err(|refusal| code(&refusal));
+        assert_eq!(met, answered.map_err(str::to_owned), "{id}");
     }
 }
 
 #[tokio::test]
 async fn only_an_acquisition_that_opens_a_transaction_is_stopped() {
-    let mode = TxnMode {
-        access: AccessMode::ReadOnly,
-        isolation: IsolationLevel::ReadCommitted,
-    };
-    let refused = "[22023]: injected by the case";
+    let isolation = "[22023]: injected by the case";
+    let access_mode = "[0A000]: injected by the case";
     let unfit = "the connection could not be prepared";
-    for (fault, stated) in [
-        (Fault::SetUp("22023"), refused),
-        (Fault::Acquisition, unfit),
+    for (id, failed) in [
+        ("m-execution-lifecycle-008", isolation),
+        ("m-execution-005", access_mode),
+        ("m-execution-lifecycle-009", unfit),
     ] {
-        let inner = OfflineAdapter(RefusingConnection);
-        let adapter = FaultingAdapter::new(inner, fault, false);
-        let port = adapter
-            .open(NonZeroUsize::MIN, ResourceReportSink::inert())
-            .await;
-        let source = port.unwrap().login_source();
+        let fault = stated(id);
+        let source = source_under(fault).await;
         let read = source.acquire(ReadPolicy::WriterOnly, None).await;
-        assert!(read.is_ok(), "{fault:?}");
+        assert!(read.is_ok(), "{id}");
         let checked_out = AtomicBool::new(false);
-        let opening = TxnOpening {
-            mode,
-            checked_out: &|| checked_out.store(true, Ordering::SeqCst),
-        };
-        let stopped = source.acquire(ReadPolicy::WriterOnly, Some(opening)).await;
-        let failure = stopped.err().unwrap().failure;
-        assert!(failure.release.is_some(), "{fault:?}");
+        let told = || checked_out.store(true, Ordering::SeqCst);
+        let stopped = source.acquire(ReadPolicy::WriterOnly, Some(opening(&told)));
+        let failure = stopped.await.err().unwrap().failure;
+        assert!(failure.release.is_some(), "{id}");
         // The connection this one opens on tells of no checkout itself.
         let told = fault != Fault::Acquisition;
-        assert_eq!(checked_out.into_inner(), told, "{fault:?}");
+        assert_eq!(checked_out.into_inner(), told, "{id}");
         let error = failure.error.to_string();
-        assert!(error.contains(stated), "{fault:?}: {error}");
+        assert!(error.contains(failed), "{id}: {error}");
     }
 }

@@ -382,6 +382,64 @@ fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
     }
 }
 
+/// A fault of the work is outlasted only by a replay, one of the opening by none,
+/// and one of the release follows a commit.
+#[test]
+fn a_boundary_its_fault_and_policy_cannot_end_as_stated_is_refused() {
+    type Change = fn(&str) -> String;
+    let ended: [(&str, &str, Change); 9] = [
+        ("m-unit-work-004", "aborted", |text| {
+            let fault = "given:\n  fault: connection-cleanup-failure\nwhen:\n";
+            once(text, "when:\n", fault)
+        }),
+        ("m-unit-work-004", "aborted", |text| {
+            once(text, "when:\n", "given:\n  fault: deadlock\nwhen:\n")
+        }),
+        ("m-execution-005", "committed", |text| {
+            opened(text, "committed")
+        }),
+        ("m-execution-lifecycle-008", "aborted", |text| {
+            opened(text, "aborted")
+        }),
+        ("m-execution-lifecycle-009", "committed", |text| {
+            opened(text, "committed")
+        }),
+        ("m-auto-retry-001", "committed", |text| {
+            once(text, "  uow:\n", "  uow:\n    retry: {maxRetries: 0}\n")
+        }),
+        ("m-auto-retry-001", "committed", |text| {
+            let retry = "  uow:\n    retry: {retryDeadlocks: false}\n";
+            once(text, "  uow:\n", retry)
+        }),
+        ("m-auto-retry-001", "committed", |text| {
+            once(
+                text,
+                "fault: serialization-failure",
+                "fault: lock-wait-timeout",
+            )
+        }),
+        ("m-concurrency-025", "committed", |text| {
+            let retry = "maxRetries: 1, retryOptimisticConflicts: false";
+            once(text, "maxRetries: 1", retry)
+        }),
+    ];
+    for (id, outcome, change) in ended {
+        let (case, _checkout) = altered(id, change);
+        let refused = case.check_calls(&ApiCalls::wire()).unwrap_err().to_string();
+        let refusal = format!("no boundary Rust opens under the case's fault ends in {outcome}");
+        assert_eq!(refused, refusal, "{id}");
+    }
+}
+
+/// `text`, a case whose boundary never opens, as one that opens and ends in
+/// `outcome`.
+fn opened(text: &str, outcome: &str) -> String {
+    let text = without_lifecycle(text);
+    let ended = format!("outcome: {outcome}");
+    let text = once(&text, "outcome: boundary-failed", &ended);
+    once(&text, "databaseCalls: 0", "databaseCalls: 1")
+}
+
 #[test]
 fn a_boundary_reads_the_row_its_model_has_for_it() {
     let boundary = Case::identified(&root(), "m-unit-work-004").unwrap();

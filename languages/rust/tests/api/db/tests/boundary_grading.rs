@@ -279,18 +279,22 @@ fn a_replay_inserts_the_keys_that_follow_those_its_struck_attempt_took() {
     assert_eq!(found, [""; 0]);
 }
 
-/// Has the server end the sessions named `application`, and waits until it has.
-fn end_sessions(control: &TestDatabase, application: &str) {
+/// Has the server end the one session named `application`, and waits until it
+/// has.
+async fn end_session(control: &TestDatabase, application: &str) {
     let ended = format!(
         "select pg_terminate_backend(pid, 10000) from pg_stat_activity \
          where application_name = '{application}'"
     );
+    assert_eq!(control.query(&ended).await, [[Some("t".to_owned())]]);
+}
+
+/// Runs `work` to its end within a call that cannot await it.
+fn blocking_on(work: impl Future<Output = ()> + Send) {
     let runtime = tokio::runtime::Handle::current();
-    let ended = thread::scope(|scope| {
-        let ending = scope.spawn(|| runtime.block_on(control.query(&ended)));
-        ending.join().unwrap()
+    thread::scope(|scope| {
+        scope.spawn(|| runtime.block_on(work));
     });
-    assert_eq!(ended, [[Some("t".to_owned())]]);
 }
 
 /// `m-unit-work-004` less its last read, so that its aborted write is still
@@ -311,7 +315,7 @@ async fn a_rollback_that_fails_is_no_rollback() {
         let control = provisioner.provision(&PINNED_POSTGRES).await;
         let calls = accounts(2, move |draft, row| {
             if lost {
-                end_sessions(&control, &application);
+                blocking_on(end_session(&control, &application));
             }
             row.assign("balance", &mut draft.balance)
         });
@@ -329,10 +333,14 @@ async fn a_rollback_that_fails_is_no_rollback() {
     }
 }
 
-/// What fails performing the faulted case `id` over a database `disrupt` left,
-/// and each cause under it.
-async fn failing(id: &str, disrupt: impl AsyncFnOnce(&TestDatabase)) -> String {
-    let (case, _checkout) = altered(id, str::to_owned);
+/// What fails performing the faulted case `id`, as `change` rewrites it, over a
+/// database `disrupt` left, and each cause under it.
+async fn failing(
+    id: &str,
+    change: impl FnOnce(&str) -> String,
+    disrupt: impl AsyncFnOnce(&TestDatabase),
+) -> String {
+    let (case, _checkout) = altered(id, change);
     let case = case.mirrored_by(account::model().unwrap()).unwrap();
     let set_up = case.set_up(&provisioner()).await.unwrap();
     disrupt(set_up.database().unwrap()).await;
@@ -347,7 +355,7 @@ async fn failing(id: &str, disrupt: impl AsyncFnOnce(&TestDatabase)) -> String {
     causes.join("\n")
 }
 
-/// Has the server take no new connection to `database` and end those its root
+/// Has the server take no new connection to `database` and end the one its root
 /// holds. The server refuses the first of these on a session of that database.
 async fn close_to_connections(database: &TestDatabase) {
     let named = database.query("select current_database()").await;
@@ -355,18 +363,28 @@ async fn close_to_connections(database: &TestDatabase) {
     let elsewhere = provisioner().provision(&PINNED_POSTGRES).await;
     let closed = format!("alter database {name} with allow_connections false");
     elsewhere.query(&closed).await;
-    database.terminate_sessions().await;
+    end_session(&elsewhere, &database.application_name(Route::Writer)).await;
+}
+
+/// `text` run for a principal. Its role is taken on the server as a connection is
+/// checked out, so no lost session is granted unnoticed.
+fn for_a_principal(text: &str) -> String {
+    let actor = "when:\n  actorIdentity: {kind: subject, value: alice}\n  \
+                 databaseAuthorization: role-a\n";
+    once(text, "when:\n", actor)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failure_the_fault_did_not_raise_is_not_the_outcome_it_ends_in() {
-    for id in [
-        "m-execution-005",
-        "m-execution-lifecycle-008",
-        "m-execution-lifecycle-009",
-        "m-auto-retry-004",
-    ] {
-        let failure = failing(id, close_to_connections).await;
+    type Change = fn(&str) -> String;
+    let refused: [(&str, Change); 4] = [
+        ("m-execution-005", for_a_principal),
+        ("m-execution-lifecycle-008", for_a_principal),
+        ("m-execution-lifecycle-009", str::to_owned),
+        ("m-auto-retry-004", str::to_owned),
+    ];
+    for (id, change) in refused {
+        let failure = failing(id, change, close_to_connections).await;
         assert!(!failure.contains("injected by the case"), "{id}: {failure}");
     }
     let refusing = "create function refuse() returns trigger language plpgsql
@@ -374,6 +392,19 @@ async fn a_failure_the_fault_did_not_raise_is_not_the_outcome_it_ends_in() {
         create constraint trigger refusing after update on px.account
             deferrable initially deferred for each row execute function refuse()";
     let refuse = async |database: &TestDatabase| drop(database.query(refusing).await);
-    let failure = failing("m-execution-lifecycle-010", refuse).await;
+    let failure = failing("m-execution-lifecycle-010", str::to_owned, refuse).await;
     assert!(failure.contains("refused at the commit"), "{failure}");
+}
+
+/// The fault is spent on the first attempt, so the conflict that ends the replay
+/// is the server's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_that_ends_a_replay_is_not_the_one_the_fault_raised() {
+    let keeping = "create function keep() returns trigger language plpgsql
+            as $$ begin return null; end $$;
+        create trigger keeping before update on px.account
+            for each row execute function keep()";
+    let keep = async |database: &TestDatabase| drop(database.query(keeping).await);
+    let failure = failing("m-concurrency-025", str::to_owned, keep).await;
+    assert!(failure.contains("affected 0"), "{failure}");
 }
