@@ -73,7 +73,6 @@ enum Reach {
     Performed,
     /// A join states what passing a context cannot select or deliver.
     JoinedOtherwise,
-    Faulted,
 }
 
 fn reach(case: &Case) -> Reach {
@@ -81,7 +80,6 @@ fn reach(case: &Case) -> Reach {
         Ok(()) => Reach::Performed,
         Err(refusal) => match refusal.to_string() {
             joined if joined.starts_with("passing a context") => Reach::JoinedOtherwise,
-            faulted if faulted.contains("under the fault") => Reach::Faulted,
             other => panic!("{}: {other}", case.reference),
         },
     }
@@ -89,7 +87,7 @@ fn reach(case: &Case) -> Reach {
 
 /// The registry lists the boundaries by ID, and `reach` reads what each states.
 #[test]
-fn a_boundary_is_run_once_unless_its_joins_or_its_fault_leave_it_out() {
+fn a_boundary_is_run_once_unless_its_joins_leave_it_out() {
     let registry = case_registry();
     let pairs: Vec<_> = registry.pairs().unwrap().collect();
     let cases = Case::all(&root()).unwrap();
@@ -108,12 +106,11 @@ fn a_boundary_is_run_once_unless_its_joins_or_its_fault_leave_it_out() {
         let owed = match reach {
             Reach::Performed => vec![(Form::Typed, None)],
             Reach::JoinedOtherwise => vec![(Form::Typed, joins), (Form::Wire, joins)],
-            Reach::Faulted => Vec::new(),
         };
         assert_eq!(placed, owed, "{}", case.reference);
         reached.push(reach);
     }
-    for reach in [Reach::Performed, Reach::JoinedOtherwise, Reach::Faulted] {
+    for reach in [Reach::Performed, Reach::JoinedOtherwise] {
         assert!(reached.contains(&reach), "no boundary is {reach:?}");
     }
 }
@@ -155,7 +152,7 @@ fn a_changed_join_or_oracle_moves_a_boundary_between_run_and_left_out() {
     for (id, change, expected) in changed {
         let authored = match expected {
             Reach::Performed => Reach::JoinedOtherwise,
-            _ => Reach::Performed,
+            Reach::JoinedOtherwise => Reach::Performed,
         };
         assert_eq!(reach(&altered(id, str::to_owned).0), authored, "{id}");
         assert_eq!(reach(&altered(id, change).0), expected, "{id}");
@@ -331,7 +328,7 @@ fn a_delay_a_policy_holds_as_stated_is_taken_and_joined_by_its_equal() {
 #[test]
 fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
     type Change = fn(&str) -> String;
-    let stated: [(&str, Change, &str); 3] = [
+    let stated: [(&str, Change, &str); 7] = [
         (
             "m-execution-authority-001",
             |text| once(text, "outcome: committed", "outcome: authority-mismatch"),
@@ -344,6 +341,33 @@ fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
                 once(&text, "    postgres: 2\n", "")
             },
             "the case states no outcome on postgres",
+        ),
+        (
+            "m-auto-retry-004",
+            |text| {
+                let ended = "outcome: serialization-failure";
+                once(text, ended, "outcome: deadlock")
+            },
+            "no boundary Rust opens under the case's fault ends in deadlock",
+        ),
+        (
+            "m-execution-lifecycle-010",
+            |text| {
+                let text = without_lifecycle(text);
+                let text = once(&text, "outcome: committed", "outcome: boundary-failed");
+                once(&text, "databaseCalls: 2", "databaseCalls: 0")
+            },
+            "no boundary Rust opens under the case's fault ends in boundary-failed",
+        ),
+        (
+            "m-auto-retry-001",
+            |text| once(text, "fault: serialization-failure", "fault: novel"),
+            "no fault is spelled \"novel\"",
+        ),
+        (
+            "m-auto-retry-001",
+            |text| once(text, "fault: serialization-failure", "fault: null"),
+            "no fault is spelled Null",
         ),
         (
             "m-unit-work-036",

@@ -23,7 +23,7 @@ use crate::set_up::SetUpCase;
 use crate::wire;
 
 /// The key naming Transaction Time in an Object Query's `temporal`.
-const TRANSACTION_TIME: &str = "transaction-time";
+pub(super) const TRANSACTION_TIME: &str = "transaction-time";
 
 impl SetUpCase<'_> {
     /// The Object Query document an alternate authoring encoding normalizes

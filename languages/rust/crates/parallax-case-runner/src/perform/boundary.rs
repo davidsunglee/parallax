@@ -6,15 +6,18 @@
 //! performed only where it selects nothing else, and a case that states another
 //! selection, or the lifecycle of a joined invocation, has no call to make.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use parallax::{DomainModel, EntityMetadata, Numeric, TransactionError, TxnContext, Value};
+use parallax::{
+    DomainModel, EntityMetadata, Numeric, TemporalDimension, TransactionError, TxnContext, Value,
+};
 use parallax_core::AccessMode;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use super::Failure;
-use super::read::{Delivery, Reader};
+use super::read::{Delivery, Reader, TRANSACTION_TIME};
 use super::sessions;
 use super::write_sequence::{Evidence, Mutation, Write, key, submit};
 use crate::api_calls::objects::Object;
@@ -24,6 +27,7 @@ use crate::corpus::{self, Unassembled};
 use crate::json::{count, mapping, member, object, on_postgres, only, sequence, string, text};
 use crate::observations::lifecycle::{Call, Ledger};
 use crate::observations::{Emission, Observations};
+use crate::set_up::fault::Fault;
 use crate::set_up::options::Options;
 use crate::set_up::{SetUpCase, Store};
 use crate::wire;
@@ -87,15 +91,20 @@ impl Target {
         amount(self.started + amendments * RAISE)
     }
 
-    /// The Object Query that reads the target.
+    /// The Object Query that reads the target, its latest milestone where it
+    /// has any.
     fn query(&self, model: &DomainModel) -> Result<JsonValue, Unassembled> {
         let entity = self.entity(model)?;
         let path = format!("{}.{}", self.entity, key(entity)?.name());
         let keyed = object([("path", string(path)), ("value", Self::key())]);
-        Ok(object([
+        let milestones = entity.as_of_axis(TemporalDimension::TransactionTime);
+        let latest = milestones.map(|_| object([("asOf", string("latest"))]));
+        let temporal = latest.map(|latest| ("temporal", object([(TRANSACTION_TIME, latest)])));
+        let query = [
             ("target", string(self.entity)),
             ("predicate", object([("eq", keyed)])),
-        ]))
+        ];
+        Ok(object(query.into_iter().chain(temporal)))
     }
 
     /// The amount `read`, the target as a read answered it, holds, in
@@ -127,24 +136,32 @@ enum Action<'c> {
     Insert(&'c Mapping),
 }
 
-/// How a boundary that no fault meets ends.
+/// How a boundary ends.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Committed,
     /// The body fails once its actions are performed.
     Aborted,
+    /// The case's fault ends it, in the outcome of this name.
+    Faulted(&'static str),
 }
 
 impl Outcome {
     /// The outcome `case` states on Postgres.
     pub(crate) fn of(case: &Case) -> Result<Self, Unassembled> {
+        let fault = Fault::of(case)?;
+        let faulted = fault.and_then(Fault::outcome);
         match text(case.then().get("outcome").and_then(on_postgres)) {
             "committed" => Ok(Self::Committed),
             "aborted" => Ok(Self::Aborted),
             "" => Err("the case states no outcome on postgres".to_owned()),
-            outcome => Err(format!(
-                "no boundary Rust opens without a fault ends in {outcome}"
-            )),
+            outcome => faulted
+                .filter(|faulted| *faulted == outcome)
+                .map(Self::Faulted)
+                .ok_or_else(|| {
+                    let under = fault.map_or("without a fault", |_| "under the case's fault");
+                    format!("no boundary Rust opens {under} ends in {outcome}")
+                }),
         }
     }
 
@@ -152,14 +169,7 @@ impl Outcome {
         match self {
             Self::Committed => "committed",
             Self::Aborted => "aborted",
-        }
-    }
-
-    /// How the attempt of a boundary with this outcome ends.
-    pub(crate) fn ended(self) -> &'static str {
-        match self {
-            Self::Committed => "committed",
-            Self::Aborted => "rolledBack",
+            Self::Faulted(outcome) => outcome,
         }
     }
 }
@@ -173,14 +183,8 @@ pub(crate) struct Boundary<'c> {
 impl<'c> Boundary<'c> {
     /// The boundary `case` states, which takes `options`.
     pub(crate) fn of(case: &'c Case, options: &Options) -> Result<Self, Unassembled> {
-        if case.given().get("fault").is_some() {
-            return Err("no boundary is performed under the fault the case states".to_owned());
-        }
-        only(
-            case.given(),
-            &["databaseOptions", "sessionDefault"],
-            "given",
-        )?;
+        let given = ["databaseOptions", "sessionDefault", "fault"];
+        only(case.given(), &given, "given")?;
         let when = ["boundary", "uow", "actorIdentity", "databaseAuthorization"];
         only(case.when(), &when, "when")?;
         let mut actions = Vec::new();
@@ -283,9 +287,11 @@ impl<'c> Action<'c> {
     }
 }
 
-/// What a body saw before its transaction ended.
+/// What a boundary's body saw, over every attempt that ran it.
 #[derive(Default)]
 struct Seen {
+    /// How many times it ran.
+    runs: usize,
     /// The amount each read answered.
     reads: Vec<JsonValue>,
     /// Each key allocated.
@@ -295,7 +301,7 @@ struct Seen {
 /// How a transaction ended in an error.
 enum Ended {
     /// The body failed as its case has it fail.
-    Aborted(Seen),
+    Aborted,
     /// What the body runs on failed, or it could not be performed.
     Failed(Failure),
 }
@@ -309,7 +315,7 @@ impl<F: Into<Failure>> From<F> for Ended {
 impl TransactionError for Ended {
     fn parallax_error(&self) -> Option<&parallax::Error> {
         match self {
-            Self::Aborted(_) => None,
+            Self::Aborted => None,
             Self::Failed(failure) => failure.parallax_error(),
         }
     }
@@ -327,6 +333,7 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
         calls,
         reads: calls.reads(queries.keys().copied())?,
         queries,
+        seen: RefCell::default(),
     };
     let snapshot = async || {
         if boundary.inserts() {
@@ -347,11 +354,12 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
             scoped.transact(write).await
         }
     };
-    let (outcome, seen) = match ended {
-        Ok(seen) => (Outcome::Committed, seen),
-        Err(Ended::Aborted(seen)) => (Outcome::Aborted, seen),
-        Err(Ended::Failed(failure)) => return Err(failure),
+    let outcome = match ended {
+        Ok(()) => Outcome::Committed,
+        Err(Ended::Aborted) => Outcome::Aborted,
+        Err(Ended::Failed(failure)) => faulted(case, &failure)?.ok_or(failure)?,
     };
+    let seen = body.seen.into_inner();
     let presented = set_up.ledger.since(0);
     let after = snapshot().await?;
 
@@ -362,6 +370,7 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
             ("outcome", string(outcome.name())),
             ("attempts", attempts(&set_up.ledger, &presented)),
             ("databaseCalls", count(presented.len())),
+            ("runs", count(seen.runs)),
             ("reads", JsonValue::Sequence(seen.reads)),
             ("keys", JsonValue::Sequence(seen.keys)),
         ],
@@ -381,6 +390,14 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
     }
     let default = sessions::default_isolation(database).await?;
     Ok(observations.with("sessionDefault", default))
+}
+
+/// The outcome the fault of `case` ended its boundary in, where `failure` is what
+/// that fault raised.
+fn faulted(case: &Case, failure: &Failure) -> Result<Option<Outcome>, Unassembled> {
+    let raised = |fault: &Fault| matches!(failure, Failure::Parallax(error) if fault.raised(error));
+    let raised = Fault::of(case)?.filter(raised);
+    Ok(raised.and_then(Fault::outcome).map(Outcome::Faulted))
 }
 
 /// How each attempt of `ledger` ended, and how many of `calls` it made, so
@@ -413,6 +430,7 @@ struct Body<'b> {
     calls: &'b ApiCalls,
     reads: BTreeMap<usize, Rc<dyn ReadCall>>,
     queries: BTreeMap<usize, JsonValue>,
+    seen: RefCell<Seen>,
 }
 
 /// What one attempt of a body holds from one action to the next.
@@ -420,23 +438,25 @@ struct Held {
     evidence: Evidence,
     /// The amount the latest read answered, in hundredths.
     amount: i128,
-    seen: Seen,
+    /// The key allocated last.
+    key: Option<JsonValue>,
 }
 
 impl Body<'_> {
     /// Performs every action of `boundary` through `context`, then ends as the
     /// case has the body end.
-    async fn run(&self, context: Reader<'_>, boundary: &Boundary<'_>) -> Result<Seen, Ended> {
+    async fn run(&self, context: Reader<'_>, boundary: &Boundary<'_>) -> Result<(), Ended> {
+        self.seen.borrow_mut().runs += 1;
         let mut held = Held {
             evidence: Evidence::new(self.set_up.model.clone(), self.calls.writers()),
             amount: 0,
-            seen: Seen::default(),
+            key: None,
         };
         self.perform(context, 0, &boundary.actions, &mut held)
             .await?;
         match boundary.outcome {
-            Outcome::Committed => Ok(held.seen),
-            Outcome::Aborted => Err(Ended::Aborted(held.seen)),
+            Outcome::Committed | Outcome::Faulted(_) => Ok(()),
+            Outcome::Aborted => Err(Ended::Aborted),
         }
     }
 
@@ -480,7 +500,7 @@ impl Body<'_> {
         };
         let target = Target::of(self.set_up.case)?;
         held.amount = target.held(read.as_ref())?;
-        held.seen.reads.push(amount(held.amount));
+        self.seen.borrow_mut().reads.push(amount(held.amount));
         held.evidence.read(step, target.entity, &answered)?;
         Ok(())
     }
@@ -501,7 +521,9 @@ impl Body<'_> {
     async fn allocate(&self, tx: &TxnContext, held: &mut Held) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?.identity().to_string();
         let writer = self.calls.writers().of(&entity)?;
-        held.seen.keys.push(writer.allocate(tx)?.await?);
+        let key = writer.allocate(tx)?.await?;
+        self.seen.borrow_mut().keys.push(key.clone());
+        held.key = Some(key);
         Ok(())
     }
 
@@ -515,7 +537,7 @@ impl Body<'_> {
     ) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?;
         let key = key(entity)?;
-        let allocated = held.seen.keys.last().cloned();
+        let allocated = held.key.clone();
         let allocated = allocated.ok_or_else(|| "an insert follows no allocate".to_owned())?;
         let name = key.name();
         if row.get(name).is_some() {

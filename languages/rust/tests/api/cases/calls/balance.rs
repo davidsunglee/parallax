@@ -23,6 +23,11 @@ pub fn writes() -> TypedCalls {
     ))
 }
 
+/// A boundary's reads and amendments of the second balance.
+pub fn boundary() -> TypedCalls {
+    writes().read(|| Balance::filter(|b| b.id.eq(2)))
+}
+
 pub fn first_as_of_march() -> TypedCalls {
     writes().read(|| Balance::filter(|b| b.id.eq(1)).tx_time(AsOf(instant("2024-03-01T00:00:00Z"))))
 }

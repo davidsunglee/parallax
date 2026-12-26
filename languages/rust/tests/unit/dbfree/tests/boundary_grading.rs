@@ -44,6 +44,7 @@ const COMMITTED: &str = "
 outcome: committed
 attempts: [{outcome: committed, databaseCalls: 2}]
 databaseCalls: 2
+runs: 1
 reads: ['250.00']
 keys: []
 sessionDefault: read-uncommitted
@@ -55,6 +56,7 @@ const ABORTED: &str = "
 outcome: aborted
 attempts: [{outcome: rolledBack, databaseCalls: 3}]
 databaseCalls: 3
+runs: 1
 reads: ['250.00', '251.00']
 keys: []
 removed: []
@@ -111,6 +113,7 @@ const READ_ONCE: &str = "
 outcome: committed
 attempts: [{outcome: committed, databaseCalls: 1}]
 databaseCalls: 1
+runs: 1
 reads: ['250.00']
 keys: []
 removed: []
@@ -207,12 +210,177 @@ fn an_aborted_boundary_rolls_back_and_leaves_every_row_as_it_was() {
     );
 }
 
+/// The run of `m-auto-retry-001`, whose first write a fault refuses once.
+const REPLAYED: &str = "
+outcome: committed
+attempts: [{outcome: rolledBack, databaseCalls: 2}, {outcome: committed, databaseCalls: 2}]
+databaseCalls: 4
+runs: 2
+reads: ['250.00', '250.00']
+keys: []
+removed: [{id: 2, owner: Linus, balance: '250.00', version: 1}]
+added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]";
+
+#[test]
+fn a_replayed_boundary_is_held_to_its_struck_attempt_and_one_amendment() {
+    const STRUCK: &str = "{outcome: rolledBack, databaseCalls: 2}, ";
+    differ_each(
+        "m-auto-retry-001",
+        str::to_owned,
+        REPLAYED,
+        &[
+            ("outcome", "outcome: committed\n", "outcome: deadlock\n"),
+            ("attempts", STRUCK, ""),
+            ("attempts", STRUCK, &format!("{STRUCK}{STRUCK}")),
+            (
+                "attempts",
+                STRUCK,
+                "{outcome: rollbackFailed, databaseCalls: 2}, ",
+            ),
+            (
+                "attempts",
+                STRUCK,
+                "{outcome: rolledBack, databaseCalls: 1}, ",
+            ),
+            ("databaseCalls", "\ndatabaseCalls: 4", "\ndatabaseCalls: 3"),
+            ("runs", "runs: 2", "runs: 1"),
+            ("reads", "['250.00', '250.00']", "['250.00', '251.00']"),
+            ("reads", "['250.00', '250.00']", "['250.00']"),
+            (
+                "stored",
+                "balance: '251.00', version: 2",
+                "balance: '252.00', version: 3",
+            ),
+        ],
+    );
+}
+
+/// The run of `m-auto-retry-005`, whose every write a fault refuses.
+const EXHAUSTED: &str = "
+outcome: serialization-failure
+attempts:
+  - {outcome: rolledBack, databaseCalls: 2}
+  - {outcome: rolledBack, databaseCalls: 2}
+  - {outcome: rolledBack, databaseCalls: 2}
+databaseCalls: 6
+runs: 3
+reads: ['250.00', '250.00', '250.00']
+keys: []
+removed: []
+added: []";
+
+#[test]
+fn a_boundary_a_fault_ends_spends_its_policy_and_stores_nothing() {
+    differ_each(
+        "m-auto-retry-005",
+        str::to_owned,
+        EXHAUSTED,
+        &[
+            (
+                "outcome",
+                "outcome: serialization-failure",
+                "outcome: deadlock",
+            ),
+            (
+                "attempts",
+                "attempts:\n  - {outcome: rolledBack, databaseCalls: 2}\n",
+                "attempts:\n",
+            ),
+            ("runs", "runs: 3", "runs: 2"),
+            (
+                "stored",
+                "added: []",
+                "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_count_too_small_for_the_attempts_a_policy_admits_is_found() {
+    for (retries, count) in [("2", 5), ("2", 2), ("4294967295", 6)] {
+        let (boundary, _checkout) = altered("m-auto-retry-005", |text| {
+            let text = once(text, "maxRetries: 2", &format!("maxRetries: {retries}"));
+            once(
+                &text,
+                "databaseCalls: 6",
+                &format!("databaseCalls: {count}"),
+            )
+        });
+        boundary.resolve_oracle().unwrap();
+        let met = once(
+            EXHAUSTED,
+            "\ndatabaseCalls: 6",
+            &format!("\ndatabaseCalls: {count}"),
+        );
+        let few =
+            format!("boundary: databaseCalls states {count}, fewer than its struck attempts make");
+        assert_eq!(found(&boundary, &met)[0], few, "{retries}: {count}");
+    }
+}
+
+#[test]
+fn a_boundary_that_never_opens_runs_no_body() {
+    let unopened = "
+outcome: boundary-failed
+attempts: [{outcome: beginFailed, databaseCalls: 0}]
+databaseCalls: 0
+runs: 0
+reads: []
+keys: []
+removed: []
+added: []";
+    differ_each(
+        "m-execution-005",
+        without_lifecycle,
+        unopened,
+        &[
+            ("outcome", "boundary-failed", "aborted"),
+            (
+                "attempts",
+                "[{outcome: beginFailed, databaseCalls: 0}]",
+                "[]",
+            ),
+            ("attempts", "beginFailed", "rolledBack"),
+            ("runs", "runs: 0", "runs: 1"),
+        ],
+    );
+}
+
+#[test]
+fn a_release_left_unconfirmed_leaves_its_attempt_committed() {
+    let committed = once(COMMITTED, "\nsessionDefault: read-uncommitted", "");
+    differ_each(
+        "m-execution-lifecycle-010",
+        without_lifecycle,
+        &committed,
+        &[
+            (
+                "attempts",
+                "[{outcome: committed, databaseCalls: 2}]",
+                "[{outcome: rolledBack, databaseCalls: 2}]",
+            ),
+            (
+                "attempts",
+                "[{outcome: committed, databaseCalls: 2}]",
+                "[{outcome: null, databaseCalls: 2}]",
+            ),
+            (
+                "stored",
+                "added: [{id: 2, owner: Linus, balance: '251.00', version: 2}]",
+                "added: []",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn a_joined_read_made_outside_the_attempt_is_found() {
     let joined = "
 outcome: committed
 attempts: [{outcome: committed, databaseCalls: 2}]
 databaseCalls: 2
+runs: 1
 reads: ['250.00', '250.00']
 keys: []
 removed: []
@@ -241,6 +409,7 @@ fn an_amended_milestone_is_closed_where_the_one_that_follows_it_starts() {
 outcome: committed
 attempts: [{{outcome: committed, databaseCalls: 3}}]
 databaseCalls: 3
+runs: 1
 reads: ['200.00']
 keys: []
 removed: [{{bal_id: 2, acct_num: B, val: '200.00', in_z: '2024-02-01T00:00:00Z', out_z: infinity}}]
@@ -281,6 +450,7 @@ fn keys_are_held_to_the_order_their_sequence_allocates_them_in() {
 outcome: committed
 attempts: [{{outcome: committed, databaseCalls: 2}}]
 databaseCalls: 2
+runs: 1
 reads: []
 keys: [100, 110, 120]
 tableState: {{{PASSES}}}"

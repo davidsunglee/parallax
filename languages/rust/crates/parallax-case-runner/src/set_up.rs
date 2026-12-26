@@ -3,6 +3,7 @@
 //! an offline port, with the clock, options and recorder its performance uses.
 
 pub(crate) mod clock;
+pub(crate) mod fault;
 pub(crate) mod fixtures;
 pub(crate) mod given;
 pub(crate) mod options;
@@ -29,9 +30,11 @@ use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::observations::lifecycle::Ledger;
 use crate::perform::Failure;
+use crate::perform::boundary::Outcome;
 use crate::perform::write_sequence::{Mutation, Write};
 use crate::wire;
 use clock::ScriptedClock;
+use fault::{Fault, FaultingAdapter};
 use options::Options;
 use standin::{OfflineAdapter, RefusingConnection, Standin, StandinConnection};
 
@@ -65,7 +68,8 @@ pub struct SetUpCase<'c> {
 impl Case {
     /// Sets the case up on a database `provisioner` makes on `pg-full`'s
     /// server: the tables its binding places its setup model in, the rows it
-    /// starts from, and a root over them.
+    /// starts from, and a root over them, whose connections meet the fault the
+    /// case states.
     ///
     /// # Errors
     ///
@@ -88,7 +92,15 @@ impl Case {
         let endpoint = options.actor().endpoint(&database, placed).await;
         let adapter = PostgresAdapter::builder(endpoint).build();
         let store = Store::Live(Box::new(database));
-        self.connect((options, placement), store, adapter).await
+        let placed = (options, placement);
+        match Fault::of(self)? {
+            None => self.connect(placed, store, adapter).await,
+            Some(fault) => {
+                let commits = Outcome::of(self)? == Outcome::Committed;
+                let adapter = FaultingAdapter::new(adapter, fault, commits);
+                self.connect(placed, store, adapter).await
+            }
+        }
     }
 
     /// Sets the case up on the stand-in, which holds its starting rows and
@@ -314,6 +326,15 @@ impl Origin {
 }
 
 impl SetUpCase<'_> {
+    /// The database the case is set up on, none where it reaches none.
+    #[must_use]
+    pub fn database(&self) -> Option<&TestDatabase> {
+        match &self.store {
+            Store::Live(database) => Some(database),
+            Store::Offline(_) | Store::Refusing => None,
+        }
+    }
+
     /// A scope over a root of its own, which holds no key another root
     /// reserved, taking the options the case requests.
     pub(crate) async fn own_scope(&self) -> Result<ScopedDatabase, Failure> {

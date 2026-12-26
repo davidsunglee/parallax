@@ -79,7 +79,8 @@ what they observed. A Typed query is held as its author stated it, so a
 rejected one is held too, and one the model admits must also be the document
 `ModelSelection::wire_query` writes. A boundary case names no row for its
 actions to read and amend, so the case runner has one for each model and holds
-the reads to it. A case that a difference
+the reads to it. The fault one states is injected over the shipped adapter,
+which answers whatever the fault does not meet. A case that a difference
 [the binding page](spec/rust.md) records rules out is registered as left out,
 with that difference.
 

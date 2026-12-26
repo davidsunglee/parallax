@@ -1,18 +1,23 @@
 //! What a boundary run on a database is held to: the options and role it opened
-//! with, the row and keys its body saw, and what its transaction left stored.
+//! with, the row and keys its body saw, how its attempts ended under a fault or
+//! without one, and what its transaction left stored.
 
 #[path = "../../cases/altered.rs"]
 mod altered;
 #[path = "../../cases/registry.rs"]
 mod registry;
 
+use std::error::Error;
+use std::thread;
+
 use altered::{Checkout, altered, once, without_lifecycle};
 use parallax::prelude::*;
 use parallax::{BuildError, TypedModel};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 use parallax_case_runner::case::Case;
+use parallax_case_runner::observations::Observations;
 use parallax_case_runner::perform::{self, Failure};
-use parallax_fixture_db::provisioner;
+use parallax_fixture_db::{PINNED_POSTGRES, Route, TestDatabase, provisioner};
 use registry::models::account::{self, Account, AccountDraft};
 use registry::models::balance::{self, Balance};
 use registry::models::pass::{self, Pass};
@@ -26,13 +31,16 @@ fn differing(
 ) -> Result<Vec<String>, Failure> {
     let case = case.mirrored_by(mirror().unwrap()).unwrap();
     let observed = perform::run(&case, &calls.into(), &provisioner())?;
-    Ok(match case.grade(&observed) {
+    let named = |found: String| found.split(": ").next().unwrap().to_owned();
+    Ok(graded(&case, &observed).into_iter().map(named).collect())
+}
+
+/// Each respect in which `observed` differs from `case`.
+fn graded(case: &Case, observed: &Observations) -> Vec<String> {
+    match case.grade(observed) {
         Ok(()) => Vec::new(),
-        Err(found) => found
-            .iter()
-            .map(|found| found.split(": ").next().unwrap().to_owned())
-            .collect(),
-    })
+        Err(found) => found.iter().map(str::to_owned).collect(),
+    }
 }
 
 /// The calls on account `id`, amended by `assign`.
@@ -52,6 +60,20 @@ fn accounts(
 
 fn second() -> TypedCalls {
     accounts(2, |draft, row| row.assign("balance", &mut draft.balance))
+}
+
+fn passes() -> TypedCalls {
+    let passes = EntityCalls::new(
+        |ids| Pass::filter(|p| p.id.is_in(ids)),
+        |row| {
+            Ok(Pass {
+                id: row.get("id")?,
+                holder: row.get("holder")?,
+            })
+        },
+        |_, _| Err("the case amends nothing".to_owned()),
+    );
+    ApiCalls::typed().objects(passes.allocating())
 }
 
 /// How a run of the account case `id` as `change` rewrites it differs.
@@ -163,19 +185,8 @@ fn an_amendment_is_stored_only_where_its_boundary_commits() {
 
 #[test]
 fn a_key_stated_out_of_its_turn_is_found() {
-    let passes = EntityCalls::new(
-        |ids| Pass::filter(|p| p.id.is_in(ids)),
-        |row| {
-            Ok(Pass {
-                id: row.get("id")?,
-                holder: row.get("holder")?,
-            })
-        },
-        |_, _| Err("the case amends nothing".to_owned()),
-    );
     let skipped = altered("m-pk-gen-025", |text| once(text, "id: 120", "id: 110"));
-    let calls = ApiCalls::typed().objects(passes.allocating());
-    let found = differing(skipped, pass::model, calls).unwrap();
+    let found = differing(skipped, pass::model, passes()).unwrap();
     assert_eq!(found, ["tableState"]);
 }
 
@@ -201,4 +212,168 @@ fn a_body_that_fails_ahead_of_its_abort_reports_no_outcome() {
     assert_eq!(refused, "no draft");
     let lost = failing(accounts(2, |_, _| Ok(())));
     assert!(lost.starts_with("the typed calls state balance"), "{lost}");
+}
+
+/// How many attempts a fault strikes follows from the outcome and the policy,
+/// not from which case states it.
+#[test]
+fn a_fault_strikes_as_often_as_the_outcome_and_the_policy_have_it() {
+    type Change = fn(&str) -> String;
+    let changed: [(&str, Change); 6] = [
+        ("m-auto-retry-021", |text| {
+            let text = once(text, ", retryDeadlocks: false", "");
+            once(&text, "databaseCalls: 2", "databaseCalls: 6")
+        }),
+        ("m-auto-retry-021", |text| {
+            let text = once(text, "maxRetries: 2", "maxRetries: 5");
+            once(&text, "serialization-failure\nwhen", "deadlock\nwhen")
+                .replace("outcome: serialization-failure", "outcome: deadlock")
+        }),
+        ("m-concurrency-010", |text| {
+            let text = once(text, "maxRetries: 0", "maxRetries: 1");
+            once(&text, "databaseCalls: 2", "databaseCalls: 4")
+        }),
+        ("m-concurrency-010", |text| {
+            let unretried = "maxRetries: 3, retryOptimisticConflicts: false";
+            once(text, "maxRetries: 0", unretried)
+        }),
+        ("m-auto-retry-001", |text| {
+            once(text, "fault: serialization-failure", "fault: deadlock")
+        }),
+        ("m-auto-retry-001", |text| {
+            let text = once(text, "then:\n", "    - action: read\nthen:\n");
+            once(&text, "databaseCalls: 4", "databaseCalls: 5")
+        }),
+    ];
+    for (id, change) in changed {
+        assert_eq!(run(id, change), [""; 0], "{id}");
+    }
+}
+
+/// A fault meets the write of an attempt and none of its key reservations, which
+/// no rollback gives back.
+#[test]
+fn a_replay_inserts_the_keys_that_follow_those_its_struck_attempt_took() {
+    let whole = altered("m-pk-gen-025", |text| {
+        let text = once(text, "when:\n", "given:\n  fault: deadlock\nwhen:\n");
+        let text = once(&text, "id: 100", "id: 130");
+        let text = once(&text, "id: 120", "id: 150");
+        once(&text, "databaseCalls: 2", "databaseCalls: 4")
+    });
+    let found = differing(whole, pass::model, passes()).unwrap();
+    assert_eq!(found, [""; 0]);
+    let within = altered("m-pk-gen-025", |text| {
+        let (kept, rest) = text
+            .split_once("    - action: allocate\n      note: 110")
+            .unwrap();
+        let (_, then) = rest.split_once("then:\n").unwrap();
+        let text = format!("{kept}then:\n{then}");
+        let given = "given:\n  fault: deadlock\nwhen:\n  uow:\n    retry: {maxRetries: 3}\n";
+        let text = once(&text, "when:\n", given);
+        let text = once(&text, "outcome: committed", "outcome: deadlock");
+        let rows = "pass:\n        - { id: 100, holder: Bo }\n        - { id: 120, holder: Cy }\n";
+        let text = once(&text, rows, "pass: []\n");
+        once(&text, "databaseCalls: 2", "databaseCalls: 6")
+    });
+    let found = differing(within, pass::model, passes()).unwrap();
+    assert_eq!(found, [""; 0]);
+}
+
+/// Has the server end the sessions named `application`, and waits until it has.
+fn end_sessions(control: &TestDatabase, application: &str) {
+    let ended = format!(
+        "select pg_terminate_backend(pid, 10000) from pg_stat_activity \
+         where application_name = '{application}'"
+    );
+    let runtime = tokio::runtime::Handle::current();
+    let ended = thread::scope(|scope| {
+        let ending = scope.spawn(|| runtime.block_on(control.query(&ended)));
+        ending.join().unwrap()
+    });
+    assert_eq!(ended, [[Some("t".to_owned())]]);
+}
+
+/// `m-unit-work-004` less its last read, so that its aborted write is still
+/// unsent and no statement follows the loss of its session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_that_fails_is_no_rollback() {
+    let (case, _checkout) = altered("m-unit-work-004", |text| {
+        let (kept, _) = text
+            .split_once("    - action: read\n      note: a dependent")
+            .unwrap();
+        format!("{kept}then:\n  outcome: aborted\n  databaseCalls: 1\n")
+    });
+    let case = case.mirrored_by(account::model().unwrap()).unwrap();
+    for lost in [false, true] {
+        let provisioner = provisioner();
+        let set_up = case.set_up(&provisioner).await.unwrap();
+        let application = set_up.database().unwrap().application_name(Route::Writer);
+        let control = provisioner.provision(&PINNED_POSTGRES).await;
+        let calls = accounts(2, move |draft, row| {
+            if lost {
+                end_sessions(&control, &application);
+            }
+            row.assign("balance", &mut draft.balance)
+        });
+        let observed = set_up.perform(&calls.into()).await.unwrap();
+        let found = graded(&case, &observed);
+        if lost {
+            let [only] = &found[..] else {
+                panic!("{found:?}");
+            };
+            let failed = only.starts_with("attempts: ") && only.contains("rollbackFailed");
+            assert!(failed, "{only}");
+        } else {
+            assert_eq!(found, [""; 0]);
+        }
+    }
+}
+
+/// What fails performing the faulted case `id` over a database `disrupt` left,
+/// and each cause under it.
+async fn failing(id: &str, disrupt: impl AsyncFnOnce(&TestDatabase)) -> String {
+    let (case, _checkout) = altered(id, str::to_owned);
+    let case = case.mirrored_by(account::model().unwrap()).unwrap();
+    let set_up = case.set_up(&provisioner()).await.unwrap();
+    disrupt(set_up.database().unwrap()).await;
+    let failed = set_up.perform(&second().into()).await;
+    let Err(Failure::Parallax(error)) = failed else {
+        panic!("{id}: no call of the run failed");
+    };
+    let causes = std::iter::successors(Some(&error as &(dyn Error + 'static)), |&cause| {
+        cause.source()
+    });
+    let causes: Vec<_> = causes.map(ToString::to_string).collect();
+    causes.join("\n")
+}
+
+/// Has the server take no new connection to `database` and end those its root
+/// holds. The server refuses the first of these on a session of that database.
+async fn close_to_connections(database: &TestDatabase) {
+    let named = database.query("select current_database()").await;
+    let name = named[0][0].as_ref().unwrap();
+    let elsewhere = provisioner().provision(&PINNED_POSTGRES).await;
+    let closed = format!("alter database {name} with allow_connections false");
+    elsewhere.query(&closed).await;
+    database.terminate_sessions().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_the_fault_did_not_raise_is_not_the_outcome_it_ends_in() {
+    for id in [
+        "m-execution-005",
+        "m-execution-lifecycle-008",
+        "m-execution-lifecycle-009",
+        "m-auto-retry-004",
+    ] {
+        let failure = failing(id, close_to_connections).await;
+        assert!(!failure.contains("injected by the case"), "{id}: {failure}");
+    }
+    let refusing = "create function refuse() returns trigger language plpgsql
+            as $$ begin raise exception 'refused at the commit'; end $$;
+        create constraint trigger refusing after update on px.account
+            deferrable initially deferred for each row execute function refuse()";
+    let refuse = async |database: &TestDatabase| drop(database.query(refusing).await);
+    let failure = failing("m-execution-lifecycle-010", refuse).await;
+    assert!(failure.contains("refused at the commit"), "{failure}");
 }
