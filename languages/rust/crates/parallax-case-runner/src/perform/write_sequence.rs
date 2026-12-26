@@ -9,6 +9,7 @@
 //! finds every existing object it writes against in one read per entity,
 //! then buffers its writes through the calls of its form and commits.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use parallax::{
@@ -312,7 +313,7 @@ fn carried(literal: &JsonValue) -> Option<Value> {
 
 /// The writes of each unit a case authors: an entry of a write sequence, or
 /// a scenario's write step at its index.
-pub(crate) fn units(case: &Case) -> Result<Vec<(usize, Vec<Write>)>, Unassembled> {
+pub(crate) fn units(case: &Case) -> Result<BTreeMap<usize, Vec<Write>>, Unassembled> {
     let model = case.model()?;
     let parse = |entries: &[JsonValue]| -> Result<Vec<Write>, Unassembled> {
         entries.iter().try_fold(Vec::new(), |mut writes, entry| {

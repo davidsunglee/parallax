@@ -20,7 +20,9 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::rc::Rc;
 
-use parallax::{DomainModel, EntityMetadata, ScopedDatabase, Timestamp, TxnContext, Value};
+use parallax::{
+    DomainModel, EntityMetadata, InvalidRoot, ScopedDatabase, Timestamp, TxnContext, Value,
+};
 use parallax_core::FieldMetadata;
 use parallax_yaml_json::{JsonValue, Mapping};
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -237,7 +239,7 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
     refuse_a_replayable_conflict(set_up)?;
     let mut stated = stated_reads(set_up.case)?;
     let reads = calls.reads(stated.keys().copied())?;
-    let mut writes: BTreeMap<_, _> = units(set_up.case)?.into_iter().collect();
+    let mut writes = units(set_up.case)?;
     let units = steps_units(steps);
     let instants = instants(&units, &writes);
     given::apply(set_up).await?;
@@ -434,12 +436,14 @@ impl<'w> Walk<'w> {
         };
         let answer = self.asked(at, command).await?;
         let objects = answer.published.unwrap_or_default();
-        let roots = objects.iter().map(|root| Root::of(root.as_ref()));
-        let roots = roots.collect::<Result<Vec<_>, _>>()?;
-        let concrete = |entity, root: usize| roots[root].concrete(entity);
+        let roots = objects.iter().map(|root| Root::of(root.as_ref()).map(Ok));
+        let roots = roots.collect::<Result<Vec<Result<_, InvalidRoot>>, Unassembled>>()?;
+        let concrete = |entity, root: usize| match &roots[root] {
+            Ok(root) => root.concrete(entity),
+            Err(invalid) => Err(format!("a read delivered an invalid root: {invalid}")),
+        };
         let reached = Reached::read(self.set_up.model, self.query(at)?, &objects, concrete)?;
         let target = reached.entity.identity().to_string();
-        let roots: Vec<_> = roots.into_iter().map(Ok).collect();
         let query = step.get("objectQuery");
         let rows = self.set_up.rows(&target, query, &roots, true)?;
         self.observed.rows.push(entry(at, "rows", rows));
