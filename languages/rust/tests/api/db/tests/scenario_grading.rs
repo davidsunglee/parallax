@@ -10,7 +10,9 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-use orders::{Order, OrderItem, OrderItemFields, OrderItemRelationships};
+use orders::{
+    Order, OrderFields, OrderItem, OrderItemFields, OrderItemRelationships, OrderRelationships,
+};
 use parallax::prelude::*;
 use parallax::{AsOf, Latest, Node, Timestamp};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
@@ -84,6 +86,32 @@ fn a_relationship_answering_an_equal_object_in_place_of_the_one_read_is_found() 
     assert_eq!(
         found(&case, rebuilt),
         ["sameObjectAs: the run witnessed [(2, false)]"]
+    );
+}
+
+/// `m-snapshot-read-022` renames an order and then edits the renamed value,
+/// assigning nothing.
+#[test]
+fn a_further_edit_that_loses_what_the_first_assigned_ends_the_run() {
+    let case = mirrored("m-snapshot-read-022", orders::model().unwrap());
+    let orders = EntityCalls::new(
+        |ids| Order::filter(|o| o.id.is_in(ids)),
+        |_| Err("no step inserts an order".to_owned()),
+        |draft, row| {
+            if !row.states("name") {
+                draft.name.set("Ada".to_owned());
+            }
+            row.assign("name", &mut draft.name)
+        },
+    );
+    let calls = ApiCalls::typed()
+        .read(|| Order::filter(|o| o.id.eq(1)).include(OrderFields::items))
+        .objects(orders.follow("items", OrderRelationships::items));
+    let ended = perform::run(&case, &calls.into(), &provisioner()).unwrap_err();
+    let ended = ended.to_string();
+    assert!(
+        ended.starts_with("the typed calls edit name of parallax.compatibility.Order from"),
+        "{ended}"
     );
 }
 

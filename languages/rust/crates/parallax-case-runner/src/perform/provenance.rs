@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use parallax::{AttributeMetadata, EntityMetadata, TxnContext};
-use parallax_yaml_json::{JsonValue, Mapping};
+use parallax_yaml_json::JsonValue;
 
 use super::Failure;
 use super::read::{Delivered, Delivery, Reader};
@@ -16,7 +16,7 @@ use super::write_sequence::{Write, default_root, key};
 use crate::api_calls::objects::{Object, Writers};
 use crate::api_calls::{ReadCall, Row};
 use crate::case::Case;
-use crate::corpus::{self, Unassembled};
+use crate::corpus::Unassembled;
 use crate::json::{mapping, member, object, sequence, string, text};
 use crate::observations::lifecycle::Call;
 use crate::set_up::SetUpCase;
@@ -52,19 +52,14 @@ impl Provenance {
     }
 }
 
-/// Every row the model's default write root starts with, which a step's object
-/// is the first of, and that root's key.
+/// The model's default write root, its key and every row it starts with, whose
+/// first a step's object is.
 fn starting(
     case: &Case,
-) -> Result<(EntityMetadata<'_>, AttributeMetadata<'_>, Vec<Mapping>), Unassembled> {
+) -> Result<(EntityMetadata<'_>, AttributeMetadata<'_>, &[JsonValue]), Unassembled> {
     let entity = default_root(case.model()?)?;
-    let fixtures = corpus::fixtures(case.root(), case.model_path().unwrap_or_default())?;
-    let rows = sequence(fixtures.get(&entity.identity().to_string())).iter();
-    let rows = rows.filter_map(|row| match row {
-        JsonValue::Mapping(row) => Some(row.clone()),
-        _ => None,
-    });
-    Ok((entity, key(entity)?, rows.collect()))
+    let rows = sequence(case.fixtures()?.get(&entity.identity().to_string()));
+    Ok((entity, key(entity)?, rows))
 }
 
 /// The Object Query of the read arranging the object `step` hands its verb,
@@ -80,7 +75,7 @@ pub(crate) fn arranging_read(
     let (entity, key, rows) = starting(case)?;
     let value = rows
         .first()
-        .and_then(|row| row.get(key.name()))
+        .and_then(|row| member(row, key.name()))
         .ok_or_else(|| format!("{} starts with no row to read", entity.identity()))?;
     let path = string(format!("{}.{}", entity.identity(), key.name()));
     let equal = object([("path", path), ("value", value.clone())]);
@@ -94,11 +89,11 @@ pub(crate) fn arranging_read(
 /// root, under a key no row starts with.
 fn insertion(case: &Case) -> Result<Write, Unassembled> {
     let (entity, key, rows) = starting(case)?;
-    let taken = rows.iter().filter_map(|row| match row.get(key.name()) {
+    let taken = rows.iter().filter_map(|row| match member(row, key.name()) {
         Some(JsonValue::Integer(taken)) => taken.as_i64(),
         _ => None,
     });
-    let (Some(row), Some(last)) = (rows.first(), taken.max()) else {
+    let (Some(JsonValue::Mapping(row)), Some(last)) = (rows.first(), taken.max()) else {
         return Err(format!(
             "{} starts with no row under an integer key",
             entity.identity()

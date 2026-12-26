@@ -72,8 +72,7 @@ impl Case {
             .create_tables(&origin.model, placement.binding.clone())
             .await;
         if self.loads_fixtures() {
-            let rows = corpus::fixtures(self.root(), &origin.path)?;
-            fixtures::seed(&database, &origin.model, &origin.resolved, &rows).await?;
+            fixtures::seed(&database, &origin.model, &origin.resolved, self.fixtures()?).await?;
         }
         if let Some(entries) = self.given().get("corrupt") {
             fixtures::corrupt(&database, (&origin.model, &origin.resolved), entries).await?;
@@ -94,7 +93,7 @@ impl Case {
         let origin = Origin::of(self, &placement)?;
         let standin = Arc::new(Standin::default());
         if self.loads_fixtures() {
-            for (name, rows) in corpus::fixtures(self.root(), &origin.path)?.iter() {
+            for (name, rows) in self.fixtures()?.iter() {
                 let entity = corpus::entity(&origin.model, name)?;
                 standin.insert(&entity.identity().to_string(), starting_rows(entity, rows)?);
             }
@@ -256,40 +255,29 @@ fn binding_of(case: &Case) -> Result<PostgresBinding, Unassembled> {
     Ok(corpus::binding(&document)?)
 }
 
-/// What a case's store is laid out from: its setup model, that model's
-/// placement by the case's binding, and the path naming the model and its
-/// fixtures.
+/// What a case's store is laid out from: its setup model and that model's
+/// placement by the case's binding.
 struct Origin {
     model: DomainModel,
     resolved: ResolvedBinding,
-    path: String,
 }
 
 impl Origin {
-    /// The origin of `case`, which reads through `placement`: the model
-    /// `given.provisioningModel` names, else the reading model
-    /// (`m-case-format` *Provisioning through another model*).
+    /// The origin of `case`, which reads through `placement`.
     fn of(case: &Case, placement: &Placement<'_>) -> Result<Self, Unassembled> {
-        let Some(provisioning) = case.given().get("provisioningModel") else {
+        let path = case.setup_model_path()?;
+        if Some(path) == case.model_path() {
             return Ok(Self {
                 model: placement.model.clone(),
                 resolved: placement.resolved.clone(),
-                path: case.model_path().unwrap_or_default().to_owned(),
             });
-        };
-        let JsonValue::String(path) = provisioning else {
-            return Err("given.provisioningModel is not a path".to_owned());
-        };
+        }
         let model = corpus::model(case.root(), path)?;
         let resolved = parallax_core::resolve(&Binding::from(placement.binding.clone()), &model)
             .map_err(|refusal| {
                 format!("the case binding does not place the setup model: {refusal}")
             })?;
-        Ok(Self {
-            model,
-            resolved,
-            path: path.clone(),
-        })
+        Ok(Self { model, resolved })
     }
 }
 

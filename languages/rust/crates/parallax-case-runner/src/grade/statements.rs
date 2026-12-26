@@ -61,12 +61,12 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
         let binds = comparable_binds(&emission.binds, *children);
         let expected = comparable_binds(&authored.binds, *children);
         let omitted = || {
-            let inserted = inserted(&emission.sql, &binds)?;
-            let stated = inserted_columns(&authored.sql)?;
-            let written = inserted
-                .filter(|(column, bind)| **bind != JsonValue::Null || stated.contains(column))
-                .map(|(_, bind)| bind);
-            Some(written.eq(&expected))
+            let stated = inserted(&authored.sql, &expected)?;
+            let mut written = inserted(&emission.sql, &binds)?;
+            written.retain(|(column, bind)| {
+                **bind != JsonValue::Null || stated.iter().any(|(stated, _)| stated == column)
+            });
+            Some(written == stated)
         };
         if binds != expected && omitted() != Some(true) {
             found.push(format!(
@@ -83,18 +83,11 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
 /// it binds there. An insertion binding null to a column stores the row one
 /// leaving the column out does, and a struct states every member it has, so
 /// which of the two an insertion presents is its text and not its binds.
-fn inserted<'s>(
-    sql: &'s str,
-    binds: &'s [JsonValue],
-) -> Option<impl Iterator<Item = (&'s str, &'s JsonValue)>> {
-    let columns = inserted_columns(sql)?;
-    (columns.len() == binds.len()).then(|| columns.into_iter().zip(binds))
-}
-
-fn inserted_columns(sql: &str) -> Option<Vec<&str>> {
+fn inserted<'s>(sql: &'s str, binds: &'s [JsonValue]) -> Option<Vec<(&'s str, &'s JsonValue)>> {
     let (_, columns) = sql.strip_prefix("insert into ")?.split_once('(')?;
     let (columns, _) = columns.split_once(") values ")?;
-    Some(columns.split(", ").collect())
+    let columns: Vec<_> = columns.split(", ").collect();
+    (columns.len() == binds.len()).then(|| columns.into_iter().zip(binds).collect())
 }
 
 /// Each statement the case states, in the order a run presents them, and

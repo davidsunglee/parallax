@@ -12,9 +12,8 @@
 use std::rc::Rc;
 
 use parallax::{
-    AsOf, AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, Latest,
-    TemporalCoordinate, TemporalDimension, Timestamp, TxnContext, Value, Version, Wire, WireObject,
-    WireQuery,
+    AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, TemporalCoordinate,
+    TemporalDimension, Timestamp, TxnContext, Value, Version, WireObject,
 };
 use parallax_core::{Assignments, AuthoredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping};
@@ -23,10 +22,10 @@ use crate::api_calls::objects::{EditedObject, Keyed, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, Form, Row};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, member, sequence as list};
+use crate::json::{count, mapping, member, sequence as list};
 use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations};
-use crate::perform::read::tree;
+use crate::perform::read::{Root, tree};
 use crate::perform::{Failure, concrete_of};
 use crate::set_up::{SetUpCase, given};
 use crate::wire;
@@ -288,18 +287,15 @@ fn submitted(
     let context = entity
         .fields()
         .all(|field| field.name() != OBSERVED_VERSION);
-    let observed = row.get(OBSERVED_VERSION).filter(|_| context).cloned();
-    let stated = Row::new(row.clone());
-    let row = if observed.is_some() {
-        stated.without(OBSERVED_VERSION)
-    } else {
-        stated
-    };
+    let observed = row.get(OBSERVED_VERSION).filter(|_| context);
     let key_value = row
-        .stated()
         .get(key.name())
         .and_then(|literal| wire::value(key.neutral_type(), literal).or_else(|| carried(literal)));
-    (key_value, row, observed)
+    let stated = row
+        .iter()
+        .filter(|(name, _)| !context || *name != OBSERVED_VERSION)
+        .map(|(name, literal)| (name, literal.clone()));
+    (key_value, Row::new(mapping(stated)), observed.cloned())
 }
 
 /// The value a key literal its type cannot decode spells by its own
@@ -323,7 +319,8 @@ pub(crate) fn units(case: &Case) -> Result<Vec<(usize, Vec<Write>)>, Unassembled
             JsonValue::Mapping(entry) => Write::parse(model, entry),
             _ => Err("a write entry is not a mapping".to_owned()),
         });
-        Ok(writes.collect::<Result<Vec<_>, _>>()?.concat())
+        let writes = writes.collect::<Result<Vec<_>, _>>()?;
+        Ok(writes.into_iter().flatten().collect())
     };
     let entries = list(case.when().get("writeSequence"))
         .iter()
@@ -495,7 +492,7 @@ pub(crate) async fn resolving_reads(
     let mut evidence = Evidence::new(set_up.model.clone(), entities);
     for keyed in owed(set_up.model, writes)? {
         let entity = set_up.entity(&keyed.entity)?;
-        set_up.expect_read(entity, key(entity)?.name(), &keyed.keys);
+        set_up.expect_read(entity, &keyed.key, &keyed.keys);
         let calls = entities.of(&keyed.entity)?;
         let found = calls.current(tx, &keyed, entities).await?;
         evidence.read(step, &keyed.entity, &found)?;
@@ -532,12 +529,12 @@ fn owed(model: &DomainModel, writes: &[Write]) -> Result<Vec<Keyed>, Unassembled
     owed.into_iter()
         .map(|(name, valid_at, keys)| {
             let entity = corpus::entity(model, name)?;
-            let query = Wire::query(name).is_in(key(entity)?.name(), keys.iter().cloned());
             Ok(Keyed {
                 entity: name.to_owned(),
-                query: current(entity, query, valid_at),
-                valid_at,
+                key: key(entity)?.name().to_owned(),
                 keys,
+                dimensions: entity.as_of_axes().map(|axis| axis.dimension()).collect(),
+                valid_at,
             })
         })
         .collect()
@@ -565,18 +562,6 @@ pub(crate) fn keyed_reads(case: &Case) -> Result<Vec<Keyed>, Unassembled> {
 /// Whether `entity` has Valid Time.
 fn valid(entity: EntityMetadata<'_>) -> bool {
     entity.as_of_axis(TemporalDimension::ValidTime).is_some()
-}
-
-/// `query` over `entity`'s current milestones: Latest on every As-Of Axis it
-/// declares, but as of `pinned` on Valid Time where the write states one.
-fn current(entity: EntityMetadata<'_>, query: WireQuery, pinned: Option<Timestamp>) -> WireQuery {
-    entity
-        .as_of_axes()
-        .fold(query, |query, axis| match (axis.dimension(), pinned) {
-            (TemporalDimension::ValidTime, Some(instant)) => query.valid_time(AsOf(instant)),
-            (TemporalDimension::ValidTime, None) => query.valid_time(Latest),
-            (TemporalDimension::TransactionTime, _) => query.tx_time(Latest),
-        })
 }
 
 /// What a unit of work holds to write against, in the order it met them:
@@ -620,14 +605,17 @@ impl Evidence {
         Ok(())
     }
 
-    /// The first object the find at step `step` published, under the entity it
+    /// The first object the find at step `step` published, and the entity it
     /// targets.
-    pub(crate) fn root(&self, step: usize) -> Result<(&str, &dyn Object), Unassembled> {
+    pub(crate) fn root(
+        &self,
+        step: usize,
+    ) -> Result<(EntityMetadata<'_>, Rc<dyn Object>), Unassembled> {
         let mut readings = self.readings.iter().filter(|(read, _)| *read == step);
-        readings
+        let (entity, root) = readings
             .find_map(|(_, reached)| reached.first())
-            .map(|(entity, root)| (entity.as_str(), root.as_ref()))
-            .ok_or_else(|| format!("step {step} read no object"))
+            .ok_or_else(|| format!("step {step} read no object"))?;
+        Ok((corpus::entity(&self.model, entity)?, Rc::clone(root)))
     }
 
     /// Whether the calls spell the members of a write in code, which may state
@@ -638,15 +626,18 @@ impl Evidence {
     }
 
     /// Holds `object`, one of `entity`, to the values `stated` that a call
-    /// built it of ([`Writers::hold`]).
-    pub(crate) fn hold(
+    /// built it of, and to the `source` it edits ([`Writers::hold`]).
+    fn hold(
         &self,
         entity: &str,
         stated: &Row,
+        source: Option<&dyn Object>,
         object: &WireObject,
     ) -> Result<(), Unassembled> {
         let entity = corpus::entity(&self.model, entity)?;
-        self.writers.hold(entity, stated, object)
+        let source = source.map(Root::of).transpose()?;
+        let object = Root::unpinned(object)?;
+        self.writers.hold(entity, stated, source.as_ref(), &object)
     }
 
     /// The object `write` settles against: the one its `on` names, else its
@@ -674,11 +665,12 @@ impl Evidence {
     /// edit is written unread, as an application writes one.
     fn edited(&self, write: &Write) -> Result<Box<dyn EditedObject>, Unassembled> {
         let assigned = write.assigned();
-        let edited = self.source(write)?.edit(&assigned)?;
+        let source = self.source(write)?;
+        let edited = source.edit(&assigned)?;
         if self.spelled()
             && let Ok(derived) = edited.to_wire()
         {
-            self.hold(&write.entity, &assigned, &derived)?;
+            self.hold(&write.entity, &assigned, Some(source.as_ref()), &derived)?;
         }
         Ok(edited)
     }
@@ -797,7 +789,7 @@ pub(crate) async fn submit(
         Mutation::Insert => {
             let inserted = writer.insert(tx, write, &evidence.writers)?.await?;
             if evidence.spelled() {
-                evidence.hold(&write.entity, &write.row, &inserted.to_wire())?;
+                evidence.hold(&write.entity, &write.row, None, &inserted.to_wire())?;
             }
             let inserted = (write.entity.clone(), inserted);
             evidence.inserted.push((pointer, inserted));

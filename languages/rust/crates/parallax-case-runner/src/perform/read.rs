@@ -473,8 +473,8 @@ impl Root {
         }
     }
 
-    /// What is observed of an edited value, which stands nowhere of its own.
-    pub(crate) fn edited(wire: &WireObject) -> Result<Self, Unassembled> {
+    /// The root of the value `wire` alone, with no account of where it stands.
+    pub(crate) fn unpinned(wire: &WireObject) -> Result<Self, Unassembled> {
         Ok(Self {
             wire: tree(wire)?,
             pin: None,

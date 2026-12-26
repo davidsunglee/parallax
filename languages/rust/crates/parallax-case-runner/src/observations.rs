@@ -106,6 +106,9 @@ pub(crate) struct Witnessed {
     /// Each `access` stating `sameObjectAs`, by its index, and whether it
     /// reached the very rows it did when the step it names had run.
     pub(crate) kept: Vec<(usize, bool)>,
+    /// Each `access`, by its index, and whether the snapshot held the
+    /// relationships its path follows.
+    pub(crate) loaded: Vec<(usize, bool)>,
     /// Each step handing a verb a value of stated provenance, by its index,
     /// and whether every table held the same rows after it as before.
     pub(crate) unchanged: Vec<(usize, bool)>,

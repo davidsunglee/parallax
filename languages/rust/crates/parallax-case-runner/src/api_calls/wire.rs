@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use parallax::Readable as _;
 use parallax::{
-    Edit, Inserted, Node, Replacement, StatedTarget, Timestamp, TxnContext, Value, Wire, WireDraft,
-    WireQuery,
+    AsOf, Edit, Inserted, Latest, Node, Replacement, StatedTarget, TemporalDimension, Timestamp,
+    TxnContext, Value, Wire, WireDraft, WireQuery,
 };
 
 use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
@@ -21,6 +21,20 @@ pub(super) struct WireWriter;
 fn held(node: Node<Wire>, writers: &Rc<Writers>) -> Rc<dyn Object> {
     let pin = node.temporal_pin();
     published(node, pin, writers)
+}
+
+/// The read of the rows `keyed` states: as of its instant on Valid Time where it
+/// states one, and at Latest on every other dimension.
+fn query(keyed: &Keyed) -> WireQuery {
+    let rows = Wire::query(&keyed.entity).is_in(&keyed.key, keyed.keys.iter().cloned());
+    keyed
+        .dimensions
+        .iter()
+        .fold(rows, |rows, dimension| match (dimension, keyed.valid_at) {
+            (TemporalDimension::ValidTime, Some(instant)) => rows.valid_time(AsOf(instant)),
+            (TemporalDimension::ValidTime, None) => rows.valid_time(Latest),
+            (TemporalDimension::TransactionTime, _) => rows.tx_time(Latest),
+        })
 }
 
 /// `$request` over the Valid-Time window a write states: the start only a
@@ -70,7 +84,7 @@ impl Writer<Wire> for WireWriter {
     }
 
     fn canonical(&self, keyed: &Keyed, model: &PreparedModel) -> Result<WireQuery, Failure> {
-        Ok(model.wire_query(keyed.query.clone())?)
+        Ok(model.wire_query(query(keyed))?)
     }
 
     fn current<'a>(
@@ -80,7 +94,7 @@ impl Writer<Wire> for WireWriter {
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>> {
         Box::pin(async move {
-            let found = tx.find(keyed.query.clone()).await?;
+            let found = tx.find(query(keyed)).await?;
             Ok(found.iter().map(|node| held(node, writers)).collect())
         })
     }

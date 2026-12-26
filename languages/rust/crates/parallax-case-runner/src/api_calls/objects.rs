@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use parallax::__private::{NontemporalRepresentation, TemporalRepresentation};
 use parallax::{
-    Delete, Edit, Edited, EntityMetadata, Inserted, Node, Representation, TemporalPin, Terminate,
-    Timestamp, TxnContext, Value, WireObject, WireQuery,
+    Delete, Edit, Edited, EntityMetadata, Inserted, Node, Representation, TemporalDimension,
+    TemporalPin, Terminate, Timestamp, TxnContext, Value, WireObject, WireQuery,
 };
 use parallax_yaml_json::JsonValue;
 
@@ -18,7 +18,7 @@ use super::Form;
 use super::row::Row;
 use crate::corpus::Unassembled;
 use crate::grade::canonical;
-use crate::json::{member, object};
+use crate::json::{member, object, string};
 use crate::perform::Failure;
 use crate::perform::read::Root;
 use crate::perform::write_sequence::Write;
@@ -86,11 +86,42 @@ pub trait EditedObject {
 #[derive(Debug)]
 pub(crate) struct Keyed {
     pub(crate) entity: String,
+    /// The name of the entity's key attribute.
+    pub(crate) key: String,
     pub(crate) keys: Vec<Value>,
+    /// Each dimension the entity's rows are versioned on.
+    pub(crate) dimensions: Vec<TemporalDimension>,
     /// The Valid-Time instant the rows are read at, where a write states one.
     pub(crate) valid_at: Option<Timestamp>,
-    /// The read of the rows as a document.
-    pub(crate) query: WireQuery,
+}
+
+impl Keyed {
+    /// The canonical Object Query of the rows, which the query of each form is
+    /// held to.
+    pub(crate) fn stated(&self) -> JsonValue {
+        let values = self.keys.iter().map(wire::literal).collect();
+        let keyed = object([
+            ("path", string(format!("{}.{}", self.entity, self.key))),
+            ("values", JsonValue::Sequence(values)),
+        ]);
+        let pins = self.dimensions.iter().map(|dimension| {
+            let (name, instant) = match dimension {
+                TemporalDimension::ValidTime => ("valid-time", self.valid_at),
+                TemporalDimension::TransactionTime => ("transaction-time", None),
+            };
+            let at = instant.map_or_else(
+                || string("latest"),
+                |instant| wire::literal(&Value::Timestamp(instant)),
+            );
+            (name, object([("asOf", at)]))
+        });
+        let temporal = (!self.dimensions.is_empty()).then(|| ("temporal", object(pins)));
+        let query = [
+            ("target", string(&self.entity)),
+            ("predicate", object([("in", keyed)])),
+        ];
+        object(query.into_iter().chain(temporal))
+    }
 }
 
 /// The calls of one representation: the values its form states, handed to the
@@ -173,16 +204,17 @@ impl Writers {
         self.form
     }
 
-    /// Holds `object`, one of `entity` that a call derived from the values
-    /// `stated`, to each of them: a call that left one out or stated another
-    /// would derive a value its step does not.
+    /// Holds `observed`, one of `entity` that a call derived from the values
+    /// `stated`, to each of them and, where it is an edit of `source`, to every
+    /// other field `source` holds: a call that left one out, stated another or
+    /// changed one besides would derive a value its step does not.
     pub(crate) fn hold(
         &self,
         entity: EntityMetadata<'_>,
         stated: &Row,
-        object: &WireObject,
+        source: Option<&Root>,
+        observed: &Root,
     ) -> Result<(), Unassembled> {
-        let observed = Root::edited(object)?;
         let entity = observed.concrete(entity)?;
         for (name, literal) in stated.stated().iter() {
             let held = member(&observed.wire, name).unwrap_or(&JsonValue::Null);
@@ -201,35 +233,55 @@ impl Writers {
                 ));
             }
         }
+        let Some(source) = source else {
+            return Ok(());
+        };
+        let carried = entity.fields().map(|field| field.name());
+        for name in carried.filter(|name| !stated.states(name)) {
+            let [held, carried] =
+                [observed, source].map(|root| member(&root.wire, name).unwrap_or(&JsonValue::Null));
+            if held != carried {
+                return Err(format!(
+                    "the {} calls edit {name} of {} from {carried:?} to {held:?}, and the step \
+                     states no {name}",
+                    self.form,
+                    entity.identity()
+                ));
+            }
+        }
         Ok(())
     }
 
     /// The one writer of `entity`.
     pub(crate) fn of(&self, entity: &str) -> Result<&dyn AnyWriter, Unassembled> {
-        let mut writing = self.writers.iter().filter(|writer| writer.writes(entity));
-        match (writing.next(), writing.count()) {
-            (Some(writer), 0) => Ok(writer.as_ref()),
+        let writers = self.writers.iter().map(AsRef::as_ref);
+        self.once(entity, writers.filter(|writer| writer.writes(entity)))
+    }
+
+    /// The one writer of the objects of `R`.
+    fn writer<R: Representation>(&self) -> Result<&dyn Writer<R>, Unassembled> {
+        let writers = self.writers.iter().filter_map(|writer| {
+            let writer: &dyn Any = writer.as_ref();
+            writer.downcast_ref::<WriterOf<R>>()
+        });
+        self.once(std::any::type_name::<R>(), writers)
+            .map(|writer| writer.0.as_ref())
+    }
+
+    /// The one of `writers`, which state `stated`.
+    fn once<W>(
+        &self,
+        stated: &str,
+        mut writers: impl Iterator<Item = W>,
+    ) -> Result<W, Unassembled> {
+        match (writers.next(), writers.count()) {
+            (Some(writer), 0) => Ok(writer),
             (first, others) => Err(format!(
-                "the {} calls state {entity} {} times rather than once",
+                "the {} calls state {stated} {} times rather than once",
                 self.form,
                 others + usize::from(first.is_some())
             )),
         }
-    }
-
-    /// The writer of the objects of `R`.
-    fn writer<R: Representation>(&self) -> Result<&dyn Writer<R>, Unassembled> {
-        self.writers
-            .iter()
-            .find_map(|writer| {
-                let writer: &dyn Any = writer.as_ref();
-                writer.downcast_ref::<WriterOf<R>>()
-            })
-            .map(|writer| writer.0.as_ref())
-            .ok_or_else(|| {
-                let representation = std::any::type_name::<R>();
-                format!("the {} calls state no {representation}", self.form)
-            })
     }
 }
 

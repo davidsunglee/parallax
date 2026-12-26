@@ -131,27 +131,6 @@ fn a_statement_missing_or_presented_besides_disagrees() {
     differs_on("statements", &split, &extra);
 }
 
-#[test]
-fn an_insertion_may_bind_null_only_to_a_column_the_case_leaves_out() {
-    let scenario = case(&authored("m-snapshot-read-019-"));
-    let inserting = |columns: &str, binds: &str| {
-        let mut emissions = emissions(&scenario);
-        emissions[1].sql = format!("insert into px.order_item({columns}) values (?, ?, ?, ?, ?)");
-        emissions[1].binds = sequence(Some(&parse_yaml(binds).unwrap())).to_vec();
-        let steps = [("databaseCalls", count(2))];
-        let found = found(&scenario, &Observations::new(emissions, steps));
-        !found.iter().any(|found| found.starts_with("binds"))
-    };
-    let columns = "id, order_id, sku, quantity, shipped_on";
-    assert!(inserting(columns, "[31, 3, C-300, 7, null]"));
-    assert!(!inserting(columns, "[31, 3, C-300, 7, '2024-01-01']"));
-    assert!(!inserting(columns, "[31, 3, C-300, null, null]"));
-    assert!(!inserting(
-        "id, order_id, sku, shipped_on, quantity",
-        "[31, 3, C-300, 7, null]"
-    ));
-}
-
 /// A write stating two rows in one table.
 const WRITE: &str = "shape: writeSequence
 then:
@@ -736,18 +715,62 @@ fn each_scenario_step_agrees_only_with_what_it_states() {
 
 #[test]
 fn a_run_must_witness_each_access_reaching_the_rows_it_did_before() {
-    let scenario = case(SCENARIO);
-    let witnessing = |kept: Vec<(usize, bool)>| {
-        observing(&scenario, OBSERVED).witnessing(Witnessed {
+    let retained = case(&authored("m-snapshot-read-017-"));
+    let item = "{id: 11, order_id: 1, sku: A-100, quantity: 2, shipped_on: null}";
+    let order = "{id: 1, name: Ada, sku: A-100, qty: 5, price: '10.50', active: true, \
+                 orderedOn: 2024-01-05}";
+    let calls = [2, 2, 0].into_iter().enumerate();
+    let calls: Vec<_> = calls
+        .map(|(at, calls)| format!("{{at: /scenario/{at}, databaseCalls: {calls}}}"))
+        .collect();
+    let observed = format!(
+        "{{databaseCalls: 4, stepDatabaseCalls: [{}], \
+         stepRows: [{{at: /scenario/0, rows: [{item}]}}], \
+         stepGraphs: [{{at: /scenario/2, graph: {{Order: [{order}]}}}}]}}",
+        calls.join(", ")
+    );
+    let witnessing = |kept: Vec<(usize, bool)>, loaded: Vec<(usize, bool)>| {
+        observing(&retained, &observed).witnessing(Witnessed {
             kept,
+            loaded,
             unchanged: Vec::new(),
         })
     };
-    let same = witnessing(vec![(2, true)]);
-    assert_eq!(found(&scenario, &same), Vec::<String>::new());
-    for kept in [vec![], vec![(2, false)], vec![(1, true)]] {
-        differs_on("sameObjectAs", &scenario, &witnessing(kept));
+    let same = || vec![(2, true)];
+    assert_eq!(
+        found(&retained, &witnessing(same(), same())),
+        Vec::<String>::new()
+    );
+    for lost in [vec![], vec![(2, false)], vec![(1, true)]] {
+        differs_on("sameObjectAs", &retained, &witnessing(lost.clone(), same()));
+        differs_on("path", &retained, &witnessing(same(), lost));
     }
+}
+
+#[test]
+fn a_run_must_witness_a_relationship_its_read_left_out_as_unloaded() {
+    let unloaded = case(&authored("m-snapshot-read-019-"));
+    let witnessing = |loaded: Vec<(usize, bool)>| {
+        observing(
+            &unloaded,
+            "databaseCalls: 2
+stepDatabaseCalls:
+  - {at: /scenario/0, databaseCalls: 1}
+  - {at: /scenario/1, databaseCalls: 1}
+  - {at: /scenario/2, databaseCalls: 0}
+stepRows:
+  - at: /scenario/0
+    rows:
+      - {id: 3, name: ada, sku: A-300, qty: 15, price: '30.25', active: false, ordered_on: 2024-03-15}",
+        )
+        .witnessing(Witnessed {
+            loaded,
+            ..Witnessed::default()
+        })
+    };
+    let absent = witnessing(vec![(2, false)]);
+    assert_eq!(found(&unloaded, &absent), Vec::<String>::new());
+    differs_on("path", &unloaded, &witnessing(vec![(2, true)]));
 }
 
 #[test]
@@ -757,8 +780,8 @@ fn a_run_must_witness_a_store_each_write_action_left_unchanged() {
         let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 0}]";
         let observed = observing(&accepted, &format!("{{databaseCalls: 0, {calls}}}"));
         observed.witnessing(Witnessed {
-            kept: Vec::new(),
             unchanged,
+            ..Witnessed::default()
         })
     };
     let untouched = witnessing(vec![(0, true)]);

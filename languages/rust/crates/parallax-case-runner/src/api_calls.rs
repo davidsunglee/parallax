@@ -229,9 +229,7 @@ impl Case {
         }
         for keyed in write_sequence::keyed_reads(self)? {
             let writer = calls.writers.of(&keyed.entity)?;
-            let stated = model.wire_query(keyed.query.clone())?;
-            let stated = to_value(&stated).map_err(|error| error.to_string())?;
-            agree(&writer.canonical(&keyed, &model)?, &stated)?;
+            agree(&writer.canonical(&keyed, &model)?, &keyed.stated())?;
         }
         Ok(())
     }

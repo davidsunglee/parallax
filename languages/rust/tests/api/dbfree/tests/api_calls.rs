@@ -1,19 +1,25 @@
 //! What a table of API calls performs, and what it is refused: a run that
 //! skipped a step, or made it in the other form, would be graded as this one.
 
+#[path = "../../cases/models/account.rs"]
+mod account;
 #[path = "../../cases/models/balance.rs"]
 mod balance;
 #[path = "../../cases/models/orders.rs"]
 mod orders;
+#[path = "../../cases/models/position.rs"]
+mod position;
 
 use std::path::Path;
 
+use account::Account;
 use balance::Balance;
 use orders::{Order, OrderFields};
 use parallax::prelude::*;
-use parallax::{Numeric, TypedQuery};
-use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, TypedCalls};
+use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery};
+use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 use parallax_case_runner::case::Case;
+use position::Position;
 
 fn case(id: &str) -> Case {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -165,49 +171,141 @@ async fn an_insertion_states_what_its_step_does_through_the_one_table_of_its_ent
     }
 }
 
-/// The calls of a read of order 1 whose edits assign the name an edit states
-/// only where `assigned`, and which follow no relationship.
-fn first_order(assigned: bool) -> TypedCalls {
-    let orders = EntityCalls::new(
+/// How a table makes an edit of a step's values.
+type Assign<T> = fn(&mut <T as Entity>::Draft, &Row) -> Result<(), String>;
+
+/// `m-concurrency-002` amends the balance of an account.
+#[tokio::test]
+async fn a_source_backed_write_changes_no_value_its_step_leaves_out() {
+    let amended = case("m-concurrency-002")
+        .mirrored_by(account::model().unwrap())
+        .unwrap();
+    let assigning = |assign: Assign<Account>| {
+        ApiCalls::typed().objects(EntityCalls::new(
+            |ids| Account::filter(|a| a.id.is_in(ids)),
+            |_| Err("no step inserts an account".to_owned()),
+            assign,
+        ))
+    };
+    let stated = assigning(|draft, row| row.assign("balance", &mut draft.balance));
+    assert_eq!(presented(&amended, &stated.into()).await, Ok(1));
+    let besides = assigning(|draft, row| {
+        draft.owner.set("Grace".to_owned());
+        row.assign("balance", &mut draft.balance)
+    });
+    let refusal = presented(&amended, &besides.into()).await.unwrap_err();
+    assert!(
+        refusal.starts_with("the typed calls edit owner of parallax.compatibility.Account from"),
+        "{refusal}"
+    );
+}
+
+/// The objects of an order whose edits are what `assign` makes of a step's
+/// values, which follow no relationship.
+fn orders(assign: Assign<Order>) -> EntityCalls<Order> {
+    EntityCalls::new(
         |ids| Order::filter(|o| o.id.is_in(ids)),
         |_| Err("no step inserts an order".to_owned()),
-        move |draft, row| {
-            if assigned {
-                row.assign("name", &mut draft.name)?;
-            }
-            Ok(())
-        },
-    );
+        assign,
+    )
+}
+
+fn named(draft: &mut <Order as Entity>::Draft, row: &Row) -> Result<(), String> {
+    row.assign("name", &mut draft.name)
+}
+
+/// The calls of a read of order 1 whose edits are what `assign` makes of a
+/// step's values.
+fn first_order(assign: Assign<Order>) -> TypedCalls {
     ApiCalls::typed()
         .read(|| Order::filter(|o| o.id.eq(1)))
-        .objects(orders)
+        .objects(orders(assign))
 }
 
 #[tokio::test]
 async fn an_edit_assigns_what_its_step_does_and_an_access_follows_the_path_its_step_names() {
     let mirrored = |id| case(id).mirrored_by(orders::model().unwrap()).unwrap();
     let edited = mirrored("m-snapshot-read-010");
-    assert_eq!(presented(&edited, &first_order(true).into()).await, Ok(2));
+    assert_eq!(presented(&edited, &first_order(named).into()).await, Ok(2));
     let unwritten = ApiCalls::typed().read(|| Order::filter(|o| o.id.eq(1)));
     for (case, calls, refused) in [
         (
             edited,
-            first_order(false),
+            first_order(|_, _| Ok(())),
             "the typed calls state name of parallax.compatibility.Order as",
+        ),
+        (
+            mirrored("m-snapshot-read-015"),
+            first_order(|draft, row| {
+                draft.sku.set(None);
+                named(draft, row)
+            }),
+            "the typed calls edit sku of parallax.compatibility.Order from",
         ),
         (
             mirrored("m-snapshot-read-010"),
             unwritten,
-            "the typed calls state no ",
+            "the typed calls state api_calls::orders::Order 0 times",
+        ),
+        (
+            mirrored("m-snapshot-read-010"),
+            first_order(named).objects(orders(named)),
+            "the typed calls state api_calls::orders::Order 2 times",
         ),
         (
             mirrored("m-snapshot-read-009"),
-            first_order(true),
+            first_order(named).objects(orders(named)),
+            "the typed calls state api_calls::orders::Order 2 times",
+        ),
+        (
+            mirrored("m-snapshot-read-009"),
+            first_order(named),
             "the typed calls follow parallax.compatibility.Order.statuses nowhere",
         ),
     ] {
         let refusal = presented(&case, &calls.into()).await.unwrap_err();
         assert!(refusal.starts_with(refused), "{refusal}");
+    }
+}
+
+/// `m-temporal-write-032` amends a position read as February knew it.
+#[tokio::test]
+async fn a_refusal_a_step_states_is_the_one_its_amendment_meets() {
+    let refused = case("m-temporal-write-032")
+        .mirrored_by(position::model().unwrap())
+        .unwrap();
+    let assigning = |assign: Assign<Position>| {
+        let positions = EntityCalls::new(
+            |ids| Position::filter(|p| p.id.is_in(ids)),
+            |_| Err("no step inserts a position".to_owned()),
+            assign,
+        );
+        let february: Timestamp = "2024-02-01T00:00:00Z".parse().unwrap();
+        let known = move || {
+            let first = Position::filter(|p| p.id.eq(1));
+            first.valid_time(Latest).tx_time(AsOf(february))
+        };
+        ApiCalls::typed().read(known).objects(positions)
+    };
+    let stated = assigning(|draft, row| row.assign("value", &mut draft.value));
+    assert_eq!(presented(&refused, &stated.into()).await, Ok(1));
+    let underived = assigning(|draft, _| {
+        draft.value.set("0.001".parse::<Numeric>().unwrap());
+        Ok(())
+    });
+    let besides = assigning(|draft, row| {
+        draft.acct_num.set("B".to_owned());
+        row.assign("value", &mut draft.value)
+    });
+    for (calls, refused_by) in [
+        (underived, "(field-value-unstorable)"),
+        (
+            besides,
+            "the typed calls edit acctNum of parallax.compatibility.Position from",
+        ),
+    ] {
+        let refusal = presented(&refused, &calls.into()).await.unwrap_err();
+        assert!(refusal.contains(refused_by), "{refusal}");
     }
 }
 

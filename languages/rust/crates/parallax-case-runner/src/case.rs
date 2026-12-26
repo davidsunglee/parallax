@@ -30,6 +30,7 @@ pub struct Case {
     /// The canonical root of the case's checkout.
     root: PathBuf,
     model: OnceLock<DomainModel>,
+    fixtures: OnceLock<Mapping>,
     mirror: Option<TypedModel>,
 }
 
@@ -158,6 +159,7 @@ impl Case {
             when,
             root: root.to_path_buf(),
             model: OnceLock::new(),
+            fixtures: OnceLock::new(),
             mirror: None,
         })
     }
@@ -212,6 +214,27 @@ impl Case {
     /// The model the case names, where [`model`](Self::model) has read it.
     pub(crate) fn held_model(&self) -> Option<&DomainModel> {
         self.model.get()
+    }
+
+    /// The path of the model the case's store is laid out by, whose fixtures it
+    /// may start from: the one `given.provisioningModel` names, else the model
+    /// the case names (`m-case-format` *Provisioning through another model*).
+    pub(crate) fn setup_model_path(&self) -> Result<&str, Unassembled> {
+        match self.given().get("provisioningModel") {
+            None => Ok(self.model_path().unwrap_or_default()),
+            Some(JsonValue::String(path)) => Ok(path),
+            Some(_) => Err("given.provisioningModel is not a path".to_owned()),
+        }
+    }
+
+    /// The fixture rows of the model the case's store is laid out by, by
+    /// entity, which the first call reads and every later one shares.
+    pub(crate) fn fixtures(&self) -> Result<&Mapping, Unassembled> {
+        if let Some(fixtures) = self.fixtures.get() {
+            return Ok(fixtures);
+        }
+        let fixtures = corpus::fixtures(&self.root, self.setup_model_path()?)?;
+        Ok(self.fixtures.get_or_init(|| fixtures))
     }
 
     /// The model [`mirrored_by`](Self::mirrored_by) had the case serve.

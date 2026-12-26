@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use parallax_case_runner::case::Case;
 use parallax_case_runner::observations::Observations;
@@ -33,12 +33,69 @@ fn sequence(value: &JsonValue) -> &[JsonValue] {
     }
 }
 
-#[test]
-fn a_run_that_delivers_its_events_in_another_order_disagrees() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+/// The canonical root of the checkout.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../..")
         .canonicalize()
-        .unwrap();
+        .unwrap()
+}
+
+/// `m-snapshot-read-019` reads order 3 and inserts an item of it whose golden
+/// leaves the nullable `shipped_on` out.
+#[test]
+fn an_insertion_may_bind_null_only_to_a_column_the_case_leaves_out() {
+    let case = Case::identified(&root(), "m-snapshot-read-019").unwrap();
+    case.resolve_oracle().unwrap();
+    let inserting = |columns: &str, binds: &str| {
+        let envelope = format!(
+            "emissions:
+  - {{casePointer: /scenario/0/objectQuery, sql: ungraded, binds: [3]}}
+  - casePointer: /scenario/1/write
+    sql: insert into px.order_item({columns}) values (?, ?, ?, ?, ?)
+    binds: {binds}
+observations:
+  databaseCalls: 2
+  stepDatabaseCalls:
+    - {{at: /scenario/0, databaseCalls: 1}}
+    - {{at: /scenario/1, databaseCalls: 1}}
+    - {{at: /scenario/2, databaseCalls: 0}}
+  stepRows:
+    - at: /scenario/0
+      rows:
+        - {{id: 3, name: ada, sku: A-300, qty: 15, price: '30.25', active: false, ordered_on: 2024-03-15}}"
+        );
+        let observed = Observations::read(&parse_yaml(&envelope).unwrap()).unwrap();
+        case.grade(&observed).map_err(|found| {
+            let found: Vec<_> = found.iter().map(str::to_owned).collect();
+            found.join("; ")
+        })
+    };
+    let columns = "id, order_id, sku, quantity, shipped_on";
+    assert_eq!(inserting(columns, "[31, 3, C-300, 7, null]"), Ok(()));
+    for (columns, binds) in [
+        (columns, "[31, 3, C-300, 7, '2024-01-01']"),
+        (columns, "[31, 3, C-300, null, null]"),
+        (
+            "id, order_id, sku, shipped_on, quantity",
+            "[31, 3, C-300, 7, null]",
+        ),
+        (
+            "quantity, order_id, sku, id, shipped_on",
+            "[31, 3, C-300, 7, null]",
+        ),
+    ] {
+        let found = inserting(columns, binds).unwrap_err();
+        assert!(
+            found.starts_with("binds: /scenario/1/write bound") && !found.contains("; "),
+            "{columns}: {found}"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_delivers_its_events_in_another_order_disagrees() {
+    let root = root();
     let path = root.join("core/compatibility/cases/m-execution-lifecycle-001-standalone-read.yaml");
     let authored = parse_yaml(&fs::read_to_string(&path).unwrap()).unwrap();
     let case = Case::read(&root, &path).unwrap();

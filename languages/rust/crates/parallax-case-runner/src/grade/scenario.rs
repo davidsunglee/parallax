@@ -60,16 +60,21 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
         grading.equal("units", Some(&units));
     }
     if let Some(witnessed) = grading.observations.witnessed() {
-        let Witnessed { kept, unchanged } = witnessed;
-        let naming = |name: &'static str| {
+        let Witnessed {
+            kept,
+            loaded,
+            unchanged,
+        } = witnessed;
+        let naming = |name: &'static str, stated: &dyn Fn(usize) -> bool| -> Vec<_> {
             let naming = steps.iter().enumerate();
-            naming.filter(move |(_, step)| member(step, name).is_some())
+            let naming = naming.filter(|(_, step)| member(step, name).is_some());
+            naming.map(|(at, _)| (at, stated(at))).collect()
         };
-        for (key, witnessed, stating) in [
-            ("sameObjectAs", kept, naming("sameObjectAs")),
-            ("storage", unchanged, naming("value")),
+        for (key, witnessed, stated) in [
+            ("sameObjectAs", kept, naming("sameObjectAs", &|_| true)),
+            ("path", loaded, naming("path", &|at| included(steps, at))),
+            ("storage", unchanged, naming("value", &|_| true)),
         ] {
-            let stated: Vec<_> = stating.map(|(at, _)| (at, true)).collect();
             if *witnessed != stated {
                 let found = format!("{key}: the run witnessed {witnessed:?}");
                 grading.found.push(found);
@@ -163,6 +168,36 @@ fn read_step(steps: &[JsonValue], at: usize) -> Option<usize> {
     }
 }
 
+/// The relationships leading from the roots scenario step `at` denotes to the
+/// objects it holds: those of each `access` it derives through, itself
+/// included.
+fn path(steps: &[JsonValue], at: usize) -> Vec<&str> {
+    let Some(step) = steps.get(at) else {
+        return Vec::new();
+    };
+    let on = index(member(step, "on")).filter(|on| *on < at);
+    let before = on.map_or_else(Vec::new, |on| path(steps, on));
+    let own = text(member(step, "path")).split('.');
+    let own = own.filter(|navigation| !navigation.is_empty());
+    before.into_iter().chain(own).collect()
+}
+
+/// Whether an Include Path of the read the access `at` denotes covers the
+/// relationships it follows. A narrowed segment loads a view of its own.
+fn included(steps: &[JsonValue], at: usize) -> bool {
+    let read = read_step(steps, at).and_then(|read| member(&steps[read], "objectQuery"));
+    let includes = sequence(read.and_then(|query| member(query, "includes")));
+    let path = path(steps, at);
+    includes.iter().any(|include| {
+        let segments = sequence(member(include, "segments"));
+        segments.len() >= path.len()
+            && segments.iter().zip(&path).all(|(segment, navigation)| {
+                let relationship = text(member(segment, "rel")).rsplit('.').next();
+                relationship == Some(navigation) && member(segment, "narrowTo").is_none()
+            })
+    })
+}
+
 /// The entity the read step `at` targets.
 fn target<'m>(
     model: &'m DomainModel,
@@ -180,13 +215,10 @@ fn graphed<'m>(
     steps: &[JsonValue],
     at: usize,
 ) -> Option<EntityMetadata<'m>> {
-    text(member(steps.get(at)?, "path"))
-        .split('.')
-        .filter(|navigation| !navigation.is_empty())
-        .try_fold(
-            target(model, steps, read_step(steps, at)?)?,
-            |entity, navigation| Some(entity.relationship(navigation)?.target()),
-        )
+    path(steps, at).into_iter().try_fold(
+        target(model, steps, read_step(steps, at)?)?,
+        |entity, navigation| Some(entity.relationship(navigation)?.target()),
+    )
 }
 
 /// The primary-key identities of the rows the read step `at` published, in a
