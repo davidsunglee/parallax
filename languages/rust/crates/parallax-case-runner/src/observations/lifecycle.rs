@@ -209,11 +209,13 @@ type Payload = Vec<(&'static str, JsonValue)>;
 
 /// The portable half of what `event` carries.
 fn payload(event: &RecordedEvent) -> Result<Payload, Unassembled> {
-    let fields = event.fields.keys();
-    let portable: Vec<Payload> = fields
-        .map(|field| portable_field(event, *field))
-        .collect::<Result<_, _>>()?;
-    Ok(portable.concat())
+    event
+        .fields
+        .keys()
+        .try_fold(Payload::new(), |mut payload, field| {
+            payload.extend(portable_field(event, *field)?);
+            Ok(payload)
+        })
 }
 
 /// What a case states of `field`, which `event` carries: nothing where it is

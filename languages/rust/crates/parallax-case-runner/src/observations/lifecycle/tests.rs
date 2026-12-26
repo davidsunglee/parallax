@@ -8,7 +8,7 @@ use parallax_yaml_json::{JsonValue, parse_yaml, to_json};
 use super::{payload, portable};
 use crate::case::Case;
 use crate::grade::canonical;
-use crate::json::{index, member, object, sequence};
+use crate::json::{count, index, member, object, sequence};
 use crate::perform::{Failure, drive};
 
 fn case(name: &str) -> Case {
@@ -33,6 +33,15 @@ type Field = (EventField, FieldValue);
 
 fn text(field: EventField, text: &str) -> Field {
     (field, FieldValue::Text(text.to_owned()))
+}
+
+fn took(field: EventField) -> Field {
+    (field, FieldValue::Duration(Duration::from_millis(7)))
+}
+
+fn released<const N: usize>(disposition: ReleaseDisposition, issues: [CleanupCode; N]) -> Field {
+    let cleanup = FieldValue::Cleanup(disposition, issues.to_vec());
+    (EventField::Cleanup, cleanup)
 }
 
 /// The fields of a failure that ended an activity as `outcome`: a diagnostic
@@ -69,11 +78,6 @@ fn recorded(transition: &'static str, fields: Vec<Field>) -> RecordedEvent {
 #[test]
 fn a_failure_projects_to_the_event_its_case_states() {
     let caused = |id| (EventField::CauseActivityId, FieldValue::Count(id));
-    let took = |field| (field, FieldValue::Duration(Duration::from_millis(7)));
-    let released = |disposition, issue| {
-        let cleanup = FieldValue::Cleanup(disposition, vec![issue]);
-        (EventField::Cleanup, cleanup)
-    };
     let acquisition = "m-execution-lifecycle-009-acquisition-failure-fails-the-attempt";
     let cleanup = "m-execution-lifecycle-010-cleanup-after-commit-preserves-the-outcome";
     let exhaustion = "m-execution-lifecycle-005-retry-exhaustion";
@@ -87,7 +91,7 @@ fn a_failure_projects_to_the_event_its_case_states() {
                 [
                     text(EventField::Reason, "preparation-failed"),
                     text(EventField::Route, "writer"),
-                    released(ReleaseDisposition::Invalidated, CleanupCode::NotIdle),
+                    released(ReleaseDisposition::Invalidated, [CleanupCode::NotIdle]),
                     took(EventField::Duration),
                 ],
             ),
@@ -103,7 +107,10 @@ fn a_failure_projects_to_the_event_its_case_states() {
             14,
             "releaseFinished",
             vec![
-                released(ReleaseDisposition::Unconfirmed, CleanupCode::HandoffFailed),
+                released(
+                    ReleaseDisposition::Unconfirmed,
+                    [CleanupCode::HandoffFailed],
+                ),
                 took(EventField::Duration),
                 took(EventField::HoldDuration),
             ],
@@ -165,6 +172,35 @@ fn projects(transition: &'static str, fields: Vec<Field>, expected: &str) {
 }
 
 #[test]
+fn an_acquisition_that_fell_back_states_why() {
+    projects(
+        "acquisitionFinished",
+        vec![
+            text(EventField::Outcome, "acquired"),
+            text(EventField::Route, "writer"),
+            text(EventField::Fallback, "unavailable"),
+            took(EventField::Duration),
+        ],
+        "{outcome: acquired, route: writer, fallback: unavailable}",
+    );
+}
+
+#[test]
+fn a_cleanup_states_each_issue_in_the_order_it_met_them() {
+    let issues = [CleanupCode::Suspect, CleanupCode::CloseFailed];
+    projects(
+        "releaseFinished",
+        vec![
+            released(ReleaseDisposition::Unconfirmed, issues),
+            took(EventField::Duration),
+            took(EventField::HoldDuration),
+        ],
+        "{cleanup: release-unconfirmed, issues: [{phase: inspect, code: suspect}, \
+         {phase: dispose, code: close-failed}]}",
+    );
+}
+
+#[test]
 fn only_a_code_core_authors_is_portable() {
     let (core, binding) = ("write-evidence-unavailable", "database-statement-failed");
     for (code, rollback, stated) in [(core, binding, "code"), (binding, core, "rollbackCode")] {
@@ -204,12 +240,12 @@ fn an_interrupted_call_states_its_missing_category_and_no_attribution() {
 }
 
 /// The statement each Database Call of `lifecycle` names, in delivery order.
-fn named(lifecycle: &JsonValue) -> Vec<Option<usize>> {
+fn named(lifecycle: &JsonValue) -> Vec<Option<JsonValue>> {
     sequence(member(lifecycle, "roots"))
         .iter()
         .flat_map(|root| sequence(member(root, "events")))
         .filter_map(|event| member(event, "databaseCallStarted"))
-        .map(|call| index(member(call, "statement")))
+        .map(|call| member(call, "statement").cloned())
         .collect()
 }
 
@@ -245,7 +281,7 @@ fn a_call_names_its_statement_except_on_the_api_lane() {
         Ok([observed(&harness)?, observed(&api)?])
     });
     let [indexed, unindexed] = lifecycles.unwrap().map(|lifecycle| named(&lifecycle));
-    assert_eq!(indexed, [Some(0), Some(1)]);
+    assert_eq!(indexed, [Some(count(0)), Some(count(1))]);
     assert_eq!(unindexed, [None, None]);
 }
 
