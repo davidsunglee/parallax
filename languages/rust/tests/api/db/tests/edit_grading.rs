@@ -4,6 +4,7 @@
 #[path = "../../cases/registry.rs"]
 mod registry;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::Path;
 use std::ptr;
@@ -20,7 +21,7 @@ use registry::models::note::{self, Mark, Note, NoteDraft};
 fn differing(
     id: &str,
     assign: fn(&mut NoteDraft),
-    read: impl Fn(&Note) -> Note + 'static,
+    read: impl Fn(&Note) -> Cow<'_, Note> + 'static,
 ) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../..")
@@ -49,6 +50,10 @@ fn differing(
     }
 }
 
+fn itself(note: &Note) -> Cow<'_, Note> {
+    Cow::Borrowed(note)
+}
+
 fn mark(kind: &str, weight: Option<i64>) -> Mark {
     let kind = kind.to_owned();
     Mark { kind, weight }
@@ -58,9 +63,9 @@ fn mark(kind: &str, weight: Option<i64>) -> Mark {
 #[test]
 fn a_value_that_lost_an_assignment_or_kept_a_replaced_mark_is_found() {
     const VALUE: [&str; 2] = ["result.members", "result.wire"];
-    let unassigned = differing("m-edit-005", |_| {}, Note::clone);
+    let unassigned = differing("m-edit-005", |_| {}, itself);
     assert_eq!(unassigned, VALUE);
-    let assigned = differing("m-edit-005", |note| note.body.set(None), Note::clone);
+    let assigned = differing("m-edit-005", |note| note.body.set(None), itself);
     assert_eq!(assigned, [""; 0]);
 
     let merged = differing(
@@ -73,13 +78,13 @@ fn a_value_that_lost_an_assignment_or_kept_a_replaced_mark_is_found() {
                     .collect::<Vec<_>>(),
             );
         },
-        Note::clone,
+        itself,
     );
     assert_eq!(merged, VALUE);
     let replaced = differing(
         "m-edit-009",
         |note| note.marks.set(vec![mark("x", Some(1))]),
-        Note::clone,
+        itself,
     );
     assert_eq!(replaced, [""; 0]);
 }
@@ -91,20 +96,23 @@ fn a_value_that_lost_an_assignment_or_kept_a_replaced_mark_is_found() {
 fn a_source_that_reads_otherwise_once_its_edit_is_derived_is_found() {
     let source = Cell::new(ptr::null::<Note>());
     let derived = Cell::new(false);
-    let changing = move |note: &Note| {
-        if source.get().is_null() {
-            source.set(ptr::from_ref(note));
-        }
-        if source.get() != ptr::from_ref(note) {
-            derived.set(true);
-        } else if derived.get() {
-            return Note {
-                title: "changed".to_owned(),
-                ..note.clone()
-            };
-        }
-        note.clone()
-    };
-    let changed = differing("m-edit-006", |_| {}, changing);
+    let changed = differing(
+        "m-edit-006",
+        |_| {},
+        move |note| {
+            if source.get().is_null() {
+                source.set(ptr::from_ref(note));
+            }
+            if source.get() != ptr::from_ref(note) {
+                derived.set(true);
+            } else if derived.get() {
+                return Cow::Owned(Note {
+                    title: "changed".to_owned(),
+                    ..note.clone()
+                });
+            }
+            Cow::Borrowed(note)
+        },
+    );
     assert_eq!(changed, ["source.unchanged"]);
 }

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use parallax::prelude::*;
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 
@@ -49,5 +51,5 @@ pub fn first_note() -> TypedCalls {
     );
     ApiCalls::typed()
         .read(|| Note::filter(|n| n.id.eq(1)))
-        .objects(notes.members(Note::clone))
+        .objects(notes.members(|note| Cow::Borrowed(note)))
 }

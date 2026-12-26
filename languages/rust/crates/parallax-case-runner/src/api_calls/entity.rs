@@ -1,6 +1,7 @@
 //! The Typed writer of one entity: how a step's values become its structs and
 //! drafts, and which accessors its relationships are followed through.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use parallax::__private::{FrameworkOwned, KeyFieldType};
@@ -91,11 +92,16 @@ impl<T: ConcreteEntity> EntityCalls<T> {
         }
     }
 
-    /// These calls, reading a struct by `read`, which answers every field it
-    /// declares under its canonical name, one with no value as null.
+    /// These calls, reading the members of the struct `read` answers for one,
+    /// which serializes every field it declares under its canonical name, one
+    /// with no value as null.
     #[must_use]
-    pub fn members<V: Serialize>(self, read: impl Fn(&T) -> V + 'static) -> Self {
-        let read = move |object: &T| to_value(&read(object)).map_err(|error| error.to_string());
+    pub fn members(self, read: impl Fn(&T) -> Cow<'_, T> + 'static) -> Self
+    where
+        T: Clone + Serialize,
+    {
+        let read =
+            move |object: &T| to_value(read(object).as_ref()).map_err(|error| error.to_string());
         Self {
             members: Some(Box::new(read)),
             ..self
