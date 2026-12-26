@@ -235,34 +235,21 @@ fn only_a_typed_insertion_may_bind_null_to_a_column_its_case_leaves_out() {
         .objects(items);
     let typed = perform::run(&case, &calls.into(), &provisioner()).unwrap();
     assert_eq!(disagreements(&case, &typed), Vec::<String>::new());
-    let inserting = |observations: &Observations| {
-        let mut emissions = observations.emissions.iter();
-        emissions.position(|emission| emission.sql.starts_with("insert into "))
-    };
-    let at = inserting(&typed).unwrap();
-    let insertion = &typed.emissions[at];
-    let columns = "(id, order_id, sku, quantity, shipped_on)";
-    assert!(insertion.sql.contains(columns), "{}", insertion.sql);
-
-    let misbound = |found: Vec<String>| {
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(
-            found[0].starts_with("binds: /scenario/1/write bound"),
-            "{found:?}"
-        );
-    };
-    let mut exchanged = typed.clone();
-    exchanged.emissions[at].sql = insertion
-        .sql
-        .replace(columns, "(quantity, order_id, sku, id, shipped_on)");
-    misbound(disagreements(&case, &exchanged));
-    let mut displaced = typed.clone();
-    displaced.emissions[at].binds.swap(3, 4);
-    misbound(disagreements(&case, &displaced));
-
     let mut wire = perform::run(&case, &ApiCalls::wire(), &provisioner()).unwrap();
     assert_eq!(disagreements(&case, &wire), Vec::<String>::new());
+
+    let inserting = |observations: &Observations| {
+        let mut emissions = observations.emissions.iter();
+        emissions.position(|emission| emission.pointer == "/scenario/1/write")
+    };
+    let insertion = &typed.emissions[inserting(&typed).unwrap()];
     let at = inserting(&wire).unwrap();
+    assert_eq!(insertion.binds.len(), wire.emissions[at].binds.len() + 1);
     wire.emissions[at] = insertion.clone();
-    misbound(disagreements(&case, &wire));
+    let found = disagreements(&case, &wire);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("binds: /scenario/1/write bound"),
+        "{found:?}"
+    );
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use parallax_yaml_json::{JsonValue, parse_yaml};
 
 use super::statements::stated;
+use crate::api_calls::Form;
 use crate::case::{CORPUS, Case};
 use crate::json::{count, member, object, sequence, string};
 use crate::observations::{Emission, Observations, Witnessed};
@@ -282,6 +283,34 @@ then:
     assert_eq!(found(&read, &binding(1, "[[2, 1]]")), Vec::<String>::new());
     differs_on("binds", &read, &binding(1, "[[1]]"));
     differs_on("binds", &read, &binding(2, "[[2, 1], 2]"));
+}
+
+#[test]
+fn a_typed_insertion_binds_each_stated_value_to_its_column_and_null_alone_to_another() {
+    let write = case(
+        "shape: writeSequence
+then:
+  databaseCalls: 1
+  statements:
+    - sql: {postgres: 'insert into px.item(id, sku, quantity) values (?, ?, ?)'}
+      binds: [31, C-300, 7]",
+    );
+    let inserting = |columns: &str, binds: &str| {
+        let mut run = observing(&write, "{databaseCalls: 1}").through(Form::Typed);
+        run.emissions[0].sql = format!("insert into px.item({columns}) values (?, ?, ?, ?)");
+        run.emissions[0].binds = sequence(Some(&parse_yaml(binds).unwrap())).to_vec();
+        run
+    };
+    let columns = "id, sku, quantity, shipped_on";
+    let besides = inserting(columns, "[31, C-300, 7, null]");
+    assert_eq!(found(&write, &besides), Vec::<String>::new());
+    for (columns, binds) in [
+        ("quantity, sku, id, shipped_on", "[31, C-300, 7, null]"),
+        (columns, "[31, C-300, null, 7]"),
+        (columns, "[31, C-300, 7, '2024-01-01']"),
+    ] {
+        differs_on("binds", &write, &inserting(columns, binds));
+    }
 }
 
 #[test]
