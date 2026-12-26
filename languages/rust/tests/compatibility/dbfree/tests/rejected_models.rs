@@ -133,6 +133,25 @@ impl Case {
     }
 }
 
+/// What a run reports of an input `refusal` refused ahead of any statement.
+fn reported((key, refusal): (&str, JsonValue)) -> Observations {
+    let observed = [
+        (key.to_owned(), refusal),
+        ("databaseCalls".to_owned(), JsonValue::Integer(0.into())),
+    ];
+    let envelope = [
+        ("emissions".to_owned(), JsonValue::Sequence(Vec::new())),
+        (
+            "observations".to_owned(),
+            JsonValue::Mapping(Mapping::from_entries(observed).unwrap()),
+        ),
+    ];
+    Observations::read(&JsonValue::Mapping(
+        Mapping::from_entries(envelope).unwrap(),
+    ))
+    .unwrap()
+}
+
 /// Every case under `core/compatibility/cases/`.
 fn corpus() -> Vec<Case> {
     let root = root();
@@ -265,7 +284,7 @@ fn every_formation_case_is_refused_with_exactly_its_diagnosis() {
         .iter()
         .filter_map(|case| {
             match parallax_conformance::rejected_model(case.model().unwrap()) {
-                Ok(refusal) => case.disagreement(&Observations::refused(refusal)),
+                Ok(refusal) => case.disagreement(&reported(refusal)),
                 Err(message) => Some(message),
             }
             .map(|found| format!("{}: {found}", case.name))
@@ -298,6 +317,26 @@ fn every_formation_case_is_refused_with_exactly_its_diagnosis() {
             judged.iter().any(|case| case.name == *name),
             "the sweep graded {name}"
         );
+    }
+}
+
+#[test]
+fn a_diagnosis_missing_any_issue_its_case_states_disagrees() {
+    let corpus = corpus();
+    let name = "m-relationship-017-mutual-reverses-report-both-declarations.yaml";
+    let case = corpus.iter().find(|case| case.name == name).unwrap();
+    let diagnosed = parallax_conformance::rejected_model(case.model().unwrap()).unwrap();
+    assert_eq!(case.disagreement(&reported(diagnosed.clone())), None);
+    let (key, JsonValue::Sequence(issues)) = diagnosed else {
+        panic!("the case states several issues");
+    };
+    assert_eq!(issues.len(), 2);
+    for missing in 0..issues.len() {
+        let mut held = issues.clone();
+        held.remove(missing);
+        let found = case.disagreement(&reported((key, JsonValue::Sequence(held))));
+        let found = found.unwrap();
+        assert!(found.starts_with("rejectedIssues"), "{found}");
     }
 }
 

@@ -9,22 +9,19 @@ mod envelope;
 
 use std::path::{Path, PathBuf};
 
-use parallax::DomainModel;
 use parallax_case_runner::api_calls::ApiCalls;
 use parallax_case_runner::case::Case;
 use parallax_case_runner::claim::{Claim, Exclusion};
-use parallax_case_runner::observations::Observations;
-use parallax_case_runner::{corpus, lanes, perform};
-use parallax_core::Binding;
+use parallax_case_runner::perform;
 use parallax_descriptor::__private::Undiagnosed;
 use parallax_fixture_db::{PINNED_POSTGRES, Provisioner, TestServer};
-use parallax_postgres::PostgresBinding;
 use parallax_yaml_json::JsonValue;
 
 pub use cli::{Answer, command_line};
 pub use envelope::Envelope;
 pub use parallax_case_runner::case::CaseError;
 pub use parallax_case_runner::claim::ClaimError;
+pub use parallax_case_runner::perform::rejected_model;
 
 use envelope::{Command, Diagnostic, Echo};
 
@@ -115,7 +112,7 @@ impl Adapter {
     ///
     /// # Panics
     ///
-    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// Within an asynchronous execution context, for a case it performs, which
     /// blocks on a runtime of its own.
     pub fn compile(&self, case: &Path, dialect: &str) -> Result<Envelope, CaseError> {
         let case = Case::read(&self.root, case)?;
@@ -153,10 +150,8 @@ impl Adapter {
 
     /// The `run` envelope of the case at `case` under the profile named
     /// `profile`. A claimed rejected case is answered with its rule or issues,
-    /// with no emission or database call: a model by [`rejected_model`] or,
-    /// where formation accepts it, by resolving its binding, a binding by
-    /// reading and resolving it, a write by the shipped API over a stand-in, and a
-    /// query by the shipped API over a port that fails every statement.
+    /// with no emission or database call and no provisioner, as
+    /// [`refuse`](perform::refuse) answers it.
     ///
     /// # Errors
     ///
@@ -165,7 +160,7 @@ impl Adapter {
     ///
     /// # Panics
     ///
-    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// Within an asynchronous execution context, for a case it performs, which
     /// blocks on a runtime of its own.
     pub fn run(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
         let Some(profile) = PROFILES.iter().find(|declared| declared.name == profile) else {
@@ -185,47 +180,18 @@ impl Adapter {
         let failed = |message: String| {
             Envelope::failed(Command::Run, Diagnostic::new("run-failed", message))
         };
-        let rejected = |refusal| {
-            let observations = Observations::refused(refusal);
-            Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
+        let answered = match &self.provisioner {
+            _ if case.on_api_lane() => return Ok(failed(API_LANE.to_owned())),
+            _ if case.choreographed() => return Ok(failed(ROUNDS_LANE.to_owned())),
+            _ if case.shape == "rejected" => perform::refuse(&case),
+            None => return Ok(failed("the adapter was given no provisioner".to_owned())),
+            Some(provisioner) => perform::run(&case, &ApiCalls::wire(), provisioner),
         };
-        let refused_by = |rule| rejected(envelope::rule_field(rule));
-        Ok(match (case.shape.as_str(), case.rejected_input()) {
-            _ if case.on_api_lane() => failed(API_LANE.to_owned()),
-            _ if case.choreographed() => failed(ROUNDS_LANE.to_owned()),
-            ("rejected", Some(("model", model))) => {
-                diagnosed(model, || self.placement_refusal(&case, model))
-                    .map_or_else(failed, rejected)
+        Ok(match answered {
+            Ok(observations) => {
+                Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
             }
-            ("rejected", Some(("write", write))) => match lanes::rejected_write(&case, write) {
-                Ok(rule) => refused_by(rule),
-                Err(failure) => failed(format!("no rule refuses the write: {failure}")),
-            },
-            ("rejected", Some(("objectQuery", document))) => {
-                match lanes::rejected_query(&case, document) {
-                    Ok(rule) => refused_by(rule),
-                    Err(failure) => failed(format!("no rule refuses the query: {failure}")),
-                }
-            }
-            ("rejected", Some(("binding", document))) => {
-                match Self::binding_rule(&case, document) {
-                    Ok(rule) => refused_by(rule),
-                    Err(message) => failed(message),
-                }
-            }
-            ("rejected", input) => failed(format!(
-                "Rust answers no rejected case presenting {}",
-                input.map_or("no single input", |(kind, _)| kind)
-            )),
-            _ => match &self.provisioner {
-                None => failed("the adapter was given no provisioner".to_owned()),
-                Some(provisioner) => match perform::run(&case, &ApiCalls::wire(), provisioner) {
-                    Ok(observations) => {
-                        Envelope::ran(Echo::new(&case, dialect), profile.name, observations)
-                    }
-                    Err(failure) => failed(failure.to_string()),
-                },
-            },
+            Err(failure) => failed(failure.to_string()),
         })
     }
 
@@ -246,7 +212,7 @@ impl Adapter {
     ///
     /// # Panics
     ///
-    /// Within an asynchronous execution context, for a case a lane runs, which
+    /// Within an asynchronous execution context, for a case it performs, which
     /// blocks on a runtime of its own.
     pub fn replay(&self, case: &Path, profile: &str) -> Result<Envelope, CaseError> {
         let Some(declared) = PROFILES.iter().find(|declared| declared.name == profile) else {
@@ -276,39 +242,6 @@ impl Adapter {
                 }
             }
         })
-    }
-
-    /// The one issue resolving the case's binding, or the corpus default,
-    /// against the inline model `model`, which formation accepts, reports,
-    /// as an application meets it before any statement.
-    fn placement_refusal(
-        &self,
-        case: &Case,
-        model: &JsonValue,
-    ) -> Result<(&'static str, JsonValue), String> {
-        let model = parallax_descriptor::from_json(
-            &parallax_yaml_json::to_json(model).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| format!("the accepted model does not load: {error}"))?;
-        let document = match case.binding() {
-            Some(document) => document.clone(),
-            None => corpus::default_binding(&self.root)?,
-        };
-        refusal_rule(corpus::binding(&document), &model)
-            .map(envelope::rule_field)
-            .map_err(|reason| format!("no rule refuses the model: {reason}"))
-    }
-
-    /// The rule that refuses the binding `document` presents for the case's
-    /// model: the code of the one issue reading or resolving it reports.
-    fn binding_rule(case: &Case, document: &JsonValue) -> Result<&'static str, String> {
-        let JsonValue::Mapping(documents) = document else {
-            return Err("the rejected binding is not keyed by dialect".to_owned());
-        };
-        let document = documents
-            .get("postgres")
-            .ok_or_else(|| "the rejected binding names no postgres document".to_owned())?;
-        refusal_rule(corpus::binding(document), case.model()?)
     }
 
     /// The first claim filter the case command fails, in the contract's
@@ -346,58 +279,6 @@ impl Adapter {
                 format!("case carries excluded tags: {excluded:?}"),
             ),
         })
-    }
-}
-
-/// The refusal field for an inline model, as observed by `run` even when
-/// grading formation ahead of the adapter's claim.
-///
-/// # Errors
-///
-/// Formation accepted the model, ingestion failed outside the admitted
-/// shapes, or an issue location has no representation in the case format.
-pub fn rejected_model(model: &JsonValue) -> Result<(&'static str, JsonValue), String> {
-    diagnosed(model, || {
-        Err(format!(
-            "no rule refuses the model: {}",
-            Undiagnosed::Accepted
-        ))
-    })
-}
-
-/// The observation field of the diagnosis refusing the descriptor
-/// `model`, and `accepted`'s answer where formation accepts it.
-fn diagnosed(
-    model: &JsonValue,
-    accepted: impl FnOnce() -> Result<(&'static str, JsonValue), String>,
-) -> Result<(&'static str, JsonValue), String> {
-    match rejected_rule(model) {
-        Ok(rule) => Ok(envelope::rule_field(rule)),
-        Err(Undiagnosed::Several(issues)) => envelope::issues_field(&issues),
-        Err(Undiagnosed::Accepted) => accepted(),
-        Err(reason) => Err(format!("no rule refuses the model: {reason}")),
-    }
-}
-
-/// The code of the one issue that reading a binding, `binding`, or resolving
-/// it against `model` reports.
-fn refusal_rule(
-    binding: Result<PostgresBinding, corpus::Unread>,
-    model: &DomainModel,
-) -> Result<&'static str, String> {
-    let resolved = binding.and_then(|binding| {
-        parallax_core::resolve(&Binding::from(binding), model).map_err(corpus::Unread::Refused)
-    });
-    match resolved {
-        Ok(_) => Err("the binding places the whole model".to_owned()),
-        Err(corpus::Unread::Unreadable(reason)) => Err(reason),
-        Err(corpus::Unread::Refused(refusal)) => match refusal.issues() {
-            [issue] => Ok(issue.code()),
-            issues => Err(format!(
-                "the binding is refused with {} issues",
-                issues.len()
-            )),
-        },
     }
 }
 

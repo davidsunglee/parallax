@@ -16,7 +16,6 @@ use parallax::{
     AttributeMetadata, DomainModel, EntityMetadata, InheritanceMetadata, TemporalCoordinate,
     TemporalDimension, Timestamp, TxnContext, Value, Version, WireObject,
 };
-use parallax_core::{Assignments, AuthoredPayload, StatedKey, WriteIntent, judge_keyed};
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::api_calls::objects::{EditedObject, Keyed, Object, Related, Writers};
@@ -224,7 +223,7 @@ impl Write {
 
     /// Whether the write settles against an existing object it must first
     /// read: a source-backed amendment, replacement or deletion.
-    fn owes_a_read(&self) -> bool {
+    pub(crate) fn owes_a_read(&self) -> bool {
         self.mutation != Mutation::Insert && self.condition.is_none()
     }
 
@@ -278,7 +277,7 @@ pub(crate) fn mutation(mutation: &str) -> Result<(Mutation, bool), Unassembled> 
 }
 
 /// What `row`, a submitted row of `entity`, states: the value of `key`, by
-/// which the lane finds the object; its fields; and the version it declares
+/// which a run finds the object; its fields; and the version it declares
 /// observed under a name `entity` does not declare (`m-case-format`).
 fn submitted(
     entity: EntityMetadata<'_>,
@@ -311,8 +310,8 @@ fn carried(literal: &JsonValue) -> Option<Value> {
     }
 }
 
-/// The writes of each unit a case authors: an entry of a write sequence, or
-/// a scenario's write step at its index.
+/// The writes of each unit a case authors: an entry of a write sequence, a
+/// scenario's write step at its index, or the one write of a rejected case.
 pub(crate) fn units(case: &Case) -> Result<BTreeMap<usize, Vec<Write>>, Unassembled> {
     let model = case.model()?;
     let parse = |entries: &[JsonValue]| -> Result<Vec<Write>, Unassembled> {
@@ -326,6 +325,7 @@ pub(crate) fn units(case: &Case) -> Result<BTreeMap<usize, Vec<Write>>, Unassemb
     };
     let entries = list(case.when().get("writeSequence"))
         .iter()
+        .chain(case.when().get("write"))
         .map(std::slice::from_ref);
     let steps = list(case.when().get("scenario"))
         .iter()
@@ -386,52 +386,6 @@ pub(crate) fn written<'c>(
         .iter()
         .filter(|call| matches!(call.purpose, Purpose::Write | Purpose::Reservation))
         .map(move |call| Emission::of(pointer, call))
-}
-
-/// A rejected case's single write: a keyed write of an existing object
-/// judged against the model alone, since the instruction under test owes no
-/// read, and any other submitted as a write-sequence entry of one row is.
-/// The refusal it meets is the lane's error.
-pub(crate) async fn rejected(set_up: &SetUpCase<'_>, write: &JsonValue) -> Result<(), Failure> {
-    let JsonValue::Mapping(fields) = write else {
-        return Err(Failure::Case(
-            "the rejected write is not a mapping".to_owned(),
-        ));
-    };
-    let writes = Write::parse(set_up.model, fields)?;
-    if writes.iter().any(Write::owes_a_read) {
-        return writes.iter().try_for_each(|write| write.judged(set_up));
-    }
-    let calls = ApiCalls::wire();
-    set_up
-        .scoped
-        .transact(async |tx| submit_all(set_up, (tx, calls.writers()), 0, &writes, |_, _| ()).await)
-        .await
-}
-
-impl Write {
-    /// Judges this keyed write of an existing object against the model
-    /// alone, as preparation judges it before admitting a read of it.
-    fn judged(&self, set_up: &SetUpCase<'_>) -> Result<(), Failure> {
-        let entity = set_up.entity(&self.entity)?;
-        let key = StatedKey::Wire(self.key_value().cloned().unwrap_or(Value::Null));
-        let payload = AuthoredPayload::Wire(self.assigned().inputs()?);
-        let intent = match self.mutation {
-            Mutation::Amend => {
-                WriteIntent::Amend(Box::new(move |entity| Assignments::judged(entity, payload)))
-            }
-            Mutation::Replace => WriteIntent::Replace(Box::new(move |_| Ok(payload))),
-            Mutation::Delete => WriteIntent::Delete,
-            Mutation::Terminate => WriteIntent::Terminate,
-            Mutation::Insert => {
-                return Err(Failure::Case(
-                    "an insertion writes no existing object".to_owned(),
-                ));
-            }
-        };
-        judge_keyed(entity, key, intent)?;
-        Ok(())
-    }
 }
 
 /// Submits `writes`, the writes of step `step`, in `tx` after the resolving

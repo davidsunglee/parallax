@@ -19,7 +19,7 @@ use parallax::{BuildError, TypedModel};
 use parallax_case_runner::api_calls::{ApiCalls, Form, TypedCalls};
 use parallax_case_runner::case::Case;
 
-use calls::{account, balance, identifiers, note, orders, position};
+use calls::{account, balance, identifiers, note, orders, position, scalars};
 
 /// The model of the structs that mirror a corpus model.
 pub type Mirror = fn() -> Result<TypedModel, BuildError>;
@@ -165,7 +165,7 @@ pub fn run(check: Check) -> ExitCode {
 }
 
 pub fn case_registry() -> CaseRegistry {
-    write_sequences(scenarios(reads(CaseRegistry::default())))
+    rejections(write_sequences(scenarios(reads(CaseRegistry::default()))))
 }
 
 fn reads(registry: CaseRegistry) -> CaseRegistry {
@@ -342,4 +342,14 @@ fn write_sequences(registry: CaseRegistry) -> CaseRegistry {
                 "m-temporal-write-043",
             ],
         )
+}
+
+/// An amendment assigning nothing is refused as an insertion is, so it does not
+/// pass as work there is none of.
+fn rejections(registry: CaseRegistry) -> CaseRegistry {
+    registry.typed(
+        models::scalars::model,
+        scalars::writes,
+        &["m-unit-work-066", "m-unit-work-067"],
+    )
 }

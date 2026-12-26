@@ -711,12 +711,9 @@ dependencies = [
 name = "parallax-conformance"
 version = "0.0.0"
 dependencies = [
- "parallax",
  "parallax-case-runner",
- "parallax-core",
  "parallax-descriptor",
  "parallax-fixture-db",
- "parallax-postgres",
  "parallax-yaml-json",
 ]
 

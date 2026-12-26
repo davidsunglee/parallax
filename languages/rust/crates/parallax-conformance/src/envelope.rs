@@ -2,10 +2,8 @@
 //! (`core/schemas/conformance-adapter.schema.json`).
 
 use parallax_case_runner::case::Case;
-use parallax_case_runner::case_schema::names_an_issue;
 use parallax_case_runner::claim::Claim;
 use parallax_case_runner::observations::{Emission, Observations};
-use parallax_core::{ModelIssue, ModelIssues, ModelLocation};
 use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 /// A command of the adapter contract.
@@ -213,44 +211,6 @@ impl Envelope {
         };
         object(common.into_iter().chain(specific))
     }
-}
-
-pub(crate) fn rule_field(rule: &str) -> (&'static str, JsonValue) {
-    ("rejectedRule", string(rule))
-}
-
-pub(crate) fn issues_field(issues: &ModelIssues) -> Result<(&'static str, JsonValue), String> {
-    let records = issues.iter().map(issue_record).collect::<Result<_, _>>()?;
-    Ok(("rejectedIssues", JsonValue::Sequence(records)))
-}
-
-fn issue_record(issue: &ModelIssue) -> Result<JsonValue, String> {
-    if !names_an_issue(issue.code())? {
-        return Err(format!(
-            "unsupported formation issue code: {}",
-            issue.code()
-        ));
-    }
-    let related = issue
-        .related()
-        .iter()
-        .map(location)
-        .collect::<Result<_, _>>()?;
-    Ok(object([
-        ("code", string(issue.code())),
-        ("location", location(issue.location())?),
-        ("related", JsonValue::Sequence(related)),
-    ]))
-}
-
-fn location(location: &ModelLocation) -> Result<JsonValue, String> {
-    let kind = match location {
-        ModelLocation::Entity(_) => "entity",
-        ModelLocation::Attribute(..) => "attribute",
-        ModelLocation::Relationship(..) => "relationship",
-        _ => return Err(format!("unsupported formation issue location: {location}")),
-    };
-    Ok(object([(kind, JsonValue::String(location.to_string()))]))
 }
 
 /// The echoed case fields; `profile` only for `run`, which executes under one.

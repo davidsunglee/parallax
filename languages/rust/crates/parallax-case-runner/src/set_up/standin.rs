@@ -1,11 +1,10 @@
 //! A stand-in for the database behind the public port, for the commands
 //! that execute nothing: `compile`, and the run of a rejected write or
-//! query. The
-//! shipped `Database` API plans and renders through it exactly as it does
-//! through a real adapter.
+//! query. The shipped `Database` API plans and renders through it exactly as
+//! it does through a real adapter.
 //!
 //! It holds the rows a case's `given` state and its earlier writes leave,
-//! and answers a read only with the rows a lane asked it to, since nothing
+//! and answers a read only with the rows a walker asked it to, since nothing
 //! here evaluates SQL. A statement's affected-row count is the number of
 //! rows it carries over its array binds, or one. A write answering
 //! rows is a grouped effect, which answers the ordinal of each row it

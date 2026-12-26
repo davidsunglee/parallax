@@ -102,7 +102,7 @@ static ISSUE_CODES: LazyLock<Result<Vec<String>, String>> = LazyLock::new(|| {
 /// # Errors
 ///
 /// The case schema does not read as JSON, or holds no such vocabulary.
-pub fn names_an_issue(code: &str) -> Result<bool, String> {
+pub(crate) fn names_an_issue(code: &str) -> Result<bool, String> {
     let codes = ISSUE_CODES.as_ref().map_err(Clone::clone)?;
     Ok(codes.iter().any(|admitted| admitted == code))
 }

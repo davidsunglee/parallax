@@ -37,6 +37,8 @@ pub(crate) enum Store {
     Live(Box<TestDatabase>),
     /// The stand-in, which executes nothing.
     Offline(Arc<Standin>),
+    /// A port that fails every statement.
+    Refusing,
 }
 
 /// Connects another root over the case's store, observed into its ledger and
@@ -107,12 +109,8 @@ impl Case {
     /// rows.
     pub(crate) async fn set_up_refusing(&self) -> Result<SetUpCase<'_>, Unassembled> {
         let adapter = OfflineAdapter(RefusingConnection);
-        self.connect(
-            Placement::of(self)?,
-            Store::Offline(Arc::default()),
-            adapter,
-        )
-        .await
+        self.connect(Placement::of(self)?, Store::Refusing, adapter)
+            .await
     }
 
     async fn connect<'c, A: DatabaseAdapter + Clone + 'static>(
@@ -140,6 +138,15 @@ impl Case {
             scoped,
             clock,
         })
+    }
+
+    /// The document of the binding the case places its model with: the one it
+    /// names, else the corpus-wide default.
+    pub(crate) fn placed_by(&self) -> Result<JsonValue, Unassembled> {
+        match self.binding() {
+            Some(binding) => Ok(binding.clone()),
+            None => corpus::default_binding(self.root()),
+        }
     }
 
     /// Whether the case starts from its model's fixtures: a write sequence or
@@ -245,14 +252,9 @@ impl<'c> Placement<'c> {
     }
 }
 
-/// The binding `case` places its model with: the one it names, else the
-/// corpus-wide default.
+/// The binding `case` places its model with.
 fn binding_of(case: &Case) -> Result<PostgresBinding, Unassembled> {
-    let document = match case.binding() {
-        Some(binding) => binding.clone(),
-        None => corpus::default_binding(case.root())?,
-    };
-    Ok(corpus::binding(&document)?)
+    Ok(corpus::binding(&case.placed_by()?)?)
 }
 
 /// What a case's store is laid out from: its setup model and that model's
@@ -289,7 +291,7 @@ impl SetUpCase<'_> {
         Ok(self.options.scope(database))
     }
 
-    /// Before a lane's read of `entity`'s objects keyed `keys`, has the
+    /// Before a read of `entity`'s objects keyed `keys`, has the
     /// stand-in answer it with the rows it holds; a database needs no
     /// telling.
     pub(crate) fn expect_read(
@@ -303,7 +305,7 @@ impl SetUpCase<'_> {
         }
     }
 
-    /// Before a lane's read, has the stand-in answer it with `rows`, each
+    /// Before a read, has the stand-in answer it with `rows`, each
     /// in the order its entity declares its attributes.
     pub(crate) fn answer(&self, rows: Vec<Vec<wire::Cell>>) {
         if let Store::Offline(standin) = &self.store {
@@ -330,9 +332,9 @@ impl SetUpCase<'_> {
         Ok(())
     }
 
-    /// Whether the lane's statements reach no database.
+    /// Whether the case's statements reach no database.
     pub(crate) fn offline(&self) -> bool {
-        matches!(self.store, Store::Offline(_))
+        !matches!(self.store, Store::Live(_))
     }
 
     pub(crate) fn entity(&self, name: &str) -> Result<EntityMetadata<'_>, Unassembled> {

@@ -9,6 +9,7 @@ pub mod identifiers;
 pub mod note;
 pub mod orders;
 pub mod position;
+pub mod scalars;
 
 fn instant(at: &str) -> Timestamp {
     at.parse().unwrap()

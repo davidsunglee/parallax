@@ -44,7 +44,7 @@ fn document(root: &Path, path: &str) -> Result<JsonValue, Unassembled> {
 /// # Errors
 ///
 /// The descriptor is unreadable or forms no model.
-pub fn model(root: &Path, path: &str) -> Result<DomainModel, Unassembled> {
+pub(crate) fn model(root: &Path, path: &str) -> Result<DomainModel, Unassembled> {
     let text = fs::read_to_string(root.join(COMPATIBILITY).join(path))
         .map_err(|error| format!("cannot read {path}: {error}"))?;
     parallax_descriptor::from_yaml(&text).map_err(|error| format!("{path} forms no model: {error}"))
@@ -76,7 +76,7 @@ pub(crate) fn fixtures(root: &Path, path: &str) -> Result<Mapping, Unassembled> 
 /// # Errors
 ///
 /// The binding file is unreadable or holds no Postgres document.
-pub fn default_binding(root: &Path) -> Result<JsonValue, Unassembled> {
+pub(crate) fn default_binding(root: &Path) -> Result<JsonValue, Unassembled> {
     match document(root, "bindings/default.yaml")? {
         JsonValue::Mapping(bindings) => bindings
             .get("postgres")
@@ -97,7 +97,7 @@ pub(crate) fn entity<'m>(
 
 /// Why a binding document gives no binding.
 #[derive(Debug)]
-pub enum Unread {
+pub(crate) enum Unread {
     /// The binding is refused for its own shape.
     Refused(BindingRefusal),
     /// The tree is no binding document a deserializer reads.
@@ -125,7 +125,7 @@ impl From<Unread> for Unassembled {
 /// # Errors
 ///
 /// The document reads as no binding, or as one refused for its own shape.
-pub fn binding(document: &JsonValue) -> Result<PostgresBinding, Unread> {
+pub(crate) fn binding(document: &JsonValue) -> Result<PostgresBinding, Unread> {
     let document = from_value::<BindingDocument>(document)
         .map_err(|error| Unread::Unreadable(format!("the binding does not read: {error}")))?;
     PostgresBinding::try_from(document).map_err(Unread::Refused)

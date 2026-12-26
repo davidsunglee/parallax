@@ -9,6 +9,8 @@ mod balance;
 mod orders;
 #[path = "../../cases/models/position.rs"]
 mod position;
+#[path = "../../cases/models/scalars.rs"]
+mod scalars;
 
 use std::path::Path;
 
@@ -20,6 +22,7 @@ use parallax::{AsOf, Latest, Numeric, Timestamp, TypedQuery};
 use parallax_case_runner::api_calls::{ApiCalls, EntityCalls, Row, TypedCalls};
 use parallax_case_runner::case::Case;
 use position::Position;
+use scalars::ScalarThing;
 
 fn case(id: &str) -> Case {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -112,6 +115,25 @@ async fn a_shape_with_no_typed_walker_is_refused_typed_calls() {
             )),
             "{id}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_inline_model_or_a_binding_is_an_input_no_call_takes() {
+    for (id, input) in [
+        ("m-relationship-017", "model"),
+        ("m-database-binding-002", "binding"),
+    ] {
+        let case = case(id);
+        for calls in [ApiCalls::wire(), ApiCalls::typed().into()] {
+            assert_eq!(
+                presented(&case, &calls).await,
+                Err(format!(
+                    "no API call takes the {input} a rejected case states"
+                )),
+                "{id}"
+            );
+        }
     }
 }
 
@@ -358,5 +380,28 @@ fn a_write_reads_the_rows_its_step_addresses() {
         |_, _| Ok(()),
     );
     let refusal = checked(ApiCalls::typed().objects(every)).unwrap_err();
+    assert!(refusal.starts_with("the typed query is"), "{refusal}");
+}
+
+/// `m-unit-work-067` amends the scalar row 1, and is refused.
+#[test]
+fn a_rejected_write_is_held_to_the_row_it_addresses() {
+    let amended = case("m-unit-work-067")
+        .mirrored_by(scalars::model().unwrap())
+        .unwrap();
+    let checked = |keyed: fn(Vec<i64>) -> TypedQuery<ScalarThing>| {
+        let calls = ApiCalls::typed().objects(EntityCalls::new(
+            keyed,
+            |_| Err("the check inserts nothing".to_owned()),
+            |_, _| Ok(()),
+        ));
+        let checked = amended.check_calls(&calls.into());
+        checked.map_err(|refusal| refusal.to_string())
+    };
+    assert_eq!(
+        checked(|ids| ScalarThing::filter(|s| s.id.is_in(ids))),
+        Ok(())
+    );
+    let refusal = checked(|_| ScalarThing::all()).unwrap_err();
     assert!(refusal.starts_with("the typed query is"), "{refusal}");
 }

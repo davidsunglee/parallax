@@ -155,8 +155,7 @@ impl Observations {
 
     /// What a rejected case observes when `refusal` refuses its input ahead of
     /// any statement: the rule or issues, under the key a case states them by.
-    #[must_use]
-    pub fn refused(refusal: (&'static str, JsonValue)) -> Self {
+    pub(crate) fn refused(refusal: (&'static str, JsonValue)) -> Self {
         Self::new(Vec::new(), [refusal, ("databaseCalls", count(0))])
     }
 

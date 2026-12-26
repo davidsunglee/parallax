@@ -303,8 +303,7 @@ impl Case {
     }
 
     /// The single input a `rejected` case presents, by its `when` key.
-    #[must_use]
-    pub fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
+    pub(crate) fn rejected_input(&self) -> Option<(&str, &JsonValue)> {
         match self.when.iter().collect::<Vec<_>>()[..] {
             [(kind, input)] => Some((kind, input)),
             _ => None,

@@ -4,6 +4,7 @@
 pub(crate) mod conflict;
 pub(crate) mod provenance;
 pub(crate) mod read;
+mod rejected;
 pub(crate) mod scenario;
 pub(crate) mod sessions;
 pub(crate) mod write_sequence;
@@ -26,6 +27,7 @@ use crate::corpus::Unassembled;
 use crate::json::{member, sequence};
 use crate::observations::{Emission, Observations};
 use crate::set_up::{SetUpCase, Store};
+pub use rejected::{refuse, rejected_model};
 
 /// Why performing a case produced no observations.
 #[derive(Debug)]
@@ -89,7 +91,7 @@ impl SetUpCase<'_> {
         let observations = match self.case.shape.as_str() {
             shape
                 if calls.form() == Form::Typed
-                    && !matches!(shape, "read" | "writeSequence" | "scenario") =>
+                    && !matches!(shape, "read" | "writeSequence" | "scenario" | "rejected") =>
             {
                 return Err(Failure::Case(format!(
                     "Rust performs no {shape} case through Typed calls"
@@ -101,6 +103,7 @@ impl SetUpCase<'_> {
             "writeSequence" => write_sequence::run(self, calls).await?,
             "scenario" => scenario::run(self, calls).await?,
             "conflict" => conflict::run(self, calls).await?,
+            "rejected" => rejected::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
         }
         .through(calls.form());
@@ -133,7 +136,7 @@ impl SetUpCase<'_> {
     async fn trigger(&self) -> Result<Observations, Failure> {
         match &self.store {
             Store::Live(database) => sessions::trigger(self.case, database).await,
-            Store::Offline(_) => {
+            Store::Offline(_) | Store::Refusing => {
                 let statements = sessions::trigger_statements(self.case)?;
                 let presented = sessions::trigger_emissions(&statements);
                 Ok(Observations::new(presented, []))

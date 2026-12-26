@@ -19,7 +19,7 @@ impl SetUpCase<'_> {
             Store::Live(database) => {
                 table_state(self.case, self.model, &self.resolved, database).await
             }
-            Store::Offline(_) => Ok(None),
+            Store::Offline(_) | Store::Refusing => Ok(None),
         }
     }
 

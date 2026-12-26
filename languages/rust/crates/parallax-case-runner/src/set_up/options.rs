@@ -1,6 +1,6 @@
 //! The transaction options a case spells (`m-case-format` *Root
 //! configuration*): what `given.databaseOptions` configures on the root, and
-//! what `when.uow` requests of each transaction a lane opens. Each placement
+//! what `when.uow` requests of each transaction the case opens. Each placement
 //! reaches its own seam with only the fields it authors, so the shipped API
 //! resolves every omission.
 

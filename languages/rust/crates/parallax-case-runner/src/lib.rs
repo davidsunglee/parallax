@@ -5,12 +5,11 @@
 
 pub mod api_calls;
 pub mod case;
-pub mod case_schema;
+mod case_schema;
 pub mod claim;
-pub mod corpus;
+mod corpus;
 pub mod grade;
 mod json;
-pub mod lanes;
 pub mod observations;
 pub mod perform;
 pub mod set_up;
