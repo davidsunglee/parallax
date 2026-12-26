@@ -22,12 +22,12 @@ fn struct_update_derives_a_plain_entity_or_value_object() {
             weight: Some(2),
         }],
     };
-    let retitled = Note {
+    let without_body = Note {
         body: None,
         ..source.clone()
     };
-    assert_eq!((&*retitled.title, &retitled.body), ("alpha", &None));
-    assert_eq!(retitled.marks[0].kind, "pin");
+    assert_eq!((&*without_body.title, &without_body.body), ("alpha", &None));
+    assert_eq!(without_body.marks[0].kind, "pin");
     assert_eq!(source.body.as_deref(), Some("first"));
 
     let weighed = Tag {

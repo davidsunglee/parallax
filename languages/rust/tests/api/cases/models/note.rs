@@ -1,19 +1,20 @@
 use parallax::BuildError;
 use parallax::prelude::*;
+use serde::Serialize;
 
-#[derive(ValueObject, Clone, Debug)]
+#[derive(ValueObject, Clone, Debug, Serialize)]
 pub struct Tag {
     pub label: String,
     pub weight: Option<i64>,
 }
 
-#[derive(ValueObject, Clone, Debug)]
+#[derive(ValueObject, Clone, Debug, Serialize)]
 pub struct Mark {
     pub kind: String,
     pub weight: Option<i64>,
 }
 
-#[derive(Entity, Clone, Debug)]
+#[derive(Entity, Clone, Debug, Serialize)]
 #[parallax(namespace = "parallax.compatibility", table = "note")]
 pub struct Note {
     #[parallax(primary_key)]

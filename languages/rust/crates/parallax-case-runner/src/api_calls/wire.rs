@@ -44,25 +44,31 @@ fn query(keyed: &Keyed) -> WireQuery {
 }
 
 /// What `value`, which a field of `shape` holds, is as a member, a value object's
-/// own members with no value as null besides.
-fn held_by(shape: &FieldShape, value: &FieldValue) -> JsonValue {
+/// own members with no value as null besides. A value of another form than the
+/// field's is refused, since [`Wire`]'s projection can read it as null.
+fn held_by(shape: &FieldShape, value: &FieldValue) -> Result<JsonValue, Unassembled> {
     let members = |shape: &DocumentShape, document: &Document| {
         let fields = shape.fields().iter().zip(document.fields());
-        object(fields.map(|(shape, value)| (shape.name(), held_by(shape, value))))
+        let members = fields.map(|(shape, value)| Ok((shape.name(), held_by(shape, value)?)));
+        members.collect::<Result<Vec<_>, _>>().map(object)
     };
     match (shape.form(), value) {
-        (_, FieldValue::Scalar(value)) => wire::literal(value),
-        (_, FieldValue::Scalars(values)) => {
-            JsonValue::Sequence(values.iter().map(wire::literal).collect())
-        }
+        (FieldForm::Scalar(_), FieldValue::Scalar(value)) => Ok(wire::literal(value)),
+        (FieldForm::Scalars(_), FieldValue::Scalars(values)) => Ok(JsonValue::Sequence(
+            values.iter().map(wire::literal).collect(),
+        )),
+        (FieldForm::Document(_), FieldValue::Document(None)) => Ok(JsonValue::Null),
         (FieldForm::Document(shape), FieldValue::Document(Some(document))) => {
             members(shape, document)
         }
         (FieldForm::Documents(shape), FieldValue::Documents(documents)) => {
             let documents = documents.iter().map(|document| members(shape, document));
-            JsonValue::Sequence(documents.collect())
+            documents.collect::<Result<_, _>>().map(JsonValue::Sequence)
         }
-        _ => JsonValue::Null,
+        _ => Err(format!(
+            "the row holds {} in another form than its field's",
+            shape.name()
+        )),
     }
 }
 
@@ -102,15 +108,16 @@ impl Writer<Wire> for WireWriter {
             .mapping()
             .ok_or_else(|| format!("{} holds no rows", entity.identity()))?;
         let fields = (0..entity.field_count()).map(FieldPosition::new);
-        Ok(object(fields.map(|field| {
+        let members = fields.map(|field| {
             let shape = mapping.shape(field);
             let member = match row.row_value(entity, field) {
-                Some(RowValue::Field(value)) => held_by(shape, value),
+                Some(RowValue::Field(value)) => held_by(shape, value)?,
                 Some(RowValue::TemporalBound(bound)) => wire::bound(bound),
-                None => JsonValue::Null,
+                None => return Err(format!("the row lacks {}", shape.name())),
             };
-            (shape.name(), member)
-        })))
+            Ok((shape.name(), member))
+        });
+        members.collect::<Result<Vec<_>, _>>().map(object)
     }
 
     fn related(

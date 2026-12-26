@@ -7,7 +7,7 @@
     reason = "each test binary uses its own share of the registry"
 )]
 
-pub mod calls;
+mod calls;
 pub mod models;
 
 use std::collections::BTreeSet;

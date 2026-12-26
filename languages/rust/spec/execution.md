@@ -393,8 +393,8 @@ tx.amend(edited).await?;
 
 Only an object a read or an insertion answered is edited this way. A struct an
 application built and a value object are plain values, which Parallax has no
-call to edit. Where the struct derives `Clone`, Rust's struct update derives
-one from another:
+call to edit. Where the struct derives `Clone` and every field is visible,
+Rust's struct update derives one from another:
 
 ```rust
 let heavier = Tag { weight: Some(5), ..tag.clone() };

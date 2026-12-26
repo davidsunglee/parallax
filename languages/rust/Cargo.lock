@@ -812,6 +812,7 @@ dependencies = [
  "parallax-telemetry",
  "parallax-telemetry-capture",
  "rust_decimal",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

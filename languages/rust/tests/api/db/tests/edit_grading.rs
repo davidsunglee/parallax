@@ -13,16 +13,14 @@ use parallax_case_runner::api_calls::{ApiCalls, EntityCalls};
 use parallax_case_runner::case::Case;
 use parallax_case_runner::perform;
 use parallax_fixture_db::provisioner;
-use registry::calls::note::members;
 use registry::models::note::{self, Mark, Note, NoteDraft};
-use serde_json::{Value as Json, json};
 
 /// The observations in which a run of the edit case `id` differs from it, where
 /// its Typed calls edit the note by `assign` and read it by `read`.
 fn differing(
     id: &str,
     assign: fn(&mut NoteDraft),
-    read: impl Fn(&Note) -> Json + 'static,
+    read: impl Fn(&Note) -> Note + 'static,
 ) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../..")
@@ -60,9 +58,9 @@ fn mark(kind: &str, weight: Option<i64>) -> Mark {
 #[test]
 fn a_value_that_lost_an_assignment_or_kept_a_replaced_mark_is_found() {
     const VALUE: [&str; 2] = ["result.members", "result.wire"];
-    let unassigned = differing("m-edit-005", |_| {}, members);
+    let unassigned = differing("m-edit-005", |_| {}, Note::clone);
     assert_eq!(unassigned, VALUE);
-    let assigned = differing("m-edit-005", |note| note.body.set(None), members);
+    let assigned = differing("m-edit-005", |note| note.body.set(None), Note::clone);
     assert_eq!(assigned, [""; 0]);
 
     let merged = differing(
@@ -75,30 +73,37 @@ fn a_value_that_lost_an_assignment_or_kept_a_replaced_mark_is_found() {
                     .collect::<Vec<_>>(),
             );
         },
-        members,
+        Note::clone,
     );
     assert_eq!(merged, VALUE);
     let replaced = differing(
         "m-edit-009",
         |note| note.marks.set(vec![mark("x", Some(1))]),
-        members,
+        Note::clone,
     );
     assert_eq!(replaced, [""; 0]);
 }
 
 /// No public call changes a struct a read published, so the reader stands in for
-/// one that did: it answers another title for a struct it has read before.
+/// one that did: it answers another title for the first struct it read, once it
+/// has read the one the edit derives.
 #[test]
 fn a_source_that_reads_otherwise_once_its_edit_is_derived_is_found() {
-    let first = Cell::new(ptr::null());
+    let source = Cell::new(ptr::null::<Note>());
+    let derived = Cell::new(false);
     let changing = move |note: &Note| {
-        let mut read = members(note);
-        if first.get() == ptr::from_ref(note) {
-            read["title"] = json!("changed");
-        } else if first.get().is_null() {
-            first.set(ptr::from_ref(note));
+        if source.get().is_null() {
+            source.set(ptr::from_ref(note));
         }
-        read
+        if source.get() != ptr::from_ref(note) {
+            derived.set(true);
+        } else if derived.get() {
+            return Note {
+                title: "changed".to_owned(),
+                ..note.clone()
+            };
+        }
+        note.clone()
     };
     let changed = differing("m-edit-006", |_| {}, changing);
     assert_eq!(changed, ["source.unchanged"]);

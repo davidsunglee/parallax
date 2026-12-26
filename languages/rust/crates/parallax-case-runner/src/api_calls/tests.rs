@@ -4,14 +4,16 @@
 use std::path::{Path, PathBuf};
 
 use parallax::prelude::*;
-use parallax::{AsOf, DomainModel, EntityIdentity, Numeric, Timestamp};
-use parallax_core::ObjectQuery;
+use parallax::{AsOf, DomainModel, EntityIdentity, EntityRow, Numeric, Timestamp, Value};
+use parallax_core::{FieldValue, ObjectQuery};
 use parallax_yaml_json::{JsonValue, parse_yaml};
 
 use super::authored::{self, Speller};
+use super::objects::Writer as _;
+use super::wire::WireWriter;
 use super::{ApiCalls, EntityCalls, TypedCalls};
 use crate::case::Case;
-use crate::corpus::Unassembled;
+use crate::corpus::{self, Unassembled};
 
 #[derive(Entity)]
 #[parallax(
@@ -215,5 +217,39 @@ when:
         let refusal = checked(frequency, issue).unwrap_err();
         let unstated = format!("the row states no {member}");
         assert!(refusal.ends_with(&unstated), "{refusal}");
+    }
+}
+
+/// The Wire projection reads each of these rows as holding null.
+#[test]
+fn a_wire_row_lacking_a_field_or_holding_another_form_is_no_null() {
+    let model = corpus::model(&root(), "models/note.yaml").unwrap();
+    let note = corpus::entity(&model, "Note").unwrap();
+    let null = || FieldValue::Scalar(Value::Null);
+    let untagged = || FieldValue::Document(None);
+    let members = |body: Option<FieldValue>, tag: FieldValue| {
+        let row: EntityRow = [
+            Some(FieldValue::Scalar(Value::Int64(1))),
+            Some(FieldValue::Scalar(Value::from("alpha"))),
+            body,
+            Some(tag),
+            Some(FieldValue::Documents([].into())),
+        ]
+        .into_iter()
+        .collect();
+        WireWriter.members(note, &row)
+    };
+    let nulls = parse_yaml("{id: 1, title: alpha, body: null, tag: null, marks: []}").unwrap();
+    assert_eq!(members(Some(null()), untagged()), Ok(nulls));
+    assert_eq!(
+        members(None, untagged()),
+        Err("the row lacks body".to_owned())
+    );
+    for (body, tag, member) in [
+        (untagged(), untagged(), "body"),
+        (null(), FieldValue::Documents([].into()), "tag"),
+    ] {
+        let refused = format!("the row holds {member} in another form than its field's");
+        assert_eq!(members(Some(body), tag), Err(refused));
     }
 }

@@ -137,11 +137,11 @@ order.
 - An [edit](execution.md#edit) accepts any assignment and judges them when its
   value is first read or its write is awaited, so an edit only written copies
   no row. Python's `edit` raises where it is called.
-- A struct holds its declared public fields alone, each of a
-  [type Parallax supports](#compile-time-refusals), and a Wire row its
-  entity's declared members alone. Nothing declares a derived cache and
-  nothing intercepts an assignment. The `auxiliary`, `derivedCache` and
-  `hooks` [witness roles](../../../core/spec/m-edit.md#language-neutral-witness-roles)
+- A struct holds its declared members alone, each of a
+  [type Parallax supports](#compile-time-refusals), and an application has
+  nowhere to keep state of its own on a Wire row. Nothing declares a derived
+  cache and nothing intercepts an assignment. The `auxiliary`, `derivedCache`
+  and `hooks` [witness roles](../../../core/spec/m-edit.md#language-neutral-witness-roles)
   are therefore inapplicable.
 - Rust exposes no [Sharing Scope](../../../core/spec/m-snapshot-read.md#node-sharing)
   option or comparable node identity. [JSON](declarations.md#json) requires
