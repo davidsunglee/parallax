@@ -284,16 +284,24 @@ async fn only_a_commit_that_gave_its_connection_back_goes_unconfirmed() {
         unfit: Some(CleanupCode::NotIdle),
         ..Recording::default()
     };
+    let severed = Recording {
+        unended: true,
+        unfit: Some(CleanupCode::StateUnreadable),
+        ..Recording::default()
+    };
     let unconfirmed = (
         ReleaseDisposition::Unconfirmed,
         Some(CleanupCode::HandoffFailed),
     );
-    let invalidated = (ReleaseDisposition::Invalidated, Some(CleanupCode::NotIdle));
+    let invalidated = |code| (ReleaseDisposition::Invalidated, Some(code));
+    let not_idle = invalidated(CleanupCode::NotIdle);
+    let unreadable = invalidated(CleanupCode::StateUnreadable);
     for (fault, inner, end, established) in [
         (Fault::Release, &whole, TransactionEnd::Commit, unconfirmed),
         (Fault::Release, &whole, TransactionEnd::Rollback, RETURNED),
         (Fault::Release, &unended, TransactionEnd::Commit, RETURNED),
-        (Fault::Release, &unfit, TransactionEnd::Commit, invalidated),
+        (Fault::Release, &unfit, TransactionEnd::Commit, not_idle),
+        (Fault::Release, &severed, TransactionEnd::Commit, unreadable),
         (DEADLOCK, &whole, TransactionEnd::Commit, RETURNED),
     ] {
         let connection = attempts(fault, true, inner).next().unwrap();

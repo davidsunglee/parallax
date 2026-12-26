@@ -27,6 +27,7 @@ pub(crate) struct Options {
     actor: Actor,
     root: Vec<Setting>,
     requested: Option<Request>,
+    resolved: TxnOptions,
 }
 
 /// Whom work runs for.
@@ -187,10 +188,19 @@ impl Options {
             }
             Some(_) => return Err("when.uow is not a mapping".to_owned()),
         };
+        let actor = Actor::of(case.when())?.unwrap_or(Actor::DatabaseLogin);
+        let requests = requested.iter().flat_map(|request| &request.settings);
+        let resolved = root
+            .iter()
+            .chain(requests)
+            .fold(TxnOptions::default(), |options, setting| {
+                setting.record(options)
+            });
         Ok(Self {
-            actor: Actor::of(case.when())?.unwrap_or(Actor::DatabaseLogin),
+            actor,
             root,
             requested,
+            resolved,
         })
     }
 
@@ -216,13 +226,12 @@ impl Options {
     /// of this case was opened with, which is all a join by the transaction's own
     /// context can select. One it omits it inherits.
     pub(crate) fn joined_by(&self, step: &Mapping) -> Result<(), Unassembled> {
-        let resolved = self.resolved();
         let access = self.transaction().unwrap_or(AccessMode::ReadWrite);
         let requested = Request::of(step, access)?;
         let mut other = requested
             .settings
             .iter()
-            .filter(|setting| setting.record(resolved.clone()) != resolved);
+            .filter(|setting| setting.record(self.resolved.clone()) != self.resolved);
         let selected = if Actor::of(step)?.is_some_and(|actor| actor != self.actor) {
             "actor"
         } else if requested.access != access {
@@ -254,13 +263,8 @@ impl Options {
 
     /// The record a transaction of this case resolves: the built-ins, under
     /// the root's options, under what `when.uow` requests.
-    pub(crate) fn resolved(&self) -> TxnOptions {
-        self.root
-            .iter()
-            .chain(self.requested.iter().flat_map(|request| &request.settings))
-            .fold(TxnOptions::default(), |options, setting| {
-                setting.record(options)
-            })
+    pub(crate) fn resolved(&self) -> &TxnOptions {
+        &self.resolved
     }
 }
 
