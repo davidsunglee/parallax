@@ -1,5 +1,7 @@
 //! Reading the trees a case states and building the trees a run observes.
 
+use std::time::Duration;
+
 use parallax_yaml_json::{Integer, JsonValue, Mapping};
 
 /// The member `key` of `value`, where it is a mapping holding one.
@@ -66,6 +68,13 @@ pub(crate) fn index(value: Option<&JsonValue>) -> Option<usize> {
         Some(JsonValue::Integer(index)) => index.as_i64().and_then(|at| usize::try_from(at).ok()),
         _ => None,
     }
+}
+
+/// `delay` in seconds, as the binary64 its decimal spelling reads as.
+/// [`Duration::as_secs_f64`] rounds the fraction before it adds the whole, which
+/// makes 1.14 s `1.1400000000000001`.
+pub(crate) fn seconds(delay: Duration) -> f64 {
+    delay.div_duration_f64(Duration::from_secs(1))
 }
 
 pub(crate) fn string(text: impl Into<String>) -> JsonValue {

@@ -6,7 +6,7 @@ use parallax::{AttributeMetadata, DomainModel, TemporalDimension};
 use parallax_yaml_json::{Integer, JsonValue};
 
 use super::Grading;
-use super::values::{same_rows, same_table_state};
+use super::values::{canonical, same_rows, same_table_state};
 use crate::case::Case;
 use crate::corpus::Unassembled;
 use crate::json::{count, index, member, object, on_postgres, sequence, string, text};
@@ -75,9 +75,9 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
     };
     let (removed, added) = (grading.observed("removed"), grading.observed("added"));
     let left = match (removed, added) {
-        (Some(JsonValue::Sequence(removed)), Some(JsonValue::Sequence(added))) => {
+        (Some(JsonValue::Sequence(removed)), Some(added @ JsonValue::Sequence(rows))) => {
             if amendments == 0 {
-                removed.is_empty() && added.is_empty()
+                removed.is_empty() && rows.is_empty()
             } else {
                 amends(model, Target::of(case)?, amendments, (removed, added))?
             }
@@ -94,11 +94,12 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
 }
 
 /// The Database Calls `case` costs on Postgres, one where it states no count.
+/// Its schema reads `2.0` as the integer it is.
 fn calls(case: &Case) -> Result<JsonValue, Unassembled> {
     let Some(stated) = case.then().get("databaseCalls") else {
         return Ok(count(1));
     };
-    index(on_postgres(stated))
+    index(on_postgres(stated).map(canonical).as_ref())
         .map(count)
         .ok_or_else(|| format!("databaseCalls states no count on postgres: {stated:?}"))
 }
@@ -138,7 +139,7 @@ fn amends(
     model: &DomainModel,
     target: &Target,
     amendments: i64,
-    (removed, added): (&[JsonValue], &[JsonValue]),
+    (removed, added): (&[JsonValue], &JsonValue),
 ) -> Result<bool, Unassembled> {
     let entity = target.entity(model)?;
     let [before] = removed else {
@@ -168,7 +169,9 @@ fn amends(
         None => vec![raised],
         Some(axis) => {
             let (start, end) = (axis.start().column(), axis.end().column());
-            let mut starts = added.iter().filter_map(|row| member(row, start));
+            let mut starts = sequence(Some(added))
+                .iter()
+                .filter_map(|row| member(row, start));
             let Some(at) = starts.find(|at| Some(*at) != member(before, start)) else {
                 return Ok(false);
             };
@@ -177,8 +180,7 @@ fn amends(
             vec![bound(end, before), bound(start, &raised)]
         }
     };
-    let added = JsonValue::Sequence(added.to_vec());
-    Ok(same_rows(Some(&added), &JsonValue::Sequence(left)))
+    Ok(same_rows(Some(added), &JsonValue::Sequence(left)))
 }
 
 /// `row` with each column `change` answers a value for holding that value.

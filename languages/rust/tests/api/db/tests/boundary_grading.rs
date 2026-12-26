@@ -72,6 +72,12 @@ fn a_boundary_opens_with_the_options_each_placement_states() {
         alike(text, 2, "maxRetries: 1", "maxRetries: 4")
     });
     assert_eq!(unit, [""; 0]);
+    let delayed = run("m-auto-retry-012", |text| {
+        let uow = "retry: {maxRetries: 1, backoff: {maxDelay: 1.14}}";
+        let text = once(text, "retry: {maxRetries: 1}", uow);
+        once(&text, "maxDelay: 1.0}", "maxDelay: 1.14}")
+    });
+    assert_eq!(delayed, [""; 0]);
     let access = run("m-auto-retry-014", |text| {
         let text = once(text, "    accessMode: read-only\n", "");
         let writes = "accessMode: read-write, concurrency: optimistic, retry";

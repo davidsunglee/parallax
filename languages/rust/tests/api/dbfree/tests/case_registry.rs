@@ -211,6 +211,11 @@ fn a_join_selecting_another_value_is_refused_and_one_repeating_its_own_is_not() 
         ("m-execution-lifecycle-006", "retry: {maxRetries: 10}", None),
         (
             "m-execution-lifecycle-006",
+            "retry: {maxRetries: 10.0}",
+            None,
+        ),
+        (
+            "m-execution-lifecycle-006",
             "retry: {backoff: {maxDelay: 0.5}}",
             Some("retry policy"),
         ),
@@ -246,6 +251,84 @@ fn a_join_selecting_another_value_is_refused_and_one_repeating_its_own_is_not() 
 }
 
 #[test]
+fn an_option_or_actor_that_nothing_takes_as_stated_is_refused() {
+    let unread = |place: &str| format!("{place} states novel, which nothing reads");
+    let finer = || "a backoff's baseDelay is no delay".to_owned();
+    let root = "    isolation: repeatable-read\n";
+    let uow = "    retry: {maxRetries: 1}\n";
+    let actor = "  actorIdentity: {kind: database-login}\n";
+    for (id, option, stated, refusal) in [
+        (
+            "m-execution-001",
+            root,
+            "    novel: 1\n",
+            unread("databaseOptions"),
+        ),
+        (
+            "m-execution-001",
+            "    retry: {maxRetries: 2}\n",
+            "    retry: {novel: 1}\n",
+            unread("a retry policy"),
+        ),
+        (
+            "m-execution-001",
+            "    retry: {maxRetries: 2}\n",
+            "    retry: {backoff: {baseDelay: 0.0080000001}}\n",
+            finer(),
+        ),
+        (
+            "m-auto-retry-012",
+            uow,
+            "    novel: 1\n",
+            unread("when.uow"),
+        ),
+        (
+            "m-auto-retry-012",
+            uow,
+            "    retry: {backoff: {novel: 1}}\n",
+            unread("a backoff"),
+        ),
+        (
+            "m-auto-retry-012",
+            uow,
+            "    retry: {backoff: {baseDelay: 0.0080000001}}\n",
+            finer(),
+        ),
+        (
+            "m-auto-retry-012",
+            uow,
+            "    accessMode: read-only\n    concurrency: optimistic\n",
+            "a read-only invocation requests no concurrency preference".to_owned(),
+        ),
+        (
+            "m-execution-authority-005",
+            actor,
+            "  actorIdentity: {kind: database-login, novel: 1}\n",
+            unread("actorIdentity"),
+        ),
+    ] {
+        let (case, _checkout) = altered(id, |text| {
+            once(text, &format!("\n{option}"), &format!("\n{stated}"))
+        });
+        let refused = case.check_calls(&ApiCalls::wire()).unwrap_err();
+        assert_eq!(refused.to_string(), refusal, "{id}: {stated}");
+    }
+}
+
+#[test]
+fn a_delay_a_policy_holds_as_stated_is_taken_and_joined_by_its_equal() {
+    for delay in ["0.008000001", "1.14", "2", "2.0"] {
+        let retry = format!("retry: {{backoff: {{maxDelay: {delay}}}}}");
+        let (case, _checkout) = altered("m-execution-authority-005", |text| {
+            let text = once(text, "when:\n", &format!("when:\n  uow:\n    {retry}\n"));
+            let join = "- action: join\n";
+            once(&text, join, &format!("{join}      {retry}\n"))
+        });
+        assert_eq!(reach(&case), Reach::Performed, "{delay}");
+    }
+}
+
+#[test]
 fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
     type Change = fn(&str) -> String;
     let stated: [(&str, Change, &str); 3] = [
@@ -256,7 +339,10 @@ fn a_boundary_no_call_can_end_or_begin_as_stated_is_refused() {
         ),
         (
             "m-unit-work-036",
-            |text| once(text, "    postgres: committed\n", ""),
+            |text| {
+                let text = once(text, "    postgres: committed\n", "");
+                once(&text, "    postgres: 2\n", "")
+            },
             "the case states no outcome on postgres",
         ),
         (

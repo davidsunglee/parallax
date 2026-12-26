@@ -138,8 +138,10 @@ def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
         ({}, 1),
         ({"databaseCalls": {"mariadb": 0, "postgres": 2}}, 2),
         ({"databaseCalls": {"mariadb": 2, "postgres": 0}}, 0),
+        ({"databaseCalls": 3.0}, 3),
+        ({"databaseCalls": {"mariadb": 0, "postgres": 2.0}}, 2),
     ],
-    ids=["one-number", "omitted", "keyed", "keyed-at-zero"],
+    ids=["one-number", "omitted", "keyed", "keyed-at-zero", "integral-float", "keyed-float"],
 )
 def test_database_calls_reads_the_running_dialects_count(
     then: dict[str, Any], expected: int
@@ -149,8 +151,16 @@ def test_database_calls_reads_the_running_dialects_count(
 
 @pytest.mark.parametrize(
     "declared",
-    [{"mariadb": 0}, {}, {"postgres": None}, {"postgres": "2"}, None, True, 2.0],
-    ids=["another-dialect", "no-dialect", "null-entry", "text-entry", "null", "boolean", "float"],
+    [{"mariadb": 0}, {}, {"postgres": None}, {"postgres": "2"}, None, True, 2.5],
+    ids=[
+        "another-dialect",
+        "no-dialect",
+        "null-entry",
+        "text-entry",
+        "null",
+        "boolean",
+        "fractional",
+    ],
 )
 def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
     declared: object,

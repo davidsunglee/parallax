@@ -220,13 +220,14 @@ impl<'c> Boundary<'c> {
         let actions = self.actions.iter().enumerate();
         let mut reads = actions
             .filter(|(_, action)| matches!(action, Action::Read))
-            .map(|(step, _)| step)
-            .peekable();
-        if reads.peek().is_none() {
+            .map(|(step, _)| step);
+        let Some(first) = reads.next() else {
             return Ok(BTreeMap::new());
-        }
+        };
         let query = Target::of(case)?.query(case.model()?)?;
-        Ok(reads.map(|step| (step, query.clone())).collect())
+        let mut stated: BTreeMap<_, _> = reads.map(|step| (step, query.clone())).collect();
+        stated.insert(first, query);
+        Ok(stated)
     }
 
     fn inserts(&self) -> bool {
@@ -488,11 +489,12 @@ impl Body<'_> {
     async fn amend(&self, tx: &TxnContext, step: usize, held: &mut Held) -> Result<(), Failure> {
         let target = Target::of(self.set_up.case)?;
         let entity = target.entity(self.set_up.model)?;
+        let key = key(entity)?;
         let raised = mapping([
-            (key(entity)?.name(), Target::key()),
+            (key.name(), Target::key()),
             (target.amount, amount(held.amount + RAISE)),
         ]);
-        let write = Write::of(Mutation::Amend, entity, &raised)?;
+        let write = Write::of(Mutation::Amend, (entity, key), &raised);
         submit(tx, &write, pointer(step), &mut held.evidence).await
     }
 
@@ -512,15 +514,16 @@ impl Body<'_> {
         held: &mut Held,
     ) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?;
-        let key = key(entity)?.name();
+        let key = key(entity)?;
         let allocated = held.seen.keys.last().cloned();
         let allocated = allocated.ok_or_else(|| "an insert follows no allocate".to_owned())?;
-        if row.get(key).is_some() {
-            return Err(Failure::Case(format!("an insert states its own {key}")));
+        let name = key.name();
+        if row.get(name).is_some() {
+            return Err(Failure::Case(format!("an insert states its own {name}")));
         }
         let members = row.iter().map(|(name, value)| (name, value.clone()));
-        let row = mapping(members.chain([(key, allocated)]));
-        let write = Write::of(Mutation::Insert, entity, &row)?;
+        let row = mapping(members.chain([(name, allocated)]));
+        let write = Write::of(Mutation::Insert, (entity, key), &row);
         submit(tx, &write, pointer(step), &mut held.evidence).await
     }
 }

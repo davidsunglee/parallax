@@ -157,6 +157,7 @@ impl Write {
             _ => return Err("a write names no entity".to_owned()),
         };
         let entity = corpus::entity(model, &name)?;
+        let key = key(entity)?;
         let rows = rows(fields)?;
         let condition = condition(fields)?;
         let on = on(fields)?;
@@ -173,36 +174,34 @@ impl Write {
         if bounded && until.is_none() {
             return Err("a bounded write states no until".to_owned());
         }
-        rows.into_iter()
-            .map(|row| {
-                Ok(Self {
-                    condition,
-                    on: on.clone(),
-                    refusal: refusal.clone(),
-                    valid_from,
-                    until,
-                    at,
-                    ..Self::of(mutation, entity, row)?
-                })
-            })
-            .collect()
+        let writes = rows.into_iter().map(|row| Self {
+            condition,
+            on: on.clone(),
+            refusal: refusal.clone(),
+            valid_from,
+            until,
+            at,
+            ..Self::of(mutation, (entity, key), row)
+        });
+        Ok(writes.collect())
     }
 
     /// A bare row: an insertion of the model's default write root
     /// (`m-case-format` *Rejected write inputs*).
     fn bare(model: &DomainModel, row: &Mapping) -> Result<Self, Unassembled> {
-        Self::of(Mutation::Insert, default_root(model)?, row)
+        let entity = default_root(model)?;
+        Ok(Self::of(Mutation::Insert, (entity, key(entity)?), row))
     }
 
-    /// The write of `row`, one of `entity`, that states nothing beside it.
+    /// The write of `row`, one of `entity`, whose single key attribute is `key`,
+    /// that states nothing beside it.
     pub(crate) fn of(
         mutation: Mutation,
-        entity: EntityMetadata<'_>,
+        (entity, key): (EntityMetadata<'_>, AttributeMetadata<'_>),
         row: &Mapping,
-    ) -> Result<Self, Unassembled> {
-        let key = key(entity)?;
+    ) -> Self {
         let (key_value, row, observed) = submitted(entity, key, row);
-        Ok(Self {
+        Self {
             mutation,
             entity: entity.identity().to_string(),
             key: key.name().to_owned(),
@@ -215,7 +214,7 @@ impl Write {
             valid_from: None,
             until: None,
             at: None,
-        })
+        }
     }
 
     pub(crate) fn key_value(&self) -> Option<&Value> {

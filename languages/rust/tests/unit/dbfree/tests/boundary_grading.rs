@@ -123,6 +123,28 @@ fn a_boundary_that_states_no_count_is_held_to_one_call() {
 }
 
 #[test]
+fn a_count_stated_as_an_integral_float_is_the_integer_it_is() {
+    for stated in ["1.0", "{postgres: 1.0, mariadb: 1.0}"] {
+        differ_each(
+            "m-execution-authority-001",
+            |text| {
+                let changed = format!("  databaseCalls: {stated}\n");
+                once(text, "  databaseCalls: 1\n", &changed)
+            },
+            READ_ONCE,
+            &[
+                ("databaseCalls", "\ndatabaseCalls: 1", "\ndatabaseCalls: 2"),
+                (
+                    "databaseCalls",
+                    "\ndatabaseCalls: 1",
+                    "\ndatabaseCalls: 1.0",
+                ),
+            ],
+        );
+    }
+}
+
+#[test]
 fn a_count_that_states_none_on_postgres_is_found_and_not_defaulted() {
     for stated in [
         "{mariadb: 1}",
@@ -131,7 +153,8 @@ fn a_count_that_states_none_on_postgres_is_found_and_not_defaulted() {
         "{postgres: '1'}",
         "{postgres: -1}",
         "null",
-        "1.0",
+        "true",
+        "1.5",
     ] {
         let (boundary, _checkout) = altered("m-execution-authority-001", |text| {
             let changed = format!("  databaseCalls: {stated}\n");

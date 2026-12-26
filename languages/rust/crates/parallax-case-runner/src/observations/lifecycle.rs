@@ -15,7 +15,7 @@ use parallax_yaml_json::{Float, JsonValue};
 use crate::case::Case;
 use crate::case_schema;
 use crate::corpus::Unassembled;
-use crate::json::{count, object, string};
+use crate::json::{self, count, object, string};
 use crate::observations::Emission;
 
 /// One activity of a run: its root, and its ID there.
@@ -314,7 +314,7 @@ fn cleanup(disposition: ReleaseDisposition, issues: &[CleanupCode]) -> Payload {
 
 /// The Retry Policy an invocation resolved.
 fn retry(policy: &RetryPolicy) -> JsonValue {
-    let seconds = |delay: Duration| JsonValue::Float(Float::from(delay.as_secs_f64()));
+    let seconds = |delay: Duration| JsonValue::Float(Float::from(json::seconds(delay)));
     let backoff = policy.backoff();
     object([
         ("maxRetries", count(policy.max_retries())),

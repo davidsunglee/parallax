@@ -232,12 +232,13 @@ def database_calls(case: case_format.Case, dialect: Dialect) -> int:
     declared: object = then.get("databaseCalls", 1)
     if isinstance(declared, dict):
         declared = cast("dict[str, object]", declared).get(dialect.name)
-    if type(declared) is not int:
+    count = case_format.exact_integer(declared)
+    if type(count) is not int:
         raise ValueError(
             f"{case.case_id}: then.databaseCalls states no count on {dialect.name}: "
             f"{then['databaseCalls']!r}"
         )
-    return declared
+    return count
 
 
 def run_boundary_actions[E: Entity](

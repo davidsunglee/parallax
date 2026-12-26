@@ -126,7 +126,9 @@ def test_a_count_keyed_by_dialect_is_no_one_number() -> None:
 def test_a_lifecycle_agrees_with_the_count_of_every_dialect() -> None:
     case = read_corpus_yaml(next((_COMPATIBILITY / "cases").glob("m-auto-retry-015-*")))
     assert case["then"]["databaseCalls"] == 2
+    case["then"]["outcome"] = {"postgres": "committed", "mariadb": "committed"}
     case["then"]["databaseCalls"] = {"postgres": 2, "mariadb": 2}
+    assert list(boundary_call_problems(case)) == []
     assert validate_execution(case) == []
     case["then"]["databaseCalls"] = {"postgres": 2, "mariadb": 3}
     (problem,) = validate_execution(case)

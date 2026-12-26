@@ -32,6 +32,7 @@ __all__ = [
     "database_options",
     "default_cases_dir",
     "effective_options",
+    "exact_integer",
     "find_repo_root",
     "is_module_tag",
     "is_selected",
@@ -505,7 +506,7 @@ def _retry_policy(authored: object, where: str) -> RetryPolicy:
         field: policy[key] for key, field in _RETRY_SWITCHES.items() if key in policy
     }
     if "maxRetries" in policy:
-        arguments["max_retries"] = _exact_bound(policy["maxRetries"])
+        arguments["max_retries"] = exact_integer(policy["maxRetries"])
     try:
         if "backoff" in policy:
             backoff = _closed_mapping(
@@ -522,8 +523,8 @@ def _retry_policy(authored: object, where: str) -> RetryPolicy:
         raise ValueError(f"{where}: {exc}") from None
 
 
-def _exact_bound(authored: object) -> object:
-    """``authored`` as the exact ``int`` a policy takes wherever the case schema
+def exact_integer(authored: object) -> object:
+    """``authored`` as the exact ``int`` it states wherever the case schema
     reads an integer, which an ``int`` subclass carrying its digits and ``1.0``
     both are. A number too large for a float reads as zero on its carrier, so
     only a member of the float space is judged by its value."""

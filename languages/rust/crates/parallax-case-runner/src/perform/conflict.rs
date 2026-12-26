@@ -12,7 +12,7 @@ use parallax::{Concurrency, EntityMetadata, IsolationLevel, RetryPolicy};
 use parallax_yaml_json::JsonValue;
 
 use super::Failure;
-use super::write_sequence::{Mutation, Write, resolving_reads, submit};
+use super::write_sequence::{Mutation, Write, key, resolving_reads, submit};
 use crate::api_calls::ApiCalls;
 use crate::corpus::Unassembled;
 use crate::json::count;
@@ -122,6 +122,7 @@ fn attempts(
     let Some(JsonValue::Sequence(attempts)) = set_up.case.when().get("attempts") else {
         return Err("the conflict case authors no attempts".to_owned());
     };
+    let key = key(target)?;
     attempts
         .iter()
         .enumerate()
@@ -133,7 +134,7 @@ fn attempts(
             let Some(JsonValue::Mapping(row)) = field("write") else {
                 return Err(format!("attempt {index} states no row to write"));
             };
-            let write = Write::of(Mutation::Amend, target, row)?;
+            let write = Write::of(Mutation::Amend, (target, key), row);
             let affected = match field("affectedRows") {
                 Some(JsonValue::Integer(rows)) => rows
                     .as_i64()

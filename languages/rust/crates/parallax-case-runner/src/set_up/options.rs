@@ -18,7 +18,8 @@ use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{member, only, text};
+use crate::grade::canonical;
+use crate::json::{self, index, member, only, text};
 
 /// The options of one case, read once from both placements.
 #[derive(Debug, Clone, PartialEq)]
@@ -340,11 +341,9 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Unassembled> {
     let built_in = RetryPolicy::default();
     let max_retries = match policy.get("maxRetries") {
         None => built_in.max_retries(),
-        Some(JsonValue::Integer(bound)) => bound
-            .as_i64()
+        Some(bound) => index(Some(&canonical(bound)))
             .and_then(|bound| u32::try_from(bound).ok())
-            .ok_or_else(|| format!("maxRetries {bound} is no bound"))?,
-        Some(bound) => return Err(format!("maxRetries {bound:?} is no bound")),
+            .ok_or_else(|| format!("maxRetries {bound:?} is no bound"))?,
     };
     let backoff = match policy.get("backoff") {
         None => built_in.backoff(),
@@ -392,7 +391,7 @@ fn seconds(backoff: &Mapping, field: &str) -> Result<Option<Duration>, Unassembl
     seconds
         .and_then(|seconds| {
             let delay = Duration::try_from_secs_f64(seconds).ok()?;
-            let held = delay.as_secs_f64().total_cmp(&seconds).is_eq();
+            let held = json::seconds(delay).total_cmp(&seconds).is_eq();
             held.then_some(delay)
         })
         .map(Some)

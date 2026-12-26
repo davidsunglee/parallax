@@ -109,7 +109,7 @@ fn insertion(case: &Case) -> Result<Write, Unassembled> {
             .map(|(name, value)| (name, value.clone()))
             .chain([(key.name(), JsonValue::Integer((last + 1).into()))]),
     );
-    Write::of(Mutation::Insert, entity, &row)
+    Ok(Write::of(Mutation::Insert, (entity, key), &row))
 }
 
 /// What a step's verb answered, less what arranging its object did.
