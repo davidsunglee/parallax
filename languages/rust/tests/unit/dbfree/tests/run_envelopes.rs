@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use parallax_case_runner::case::Case;
 use parallax_case_runner::observations::Observations;
 use parallax_case_runner::perform;
-use parallax_yaml_json::{JsonValue, parse_json, parse_yaml, to_json};
+use parallax_yaml_json::{JsonValue, Mapping, parse_json, parse_yaml, to_json};
 
 #[test]
 fn an_emission_holding_more_than_an_envelope_admits_is_unread() {
@@ -32,6 +32,11 @@ fn sequence(value: &JsonValue) -> &[JsonValue] {
         JsonValue::Sequence(items) => items,
         _ => panic!("{value:?} is no list"),
     }
+}
+
+fn mapping<const N: usize>(members: [(&str, JsonValue); N]) -> JsonValue {
+    let members = members.map(|(key, value)| (key.to_owned(), value));
+    JsonValue::Mapping(Mapping::from_entries(members).unwrap())
 }
 
 /// The canonical root of the checkout.
@@ -133,11 +138,15 @@ fn a_refusal_missing_any_issue_its_case_states_disagrees() {
     let issues = sequence(refused.observed().get("rejectedIssues").unwrap());
     assert_eq!(issues.len(), 2);
     for held in issues {
-        let envelope = format!(
-            r#"{{"emissions": [], "observations": {{"rejectedIssues": [{}], "databaseCalls": 0}}}}"#,
-            to_json(held).unwrap(),
-        );
-        let observed = Observations::read(&parse_json(&envelope).unwrap()).unwrap();
+        let observed = [
+            ("rejectedIssues", JsonValue::Sequence(vec![held.clone()])),
+            ("databaseCalls", JsonValue::Integer(0.into())),
+        ];
+        let envelope = mapping([
+            ("emissions", JsonValue::Sequence(Vec::new())),
+            ("observations", mapping(observed)),
+        ]);
+        let observed = Observations::read(&envelope).unwrap();
         let found = case.grade(&observed).unwrap_err();
         let found: Vec<_> = found.iter().collect();
         let [only] = found[..] else {

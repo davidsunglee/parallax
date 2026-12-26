@@ -380,3 +380,6 @@ impl SetUpCase<'_> {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests;
