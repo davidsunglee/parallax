@@ -292,6 +292,8 @@ when:
       "on": 2
       set: {sku: Y-21}
       databaseCalls: 0
+      expectRows:
+        - {id: 21, cart_id: 2, sku: Y-21, in_z: "2024-01-01T00:00:00.000000Z", out_z: infinity}
 then:
   databaseCalls: 3
 "#;

@@ -104,7 +104,7 @@ def forms(case: case_format.Case) -> tuple[Form, ...]:
     judges no pin does, and so does one whose rows the case states or a step names."""
     steps = _steps(case)
     judged = _judged_steps(case)
-    named = {step.get("on") for step in steps}
+    named = {step.get(member) for step in steps for member in ("on", "sameObjectAs")}
     owes_copy = any(
         step.get("action") == "mutate"
         and (index not in judged or index in named or "expectRows" in step)
@@ -145,14 +145,9 @@ def perform(
 
     A read stands alone and a write commits a transaction of its own. The steps of
     :func:`_judged_steps` share one attempt, abandoned after the last of them: it
-    hands each edit to its write verb, and no step states the write itself. A case
-    with a labelled group, or with a step ``form`` has no call for, is refused.
+    hands each edit to its write verb, and no step states the write itself.
     """
     steps = _steps(case)
-    if any("uow" in step for step in steps):
-        raise ValueError(f"{case.case_id}: a step carries a uow, and this runner holds no group")
-    if form not in forms(case):
-        raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
     typed = _typed_calls(case) if form == "typed" else ()
     judged = _judged_steps(case)
     views: list[_View | None] = []
@@ -232,6 +227,8 @@ def _wire_step(
     node = cast("WireEntity", view)
     if step["action"] == "access":
         return None, Accessed(step["path"] in node)
+    if not isinstance(surface, TxnContext):
+        raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
     assigned = step.get("set", {})
     return None, _mutated(node, None, surface, lambda tx: tx.wire.amend(node, assigned))
 

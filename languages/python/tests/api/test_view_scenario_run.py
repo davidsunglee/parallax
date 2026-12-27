@@ -25,7 +25,7 @@ from parallax.core import Entity, ObjectQuery
 from parallax.core._execution import _keyed_writes
 from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
-from parallax.snapshot import connect
+from parallax.snapshot import WireChanges, WireEntity, WireTransactionView, connect
 from tests._support.api_trials import require_complete, trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -324,22 +324,58 @@ def test_grading_holds_an_edited_copy_to_the_rows_its_step_states() -> None:
         _grade(stating("250.00"), "wire", _scripted(_EDITED, "wire"))
 
 
-@pytest.mark.parametrize("form", FORMS)
-@pytest.mark.parametrize("refused", [False, True], ids=["accepted", "refused"])
-def test_an_edit_that_states_no_set_assigns_nothing(
-    form: Form, refused: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    case_id = _REFUSED[form] if refused else _EDITED
+def _without_set(case_id: str) -> case_format.Case:
     edit = dict(_steps(corpus_case(case_id))[1])
     del edit["set"]
-    case = _with_edits(case_id, edit)
-    if form == "typed":
-        _call(case_id, monkeypatch, {"value": Decimal("250.00")})
-        with pytest.raises(AssertionError):
-            _grade(case, form, _performed(case, form, LifecycleObservation()))
-        _call(case_id, monkeypatch, {})
+    return _with_edits(case_id, edit)
 
-    _grade(case, form, _performed(case, form, LifecycleObservation()))
+
+@pytest.mark.parametrize("case_id", [_EDITED, _REFUSED["typed"]], ids=["accepted", "refused"])
+def test_a_typed_edit_that_states_no_set_assigns_nothing(
+    case_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _without_set(case_id)
+    _call(case_id, monkeypatch, {"value": Decimal("250.00")})
+    with pytest.raises(AssertionError):
+        _grade(case, "typed", _performed(case, "typed", LifecycleObservation()))
+    _call(case_id, monkeypatch, {})
+
+    _grade(case, "typed", _performed(case, "typed", LifecycleObservation()))
+
+
+@pytest.mark.parametrize("case_id", [_EDITED, _REFUSED["wire"]], ids=["accepted", "refused"])
+def test_a_wire_edit_hands_its_verb_what_its_step_sets_or_nothing(
+    case_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handed: list[WireChanges] = []
+    amend = WireTransactionView.amend
+
+    def record(tx: WireTransactionView, source: WireEntity, changes: WireChanges) -> None:
+        handed.append(changes)
+        amend(tx, source, changes)
+
+    monkeypatch.setattr(WireTransactionView, "amend", record)
+    stated = corpus_case(case_id)
+
+    for case in (stated, _without_set(case_id)):
+        _grade(case, "wire", _performed(case, "wire", LifecycleObservation()))
+
+    assert handed == [_steps(stated)[1]["set"], {}]
+
+
+def test_grading_refuses_a_run_of_a_case_that_labels_a_step() -> None:
+    case = corpus_case(_EDITED)
+    observed = LifecycleObservation()
+    _performed(case, "typed", observed)
+    grade_executions(case, observed)
+    document = case_document(case)
+    read, edit = document["when"]["scenario"]
+    labelled = {**document["when"], "scenario": [{**read, "uow": "a"}, edit]}
+
+    with pytest.raises(AssertionError, match="a step carries a uow"):
+        grade_executions(
+            dataclasses.replace(case, document={**document, "when": labelled}), observed
+        )
 
 
 def test_grading_takes_an_edit_of_a_refused_copy_that_stayed_in_memory(

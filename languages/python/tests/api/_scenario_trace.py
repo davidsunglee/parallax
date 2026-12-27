@@ -374,6 +374,7 @@ def grade_executions(case: case_format.Case, observation: LifecycleObservation) 
     every pinned view a ``mutate`` names, and a read of its own for every other. Each
     transaction runs at the case's concurrency."""
     steps = cast("list[_Step]", case_document(case)["when"]["scenario"])
+    assert not any("uow" in step for step in steps), f"{case.case_id}: a step carries a uow"
     pinned = sorted(
         {
             step["on"]

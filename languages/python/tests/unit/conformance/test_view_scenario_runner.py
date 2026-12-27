@@ -11,7 +11,6 @@ import pytest
 from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.forms import FORMS, Form
 from parallax.core.internal.base import INFINITY
 from parallax.snapshot import connect
 from tests._support.bindings import TEST_BINDING
@@ -88,26 +87,19 @@ def _pinned(*steps: dict[str, Any], **pins: str) -> list[str | None]:
     [
         [_FIRST_EDIT | {"expectRows": [{"pos_id": 1}]}],
         [_FIRST_EDIT, {"action": "access", "on": 1, "path": "lines"}],
+        [_FIRST_EDIT, {"action": "access", "on": 0, "path": "lines", "sameObjectAs": 1}],
         [{"action": "access", "on": 0, "path": "lines"}, _SECOND_EDIT],
     ],
-    ids=["its-rows-are-stated", "an-access-names-it", "of-an-accessed-object"],
+    ids=[
+        "its-rows-are-stated",
+        "an-access-names-it",
+        "an-access-is-compared-with-it",
+        "of-an-accessed-object",
+    ],
 )
-def test_wire_performs_no_edit_that_owes_its_copy(steps: list[dict[str, Any]]) -> None:
+def test_wire_is_not_offered_an_edit_that_owes_its_copy(steps: list[dict[str, Any]]) -> None:
     read = case_document(corpus_case(_WRITABLE))["when"]["scenario"][0]
     assert runner.forms(_with_steps(_WRITABLE, [read, *steps])) == ("typed",)
-    with pytest.raises(ValueError, match="no Wire call derives"):
-        _pinned(*steps)
-
-
-@pytest.mark.parametrize("form", FORMS)
-def test_a_labelled_group_is_refused(form: Form) -> None:
-    read, edit = case_document(corpus_case(_WRITABLE))["when"]["scenario"]
-    labelled = _with_steps(_WRITABLE, [read | {"uow": "a"}, edit])
-    db = own_root(
-        connect(RefusingAdapter(), MODELS["position"], binding=TEST_BINDING)
-    ).using_database_login()
-    with pytest.raises(ValueError, match="m-temporal-write-031: a step carries a uow"):
-        runner.perform(labelled, db, form, lambda: 0)
 
 
 @pytest.mark.parametrize(
@@ -175,8 +167,17 @@ def test_a_typed_run_never_makes_the_wire_write_a_case_states() -> None:
 
 
 def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
+    row = {
+        "id": 1,
+        "name": "Ada",
+        "sku": "A-100",
+        "qty": 5,
+        "price": Decimal("10.50"),
+        "active": True,
+        "ordered_on": dt.date(2024, 1, 5),
+    }
     db = own_root(
-        connect(RefusingAdapter(), MODELS["orders"], binding=TEST_BINDING)
+        connect(ScriptedAdapter(Read(rows=[row])), MODELS["orders"], binding=TEST_BINDING)
     ).using_database_login()
     with pytest.raises(ValueError, match="no Wire call derives"):
         runner.perform(corpus_case("m-snapshot-read-015"), db, "wire", lambda: 0)
