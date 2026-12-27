@@ -500,10 +500,12 @@ tx.delete(&product).await?;
   object refuses as any value it cannot hold does. A refusal inside a value
   object names its place, such as `billing.phones[0].number`.
 - An inserted row that omits such a key is stored under the next key of its
-  sequence, which the returned `Inserted<Wire>` reads back; a struct always
-  states its key. A key that cannot be allocated is refused with the kind
-  `Usage` and core's code, `key-sequence-missing`, `key-sequence-mismatch` or
-  `key-sequence-exhausted`, and the transaction may carry on.
+  sequence, which the returned `Inserted<Wire>` reads back. A Wire write
+  allocates a key at no other time, since `next_key` takes a struct's type; a
+  struct always states its key. A key that cannot be allocated is refused with
+  the kind `Usage` and core's code, `key-sequence-missing`,
+  `key-sequence-mismatch` or `key-sequence-exhausted`, and the transaction may
+  carry on.
 
 ### Stated targets
 

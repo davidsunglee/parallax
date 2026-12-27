@@ -169,11 +169,11 @@ m-execution-002: {typed: {unreachable: joins-pass-the-context}, wire: {unreachab
 m-execution-003: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-004: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-005: {typed: exercised, wire: already-covered}
-m-execution-authority-001: {typed: exercised, wire: already-covered}
+m-execution-authority-001: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-authority-002: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-authority-003: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-authority-004: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
-m-execution-authority-005: {typed: exercised, wire: already-covered}
+m-execution-authority-005: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-authority-006: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-authority-007: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 m-execution-lifecycle-001: {typed: already-covered, wire: already-covered}
@@ -430,7 +430,7 @@ m-pk-gen-021: {typed: {unreachable: structs-always-hold-their-key}, wire: alread
 m-pk-gen-022: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-023: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-024: {typed: {unreachable: fields-hold-native-values}, wire: already-covered}
-m-pk-gen-025: {typed: exercised, wire: already-covered}
+m-pk-gen-025: {typed: exercised, wire: {unreachable: wire-allocates-keys-on-insert}}
 m-pk-gen-026: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-027: {typed: already-covered, wire: already-covered}
 m-predicate-001: {typed: already-covered, wire: already-covered}

@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use parallax::{
-    Cardinality, EntityMetadata, RelationshipKind, RelationshipMetadata, Value, WireQuery,
+    Cardinality, DomainModel, EntityMetadata, RelationshipKind, RelationshipMetadata, Value,
+    WireQuery,
 };
 use parallax_core::WIRE_TYPE_KEY;
 use parallax_fixture_db::Provisioner;
@@ -212,6 +213,17 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
     runtime.block_on(work)
 }
 
+/// The entity of `model` that `case`, whose model it is, allocates a key of
+/// ahead of an insertion, if of any.
+pub(crate) fn allocated<'m>(
+    case: &Case,
+    model: &'m DomainModel,
+) -> Result<Option<EntityMetadata<'m>>, Unassembled> {
+    if case.shape != "boundary" {
+        return Ok(None);
+    }
+    Boundary::of(case, &Options::of(case)?)?.allocated(model)
+}
 
 /// The Object Query each reading step of `case` states, by its index: a read
 /// case's one read as step 0, as the read of the object an edit case edits is, a

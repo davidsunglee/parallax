@@ -103,12 +103,17 @@ impl CaseRegistry {
     /// Leaves `cases` out in both forms, for `difference`.
     pub fn unreachable(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
         self.unreachable_typed(difference, cases)
-            .placed(Placement::Unreachable(Form::Wire, difference), cases)
+            .unreachable_wire(difference, cases)
     }
 
     /// Leaves `cases` out in the Typed form alone, for `difference`.
     pub fn unreachable_typed(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
         self.placed(Placement::Unreachable(Form::Typed, difference), cases)
+    }
+
+    /// Leaves `cases` out in the Wire form alone, for `difference`.
+    pub fn unreachable_wire(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
+        self.placed(Placement::Unreachable(Form::Wire, difference), cases)
     }
 
     fn placed(mut self, placement: Placement, cases: &[&'static str]) -> Self {
@@ -867,7 +872,7 @@ fn edits(registry: CaseRegistry) -> CaseRegistry {
 }
 
 /// A boundary states no query or row the forms differ in, so one form performs
-/// it for both.
+/// it for both, less a step only one of them has a call for.
 fn boundaries(registry: CaseRegistry) -> CaseRegistry {
     registry
         .typed(
@@ -894,8 +899,6 @@ fn boundaries(registry: CaseRegistry) -> CaseRegistry {
                 "m-concurrency-025",
                 "m-execution-001",
                 "m-execution-005",
-                "m-execution-authority-001",
-                "m-execution-authority-005",
                 "m-execution-lifecycle-004",
                 "m-execution-lifecycle-005",
                 "m-execution-lifecycle-008",
@@ -912,6 +915,10 @@ fn boundaries(registry: CaseRegistry) -> CaseRegistry {
             &["m-temporal-read-011"],
         )
         .typed(models::pass::model, pass::writes, &["m-pk-gen-025"])
+        .unreachable_wire(
+            RecordedDifference::WireAllocatesKeysOnInsert,
+            &["m-pk-gen-025"],
+        )
         .unreachable(
             RecordedDifference::JoinsPassTheContext,
             &[
@@ -921,9 +928,11 @@ fn boundaries(registry: CaseRegistry) -> CaseRegistry {
                 "m-execution-002",
                 "m-execution-003",
                 "m-execution-004",
+                "m-execution-authority-001",
                 "m-execution-authority-002",
                 "m-execution-authority-003",
                 "m-execution-authority-004",
+                "m-execution-authority-005",
                 "m-execution-authority-006",
                 "m-execution-authority-007",
                 "m-execution-lifecycle-006",

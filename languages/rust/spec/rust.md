@@ -18,7 +18,8 @@ slice, including unclaimed features. For available signatures see the
     "struct-update-edits-plain-values": "execution.md#edit",
     "structs-always-hold-their-key": "rust.md#where-rust-differs-from-core-and-from-python",
     "structs-hold-their-declared-members": "rust.md#where-rust-differs-from-core-and-from-python",
-    "tokens-name-their-entity": "queries-and-results.md#authoring"
+    "tokens-name-their-entity": "queries-and-results.md#authoring",
+    "wire-allocates-keys-on-insert": "execution.md#wire"
   },
   "unclaimed": [
     "m-model-evolution", "m-predicate-write", "m-schema-delta"

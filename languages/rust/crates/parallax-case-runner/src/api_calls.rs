@@ -27,7 +27,7 @@ use crate::corpus::Unassembled;
 use crate::grade::canonical;
 use crate::perform::read::{Delivered, Delivery, Reader};
 use crate::perform::write_sequence::Mutation;
-use crate::perform::{Failure, object_query, stated_reads, write_sequence};
+use crate::perform::{Failure, allocated, object_query, stated_reads, write_sequence};
 use crate::set_up::PreparedModel;
 use authored::{Asked, Speller};
 pub use differences::RecordedDifference;
@@ -213,7 +213,8 @@ impl Case {
     /// held too, and every one the model admits is spelled as
     /// [`wire_query`](parallax::ModelSelection::wire_query) writes it. No call
     /// answers the object of a rejected insertion, so what builds it is held to
-    /// the row here.
+    /// the row here. A form with no call to allocate a key ahead of its insertion
+    /// is refused a case that does.
     ///
     /// # Errors
     ///
@@ -243,6 +244,10 @@ impl Case {
             if let Some(call) = reads.remove(step) {
                 agree(call.asked(stated, &prepared)?, stated, rejected)?;
             }
+        }
+        if let Some(entity) = allocated(self, model)? {
+            let entity = entity.identity().to_string();
+            calls.writers.of(&entity)?.allocation()?;
         }
         let units = write_sequence::units(self)?;
         for keyed in write_sequence::keyed_reads(self, &units)? {

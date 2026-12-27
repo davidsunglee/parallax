@@ -29,6 +29,7 @@ pub enum RecordedDifference {
     StructsAlwaysHoldTheirKey,
     StructsHoldTheirDeclaredMembers,
     TokensNameTheirEntity,
+    WireAllocatesKeysOnInsert,
 }
 
 impl RecordedDifference {
@@ -46,6 +47,7 @@ impl RecordedDifference {
             Self::StructsAlwaysHoldTheirKey => "structs-always-hold-their-key",
             Self::StructsHoldTheirDeclaredMembers => "structs-hold-their-declared-members",
             Self::TokensNameTheirEntity => "tokens-name-their-entity",
+            Self::WireAllocatesKeysOnInsert => "wire-allocates-keys-on-insert",
         }
     }
 }

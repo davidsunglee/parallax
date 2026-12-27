@@ -3,8 +3,9 @@
 //!
 //! A Rust function joins a transaction by taking its context, which carries the
 //! actor, mode and options the transaction was opened with. A join is therefore
-//! performed only where it selects nothing else, and a case that states another
-//! selection, or the lifecycle of a joined invocation, has no call to make.
+//! performed only where it states no selection. A case whose join states one, be it
+//! what its transaction already has, or that states the lifecycle of a joined
+//! invocation, has no call to make.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -121,6 +122,16 @@ fn amount(hundredths: i128) -> JsonValue {
     wire::literal(&Value::Numeric(Numeric::from_i128(hundredths, 2)))
 }
 
+/// What a join may state of the transaction it selects.
+const SELECTORS: [&str; 6] = [
+    "actorIdentity",
+    "databaseAuthorization",
+    "accessMode",
+    "retry",
+    "concurrency",
+    "isolation",
+];
+
 /// One action of a boundary's body.
 enum Action<'c> {
     Read,
@@ -196,7 +207,7 @@ impl<'c> Boundary<'c> {
         let mut actions = Vec::new();
         let mut answered = false;
         for step in sequence(case.when().get("boundary")) {
-            let action = Action::of(step, options)?;
+            let action = Action::of(step)?;
             match action {
                 Action::Read => answered = true,
                 Action::Amend if !std::mem::take(&mut answered) => {
@@ -254,6 +265,16 @@ impl<'c> Boundary<'c> {
         Ok(stated)
     }
 
+    /// The entity of `model` the boundary allocates a key of, if of any.
+    pub(crate) fn allocated<'m>(
+        &self,
+        model: &'m DomainModel,
+    ) -> Result<Option<EntityMetadata<'m>>, Unassembled> {
+        let mut actions = self.actions.iter();
+        let allocates = actions.any(|action| matches!(action, Action::Allocate));
+        allocates.then(|| sequenced(model)).transpose()
+    }
+
     fn inserts(&self) -> bool {
         let mut actions = self.actions.iter();
         actions.any(|action| matches!(action, Action::Insert(_)))
@@ -274,8 +295,8 @@ fn joins(root: &JsonValue) -> bool {
 }
 
 impl<'c> Action<'c> {
-    /// The action `step` states, in a transaction taking `options`.
-    fn of(step: &'c JsonValue, options: &Options) -> Result<Self, Unassembled> {
+    /// The action `step` states.
+    fn of(step: &'c JsonValue) -> Result<Self, Unassembled> {
         let JsonValue::Mapping(step) = step else {
             return Err("a boundary step is not a mapping".to_owned());
         };
@@ -288,16 +309,12 @@ impl<'c> Action<'c> {
                 _ => return Err("an insert step states no row".to_owned()),
             },
             "join" => {
-                options.joined_by(step)?;
-                let selectors = &[
-                    "actorIdentity",
-                    "databaseAuthorization",
-                    "accessMode",
-                    "retry",
-                    "concurrency",
-                    "isolation",
-                ];
-                (Self::Join, selectors)
+                if let Some(selected) = SELECTORS.iter().find(|name| step.get(name).is_some()) {
+                    return Err(format!(
+                        "passing a context selects no {selected}, which a join states"
+                    ));
+                }
+                (Self::Join, &[])
             }
             action => return Err(format!("no boundary action is spelled {action:?}")),
         };
@@ -533,8 +550,8 @@ impl Body<'_> {
 
     async fn allocate(&self, tx: &TxnContext, held: &mut Held) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?.identity().to_string();
-        let writer = self.calls.writers().of(&entity)?;
-        let key = writer.allocate(tx)?.await?;
+        let allocate = self.calls.writers().of(&entity)?.allocation()?;
+        let key = allocate(tx).await?;
         self.seen.borrow_mut().keys.push(key.clone());
         held.key = Some(key);
         Ok(())

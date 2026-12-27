@@ -132,11 +132,7 @@ fn a_boundary_that_opens_otherwise_than_its_lifecycle_states_is_found() {
 /// out here.
 #[test]
 fn what_follows_a_join_runs_in_the_transaction_it_joined() {
-    for id in [
-        "m-execution-002",
-        "m-execution-lifecycle-006",
-        "m-auto-retry-015",
-    ] {
+    for id in ["m-execution-002", "m-execution-lifecycle-006"] {
         assert_eq!(run(id, without_lifecycle), [""; 0], "{id}");
     }
 }
@@ -147,7 +143,9 @@ fn what_follows_a_join_runs_in_the_transaction_it_joined() {
 fn a_principal_s_boundary_runs_as_the_role_its_fixture_names() {
     for fixture in ["role-a", "role-b"] {
         let found = run("m-execution-authority-001", |text| {
-            text.replace("role-a", fixture)
+            let selecting = "      actorIdentity: {kind: subject, value: alice}\n      \
+                             databaseAuthorization: role-a\n";
+            once(text, selecting, "").replace("role-a", fixture)
         });
         assert_eq!(found, [""; 0], "{fixture}");
     }

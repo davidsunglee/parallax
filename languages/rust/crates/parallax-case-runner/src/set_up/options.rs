@@ -18,8 +18,7 @@ use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::grade::canonical;
-use crate::json::{self, index, member, only, text};
+use crate::json::{self, member, only, stated_index, text};
 
 /// The options of one case, read once from both placements.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,13 +39,13 @@ pub(crate) enum Actor {
 }
 
 impl Actor {
-    /// The actor `fields`, a case's `when` or a joining step, selects, where it
-    /// selects one.
-    fn of(fields: &Mapping) -> Result<Option<Self>, Unassembled> {
-        let identity = fields.get("actorIdentity");
-        let fixture = fields.get("databaseAuthorization");
+    /// The actor `when`, a case's, selects, or the database login where it
+    /// selects none.
+    fn of(when: &Mapping) -> Result<Self, Unassembled> {
+        let identity = when.get("actorIdentity");
+        let fixture = when.get("databaseAuthorization");
         if identity.is_none() && fixture.is_none() {
-            return Ok(None);
+            return Ok(Self::DatabaseLogin);
         }
         if let Some(JsonValue::Mapping(identity)) = identity {
             only(identity, &["kind", "value"], "actorIdentity")?;
@@ -59,10 +58,10 @@ impl Actor {
             None => None,
         };
         match (text(stated("kind")), stated("value"), role) {
-            ("database-login", None, None) => Ok(Some(Self::DatabaseLogin)),
+            ("database-login", None, None) => Ok(Self::DatabaseLogin),
             ("subject", Some(JsonValue::String(subject)), Some(role)) => {
                 let subject = subject.clone();
-                Ok(Some(Self::Principal { subject, role }))
+                Ok(Self::Principal { subject, role })
             }
             _ => Err(format!("no actor is spelled {identity:?} with {fixture:?}")),
         }
@@ -105,21 +104,6 @@ struct Request {
     settings: Vec<Setting>,
 }
 
-impl Request {
-    /// What `fields`, a case's `when.uow` or a joining step, requests of an
-    /// invocation whose access mode is `access` where they name none.
-    fn of(fields: &Mapping, access: AccessMode) -> Result<Self, Unassembled> {
-        let access = access_mode(fields)?.unwrap_or(access);
-        if access == AccessMode::ReadOnly && fields.get("concurrency").is_some() {
-            return Err("a read-only invocation requests no concurrency preference".to_owned());
-        }
-        Ok(Self {
-            access,
-            settings: settings(fields)?,
-        })
-    }
-}
-
 /// The options a root and an invocation alike may author.
 const OPTIONS: [&str; 3] = ["isolation", "concurrency", "retry"];
 
@@ -145,14 +129,6 @@ impl Setting {
             Self::Isolation(isolation) => scope.with_isolation(isolation),
             Self::Concurrency(preference) => scope.with_concurrency_preference(preference),
             Self::Retry(policy) => scope.with_retry_policy(policy),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Isolation(_) => "isolation level",
-            Self::Concurrency(_) => "concurrency preference",
-            Self::Retry(_) => "retry policy",
         }
     }
 
@@ -184,11 +160,20 @@ impl Options {
                     &[&["accessMode"], &OPTIONS[..]].concat(),
                     "when.uow",
                 )?;
-                Some(Request::of(fields, AccessMode::ReadWrite)?)
+                let access = access_mode(fields)?.unwrap_or(AccessMode::ReadWrite);
+                if access == AccessMode::ReadOnly && fields.get("concurrency").is_some() {
+                    return Err(
+                        "a read-only invocation requests no concurrency preference".to_owned()
+                    );
+                }
+                Some(Request {
+                    access,
+                    settings: settings(fields)?,
+                })
             }
             Some(_) => return Err("when.uow is not a mapping".to_owned()),
         };
-        let actor = Actor::of(case.when())?.unwrap_or(Actor::DatabaseLogin);
+        let actor = Actor::of(case.when())?;
         let requests = requested.iter().flat_map(|request| &request.settings);
         let resolved = root
             .iter()
@@ -222,30 +207,6 @@ impl Options {
         Ok(self.request(scope))
     }
 
-    /// Holds each selector `step`, a joining call, states to what a transaction
-    /// of this case was opened with, which is all a join by the transaction's own
-    /// context can select. One it omits it inherits.
-    pub(crate) fn joined_by(&self, step: &Mapping) -> Result<(), Unassembled> {
-        let access = self.transaction().unwrap_or(AccessMode::ReadWrite);
-        let requested = Request::of(step, access)?;
-        let mut other = requested
-            .settings
-            .iter()
-            .filter(|setting| setting.record(self.resolved.clone()) != self.resolved);
-        let selected = if Actor::of(step)?.is_some_and(|actor| actor != self.actor) {
-            "actor"
-        } else if requested.access != access {
-            "access mode"
-        } else if let Some(setting) = other.next() {
-            setting.name()
-        } else {
-            return Ok(());
-        };
-        Err(format!(
-            "passing a context selects no other {selected}, which a join states"
-        ))
-    }
-
     /// `scope`, whose transactions take the options `when.uow` requests.
     fn request(&self, scope: ScopedDatabase) -> ScopedDatabase {
         self.requested
@@ -277,7 +238,7 @@ pub(crate) fn optimistic_retries(policy: RetryPolicy) -> u32 {
     }
 }
 
-/// The access mode `fields`, a case's `when.uow` or a joining step, states.
+/// The access mode `fields`, a case's `when.uow`, states.
 fn access_mode(fields: &Mapping) -> Result<Option<AccessMode>, Unassembled> {
     match fields.get("accessMode") {
         None => Ok(None),
@@ -345,7 +306,7 @@ fn retry_policy(policy: &JsonValue) -> Result<RetryPolicy, Unassembled> {
     let built_in = RetryPolicy::default();
     let max_retries = match policy.get("maxRetries") {
         None => built_in.max_retries(),
-        Some(bound) => index(Some(&canonical(bound)))
+        Some(bound) => stated_index(Some(bound))
             .and_then(|bound| u32::try_from(bound).ok())
             .ok_or_else(|| format!("maxRetries {bound:?} is no bound"))?,
     };

@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use super::Form;
 use super::authored::Asked;
 use super::objects::{
-    Keyed, Members, Object, Pending, Related, Source, Writer, Writers, published,
+    Allocate, Keyed, Members, Object, Pending, Related, Source, Writer, Writers, published,
 };
 use super::profile::{Profile, Verb, Window};
 use super::row::Row;
@@ -61,7 +61,6 @@ type Select<T> = dyn Fn(Vec<<T as Entity>::Key>) -> TypedQuery<T, Selection<T>>;
 type Construct<T> = dyn Fn(&Row) -> Result<T, Unassembled>;
 type Assign<T> = dyn Fn(&mut <T as Entity>::Draft, &Row) -> Result<(), Unassembled>;
 type Read<T> = dyn Fn(&T) -> Result<JsonValue, Unassembled>;
-type Allocate = for<'t> fn(&'t TxnContext) -> Pending<'t, JsonValue>;
 type Follow<T> = dyn Fn(&Node<T>, &Rc<Writers>) -> Option<Related>;
 
 /// The calls a Typed run makes on the objects of `T`, shared by every case
@@ -238,12 +237,11 @@ where
         })
     }
 
-    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
-        let allocate = self.allocate.ok_or_else(|| {
+    fn allocation(&self) -> Result<Allocate, Unassembled> {
+        self.allocate.ok_or_else(|| {
             let entity = T::IDENTITY;
             format!("the typed calls allocate no key of {entity} ahead of its insertion")
-        })?;
-        Ok(allocate(tx))
+        })
     }
 
     fn insert<'a>(

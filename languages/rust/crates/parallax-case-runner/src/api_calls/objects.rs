@@ -161,6 +161,9 @@ impl Keyed {
     }
 }
 
+/// A call that allocates a key and answers its literal.
+pub(crate) type Allocate = for<'t> fn(&'t TxnContext) -> Pending<'t, JsonValue>;
+
 /// The calls of one representation: the values its form states, handed to the
 /// verb the walker asks for.
 pub(crate) trait Writer<R: Representation> {
@@ -201,9 +204,10 @@ pub(crate) trait Writer<R: Representation> {
         Ok(None)
     }
 
-    /// The literal of a key allocated ahead of its insertion.
-    fn allocate<'a>(&self, _: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
-        Err("the calls allocate no key ahead of its insertion".to_owned())
+    /// The call that allocates a key ahead of its insertion. None in the Wire
+    /// form, whose insertion allocates the key its input omits.
+    fn allocation(&self) -> Result<Allocate, Unassembled> {
+        Err("no call allocates a key ahead of its insertion".to_owned())
     }
 
     fn insert<'a>(
@@ -412,7 +416,7 @@ pub(crate) trait AnyWriter: Any {
         writers: &'a Rc<Writers>,
     ) -> Pending<'a, Vec<Rc<dyn Object>>>;
 
-    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled>;
+    fn allocation(&self) -> Result<Allocate, Unassembled>;
 
     fn insert<'a>(
         &self,
@@ -453,8 +457,8 @@ impl<R: Representation> AnyWriter for WriterOf<R> {
         self.0.current(tx, keyed, writers)
     }
 
-    fn allocate<'a>(&self, tx: &'a TxnContext) -> Result<Pending<'a, JsonValue>, Unassembled> {
-        self.0.allocate(tx)
+    fn allocation(&self) -> Result<Allocate, Unassembled> {
+        self.0.allocation()
     }
 
     fn insert<'a>(
