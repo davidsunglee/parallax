@@ -36,7 +36,10 @@ macro_rules! with_shards {
             ],
             unit_work_from_100: ["m-unit-work-1"],
             value_object: ["m-value-object-"],
-            writes: ["m-auto-retry-", "m-document-codec-", "m-edit-", "m-execution-lifecycle-"],
+            writes: [
+                "m-auto-retry-", "m-document-codec-", "m-edit-", "m-execution-0",
+                "m-execution-authority-", "m-execution-lifecycle-",
+            ],
         }
     };
 }

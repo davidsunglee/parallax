@@ -317,8 +317,8 @@ answer:
 | 1 May 2026 | 10 January 2026 | 10.00 |
 
 A query can also ask for the prices of a span, with `.valid_time(start..end)`, or for the
-whole history, with `.valid_time(History)`. To read again where an earlier result stood, use
-`at_pin`. [Temporal selection](../../spec/queries-and-results.md#temporal-selection) has the
+full valid-time history as known today, with `.valid_time(History)`. To read again where an
+earlier result stood, use `at_pin`. [Temporal selection](../../spec/queries-and-results.md#temporal-selection) has the
 rules.
 
 ## Answer with JSON

@@ -21,15 +21,13 @@ slice, including unclaimed features. For available signatures see the
     "tokens-name-their-entity": "queries-and-results.md#authoring"
   },
   "unclaimed": [
-    "m-api-conformance", "m-case-format", "m-conformance-adapter",
-    "m-execution-authority", "m-model-evolution",
-    "m-predicate-write", "m-schema-delta"
+    "m-model-evolution", "m-predicate-write", "m-schema-delta"
   ]
 }
 ```
 
-A form of a case that one of these differences rules out is left out of
-[the API surface's cases](../TESTING.md#the-cases-of-the-api-surface).
+A form of a case that one of these differences rules out is `unreachable` in
+[the suite's partition](../api-conformance-partition.yaml).
 
 ## Public contracts
 
@@ -146,6 +144,8 @@ order.
 - An [edit](execution.md#edit) accepts any assignment and judges them when its
   value is first read or its write is awaited, so an edit only written copies
   no row. Python's `edit` raises where it is called.
+- [When a database closes](execution.md#when-a-database-closes) follows from
+  what holds it. Python closes one by a call or a context manager.
 - A struct holds its declared members alone, each of a
   [type Parallax supports](#compile-time-refusals), and an application has
   nowhere to keep state of its own on a Wire row. Nothing declares a derived
@@ -189,7 +189,7 @@ crate, test package or child module the workspace does not hold yet.
 | `m-document-codec` | `parallax_core::document_codec` |
 | `m-edit` | `parallax_core::edit` |
 | `m-execution` | `parallax_core::execution` |
-| `m-execution-authority` | `parallax_core` |
+| `m-execution-authority` | `parallax_core::execution_authority` |
 | `m-execution-lifecycle` | `parallax_core::execution_lifecycle` |
 | `m-inheritance` | `parallax_core::inheritance` |
 | `m-metamodel` | `parallax_core::model` |
@@ -242,6 +242,7 @@ declares.
 | `parallax_core::document_codec` | `parallax_core` |
 | `parallax_core::edit` | `parallax_core` |
 | `parallax_core::execution` | `parallax_core::concurrency`, `parallax_core::db_error`, `parallax_core::dialect`, `parallax_core::model`, `parallax_core::temporal_read`, `parallax_core::value` |
+| `parallax_core::execution_authority` | (none) |
 | `parallax_core::execution_lifecycle` | `parallax_core::concurrency`, `parallax_core::model`, `parallax_core::value` |
 | `parallax_core::formation` | (none) |
 | `parallax_core::formation_profile` | `parallax_core`, `parallax_core::concurrency`, `parallax_core::formation`, `parallax_core::inheritance`, `parallax_core::model`, `parallax_core::pk_gen`, `parallax_core::relationship`, `parallax_core::storage_layout`, `parallax_core::value`, `parallax_core::value_object` |
@@ -323,6 +324,7 @@ crate of its own.
 | `parallax_core::document_codec` | `parallax_core` | ordinary |
 | `parallax_core::edit` | `parallax_core` | ordinary |
 | `parallax_core::execution` | `parallax_core` | ordinary |
+| `parallax_core::execution_authority` | `parallax_core` | ordinary |
 | `parallax_core::execution_lifecycle` | `parallax_core` | ordinary |
 | `parallax_core::formation` | `parallax_core` | ordinary |
 | `parallax_core::formation_profile` | `parallax_core` | ordinary |

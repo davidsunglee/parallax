@@ -74,8 +74,13 @@ impl Case {
     ///
     /// Each respect in which they differ. An oracle whose model neither
     /// [`set_up`](Case::set_up) nor [`resolve_oracle`](Case::resolve_oracle)
-    /// has read is one.
+    /// has read is one. A case that states a `tolerance` is refused, since
+    /// every comparison here is exact.
     pub fn grade(&self, observations: &Observations) -> Result<(), Disagreements> {
+        if self.then().get("tolerance").is_some() {
+            let refusal = "tolerance: Rust grades no case by one";
+            return Err(Disagreements(vec![refusal.to_owned()]));
+        }
         let mut grading = Grading {
             observations,
             graded: BTreeSet::new(),

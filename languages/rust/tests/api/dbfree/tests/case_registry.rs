@@ -15,7 +15,8 @@ use parallax::prelude::*;
 use parallax::{BuildError, Numeric};
 use parallax_case_runner::api_calls::{ApiCalls, Form, RecordedDifference, TypedCalls};
 use parallax_case_runner::case::Case;
-use parallax_case_runner::claim::Claim;
+use parallax_case_runner::claim::{Claim, claimed_cases};
+use parallax_yaml_json::{JsonValue, parse_yaml};
 
 use altered::{altered, once, without_lifecycle};
 use registry::models::account::{self, Account};
@@ -707,6 +708,63 @@ fn a_partition_is_refused_a_pair_placed_twice_or_of_no_claimed_case() {
         ),
         Some("typed::m-snapshot-read-999 is registered, and its case unclaimed".to_owned())
     );
+}
+
+/// The suite's committed partition, beneath the repository root.
+const PARTITION: &str = "languages/rust/api-conformance-partition.yaml";
+
+#[test]
+fn the_committed_partition_is_the_one_the_registry_renders() {
+    let root = root();
+    let committed = root.join(PARTITION);
+    let claimed = claimed_cases(&root).unwrap();
+    let rendered = case_registry().partition(&claimed).unwrap();
+    if fs::read_to_string(&committed).is_ok_and(|held| held == rendered) {
+        return;
+    }
+    let target = root.join("languages/rust/target");
+    let replacement = target.join(committed.file_name().unwrap());
+    fs::create_dir_all(&target).unwrap();
+    fs::write(&replacement, rendered).unwrap();
+    panic!(
+        "{PARTITION} is not the partition the suite registers. Read the difference, then \
+         accept it with: cp {} {}",
+        replacement.display(),
+        committed.display()
+    );
+}
+
+/// Reads the committed file as a document and not as the registry renders it, and
+/// the tests as the harness lists them.
+#[test]
+fn the_committed_partition_exercises_what_the_harness_runs_of_each_claimed_case() {
+    let root = root();
+    let committed = fs::read_to_string(root.join(PARTITION)).unwrap();
+    let JsonValue::Mapping(committed) = parse_yaml(&committed).unwrap() else {
+        panic!("the partition is a mapping");
+    };
+    let claim = Claim::load(&root).unwrap();
+    let claimed = Case::all(&root).unwrap();
+    let claimed = claimed.iter().filter(|case| claim.excludes(case).is_none());
+    let claimed: BTreeSet<_> = claimed.map(|case| case.id().unwrap()).collect();
+    let placed: BTreeSet<_> = committed.iter().map(|(id, _)| id).collect();
+    assert_eq!(placed, claimed);
+
+    let exercised = committed.iter().flat_map(|(id, forms)| {
+        let JsonValue::Mapping(forms) = forms else {
+            panic!("{id} places its forms");
+        };
+        let run = JsonValue::String("exercised".to_owned());
+        let exercised = forms
+            .iter()
+            .filter(move |(_, placement)| **placement == run);
+        exercised.map(move |(form, _)| format!("{form}::{id}: test"))
+    });
+    let exercised: BTreeSet<_> = exercised.collect();
+    let arguments = ["--list", "--format", "terse"];
+    let (_, listed) = harness(&case_registry(), "suite", &arguments);
+    let listed: BTreeSet<_> = listed.lines().map(str::to_owned).collect();
+    assert_eq!(exercised, listed);
 }
 
 #[test]

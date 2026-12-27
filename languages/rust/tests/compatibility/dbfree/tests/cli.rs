@@ -96,8 +96,11 @@ fn describe_reports_the_effective_claim() {
     assert_eq!(
         texts(capabilities, "modules"),
         [
+            "m-api-conformance",
             "m-auto-retry",
+            "m-case-format",
             "m-concurrency",
+            "m-conformance-adapter",
             "m-core",
             "m-database-binding",
             "m-db-error",
@@ -107,6 +110,7 @@ fn describe_reports_the_effective_claim() {
             "m-document-codec",
             "m-edit",
             "m-execution",
+            "m-execution-authority",
             "m-execution-lifecycle",
             "m-inheritance",
             "m-metamodel",
@@ -225,6 +229,36 @@ fn compile_answers_a_claimed_rejected_case_run_only() {
     assert_eq!(text(&compiled, "caseShape"), "rejected");
     assert!(compiled.get("profile").is_none());
     assert_eq!(diagnostic(&compiled), "compile-run-only");
+}
+
+#[test]
+fn a_case_of_the_api_lane_is_compiled_by_its_declaration_and_never_run() {
+    let declared = "core/compatibility/cases/m-execution-001-an-invocation-naming-no-option-resolves-every-root-default.yaml";
+    let undeclared =
+        "core/compatibility/cases/m-concurrency-046-locking-txn-object-find-locks.yaml";
+    let compiled = |case| invoke(&["compile", "--dialect", "postgres", "--case", case]);
+
+    let answer = compiled(declared);
+    let run_only = envelope(&answer);
+    assert_eq!(answer.exit_code, 11);
+    common(&run_only, "compile", "run-only");
+    assert_eq!(text(&run_only, "case"), declared);
+    assert_eq!(text(&run_only, "dialect"), "postgres");
+    assert_eq!(text(&run_only, "caseShape"), "boundary");
+    assert_eq!(diagnostic(&run_only), "compile-run-only");
+
+    let run = |case| invoke(&["run", "--case", case, "--profile", "pg-full"]);
+    for (answer, command, code) in [
+        (compiled(undeclared), "compile", "compile-failed"),
+        (run(undeclared), "run", "run-failed"),
+        (run(declared), "run", "run-failed"),
+    ] {
+        let refused = envelope(&answer);
+        assert_eq!(answer.exit_code, 1);
+        common(&refused, command, "error");
+        assert_eq!(diagnostic(&refused), code);
+        assert!(answer.stdout.contains("API Conformance Suite"));
+    }
 }
 
 #[test]

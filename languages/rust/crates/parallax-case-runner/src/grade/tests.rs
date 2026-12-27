@@ -230,6 +230,32 @@ fn rows_agree_in_any_order_and_only_as_often_as_stated() {
 }
 
 #[test]
+fn a_case_stating_a_tolerance_is_refused_whatever_its_shape_and_run() {
+    let states = |prefix: &str| {
+        let text = authored(prefix);
+        let tolerant = once(&text, "\nthen:\n", "\nthen:\n  tolerance: 0.000001\n");
+        [text, tolerant].map(|text| case(&text))
+    };
+    let refused = ["tolerance: Rust grades no case by one"];
+
+    let [exact, tolerant] = states("m-core-001-");
+    let calls = Observations::new(emissions(&exact), []).with("databaseCalls", count(1));
+    let observed = calls.with("rows", exact.then().get("rows").unwrap().clone());
+    assert_eq!(found(&exact, &observed), Vec::<String>::new());
+    assert_eq!(found(&tolerant, &observed), refused);
+
+    for prefix in [
+        "m-temporal-write-017-",
+        "m-unit-work-004-",
+        "m-db-error-004-",
+    ] {
+        let [_, tolerant] = states(prefix);
+        let nothing = Observations::new(Vec::new(), []);
+        assert_eq!(found(&tolerant, &nothing), refused, "{prefix}");
+    }
+}
+
+#[test]
 fn a_page_and_its_stored_data_issues_agree_only_as_stated() {
     let read = case(
         "model: models/orders.yaml

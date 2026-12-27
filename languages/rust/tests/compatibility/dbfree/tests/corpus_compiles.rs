@@ -2,15 +2,18 @@
 //! executes nothing: every case the described claim selects is answered,
 //! and every compile-eligible one emits its goldens under the pointers of
 //! the steps that author them, and reports their count as its Database
-//! Calls. A run-only case is answered `run-only`, and a case on the
-//! `api-conformance` lane is checked for dispatch alone.
+//! Calls. A case that is run-only by its shape or its declaration is answered
+//! `run-only`, and any other on the `api-conformance` lane is refused, naming
+//! the lane.
 
 #[path = "../../claim.rs"]
 mod claim;
 #[path = "../../goldens.rs"]
 mod goldens;
 
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::Path;
 
 use goldens::{Read, emitted, get, root, stated, text};
 use parallax_case_runner::grade::canonical;
@@ -51,8 +54,7 @@ fn every_claimed_case_compiles_to_its_goldens() {
     let root = root();
     let adapter = Adapter::load(&root).unwrap();
     let capabilities = claim::capabilities(&adapter);
-    let mut compiled = 0;
-    let mut rejected = 0;
+    let mut answered = BTreeSet::new();
     let failures: Vec<String> = claim::cases(&root)
         .iter()
         .filter_map(|path| {
@@ -68,27 +70,28 @@ fn every_claimed_case_compiles_to_its_goldens() {
                 || get(&case, "compileEligibility")
                     .is_some_and(|eligibility| text(get(eligibility, "mode")) == "run-only");
             let on_api_lane = text(get(&case, "lane")) == "api-conformance";
-            match (text(get(&envelope, "status")), on_api_lane, run_only) {
-                ("error", true, _)
-                    if goldens::dispatched(&envelope, "compile", "api-conformance") =>
+            let status = text(get(&envelope, "status"));
+            answered.insert((status.to_owned(), on_api_lane));
+            match (status, on_api_lane, run_only) {
+                ("error", true, false)
+                    if result.exit_code() == 1
+                        && goldens::dispatched(&envelope, "compile", "api-conformance") =>
                 {
                     None
                 }
-                ("run-only", false, true) => {
-                    rejected += usize::from(shape == "rejected");
+                ("run-only", _, true) => {
                     let diagnostics = goldens::sequence(get(&envelope, "diagnostics"));
                     let valid = result.exit_code() == 11
                         && text(get(&envelope, "caseShape")) == shape
                         && text(get(&envelope, "dialect")) == "postgres"
                         && path.strip_prefix(&root).unwrap()
-                            == std::path::Path::new(text(get(&envelope, "case")))
+                            == Path::new(text(get(&envelope, "case")))
                         && diagnostics
                             .first()
                             .is_some_and(|d| text(get(d, "code")) == "compile-run-only");
                     (!valid).then(|| format!("{name}: {}", result.to_json()))
                 }
                 ("ok", false, false) => {
-                    compiled += 1;
                     disagreement(&case, &envelope).map(|found| format!("{name}: {found}"))
                 }
                 (status, ..) => Some(format!(
@@ -104,8 +107,14 @@ fn every_claimed_case_compiles_to_its_goldens() {
         failures.len(),
         failures.join("\n")
     );
-    assert!(rejected > 0, "the claim selects a rejected case");
-    assert!(compiled > 0, "the claim selects a compile-eligible case");
+    let answers = [
+        ("error", true),
+        ("ok", false),
+        ("run-only", false),
+        ("run-only", true),
+    ];
+    let answers = answers.map(|(status, on_api_lane)| (status.to_owned(), on_api_lane));
+    assert_eq!(answered, BTreeSet::from(answers));
 }
 
 #[test]

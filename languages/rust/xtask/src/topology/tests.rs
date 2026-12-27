@@ -600,8 +600,17 @@ fn a_planned_scope_owning_a_claimed_module_fails() {
 #[test]
 fn a_scope_owning_two_claimed_modules_fails() {
     let mut repository = Fixture::repository();
-    for unclaimed in ["\"m-execution-authority\", ", "\"m-predicate-write\", "] {
-        replace_once(&mut repository.page, unclaimed, "");
+    replace_once(&mut repository.page, "\"m-predicate-write\", ", "");
+    replace_once(
+        &mut repository.page,
+        "| `m-execution-authority` | `parallax_core::execution_authority` |",
+        "| `m-execution-authority` | `parallax_core` |",
+    );
+    for row in [
+        "| `parallax_core::execution_authority` | (none) |\n",
+        "| `parallax_core::execution_authority` | `parallax_core` | ordinary |\n",
+    ] {
+        replace_once(&mut repository.page, row, "");
     }
 
     assert_eq!(
@@ -622,6 +631,39 @@ fn a_scope_owning_two_claimed_modules_fails() {
                 module: "m-predicate-write".to_owned(),
                 scope: scope("parallax_core"),
             },
+        ]
+    );
+}
+
+#[test]
+fn the_execution_authority_reaches_the_crate_root_and_no_sibling() {
+    let authority = PathBuf::from("crates/parallax-core/src/execution_authority.rs");
+    let mut repository = Fixture::repository();
+    let source = repository.sources.get_mut(&authority).expect("the source");
+    let imports = "use crate::execution::Runtime;\nuse crate::sql::Dialect;\n";
+    source.insert_str(0, imports);
+
+    let targets: Vec<_> = repository
+        .violations()
+        .into_iter()
+        .map(|violation| match violation {
+            Violation::UngrantedPath {
+                file,
+                scope: child,
+                target,
+                ..
+            } if file == authority && child == scope("parallax_core::execution_authority") => {
+                target
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+
+    assert_eq!(
+        targets,
+        [
+            scope("parallax_core::execution"),
+            scope("parallax_core::sql")
         ]
     );
 }

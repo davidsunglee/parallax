@@ -54,7 +54,8 @@ Prove a behavior at the most public seam that can observe it:
 ### Grading ahead of the claim
 
 The compatibility surface asks `parallax-conformance` what an external runner
-would: `run` answers every case the claim selects, and every other case is
+would: `run` answers every case the claim selects on the harness lane, refers
+one on the `api-conformance` lane to its suite, and calls every other case
 `unsupported`, so passing cases never widen what `describe` advertises. The
 surface also grades the slice's model rejections whose every module is an
 owner in the
@@ -82,12 +83,18 @@ actions to read and amend, so the case runner has one for each model and holds
 the reads to it. The fault one states is injected over the shipped adapter,
 which answers whatever the fault does not meet. A form of a case that a
 difference [the binding page](spec/rust.md) records rules out is registered as
-left out, with that difference, and the registry renders the suite's partition
-of the claimed cases from what it holds. A database-free test reads what each
+left out, with that difference. A database-free test reads what each
 case claimed or registered states: one that no Typed call can state is left out
 of that form, and one left out of that form alone states what its difference
 names. Where the compiler is what rules a Typed call out, a fixture of
 `dbfree/ui/` attempts it.
+
+[api-conformance-partition.yaml](api-conformance-partition.yaml) is
+[the partition](../../core/spec/m-api-conformance.md#the-partition) of the
+claimed cases as the registry renders it, a form it does not place being
+`already-covered`. When a registration or the claim changes, a test of
+`tests/api/dbfree/tests/case_registry.rs` writes the new file under `target/`,
+fails, and prints the copy that accepts it. Read the difference first.
 
 ### The examples of the usage guide
 

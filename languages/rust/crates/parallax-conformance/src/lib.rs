@@ -25,7 +25,7 @@ pub use parallax_case_runner::perform::rejected_model;
 
 use envelope::{Command, Diagnostic, Echo};
 
-/// Why the adapter answers no case on the `api-conformance` lane.
+/// Why the adapter performs no case on the `api-conformance` lane.
 const API_LANE: &str =
     "the case is on the api-conformance lane, which Rust's API Conformance Suite grades";
 
@@ -103,7 +103,8 @@ impl Adapter {
     /// The `compile` envelope of the case at `case` in `dialect`: the
     /// statements the shipped API presents to a stand-in that executes
     /// nothing. A claimed rejected case is run-only by its shape, and any
-    /// other by its declared compile eligibility.
+    /// other by its declared compile eligibility, whatever its lane. One that
+    /// is neither is refused where it is on the `api-conformance` lane.
     ///
     /// # Errors
     ///
@@ -125,10 +126,6 @@ impl Adapter {
                     "a rejected case carries no golden SQL, so only run grades it",
                 ),
             ),
-            None if case.on_api_lane() => Envelope::failed(
-                Command::Compile,
-                Diagnostic::new("compile-failed", API_LANE),
-            ),
             None => match case.run_only() {
                 Some(reason) => Envelope::run_only(
                     Echo::new(&case, dialect),
@@ -136,6 +133,10 @@ impl Adapter {
                         "compile-run-only",
                         format!("the corpus declares the case run-only: {reason}"),
                     ),
+                ),
+                None if case.on_api_lane() => Envelope::failed(
+                    Command::Compile,
+                    Diagnostic::new("compile-failed", API_LANE),
                 ),
                 None => match perform::compile(&case) {
                     Ok(emissions) => Envelope::compiled(Echo::new(&case, dialect), emissions),
