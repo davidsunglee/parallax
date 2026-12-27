@@ -156,21 +156,21 @@ fails one of them.
 Two transactions may read one order and both change it. The second must not silently undo
 the first. There are two ways to prevent that:
 
-- `Concurrency::Optimistic`, the default, takes no lock on an entity with a version. The
-  write checks that the row still has the version that was read. If it does not, that is
-  a conflict.
+- `Concurrency::Optimistic`, the default, reads an entity with a version without locking
+  it. The write checks that the row still has the version that was read. If it does not,
+  that is a conflict.
 - `Concurrency::Locking` locks each row as it is read. Others can still read the row, but
   wait to change it until this transaction ends. That also protects rows it reads and does
   not write, so use it where a decision rests on such rows. Two locking transactions that
   change one row can block each other. PostgreSQL then fails one of them, and Parallax
-  runs it again.
+  can run that one again.
 
 An entity with neither a version nor `temporality`, such as `OrderLine`, has nothing to
 check, so a transaction that can write always locks the rows it reads.
 
 ## Expect the closure to run again
 
-A conflict usually passes when the work is done again. Parallax does that for you:
+Such a conflict usually passes when the work is done again. Parallax can do that for you:
 
 <!-- example: transactions-retry -->
 ```rust
@@ -206,14 +206,19 @@ This works because the total is computed from what the closure read. Keep to the
 - Read inside the closure whatever the decision depends on.
 - Have no effect in it that a rollback does not undo. Send the mail after `transact` has
   returned.
-- Pass a Parallax error on. If you catch it and return a decision of your own, Parallax
-  does not run the closure again.
+- Pass a Parallax error on. If you return an error of your own in its place, Parallax does
+  not run the closure again. Returning `Ok` after a failed write does not save the rest:
+  the transaction still rolls back, and it runs again or fails.
 
-Parallax runs a closure again after a conflict, a deadlock or a serialization failure,
-up to 10 times. `RetryPolicy::new(3)` makes that 3, and `RetryPolicy::new(0)` turns it
-off. When the tries are used up you get the last failure. A broken unique index, a
-stated version that is out of date and a database that cannot be reached are not tried
-again. [Automatic retry](../../../../core/spec/m-auto-retry.md) has the exact list.
+Not every failure is worth another try. Parallax runs the closure again when a version it
+read is out of date, when two changes to a price or another temporal object collide, and
+after a deadlock or a serialization failure. It does so up to 10 times. `RetryPolicy::new(3)`
+makes that 3, and `RetryPolicy::new(0)` turns it off. When no try is left you get the last
+failure.
+
+Every other failure comes back to you at once. Among them are a broken unique index, a
+stated version that is out of date and a database that cannot be reached.
+[Automatic retry](../../../../core/spec/m-auto-retry.md) has the exact list.
 
 ## Set a deadline
 
@@ -221,8 +226,16 @@ Parallax has no timeout for a transaction. Use tokio's, with its `time` feature:
 `tokio::time::timeout(limit, db.transact(..)).await`. When the time is up, the transaction
 is dropped, and a statement that is running is cancelled.
 
-**A timeout does not prove that nothing was saved.** The commit may have been on its way.
-Read the data again before you repeat the work.
+**After a timeout you do not know whether the work was saved.** A commit that was already on
+its way still finishes in the background, and nobody tells you how it ended. The same is
+true if the connection breaks during the commit. Reading the data once does not settle it,
+because the commit can land just after your read. So do not simply call `add_postage`
+again: the order could be charged twice.
+
+Make the work safe to repeat instead. Choose a key for the request before the first try. In
+the same transaction as the change, insert a row with that key into a table where it is
+unique. If the first try was saved, the second one fails on the key and changes nothing.
+[Errors](07-errors.md#recognize-a-broken-rule) shows how to recognize that failure.
 [Dropping and deadlines](../../spec/execution.md#dropping-and-deadlines) has the details.
 
 Next: [Execution authority](06-execution-authority.md).

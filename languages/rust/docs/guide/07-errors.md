@@ -106,8 +106,9 @@ does not help.
 ## Find rows that do not fit
 
 Something other than your application may have written to the tables. If a row does not
-fit the model, a read that finds it fails with `InvalidData`, and you get none of its
-rows. A checked read hands out the good rows and says what is wrong with the others:
+fit the model, a `find` or `page` that meets it fails with `InvalidData`, and you get no
+rows at all. A stream fails when it comes to that row, and has already handed out the ones
+before it. A checked read hands out the good rows and says what is wrong with the others:
 
 <!-- example: errors-checked -->
 ```rust
@@ -131,12 +132,16 @@ async fn audit(db: &ScopedDatabase) -> Result<(usize, Vec<String>), parallax::Er
 <!-- /example -->
 
 `.checked()` works on `find`, `page` and `stream`. Each item is then a `Result`. The
-error is an `InvalidRoot`, which names the entity, the key and the field, and leaves out
-the value:
+error is an `InvalidRoot`. Printed, it says what is wrong and where, and leaves out the
+value:
 
 ```text
 Customer [Int64(2)]: the field address.street holds no value, which it requires
 ```
+
+It names the entity, the key and the field where they can be told. A row whose key is
+broken has no key to name, and a payment whose `kind` is unknown has no field either. So a
+program that repairs rows has to expect an error without them.
 
 [Errors](../../spec/execution.md#errors) describes the other details an error can carry.
 

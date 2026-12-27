@@ -1,9 +1,12 @@
 # Writing
 
 Every write happens in a **transaction**, which takes effect as a whole or not at all.
-`db.transact(..)` runs a closure in one. If the closure returns `Ok`, its writes are
-committed. If it returns `Err`, none of them is. The closure gets `tx`, the context of the
+`db.transact(..)` runs a closure in one. The closure gets `tx`, the context of the
 transaction. It reads as `db` does, and it also writes.
+
+If the closure returns `Err`, the transaction rolls back and none of its writes is saved. If
+it returns `Ok`, Parallax sends the writes it still holds and commits, and that can fail
+too. **Only an `Ok` from `transact` itself says that the work is saved.**
 
 ## Insert and delete
 
@@ -57,9 +60,9 @@ read, without reading it back.
 row and no other. Lines and payments of a deleted order stay unless you delete
 them.
 
-**The closure can run more than once.** Where another transaction got in the way, Parallax
-rolls back and calls it again. That is why each closure here makes its struct inside, and
-why it must not send mail or call another service.
+**The closure can run more than once.** After some conflicts with another transaction,
+Parallax rolls back and calls it again. That is why each closure here makes its struct
+inside, and why it must not send mail or call another service.
 [Transactions](05-transactions.md#expect-the-closure-to-run-again) says more.
 
 ## Change what you read

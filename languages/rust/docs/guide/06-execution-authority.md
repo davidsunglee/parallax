@@ -26,9 +26,15 @@ Replace `shop_login` with the login your application connects with. If that is `
 as in the first chapter, leave the second line out: a superuser may take any role. In
 production, use a login that is no superuser.
 
-**The policy now holds for the login too**, unless it owns the table or is a superuser. It was granted the
-role, so its own work sees the customers in London and no others. If it runs jobs that
-need all of them, give it a policy of its own.
+**The grant can change what the login itself sees.** By default a PostgreSQL login inherits
+the roles it is granted. Its own work then falls under the policy, and sees the customers
+in London and no others. A superuser, a login with `BYPASSRLS` and the owner of the table
+normally see every row all the same.
+
+To keep the login's own rights apart from the role's, grant the role with
+`grant london_team to shop_login with inherit false`, from PostgreSQL 16 on. The login can
+still take the role, but gets none of its rights by itself. If the login runs jobs that
+need all customers, give it grants and a policy of its own.
 
 ## Run as a principal
 

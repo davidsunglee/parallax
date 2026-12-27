@@ -13,6 +13,6 @@ time, because each one uses what the ones before it set up.
 7. [Errors](07-errors.md) covers what fails and how to answer it.
 8. [Operations](08-operations.md) covers telemetry, readers and startup.
 
-Every Rust example is the code of a test that runs against PostgreSQL. The
-[Rust binding](../../spec/rust.md) is the contract behind the guide, and the chapters link
-to the part of it that has the details.
+Every Rust example is the code of a test, and those that use the database run against
+PostgreSQL there. The [Rust binding](../../spec/rust.md) is the contract behind the guide, and the
+chapters link to the part of it that has the details.

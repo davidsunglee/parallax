@@ -62,6 +62,10 @@ string and the same login. It gets a pool of its own.
 reader. `transact` always uses the writer. A replica runs a little behind, so a read
 just after a write may not find it.
 
+A replica cannot run a transaction at `Serializable`. Once you add a reader, `read_only` at
+that level is refused with the code `reader-isolation-unsupported`. Run it on the writer,
+with the policy `WriterOnly` from the next section.
+
 ## Choose what happens when the reader is down
 
 A **read policy** says where the reads of a scope go:
@@ -69,7 +73,7 @@ A **read policy** says where the reads of a scope go:
 | `ReadPolicy` | Reads go to | If the reader cannot be reached |
 |---|---|---|
 | `ReaderOnly`, the default with a reader | the reader | each read fails |
-| `ReaderPreferred` | the reader | they go to the writer |
+| `ReaderPreferred` | the reader | new reads can go to the writer |
 | `WriterOnly`, the default without one | the writer | nothing changes |
 
 `for_pages` asks for `ReaderPreferred`: customers should see the shop, even if the
@@ -81,33 +85,43 @@ goes on.
 `with_read_policy` returns a `Result`, because a scope cannot use a reader that was never
 set up. For a read that must see the latest write, use `WriterOnly`.
 
-`ReaderPreferred` moves to the writer when the reader is unavailable, for example
-because it refuses connections. It does not when the reader is only slow. An address
-that does not answer at all takes up half of the time allowed for getting a connection,
-and then the read fails. To move on instead, put a short `connect_timeout` in the
-connection string of the reader.
+**`ReaderPreferred` does not make every read succeed.** A read moves to the writer only
+before it has begun, and only when Parallax finds the reader unavailable, for example
+because it refuses connections. If the reader fails during a read, that read fails. An
+address that does not answer at all can take up half of the time allowed for getting a
+connection, and then the read can fail too. To move on instead, put a short
+`connect_timeout` in the connection string of the reader.
+[Connecting](../../spec/execution.md#connecting) has the details.
 
 ## Notice a missing reader
 
 The connection to the writer has to work, or `Database::connect` fails. A reader is
 different. If it cannot be reached at startup, the service starts without it and checks
 it when a read first asks for it. This is called a **deferred** reader. It lets you
-restart the service while the replica is down.
+restart the service while the replica is down. A reader that does answer, but logs in as
+someone else than the writer, makes `Database::connect` fail.
 
 It also hides a mistake. A wrong host name looks just like a replica that is down, but
 never comes back.
 
 **Without telemetry, nothing tells you.** Parallax does not write to the log by itself.
 It reports to the lifecycle providers you add, and to nobody if you add none.
-`ReaderPreferred` then makes it harder to see: every read succeeds, and all of them use
-the writer.
+`ReaderPreferred` then makes it harder to see, because the writer can answer the reads
+while the reader stays away.
 
 With `.add_lifecycle_provider(Telemetry::new())`, the service logs a warning as it
 starts, with the target `parallax::resources` and `parallax.readiness` set to `pending`.
-Once the reader has been reached there is a second record, with `verified`. Alert on a
-`pending` that no `verified` follows. If it says `refused` instead, the reader logs in
-as someone else than the writer. That does not heal, and even `ReaderPreferred` reads
-then fail, so correct the setup and start again.
+The first read that gets a connection to the reader checks it. If the reader passes, there
+is a second record, with `verified`. If the check cannot finish, the reader stays
+`pending`, and the next read checks it again. Alert on a `pending` that no `verified`
+follows.
+
+**Keep the level `INFO` for that target.** `pending` is a warning, but `verified` is only
+`INFO`. If you collect warnings alone, a reader that came back still looks missing.
+
+A record with `refused` is also a warning. The reader logs in as someone else than the
+writer, or its answers cannot be read as they should be. That does not heal, and even
+`ReaderPreferred` reads then fail, so correct the setup and start again.
 
 ## Require the reader
 

@@ -305,8 +305,9 @@ async fn price_as_known(
 ```
 <!-- /example -->
 
-`valid_time` is required for a bitemporal entity: a query without it does not compile when
-you pass it to `find`. `tx_time` is optional. Without it you get what the shop knows now.
+A query of a bitemporal entity has to say which valid time it reads. Without that it does
+not compile when you pass it to `find`. Use `valid_time`, or `at_pin` to read where an
+earlier result stood. `tx_time` is optional. Without it you get what the shop knows now.
 For the notebook of the tables script, the functions answer:
 
 | The price for | As known on | Answer |
@@ -381,9 +382,10 @@ async fn field_of(
 <!-- /example -->
 
 The same verbs take both forms: `find`, `page` and `stream`. The compiler cannot check a
-string, so a wrong name fails when the read is awaited. A value has to have the type of
-its field as well, and `id` is an `i64` here. Prefer Typed queries where you know the
-entity.
+string, so a wrong name in the query fails when the read is awaited. A value has to have
+the type of its field as well, and `id` is an `i64` here. **A wrong name given to `get`
+does not fail.** The read is over by then, and `get` answers `None`, as it does for a value
+object. Prefer Typed queries where you know the entity.
 
 A Wire query can also come from a document. This lets a client send a query, or a job
 store one:
