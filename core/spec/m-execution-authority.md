@@ -53,6 +53,8 @@ An Execution Scope is affine to the opened Database runtime that created it. Usi
 
 Closing a Database runtime invalidates its scopes according to the database lifecycle contract. Scope existence does not extend runtime lifetime.
 
+One exception is admitted. A binding MAY have a runtime closed by ownership alone: every holder able to start work on it, whether root, scope, stream or any other, shares in keeping it open, and it closes when the last of them is gone. A runtime so closed is out of every caller's reach, so no scope of it is left to invalidate. A binding that offers any other way to close an opened runtime, or that lets a holder able to start work outlast one, MUST NOT rely on this exception.
+
 ## Transaction capture
 
 On each outer unit-of-work attempt, the runtime MUST establish the selected authorization before beginning application work. A transaction whose begin succeeded runs as the invoking scope's Execution Actor.

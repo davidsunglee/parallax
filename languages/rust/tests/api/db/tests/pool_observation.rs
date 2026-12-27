@@ -4,13 +4,14 @@ use std::cell::Cell;
 use std::error::Error as _;
 use std::sync::{Arc, Mutex, Weak};
 
-use common::{TestDatabase, Wallet, binding, database, eventually, model};
+use common::{TestDatabase, Wallet, ada, binding, database, eventually, model};
 use parallax::prelude::*;
 use parallax::{
     BoxError, Connect, Database, ErrorKind, LifecycleHandler, LifecycleProvider, PoolMetricsSource,
-    PoolObservation, PoolSample, RootExecution, TypedModel,
+    PoolObservation, PoolSample, RootExecution, TxnContext, TypedModel,
 };
 use parallax_postgres::PostgresAdapter;
+use tokio::sync::Notify;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -176,6 +177,39 @@ async fn each_pool_is_offered_as_the_root_opens_and_let_go_after_its_last_scope(
             .all(|provider| provider.strong_count() == 0)
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transaction_in_flight_keeps_the_pools_of_a_root_nothing_else_holds() {
+    let database = database().await;
+    let log = Log::default();
+    let (request, _) = observed(&database, &log, Then::Declines);
+    let scope = request.await.unwrap().using_database_login();
+    taken(&log);
+
+    let (began, resume) = (Notify::new(), Notify::new());
+    let transaction = async {
+        let scope = scope;
+        let insert = async |tx: &TxnContext| {
+            began.notify_one();
+            resume.notified().await;
+            tx.insert(Wallet { id: 3, ..ada() }).await
+        };
+        scope.transact(insert).await
+    };
+    let meanwhile = async {
+        began.notified().await;
+        assert_eq!(taken(&log), [""; 0]);
+        resume.notify_one();
+    };
+    tokio::join!(transaction, meanwhile).0.unwrap();
+    let dropped = taken(&log);
+    assert_eq!(dropped[..3], DROPPED);
+    assert_eq!(dropped[3..], ["first dropped writer reservation: detached"]);
+    let stored = database
+        .query("select owner from px.wallet where id = 3")
+        .await;
+    assert_eq!(stored, [[Some("ada".to_owned())]]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

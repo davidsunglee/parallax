@@ -142,6 +142,18 @@ let database = Database::connect(adapter, model, binding).await?;
   makes asks its endpoint's `CredentialSource` again, so a rotated password
   takes effect at the next connection and disturbs none already open.
 
+### When a database closes
+
+Nothing closes a `Database` by a call. Its runtime closes
+[by ownership](../../../core/spec/m-execution-authority.md#scope-creation-and-use):
+the `Database` and its clones, every `ScopedDatabase` derived from it, and every
+stream of a scope that may still read a page keep it open, and it closes when
+the last of them is dropped. A scope that is kept, in a background task for
+instance, therefore keeps the pools open, and a service closes them by
+dropping every one it holds. [What a pool's source
+answers](execution-lifecycle.md#what-a-pools-source-answers) says what an
+observer sees then.
+
 ## Identity and options
 
 ```rust

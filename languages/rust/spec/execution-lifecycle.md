@@ -159,10 +159,10 @@ fn observe_pool(
   since the Postgres pool keeps none. It says the route's readiness beside them.
   The writer's covers its reservations.
 - A `PoolObservation` holds any `Send` value, and dropping that value is how an
-  interest ends. The `Database` and everything derived from it share one set.
-  When the last of them is dropped the pools close, every source answers
-  `Detached`, and then the observations are dropped, in the order they were
-  made. A drop reports no failure, so nothing says that an observation would
+  interest ends. A `Database` and everything derived from it share one set.
+  [When it closes](execution.md#when-a-database-closes), the pools close, every
+  source answers `Detached`, and then the observations are dropped, in the
+  order they were made. A drop reports no failure, so nothing says that an observation would
   not close.
 - A source kept for longer keeps nothing of the `Database` alive.
 
