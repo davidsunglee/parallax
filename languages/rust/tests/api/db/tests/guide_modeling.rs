@@ -122,12 +122,32 @@ fn the_shop_s_structs_declare_the_model_every_page_uses() {
     // /example
 
     model().unwrap();
-    let page = include_str!("../../../../docs/guide/02-modeling.md");
-    let shown = page.split("\n```rust\n").skip(1).take(5);
-    let shown: Vec<_> = shown
-        .map(|block| block.split_once("```").unwrap().0)
+}
+
+/// The code this file marks as the example `id`, without its indentation.
+fn marked(id: &str) -> String {
+    let opening = format!("// example: {id}");
+    let lines: Vec<_> = include_str!("guide_modeling.rs")
+        .lines()
+        .map(|line| line.strip_prefix("    ").unwrap_or(line))
+        .skip_while(|line| *line != opening)
+        .skip(1)
+        .take_while(|line| *line != "// /example")
         .collect();
-    assert_eq!(shown.join("\n"), include_str!("shop/model.rs"));
+    lines.join("\n")
+}
+
+#[test]
+fn the_shop_s_module_is_the_code_those_examples_show() {
+    let declared = [
+        "modeling-customers",
+        "modeling-orders",
+        "modeling-payments",
+        "modeling-prices",
+        "modeling-model",
+    ];
+    let module: Vec<_> = include_str!("shop/model.rs").lines().collect();
+    assert_eq!(declared.map(marked).join("\n\n"), module.join("\n"));
 }
 
 #[test]

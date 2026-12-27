@@ -13,16 +13,12 @@ use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 /// after what the program prints.
 const RUNS_PROGRAM: &str = "PARALLAX_GUIDE_RUNS_PROGRAM";
 
-/// Runs `program` as a process of its own, whose environment locates a database
-/// `script` has made, and holds it to printing `expected` and nothing else.
-/// `test` names the calling test, which that process runs again to reach
-/// `program`.
-fn assert_prints(
-    test: &str,
-    script: &str,
-    program: fn() -> Result<(), Box<dyn Error>>,
-    expected: &str,
-) {
+/// Holds `program` to what it prints for each of `cases`: a script that makes a
+/// database, and all the program writes to its standard output there. Each case
+/// runs the program once, in a process of its own whose environment locates the
+/// database. `test` names the calling test, which that process runs again to
+/// reach `program`.
+fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, cases: &[(&str, &str)]) {
     if env::var_os(RUNS_PROGRAM).is_some() {
         print!("{RUNS_PROGRAM}");
         program().unwrap();
@@ -30,26 +26,28 @@ fn assert_prints(
         return;
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let database = runtime.block_on(async {
-        let database = provisioner().provision(&PINNED_POSTGRES).await;
-        database.query(script).await;
-        database
-    });
-    let run = Command::new(env::current_exe().unwrap())
-        .args([test, "--exact", "--nocapture"])
-        .env(RUNS_PROGRAM, "1")
-        .env("SHOP_DATABASE", database.connection_string())
-        .env("SHOP_PASSWORD", database.password().expose())
-        .output()
-        .unwrap();
-    let output = String::from_utf8_lossy(&run.stdout);
-    let errors = String::from_utf8_lossy(&run.stderr);
-    assert!(run.status.success(), "{output}\n{errors}");
-    assert_eq!(
-        output.split(RUNS_PROGRAM).nth(1),
-        Some(expected),
-        "{errors}"
-    );
+    for (script, expected) in cases {
+        let database = runtime.block_on(async {
+            let database = provisioner().provision(&PINNED_POSTGRES).await;
+            database.query(script).await;
+            database
+        });
+        let run = Command::new(env::current_exe().unwrap())
+            .args([test, "--exact", "--nocapture"])
+            .env(RUNS_PROGRAM, "1")
+            .env("SHOP_DATABASE", database.connection_string())
+            .env("SHOP_PASSWORD", database.password().expose())
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        let errors = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{output}\n{errors}");
+        let parts: Vec<_> = output.split(RUNS_PROGRAM).collect();
+        let [_, printed, _] = parts[..] else {
+            panic!("the program runs once:\n{output}\n{errors}");
+        };
+        assert_eq!(printed, *expected, "{errors}");
+    }
 }
 
 #[test]
@@ -95,18 +93,20 @@ fn the_first_application_reads_a_customer() {
 
     assert_prints(
         "the_first_application_reads_a_customer",
-        include_str!("guide/shop.sql"),
         main,
-        "Ada Lovelace: ada@example.com\n",
-    );
-    assert_prints(
-        "the_first_application_reads_a_customer",
-        concat!(
-            include_str!("guide/shop.sql"),
-            "update shop.customer set email = null;"
-        ),
-        main,
-        "Ada Lovelace: no email\n",
+        &[
+            (
+                include_str!("guide/shop.sql"),
+                "Ada Lovelace: ada@example.com\n",
+            ),
+            (
+                concat!(
+                    include_str!("guide/shop.sql"),
+                    "update shop.customer set email = null;"
+                ),
+                "Ada Lovelace: no email\n",
+            ),
+        ],
     );
 }
 
@@ -147,10 +147,12 @@ fn an_application_connects_with_the_shop_s_model() {
 
     assert_prints(
         "an_application_connects_with_the_shop_s_model",
-        include_str!("shop/tables.sql"),
         main,
-        "Ada Lovelace of London\n\
-         Alan Turing of no known city\n\
-         Grace Hopper of New York\n",
+        &[(
+            include_str!("shop/tables.sql"),
+            "Ada Lovelace of London\n\
+             Alan Turing of no known city\n\
+             Grace Hopper of New York\n",
+        )],
     );
 }

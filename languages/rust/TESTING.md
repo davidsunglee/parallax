@@ -107,15 +107,17 @@ calls a function the example declares, so the test has to, and has to assert
 what the call does. An example no page shows is still a test. Set-up stays
 outside the markers, so what is between them compiles in an application with
 the dependencies the page names. A whole program is an example too: its test in
-`tests/api/db/tests/guide.rs` runs it as a process of its own and compares all
-that it prints.
+`tests/api/db/tests/guide.rs` runs it once for each case, as a process of its
+own, and compares all that it prints.
 
 The chapters share one shop. A page shows its declarations from a test in
 `tests/api/db/tests/guide_modeling.rs`, and the tests of every other chapter use
-those of `tests/api/db/tests/shop/model.rs`, the reader's `src/shop.rs`. That test
-holds the file to the page's blocks, letter for letter, and another holds the
-script a reader runs, `shop/tables.sql`, to the tables the model maps to. An example names the module as `crate::shop`, so
-that it compiles wherever a reader puts it.
+those of `tests/api/db/tests/shop/model.rs`, the reader's `src/shop.rs`. Two more
+tests of that file hold this module, line for line, to the examples the first one
+marks, and the script a reader runs, `shop/tables.sql`, to the tables the model
+maps to. An example names the module as `crate::shop`, so that it compiles
+wherever a reader puts it. No test reads a page: which examples a page shows, and
+in what form, is for `check-guide` alone.
 
 `just rust-check-guide` also follows each link of a page that names no scheme,
 to a file and to a heading of it. Such a link is a relative path that stays in
