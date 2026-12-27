@@ -6,7 +6,7 @@ mod altered;
 #[path = "../../cases/registry.rs"]
 mod registry;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ use registry::models::orders::{self, Order};
 use registry::models::predicate_traversal::{self, Car, Parking};
 use registry::models::shared_local_name::archive::SharedVariant;
 use registry::models::{
-    buffered_sequence, contact, scalar_collections, shared_local_name, shipment,
+    buffered_sequence, contact, pass, scalar_collections, shared_local_name, shipment,
     unchanged_milestone,
 };
 use registry::{CaseRegistry, Pair, Placement, case_registry};
@@ -57,22 +57,38 @@ const LEFT_OUT: [(RecordedDifference, &[&str]); 2] = [
     ),
 ];
 
-/// Why each pair of `case` that `registry` holds in `form` is left out, `None`
-/// for one it runs.
-fn answers(registry: &CaseRegistry, case: &Case, form: Form) -> Vec<Option<RecordedDifference>> {
-    let pairs = registry.pairs().unwrap();
-    pairs
-        .filter(|pair| pair.form() == form && Some(pair.case) == case.id())
-        .map(|pair| match pair.placement {
-            Placement::Unreachable(_, difference) => Some(difference),
-            Placement::Typed { .. } | Placement::Wire => None,
-        })
-        .collect()
+/// What the suite does with a case in one form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Run,
+    LeftOut(RecordedDifference),
+}
+
+/// The suite's one answer for each case in each form the registry holds it in.
+struct Answers(HashMap<(&'static str, Form), Answer>);
+
+impl Answers {
+    fn read() -> Self {
+        let registry = case_registry();
+        let answers = registry.pairs().unwrap().map(|pair| {
+            let answer = match pair.placement {
+                Placement::Unreachable(_, difference) => Answer::LeftOut(difference),
+                Placement::Typed { .. } | Placement::Wire => Answer::Run,
+            };
+            ((pair.case, pair.form()), answer)
+        });
+        Self(answers.collect())
+    }
+
+    /// The answers for the case `id` in the Typed form and the Wire form.
+    fn of(&self, id: &str) -> [Option<Answer>; 2] {
+        [Form::Typed, Form::Wire].map(|form| self.0.get(&(id, form)).copied())
+    }
 }
 
 #[test]
 fn every_read_scenario_and_edit_only_the_suite_can_run_is_answered_once_in_each_form() {
-    let registry = case_registry();
+    let answers = Answers::read();
     let cases = claimed_cases(&root()).unwrap();
     let left_out: BTreeMap<_, _> = LEFT_OUT
         .iter()
@@ -87,9 +103,9 @@ fn every_read_scenario_and_edit_only_the_suite_can_run_is_answered_once_in_each_
         for case in cases {
             stated += 1;
             let id = case.id().unwrap();
-            let owed = vec![left_out.get(id).copied()];
-            let found = [Form::Typed, Form::Wire].map(|form| answers(&registry, case, form));
-            assert_eq!(found, [owed.clone(), owed], "{}", case.reference);
+            let owed = left_out.get(id);
+            let owed = owed.map_or(Answer::Run, |difference| Answer::LeftOut(*difference));
+            assert_eq!(answers.of(id), [Some(owed); 2], "{}", case.reference);
             answered.insert(id);
         }
         assert!(stated > 0, "the corpus states a {shape} on the lane");
@@ -125,20 +141,21 @@ fn reach(case: &Case) -> Reach {
 /// The registry lists the boundaries by ID, and `reach` reads what each states.
 #[test]
 fn a_boundary_is_run_once_and_left_out_of_each_form_that_cannot_perform_it() {
-    let registry = case_registry();
+    let answers = Answers::read();
     let cases = claimed_cases(&root()).unwrap();
+    let joins = Some(Answer::LeftOut(RecordedDifference::JoinsPassTheContext));
+    let ahead = Some(Answer::LeftOut(
+        RecordedDifference::WireAllocatesKeysOnInsert,
+    ));
     let mut reached = Vec::new();
     for case in cases.iter().filter(|case| case.shape == "boundary") {
-        let joins = vec![Some(RecordedDifference::JoinsPassTheContext)];
-        let ahead = vec![Some(RecordedDifference::WireAllocatesKeysOnInsert)];
         let reach = reach(case);
         let owed = match reach {
-            Reach::Performed => [vec![None], Vec::new()],
-            Reach::JoinedOtherwise => [joins.clone(), joins],
-            Reach::AllocatedAhead => [vec![None], ahead],
+            Reach::Performed => [Some(Answer::Run), None],
+            Reach::JoinedOtherwise => [joins; 2],
+            Reach::AllocatedAhead => [Some(Answer::Run), ahead],
         };
-        let placed = [Form::Typed, Form::Wire].map(|form| answers(&registry, case, form));
-        assert_eq!(placed, owed, "{}", case.reference);
+        assert_eq!(answers.of(case.id().unwrap()), owed, "{}", case.reference);
         reached.push(reach);
     }
     for reach in [
@@ -647,6 +664,28 @@ fn sampled() -> CaseRegistry {
         )
 }
 
+/// [`sampled`] and a case of each difference it leaves out.
+fn sampled_of_each_difference() -> CaseRegistry {
+    use RecordedDifference::{
+        CallsAreCheckedByTheCompiler, FieldsHoldNativeValues, InsertsTakeConstructedValues,
+        QueriesNarrowByNamingTheSubtype, SortKeysStateTheirDirection, StructUpdateEditsPlainValues,
+        StructsHoldTheirDeclaredMembers, TokensNameTheirEntity, WireAllocatesKeysOnInsert,
+    };
+    sampled()
+        .typed(pass::model, ApiCalls::typed, &["m-pk-gen-025"])
+        .unreachable_wire(WireAllocatesKeysOnInsert, &["m-pk-gen-025"])
+        .unreachable(StructUpdateEditsPlainValues, &["m-edit-001"])
+        .unreachable(InsertsTakeConstructedValues, &["m-unit-work-018"])
+        .unreachable_typed(CallsAreCheckedByTheCompiler, &["m-inheritance-041"])
+        .unreachable_typed(FieldsHoldNativeValues, &["m-predicate-041"])
+        .unreachable_typed(QueriesNarrowByNamingTheSubtype, &["m-inheritance-012"])
+        .unreachable_typed(SortKeysStateTheirDirection, &["m-snapshot-read-032"])
+        .unreachable_typed(StructsHoldTheirDeclaredMembers, &["m-inheritance-086"])
+        .unreachable_typed(TokensNameTheirEntity, &["m-predicate-048"])
+}
+
+/// The lines are written out, so one that names another difference or places a
+/// form wrongly fails here, even where the committed file was rendered with it.
 #[test]
 fn a_partition_places_each_claimed_case_once_whatever_order_states_it() {
     let mut claimed = cases(&[
@@ -655,17 +694,36 @@ fn a_partition_places_each_claimed_case_once_whatever_order_states_it() {
         "m-snapshot-read-011",
         "m-predicate-001",
         "m-concurrency-046",
+        "m-pk-gen-025",
+        "m-edit-001",
+        "m-unit-work-018",
+        "m-inheritance-041",
+        "m-predicate-041",
+        "m-inheritance-012",
+        "m-snapshot-read-032",
+        "m-inheritance-086",
+        "m-predicate-048",
     ]);
     let rendered = "\
 m-concurrency-046: {typed: exercised, wire: exercised}
+m-edit-001: {typed: {unreachable: struct-update-edits-plain-values}, wire: {unreachable: struct-update-edits-plain-values}}
+m-inheritance-012: {typed: {unreachable: queries-narrow-by-naming-the-subtype}, wire: already-covered}
+m-inheritance-041: {typed: {unreachable: calls-are-checked-by-the-compiler}, wire: already-covered}
+m-inheritance-086: {typed: {unreachable: structs-hold-their-declared-members}, wire: already-covered}
 m-pk-gen-004: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
+m-pk-gen-025: {typed: exercised, wire: {unreachable: wire-allocates-keys-on-insert}}
 m-predicate-001: {typed: already-covered, wire: already-covered}
+m-predicate-041: {typed: {unreachable: fields-hold-native-values}, wire: already-covered}
+m-predicate-048: {typed: {unreachable: tokens-name-their-entity}, wire: already-covered}
 m-snapshot-read-011: {typed: exercised, wire: already-covered}
+m-snapshot-read-032: {typed: {unreachable: sort-keys-state-their-direction}, wire: already-covered}
+m-unit-work-018: {typed: {unreachable: inserts-take-constructed-values}, wire: {unreachable: inserts-take-constructed-values}}
 m-unit-work-035: {typed: {unreachable: joins-pass-the-context}, wire: {unreachable: joins-pass-the-context}}
 ";
-    assert_eq!(sampled().partition(&claimed).as_deref(), Ok(rendered));
+    let registry = sampled_of_each_difference();
+    assert_eq!(registry.partition(&claimed).as_deref(), Ok(rendered));
     claimed.reverse();
-    assert_eq!(sampled().partition(&claimed).as_deref(), Ok(rendered));
+    assert_eq!(registry.partition(&claimed).as_deref(), Ok(rendered));
 }
 
 #[test]
@@ -804,27 +862,22 @@ fn a_pair_is_left_out_only_for_a_difference_the_binding_records() {
 #[test]
 fn a_case_is_left_out_of_the_typed_form_only_and_always_for_a_difference_it_meets() {
     let cases = claimed_cases(&root()).unwrap();
-    let registry = case_registry();
-    let placed: BTreeMap<_, _> = registry
-        .pairs()
-        .unwrap()
-        .map(|pair| ((pair.case, pair.form() == Form::Typed), pair.placement))
-        .collect();
+    let answers = Answers::read();
     let mut reasons = BTreeSet::new();
     for case in &cases {
         let id = case.id().unwrap();
-        let [typed, wire] = [true, false].map(|typed| placed.get(&(id, typed)));
+        let [typed, wire] = answers.of(id);
         if [typed, wire]
             .iter()
-            .all(|placed| matches!(placed, Some(Placement::Unreachable(..))))
+            .all(|answer| matches!(answer, Some(Answer::LeftOut(_))))
         {
             continue;
         }
         let met = case.met_in_typed();
         let met = met.unwrap_or_else(|unread| panic!("{id}: {unread}"));
-        if let Some(Placement::Unreachable(_, difference)) = typed {
-            assert!(met.contains(difference), "{id}: {met:?}");
-            reasons.insert(*difference);
+        if let Some(Answer::LeftOut(difference)) = typed {
+            assert!(met.contains(&difference), "{id}: {met:?}");
+            reasons.insert(difference);
         } else {
             assert_eq!(met, BTreeSet::new(), "{id} is not left out");
         }
