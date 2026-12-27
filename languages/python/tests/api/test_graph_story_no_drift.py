@@ -3,7 +3,8 @@
 Every ``GRAPH_STORIES`` function has a shipped-pipeline run-through against a
 canned fake ``m-db-port``. What a story writes and observes, including the view
 a composition story keeps across its committed write, is asserted on Postgres by
-``test_story_run.py``; the changed-line gate reads the database and
+``test_story_run.py``, or by ``test_back_reference_read_run.py`` where it returns
+through a back-reference; the changed-line gate reads the database and
 database-free classes together, so those assertions need no in-memory twin.
 The projection audit separately resets each case on real Postgres, records the raw
 responses of every authored story read, and replays each response schedule through

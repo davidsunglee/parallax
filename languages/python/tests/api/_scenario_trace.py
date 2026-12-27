@@ -1,8 +1,9 @@
-"""The public calls a story makes, held step by step to the scenario it mirrors.
+"""The public calls a run of a scenario makes, held to what its case states.
 
 :class:`TracedDatabase` is the shipped handle recording each call and the
 Database Calls it cost, and :func:`grade_scenario` walks a case's authored steps
-over that record.
+over that record. The other graders each hold one kind of observation, whichever
+handle or form produced it.
 """
 
 from __future__ import annotations
@@ -15,28 +16,47 @@ from typing import Any, Literal, cast
 from parallax.conformance import case_format, engine
 from parallax.conformance._lanes import scenario as scenario_lane
 from parallax.conformance._lifecycle_observation import LifecycleObservation
+from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance.class_models import MODELS
-from parallax.core import ObjectQuery
+from parallax.core import Entity, ObjectQuery
 from parallax.core._execution._options import OMITTED, Omitted
+from parallax.core.execution_lifecycle import OuterInvocation, TransactionInvocationStarted
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel
 from parallax.core.internal.execution import RetryPolicy
-from parallax.snapshot import Database, ScopedDatabase, SharingScope, Snapshot, TxnContext
+from parallax.snapshot import (
+    Database,
+    ScopedDatabase,
+    SharingScope,
+    Snapshot,
+    TxnContext,
+    WireEntity,
+)
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import (
     CollectionKinds,
     case_document,
+    compare_binds,
     compare_graph,
     compare_rows,
+    instance_document,
     instance_row,
 )
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
+from tests._support.sweep_goldens import entry_binds
 
 __all__ = [
     "TracedDatabase",
+    "TracedUnit",
+    "grade_edited_copy",
+    "grade_executions",
+    "grade_find",
     "grade_scenario",
+    "grade_stored_inserts",
+    "grade_write_binds",
+    "wire_rows",
 ]
 
 type _Step = Mapping[str, Any]
@@ -62,7 +82,7 @@ class TracedCall:
 
 
 @dataclasses.dataclass(slots=True)
-class _TracedUnit:
+class TracedUnit:
     """One ``transact`` call: the verbs its callback called, and how it ended.
 
     It is ``rolledBack`` only where the callback's own exception ended it. An
@@ -102,7 +122,7 @@ class TracedDatabase(ScopedDatabase):
     _root: Database[Any]
     dialect_name: str
     observation: LifecycleObservation
-    entries: list[TracedCall | _TracedUnit]
+    entries: list[TracedCall | TracedUnit]
 
     def __init__(self, adapter: Any, model: Any, clock: Any = None) -> None:
         observation = LifecycleObservation()
@@ -157,7 +177,7 @@ class TracedDatabase(ScopedDatabase):
         concurrency: ConcurrencyPreference | Omitted = OMITTED,
         isolation: IsolationLevel | Omitted = OMITTED,
     ) -> T:
-        unit = _TracedUnit()
+        unit = TracedUnit()
         self.entries.append(unit)
         raised: list[BaseException] = []
 
@@ -185,7 +205,7 @@ class TracedDatabase(ScopedDatabase):
             unit.cost = self.observation.database_calls - mark
 
 
-def _grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
+def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
     """Hold ``call`` to the case's find step at ``index``: the query it was given,
     and the rows and graph it answered."""
     step = cast("_Step", case_document(case)["when"]["scenario"][index])
@@ -235,7 +255,7 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
     steps = cast("list[_Step]", document["when"]["scenario"])
     fates = cast("Mapping[str, _Step]", document["then"].get("units", {}))
     entries = iter(db.entries)
-    groups: dict[str, tuple[_TracedUnit, list[TracedCall]]] = {}
+    groups: dict[str, tuple[TracedUnit, list[TracedCall]]] = {}
 
     for index, step in enumerate(steps):
         where = (case_id, index)
@@ -246,9 +266,9 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
             entry = next(entries, None)
             if "objectQuery" in step:
                 assert isinstance(entry, TracedCall), where
-                _grade_find(case, index, entry)
+                grade_find(case, index, entry)
             else:
-                assert isinstance(entry, _TracedUnit), where
+                assert isinstance(entry, TracedUnit), where
                 assert entry.outcome == ("rolledBack" if step.get("rollback") else "committed"), (
                     where
                 )
@@ -260,14 +280,14 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
 
         if label not in groups:
             entry = next(entries, None)
-            assert isinstance(entry, _TracedUnit), where
+            assert isinstance(entry, TracedUnit), where
             groups[label] = (entry, list(entry.calls))
         unit, remaining = groups[label]
         taken = 1 if "objectQuery" in step else len(_mutations(step))
         calls, remaining[:] = remaining[:taken], remaining[taken:]
         if "objectQuery" in step:
             assert calls, where
-            _grade_find(case, index, calls[0])
+            grade_find(case, index, calls[0])
         else:
             _grade_writes(case, index, step, calls)
         cost = sum(call.cost for call in calls)
@@ -306,3 +326,80 @@ def _verb(mutation: _Step) -> str:
     ``until``, and a set-based one its ``_where`` spelling."""
     verb = cast("str", mutation["mutation"]).removesuffix("Until")
     return f"{verb}_where" if "target" in mutation else verb
+
+
+def wire_rows(
+    case: case_format.Case, read: _Step, snapshot: Snapshot[WireEntity]
+) -> list[dict[str, Any]]:
+    """The roots of ``snapshot``, which answered ``read``, flattened to the rows its
+    case states."""
+    model = engine.load_case_metamodel(case)
+    query = scenario_lane.step_query(read, model)
+    published = snapshot.checked().results()
+    return [dict(row) for row in flat_rows(model, query, published, value_objects=True)]
+
+
+def grade_edited_copy(source: Entity, copy: Entity, assigned: _Step) -> None:
+    """Hold ``copy`` to a distinct value holding ``assigned`` over what ``source``
+    holds."""
+    assert copy is not source
+    compare_rows([instance_document(copy)], [{**instance_document(source), **assigned}])
+
+
+def grade_executions(case: case_format.Case, observation: LifecycleObservation) -> None:
+    """Hold the root executions observed to what an ungrouped scenario asks for: a
+    transaction for each write and for each read whose view a later step is refused a
+    write of, at the case's concurrency, and a read of its own for every other."""
+    steps = cast("list[_Step]", case_document(case)["when"]["scenario"])
+    refused = {step["on"] for step in steps if "expectError" in step}
+    assert [root.execution.kind for root in observation.roots] == [
+        "transaction_invocation" if "write" in step or index in refused else "read"
+        for index, step in enumerate(steps)
+        if "action" not in step
+    ], case.case_id
+    assert {
+        event.invocation.concurrency
+        for root in observation.roots
+        for event in root.events
+        if isinstance(event, TransactionInvocationStarted)
+        and isinstance(event.invocation, OuterInvocation)
+    } <= {case_format.effective_options(case).concurrency}, case.case_id
+
+
+def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
+    """Hold the binds of every write that reached the database to the ones the case's
+    own writes declare, statement for statement: each write step's statements and
+    each find's ``flush``.
+
+    The corpus owns the SQL text and the wire executors grade it; what a run of the
+    public API owes is that it writes the case's values in the case's order. A
+    read-back cannot always see that: a member the case never assigns, a different
+    inserted value, or a close at another instant can leave every row it re-reads
+    unchanged.
+    """
+    steps = cast("list[_Step]", case_document(corpus_case(case_id))["when"]["scenario"])
+    expected = [
+        entry_binds(statement)
+        for step in steps
+        for statement in cast(
+            "list[dict[str, Any]]",
+            step.get("flush", []) + (step.get("statements", []) if "write" in step else []),
+        )
+    ]
+    observed = [statement.binds for statement in observation.writes]
+    assert len(observed) == len(expected), (case_id, observed)
+    for emitted, golden in zip(observed, expected, strict=True):
+        compare_binds(emitted, golden)
+
+
+def grade_stored_inserts(case: case_format.Case, db: ScopedDatabase) -> None:
+    """Read back every row the case's writes insert: what they state, and no other
+    value."""
+    for step in cast("list[_Step]", case_document(case)["when"]["scenario"]):
+        for mutation in step.get("write", []):
+            row = mutation["row"]
+            key = {"path": f"{mutation['entity']}.id", "value": row["id"]}
+            stored = db.wire.find({"target": mutation["entity"], "predicate": {"eq": key}}).result()
+            compare_rows(
+                [{name: stored[name] for name in stored if stored[name] is not None}], [row]
+            )

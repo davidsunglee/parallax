@@ -901,14 +901,14 @@ m-temporal-write-023: {typed: already-covered, wire: already-covered}
 m-temporal-write-024: {typed: already-covered, wire: already-covered}
 m-temporal-write-025: {typed: exercised, wire: already-covered}
 m-temporal-write-030: {typed: already-covered, wire: already-covered}
-m-temporal-write-031: {typed: exercised, wire: exercised}
+m-temporal-write-031: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-temporal-write-032: {typed: exercised, wire: exercised}
 m-temporal-write-033: {typed: already-covered, wire: already-covered}
 m-temporal-write-034: {typed: already-covered, wire: already-covered}
 m-temporal-write-035: {typed: already-covered, wire: already-covered}
 m-temporal-write-037: {typed: already-covered, wire: already-covered}
 m-temporal-write-038: {typed: already-covered, wire: already-covered}
-m-temporal-write-039: {typed: exercised, wire: exercised}
+m-temporal-write-039: {typed: exercised, wire: {unreachable: wire-values-are-not-edited}}
 m-temporal-write-040: {typed: already-covered, wire: already-covered}
 m-temporal-write-041: {typed: already-covered, wire: already-covered}
 m-temporal-write-042: {typed: already-covered, wire: already-covered}

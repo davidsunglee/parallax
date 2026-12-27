@@ -185,8 +185,16 @@ envelope edition.
 
 No operation edits a Wire node or answers an edited copy. `tx.wire.amend` takes the
 node and its assignments and writes them, and `tx.wire.editable_data` answers plain
-data. The Snapshot runtime alone publishes Wire nodes, so no Wire value is another
-managed source's: a mapping from anywhere else is plain data.
+data.
+
+A keyed write verb recognizes a value by the Snapshot runtime that published it, not
+by the database it was read from, so it takes every Wire node to be its own source's.
+A node read from another database belongs to
+[another managed source](../../../core/spec/m-unit-work.md#write-value-provenance), and
+its refusal does not say so: `tx.wire.insert` raises `write-value-already-stored` and
+`tx.wire.amend` `write-evidence-unavailable`, where core asks for
+`write-value-foreign-lifecycle`. A Typed value read from another database is refused
+with the same two codes.
 
 `pin_of` and `edge_of` are the inspection operations that also accept a Wire
 node. Any node a Wire read published answers, direct or projected, root or

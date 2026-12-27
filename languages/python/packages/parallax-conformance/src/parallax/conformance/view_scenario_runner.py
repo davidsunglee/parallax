@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -10,12 +9,10 @@ from typing import Any, Final, cast
 
 from parallax.conformance import case_format
 from parallax.conformance.forms import FORMS, Form
-from parallax.conformance.read_models import Balance
-from parallax.conformance.story_models import Order, OrderItem, Position
+from parallax.conformance.story_models import Position
 from parallax.core import LATEST, Entity, ObjectQuery
 from parallax.core.internal.base import UsageError
-from parallax.core.internal.entity import UnloadedRelationshipError
-from parallax.snapshot import ScopedDatabase, Snapshot, TxnContext, WireEntity, is_view_loaded
+from parallax.snapshot import ScopedDatabase, Snapshot, TxnContext, WireEntity
 
 __all__ = [
     "TYPED_CALLS",
@@ -31,9 +28,9 @@ __all__ = [
 
 type _Step = Mapping[str, Any]
 type _View = Entity | WireEntity
-type TypedCall = ObjectQuery[Any, Any] | Entity | Mapping[str, object] | None
-"""What the Typed form states for one step: a find's query, an insert's instance, a
-``mutate``'s keyword assignments, and nothing for an ``access``."""
+type TypedCall = ObjectQuery[Any, Any] | Mapping[str, object]
+"""What the Typed form states for one step: a find's query, or a ``mutate``'s keyword
+assignments."""
 
 _WRITABLE_VIEW: Final = Position.where(Position.id == 1).as_of(
     valid_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC), tx_time=LATEST
@@ -44,13 +41,6 @@ _READ_ONLY_VIEW: Final = Position.where(Position.id == 1).as_of(
 
 TYPED_CALLS: Final[Mapping[str, tuple[TypedCall, ...]]] = MappingProxyType(
     {
-        "m-snapshot-read-009": (Order.where(Order.id == 1), None),
-        "m-snapshot-read-015": (Order.where(Order.id == 1), {"name": "Mutant"}, None),
-        "m-snapshot-read-019": (
-            Order.where(Order.id == 3),
-            OrderItem(id=31, order_id=3, sku="C-300", quantity=7),
-            None,
-        ),
         "m-temporal-write-031": (_WRITABLE_VIEW, {"value": Decimal("250.00")}),
         "m-temporal-write-032": (_READ_ONLY_VIEW, {"value": Decimal("999.00")}),
         "m-temporal-write-039": (
@@ -59,13 +49,9 @@ TYPED_CALLS: Final[Mapping[str, tuple[TypedCall, ...]]] = MappingProxyType(
             {"value": Decimal("250.00")},
             {"value": Decimal("999.00")},
         ),
-        "m-temporal-write-092": (
-            Balance.where(Balance.id == 1).as_of(tx_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC)),
-            {"value": Decimal("999.00")},
-        ),
     }
 )
-"""The Typed calls of each case, one per authored step."""
+"""The Typed calls of each case this runner performs in Typed, one per authored step."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,7 +69,7 @@ class Inserted:
 @dataclass(frozen=True, slots=True)
 class Edited:
     """The view a ``mutate`` step named, the edited copy the Typed form derived from
-    it, and the code of the refusal its write verb raised."""
+    it, and the code of the refusal its write verb raised where the step states one."""
 
     source: _View
     copy: Entity | None
@@ -101,8 +87,8 @@ type StepObservation = Found | Inserted | Edited | Accessed
 
 
 def runs(case: case_format.Case) -> bool:
-    """Whether this runner performs ``case``: a scenario of the API lane in which a
-    step edits or navigates a view an earlier step published."""
+    """Whether ``case`` is a scenario of the API lane in which a step edits or
+    navigates a view an earlier step published."""
     return (
         case.shape == "scenario"
         and case.document.get("lane") == "api-conformance"
@@ -111,12 +97,14 @@ def runs(case: case_format.Case) -> bool:
 
 
 def forms(case: case_format.Case) -> tuple[Form, ...]:
-    """The forms this runner performs ``case`` whole in: Typed always, and Wire
-    unless a ``mutate`` only derives a copy. A Wire view is assigned to by the verb
-    that writes it and never answers an edited copy."""
-    steps = _steps(case)
-    derives = any(step.get("action") == "mutate" for step in steps) and not _writes_views(steps)
-    return ("typed",) if derives else FORMS
+    """The forms with a public call for every step of ``case``: Typed always, and Wire
+    unless a ``mutate`` is accepted. An accepted one derives an edited copy, which no
+    Wire call answers. A refused one shows its refusal alone, which the Wire write
+    verb raises."""
+    accepted = any(
+        step.get("action") == "mutate" and "expectError" not in step for step in _steps(case)
+    )
+    return ("typed",) if accepted else FORMS
 
 
 def _steps(case: case_format.Case) -> list[_Step]:
@@ -124,131 +112,131 @@ def _steps(case: case_format.Case) -> list[_Step]:
     return cast("list[_Step]", when.get("scenario") or [])
 
 
-def _writes_views(steps: list[_Step]) -> bool:
-    """Whether the case's ``mutate`` steps are writes of the views they name: each
-    names a read that states ``temporal``. Whether a pinned view may be mutated is
-    the write verb's to judge (`m-temporal-write`), an edit in memory taking any."""
-    mutated = [steps[cast("int", step["on"])] for step in steps if step.get("action") == "mutate"]
-    return bool(mutated) and all("temporal" in read.get("objectQuery", {}) for read in mutated)
-
-
-class _Abandoned(Exception):
-    """Ends the attempt whose accepted writes no step commits."""
+def _refusing_reads(case: case_format.Case) -> dict[int, int]:
+    """Each read whose view a write verb is to refuse, by step index, with the last
+    ``mutate`` stating that refusal. A view licenses a write only in the attempt that
+    read it, so the read and the refusal share one."""
+    return {
+        cast("int", step["on"]): index
+        for index, step in enumerate(_steps(case))
+        if step.get("action") == "mutate" and "expectError" in step
+    }
 
 
 def perform(
     case: case_format.Case, db: ScopedDatabase, form: Form, database_calls: Callable[[], int]
 ) -> list[tuple[StepObservation, int]]:
-    """Every step of ``case`` in authored order, each with what ``database_calls``
-    counted while it ran.
+    """Every step of ``case`` in authored order through the calls of ``form``, each
+    with what ``database_calls`` counted while it ran.
 
-    A case that writes the views it mutates runs in one attempt, since a view licenses
-    a write only in the attempt that read it, and the attempt is abandoned once its
-    last step has run. In any other case each read stands alone and each write
-    commits a transaction of its own.
+    A read stands alone and a write commits a transaction of its own. Only the reads
+    of :func:`_refusing_reads` open an attempt, which commits once the refusal is met,
+    so a write buffered despite it reaches the database.
     """
     steps = _steps(case)
+    typed = _typed_calls(case) if form == "typed" else ()
+    refusing = _refusing_reads(case)
+    views: list[_View | None] = []
     walked: list[tuple[StepObservation, int]] = []
 
-    def walk(surface: ScopedDatabase | TxnContext) -> None:
-        calls = TYPED_CALLS[case.case_id] if form == "typed" else (None,) * len(steps)
-        views: list[_View | None] = []
-        for step, call in zip(steps, calls, strict=True):
-            mark = database_calls()
-            view, observation = _performed(case, step, call, form, views, surface)
-            views.append(view)
-            walked.append((observation, database_calls() - mark))
+    def take(index: int, surface: ScopedDatabase | TxnContext) -> None:
+        step = steps[index]
+        view = _named_view(case, step, views)
+        mark = database_calls()
+        left, observation = (
+            _typed_step(step, typed[index], view, surface)
+            if form == "typed"
+            else _wire_step(case, step, view, surface)
+        )
+        walked.append((observation, database_calls() - mark))
+        views.append(left)
 
-    if not _writes_views(steps):
-        walk(db)
-        return walked
+    def attempt(first: int, last: int) -> Callable[[TxnContext], None]:
+        def refuse(tx: TxnContext) -> None:
+            for index in range(first, last + 1):
+                take(index, tx if index in (first, last) else db)
 
-    def attempt(tx: TxnContext) -> None:
-        walked.clear()
-        walk(tx)
-        raise _Abandoned
+        return refuse
 
-    with contextlib.suppress(_Abandoned):
-        db.transact(attempt, **case_format.transaction_keywords(case))
+    while (index := len(walked)) < len(steps):
+        if index in refusing:
+            db.transact(attempt(index, refusing[index]), **case_format.transaction_keywords(case))
+        else:
+            take(index, db)
     return walked
 
 
-def _performed(
-    case: case_format.Case,
-    step: _Step,
-    call: TypedCall,
-    form: Form,
-    views: list[_View | None],
-    surface: ScopedDatabase | TxnContext,
-) -> tuple[_View | None, StepObservation]:
-    """The view ``step`` leaves for a later one to name, beside what it observed."""
-    if "objectQuery" in step:
-        snapshot: Snapshot[Any] = (
-            surface.find(cast("ObjectQuery[Any, Any]", call))
-            if form == "typed"
-            else surface.wire.find(step["objectQuery"])
-        )
-        return snapshot.result(), Found(snapshot)
-    if "write" in step:
-        _commit_inserts(case, step, cast("Entity | None", call), surface)
-        return None, Inserted()
+def _typed_calls(case: case_format.Case) -> tuple[TypedCall, ...]:
+    """The stated Typed calls of ``case``, refused unless each step has the one it
+    takes, so no step falls back to the case's own Wire input."""
+    calls = TYPED_CALLS.get(case.case_id, ())
+    taken = [ObjectQuery if "objectQuery" in step else Mapping for step in _steps(case)]
+    if len(calls) != len(taken) or not all(map(isinstance, calls, taken, strict=True)):
+        raise ValueError(f"{case.case_id}: a step has no Typed call stated for it")
+    return calls
+
+
+def _named_view(case: case_format.Case, step: _Step, views: list[_View | None]) -> _View | None:
+    if "on" not in step:
+        return None
     on = cast("int", step["on"])
     view = views[on] if on < len(views) else None
     if view is None:
         raise ValueError(f"{case.case_id}: step {on} left no view to act on")
-    if step["action"] == "access":
-        return None, Accessed(_holds(view, step["path"]))
-    changes = cast("Mapping[str, object]", step["set"] if call is None else call)
-    return _mutated(view, changes, surface)
+    return view
 
 
-def _commit_inserts(
+def _typed_step(
+    step: _Step, call: TypedCall, view: _View | None, surface: ScopedDatabase | TxnContext
+) -> tuple[_View | None, StepObservation]:
+    """The view ``step`` leaves for a later one to name, beside what it observed."""
+    if isinstance(call, ObjectQuery):
+        snapshot = surface.find(call)
+        return snapshot.result(), Found(snapshot)
+    source = cast("Entity", view)
+    copy = source.edit(**call)
+    refused = (
+        _refusal(lambda: cast("TxnContext", surface).amend(copy)) if "expectError" in step else None
+    )
+    return copy, Edited(source, copy, refused)
+
+
+def _wire_step(
     case: case_format.Case,
     step: _Step,
-    instance: Entity | None,
+    view: _View | None,
     surface: ScopedDatabase | TxnContext,
-) -> None:
+) -> tuple[_View | None, StepObservation]:
+    """The view ``step`` leaves for a later one to name, beside what it observed."""
+    if "objectQuery" in step:
+        snapshot = surface.wire.find(step["objectQuery"])
+        return snapshot.result(), Found(snapshot)
+    if "write" in step:
+        _commit_insert(case, step, cast("ScopedDatabase", surface))
+        return None, Inserted()
+    node = cast("WireEntity", view)
+    if step["action"] == "access":
+        return None, Accessed(step["path"] in node)
+    if "expectError" not in step:
+        raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
+    tx = cast("TxnContext", surface)
+    return None, Edited(node, None, _refusal(lambda: tx.wire.amend(node, step["set"])))
+
+
+def _commit_insert(case: case_format.Case, step: _Step, db: ScopedDatabase) -> None:
     (mutation,) = step["write"]
-    if mutation["mutation"] != "insert" or not isinstance(surface, ScopedDatabase):
+    if mutation["mutation"] != "insert":
         raise ValueError(f"{case.case_id}: no step of this runner makes the write {mutation}")
 
     def insert(tx: TxnContext) -> None:
-        if instance is None:
-            tx.wire.insert(mutation["entity"], mutation["row"])
-        else:
-            tx.insert(instance)
+        tx.wire.insert(mutation["entity"], mutation["row"])
 
-    surface.transact(insert)
+    db.transact(insert)
 
 
-def _holds(view: _View, path: str) -> bool:
-    if isinstance(view, WireEntity):
-        return path in view
-    loaded = is_view_loaded(view, getattr(type(view), path))
+def _refusal(write: Callable[[], object]) -> str | None:
     try:
-        getattr(view, path)
-    except UnloadedRelationshipError:
-        if not loaded:
-            return False
-        raise
-    if not loaded:
-        raise AssertionError(f"`{path}` answered a value the view does not report loaded")
-    return True
-
-
-def _mutated(
-    view: _View, changes: Mapping[str, object], surface: ScopedDatabase | TxnContext
-) -> tuple[_View | None, Edited]:
-    """The edit of ``view`` a Typed ``mutate`` derives, handed inside an attempt to
-    the verb that writes it. A Wire write verb takes the view and ``changes``."""
-    copy = view.edit(**changes) if isinstance(view, Entity) else None
-    refused = None
-    if isinstance(surface, TxnContext):
-        try:
-            if isinstance(view, WireEntity):
-                surface.wire.amend(view, changes)
-            else:
-                surface.amend(cast("Entity", copy))
-        except UsageError as refusal:
-            refused = refusal.code
-    return copy, Edited(view, copy, refused)
+        write()
+    except UsageError as refusal:
+        return refusal.code
+    return None

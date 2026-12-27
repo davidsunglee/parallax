@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -1302,10 +1302,11 @@ EXAMPLES: Final[list[Example]] = [
     # each example IS an executable graph story
     # (`parallax.conformance.graph_stories`) — the snippet is the story's own
     # source, and the real-Postgres suite executes it through the shipped
-    # `parallax.snapshot.connect` + `parallax-postgres` (test_story_run),
-    # grading the mirrored case's own oracle (a `then.graph` position, a
-    # closed-world `UnloadedRelationshipError`, a `pin`/`edge_of` coordinate, or
-    # a scenario's own per-step observable, `sameObjectAs` included).
+    # `parallax.snapshot.connect` + `parallax-postgres`, in the tests
+    # `_graph_story_exercises` registers, grading the mirrored case's own
+    # oracle (a `then.graph` position, a closed-world
+    # `UnloadedRelationshipError`, a `pin`/`edge_of` coordinate, or a scenario's
+    # own per-step observable, `sameObjectAs` included).
     *(Example(story.case_id, story.title, graph_story_snippet(story)) for story in GRAPH_STORIES),
     *(
         Example(case.case_id, edit_runner.title(case), edit_runner.snippet(case))
@@ -1417,6 +1418,7 @@ EXAMPLES: Final[list[Example]] = [
 # is selected from the corpus or from the table its parametrized driver runs.
 _GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
     "test_diamond_identity_shares_one_child_node": ("m-snapshot-read-001",),
+    "test_closed_world_unloaded_access_raises_without_sql": ("m-snapshot-read-009",),
     "test_empty_root_materializes_no_children": ("m-snapshot-read-004",),
     "test_empty_intermediate_level_short_circuits": ("m-snapshot-read-005",),
     "test_a_three_hop_include_loads_every_level_in_four_calls": ("m-snapshot-read-051",),
@@ -1425,9 +1427,11 @@ _GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
     "test_an_ordered_union_level_sorts_by_members_of_its_document": ("m-read-planning-030",),
     "test_pinned_graph_at_a_past_valid_time_instant": ("m-navigate-013",),
     "test_mutation_has_no_writeback": ("m-snapshot-read-010",),
+    "test_an_edited_copy_keeps_its_source_nodes_views": ("m-snapshot-read-015",),
     "test_an_edit_keeps_a_loaded_relationship_view": ("m-snapshot-read-016",),
     "test_a_write_keeps_a_loaded_to_one_view": ("m-snapshot-read-017",),
     "test_a_write_keeps_a_loaded_empty_relationship_view": ("m-snapshot-read-018",),
+    "test_a_write_keeps_an_unloaded_relationship_absent": ("m-snapshot-read-019",),
     "test_a_delete_keeps_a_loaded_relationship_view": ("m-snapshot-read-020",),
     "test_a_rectangle_split_keeps_a_loaded_relationship_view": ("m-snapshot-read-025",),
     "test_a_termination_keeps_a_loaded_relationship_view": ("m-snapshot-read-021",),
@@ -1606,10 +1610,9 @@ _VIEW_SCENARIO_DRIVER: Final[str] = (
 )
 
 
-def _graph_story_exercises(view_scenarios: Iterable[str]) -> Iterator[Exercise]:
+def _graph_story_exercises() -> Iterator[Exercise]:
     """Each graph story under the test that grades every read it makes against its
-    case, and under the test that grades what only an instance can show, which for
-    ``view_scenarios`` is their runner's."""
+    case, and under the test that grades what only an instance can show."""
     projected = (
         "test_graph_story_no_drift.py::test_every_graph_story_read_projects_like_a_direct_wire_twin"
     )
@@ -1620,7 +1623,6 @@ def _graph_story_exercises(view_scenarios: Iterable[str]) -> Iterator[Exercise]:
             for case_id in case_ids
         },
         **dict.fromkeys(_BACK_REFERENCE_READS, _BACK_REFERENCE_DRIVER),
-        **dict.fromkeys(view_scenarios, _VIEW_SCENARIO_DRIVER),
     }
     for story in GRAPH_STORIES:
         own = own_test.get(story.case_id)
@@ -1628,8 +1630,8 @@ def _graph_story_exercises(view_scenarios: Iterable[str]) -> Iterator[Exercise]:
 
 
 def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
-    """The cases a runner performs from the corpus document, but for a pair a graph
-    story drives too (:func:`_graph_story_exercises`)."""
+    """The cases a runner performs from the corpus document, but for the scenarios over
+    published views a Typed story performs."""
     for case in cases:
         if boundary_runner.runs(case):
             yield Exercise(
@@ -1652,7 +1654,7 @@ def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
                 )
         elif view_scenario_runner.runs(case):
             for form in view_scenario_runner.forms(case):
-                if form == "wire" or case.case_id not in GRAPH_STORIES_BY_ID:
+                if form == "wire" or case.case_id in view_scenario_runner.TYPED_CALLS:
                     yield Exercise(case.case_id, form, (_VIEW_SCENARIO_DRIVER,))
 
 
@@ -1660,12 +1662,17 @@ def _each(case_ids: Iterable[str], form: Form, driver: str) -> Iterator[Exercise
     return (Exercise(case_id, form, (driver,)) for case_id in case_ids)
 
 
-def exercises(cases: Sequence[case_format.Case]) -> tuple[Exercise, ...]:
+def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
     """Every pair the suite runs: the ``cases`` a runner performs, then the
     stories and refusals registered by case."""
     stories = "test_story_run.py::"
     return (
         *_runner_exercises(cases),
+        *_each(
+            ("m-temporal-write-092",),
+            "typed",
+            f"{stories}test_a_finite_transaction_time_pinned_view_is_read_only",
+        ),
         *_each(
             (story.case_id for story in READ_STORIES if story.case_id not in WIRE_READS),
             "typed",
@@ -1695,7 +1702,7 @@ def exercises(cases: Sequence[case_format.Case]) -> tuple[Exercise, ...]:
             "typed",
             f"{stories}test_story_runs_through_the_shipped_surface",
         ),
-        *_graph_story_exercises(case.case_id for case in cases if view_scenario_runner.runs(case)),
+        *_graph_story_exercises(),
         *_each(
             (case_id for case_id in _BACK_REFERENCE_READS if case_id not in GRAPH_STORIES_BY_ID),
             "typed",
@@ -1732,7 +1739,7 @@ def unreachable(cases: Iterable[case_format.Case]) -> tuple[Unreachable, ...]:
 
 
 def _runner_differences(case: case_format.Case) -> Iterator[Unreachable]:
-    """The forms no runner performs ``case`` in, by the difference that records why."""
+    """The forms ``case`` cannot be performed in, by the difference that records why."""
     if boundary_runner.allocates_ahead(case):
         performed, difference = (), _ALLOCATION_DIFFERENCE
     elif edit_runner.runs(case):

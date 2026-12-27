@@ -23,7 +23,6 @@ from parallax.conformance._lifecycle_observation import (
     execution_lifecycle_observation,
 )
 from parallax.conformance._mechanism import envelope
-from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance._mechanism.given_state import apply_given_apply
 from parallax.conformance.animal_owner import Person as AnimalOwnerPerson
 from parallax.conformance.api_suite import MIXED_FORM_STORIES, WIRE_READS
@@ -37,6 +36,7 @@ from parallax.conformance.graph_stories import (
     GRAPH_STORIES,
     GRAPH_STORIES_BY_ID,
     GraphStory,
+    a_finite_transaction_time_pinned_view_is_read_only,
     history_of_a_concrete_temporal_node_distinguishes_milestones,
 )
 from parallax.conformance.rate_sheet_document_models import SheetDeposit as DocumentSheetDeposit
@@ -65,6 +65,7 @@ from parallax.core._execution._options import (
     OMITTED,
     Omitted,
 )
+from parallax.core.internal.base import UsageError
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_error import DatabaseError
 from parallax.core.internal.db_port import IsolationLevel
@@ -93,15 +94,24 @@ from tests._support.corpus import (
     CollectionKinds,
     case_document,
     case_fixtures,
-    compare_binds,
     compare_graph,
     compare_rows,
     instance_document,
     instance_row,
 )
+from tests._support.errors import raises_code
 from tests._support.root_ownership import own_root
-from tests._support.sweep_goldens import entry_binds
-from tests.api._scenario_trace import TracedDatabase, grade_scenario
+from tests.api._scenario_trace import (
+    TracedDatabase,
+    TracedUnit,
+    grade_edited_copy,
+    grade_executions,
+    grade_find,
+    grade_scenario,
+    grade_stored_inserts,
+    grade_write_binds,
+    wire_rows,
+)
 
 
 def _scenario_steps(case_id: str) -> list[dict[str, Any]]:
@@ -296,6 +306,23 @@ def test_diamond_identity_shares_one_child_node(story: GraphStory, profile_run: 
     assert db.database_calls == [3]
 
 
+@exercises("m-snapshot-read-009")
+def test_closed_world_unloaded_access_raises_without_sql(
+    story: GraphStory, profile_run: Any
+) -> None:
+    meta = _reset_for(story.case_id, profile_run)
+    db = TracedDatabase(profile_run.port, meta)
+    snapshot = story.run(db)
+    order = snapshot.result()
+    assert is_view_loaded(order, Order.statuses) is False
+    with pytest.raises(UnloadedRelationshipError, match="statuses"):
+        order.statuses  # noqa: B018 - the access itself is the assertion
+    # The access issues no SQL of its own: the materializing find is the only
+    # Database Call on record.
+    grade_scenario(story.case_id, db)
+    grade_executions(corpus_case(story.case_id), db.observation)
+
+
 @exercises("m-snapshot-read-004")
 def test_empty_root_materializes_no_children(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
@@ -447,6 +474,24 @@ def test_mutation_has_no_writeback(story: GraphStory, profile_run: Any) -> None:
     grade_scenario(story.case_id, db)
 
 
+@exercises("m-snapshot-read-015")
+def test_an_edited_copy_keeps_its_source_nodes_views(story: GraphStory, profile_run: Any) -> None:
+    meta = _reset_for(story.case_id, profile_run)
+    db = TracedDatabase(profile_run.port, meta)
+    snapshot, edited = story.run(db)
+    order = snapshot.result()
+    assert (edited.name, order.name) == ("Mutant", "Ada")
+    _, mutate, _ = _scenario_steps(story.case_id)
+    grade_edited_copy(order, edited, mutate["set"])
+    # The copy is closed-world exactly as the node is, and answers the absence
+    # the same way rather than failing on a member the rebuild dropped.
+    assert is_view_loaded(edited, Order.statuses) is False
+    with pytest.raises(UnloadedRelationshipError, match="statuses"):
+        edited.statuses  # noqa: B018 - the access itself is the assertion
+    grade_scenario(story.case_id, db)
+    grade_executions(corpus_case(story.case_id), db.observation)
+
+
 @exercises("m-snapshot-read-016")
 def test_an_edit_keeps_a_loaded_relationship_view(story: GraphStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
@@ -471,32 +516,7 @@ def test_a_write_keeps_a_loaded_to_one_view(story: GraphStory, profile_run: Any)
     # write is observable.
     reread = db.find(Order.where(Order.id == 1)).result()
     assert (kept_order.name, reread.name) == ("Ada", "Rewritten")
-    _assert_story_write_binds(story.case_id, db)
-
-
-def _assert_story_write_binds(case_id: str, db: TracedDatabase) -> None:
-    """The story's writes reached the database with the binds the case's own
-    writes declare, statement for statement: each write step's statements and
-    each find's ``flush``.
-
-    The corpus owns the SQL text and the wire executors grade it; what a story
-    owes is that its public spelling writes the case's values in the case's
-    order. A read-back cannot always see that: a member the case never assigns,
-    a different inserted value, or a close at another instant can leave every
-    row a story re-reads unchanged.
-    """
-    expected = [
-        entry_binds(statement)
-        for step in _scenario_steps(case_id)
-        for statement in cast(
-            "list[dict[str, Any]]",
-            step.get("flush", []) + (step.get("statements", []) if "write" in step else []),
-        )
-    ]
-    observed = [statement.binds for statement in db.observation.writes]
-    assert len(observed) == len(expected), (case_id, observed)
-    for emitted, golden in zip(observed, expected, strict=True):
-        compare_binds(emitted, golden)
+    grade_write_binds(story.case_id, db.observation)
 
 
 def _committed_item_ids(db: ScopedDatabase, order_id: int) -> list[int]:
@@ -528,7 +548,29 @@ def test_a_write_keeps_a_loaded_empty_relationship_view(
     # The write is load-bearing: order 3 really owns item 31 now, so the empty
     # tuple above is a value only the surviving view can answer.
     assert _committed_item_ids(db, 3) == [31]
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
+
+
+@exercises("m-snapshot-read-019")
+def test_a_write_keeps_an_unloaded_relationship_absent(story: GraphStory, profile_run: Any) -> None:
+    meta = _reset_for(story.case_id, profile_run)
+    db = TracedDatabase(profile_run.port, meta)
+    snapshot = story.run(db)
+    order = snapshot.result()
+    # Unloaded, not empty — the same fixture row, relationship and write as
+    # m-snapshot-read-018, differing only in the include the read declared. This
+    # language surfaces the absence by raising, so an assertion that `items` is
+    # `()` here would fail, which is what keeps the two apart.
+    assert is_view_loaded(order, Order.items) is False
+    with pytest.raises(UnloadedRelationshipError, match="items"):
+        order.items  # noqa: B018 - the access itself is the assertion
+    grade_scenario(story.case_id, db)
+    grade_executions(corpus_case(story.case_id), db.observation)
+    # No corpus executor runs this case, so the write it composes across is
+    # proven here or nowhere: order 3 really owns item 31, and the relationship
+    # stayed absent across a write that genuinely landed on it.
+    grade_stored_inserts(corpus_case(story.case_id), db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 def _access_expect_graph(case_id: str) -> dict[str, Any]:
@@ -576,7 +618,7 @@ def test_a_delete_keeps_a_loaded_relationship_view(story: GraphStory, profile_ru
     # `id desc`, and the destroyed row is still in its declared position.
     assert [item.id for item in kept_items] == [12, 11]
     grade_scenario(story.case_id, db)
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 @exercises("m-snapshot-read-025")
@@ -591,7 +633,7 @@ def test_a_rectangle_split_keeps_a_loaded_relationship_view(
     _snapshot, loaded_coverages, kept_coverages, _reread = story.run(db)
     _assert_surviving_view(story.case_id, "Coverage", kept_coverages, loaded_coverages)
     grade_scenario(story.case_id, db)
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 @exercises("m-snapshot-read-021")
@@ -605,7 +647,7 @@ def test_a_termination_keeps_a_loaded_relationship_view(
     _snapshot, loaded_lines, kept_lines, _reread = story.run(db)
     _assert_surviving_view(story.case_id, "InvoiceLine", kept_lines, loaded_lines)
     grade_scenario(story.case_id, db)
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 @exercises("m-snapshot-read-022")
@@ -640,7 +682,7 @@ def test_a_write_keeps_a_loaded_value_object_document(story: GraphStory, profile
         ("work", "555-9999"),
     ]
     grade_scenario(story.case_id, db)
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 @exercises("m-snapshot-read-024")
@@ -652,7 +694,7 @@ def test_a_write_keeps_a_view_over_freshly_inserted_rows(
     _snapshot, loaded_items, kept_items, _reread = story.run(db)
     _assert_surviving_view(story.case_id, "OrderItem", kept_items, loaded_items)
     grade_scenario(story.case_id, db)
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
 
 
 @exercises("m-snapshot-read-026")
@@ -704,7 +746,28 @@ def test_a_grouped_read_observes_its_own_relationship_writes(
     # The group really committed: a fresh read outside it observes what the
     # dependent find observed inside it.
     assert _committed_item_ids(db, 1) == [13, 12, 11]
-    _assert_story_write_binds(story.case_id, db)
+    grade_write_binds(story.case_id, db.observation)
+
+
+@exercises("m-temporal-write-092")
+def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) -> None:
+    meta = _reset_for("m-temporal-write-092", profile_run)
+    db = TracedDatabase(profile_run.port, meta)
+    case = corpus_case("m-temporal-write-092")
+    document = case_document(case)
+    pinned_find, mutate = document["when"]["scenario"]
+    with raises_code(UsageError, mutate["expectError"]):
+        a_finite_transaction_time_pinned_view_is_read_only(db)
+    (unit,) = db.entries
+    assert isinstance(unit, TracedUnit)
+    grade_executions(case, db.observation)
+    find, amend = unit.calls
+    grade_find(case, 0, find)
+    assert (amend.verb, getattr(amend.error, "code", None)) == ("amend", mutate["expectError"])
+    (amended,) = amend.arguments
+    grade_edited_copy(find.snapshot.result(), cast("Entity", amended), mutate["set"])
+    assert [find.cost, amend.cost] == [pinned_find["databaseCalls"], mutate["databaseCalls"]]
+    _assert_database_calls(case, db)
 
 
 def test_history_of_a_concrete_temporal_node_distinguishes_milestones(profile_run: Any) -> None:
@@ -1132,13 +1195,6 @@ def _assert_projected_graph(case_id: str, snapshot: Snapshot[Any]) -> None:
     )
 
 
-def _projected_rows(case_id: str, snapshot: Snapshot[Any]) -> list[dict[str, object]]:
-    model, query = _read_case_query(case_id)
-    return [
-        dict(row) for row in flat_rows(model, query, _projected_roots(snapshot), value_objects=True)
-    ]
-
-
 def _assert_vo_owner_graph(case_id: str, snapshot: Any, entity_name: str, pk_member: str) -> None:
     del entity_name, pk_member
     _assert_projected_graph(case_id, snapshot)
@@ -1234,12 +1290,13 @@ def test_tpcs_narrow_to_abstract_subtype_materializes_typed_per_variant_instance
 def _assert_customer_predicate_rows(case_id: str, snapshot: Any) -> None:
     """Compare the corpus's id/name projection with the materialized instances; a
     classified position states its key alone."""
-    expected = cast("list[dict[str, Any]]", case_document(corpus_case(case_id))["then"]["rows"])
+    case = corpus_case(case_id)
+    document = case_document(case)
     observed = [
         {field: value for field, value in row.items() if field in ("id", "name")}
-        for row in _projected_rows(case_id, snapshot)
+        for row in wire_rows(case, document["when"], snapshot.wire())
     ]
-    compare_rows(observed, expected)
+    compare_rows(observed, cast("list[dict[str, Any]]", document["then"]["rows"]))
 
 
 # The seven Customer nested-predicate stories share ONE execution shape
@@ -1360,7 +1417,7 @@ def _run_read_story(story: ReadStory, form: Form, profile_run: Any) -> None:
     else:
         snapshot = find(db)
     if form == "wire":
-        observed_rows = _wire_rows(case, snapshot)
+        observed_rows = wire_rows(case, document["when"], snapshot)
     else:
         expects_type = any("_type" in row for row in expected_rows)
         observed_rows = [
@@ -1372,13 +1429,6 @@ def _run_read_story(story: ReadStory, form: Form, profile_run: Any) -> None:
         ]
     compare_rows(observed_rows, expected_rows)
     _assert_database_calls(case, db)
-
-
-def _wire_rows(case: case_format.Case, snapshot: Snapshot[WireEntity]) -> list[dict[str, Any]]:
-    model = engine.load_case_metamodel(case)
-    query = scenario_lane.step_query(case_document(case)["when"], model)
-    published = snapshot.checked().results()
-    return [dict(row) for row in flat_rows(model, query, published, value_objects=True)]
 
 
 @pytest.mark.parametrize(
@@ -1431,7 +1481,7 @@ def test_a_wire_read_reports_its_execution_lifecycle(case_id: str, profile_run: 
 
     snapshot = db.wire.find(document["when"]["objectQuery"])
 
-    compare_rows(_wire_rows(case, snapshot), then["rows"])
+    compare_rows(wire_rows(case, document["when"], snapshot), then["rows"])
     assert observation.database_calls == case_format.database_calls(
         case, profile_run.port.dialect.name
     )

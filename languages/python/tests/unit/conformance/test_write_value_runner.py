@@ -326,3 +326,15 @@ def test_an_attempt_arranges_no_wire_value_of_another_source() -> None:
         _db(port).transact(
             lambda tx: write_value_runner.value_of("anotherSource", tx, foreign, "wire")
         )
+
+
+@pytest.mark.parametrize(("arranged", "form"), [("typed", "wire"), ("wire", "typed")])
+def test_a_value_of_the_other_form_is_refused_before_its_verb(arranged: Form, form: Form) -> None:
+    (step,) = steps = write_value_runner.write_value_steps(corpus_case("m-unit-work-055"))
+    port = ScriptedAdapter(Read(rows=[_TARGET_ROW]), Transact())
+    db = _db(port)
+    foreign = ForeignLifecycleSource(_ACCOUNT, port)
+    outside = write_value_runner.arrange_outside_the_attempt(db, steps, arranged)
+
+    with pytest.raises(ValueError, match=f"a {form} step was handed a"):
+        db.transact(lambda tx: write_value_runner.grade_step(tx, step, foreign, outside[0], form))

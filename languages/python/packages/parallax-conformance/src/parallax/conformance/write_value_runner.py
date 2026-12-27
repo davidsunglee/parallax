@@ -49,9 +49,9 @@ _ENTITY: Final[str] = "parallax.compatibility.Account"
 @dataclass(frozen=True, slots=True)
 class WriteValueStep:
     """One keyed write action step: the verb, its value's stated provenance, the
-    read outside the writing attempt that published it — ``None`` where the
-    writing attempt read it — and the refusal the case declares — ``None`` where
-    the case declares the value accepted."""
+    read outside the writing attempt that published it — ``None`` where the case
+    states none — and the refusal the case declares — ``None`` where the case
+    declares the value accepted."""
 
     action: str
     provenance: str
@@ -91,7 +91,8 @@ def runs(case: case_format.Case) -> bool:
 
 def forms(case: case_format.Case) -> tuple[Form, ...]:
     """The forms this runner performs ``case`` whole in: Typed always, and Wire
-    unless a step is handed a value of ``anotherSource``, which no Wire value is."""
+    unless a step is handed a value of ``anotherSource``, which the write verbs
+    recognize no Wire value as."""
     steps = write_value_steps(case)
     return ("typed",) if any(step.provenance == "anotherSource" for step in steps) else FORMS
 
@@ -137,14 +138,13 @@ def arrange_outside_the_attempt(
     node an abandoned insertion answered, the one node no managed read published.
     """
 
-    def read(reader: ScopedDatabase | ReadOnlyTxnContext | TxnContext) -> Entity | WireEntity:
-        query = Account.where(Account.id == TARGET_ID)
-        return (reader.find(query) if form == "typed" else reader.wire.find(query)).result()
+    def read(tx: ReadOnlyTxnContext | TxnContext) -> Entity | WireEntity:
+        return _target_row(tx, form)
 
     arranged: OutsideValues = {}
     for index, step in enumerate(steps):
         if step.source_read == "standalone":
-            arranged[index] = read(db)
+            arranged[index] = _target_row(db, form)
         elif step.source_read == "readOnlyTransaction":
             arranged[index] = db.read_only(read)
         elif step.source_read == "earlierAttempt":
@@ -154,6 +154,13 @@ def arrange_outside_the_attempt(
         elif form == "wire" and step.provenance == "unmanaged":
             arranged[index] = _abandoned_insertion(db)
     return arranged
+
+
+def _target_row(
+    reader: ScopedDatabase | ReadOnlyTxnContext | TxnContext, form: Form
+) -> Entity | WireEntity:
+    query = Account.where(Account.id == TARGET_ID)
+    return (reader.find(query) if form == "typed" else reader.wire.find(query)).result()
 
 
 class _Abandoned(Exception):
@@ -188,14 +195,14 @@ def value_of(
     ``tx`` itself, the very source the verb under test writes through, in ``form``.
     ``anotherSource`` is read through ``foreign``, a second framework-managed source
     with its own materialization and its own lifecycle state
-    (:mod:`~parallax.conformance.foreign_lifecycle_source`), because the Snapshot
-    runtime is one source and no read of it produces a foreign value (ADR 0010).
+    (:mod:`~parallax.conformance.foreign_lifecycle_source`), because the write verbs
+    recognize every value the Snapshot runtime published as their own source's
+    (ADR 0010).
 
     Nothing here decides what any of it means: the production validator does.
     """
     if provenance == "thisSource":
-        query = Account.where(Account.id == TARGET_ID)
-        return (tx.find(query) if form == "typed" else tx.wire.find(query)).result()
+        return _target_row(tx, form)
     if form == "wire":
         raise ValueError(f"no attempt arranges a Wire value of provenance {provenance!r}")
     if provenance == "unmanaged":
@@ -216,9 +223,10 @@ def grade_step(
     """Drive ``step``'s verb over a value of its stated provenance and grade what
     the verb answered.
 
-    ``outside`` is the value arranged for the step before this attempt opened, which
-    a step stating ``sourceRead`` always has. Any other value is arranged here in
-    ``form``. The verb is the one that takes the form of its value.
+    ``outside`` is the value :func:`arrange_outside_the_attempt` arranged for the step,
+    which one stating ``sourceRead`` and an ``unmanaged`` Wire one always have. Any
+    other value is arranged here. A value of another form than ``form`` is refused,
+    since the verb is the one that takes the value's own.
 
     Returns the raised refusal's code when the step declared it, and ``None`` for
     an accepted value. A mismatch in either direction — an undeclared refusal, or
@@ -228,6 +236,8 @@ def grade_step(
     if step.source_read is not None and outside is None:
         raise ValueError(f"a {step.source_read!r} step needs its outside read arranged")
     value = value_of(step.provenance, tx, foreign, form) if outside is None else outside
+    if isinstance(value, Entity) is not (form == "typed"):
+        raise ValueError(f"a {form} step was handed a {type(value).__name__}")
     return _graded(step, lambda: _apply(tx, step.action, value))
 
 
