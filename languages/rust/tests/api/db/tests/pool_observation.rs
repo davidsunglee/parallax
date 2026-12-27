@@ -11,7 +11,6 @@ use parallax::{
     PoolObservation, PoolSample, RootExecution, TxnContext, TypedModel,
 };
 use parallax_postgres::PostgresAdapter;
-use tokio::sync::Notify;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -187,22 +186,12 @@ async fn a_transaction_in_flight_keeps_the_pools_of_a_root_nothing_else_holds() 
     let scope = request.await.unwrap().using_database_login();
     taken(&log);
 
-    let (began, resume) = (Notify::new(), Notify::new());
-    let transaction = async {
-        let scope = scope;
-        let insert = async |tx: &TxnContext| {
-            began.notify_one();
-            resume.notified().await;
-            tx.insert(Wallet { id: 3, ..ada() }).await
-        };
-        scope.transact(insert).await
-    };
-    let meanwhile = async {
-        began.notified().await;
+    let insert = async |tx: &TxnContext| {
         assert_eq!(taken(&log), [""; 0]);
-        resume.notify_one();
+        tx.insert(Wallet { id: 3, ..ada() }).await
     };
-    tokio::join!(transaction, meanwhile).0.unwrap();
+    scope.transact(insert).await.unwrap();
+    drop(scope);
     let dropped = taken(&log);
     assert_eq!(dropped[..3], DROPPED);
     assert_eq!(dropped[3..], ["first dropped writer reservation: detached"]);
