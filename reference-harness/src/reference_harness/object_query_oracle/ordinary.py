@@ -58,18 +58,17 @@ def assert_case_read(case: Case, reader: ReadExecutor) -> None:
 
 def _eager_rows(case: Case, reader: ReadExecutor) -> list[materialize.PublishedRow]:
     dialect = reader.dialect
-    statements = case.golden_statements(dialect)
+    statements = case.golden_pairs(dialect)
     if len(statements) != 1:
         raise CaseFailure(
             f"{case.path.name}: eager read without Includes requires exactly one statement "
             f"for {dialect}, found {len(statements)}."
         )
+    ((sql, binds),) = statements
     if "rows" in case.then:
         _assert_tph_document_partition_shape(case, dialect)
-        _assert_temporal_only_union_binds(case, dialect, statements[0])
-    return materialize.materialize_read(
-        case, execute.query_rows(reader, statements[0], case.statement_binds(0, dialect))
-    )
+        _assert_temporal_only_union_binds(case, sql, binds, dialect)
+    return materialize.materialize_read(case, execute.query_rows(reader, sql, binds))
 
 
 def _assert_no_concrete_read(case: Case) -> None:
@@ -231,21 +230,15 @@ def _assert_deep_fetch(case: Case, reader: ReadExecutor) -> None:
     """
     dialect = reader.dialect
     query = case.object_query
-    statements = case.golden_statements(dialect)
+    (root_sql, root_binds), *levels = case.golden_pairs(dialect)
     steps = includes.fetch_steps(case.model, query)
 
     # Level 0: the root query. An abstract-target root resolves each row's own
     # concrete subtype into `_type` exactly as a flat abstract read does —
     # both because the graph's root nodes carry it and because a path-root guard
     # selects the participating roots by it.
-    root_rows = materialize.materialize_read(
-        case, execute.query_rows(reader, statements[0], case.statement_binds(0, dialect))
-    )
+    root_rows = materialize.materialize_read(case, execute.query_rows(reader, root_sql, root_binds))
 
-    levels = [
-        (statements[index], case.statement_binds(index, dialect))
-        for index in range(1, len(statements))
-    ]
     executed = includes.execute_fetch_levels(
         case, reader, "then.statements", query, steps, root_rows, levels
     )
@@ -488,7 +481,9 @@ def _is_temporal_only_read(query: Any) -> bool:
     )
 
 
-def _assert_temporal_only_union_binds(case: Case, dialect: str, statement: str) -> None:
+def _assert_temporal_only_union_binds(
+    case: Case, statement: str, actual: list[Any], dialect: str
+) -> None:
     if not _is_temporal_only_read(case.object_query):
         return
     position = query_position(case.object_query, case.model.entity_defs)
@@ -514,7 +509,6 @@ def _assert_temporal_only_union_binds(case: Case, dialect: str, statement: str) 
     expected: list[Any] = []
     for entity in branch_entities:
         expected.extend(execute.expected_temporal_suffix(case, entity, selections))
-    actual = case.statement_binds(0, dialect)
     if len(actual) != len(expected) or not all(
         execute.bind_value_equal(
             want,

@@ -150,7 +150,7 @@ def _temporal_write_input_cases():
         case
         for case in discover_cases(COMPATIBILITY_ROOT)
         if case.is_write_sequence
-        and "postgres" in case.golden_dialects
+        and "postgres" in case.golden_sql
         and any(
             step.get("rows") and case.model.entity(step["entity"]).is_temporal
             for step in case.write_sequence
@@ -424,7 +424,7 @@ def test_plain_two_way_split_and_plain_terminate_statement_shapes() -> None:
     assert update_step["statements"] == 2
     assert len(split.golden_statements("postgres")) == 3
     chained = split.golden_statements("postgres")[2]
-    assert len(insert_value_rows(split, chained, split.statement_binds(2, "postgres"))) == 2
+    assert len(insert_value_rows(split, chained, split.golden_pairs("postgres")[2][1])) == 2
     assert_write_judged(split, "postgres")
 
     # The plain terminate is inactivate + head (old) only — no tail: the `terminate`
@@ -477,7 +477,7 @@ def test_gated_rectangle_split_close_reconstructs_the_observed_rectangle() -> No
     split = next(s for s in case.write_sequence if s["mutation"] == "amendUntil")
     # The golden close is the second statement (after the opening insert): its binds are
     # [at, pk, observedThruZ, infinity, observedTxStart].
-    close_binds = case.statement_binds(1)
+    close_binds = case.golden_pairs("postgres")[1][1]
     assert len(close_binds) == 5
     assert str(close_binds[2]) == "infinity"  # the observed rectangle's own Valid-Time end
     assert str(close_binds[2]) not in (str(split["validFrom"]), str(split["until"]))
@@ -640,7 +640,7 @@ def test_rectangle_split_has_inactivate_plus_one_three_row_insert() -> None:
     assert len(update_until.golden_statements("postgres")) == 3
     chained = update_until.golden_statements("postgres")[2]
     assert (
-        len(insert_value_rows(update_until, chained, update_until.statement_binds(2, "postgres")))
+        len(insert_value_rows(update_until, chained, update_until.golden_pairs("postgres")[2][1]))
         == 3
     )
 
@@ -654,7 +654,7 @@ def test_a_split_rendering_its_chained_rows_as_separate_inserts_is_refused() -> 
     )
     statements = case.then["statements"]
     grouped = statements[2]
-    rows = insert_value_rows(case, grouped["sql"]["postgres"], case.statement_binds(2, "postgres"))
+    rows = insert_value_rows(case, grouped["sql"]["postgres"], case.golden_pairs("postgres")[2][1])
     head = grouped["sql"]["postgres"].split(" select * from unnest(")[0]
     single = {
         "postgres": f"{head} values ({', '.join(['?'] * len(rows[0]))})",
@@ -779,7 +779,7 @@ def test_tph_txtime_terminate_close_is_tag_guarded() -> None:
     case = _inheritance_case("m-inheritance-090")
     close = case.golden_statements("postgres")[1]
     assert close == "update px.reading set out_z = ? where id = ? and kind = ? and out_z = ?"
-    assert case.statement_binds(1)[1:3] == [1, "meter"]  # pk then the derived tagValue
+    assert case.golden_pairs("postgres")[1][1][1:3] == [1, "meter"]  # pk then the derived tagValue
     assert_write_judged(case, "postgres")
 
 
@@ -792,7 +792,7 @@ def test_tph_bitemporal_inactivation_is_tag_guarded() -> None:
     assert inactivate == (
         "update px.instrument set out_z = ? where id = ? and kind = ? and thru_z = ? and out_z = ?"
     )
-    assert case.statement_binds(1)[1:3] == [1, "bond"]
+    assert case.golden_pairs("postgres")[1][1][1:3] == [1, "bond"]
     assert_write_judged(case, "postgres")
 
 
@@ -817,7 +817,7 @@ def test_tph_bitemporal_milestones_write_the_layout_slot_sequence() -> None:
     # Every chained INSERT opens at the transaction instant with an open upper bound.
     in_z, out_z = order.index("in_z"), order.index("out_z")
     for index in (0, 2):
-        binds = case.statement_binds(index)
+        binds = case.golden_pairs("postgres")[index][1]
         assert binds[in_z] == case.write_sequence[0 if index == 0 else 1]["at"]
         assert binds[out_z] == "infinity"
 

@@ -88,10 +88,9 @@ class _Step:
         call presented them."""
         return self.statements.sql(dialect)
 
-    @property
-    def flush_golden(self) -> _Golden:
+    def flush_pairs(self, dialect: str) -> list[tuple[str, list[Any]]]:
         """The golden of the Flush this step's call presented, where it presented one."""
-        return self.statements
+        return self.statements.pairs(dialect)
 
 
 type SubmissionKind = Literal["keyed", "target", "predicate"]
@@ -180,12 +179,12 @@ class _GroupedWrite(_Step):
     affected_rows: int | None
     runs_flush: bool
 
-    @property
-    def flush_golden(self) -> _Golden:
+    def flush_pairs(self, dialect: str) -> list[tuple[str, list[Any]]]:
         """The golden of the Flush this step presents: a predicate write's
         statements before its own, or a keyed write step's whole list, which is
         its group's commit Flush when it is the group's last step."""
-        return _Golden(self.statements.entries[:-1] if self.runs_flush else self.statements.entries)
+        pairs = self.statements.pairs(dialect)
+        return pairs[:-1] if self.runs_flush else pairs
 
 
 @dataclass(frozen=True)
@@ -222,10 +221,9 @@ class _RowPublishingStep(_Step):
 
     flush: _Golden
 
-    @property
-    def flush_golden(self) -> _Golden:
+    def flush_pairs(self, dialect: str) -> list[tuple[str, list[Any]]]:
         """The golden of the Flush this step's call presented, where it presented one."""
-        return self.flush
+        return self.flush.pairs(dialect)
 
     def presented(self, dialect: str) -> list[str]:
         return [*self.flush.sql(dialect), *self.statements.sql(dialect)]

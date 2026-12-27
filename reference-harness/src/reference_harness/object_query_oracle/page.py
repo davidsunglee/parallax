@@ -62,10 +62,7 @@ def deliver_page(
     dialect = reader.dialect
     query = case.object_query
     limit = object_query_limit(query)
-    entries = [
-        (sql, case.statement_binds(index, dialect))
-        for index, sql in enumerate(case.golden_statements(dialect))
-    ]
+    entries = case.golden_pairs(dialect)
     if window.spends(limit):
         if entries:
             raise CaseFailure(

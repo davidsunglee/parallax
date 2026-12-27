@@ -976,7 +976,7 @@ def test_a_filtered_value_object_read_still_materializes_in_one_database_call(
 
     assert_case_read(case, reads)
 
-    assert reads.calls[0][1] == tuple(case.statement_binds(0, dialect))
+    assert reads.calls[0][1] == tuple(case.golden_pairs(dialect)[0][1])
 
 
 def test_a_stored_document_the_case_did_not_author_is_refused(corpus_case: CaseLoader) -> None:

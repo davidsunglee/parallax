@@ -194,6 +194,16 @@ def test_runner_refuses_affected_rows_that_miscount_the_statements() -> None:
         _assert_schema(_case(_success(rounds)))
 
 
+def test_affected_rows_count_the_statements_of_each_dialect_apart() -> None:
+    rounds = _blocking_rounds()
+    step = rounds[0]["A"]
+    step["statements"].append(_entry({"mariadb": _UPDATE["postgres"]}, [1, 1]))
+    _assert_schema(_case(_success(rounds)))
+    step["statements"].append(_entry({"mariadb": _UPDATE["postgres"]}, [1, 1]))
+    with pytest.raises(CaseFailure, match=r"/concurrency/rounds/0/A: affectedRows states 1"):
+        _assert_schema(_case(_success(rounds)))
+
+
 # --- the runner over fake sessions ------------------------------------------
 
 

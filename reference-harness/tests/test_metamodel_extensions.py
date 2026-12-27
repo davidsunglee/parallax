@@ -619,7 +619,7 @@ def test_table_per_hierarchy_write_derives_the_tag_column() -> None:
     # ① ↔ ② cross-check accepts the derived column.
     (insert,) = tph_insert.golden_statements("postgres")
     assert "kind" in insert
-    assert tph_insert.statement_binds(0)[1] == "card"
+    assert tph_insert.golden_pairs("postgres")[0][1][1] == "card"
     assert_write_judged(tph_insert, "postgres")
 
 

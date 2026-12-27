@@ -77,10 +77,9 @@ class _Sequence(NamedTuple):
 
 
 def _sequence(case: Case, dialect: str) -> _Sequence:
-    golden = case.golden_statements(dialect)
-    if len(golden) != len(case.golden_entries()):
+    statements = case.golden_pairs(dialect)
+    if len(statements) != len(case.golden_entries()):
         raise CaseFailure(f"{case.path.name}: incomplete write sequence for {dialect}")
-    statements = [(sql, case.statement_binds(index, dialect)) for index, sql in enumerate(golden)]
     reservations = case.reservations
     _assert_write_step_count(case, dialect, len(statements), len(reservations))
 

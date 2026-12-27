@@ -46,7 +46,7 @@ from .providers import DIALECT_CATALOG
 from .references import split_reference
 from .retry_policy_validate import retry_policy_problems
 from .schemas import CoreSchemaValidator, build_registry, load_schemas
-from .statements import dialect_problems
+from .statements import dialect_problems, statement_counts
 from .temporal_selection_validate import validate_temporal_selections
 from .temporality import derive_temporal_structure, temporal_axes
 from .value_object_resolve import PATH_TARGET_KIND_MISMATCH, RejectionError
@@ -369,9 +369,8 @@ def _validate_scenario_reference_sql(
     reference_sql = step["referenceSql"]
     reference_schema = case_schema["$defs"]["referenceSql"]
     _validate(reference_sql, reference_schema, f"{label} referenceSql", errors)
-    statements = step.get("statements")
-    entries = statements if isinstance(statements, list) else []
-    if not entries or (len(entries) != 1 and "stream" not in step):
+    counts = statement_counts(step.get("statements"))
+    if not counts or (max(counts.values()) != 1 and "stream" not in step):
         errors.append(
             f"{label}: referenceSql needs the golden read it is the naive spelling of — "
             f"exactly one statement for an ordinary find, and a streamed step's own pages "

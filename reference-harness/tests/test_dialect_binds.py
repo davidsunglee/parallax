@@ -7,8 +7,9 @@ database:
 
 * the compatibility-case schema accepts the map form for both ``binds`` and
   ``referenceSql`` (and rejects a non-array / unknown-dialect binds map);
-* ``Case.statement_binds`` resolves the right list per dialect (and errors when a
-  map is asked for without a dialect);
+* ``Case.golden_pairs`` resolves the right binds per dialect;
+* a step authoring an entry per dialect runs each statement with its own entry's
+  binds;
 * ``Case.reference_sql_for`` picks the right oracle per dialect, and fails LOUDLY
   (never a silent ``None``) for a dialect a map does not carry;
 * every statement pairs binds and references with its declared dialects, and
@@ -38,13 +39,23 @@ from psycopg.types.json import Jsonb
 from reference_harness._case_execution import CaseExecution
 from reference_harness._declared_contributor import TEMPORAL_INFINITY
 from reference_harness._sql_placeholders import array_bind_indices
-from reference_harness.case import Case, Model, discover_cases, load_model
-from reference_harness.case_assertions import CaseFailure
+from reference_harness.case import Case, Model, discover_cases, load_case, load_model
+from reference_harness.case_assertions import CaseFailure, Grading
 from reference_harness.case_runner import run_case
 from reference_harness.providers.postgres import _statement_binds as postgres_statement_binds
 from reference_harness.schemas import build_registry, load_schemas
 from reference_harness.sql_lint import lint_tree
 from reference_harness.statements import dialect_problems
+from scripted_provider import (
+    Affected,
+    Call,
+    DatabaseRefused,
+    Executed,
+    Queried,
+    RefusingProvider,
+    Rows,
+    ScriptedProvider,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPATIBILITY_ROOT = _REPO_ROOT / "core" / "compatibility"
@@ -137,37 +148,162 @@ def test_schema_rejects_binds_map_with_unknown_dialect() -> None:
 # --- Case accessors ---------------------------------------------------------
 
 
-def test_statement_binds_flat_ignores_dialect() -> None:
-    case = _make_case([{"sql": {"postgres": "select 1"}, "binds": [1, 2]}])
-    assert case.statement_binds(0) == [1, 2]
-    assert case.statement_binds(0, "postgres") == [1, 2]
-    assert case.statement_binds(0, "mariadb") == [1, 2]
-
-
-def test_statement_binds_map_resolves_per_dialect() -> None:
+def test_golden_pairs_resolve_flat_and_keyed_binds_for_each_dialect() -> None:
+    sql = {"postgres": "select 1", "mariadb": "select 2"}
     case = _make_case(
         [
-            {
-                "sql": {"postgres": "select 1", "mariadb": "select 1"},
-                "binds": {"postgres": ["Oslo"], "mariadb": ["$.city", "Oslo"]},
-            }
+            {"sql": sql, "binds": [1, 2]},
+            {"sql": sql, "binds": {"postgres": ["Oslo"], "mariadb": ["$.city", "Oslo"]}},
+            {"sql": sql},
         ]
     )
-    assert case.statement_binds(0, "postgres") == ["Oslo"]
-    assert case.statement_binds(0, "mariadb") == ["$.city", "Oslo"]
+    assert case.golden_pairs("postgres") == [
+        ("select 1", [1, 2]),
+        ("select 1", ["Oslo"]),
+        ("select 1", []),
+    ]
+    assert case.golden_pairs("mariadb") == [
+        ("select 2", [1, 2]),
+        ("select 2", ["$.city", "Oslo"]),
+        ("select 2", []),
+    ]
 
 
-def test_statement_binds_map_without_dialect_errors() -> None:
-    case = _make_case(
-        [
-            {
-                "sql": {"postgres": "select 1", "mariadb": "select 1"},
-                "binds": {"postgres": [1], "mariadb": [2]},
-            }
-        ]
-    )
-    with pytest.raises(KeyError):
-        case.statement_binds(0)
+# --- a step authoring an entry per dialect ----------------------------------
+
+_DIALECTS = ("postgres", "mariadb")
+
+# Each order a step can author its two dialects in, run on each of them.
+_ORDERS = [
+    pytest.param(dialect, order, id=f"{dialect}-of-{'-then-'.join(order)}")
+    for dialect in _DIALECTS
+    for order in (_DIALECTS, _DIALECTS[::-1])
+]
+
+
+def _corpus_case(case_id: str) -> Case:
+    path = next((_COMPATIBILITY_ROOT / "cases").glob(f"{case_id}-*"))
+    return copy.deepcopy(load_case(_COMPATIBILITY_ROOT, path))
+
+
+def _split_case(case_id: str, step: int, order: tuple[str, ...]) -> Case:
+    """The corpus case with each statement of *step* authored as an entry per dialect."""
+    case = _corpus_case(case_id)
+    owner = case.scenario[step]
+    owner["statements"] = [
+        {
+            "sql": {dialect: entry["sql"][dialect]},
+            "binds": list(binds[dialect] if isinstance(binds, dict) else binds),
+        }
+        for entry in owner["statements"]
+        for binds in [entry["binds"]]
+        for dialect in order
+    ]
+    assert next(_case_validator().iter_errors(case.raw), None) is None
+    return case
+
+
+def _rebind(case: Case, step: int, dialect: str, binds: list[Any]) -> None:
+    """Author *binds* on the entry *step* gives *dialect*."""
+    (entry,) = (each for each in case.scenario[step]["statements"] if dialect in each["sql"])
+    entry["binds"] = binds
+
+
+def _presented(calls: list[Call]) -> list[tuple[Any, ...]]:
+    return [call.binds for call in calls if isinstance(call, (Queried, Executed)) and call.binds]
+
+
+_NOETHER = {"id": 4, "owner": "Noether", "balance": "5.00", "version": 1}
+_ACCOUNTS = (
+    {"id": 1, "owner": "Ada", "balance": "100.00", "version": 1},
+    {"id": 2, "owner": "Linus", "balance": "250.00", "version": 1},
+    {"id": 3, "owner": "Grace", "balance": "10.00", "version": 1},
+)
+
+
+@pytest.mark.parametrize(("dialect", "order"), _ORDERS)
+def test_a_paged_step_binds_each_dialects_own_entry(dialect: str, order: tuple[str, ...]) -> None:
+    (other,) = set(_DIALECTS) - {dialect}
+    case = _split_case("m-unit-work-100", 1, order)
+    _rebind(case, 1, other, [2, 2])
+    script = [Affected(), Rows((_NOETHER,)), Rows((*_ACCOUNTS, _NOETHER))]
+    with ScriptedProvider(script, dialect) as provider:
+        assert run_case(case, provider) is Grading.EXECUTED
+    assert _presented(provider.chronology) == [(4, "Noether", Decimal("5.00"), 1), (2, 3)]
+
+    _rebind(case, 1, other, [2, 3])
+    _rebind(case, 1, dialect, [2, 2])
+    with pytest.raises(CaseFailure, match="binds"):
+        run_case(case, ScriptedProvider(script, dialect))
+
+
+@pytest.mark.parametrize(("dialect", "order"), _ORDERS)
+def test_a_streamed_step_binds_each_dialects_own_entries(
+    dialect: str, order: tuple[str, ...]
+) -> None:
+    case = _split_case("m-concurrency-060", 0, order)
+    captured = [{**row, "parallax_seek_0": row["id"]} for row in _ACCOUNTS]
+    script = [Rows(tuple(captured)), Rows((captured[2],)), Rows(_ACCOUNTS)]
+    with ScriptedProvider(script, dialect) as provider:
+        assert run_case(case, provider) is Grading.EXECUTED
+    continuing = {"postgres": (2, 2, 3, 3, 3), "mariadb": (2, 2, 3)}
+    assert _presented(provider.chronology) == [(3,), continuing[dialect]]
+
+
+_VESSELS = (
+    {
+        "id": 2,
+        "name": "Cleo",
+        "harbor_id": 11,
+        "cargo_tons": 300,
+        "seats": None,
+        "family_variant": "Barge",
+    },
+    {
+        "id": 5,
+        "name": "Dot",
+        "harbor_id": 11,
+        "cargo_tons": None,
+        "seats": 80,
+        "family_variant": "Ferry",
+    },
+)
+
+
+@pytest.mark.parametrize(("dialect", "order"), _ORDERS)
+def test_an_eager_step_binds_and_grades_each_dialects_own_entry(
+    dialect: str, order: tuple[str, ...]
+) -> None:
+    (other,) = set(_DIALECTS) - {dialect}
+    case = _split_case("m-inheritance-184", 0, order)
+    del case.then["tableState"]
+    _rebind(case, 0, other, [10, 10])
+    script = [Rows(_VESSELS), Affected(), Affected()]
+    with ScriptedProvider(script, dialect) as provider:
+        assert run_case(case, provider) is Grading.EXECUTED
+    assert _presented(provider.chronology) == [(11, 11), ("Clara", 2), ("Dora", 5)]
+
+    for entry in case.scenario[0]["statements"]:
+        for named, sql in entry["sql"].items():
+            entry["sql"][named] = sql.replace("'Ferry' family_variant", "'Barge' family_variant")
+    with pytest.raises(CaseFailure, match="family_variant"):
+        run_case(case, ScriptedProvider(script, dialect))
+
+
+@pytest.mark.parametrize("order", [_DIALECTS, _DIALECTS[::-1]], ids="-then-".join)
+def test_a_predicate_writes_flush_omits_its_own_statement_in_either_entry_order(
+    order: tuple[str, ...],
+) -> None:
+    case = _corpus_case("m-predicate-write-011")
+    case.scenario[1]["write"][0]["on"] = 0
+    *flushed, own = case.scenario[2]["statements"]
+    (sql,) = own["sql"].values()
+    case.scenario[2]["statements"] = [
+        *flushed,
+        *({"sql": {dialect: sql}, "binds": own["binds"]} for dialect in order),
+    ]
+    with pytest.raises(DatabaseRefused):
+        run_case(case, RefusingProvider("postgres"))
 
 
 class _RecordingExecutor:

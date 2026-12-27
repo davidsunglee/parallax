@@ -140,10 +140,8 @@ def golden_projection_columns(case: Case) -> set[str]:
     contributes no static column name, so it is skipped: canonical m-sql golden SQL
     always projects explicit, qualified columns, so this only trims degenerate shapes.
     """
-    dialects = case.golden_dialects
-    dialect = "postgres" if "postgres" in dialects else next(iter(dialects), None)
-    if dialect is None:
-        return set()
+    named = case.golden_sql
+    dialect = "postgres" if "postgres" in named else next(iter(named), "")
     statements = case.golden_statements(dialect)
     if not statements:
         return set()

@@ -414,14 +414,12 @@ def _assert_settled_write(scenario: CompiledScenario, dialect: str) -> None:
                 and failure.site == flush.site
                 else None
             )
-            golden = scenario.steps[flush.site].flush_golden
+            pairs = scenario.steps[flush.site].flush_pairs(dialect)
             # The write-grading operations this delegates to speak of the statement
             # they were handed rather than of the Scenario position that handed it
             # over, so the position is added here, at the boundary that knows it.
             with reported_against(case, flush.site):
-                _assert_settled_flush(
-                    case, flush.site, golden.pairs(dialect), submissions, refused, dialect
-                )
+                _assert_settled_flush(case, flush.site, pairs, submissions, refused, dialect)
 
 
 def _aligns(submission: Submission) -> bool:

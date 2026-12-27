@@ -273,10 +273,7 @@ def deliver_stream(case: Case, reader: ReadExecutor, source: str) -> DeliveredRo
     dialect = reader.dialect
     query = case.object_query
     batch_size = case.batch_size
-    entries = [
-        (sql, case.statement_binds(index, dialect))
-        for index, sql in enumerate(case.golden_statements(dialect))
-    ]
+    entries = case.golden_pairs(dialect)
     steps = includes.fetch_steps(case.model, query) if includes.query_has_includes(query) else []
     root_entity = case.model.entity(query["target"])
     terms = seek.continuation_order(case, query, root_entity, dialect)

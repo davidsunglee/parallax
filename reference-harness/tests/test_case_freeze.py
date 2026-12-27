@@ -298,11 +298,14 @@ def _error_case() -> case_module.Case:
 
 def test_a_cases_golden_sql_is_projected_once_and_rejects_mutation() -> None:
     case = _error_case()
-    statements = case.golden_statements("postgres")
-    assert statements == [entry["sql"]["postgres"] for entry in case.then["statements"]]
-    assert case.golden_statements("postgres") is statements
+    projected = case.golden_sql
+    statements = projected["postgres"]
+    assert statements == [(entry, entry["sql"]["postgres"]) for entry in case.then["statements"]]
+    assert case.golden_sql is projected
     with pytest.raises(TypeError):
-        statements.append("select 1")
+        statements.append(statements[0])
+    with pytest.raises(TypeError):
+        statements[0][0]["binds"] = []
     with pytest.raises(TypeError):
         case.golden_sql["postgres"] = []
 

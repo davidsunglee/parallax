@@ -710,7 +710,7 @@ def test_multi_attribute_audit_update_chains_all_new_values() -> None:
     assert close == "update px.balance set out_z = ? where bal_id = ? and out_z = ? and in_z = ?"
     assert chain.startswith("insert into px.balance(bal_id, acct_num, val, in_z, out_z)")
     # The chained INSERT binds carry BOTH corrected attributes (acct B, value 250.00).
-    assert case.statement_binds(2)[:3] == [1, "B", "250.00"]
+    assert case.golden_pairs("postgres")[2][1][:3] == [1, "B", "250.00"]
     # Must not raise: ① (the update row carrying both new attributes) cross-checks ②.
     assert_write_judged(case, "postgres")
 
@@ -849,7 +849,7 @@ def test_tph_insert_writes_tag_from_tag_value() -> None:
     case = _write_case_by_id("m-inheritance-007")
     (insert,) = case.golden_statements("postgres")
     assert insert == "insert into px.payment(id, kind, amount, card_network) values (?, ?, ?, ?)"
-    assert case.statement_binds(0) == [10, "card", "200.00", "Mastercard"]
+    assert case.golden_pairs("postgres")[0][1] == [10, "card", "200.00", "Mastercard"]
     assert "kind" not in case.write_sequence[0]["rows"][0]  # kind is derived, not authored
     assert_write_judged(case, "postgres")
 
@@ -908,7 +908,7 @@ def test_tph_update_carries_tag_guard_after_pk() -> None:
     case = _write_case_by_id("m-inheritance-008")
     (update,) = case.golden_statements("postgres")
     assert update == "update px.payment set amount = ? where id = ? and kind = ?"
-    assert case.statement_binds(0) == ["130.00", 1, "card"]
+    assert case.golden_pairs("postgres")[0][1] == ["130.00", 1, "card"]
     assert_write_judged(case, "postgres")
 
 
@@ -917,7 +917,7 @@ def test_tph_delete_carries_tag_guard_after_pk() -> None:
     case = _write_case_by_id("m-inheritance-009")
     (delete,) = case.golden_statements("postgres")
     assert delete == "delete from px.payment where id = ? and kind = ?"
-    assert case.statement_binds(0) == [2, "card"]
+    assert case.golden_pairs("postgres")[0][1] == [2, "card"]
     assert_write_judged(case, "postgres")
 
 
@@ -930,7 +930,7 @@ def test_tph_optlock_composition_binds_gate_last_after_tag_guard() -> None:
     assert update == (
         "update px.vehicle set name = ?, version = ? where id = ? and kind = ? and version = ?"
     )
-    assert case.statement_binds(0) == ["Coupe", 6, 1, "car", 5]
+    assert case.golden_pairs("postgres")[0][1] == ["Coupe", 6, 1, "car", 5]
     assert_write_judged(case, "postgres")
 
 
@@ -1145,7 +1145,7 @@ def test_document_scalar_mutation_binds_render_only_at_the_mariadb_provider_boun
     statement = case.golden_statements("mariadb")[1]
     logical = ["$.displayName", "Dagny", "$.score", 21, 6]
 
-    assert case.statement_binds(1, "mariadb") == logical
+    assert case.golden_pairs("mariadb")[1][1] == logical
     assert mariadb_statement_binds(statement, logical) == (
         "$.displayName",
         '"Dagny"',
@@ -1160,7 +1160,7 @@ def test_a_postgres_document_merge_binds_its_members_as_one_jsonb_object() -> No
     statement = case.golden_statements("postgres")[1]
     logical = [["displayName", "score"], {"displayName": "Dagny", "score": 21}, 6]
 
-    assert case.statement_binds(1, "postgres") == logical
+    assert case.golden_pairs("postgres")[1][1] == logical
     removed, merged, key = postgres_statement_binds(statement, logical)
     assert isinstance(merged, Jsonb)
     assert (removed, merged.obj, key) == (logical[0], logical[1], 6)

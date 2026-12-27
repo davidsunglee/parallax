@@ -30,7 +30,7 @@ from .naming import default_column_name
 from .paths import find_core_root
 from .references import entity_identity as _entity_identity
 from .references import resolve_definition as _resolve_definition
-from .statements import statement_groups
+from .statements import statement_counts, statement_groups
 from .temporality import derive_temporal_structure, temporal_axes
 
 if TYPE_CHECKING:
@@ -1480,9 +1480,10 @@ class Case:
         return self.then.get("statements", [])
 
     @property
-    def golden_sql(self) -> Mapping[str, list[str]]:
-        """The golden statements this case authors for each dialect it names, in
-        authored order: a choreography's by round and then node.
+    def golden_sql(self) -> Mapping[str, list[tuple[Mapping[str, Any], str]]]:
+        """The golden statements this case authors for each dialect it names, each as
+        its own entry and SQL text, in authored order: a choreography's by round and
+        then node.
 
         ``given.apply`` is setup, so its statements are not among them.
         """
@@ -1492,24 +1493,29 @@ class Case:
         return self._project_golden_sql()
 
     @cached_property
-    def _shared_golden_sql(self) -> Mapping[str, list[str]]:
+    def _shared_golden_sql(self) -> Mapping[str, list[tuple[Mapping[str, Any], str]]]:
         return frozen_view(self._project_golden_sql())
 
-    def _project_golden_sql(self) -> dict[str, list[str]]:
-        golden: dict[str, list[str]] = {}
+    def _project_golden_sql(self) -> dict[str, list[tuple[Mapping[str, Any], str]]]:
+        golden: dict[str, list[tuple[Mapping[str, Any], str]]] = {}
         for group in statement_groups(self.raw):
             if group.member == "apply":
                 continue
-            for entry in group.entries:
-                sql = entry.get("sql") if isinstance(entry, dict) else None
-                if isinstance(sql, dict):
-                    for dialect, statement in sql.items():
-                        golden.setdefault(dialect, []).append(statement)
+            for dialect in statement_counts(group.entries):
+                golden.setdefault(dialect, []).extend(_lowered_entries(group.entries, dialect))
         return golden
 
     def golden_statements(self, dialect: str) -> list[str]:
-        """:attr:`golden_sql` for *dialect*, empty where the case names it nowhere."""
-        return self.golden_sql.get(dialect, [])
+        """The SQL texts of :attr:`golden_sql` for *dialect*, empty where the case
+        names it nowhere."""
+        return [sql for _entry, sql in self.golden_sql.get(dialect, [])]
+
+    def golden_pairs(self, dialect: str) -> list[tuple[str, list[Any]]]:
+        """:meth:`golden_statements` with the binds each statement's own entry authors."""
+        return [
+            (sql, entry_bind_values(entry, dialect))
+            for entry, sql in self.golden_sql.get(dialect, [])
+        ]
 
     @property
     def reservations(self) -> frozenset[int]:
@@ -1520,47 +1526,6 @@ class Case:
             for index, entry in enumerate(self.golden_entries())
             if entry.get("purpose") == "reservation"
         )
-
-    def statement_binds(self, index: int, dialect: str | None = None) -> list[Any]:
-        """The authored binds for golden statement *index* (default ``[]``).
-
-        ``binds`` follows the same scalar-or-dialect-keyed polymorphism as ``sql``:
-        a flat list when the bind holes are shared across dialects, OR a
-        dialect-keyed map (``postgres`` / ``mariadb``) when the hole structure
-        diverges (a Postgres per-segment JSON key list vs a MariaDB single
-        ``'$.a.b'`` path bind). When a map, this resolves the list for *dialect*;
-        *dialect* is REQUIRED in that case (a flat list ignores it).
-        """
-        entries = self.golden_entries()
-        if index >= len(entries):
-            return []
-        raw = entries[index].get("binds", [])
-        if isinstance(raw, dict):
-            if dialect is None:
-                raise KeyError(
-                    f"{self.path.name}: statement {index} has dialect-keyed binds; "
-                    f"a dialect is required to resolve them"
-                )
-            if dialect not in raw:
-                raise KeyError(
-                    f"{self.path.name}: statement {index} binds map has no key "
-                    f"{dialect!r} (keys: {sorted(raw)})"
-                )
-            return list(raw[dialect])
-        return list(raw)
-
-    @property
-    def golden_dialects(self) -> set[str]:
-        """The dialects every golden statement entry declares (empty if none).
-
-        Computed as the intersection across entries, so ``golden_statements(d)``
-        leaves none out for any ``d`` this returns.
-        """
-        entries = self.golden_entries()
-        dialect_sets = [set(e["sql"]) for e in entries if isinstance(e.get("sql"), dict)]
-        if not dialect_sets:
-            return set()
-        return set.intersection(*dialect_sets)
 
     def reference_sql_for(self, dialect: str) -> str | None:
         """The independent naive oracle for *dialect*, or ``None`` if unauthored.

@@ -460,7 +460,7 @@ def test_a_partitioned_document_read_is_observed_on_both_dialects(
 
     assert_case_read(case, reads)
 
-    assert reads.calls[0][1] == tuple(case.statement_binds(0, dialect))
+    assert reads.calls[0][1] == tuple(case.golden_pairs(dialect)[0][1])
     assert reads.calls[1] == (case.reference_sql_for(dialect), ())
 
 
@@ -478,7 +478,7 @@ def test_a_locked_partitioned_document_read_joins_its_outer_base_table(
 
     assert_case_read(case, reads)
 
-    assert reads.calls[0][1] == tuple(case.statement_binds(0, dialect))
+    assert reads.calls[0][1] == tuple(case.golden_pairs(dialect)[0][1])
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "mariadb"])

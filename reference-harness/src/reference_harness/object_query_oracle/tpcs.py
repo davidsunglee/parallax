@@ -383,14 +383,11 @@ def assert_union_shape(
     """
     sort_keys, limit, offset = _read_tail(case)
     facts = replace(_wrap_facts(case, view, branch_variants, sort_keys, limit), offset=offset)
-    for dialect in sorted(case.golden_dialects):
-        statements = case.golden_statements(dialect)
-        if not statements:
-            continue
-        tree = sqlglot.parse_one(statements[0], read=sqlglot_dialect(dialect))
+    for dialect in sorted(case.golden_sql):
+        statement, binds = case.golden_pairs(dialect)[0]
+        tree = sqlglot.parse_one(statement, read=sqlglot_dialect(dialect))
         assert_union_all_only(case, tree)
-        binds = tuple(case.statement_binds(0, dialect))
-        dialect_facts = replace(facts, binds=binds)
+        dialect_facts = replace(facts, binds=tuple(binds))
         candidates = _candidate_relation(case, tree)
         if candidates is not None:
             _assert_capped_locking_union(

@@ -66,7 +66,7 @@ from .relationship import MODEL_REJECTED_RULES as RELATIONSHIP_MODEL_REJECTED_RU
 from .retry_policy_validate import retry_policy_problems
 from .schemas import registry_for, validator_for
 from .sql_normalize import normalize
-from .statements import dialect_problems
+from .statements import dialect_problems, statement_counts
 from .storage_layout import (
     MODEL_REJECTED_RULES as STORAGE_LAYOUT_MODEL_REJECTED_RULES,
 )
@@ -1059,12 +1059,11 @@ def _assert_error_single_connection(case: Case, db: DatabaseProvider) -> None:
     """Run ordered golden DML; every statement but the last MUST succeed, the
     last MUST raise, and the raised error MUST classify to errorClass."""
     provision(case, db) if case.load_fixtures else provision_empty(case, db)
-    statements = case.golden_statements(db.dialect)
+    statements = case.golden_pairs(db.dialect)
     execution = CaseExecution(case, db)
     last = len(statements) - 1
     raised: Exception | None = None
-    for index, statement in enumerate(statements):
-        binds = case.statement_binds(index, db.dialect)
+    for index, (statement, binds) in enumerate(statements):
         try:
             execution.execute(statement, binds)
         except Exception as exc:  # noqa: BLE001 -- any driver error is the signal
@@ -1385,11 +1384,12 @@ def _assert_concurrency_success_step_kinds(case: Case) -> None:
                     f"step must declare expectRows (its rows are graded on the held session)"
                 )
             counts = step.get("affectedRows")
-            if counts is not None and len(counts) != len(step.get("statements", [])):
+            authored = statement_counts(step.get("statements"))
+            if counts is not None and set(authored.values()) != {len(counts)}:
                 raise CaseFailure(
                     f"{case.path.name}: /concurrency/rounds/{index}/{node}: affectedRows "
-                    f"states {len(counts)} counts for {len(step.get('statements', []))} "
-                    f"statements; it states one count per statement"
+                    f"states {len(counts)} counts for {dict(authored)} statements; it states "
+                    f"one count per statement a dialect runs"
                 )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -54,6 +55,16 @@ def statement_groups(case: dict[str, Any]) -> Iterator[StatementGroup]:
             step = turn.get(node)
             if isinstance(step, dict):
                 yield StatementGroup(step, f"when.concurrency.rounds[{index}].{node}")
+
+
+def statement_counts(entries: Any) -> Counter[str]:
+    """How many statements a ``statements`` entry list authors for each dialect it names."""
+    return Counter(
+        dialect
+        for entry in (entries if isinstance(entries, list) else [])
+        if isinstance(entry, dict) and isinstance(entry.get("sql"), dict)
+        for dialect in entry["sql"]
+    )
 
 
 def case_dialects(case: dict[str, Any]) -> frozenset[str] | None:

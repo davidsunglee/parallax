@@ -671,7 +671,7 @@ def test_a_document_resident_order_seeks_through_its_own_extraction(
 
     assert_case_read(case, reads)
 
-    assert reads.calls[1][1] == tuple(case.statement_binds(1, dialect))
+    assert reads.calls[1][1] == tuple(case.golden_pairs(dialect)[1][1])
 
 
 @pytest.mark.parametrize(
@@ -692,7 +692,7 @@ def test_streamed_coordinate_types_share_declared_projection_across_authored_and
 
     assert_case_read(case, reads)
 
-    assert reads.calls[1][1] == tuple(case.statement_binds(1, "postgres"))
+    assert reads.calls[1][1] == tuple(case.golden_pairs("postgres")[1][1])
 
 
 def test_a_streamed_coordinate_refuses_decimal_text_equivalence_for_a_float_bind(

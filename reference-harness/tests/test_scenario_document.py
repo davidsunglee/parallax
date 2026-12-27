@@ -144,9 +144,9 @@ def test_a_reference_sql_map_covers_exactly_the_dialects_its_golden_executes_on(
 def test_a_streamed_deliverys_oracle_covers_every_dialect_a_page_declares() -> None:
     # A Scenario executes on a dialect as soon as ONE step lowers for it, and a
     # streamed step's pages are one delivery that runs whenever the Scenario does.
-    # So the set the oracle owes is the UNION over the pages, not the intersection
-    # `Case.golden_dialects` reads at `then`: a map covering only what every page
-    # shares is asked for the odd page's dialect at execution and has no answer.
+    # So the set the oracle owes is the UNION over the pages: a map covering only
+    # what every page shares is asked for the odd page's dialect at execution and
+    # has no answer.
     pages = [{"sql": {"postgres": "p1", "mariadb": "m1"}}, {"sql": {"postgres": "p2"}}]
     step = {"stream": {"batchSize": 2}, "statements": pages}
     assert not _reference_sql({**step, "referenceSql": {"postgres": "p", "mariadb": "m"}})
@@ -165,6 +165,12 @@ def test_a_reference_sql_needs_the_golden_read_it_spells_naively() -> None:
     assert not _reference_sql(
         {"referenceSql": "select 1", "stream": {"batchSize": 2}, "statements": two_statements}
     )
+
+
+def test_a_reference_sql_counts_the_statements_of_each_dialect_apart() -> None:
+    entries = [{"sql": {"postgres": "p"}}, {"sql": {"mariadb": "m"}}]
+    assert not _reference_sql({"referenceSql": "select 1", "statements": entries})
+    assert _reference_sql({"referenceSql": "select 1", "statements": [*entries, entries[1]]})
 
 
 def test_a_dialect_keyed_binds_map_covers_its_own_statements_sql_map() -> None:
