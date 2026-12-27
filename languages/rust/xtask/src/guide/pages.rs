@@ -7,7 +7,12 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use super::regions::{Marker, Unpaired, line_of, marker, paired, resembles_marker};
+use super::releases::Release;
 
+/// What opens and closes the block rendering writes, the opening followed by
+/// [`RUST`].
+const FENCE: &str = "```";
+const RUST: &str = "rust";
 /// The languages of the code a page shows that no test holds.
 const OTHERS: [&str; 5] = ["bash", "json", "sql", "text", "toml"];
 
@@ -35,6 +40,26 @@ pub(crate) enum Reason {
     UnmarkedCode,
     MarkerInCode,
     UnclosedFence,
+    /// No file of the repository is where the link points.
+    MissingFile {
+        link: String,
+    },
+    /// The file the link points to has no such heading.
+    MissingHeading {
+        link: String,
+    },
+    InvalidToml(String),
+    /// A Parallax crate is taken from something other than a release tag.
+    Unpinned {
+        package: String,
+    },
+    /// A Parallax crate is taken from another source or tag than the guide's
+    /// first is.
+    OtherRelease {
+        package: String,
+        release: Release,
+        first: Release,
+    },
 }
 
 impl fmt::Display for Fault {
@@ -48,10 +73,11 @@ impl fmt::Display for Fault {
             Reason::Unknown { id } => write!(formatter, "no test marks an example `{id}`"),
             Reason::Unshowable { id } => write!(
                 formatter,
-                "the example `{id}` holds three backticks or a line that reads as a page's marker, and its block may hold neither"
+                "the example `{id}` holds {FENCE} or a line that reads as a page's marker, and its block may hold neither"
             ),
-            Reason::Foreign => formatter.write_str(
-                "between its markers an example holds one block, from a line that reads ```rust to one that reads ```, or nothing; rendering replaces all of it, so move the rest out",
+            Reason::Foreign => write!(
+                formatter,
+                "between its markers an example holds one block, from a line that reads {FENCE}{RUST} to one that reads {FENCE}, or nothing; rendering replaces all of it, so move the rest out"
             ),
             Reason::UnmarkedCode => write!(
                 formatter,
@@ -62,8 +88,34 @@ impl fmt::Display for Fault {
                 "a code block holds a line that reads as a marker; close the fence before it, or reword the line",
             ),
             Reason::UnclosedFence => formatter.write_str("the code fence is never closed"),
+            Reason::MissingFile { link } => {
+                write!(formatter, "the link `{link}` leads to no file")
+            }
+            Reason::MissingHeading { link } => {
+                write!(formatter, "the link `{link}` leads to no heading of its file")
+            }
+            Reason::InvalidToml(reason) => write!(formatter, "the block is no TOML: {reason}"),
+            Reason::Unpinned { package } => write!(
+                formatter,
+                "`{package}` names no release; give it a `git` and a `tag`, and no other source"
+            ),
+            Reason::OtherRelease {
+                package,
+                release,
+                first,
+            } => write!(
+                formatter,
+                "`{package}` is taken from {release}, and the guide's first Parallax crate from {first}"
+            ),
         }
     }
+}
+
+/// What `page` holds, in order, each with the bytes it spans. Of what GitHub
+/// adds to `CommonMark`, only a footnote is one more place a code block, a link
+/// or a heading can stand.
+pub(super) fn events(page: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
+    Parser::new_ext(page, Options::ENABLE_FOOTNOTES).into_offset_iter()
 }
 
 /// A code block of a page.
@@ -105,7 +157,9 @@ fn is_replaceable(between: &str) -> bool {
     let lines: Vec<&str> = between.trim().lines().collect();
     match lines.as_slice() {
         [] => true,
-        ["```rust", code @ .., "```"] => !code.iter().any(|line| line.contains("```")),
+        [opening, code @ .., FENCE] if opening.strip_prefix(FENCE) == Some(RUST) => {
+            !code.iter().any(|line| line.contains(FENCE))
+        }
         _ => false,
     }
 }
@@ -140,9 +194,7 @@ pub(crate) fn expand<'e>(
         line: line_of(page, at),
         reason,
     };
-    // Of what GitHub adds to CommonMark, only a footnote is one more place a
-    // code block can stand.
-    for (event, range) in Parser::new_ext(page, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+    for (event, range) in events(page) {
         match event {
             Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
                 match marker_at(page, range.start) {
@@ -199,10 +251,10 @@ pub(crate) fn expand<'e>(
         let id = example.id.clone();
         let block = match code_of(&id) {
             None => Err(Reason::Unknown { id }),
-            Some(code) if code.contains("```") || marker_lines(code).next().is_some() => {
+            Some(code) if code.contains(FENCE) || marker_lines(code).next().is_some() => {
                 Err(Reason::Unshowable { id })
             }
-            Some(code) => Ok(format!("```rust\n{code}\n```\n")),
+            Some(code) => Ok(format!("{FENCE}{RUST}\n{code}\n{FENCE}\n")),
         };
         match block {
             Ok(block) if opening.ends_with("\r\n") => {

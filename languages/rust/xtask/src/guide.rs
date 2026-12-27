@@ -9,15 +9,21 @@
 //! test that marks a function has to call it and assert its effect, because the
 //! lint against unused declarations asks only that something name the function.
 //! What a macro or a call that ends the process does is left to review.
+//!
+//! The check also follows each link of a page to a file of the repository, and
+//! holds the manifests the pages show to one release of the Parallax crates.
 
+mod links;
 mod pages;
 mod regions;
+mod releases;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -25,13 +31,18 @@ use crate::layout::{Placement, placement};
 use crate::topology::{files, rust_sources};
 use crate::workspace::Workspace;
 
+use links::{Target, broken};
 use pages::{Fault, expand};
 use regions::{Refusal, Region, regions};
+use releases::mismatched;
 
 /// The guide's directory, relative to the workspace root.
 const GUIDE: &str = "docs/guide";
 /// The surface whose tests the guide shows.
 const SURFACE: &str = "api";
+
+/// Each page of the guide by its path relative to the workspace root.
+type Pages = BTreeMap<PathBuf, String>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Finding {
@@ -54,6 +65,8 @@ pub(crate) enum Finding {
         fault: Fault,
     },
     ShowsNothing,
+    /// No manifest of a page depends on a Parallax crate.
+    InstallsNothing,
     Drift {
         page: PathBuf,
     },
@@ -80,6 +93,10 @@ impl fmt::Display for Finding {
             ),
             Self::Page { page, fault } => write!(formatter, "{}:{fault}", page.display()),
             Self::ShowsNothing => write!(formatter, "no page under {GUIDE} shows an example"),
+            Self::InstallsNothing => write!(
+                formatter,
+                "no page under {GUIDE} shows a dependency on a Parallax crate"
+            ),
             Self::Drift { page } => write!(
                 formatter,
                 "{} differs from the tests it shows; run `cargo xtask render-guide`",
@@ -178,13 +195,9 @@ fn examples<'s>(
 }
 
 /// The pages whose text rendering changes, with the text it gives them.
-type Stale = Result<BTreeMap<PathBuf, String>, Vec<Finding>>;
+type Stale = Result<Pages, Vec<Finding>>;
 
-fn stale(
-    pages: &BTreeMap<PathBuf, String>,
-    sources: &BTreeMap<PathBuf, String>,
-    listed: &BTreeSet<PathBuf>,
-) -> Stale {
+fn stale(pages: &Pages, sources: &BTreeMap<PathBuf, String>, listed: &BTreeSet<PathBuf>) -> Stale {
     let examples = examples(sources, listed)?;
     let code_of = |id: &str| examples.get(id).map(|(_, region)| region.code.as_str());
     let mut findings = Vec::new();
@@ -214,12 +227,57 @@ fn stale(
     }
 }
 
-fn render_workspace(workspace: &Workspace) -> Result<Stale, Box<dyn Error>> {
-    let root = workspace.root();
-    let pages = files(root, Path::new(GUIDE), "md")
+/// What is wrong with the links and the manifests of `pages`. `target` answers
+/// what stands at a path relative to the workspace root.
+fn unsound(
+    pages: &Pages,
+    target: impl Fn(&Path) -> Result<Target, Box<dyn Error>>,
+) -> Result<Vec<Finding>, Box<dyn Error>> {
+    let mut findings: Vec<Finding> = broken(pages, target)?
+        .into_iter()
+        .map(|(page, fault)| Finding::Page {
+            page: page.to_path_buf(),
+            fault,
+        })
+        .collect();
+    let mut first = None;
+    for (page, text) in pages {
+        let faults = mismatched(text, &mut first);
+        findings.extend(faults.into_iter().map(|fault| Finding::Page {
+            page: page.clone(),
+            fault,
+        }));
+    }
+    if findings.is_empty() && first.is_none() {
+        findings.push(Finding::InstallsNothing);
+    }
+    Ok(findings)
+}
+
+/// What stands at `path`.
+fn target_at(path: &Path) -> Result<Target, Box<dyn Error>> {
+    let read = if path.is_dir() || path.extension().is_none_or(|extension| extension != "md") {
+        fs::metadata(path).map(|_| Target::Other)
+    } else {
+        fs::read_to_string(path).map(Target::Markdown)
+    };
+    match read {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(Target::Missing)
+        }
+        read => read.map_err(|error| format!("cannot read {}: {error}", path.display()).into()),
+    }
+}
+
+fn guide_of(workspace: &Workspace) -> Result<Pages, Box<dyn Error>> {
+    Ok(files(workspace.root(), Path::new(GUIDE), "md")
         .map_err(|error| format!("cannot read {GUIDE}: {error}"))?
         .into_iter()
-        .collect();
+        .collect())
+}
+
+fn render_workspace(workspace: &Workspace, pages: &Pages) -> Result<Stale, Box<dyn Error>> {
+    let root = workspace.root();
     let sources = rust_sources(root, &workspace.test_root().join(SURFACE))?
         .into_iter()
         .collect();
@@ -228,25 +286,31 @@ fn render_workspace(workspace: &Workspace) -> Result<Stale, Box<dyn Error>> {
         fs::read_to_string(root.join(&manifest))
             .map_err(|error| format!("cannot read {}: {error}", manifest.display()).into())
     })?;
-    Ok(stale(&pages, &sources, &listed))
+    Ok(stale(pages, &sources, &listed))
 }
 
 /// Compares the guide of the workspace enclosing the current directory with the
-/// tests it shows, writing nothing.
+/// tests it shows, and its links and manifests with what they name, writing
+/// nothing.
 ///
 /// # Errors
 ///
-/// When the workspace, a page or a source cannot be read.
+/// When the workspace, a page, a source or the target of a link cannot be read.
 pub fn check() -> Result<ExitCode, Box<dyn Error>> {
-    let findings = match render_workspace(&Workspace::load()?)? {
+    let workspace = Workspace::load()?;
+    let pages = guide_of(&workspace)?;
+    let mut findings = match render_workspace(&workspace, &pages)? {
         Ok(stale) => stale
             .into_keys()
             .map(|page| Finding::Drift { page })
             .collect(),
         Err(findings) => findings,
     };
+    findings.extend(unsound(&pages, |path| {
+        target_at(&workspace.root().join(path))
+    })?);
     Ok(crate::verdict(
-        "Every Rust example the guide shows is the code of a test.",
+        "Every Rust example the guide shows is the code of a test, its links lead to files and headings of the repository, and its manifests name one release.",
         "The guide does not show what the tests run:",
         &findings,
     ))
@@ -257,10 +321,11 @@ pub fn check() -> Result<ExitCode, Box<dyn Error>> {
 ///
 /// # Errors
 ///
-/// As [`check`], and when a page cannot be written.
+/// When the workspace, a page or a source cannot be read, or a page cannot be
+/// written.
 pub fn render() -> Result<ExitCode, Box<dyn Error>> {
     let workspace = Workspace::load()?;
-    match render_workspace(&workspace)? {
+    match render_workspace(&workspace, &guide_of(&workspace)?)? {
         Ok(stale) => {
             for (page, text) in &stale {
                 fs::write(workspace.root().join(page), text)?;

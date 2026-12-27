@@ -110,6 +110,18 @@ the dependencies the page names. A whole program is an example too: its test in
 `tests/api/db/tests/guide.rs` runs it as a process of its own and compares all
 that it prints.
 
+The chapters share one shop. A page shows its declarations from a test in
+`tests/api/db/tests/guide_modeling.rs`, and the tests of every other chapter use
+those of `tests/api/db/tests/shop/`, the reader's `src/shop.rs`. That test holds
+the two to one model, and another holds the script a reader runs, `shop/tables.sql`,
+to the tables the model maps to. An example names the module as `crate::shop`, so
+that it compiles wherever a reader puts it.
+
+`just rust-check-guide` also follows each link of a page that names no scheme,
+to a file and to a heading of it, and holds every Parallax dependency in a
+`toml` block to one `git` and `tag`. Rendering checks neither, so a page can be
+rendered while the chapter it links to is not written yet.
+
 ## Scheduling classes
 
 A test's class follows from what its package depends on

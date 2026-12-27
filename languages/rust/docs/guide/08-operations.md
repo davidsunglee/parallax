@@ -1,0 +1,162 @@
+# Operations
+
+The shop works. This chapter prepares it for production: seeing what it does, reading from
+a replica, and deciding what must be there for it to start.
+
+## Add telemetry
+
+Telemetry is a crate of its own. Add it and a subscriber to the `[dependencies]` of
+`Cargo.toml`, with the same `git` and `tag` as the others:
+
+```toml
+parallax-telemetry = { git = "https://github.com/davidsunglee/parallax", tag = "rust-v0.1.0" }
+tracing-subscriber = "0.3"
+```
+
+`Telemetry` writes logs and spans through `tracing` and metrics through `metrics`. Without
+something to receive them they go nowhere. For logs, call
+`tracing_subscriber::fmt::init();` as the first line of `main`. It prints them, and the
+environment variable `RUST_LOG` chooses which. Metrics need a recorder, such as
+the one of a Prometheus exporter.
+
+## Add a reader
+
+If the database has a replica, reads can go there and leave the writer its capacity. This
+function takes the endpoint of each, and it also adds the telemetry:
+
+<!-- example: operations-reader -->
+```rust
+use std::error::Error;
+
+use parallax::{Database, ReadPolicy, ScopedDatabase};
+use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint};
+use parallax_telemetry::Telemetry;
+
+async fn open(
+    writer: PostgresEndpoint,
+    reader: PostgresEndpoint,
+) -> Result<Database, Box<dyn Error>> {
+    let adapter = PostgresAdapter::builder(writer).reader(reader).build();
+    let binding = PostgresBinding::default().default_schema("shop");
+    let database = Database::connect(adapter, crate::shop::model()?, binding)
+        .add_lifecycle_provider(Telemetry::new())
+        .await?;
+    Ok(database)
+}
+
+fn for_pages(db: &ScopedDatabase) -> Result<ScopedDatabase, parallax::Error> {
+    db.with_read_policy(ReadPolicy::ReaderPreferred)
+}
+
+fn for_reports(db: &ScopedDatabase) -> Result<ScopedDatabase, parallax::Error> {
+    db.with_read_policy(ReadPolicy::ReaderOnly)
+}
+```
+<!-- /example -->
+
+Make the reader's `PostgresEndpoint` as you made the writer's, with its own connection
+string and the same login. It gets a pool of its own.
+
+**Adding a reader moves your reads.** Without a reader they go to the writer. With one,
+`db.find(..)` and the other reads outside a transaction, and `read_only`, go to the
+reader. `transact` always uses the writer. A replica runs a little behind, so a read
+just after a write may not find it.
+
+## Choose what happens when the reader is down
+
+A **read policy** says where the reads of a scope go:
+
+| `ReadPolicy` | Reads go to | If the reader cannot be reached |
+|---|---|---|
+| `ReaderOnly`, the default with a reader | the reader | each read fails |
+| `ReaderPreferred` | the reader | they go to the writer |
+| `WriterOnly`, the default without one | the writer | nothing changes |
+
+`for_pages` asks for `ReaderPreferred`: customers should see the shop, even if the
+writer has to do more. `for_reports` asks for `ReaderOnly`: a report can wait, and must
+not slow the writer down. While the reader is down, a request for a report fails with
+the kind `Unavailable` and the code `connection-unavailable`. The rest of the service
+goes on.
+
+`with_read_policy` returns a `Result`, because a scope cannot use a reader that was never
+set up. For a read that must see the latest write, use `WriterOnly`.
+
+`ReaderPreferred` moves to the writer when the reader is unavailable, for example
+because it refuses connections. It does not when the reader is only slow. An address
+that does not answer at all takes up half of the time allowed for getting a connection,
+and then the read fails. To move on instead, put a short `connect_timeout` in the
+connection string of the reader.
+
+## Notice a missing reader
+
+The connection to the writer has to work, or `Database::connect` fails. A reader is
+different. If it cannot be reached at startup, the service starts without it and checks
+it when a read first asks for it. This is called a **deferred** reader. It lets you
+restart the service while the replica is down.
+
+It also hides a mistake. A wrong host name looks just like a replica that is down, but
+never comes back.
+
+**Without telemetry, nothing tells you.** Parallax does not write to the log by itself.
+It reports to the lifecycle providers you add, and to nobody if you add none.
+`ReaderPreferred` then makes it harder to see: every read succeeds, and all of them use
+the writer.
+
+With `.add_lifecycle_provider(Telemetry::new())`, the service logs a warning as it
+starts, with the target `parallax::resources` and `parallax.readiness` set to `pending`.
+Once the reader has been reached there is a second record, with `verified`. Alert on a
+`pending` that no `verified` follows. If it says `refused` instead, the reader logs in
+as someone else than the writer. That does not heal, and even `ReaderPreferred` reads
+then fail, so correct the setup and start again.
+
+## Require the reader
+
+If the service is of no use without its reader, let it fail at startup:
+
+<!-- example: operations-required -->
+```rust
+use std::error::Error;
+
+use parallax::Database;
+use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint, ReaderStartup};
+use parallax_telemetry::Telemetry;
+
+async fn open_with_reader(
+    writer: PostgresEndpoint,
+    reader: PostgresEndpoint,
+) -> Result<Database, Box<dyn Error>> {
+    let adapter = PostgresAdapter::builder(writer)
+        .reader(reader)
+        .reader_startup(ReaderStartup::Required)
+        .build();
+    let binding = PostgresBinding::default().default_schema("shop");
+    let database = Database::connect(adapter, crate::shop::model()?, binding)
+        .add_lifecycle_provider(Telemetry::new())
+        .await?;
+    Ok(database)
+}
+```
+<!-- /example -->
+
+Now `Database::connect` fails with the kind `Unavailable` and the code
+`database-not-ready`, and the message names the reader. Your deployment sees at once
+that the new version does not start. The price is that you cannot restart while the
+replica is down.
+
+This is about startup alone. A reader that goes down later is handled by the read policy.
+
+## Watch the pool
+
+Each endpoint has a pool of connections. Set its size on the endpoint, with
+`.max_size(n)` and `.min_size(n)`. Work that finds no free connection waits for one, for
+15 seconds unless you set `.acquire_timeout(..)` on the adapter's builder.
+
+To watch the pools, take `telemetry.pool_gauges()` before you hand the telemetry over,
+and call `record()` on it each time metrics are collected. [Logs, spans and
+metrics](../../spec/execution-lifecycle.md#logs-spans-and-metrics) lists every signal,
+and [Connecting](../../spec/execution.md#connecting) covers TLS, credentials and the
+rest of the setup.
+
+This is the end of the guide. The [Rust binding](../../spec/rust.md) is the place to
+look things up, and the [release notes](../releases.md) say what changes from one
+release to the next.

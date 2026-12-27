@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::links::Target;
 use super::pages::{Fault, Reason as PageReason};
 use super::regions::{Reason, Refusal, Region, Unpaired, regions};
-use super::{Finding, Stale, listed_roots, stale};
+use super::{Finding, Stale, listed_roots, stale, target_at, unsound};
 use crate::test_support::{package, target, workspace_of};
 
 const PAGE: &str = "docs/guide/reading.md";
@@ -751,4 +752,180 @@ fn a_manifest_that_cannot_be_read_is_no_manifest_without_harness_settings() {
 
     assert!(listed_roots(&workspace, |_| Err("gone".into())).is_err());
     assert!(listed_roots(&workspace, |_| Ok("[[test".to_owned())).is_err());
+}
+
+const MANIFEST: &str = "\
+```toml
+[dependencies]
+parallax = { git = \"https://example.com/p\", tag = \"v1\", features = [\"serde\"] }
+parallax-postgres = { git = \"https://example.com/p\", tag = \"v1\" }
+tokio = \"1\"
+```
+";
+
+/// What is wrong with the links and manifests of `pages`, beside which the
+/// repository holds a specification and a source.
+fn unsound_in(pages: &[(&str, &str)]) -> Vec<Finding> {
+    let pages = files(pages);
+    unsound(&pages, |path| {
+        Ok(match path.to_str() {
+            Some("docs/guide/../../spec/writes.md") => Target::Markdown(
+                "# `Amend` & replace\n\nTwice\n-----\n\n## Twice\n\n```text\n# No heading\n```\n"
+                    .to_owned(),
+            ),
+            Some("docs/guide/shop.sql") => Target::Other,
+            _ => pages
+                .get(path)
+                .map_or(Target::Missing, |page| Target::Markdown(page.clone())),
+        })
+    })
+    .expect("every target is readable")
+}
+
+#[test]
+fn a_link_leads_to_a_file_or_a_heading_of_the_repository() {
+    for link in [
+        "../../spec/writes.md",
+        "../../spec/writes.md#amend--replace",
+        "../../spec/writes.md#twice",
+        "../../spec/writes.md#twice-1",
+        "shop.sql",
+        "reading.md#its-own",
+        "#its-own",
+        "https://example.com/gone#nowhere",
+        "mailto:someone@example.com",
+    ] {
+        for page in [
+            format!("{MANIFEST}\n## Its own\n\nSee [this]({link}).\n"),
+            format!("{MANIFEST}\n## Its own\n\n![this][]\n\n[this]: {link}\n"),
+        ] {
+            assert_eq!(unsound_in(&[(PAGE, &page)]), [], "{page}");
+        }
+    }
+}
+
+#[test]
+fn a_link_that_leads_nowhere_is_found_where_it_stands() {
+    let missing_file = |link: &str| PageReason::MissingFile { link: link.into() };
+    let missing_heading = |link: &str| PageReason::MissingHeading { link: link.into() };
+    for (link, reason) in [
+        ("writing.md", missing_file as fn(&str) -> PageReason),
+        ("../spec/writes.md#twice", missing_file),
+        ("/spec/writes.md", missing_file),
+        ("../../spec/writes.md#Twice", missing_heading),
+        ("../../spec/writes.md#twice-2", missing_heading),
+        ("../../spec/writes.md#no-heading", missing_heading),
+        ("shop.sql#L1", missing_heading),
+        ("#elsewhere", missing_heading),
+    ] {
+        let page = format!("{MANIFEST}\nSee\n[this]({link}).\n");
+        assert_eq!(
+            unsound_in(&[(PAGE, &page)]),
+            [page_fault(9, reason(link))],
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn a_target_that_cannot_be_read_is_not_a_missing_one() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let at = |path: &str| target_at(&directory.join(path));
+
+    assert!(matches!(at("Cargo.toml"), Ok(Target::Other)));
+    assert!(matches!(at("src"), Ok(Target::Other)));
+    assert!(matches!(at("../TESTING.md"), Ok(Target::Markdown(_))));
+    assert!(matches!(at("gone.md"), Ok(Target::Missing)));
+    assert!(matches!(at("Cargo.toml/gone"), Ok(Target::Missing)));
+    assert!(at(&"long".repeat(1000)).is_err());
+
+    let page = files(&[(PAGE, "[this](writing.md)")]);
+    assert!(unsound(&page, |_| Err("denied".into())).is_err());
+}
+
+#[test]
+fn the_manifests_of_the_guide_name_one_release() {
+    let later =
+        "```toml\nparallax-telemetry = { git = \"https://example.com/p\", tag = \"v1\" }\n```\n";
+    let pages = [(PAGE, MANIFEST), ("docs/guide/writing.md", later)];
+    assert_eq!(unsound_in(&pages), []);
+}
+
+#[test]
+fn a_crate_of_another_release_is_found_beside_the_guide_s_first() {
+    for (from, to, git, tag) in [
+        (
+            "example.com/p",
+            "example.com/fork",
+            "https://example.com/fork",
+            "v1",
+        ),
+        ("v1", "v2", "https://example.com/p", "v2"),
+    ] {
+        let first = MANIFEST.lines().nth(2).expect("a dependency");
+        let page = MANIFEST.replacen(first, &first.replace(from, to), 1);
+        let found = unsound_in(&[(PAGE, &page)]);
+        let [Finding::Page { fault, .. }] = found.as_slice() else {
+            panic!("one crate differs, not {found:?}");
+        };
+        assert_eq!(
+            fault.to_string(),
+            format!(
+                "1: `parallax-postgres` is taken from `https://example.com/p` at `v1`, \
+                 and the guide's first Parallax crate from `{git}` at `{tag}`"
+            )
+        );
+    }
+
+    let later = "Then:\n\n```toml\n[dependencies.telemetry]\npackage = \"parallax-telemetry\"\n\
+                 git = \"https://example.com/p\"\ntag = \"v2\"\n```\n";
+    let found = unsound_in(&[(PAGE, MANIFEST), ("docs/guide/writing.md", later)]);
+    let [Finding::Page { page, fault }] = found.as_slice() else {
+        panic!("one crate differs, not {found:?}");
+    };
+    assert_eq!(
+        (page.as_path(), fault.line),
+        (Path::new("docs/guide/writing.md"), 3)
+    );
+}
+
+#[test]
+fn a_crate_that_names_no_release_is_refused() {
+    for dependency in [
+        "\"0.1.0\"",
+        "{ git = \"https://example.com/p\" }",
+        "{ tag = \"v1\" }",
+        "{ git = \"https://example.com/p\", tag = 1 }",
+        "{ git = \"https://example.com/p\", tag = \"v1\", branch = \"main\" }",
+        "{ path = \"../parallax\" }",
+    ] {
+        let page = format!("```toml\n[dependencies]\nparallax-postgres = {dependency}\n```\n");
+        let package = "parallax-postgres".to_owned();
+        assert_eq!(
+            unsound_in(&[(PAGE, &page)]),
+            [page_fault(1, PageReason::Unpinned { package })],
+            "{dependency}"
+        );
+    }
+}
+
+#[test]
+fn a_guide_whose_manifests_say_nothing_of_parallax_is_refused() {
+    for page in ["", "```toml\n[dependencies]\nparallaxed = \"1\"\n```\n"] {
+        assert_eq!(unsound_in(&[(PAGE, page)]), [Finding::InstallsNothing]);
+    }
+    let found = unsound_in(&[(PAGE, "```toml\n[dependencies\n```\n")]);
+    assert!(
+        matches!(
+            found.as_slice(),
+            [Finding::Page {
+                fault: Fault {
+                    line: 1,
+                    reason: PageReason::InvalidToml(_)
+                },
+                ..
+            }]
+        ),
+        "{found:?}"
+    );
 }

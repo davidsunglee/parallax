@@ -96,16 +96,17 @@ It prints `Ada Lovelace: ada@example.com`.
 
 ## What the program does
 
-**It declares an entity.** `#[derive(Entity)]` maps the struct to a table and each of its
-fields to a column. A column may be null only where the field is an `Option`, as `email` is. The
-struct is yours: a read fills it in, and you use its fields directly.
+**It declares an entity.** `#[derive(Entity)]` maps the struct to a table and each of
+its fields to a column. A column may be null only where the field is an `Option`, as
+`email` is. The struct is yours: a read fills it in, and you use its fields directly.
 [Declarations](../../spec/declarations.md) lists everything a struct can declare.
 
 **It builds a model.** `TypedModel::builder()` takes each entity and `build()` checks them
 together. A mistake that spans entities is an error here, before any connection.
 
 **It says where the tables are.** The struct names its table but not the schema, because
-that belongs to a deployment. `PostgresBinding` supplies it: here every table is in `shop`.
+that belongs to a deployment. `PostgresBinding` supplies it: here every table is in
+`shop`.
 
 **It says how to connect.** A `PostgresEndpoint` is a connection string and a credential.
 Keep the password out of the string, which is refused if it holds one. Building the
@@ -121,12 +122,13 @@ it.
 **It chooses who the work runs as.** A `Database` has no method that reads or writes.
 `using_database_login()` returns a `ScopedDatabase` whose work runs as the login in the
 connection string.
-[Identity and options](../../spec/execution.md#identity-and-options) covers running each
-request as a user of your application.
+[Execution authority](06-execution-authority.md) covers running each request as a user of
+your application.
 
 **It reads.** `Customer::filter(..)` builds a query and runs nothing. The closure gets a
 token for each field, and the compiler refuses a comparison with a value of the wrong
 type. `db.find(..)` is a request, which runs when it is awaited. `.one()` expects exactly
 one row, and fails if there is none or more than one. `.optional()` allows none, and
-without either you get every row. [Queries and results](../../spec/queries-and-results.md)
-describes the rest.
+without either you get every row.
+
+Next: [Modeling](02-modeling.md).

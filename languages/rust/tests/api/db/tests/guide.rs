@@ -1,6 +1,8 @@
 //! The programs the usage guide shows, each run as an application's own
 //! process.
 
+mod shop;
+
 use std::env;
 use std::error::Error;
 use std::process::Command;
@@ -11,10 +13,16 @@ use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 /// after what the program prints.
 const RUNS_PROGRAM: &str = "PARALLAX_GUIDE_RUNS_PROGRAM";
 
-/// Runs `program` as a process of its own, whose environment locates a shop
-/// database, and holds it to printing `expected` and nothing else. `test` names
-/// the calling test, which that process runs again to reach `program`.
-fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, expected: &str) {
+/// Runs `program` as a process of its own, whose environment locates a database
+/// `script` has made, and holds it to printing `expected` and nothing else.
+/// `test` names the calling test, which that process runs again to reach
+/// `program`.
+fn assert_prints(
+    test: &str,
+    script: &str,
+    program: fn() -> Result<(), Box<dyn Error>>,
+    expected: &str,
+) {
     if env::var_os(RUNS_PROGRAM).is_some() {
         print!("{RUNS_PROGRAM}");
         program().unwrap();
@@ -24,7 +32,7 @@ fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, expect
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let database = runtime.block_on(async {
         let database = provisioner().provision(&PINNED_POSTGRES).await;
-        database.query(include_str!("guide/shop.sql")).await;
+        database.query(script).await;
         database
     });
     let run = Command::new(env::current_exe().unwrap())
@@ -87,7 +95,53 @@ fn the_first_application_reads_a_customer() {
 
     assert_prints(
         "the_first_application_reads_a_customer",
+        include_str!("guide/shop.sql"),
         main,
         "Ada Lovelace: ada@example.com\n",
+    );
+}
+
+#[test]
+fn an_application_connects_with_the_shop_s_model() {
+    // example: modeling-program
+    use std::env;
+    use std::error::Error;
+
+    use parallax::prelude::*;
+    use parallax::{Database, Password, ScopedDatabase};
+    use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint};
+
+    use crate::shop::Customer;
+
+    async fn print_customers(db: &ScopedDatabase) -> Result<(), parallax::Error> {
+        let query = Customer::all().order_by(|c| c.name.asc());
+        for customer in &db.find(query).await? {
+            let city = customer.address.as_ref().map(|address| &*address.city);
+            println!("{} of {}", customer.name, city.unwrap_or("no known city"));
+        }
+        Ok(())
+    }
+
+    #[tokio::main]
+    async fn main() -> Result<(), Box<dyn Error>> {
+        let binding = PostgresBinding::default().default_schema("shop");
+        let password = Password::new(env::var("SHOP_PASSWORD")?);
+        let writer = PostgresEndpoint::new(env::var("SHOP_DATABASE")?, password);
+        let adapter = PostgresAdapter::builder(writer).build();
+
+        let database = Database::connect(adapter, crate::shop::model()?, binding).await?;
+        let db = database.using_database_login();
+        print_customers(&db).await?;
+        Ok(())
+    }
+    // /example
+
+    assert_prints(
+        "an_application_connects_with_the_shop_s_model",
+        include_str!("shop/tables.sql"),
+        main,
+        "Ada Lovelace of London\n\
+         Alan Turing of no known city\n\
+         Grace Hopper of New York\n",
     );
 }
