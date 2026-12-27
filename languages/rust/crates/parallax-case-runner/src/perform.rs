@@ -15,8 +15,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use parallax::{
-    Cardinality, DomainModel, EntityMetadata, RelationshipKind, RelationshipMetadata, Value,
-    WireQuery,
+    Cardinality, EntityMetadata, RelationshipKind, RelationshipMetadata, Value, WireQuery,
 };
 use parallax_core::WIRE_TYPE_KEY;
 use parallax_fixture_db::Provisioner;
@@ -116,24 +115,25 @@ impl SetUpCase<'_> {
             "boundary" => boundary::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
         };
-        self.delivering(calls, observations)
+        let delivered = self.lifecycle(&observations.emissions)?;
+        let observations = observations.through(calls.form());
+        Ok(match delivered {
+            Some((name, delivered)) => observations.with(name, delivered),
+            None => observations,
+        })
     }
 
-    /// `observations`, made through `calls`, beside the lifecycle delivered so
-    /// far where the case states one.
-    fn delivering(
+    /// The observation of the lifecycle delivered so far, by a run that presented
+    /// `emissions`, where the case states one.
+    fn lifecycle(
         &self,
-        calls: &ApiCalls,
-        observations: Observations,
-    ) -> Result<Observations, Failure> {
-        let observations = observations.through(calls.form());
-        if self.case.then().get("executionLifecycle").is_none() {
-            return Ok(observations);
-        }
-        let delivered = self
-            .ledger
-            .observation(self.case, &observations.emissions)?;
-        Ok(observations.with("executionLifecycle", delivered))
+        emissions: &[Emission],
+    ) -> Result<Option<(&'static str, JsonValue)>, Unassembled> {
+        let name = "executionLifecycle";
+        let stated = self.case.then().get(name);
+        stated
+            .map(|_| Ok((name, self.ledger.observation(self.case, emissions)?)))
+            .transpose()
     }
 
     /// Replays the case's choreography on two sessions, each held at the
@@ -213,40 +213,45 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
     runtime.block_on(work)
 }
 
-/// The entity of `model` that `case`, whose model it is, allocates a key of
-/// ahead of an insertion, if of any.
-pub(crate) fn allocated<'m>(
-    case: &Case,
-    model: &'m DomainModel,
-) -> Result<Option<EntityMetadata<'m>>, Unassembled> {
-    if case.shape != "boundary" {
-        return Ok(None);
-    }
-    Boundary::of(case, &Options::of(case)?)?.allocated(model)
+/// What the steps of a case ask of the calls that perform it, beside its writes.
+pub(crate) struct StatedCalls<'c> {
+    /// The Object Query each reading step states, by its index: a read case's one
+    /// read as step 0, as the read of the object an edit case edits is, a
+    /// scenario's finds, and the read arranging the object a keyed write action is
+    /// handed. A boundary's reads name no query, and are of the row its model has
+    /// for them.
+    pub(crate) reads: BTreeMap<usize, JsonValue>,
+    /// The entity a boundary allocates a key of ahead of an insertion, if of any.
+    pub(crate) allocated: Option<EntityMetadata<'c>>,
 }
 
-/// The Object Query each reading step of `case` states, by its index: a read
-/// case's one read as step 0, as the read of the object an edit case edits is, a
-/// scenario's finds, and the read arranging the object a keyed write action is
-/// handed. A boundary's reads name no query, and are of the row its model has for
-/// them.
-pub(crate) fn stated_reads(case: &Case) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
-    let when = case.when();
-    if case.shape == "edit" {
-        return Ok(BTreeMap::from([(0, edit::source(case)?.clone())]));
+impl<'c> StatedCalls<'c> {
+    pub(crate) fn of(case: &'c Case) -> Result<Self, Unassembled> {
+        let reads = match case.shape.as_str() {
+            "boundary" => {
+                let boundary = Boundary::of(case, &Options::of(case)?)?;
+                return Ok(Self {
+                    reads: boundary.stated_reads(case)?,
+                    allocated: boundary.allocated(case.model()?)?,
+                });
+            }
+            "edit" => BTreeMap::from([(0, edit::source(case)?.clone())]),
+            "scenario" => finds(case)?,
+            _ => {
+                let query = case.when().get("objectQuery").cloned();
+                query.into_iter().map(|query| (0, query)).collect()
+            }
+        };
+        Ok(Self {
+            reads,
+            allocated: None,
+        })
     }
-    if case.shape == "boundary" {
-        return Boundary::of(case, &Options::of(case)?)?.stated_reads(case);
-    }
-    if case.shape != "scenario" {
-        return Ok(when
-            .get("objectQuery")
-            .cloned()
-            .into_iter()
-            .map(|query| (0, query))
-            .collect());
-    }
-    let steps = sequence(when.get("scenario")).iter().enumerate();
+}
+
+/// The Object Query of each step of the scenario `case` states that reads.
+fn finds(case: &Case) -> Result<BTreeMap<usize, JsonValue>, Unassembled> {
+    let steps = sequence(case.when().get("scenario")).iter().enumerate();
     steps
         .filter_map(|(index, step)| {
             let query = match member(step, "objectQuery") {

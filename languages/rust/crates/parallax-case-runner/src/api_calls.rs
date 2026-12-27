@@ -27,7 +27,7 @@ use crate::corpus::Unassembled;
 use crate::grade::canonical;
 use crate::perform::read::{Delivered, Delivery, Reader};
 use crate::perform::write_sequence::Mutation;
-use crate::perform::{Failure, allocated, object_query, stated_reads, write_sequence};
+use crate::perform::{Failure, StatedCalls, object_query, write_sequence};
 use crate::set_up::PreparedModel;
 use authored::{Asked, Speller};
 pub use differences::RecordedDifference;
@@ -238,14 +238,14 @@ impl Case {
                 )))
             }
         };
-        let stated = stated_reads(self)?;
-        let mut reads = calls.reads(stated.keys().copied())?;
-        for (step, stated) in &stated {
+        let stated = StatedCalls::of(self)?;
+        let mut reads = calls.reads(stated.reads.keys().copied())?;
+        for (step, stated) in &stated.reads {
             if let Some(call) = reads.remove(step) {
                 agree(call.asked(stated, &prepared)?, stated, rejected)?;
             }
         }
-        if let Some(entity) = allocated(self, model)? {
+        if let Some(entity) = stated.allocated {
             let entity = entity.identity().to_string();
             calls.writers.of(&entity)?.allocation()?;
         }

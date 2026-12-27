@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::read::{Delivery, Reader, Root, tree};
 use super::write_sequence::{Evidence, Write, submit_all, submit_each, units};
-use super::{Failure, concrete_in, concrete_of, provenance, queried, reaches_many, stated_reads};
+use super::{Failure, StatedCalls, concrete_in, concrete_of, provenance, queried, reaches_many};
 use crate::api_calls::objects::{EditedObject, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, ReadCall, Row};
 use crate::corpus::{self, Unassembled};
@@ -237,7 +237,7 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
         return Err(Failure::Case("the case authors no scenario".to_owned()));
     }
     refuse_a_replayable_conflict(set_up)?;
-    let mut stated = stated_reads(set_up.case)?;
+    let mut stated = StatedCalls::of(set_up.case)?.reads;
     let reads = calls.reads(stated.keys().copied())?;
     let mut writes = units(set_up.case)?;
     let units = steps_units(steps);

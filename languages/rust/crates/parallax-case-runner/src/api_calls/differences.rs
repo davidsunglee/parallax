@@ -10,8 +10,8 @@ use parallax_yaml_json::JsonValue;
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
 use crate::json::{member, sequence, text};
+use crate::perform::StatedCalls;
 use crate::perform::read::equivalent_encodings;
-use crate::perform::stated_reads;
 use crate::perform::write_sequence::{Mutation, Write, units};
 use crate::set_up::PreparedModel;
 
@@ -69,7 +69,7 @@ impl Case {
     /// or a write.
     pub fn met_in_typed(&self) -> Result<Met, Unassembled> {
         let when = self.when();
-        let reads = stated_reads(self)?;
+        let reads = StatedCalls::of(self)?.reads;
         let encodings = equivalent_encodings(when.get("equivalentEncodings"))?;
         let mut queries: Vec<_> = reads.values().chain(encodings).collect();
         let mut met = Met::new();

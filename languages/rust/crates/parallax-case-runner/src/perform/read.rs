@@ -258,10 +258,7 @@ pub(crate) async fn read(
         ));
     }
     let (emissions, published) = read_once(set_up, reading, stated, delivery).await?;
-    let calls_made = ("databaseCalls", count(emissions.len()));
-    let observed = published.iter().cloned().chain([calls_made]);
-    let observations = Observations::new(emissions.clone(), observed);
-    let observations = set_up.delivering(calls, observations)?;
+    let delivered = set_up.lifecycle(&emissions)?;
     for (index, encoding) in encodings.iter().enumerate() {
         let encoded = set_up.authored(encoding)?;
         let (presented, publishing) = read_once(set_up, reading, &encoded, delivery).await?;
@@ -271,7 +268,9 @@ pub(crate) async fn read(
             )));
         }
     }
-    Ok(observations)
+    let calls_made = ("databaseCalls", count(emissions.len()));
+    let observed = published.into_iter().chain([calls_made]).chain(delivered);
+    Ok(Observations::new(emissions, observed).through(calls.form()))
 }
 
 /// Each statement of one read that `emissions` presented, by its text and the
