@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import queue
 import threading
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -296,13 +296,18 @@ def test_a_blocking_step_that_never_waits_fails_the_choreography() -> None:
 def test_a_round_its_nodes_never_end_together_fails_the_choreography(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(case_runner, "_ROUND_BOUND_SECONDS", 0.05)
+    monkeypatch.setattr(case_runner, "_ROUND_BOUND_SECONDS", 0)
     ran: list[tuple[str, object]] = []
+    walking_b: queue.SimpleQueue[threading.Thread] = queue.SimpleQueue()
 
     def run_step(node: str, session: Any, step: object) -> None:
         ran.append((node, step))
-        if node == "A":
-            time.sleep(0.3)
+        if step == "first":
+            # A ends its step only once B has given up on the round.
+            if node == "B":
+                walking_b.put(threading.current_thread())
+            else:
+                walking_b.get().join()
 
     lock = _Lock()
     sessions = {node: _Session(node, lock, waits=False) for node in ("A", "B")}

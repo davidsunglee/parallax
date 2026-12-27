@@ -30,6 +30,7 @@ from .naming import default_column_name
 from .paths import find_core_root
 from .references import entity_identity as _entity_identity
 from .references import resolve_definition as _resolve_definition
+from .statements import statement_groups
 from .temporality import derive_temporal_structure, temporal_axes
 
 if TYPE_CHECKING:
@@ -926,26 +927,13 @@ class Case:
         if dialect is not None:
             dialects: tuple[str, ...] = (dialect,)
         else:
-            dialects = self._golden_sql_dialects() or _STATE_DIALECTS
+            named = tuple(each for each in _STATE_DIALECTS if each in self.golden_sql)
+            dialects = named or _STATE_DIALECTS
         for candidate in dialects:
             layout = observed_table(self.model.storage_layout, self.placement(candidate), table)
             if layout is not None:
                 return layout
         return None
-
-    def _golden_sql_dialects(self) -> tuple[str, ...]:
-        named: set[str] = set()
-        pending: list[object] = [self.when, self.then]
-        while pending:
-            value = pending.pop()
-            if isinstance(value, Mapping):
-                sql = value.get("sql")
-                if isinstance(sql, Mapping):
-                    named.update(sql)
-                pending.extend(value.values())
-            elif isinstance(value, list):
-                pending.extend(value)
-        return tuple(candidate for candidate in _STATE_DIALECTS if candidate in named)
 
     @property
     def state_placement(self) -> Placement:
@@ -1491,13 +1479,37 @@ class Case:
         """
         return self.then.get("statements", [])
 
-    def golden_statements(self, dialect: str) -> list[str]:
-        """The ordered golden SQL statements for *dialect* (1+ per case).
+    @property
+    def golden_sql(self) -> Mapping[str, list[str]]:
+        """The golden statements this case authors for each dialect it names, in
+        authored order: a choreography's by round and then node.
 
-        The single statement-entry normalization point: reads each entry's per-dialect
-        ``sql`` text in authored order.
+        ``given.apply`` is setup, so its statements are not among them.
         """
-        return [entry["sql"][dialect] for entry in self.golden_entries()]
+        # A thawed document can change between any two reads.
+        if isinstance(self.raw, FrozenDict):
+            return self._shared_golden_sql
+        return self._project_golden_sql()
+
+    @cached_property
+    def _shared_golden_sql(self) -> Mapping[str, list[str]]:
+        return frozen_view(self._project_golden_sql())
+
+    def _project_golden_sql(self) -> dict[str, list[str]]:
+        golden: dict[str, list[str]] = {}
+        for group in statement_groups(self.raw):
+            if group.member == "apply":
+                continue
+            for entry in group.entries:
+                sql = entry.get("sql") if isinstance(entry, dict) else None
+                if isinstance(sql, dict):
+                    for dialect, statement in sql.items():
+                        golden.setdefault(dialect, []).append(statement)
+        return golden
+
+    def golden_statements(self, dialect: str) -> list[str]:
+        """:attr:`golden_sql` for *dialect*, empty where the case names it nowhere."""
+        return self.golden_sql.get(dialect, [])
 
     @property
     def reservations(self) -> frozenset[int]:
@@ -1541,8 +1553,8 @@ class Case:
     def golden_dialects(self) -> set[str]:
         """The dialects every golden statement entry declares (empty if none).
 
-        Computed as the intersection across entries, so ``golden_statements(d)`` is
-        defined for every ``d`` this returns.
+        Computed as the intersection across entries, so ``golden_statements(d)``
+        leaves none out for any ``d`` this returns.
         """
         entries = self.golden_entries()
         dialect_sets = [set(e["sql"]) for e in entries if isinstance(e.get("sql"), dict)]

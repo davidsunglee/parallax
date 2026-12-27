@@ -12,7 +12,7 @@ from sqlglot import exp
 from ._case_execution import CaseExecution
 from ._grouped_effects import GroupedEffectShapeError, ungrouped_effect
 from ._sql_placeholders import placeholder_count
-from .case import Case, Entity, entry_pairs
+from .case import Case, Entity
 from .case_assertions import CaseFailure, write_value_equal
 from .database_binding import PhysicalTable
 from .ddl_builder import qualified_table, quote_identifier
@@ -77,10 +77,10 @@ class _Sequence(NamedTuple):
 
 
 def _sequence(case: Case, dialect: str) -> _Sequence:
-    entries = case.golden_entries()
-    statements = entry_pairs(entries, dialect)
-    if len(statements) != len(entries):
+    golden = case.golden_statements(dialect)
+    if len(golden) != len(case.golden_entries()):
         raise CaseFailure(f"{case.path.name}: incomplete write sequence for {dialect}")
+    statements = [(sql, case.statement_binds(index, dialect)) for index, sql in enumerate(golden)]
     reservations = case.reservations
     _assert_write_step_count(case, dialect, len(statements), len(reservations))
 

@@ -291,6 +291,32 @@ def test_copied_model_uses_the_current_descriptor_even_after_lookup() -> None:
     assert model.entity("Account").table == original.table
 
 
+def _error_case() -> case_module.Case:
+    (path,) = (COMPATIBILITY_ROOT / "cases").glob("m-db-error-008-*")
+    return load_case(COMPATIBILITY_ROOT, path)
+
+
+def test_a_cases_golden_sql_is_projected_once_and_rejects_mutation() -> None:
+    case = _error_case()
+    statements = case.golden_statements("postgres")
+    assert statements == [entry["sql"]["postgres"] for entry in case.then["statements"]]
+    assert case.golden_statements("postgres") is statements
+    with pytest.raises(TypeError):
+        statements.append("select 1")
+    with pytest.raises(TypeError):
+        case.golden_sql["postgres"] = []
+
+
+def test_a_copied_cases_golden_sql_follows_its_current_document() -> None:
+    original = _error_case()
+    before = list(original.golden_statements("postgres"))
+    copied = copy.deepcopy(original)
+    assert copied.golden_statements("postgres") == before
+    copied.then["statements"][0]["sql"]["postgres"] = "select 1"
+    assert copied.golden_statements("postgres") == ["select 1", *before[1:]]
+    assert original.golden_statements("postgres") == before
+
+
 def test_ambiguous_local_names_do_not_shadow_canonical_names() -> None:
     definitions = [{"name": "Item", "namespace": ns} for ns in ["left", "right"]]
     model = case_module.Model(Path("items.yaml"), {"entities": definitions})

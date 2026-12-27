@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -66,7 +66,7 @@ from .relationship import MODEL_REJECTED_RULES as RELATIONSHIP_MODEL_REJECTED_RU
 from .retry_policy_validate import retry_policy_problems
 from .schemas import registry_for, validator_for
 from .sql_normalize import normalize
-from .statements import dialect_problems, statement_groups
+from .statements import dialect_problems
 from .storage_layout import (
     MODEL_REJECTED_RULES as STORAGE_LAYOUT_MODEL_REJECTED_RULES,
 )
@@ -172,7 +172,7 @@ def _assert_error_shape(case: Case) -> None:
         raise CaseFailure(f"{case.path.name}: error case missing errorClass")
     if not case.expected_native_code:
         raise CaseFailure(f"{case.path.name}: error case missing then.nativeCode")
-    declared = _golden_dialects(case)
+    declared = frozenset(case.golden_sql)
     if not declared:
         raise CaseFailure(
             f"{case.path.name}: error case declares no trigger — needs then.statements "
@@ -185,7 +185,7 @@ def _assert_error_shape(case: Case) -> None:
 
 
 def _assert_concurrency_success_shape(case: Case) -> None:
-    if not _golden_dialects(case):
+    if not case.golden_sql:
         raise CaseFailure(
             f"{case.path.name}: concurrency-success case has an empty concurrency "
             f"choreography (no round declares a golden statement)"
@@ -268,8 +268,8 @@ _SHAPE_ASSERTIONS: dict[str, Callable[[Case], None]] = {
 }
 
 
-def _assert_normalization(case: Case, dialect: str, statements: Sequence[str]) -> None:
-    for index, statement in enumerate(statements):
+def _assert_normalization(case: Case, dialect: str) -> None:
+    for index, statement in enumerate(case.golden_statements(dialect)):
         canonical = normalize(statement, dialect)
         if canonical != statement:
             raise CaseFailure(
@@ -374,35 +374,16 @@ def _assert_equivalent_encodings(case: Case) -> None:
             )
 
 
-def _golden_sql(case: Case) -> Iterator[Mapping[str, str]]:
-    """The dialect-keyed SQL of each golden statement *case* authors, in authored
-    order: a choreography's by round and then node."""
-    for group in statement_groups(case.raw):
-        if group.member == "apply":
-            continue
-        for entry in group.entries:
-            sql = entry.get("sql") if isinstance(entry, dict) else None
-            if isinstance(sql, dict):
-                yield sql
+_COUNTED_SHAPES: Final = frozenset({"read", "error", "concurrencySuccess"})
+"""The shapes whose Database Call count is the golden statements they author."""
 
 
-def _golden_dialects(case: Case) -> frozenset[str]:
-    return frozenset(dialect for sql in _golden_sql(case) for dialect in sql)
-
-
-def _golden_statements(case: Case) -> dict[str, list[str]]:
-    """The golden statements *case* authors for each dialect it names."""
-    golden: dict[str, list[str]] = {}
-    for sql in _golden_sql(case):
-        for dialect, statement in sql.items():
-            golden.setdefault(dialect, []).append(statement)
-    return golden
-
-
-def _assert_database_call_count(case: Case, golden: Mapping[str, Sequence[str]]) -> None:
-    """Hold the case's count to the statements it authors for every dialect it names;
-    a read naming none authors none on any."""
-    counts = {dialect: len(statements) for dialect, statements in golden.items()}
+def _assert_database_call_count(case: Case) -> None:
+    """Hold a counted shape's count to the statements it authors for every dialect it
+    names; a case naming none authors none on any."""
+    if case.shape not in _COUNTED_SHAPES:
+        return
+    counts = {dialect: len(statements) for dialect, statements in case.golden_sql.items()}
     wrong = [
         f"{count} golden statement(s) for {dialect}"
         for dialect, count in (counts or {"any dialect": 0}).items()
@@ -1685,6 +1666,7 @@ def run_case(case: Case, db: DatabaseProvider | None) -> Grading:
         problem = next(iter(check(case.raw)), None)
         if problem is not None:
             raise CaseFailure(f"{case.path.name}: {problem}")
+    _assert_database_call_count(case)  # layer 5 (count), on every lane and dialect
     if case.lane == "api-conformance":
         _run_api_conformance(case)
         return Grading.STRUCTURAL
@@ -1715,12 +1697,11 @@ def _run_executed(case: Case, db: DatabaseProvider | None) -> Grading:
         return _run_error(case, db, dialect)
     if case.is_concurrency_success:
         return _run_concurrency_success(case, db, dialect)
-    golden = _golden_statements(case)
-    if dialect in golden or _issues_no_statement(case):
+    if dialect in case.golden_sql or _issues_no_statement(case):
         # A read of a position with no concrete subtype, and a page at or past its
         # declared limit, author no statement in any dialect, and their empty
         # observation is graded like any other read's.
-        _run_statement_golden(case, db, golden)
+        _run_statement_golden(case, db)
         return Grading.EXECUTED
     _assert_dialect_agnostic_layers(case)
     return Grading.INAPPLICABLE
@@ -1753,8 +1734,6 @@ def _run_api_conformance(case: Case) -> None:
         _assert_serde(case)
         if not case.is_edit:
             _assert_equivalent_encodings(case)
-        if case.shape == "read":
-            _assert_database_call_count(case, _golden_statements(case))  # layer 5 (count)
 
 
 def _run_evolution(case: Case, db: DatabaseProvider | None) -> Grading:
@@ -1817,11 +1796,9 @@ def _run_error(case: Case, db: DatabaseProvider, dialect: str) -> Grading:
     _assert_schema(case)
     _assert_serde(case)  # descriptor serde only (error cases carry no query)
     _assert_equivalent_encodings(case)
-    golden = _golden_statements(case)
-    if dialect not in golden:
+    if dialect not in case.golden_sql:
         return Grading.INAPPLICABLE
-    _assert_normalization(case, dialect, golden[dialect])  # layer 3
-    _assert_database_call_count(case, golden)  # layer 5 (count)
+    _assert_normalization(case, dialect)  # layer 3
     _assert_error_classification(case, db)
     return Grading.EXECUTED
 
@@ -1834,20 +1811,16 @@ def _run_concurrency_success(case: Case, db: DatabaseProvider, dialect: str) -> 
     _assert_schema(case)
     _assert_serde(case)  # descriptor serde only (no query)
     _assert_equivalent_encodings(case)
-    golden = _golden_statements(case)
-    if dialect not in golden:
+    if dialect not in case.golden_sql:
         return Grading.INAPPLICABLE
-    _assert_normalization(case, dialect, golden[dialect])  # layer 3
-    _assert_database_call_count(case, golden)  # layer 5 (count)
+    _assert_normalization(case, dialect)  # layer 3
     _assert_concurrency_success(case, db)  # layer 2 (two held sessions, no error)
     return Grading.EXECUTED
 
 
-def _run_statement_golden(
-    case: Case, db: DatabaseProvider, golden: Mapping[str, Sequence[str]]
-) -> None:
+def _run_statement_golden(case: Case, db: DatabaseProvider) -> None:
     _assert_schema(case)
-    _assert_normalization(case, db.dialect, golden.get(db.dialect, ()))  # layer 3
+    _assert_normalization(case, db.dialect)  # layer 3
     _assert_serde(case)  # layer 4
     _assert_equivalent_encodings(case)  # layer 4c
 
@@ -1861,7 +1834,6 @@ def _run_statement_golden(
     # is a pre-SQL refusal: a read whose reference escapes its active position must fail
     # the case, not reach a database.
     validate_query_positions(Family(case.model.entity_defs), case.object_query)
-    _assert_database_call_count(case, golden)  # layer 5 (count)
     provision(case, db)
     assert_case_read(
         case, CaseExecution(case, db)

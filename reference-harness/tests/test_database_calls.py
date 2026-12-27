@@ -54,16 +54,25 @@ def _refusal(dialects: tuple[str, ...], calls: int, stated: int) -> str:
     return re.escape(f"the case authors {authored} but databaseCalls is {stated}.")
 
 
+def _assert_refused_wherever_it_runs(case: Case, refusal: str) -> None:
+    """Refused before a database on each dialect, one the case authors no SQL for
+    included, and on the lane the harness never performs."""
+    for dialect in _BOTH:
+        with pytest.raises(CaseFailure, match=refusal):
+            run_case(case, RefusingProvider(dialect))
+    case.raw["lane"] = "api-conformance"
+    with pytest.raises(CaseFailure, match=refusal):
+        run_case(case, None)
+
+
 @pytest.mark.parametrize(("case_id", "dialects", "calls"), _COUNTED)
-def test_another_count_is_refused_on_each_dialect_before_the_database(
+def test_another_count_is_refused_wherever_the_case_runs(
     case_id: str, dialects: tuple[str, ...], calls: int
 ) -> None:
-    case = _case(case_id)
     for wrong in (calls - 1, calls + 1):
+        case = _case(case_id)
         case.then["databaseCalls"] = wrong
-        for dialect in dialects:
-            with pytest.raises(CaseFailure, match=_refusal(dialects, calls, wrong)):
-                run_case(case, RefusingProvider(dialect))
+        _assert_refused_wherever_it_runs(case, _refusal(dialects, calls, wrong))
 
 
 @pytest.mark.parametrize(
@@ -74,9 +83,16 @@ def test_an_omitted_count_the_default_gets_wrong_is_refused(
 ) -> None:
     case = _case(case_id)
     del case.then["databaseCalls"]
-    for dialect in dialects:
-        with pytest.raises(CaseFailure, match=_refusal(dialects, calls, 1)):
-            run_case(case, RefusingProvider(dialect))
+    _assert_refused_wherever_it_runs(case, _refusal(dialects, calls, 1))
+
+
+@pytest.mark.parametrize(("case_id", "dialects", "calls"), _COUNTED)
+def test_a_count_of_the_authored_statements_holds_on_the_lane_the_harness_never_performs(
+    case_id: str, dialects: tuple[str, ...], calls: int
+) -> None:
+    case = _case(case_id)
+    case.raw["lane"] = "api-conformance"
+    assert run_case(case, None) is Grading.STRUCTURAL
 
 
 def test_a_count_that_holds_on_one_dialect_alone_is_refused_on_that_one_too() -> None:
