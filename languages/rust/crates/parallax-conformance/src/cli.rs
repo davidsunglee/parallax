@@ -1,7 +1,9 @@
 //! The command line: arguments to one adapter command, and its answer to
 //! what the process writes and the status it exits with.
 
+use std::any::Any;
 use std::ffi::OsString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use parallax_fixture_db::Provisioner;
@@ -32,11 +34,9 @@ usage: parallax-conformance describe
 /// with `provisioner`.
 ///
 /// A malformed command line, a non-UTF-8 argument included, exits 2 with the
-/// usage on stderr, and an unreadable case exits 2 with an `error` envelope.
-///
-/// # Panics
-///
-/// As [`Adapter::compile`] and [`Adapter::run`] do.
+/// usage on stderr, and an unreadable case exits 2 with an `error` envelope. A
+/// command that panics, as one whose database cannot be made does, is answered
+/// with an `error` envelope that says why.
 #[must_use]
 pub fn command_line(
     root: &Path,
@@ -56,23 +56,37 @@ pub fn command_line(
     };
     let (envelope, exit_code) = match Adapter::load(root) {
         Err(error) => (failed("adapter-failed", &error), 1),
-        Ok(adapter) => match request.answer(
-            &provisioner
+        Ok(adapter) => {
+            let adapter = provisioner
                 .into_iter()
-                .fold(adapter, Adapter::with_provisioner),
-        ) {
-            Ok(envelope) => {
-                let exit_code = envelope.exit_code();
-                (envelope, exit_code)
+                .fold(adapter, Adapter::with_provisioner);
+            // The adapter is not used again, so nothing sees what a panic left.
+            match catch_unwind(AssertUnwindSafe(|| request.answer(&adapter))) {
+                Ok(Ok(envelope)) => {
+                    let exit_code = envelope.exit_code();
+                    (envelope, exit_code)
+                }
+                Ok(Err(error)) => (failed("unreadable-case", &error), 2),
+                Err(panic) => {
+                    let diagnostic = Diagnostic::new(request.failure(), reason(panic.as_ref()));
+                    (Envelope::failed(request.command(), diagnostic), 1)
+                }
             }
-            Err(error) => (failed("unreadable-case", &error), 2),
-        },
+        }
     };
     Answer {
         stdout: envelope.to_json(),
         stderr: String::new(),
         exit_code,
     }
+}
+
+/// What `panic`, the payload of one, says of it.
+fn reason(panic: &(dyn Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+    let text = text.filter(|text| !text.is_empty());
+    text.unwrap_or("the command panicked").to_owned()
 }
 
 enum Request<'a> {
@@ -116,6 +130,15 @@ impl<'a> Request<'a> {
             Self::Describe => Command::Describe,
             Self::Compile { .. } => Command::Compile,
             Self::Run { .. } => Command::Run,
+        }
+    }
+
+    /// The code of a diagnostic that the command failed.
+    fn failure(&self) -> &'static str {
+        match self {
+            Self::Describe => "adapter-failed",
+            Self::Compile { .. } => "compile-failed",
+            Self::Run { .. } => "run-failed",
         }
     }
 
