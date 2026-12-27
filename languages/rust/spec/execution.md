@@ -148,11 +148,12 @@ Nothing closes a `Database` by a call. Its runtime closes
 [by ownership](../../../core/spec/m-execution-authority.md#scope-creation-and-use):
 the `Database` and its clones, every `ScopedDatabase` derived from it, and every
 stream of a scope that has not ended keep it open, and it closes when the last
-of them lets go. A stream lets go when it answers its end or fails, when a read
-of its next page is dropped, or when it is dropped itself, so one still handing
-out its last page holds on. A scope that is kept, in a background task for
-instance, therefore keeps the pools open, and a service closes them by
-dropping every one it holds. [What a pool's source
+of them lets go. A stream lets go when it answers its end or fails, when a
+`try_next()` that reads its next page is [dropped](#dropping-and-deadlines), or
+when it is dropped itself, so one still handing out its last page holds on, as
+does one whose `next()` was dropped while it read a page. A scope that is kept,
+in a background task for instance, therefore keeps the pools open, and a service
+closes them by dropping every one it holds. [What a pool's source
 answers](execution-lifecycle.md#what-a-pools-source-answers) says what an
 observer sees then.
 
