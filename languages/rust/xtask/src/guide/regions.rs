@@ -152,9 +152,10 @@ pub(crate) fn paired(
     (pairs, unpaired)
 }
 
-/// Whether a `//` comment on `line` starts with the word of a marker.
-fn resembles_marker(line: &str) -> bool {
-    line.match_indices("//").any(|(at, _)| {
+/// Whether a comment on `line`, which `opening` starts, has the word of a marker
+/// as its first.
+pub(crate) fn resembles_marker(line: &str, opening: &str) -> bool {
+    line.match_indices(opening).any(|(at, _)| {
         let word = line[at..]
             .split(|character: char| !character.is_alphanumeric())
             .find(|word| !word.is_empty());
@@ -295,7 +296,7 @@ pub(crate) fn regions(text: &str) -> Result<Vec<Region>, Vec<Refusal>> {
     for line in text.split_inclusive('\n') {
         match line.trim().strip_prefix("// ").and_then(marker) {
             Some(marker) => markers.push((at..at + line.len(), marker)),
-            None if resembles_marker(line) => refusals.push(Refusal {
+            None if resembles_marker(line, "//") => refusals.push(Refusal {
                 line: line_of(text, at),
                 reason: Reason::Malformed,
             }),

@@ -56,10 +56,18 @@ fn refusal(text: &str) -> Vec<Refusal> {
     regions(text).expect_err(text)
 }
 
-/// The one reason `text` is refused for.
+/// The one reason `text` is refused for, at the line of its first marker.
 fn reason(text: &str) -> Reason {
+    let marker = text.lines().position(|line| line.contains("// example: "));
     let mut refusals = refusal(text);
-    assert_eq!(refusals.len(), 1, "{text}\n{refusals:?}");
+    assert_eq!(
+        refusals
+            .iter()
+            .map(|refusal| refusal.line)
+            .collect::<Vec<_>>(),
+        [marker.expect(text) + 1],
+        "{text}\n{refusals:?}"
+    );
     refusals.remove(0).reason
 }
 
@@ -119,6 +127,81 @@ fn only_a_page_whose_examples_changed_is_rewritten() {
         ),
         Ok(files(&[("docs/guide/writing.md", &current)]))
     );
+}
+
+#[test]
+fn no_page_is_rewritten_while_another_is_refused() {
+    let old = block("read-one", "old();");
+    let noted = old.replace("<!-- /", "A note.\n<!-- /");
+
+    assert_eq!(
+        rendered(
+            &[
+                ("docs/guide/a.md", &old),
+                (PAGE, &noted),
+                ("docs/guide/z.md", &old)
+            ],
+            &[(SOURCE, TEST)]
+        ),
+        Err(vec![page_fault(1, PageReason::Foreign)])
+    );
+}
+
+#[test]
+fn only_a_rendered_block_or_nothing_between_markers_is_replaced() {
+    let around =
+        |between: &str| format!("<!-- example: read-one -->\n{between}<!-- /example -->\n");
+    for between in [
+        "",
+        "\n",
+        "```rust\n```\n",
+        "\n```rust\nold();\n\nolder();\n```\n\n",
+        "```rust\r\nold();\r\n```\r\n",
+    ] {
+        assert_eq!(
+            rendered(&[(PAGE, &around(between))], &[(SOURCE, TEST)]),
+            Ok(files(&[(PAGE, &block("read-one", CODE))])),
+            "{between}"
+        );
+    }
+    for between in [
+        "A note.\n",
+        "A note.\n\n```rust\nold();\n```\n",
+        "```rust\nold();\n```\n\nA note.\n",
+        "```rust\nold();\n```\nA note.\n```rust\nolder();\n```\n",
+        "```text\nold();\n```\n",
+        "~~~rust\nold();\n~~~\n",
+        "    old();\n",
+    ] {
+        assert_eq!(
+            rendered(&[(PAGE, &around(between))], &[(SOURCE, TEST)]),
+            Err(vec![page_fault(1, PageReason::Foreign)]),
+            "{between}"
+        );
+    }
+}
+
+#[test]
+fn a_page_that_lost_any_one_line_is_refused_or_loses_no_other() {
+    let page = format!(
+        "# Reading\n\nOne:\n\n{}\n## Then\n\nTwo:\n\n{}\nLast.\n",
+        block("read-one", CODE),
+        block("read-two", CODE)
+    );
+    let second = TEST.replace("read-one", "read-two");
+    let lines: Vec<&str> = page.split_inclusive('\n').collect();
+    let is_frame = |line: &str| line.starts_with("<!--") || line.starts_with("```");
+    for lost in 0..lines.len() {
+        let edited = [&lines[..lost], &lines[lost + 1..]].concat().concat();
+        match rendered(&[(PAGE, &edited)], &[(SOURCE, TEST), (OTHER, &second)]) {
+            Err(findings) => assert!(is_frame(lines[lost]), "{edited}\n{findings:?}"),
+            Ok(stale) => {
+                assert!(!is_frame(lines[lost]), "{edited}");
+                let kept = stale.get(Path::new(PAGE)).unwrap_or(&edited);
+                assert!([&edited, &page].contains(&kept), "{edited}\n{kept}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -263,22 +346,49 @@ fn code_outside_an_example_is_refused_unless_it_names_another_language() {
         format!("\t{rust}"),
         format!("-     {rust}"),
         format!(">     {rust}"),
-        format!("- item\n\n      {rust}"),
     ] {
-        let faults = faults_after(&code);
-        let [(1 | 3, PageReason::UnmarkedCode)] = faults.as_slice() else {
-            panic!("{code}\n{faults:?}")
-        };
+        assert_eq!(
+            faults_after(&code),
+            [(1, PageReason::UnmarkedCode)],
+            "{code}"
+        );
     }
+    assert_eq!(
+        faults_after(&format!("- item\n\n      {rust}")),
+        [(3, PageReason::UnmarkedCode)]
+    );
     for prose in [
         format!("`{rust}` and `Edited<R>`, and <https://example.com>."),
         format!("A paragraph\n    {rust}"),
         format!("````text\n```rust\n{rust}\n```\n````"),
-        "```text\n<!-- example: read-two -->\n<pre>\n```".to_owned(),
+        "```text\n<!-- a note -->\n<pre>\n```".to_owned(),
         "- item\n\n  ```toml\n  a = 1\n  ```".to_owned(),
         "```json\n```\n\n~~~sql\n~~~\n\n```bash\n```".to_owned(),
     ] {
         assert_eq!(faults_after(&prose), [], "{prose}");
+    }
+}
+
+#[test]
+fn a_line_in_code_that_reads_as_a_marker_is_refused() {
+    let swallowed = format!("~~~text\noutput\n\n{}\n~~~\n", block("read-one", CODE));
+    assert_eq!(
+        faults_after(&swallowed),
+        [
+            (4, PageReason::MarkerInCode),
+            (11, PageReason::MarkerInCode)
+        ]
+    );
+    for line in [
+        "<!--example: Read",
+        "  <!-- / example -->",
+        "a <!-- /example -->",
+    ] {
+        assert_eq!(
+            faults_after(&format!("> ```text\n> output\n> {line}\n> ```\n")),
+            [(3, PageReason::MarkerInCode)],
+            "{line}"
+        );
     }
 }
 
@@ -294,43 +404,43 @@ fn a_fence_ends_with_the_quotation_or_the_item_that_holds_it() {
             "{open}"
         );
     }
-    for open in ["```text", "~~~~text\n~~~", "```text\n~~~", "```text\n``` x"] {
-        assert_eq!(
-            faults_after(&format!("{open}\n")),
-            [(1, PageReason::UnclosedFence)],
-            "{open}"
-        );
+    for open in [
+        "```text",
+        "~~~~text\n~~~",
+        "```text\n~~~",
+        "```text\n``` x",
+        "~~~sql\nselect 1;~~~",
+        "~~~sql\nselect 1;\n    ~~~",
+        "> ~~~sql\n> select 1; ~~~\n> ",
+    ] {
+        for page in [open.to_owned(), format!("{open}\n")] {
+            assert_eq!(
+                faults_after(&page),
+                [(1, PageReason::UnclosedFence)],
+                "{page}"
+            );
+        }
     }
 }
 
 #[test]
-fn an_example_may_hold_a_marker_but_no_fence() {
-    let holding = |line: &str, code: &str, indentation: &str| {
-        code.replace(
-            "assert!",
-            &format!("a(\"\n{line}\n\");\n{indentation}assert!"),
-        )
-    };
-    let marker = "<!-- /example -->";
-    assert_eq!(
-        rendered(
-            &[(PAGE, &block("read-one", &holding(marker, CODE, "")))],
-            &[(SOURCE, &holding(marker, TEST, "    "))]
-        ),
-        Ok(BTreeMap::new())
-    );
-    assert_eq!(
-        rendered(
-            &[(PAGE, &block("read-one", CODE))],
-            &[(SOURCE, &holding("```", TEST, "    "))]
-        ),
-        Err(vec![page_fault(
-            1,
-            PageReason::EndsFence {
-                id: "read-one".to_owned()
-            }
-        )])
-    );
+fn an_example_whose_block_could_not_be_replaced_is_refused() {
+    let holding =
+        |lines: &str| TEST.replace("assert!", &format!("a(\"\n{lines}\n\");\n    assert!"));
+    let empty = "<!-- example: read-one -->\n<!-- /example -->\n";
+    for line in ["```", "<!-- /example -->", "<!-- example: read-two -->"] {
+        assert_eq!(
+            rendered(&[(PAGE, empty)], &[(SOURCE, &holding(line))]),
+            Err(vec![page_fault(
+                1,
+                PageReason::Unshowable {
+                    id: "read-one".to_owned()
+                }
+            )]),
+            "{line}"
+        );
+    }
+    assert!(rendered(&[(PAGE, empty)], &[(SOURCE, &holding("<!-- a note -->"))]).is_ok());
 }
 
 #[test]
@@ -542,20 +652,24 @@ fn an_example_after_a_return_is_refused() {
 
 #[test]
 fn a_marked_source_that_is_no_rust_is_refused_at_its_line() {
-    for source in [
-        format!("fn broken( {{\n{MARKED}"),
-        format!("{MARKED}fn broken() -> {{}}\n"),
+    let test = format!("#[test]\nfn reads() {{\n{MARKED}}}\n");
+    for (source, at) in [
+        (format!("{test}\nfn broken() }}\n"), 8),
+        (format!("{test}\nfn broken( {{\n\n"), 8),
+        (format!("{test}\nfn broken() -> {{}}\n"), 8),
+        (format!("\n\nfn broken() -> {{}}\n{test}"), 3),
     ] {
-        assert!(
-            matches!(
-                refusal(&source).as_slice(),
-                [Refusal {
-                    reason: Reason::Unparsable(_),
-                    ..
-                }]
-            ),
-            "{source}"
-        );
+        let refusals = refusal(&source);
+        let [
+            Refusal {
+                line,
+                reason: Reason::Unparsable(_),
+            },
+        ] = refusals.as_slice()
+        else {
+            panic!("{source}\n{refusals:?}")
+        };
+        assert_eq!(*line, at, "{source}");
     }
 }
 

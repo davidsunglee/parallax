@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
-use super::regions::{Marker, Unpaired, line_of, marker, paired};
+use super::regions::{Marker, Unpaired, line_of, marker, paired, resembles_marker};
 
 /// The languages of the code a page shows that no test holds.
 const OTHERS: [&str; 5] = ["bash", "json", "sql", "text", "toml"];
@@ -26,11 +26,14 @@ pub(crate) enum Reason {
     Unknown {
         id: String,
     },
-    /// The example holds what would end the fence around it.
-    EndsFence {
+    /// Rendering would write a block that it refuses to replace.
+    Unshowable {
         id: String,
     },
+    /// Something other than a rendered block stands between two markers.
+    Foreign,
     UnmarkedCode,
+    MarkerInCode,
     UnclosedFence,
 }
 
@@ -43,27 +46,68 @@ impl fmt::Display for Fault {
             ),
             Reason::Unpaired(unpaired) => unpaired.fmt(formatter),
             Reason::Unknown { id } => write!(formatter, "no test marks an example `{id}`"),
-            Reason::EndsFence { id } => write!(
+            Reason::Unshowable { id } => write!(
                 formatter,
-                "the example `{id}` holds three backticks, which would end its block"
+                "the example `{id}` holds three backticks or a line that reads as a page's marker, and its block may hold neither"
+            ),
+            Reason::Foreign => formatter.write_str(
+                "between its markers an example holds one block, from a line that reads ```rust to one that reads ```, or nothing; rendering replaces all of it, so move the rest out",
             ),
             Reason::UnmarkedCode => write!(
                 formatter,
                 "a code block outside an example; put Rust between markers, and fence other code as `{}`",
                 OTHERS.join("`, `")
             ),
+            Reason::MarkerInCode => formatter.write_str(
+                "a code block holds a line that reads as a marker; close the fence before it, or reword the line",
+            ),
             Reason::UnclosedFence => formatter.write_str("the code fence is never closed"),
         }
     }
 }
 
-/// Whether the fenced block `source` ends with the fence that opens it.
-fn is_closed(source: &str) -> bool {
-    let character = if source.starts_with('~') { '~' } else { '`' };
-    let info = source.trim_start_matches(character);
-    let fence = &source[..source.len() - info.len()];
-    let last = source.trim_end().rsplit_once('\n');
-    last.is_some_and(|(_, last)| last.ends_with(fence))
+/// A code block of a page.
+struct Code<'p> {
+    kind: CodeBlockKind<'p>,
+    range: Range<usize>,
+    /// Where the code ends, and the closing fence starts if there is one.
+    end: usize,
+}
+
+impl Code<'_> {
+    /// Why `page` may not show the block outside an example.
+    fn obstacle(&self, page: &str) -> Option<Reason> {
+        match &self.kind {
+            CodeBlockKind::Fenced(info) if OTHERS.contains(&&**info) => {
+                let is_closed = page[self.end..self.range.end].contains(['`', '~']);
+                (!is_closed).then_some(Reason::UnclosedFence)
+            }
+            _ => Some(Reason::UnmarkedCode),
+        }
+    }
+}
+
+/// The lines of `text` that read as a page's marker, each by its offset.
+fn marker_lines(text: &str) -> impl Iterator<Item = usize> {
+    text.split_inclusive('\n')
+        .scan(0, |next, line| {
+            let at = *next;
+            *next += line.len();
+            Some((at, line))
+        })
+        .filter(|(_, line)| resembles_marker(line, "<!--"))
+        .map(|(at, _)| at)
+}
+
+/// Whether the text `between` two markers is what rendering writes there, or
+/// nothing, so that replacing it loses no one's words.
+fn is_replaceable(between: &str) -> bool {
+    let lines: Vec<&str> = between.trim().lines().collect();
+    match lines.as_slice() {
+        [] => true,
+        ["```rust", code @ .., "```"] => !code.iter().any(|line| line.contains("```")),
+        _ => false,
+    }
 }
 
 /// The marker the HTML at `offset` of `page` is, with the bytes of its line.
@@ -78,7 +122,9 @@ fn marker_at(page: &str, offset: usize) -> Option<(Range<usize>, Marker)> {
 }
 
 /// `page` with each example block holding the code `code_of` answers for its
-/// id, and how many blocks there are. Every other line is kept as it is.
+/// id, and how many blocks there are. Every line outside the markers is kept as
+/// it is, and what stands between them is replaced only if rendering could have
+/// written it.
 ///
 /// # Errors
 ///
@@ -88,7 +134,7 @@ pub(crate) fn expand<'e>(
     code_of: impl Fn(&str) -> Option<&'e str>,
 ) -> Result<(String, usize), Vec<Fault>> {
     let mut markers = Vec::new();
-    let mut code_blocks = Vec::new();
+    let mut code_blocks: Vec<Code<'_>> = Vec::new();
     let mut faults = Vec::new();
     let fault = |at, reason| Fault {
         line: line_of(page, at),
@@ -104,7 +150,21 @@ pub(crate) fn expand<'e>(
                     None => faults.push(fault(range.start, Reason::Html)),
                 }
             }
-            Event::Start(Tag::CodeBlock(kind)) => code_blocks.push((kind, range)),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let opening = page[range.clone()].split_inclusive('\n').next();
+                code_blocks.push(Code {
+                    kind,
+                    end: range.start + opening.map_or(0, str::len),
+                    range,
+                });
+            }
+            Event::Text(_) => {
+                if let Some(code) = code_blocks.last_mut()
+                    && range.end <= code.range.end
+                {
+                    code.end = range.end;
+                }
+            }
             _ => {}
         }
     }
@@ -113,31 +173,35 @@ pub(crate) fn expand<'e>(
         line,
         reason: Reason::Unpaired(unpaired),
     }));
-    let is_replaced = |at| examples.iter().any(|example| example.between.contains(&at));
-    faults.extend(
-        code_blocks
-            .into_iter()
-            .filter(|(_, range)| !is_replaced(range.start))
-            .filter_map(|(kind, range)| {
-                let reason = match kind {
-                    CodeBlockKind::Fenced(info) if OTHERS.contains(&&*info) => {
-                        (!is_closed(&page[range.clone()])).then_some(Reason::UnclosedFence)
-                    }
-                    _ => Some(Reason::UnmarkedCode),
-                };
-                reason.map(|reason| fault(range.start, reason))
-            }),
-    );
+    let is_example = |at| examples.iter().any(|example| example.between.contains(&at));
+    for code in &code_blocks {
+        let start = code.range.start;
+        faults.extend(
+            marker_lines(&page[code.range.clone()])
+                .map(|at| fault(start + at, Reason::MarkerInCode)),
+        );
+        if !is_example(start) {
+            faults.extend(code.obstacle(page).map(|reason| fault(start, reason)));
+        }
+    }
     let mut expanded = String::with_capacity(page.len());
     let mut kept = 0;
     for example in &examples {
         let opening = &page[kept..example.between.start];
         expanded.push_str(opening);
         kept = example.between.end;
+        if !is_replaceable(&page[example.between.clone()]) {
+            faults.push(Fault {
+                line: example.line,
+                reason: Reason::Foreign,
+            });
+        }
         let id = example.id.clone();
         let block = match code_of(&id) {
             None => Err(Reason::Unknown { id }),
-            Some(code) if code.contains("```") => Err(Reason::EndsFence { id }),
+            Some(code) if code.contains("```") || marker_lines(code).next().is_some() => {
+                Err(Reason::Unshowable { id })
+            }
             Some(code) => Ok(format!("```rust\n{code}\n```\n")),
         };
         match block {

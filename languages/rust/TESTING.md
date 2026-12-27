@@ -96,8 +96,11 @@ A page of `docs/guide/` names each of its Rust examples between
 holds the code between `// example: <id>` and `// /example`.
 `cargo xtask render-guide` copies the code into the pages, and
 `just rust-check-guide` fails where the two differ and where a page shows code
-that is neither an example nor fenced as another language. An example is whole
-statements of one test function, in the root file of a test target. The check
+that is neither an example nor fenced as another language. Rendering replaces
+all that stands between a page's markers, which has to be the `rust` block it
+writes, or nothing in a new example. If any page holds something else there, or
+a marker inside a code block, it writes no page. An example is whole statements
+of one test function, in the root file of a test target. The check
 refuses what it knows could keep them from running: an attribute it does not
 admit on the test, and an earlier `return`. It does not see whether the test
 calls a function the example declares, so the test has to, and has to assert
