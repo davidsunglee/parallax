@@ -128,16 +128,15 @@ fn fetched(
         [],
     );
     let selection = ModelSelection::prepare(model.clone(), &binding, "scripted", ()).unwrap();
-    let runtime = run(Runtime::open(
+    let opening = Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         1,
         Box::new(parallax_core::Timestamp::now),
         Vec::new(),
-    ))
-    .unwrap();
-    let authority = runtime.database_login_authority();
-    let read = StandaloneRead::begin(&Arc::new(runtime), &authority, ReadPolicy::WriterOnly);
+    );
+    let scope = Arc::new(run(opening).unwrap()).using_database_login();
+    let read = StandaloneRead::begin(&scope, ReadPolicy::WriterOnly);
     run(read
         .unwrap()
         .read(plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))

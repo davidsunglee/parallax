@@ -14,11 +14,11 @@ use allocation_counter::{AllocationInfo, measure};
 use observed_reads::{drained, page_of};
 use parallax_core::{
     AccessMode, Assignments, AuthoredPayload, Binding, BoxError, Concurrency, Dialect, Error,
-    ExecutionAuthority, ExecutionEvent, LifecycleHandler, LifecycleProvider, Location,
-    ModelSelection, ObjectQuery, OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose,
-    RetryPolicy, RootExecution, Route, Runtime, ServingModel, StandaloneRead, StatedKey,
-    StatedRevision, StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
-    WireInputs, WriteEvidence, WriteIntent,
+    ExecutionEvent, LifecycleHandler, LifecycleProvider, Location, ModelSelection, ObjectQuery,
+    OrderedWriteResult, Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, RootExecution,
+    Route, Runtime, ScopedRuntime, ServingModel, StandaloneRead, StatedKey, StatedRevision,
+    StatementOutcome, TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs,
+    WriteEvidence, WriteIntent,
 };
 use parallax_telemetry::Telemetry;
 use scripted_port::{
@@ -108,24 +108,18 @@ fn twice<const N: usize>(answers: impl Fn() -> [Answer; N]) -> ScriptedPort {
 }
 
 /// Runs a writable transaction of `body` on `runtime`, which commits.
-fn transact(
-    runtime: &Runtime<()>,
-    authority: &ExecutionAuthority,
-    body: &impl AsyncFn(&TxnAttempt<()>),
-) {
+fn transact(scope: &ScopedRuntime<()>, body: &impl AsyncFn(&TxnAttempt<()>)) {
     let options = TxnOptions::default().with_concurrency_preference(Concurrency::Optimistic);
-    transact_with(&options, runtime, authority, body);
+    transact_with(&options, scope, body);
 }
 
 /// As [`transact`], with these `options`.
 fn transact_with(
     options: &TxnOptions,
-    runtime: &Runtime<()>,
-    authority: &ExecutionAuthority,
+    scope: &ScopedRuntime<()>,
     body: &impl AsyncFn(&TxnAttempt<()>),
 ) {
-    run(runtime.run_txn(
-        authority,
+    run(scope.run_txn(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         options,
@@ -137,27 +131,27 @@ fn transact_with(
     .unwrap();
 }
 
-async fn insert_wallet(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, id: i64) {
+async fn insert_wallet(attempt: &TxnAttempt<()>, id: i64) {
     let adopted = attempt.adopted_selection();
     let wallets = adopted.model().entity(&WALLET).unwrap();
     let row = WireInputs::default().set("id", Value::Int64(id));
     let opening = attempt
         .open(wallets, (None, None), || AuthoredPayload::Wire(row))
         .unwrap();
-    attempt.insert(runtime, wallets, opening).await.unwrap();
+    attempt.insert(wallets, opening).await.unwrap();
 }
 
 /// Reads `plan` in `attempt`.
-async fn read_wallets(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, plan: &ReadPlan) {
+async fn read_wallets(attempt: &TxnAttempt<()>, plan: &ReadPlan) {
     attempt
-        .read(runtime, plan, ReadPurpose::Wire, |fetched, _| Ok(fetched))
+        .read(plan, ReadPurpose::Wire, |fetched, _| Ok(fetched))
         .await
         .map(drop)
         .unwrap();
 }
 
 /// Assigns `field` of account `id`, stated at version 1.
-async fn amend(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, id: i64, field: &'static str) {
+async fn amend(attempt: &TxnAttempt<()>, id: i64, field: &'static str) {
     let evidence = WriteEvidence::Stated {
         entity: attempt
             .adopted_selection()
@@ -171,20 +165,17 @@ async fn amend(attempt: &TxnAttempt<()>, runtime: &Runtime<()>, id: i64, field: 
     let intent = WriteIntent::Amend(Box::new(move |entity| {
         Assignments::judged(entity, AuthoredPayload::Wire(assigned))
     }));
-    attempt
-        .write(runtime, evidence, (None, None), intent)
-        .await
-        .unwrap();
+    attempt.write(evidence, (None, None), intent).await.unwrap();
 }
 
 #[test]
 fn an_unobserved_standalone_read_allocates_its_baseline() {
     let port = twice(|| [two_wallets()]);
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let (calls, allocated) = allocations(&port, || {
-        let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly);
+        let read = StandaloneRead::begin(&scope, ReadPolicy::WriterOnly);
         run(read
             .unwrap()
             .read(&plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))
@@ -209,11 +200,11 @@ fn an_unobserved_standalone_read_allocates_its_baseline() {
 fn an_unobserved_transaction_without_a_flush_allocates_its_baseline() {
     let port = twice(|| [two_wallets()]);
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let (calls, allocated) = allocations(&port, || {
-        transact(&runtime, &authority, &async |attempt| {
-            read_wallets(attempt, &runtime, &plan).await;
+        transact(&scope, &async |attempt| {
+            read_wallets(attempt, &plan).await;
         });
     });
     assert!(
@@ -246,14 +237,14 @@ fn an_unobserved_transaction_flushing_for_a_read_and_its_commit_allocates_its_ba
         ]
     });
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let (calls, allocated) = allocations(&port, || {
-        transact(&runtime, &authority, &async |attempt| {
-            insert_wallet(attempt, &runtime, 9).await;
-            read_wallets(attempt, &runtime, &plan).await;
-            amend(attempt, &runtime, 1, "owner").await;
-            amend(attempt, &runtime, 2, "note").await;
+        transact(&scope, &async |attempt| {
+            insert_wallet(attempt, 9).await;
+            read_wallets(attempt, &plan).await;
+            amend(attempt, 1, "owner").await;
+            amend(attempt, 2, "note").await;
         });
     });
     assert!(
@@ -316,15 +307,15 @@ fn an_unobserved_transaction_locking_reserving_and_running_again_allocates_its_b
     });
     let port = ScriptedPort::answering(script.into_iter().flatten());
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let options = TxnOptions::default().with_concurrency_preference(Concurrency::Locking);
     let (calls, allocated) = allocations(&port, || {
-        transact_with(&options, &runtime, &authority, &async |attempt| {
-            amend(attempt, &runtime, 1, "owner").await;
-            amend(attempt, &runtime, 2, "owner").await;
+        transact_with(&options, &scope, &async |attempt| {
+            amend(attempt, 1, "owner").await;
+            amend(attempt, 2, "owner").await;
             let model = attempt.adopted_selection().model();
             let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
-            attempt.next_key(&runtime, key).await.unwrap();
+            attempt.next_key(key).await.unwrap();
         });
     });
     let counted = |wanted: fn(&PortCall) -> bool| calls.iter().filter(|call| wanted(call)).count();
@@ -359,10 +350,10 @@ fn read_twice(rows: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [Allocat
     let answers = iter::repeat_with(|| Answer::Pipeline(vec![ScriptedRows::Held(held.clone())]));
     let port = ScriptedPort::answering(answers.take(3));
     let runtime = observed_runtime(&port, providers);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let read = || {
-        let read = StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap();
+        let read = StandaloneRead::begin(&scope, ReadPolicy::WriterOnly).unwrap();
         run(read.read(&plan, ReadPurpose::Wire, |fetched, _| Ok(fetched)))
             .map(drop)
             .unwrap();
@@ -418,17 +409,17 @@ fn retried(attempts: u32, providers: Vec<Box<dyn LifecycleProvider>>) -> [Alloca
     };
     let port = ScriptedPort::answering((1..=3 * attempts).flat_map(answers));
     let runtime = observed_runtime(&port, providers);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let options = TxnOptions::default()
         .with_retry_policy(RetryPolicy::new(attempts))
         .with_concurrency_preference(Concurrency::Optimistic);
     let transacting = || {
         let kept = Mutex::new(Vec::with_capacity(attempts as usize));
-        transact_with(&options, &runtime, &authority, &async |attempt| {
+        transact_with(&options, &scope, &async |attempt| {
             kept.lock().unwrap().push([0_u8; 1024].to_vec());
-            insert_wallet(attempt, &runtime, 9).await;
-            read_wallets(attempt, &runtime, &plan).await;
+            insert_wallet(attempt, 9).await;
+            read_wallets(attempt, &plan).await;
         });
         assert_eq!(kept.lock().unwrap().len(), attempts as usize);
     };
@@ -472,8 +463,8 @@ fn wallet_pages(pages: i64) -> impl Iterator<Item = Answer> {
 }
 
 /// Streams every wallet in pages of one, outside any transaction.
-fn stream_wallets(runtime: &Arc<Runtime<()>>, authority: &ExecutionAuthority, plan: &ReadPlan) {
-    let read = StandaloneRead::begin(runtime, authority, ReadPolicy::WriterOnly).unwrap();
+fn stream_wallets(scope: &ScopedRuntime<()>, plan: &ReadPlan) {
+    let read = StandaloneRead::begin(scope, ReadPolicy::WriterOnly).unwrap();
     let (stream, first) = read.stream(plan.clone(), 1, ReadPurpose::Wire).unwrap();
     run(drained(stream, first)).unwrap();
 }
@@ -483,9 +474,9 @@ fn an_unobserved_stream_of_three_pages_allocates_its_baseline() {
     let pages = || wallet_pages(3);
     let port = ScriptedPort::answering(pages().chain(pages()));
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
-    let (calls, allocated) = allocations(&port, || stream_wallets(&runtime, &authority, &plan));
+    let (calls, allocated) = allocations(&port, || stream_wallets(&scope, &plan));
     let leased = |call: &&PortCall| matches!(call, PortCall::Acquire(Route::Writer));
     assert_eq!(calls.iter().filter(leased).count(), 3);
     assert_eq!(allocated, UNOBSERVED_STREAM_ALLOCATIONS);
@@ -496,13 +487,11 @@ fn an_unobserved_transaction_streaming_three_pages_allocates_its_baseline() {
     let pages = || wallet_pages(3);
     let port = ScriptedPort::answering(pages().chain(pages()));
     let runtime = runtime(&port);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
     let (_, allocated) = allocations(&port, || {
-        transact(&runtime, &authority, &async |attempt| {
-            let (stream, first) = attempt
-                .stream(&runtime, plan.clone(), 1, ReadPurpose::Wire)
-                .unwrap();
+        transact(&scope, &async |attempt| {
+            let (stream, first) = attempt.stream(plan.clone(), 1, ReadPurpose::Wire).unwrap();
             drained(stream, first).await.unwrap();
         });
     });
@@ -517,9 +506,9 @@ fn an_unobserved_transaction_streaming_three_pages_allocates_its_baseline() {
 fn streamed_twice(pages: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [AllocationInfo; 2] {
     let port = ScriptedPort::answering((0..3).flat_map(|_| wallet_pages(pages)));
     let runtime = observed_runtime(&port, providers);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let plan = every_wallet(&runtime);
-    let streaming = || stream_wallets(&runtime, &authority, &plan);
+    let streaming = || stream_wallets(&scope, &plan);
     port.stop_recording();
     streaming();
     [measure(streaming), measure(streaming)]
@@ -561,12 +550,12 @@ fn amended_twice(width: i64, providers: Vec<Box<dyn LifecycleProvider>>) -> [All
         iter::repeat_with(|| Answer::OrderedWrites(OrderedWriteResult::Complete(outcomes.clone())));
     let port = ScriptedPort::answering(answers.take(3));
     let runtime = observed_runtime(&port, providers);
-    let authority = runtime.database_login_authority();
+    let scope = runtime.using_database_login();
     let amending = || {
-        transact(&runtime, &authority, &async |attempt| {
+        transact(&scope, &async |attempt| {
             for id in 1..=width {
                 let field = if id % 2 == 0 { "owner" } else { "note" };
-                amend(attempt, &runtime, id, field).await;
+                amend(attempt, id, field).await;
             }
         });
     };

@@ -4,9 +4,10 @@
 mod observed_reads;
 mod scripted_port;
 
+use std::any::Any;
 use std::error::Error as StdError;
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Waker};
@@ -23,7 +24,7 @@ use parallax_core::{
     WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
-use scripted_port::{Answer, PortCall, SUSPECT, ScriptedPort, run, suspect};
+use scripted_port::{Answer, PortCall, SUSPECT, ScriptedPort, dropped_after, run, suspect};
 
 type Handle = Box<dyn FnMut(&ExecutionEvent<'_>) -> Result<(), BoxError> + Send>;
 type Open = dyn Fn() -> Result<Option<Handle>, BoxError> + Send + Sync;
@@ -494,7 +495,6 @@ impl Begun {
             stream,
             attempt,
         } = &self;
-        let authority = runtime.database_login_authority();
         let plan = orders(runtime, &[]);
         let model = attempt.adopted_selection().model();
         let tickets = model.entity(&TICKET).unwrap();
@@ -512,23 +512,20 @@ impl Begun {
             run(read.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
             run(stream.page(&plan)).map(drop).unwrap_err(),
             attempt
-                .stream(runtime, plan.clone(), 1, ReadPurpose::Wire)
+                .stream(plan.clone(), 1, ReadPurpose::Wire)
                 .map(drop)
                 .unwrap_err(),
-            run(runtime.run_txn(
-                &authority,
+            run(runtime.using_database_login().run_txn(
                 AccessMode::ReadWrite,
                 ReadPolicy::WriterOnly,
                 &TxnOptions::default(),
                 async |attempt| (attempt, Ok::<_, Error>(())),
             ))
             .unwrap_err(),
-            run(attempt.read(runtime, &plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
-            run(attempt.insert(runtime, tickets, opening))
-                .map(drop)
-                .unwrap_err(),
-            run(attempt.next_key(runtime, tickets.sequenced_key().unwrap())).unwrap_err(),
-            run(attempt.write(runtime, stated, (None, None), WriteIntent::Delete)).unwrap_err(),
+            run(attempt.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
+            run(attempt.insert(tickets, opening)).map(drop).unwrap_err(),
+            run(attempt.next_key(tickets.sequenced_key().unwrap())).unwrap_err(),
+            run(attempt.write(stated, (None, None), WriteIntent::Delete)).unwrap_err(),
             self.read
                 .stream(plan, 1, ReadPurpose::Wire)
                 .map(drop)
@@ -558,16 +555,14 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
         Answer::Proceed,
     ]);
     let runtime = runtime(&port, vec![Box::new(reentering)]);
-    let authority = runtime.database_login_authority();
-    run(runtime.run_txn(
-        &authority,
+    let scope = runtime.using_database_login();
+    run(scope.run_txn(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &TxnOptions::default(),
         async |attempt| {
             let attempt = Arc::new(attempt);
-            let new_read =
-                || StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap();
+            let new_read = || StandaloneRead::begin(&scope, ReadPolicy::WriterOnly).unwrap();
             let (stream, _) = new_read()
                 .stream(orders(&runtime, &[]), 1, ReadPurpose::Wire)
                 .unwrap();
@@ -601,20 +596,49 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
     );
 }
 
+/// An attempt `runtime` began, whose run was then dropped.
+fn left_by_its_run(runtime: &Arc<Runtime<()>>) -> TxnAttempt<()> {
+    let left = Mutex::new(None);
+    let scope = runtime.using_database_login();
+    dropped_after(
+        1,
+        scope.run_txn(
+            AccessMode::ReadWrite,
+            ReadPolicy::WriterOnly,
+            &TxnOptions::default(),
+            |attempt| {
+                *left.lock().unwrap() = Some(attempt);
+                pending::<(TxnAttempt<()>, Result<(), Error>)>()
+            },
+        ),
+    );
+    left.into_inner().unwrap().unwrap()
+}
+
 #[test]
 fn what_a_port_meets_as_it_closes_is_reported_once_the_last_holder_lets_go() {
-    let provider = Scripted::opening(|| Ok(None));
-    let port = ScriptedPort::answering([]).closing_to(suspect());
-    let observed = runtime(&port, vec![Box::new(provider.clone())]);
-    let shared = Arc::clone(&observed);
-    drop(observed);
-    assert_eq!(provider.reports(), []);
-    drop(shared);
-    let met = ResourceReport::Cleanup {
-        occasion: CleanupOccasion::Shutdown,
-        code: CleanupCode::Suspect,
-    };
-    assert_eq!(provider.reports(), [met]);
+    type Holding = fn(&Arc<Runtime<()>>) -> Box<dyn Any>;
+    let holders: [(&str, Holding); 3] = [
+        ("the runtime", |runtime| Box::new(Arc::clone(runtime))),
+        ("a scope", |runtime| {
+            Box::new(runtime.using_database_login().clone())
+        }),
+        ("an attempt", |runtime| Box::new(left_by_its_run(runtime))),
+    ];
+    for (name, holding) in holders {
+        let provider = Scripted::opening(|| Ok(None));
+        let port = ScriptedPort::answering([]).closing_to(suspect());
+        let observed = runtime(&port, vec![Box::new(provider.clone())]);
+        let holder = holding(&observed);
+        drop(observed);
+        assert_eq!(provider.reports(), [], "{name} keeps it open");
+        drop(holder);
+        let met = ResourceReport::Cleanup {
+            occasion: CleanupOccasion::Shutdown,
+            code: CleanupCode::Suspect,
+        };
+        assert_eq!(provider.reports(), [met], "{name} was its last holder");
+    }
 }
 
 #[test]

@@ -178,6 +178,18 @@ than Postgres keeps whole, and another adapter's authorization are refused as
 `principal-invalid`, of kind `Usage`. A plain string as the role does not
 compile.
 
+A scope works on the runtime that created it and on no other. The core rule
+that refuses any other use is met by the compiler, so it has no error code:
+`ScopedDatabase` holds its runtime and its authority together, and no operation
+takes a second runtime. `parallax_core` holds its direct callers to the same.
+Only a `Runtime` makes a `ScopedRuntime`, by `using_database_login` or
+`using_principal`, over itself and the authority it captured there.
+`ScopedRuntime::run_txn` and `StandaloneRead::begin` start from that one value,
+and a `TxnAttempt` holds its runtime. One exchange is left to run time: the
+closure of `run_txn` hands back the attempt it was lent, and where it hands
+back another transaction's, that attempt is rolled back and the call fails with
+the kind `Usage` and the code `attempt-rollback-only`.
+
 Each transaction attempt and standalone read takes the role on the connection it
 leases, before `BEGIN`, and the connection resets it before other work has it. A
 result, a commit's included, is answered without waiting on the reset, which

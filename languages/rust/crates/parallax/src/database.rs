@@ -9,11 +9,11 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 
 use parallax_core::{
-    AccessMode, AdoptedSelection, Binding, Clock, Concurrency, DatabaseAdapter,
-    DatabaseAuthorization, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
-    ExecutionAuthority, FetchedGraph, IsolationLevel, LifecycleProvider, ModelSelection, Origin,
-    ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Runtime, StandaloneRead, StreamRead, TaskId,
-    Timestamp, TransactionError, TxnAttempt, TxnOptions, entity_named,
+    AccessMode, Binding, Clock, Concurrency, DatabaseAdapter, DatabaseAuthorization,
+    DeclaredRoutes, DomainModel, Edition, EntityIdentity, EntityMetadata, Error, ErrorKind,
+    IsolationLevel, LifecycleProvider, ModelSelection, ReadPolicy, RetryPolicy, Runtime,
+    ScopedRuntime, StandaloneRead, TaskId, Timestamp, TransactionError, TxnAttempt, TxnOptions,
+    entity_named,
 };
 
 use crate::Pending;
@@ -91,53 +91,42 @@ impl RootModel for DomainModel {
     }
 }
 
-/// What a root holds: its runtime, the options a scope's transactions
-/// resolve, and the policy a scope's reads request.
+/// What work starts from, a root's runtime or one scope of it, with the options
+/// its transactions resolve and the policy its reads request.
 #[derive(Clone)]
-struct DatabaseRoot {
-    runtime: Arc<Runtime<StructIndex>>,
+struct Configured<R> {
+    runtime: R,
     options: TxnOptions,
     read_policy: ReadPolicy,
 }
 
-impl DatabaseRoot {
+impl<R: Clone> Configured<R> {
     fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
         Self {
-            runtime: Arc::clone(&self.runtime),
+            runtime: self.runtime.clone(),
             options: change(self.options.clone()),
             read_policy: self.read_policy,
         }
     }
 
-    fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
+    /// This with `policy`, unless it requests a route that is not among the
+    /// `declared` ones.
+    fn with_read_policy(
+        &self,
+        policy: ReadPolicy,
+        declared: DeclaredRoutes,
+    ) -> Result<Self, Error> {
         Ok(Self {
-            read_policy: self.runtime.declared_routes().require_route_for(policy)?,
+            read_policy: declared.require_route_for(policy)?,
             ..self.clone()
         })
-    }
-}
-
-/// What a scope holds: the root it was derived from, with the scope's own
-/// options, and the authority its work runs under.
-#[derive(Clone)]
-struct ExecutionScope {
-    root: DatabaseRoot,
-    authority: ExecutionAuthority,
-}
-
-impl ExecutionScope {
-    fn with(&self, change: impl FnOnce(TxnOptions) -> TxnOptions) -> Self {
-        Self {
-            root: self.root.with(change),
-            authority: self.authority.clone(),
-        }
     }
 }
 
 /// The database root: one open adapter serving the model selection of its
 /// Serving Model. It cannot read or write until work is given an identity.
 #[derive(Clone)]
-pub struct Database(DatabaseRoot);
+pub struct Database(Configured<Arc<Runtime<StructIndex>>>);
 
 /// A root not yet opened, which awaiting opens. Its settings chain on it
 /// before the await, and nothing runs and nothing is refused before then.
@@ -212,10 +201,7 @@ impl Database {
     /// this root's options. Deriving it acquires no connection.
     #[must_use]
     pub fn using_database_login(&self) -> ScopedDatabase {
-        ScopedDatabase(ExecutionScope {
-            root: self.0.clone(),
-            authority: self.0.runtime.database_login_authority(),
-        })
+        self.scoped(self.0.runtime.using_database_login())
     }
 
     /// A scope whose work runs for `subject` as `authorization`, the role the
@@ -235,14 +221,20 @@ impl Database {
         subject: &str,
         authorization: impl Into<DatabaseAuthorization>,
     ) -> Result<ScopedDatabase, Error> {
-        let authority = self
+        let runtime = self
             .0
             .runtime
-            .principal_authority(subject, authorization.into())?;
-        Ok(ScopedDatabase(ExecutionScope {
-            root: self.0.clone(),
-            authority,
-        }))
+            .using_principal(subject, authorization.into())?;
+        Ok(self.scoped(runtime))
+    }
+
+    /// The scope that runs on `runtime`, starting from this root's options.
+    fn scoped(&self, runtime: ScopedRuntime<StructIndex>) -> ScopedDatabase {
+        ScopedDatabase(Configured {
+            runtime,
+            options: self.0.options.clone(),
+            read_policy: self.0.read_policy,
+        })
     }
 
     /// This root with the isolation level its scopes' transactions begin at.
@@ -279,7 +271,8 @@ impl Database {
     /// A [`ErrorKind::Usage`] error coded `read-route-undeclared` for a policy
     /// that requests a reader the adapter does not have.
     pub fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
-        self.0.with_read_policy(policy).map(Self)
+        let declared = self.0.runtime.declared_routes();
+        self.0.with_read_policy(policy, declared).map(Self)
     }
 }
 
@@ -339,7 +332,7 @@ impl<A: DatabaseAdapter + 'static, M: RootModel + Send + 'static> IntoFuture for
                 self.lifecycle_providers,
             )
             .await?;
-            Ok(Database(DatabaseRoot {
+            Ok(Database(Configured {
                 read_policy: runtime.declared_routes().default_read_policy(),
                 runtime: Arc::new(runtime),
                 options: TxnOptions::default(),
@@ -361,23 +354,23 @@ impl fmt::Debug for Database {
 
 /// A root's work under one identity: it reads, and runs transactions.
 #[derive(Clone)]
-pub struct ScopedDatabase(ExecutionScope);
+pub struct ScopedDatabase(Configured<ScopedRuntime<StructIndex>>);
 
 impl fmt::Debug for ScopedDatabase {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ScopedDatabase")
-            .field("authority", &self.0.authority)
-            .field("runtime", &self.0.root.runtime)
-            .field("options", &self.0.root.options)
-            .field("read_policy", &self.0.root.read_policy)
+            .field("authority", self.0.runtime.authority())
+            .field("runtime", self.0.runtime.runtime())
+            .field("options", &self.0.options)
+            .field("read_policy", &self.0.read_policy)
             .finish()
     }
 }
 
 impl ReadSource for ScopedDatabase {
     fn refuse_reentry(&self) -> Result<(), Error> {
-        self.0.root.runtime.refuse_reentry()
+        self.0.runtime.runtime().refuse_reentry()
     }
 
     fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
@@ -385,60 +378,13 @@ impl ReadSource for ScopedDatabase {
     }
 }
 
-/// What each transaction context holds: its root's runtime, and the
-/// attempt it is. Public only so that the read trait's hidden items can
-/// name it; the module is private.
-pub struct Txn {
-    runtime: Arc<Runtime<StructIndex>>,
-    attempt: TxnAttempt<StructIndex>,
-}
-
-impl Txn {
-    /// The selection the attempt adopted, which every read and write of the
-    /// attempt runs under.
-    pub(crate) fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
-        self.attempt.adopted_selection()
-    }
-
-    /// Runs `plan` on the attempt's connection, publishing as `publish` does.
-    pub(crate) async fn read<T>(
-        &self,
-        plan: &ReadPlan,
-        purpose: ReadPurpose,
-        publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.attempt
-            .read(&self.runtime, plan, purpose, publish)
-            .await
-    }
-
-    /// The stream of what `plan` reads in pages of `size` roots, for `purpose`,
-    /// on the attempt's connection, and the plan of its first page.
-    pub(crate) fn stream(
-        &self,
-        plan: ReadPlan,
-        size: u64,
-        purpose: ReadPurpose,
-    ) -> Result<(StreamRead<'_, StructIndex>, ReadPlan), Error> {
-        self.attempt.stream(&self.runtime, plan, size, purpose)
-    }
-
-    /// What publishes the objects the attempt reads or inserts.
-    pub(crate) fn publisher(&self) -> Publisher<'_> {
-        Publisher {
-            root: self.runtime.id(),
-            selection: self.adopted_selection().selection(),
-        }
-    }
-}
-
 /// One attempt of a writable transaction, which the closure `transact` runs
 /// is handed.
-pub struct TxnContext(Txn);
+pub struct TxnContext(TxnAttempt<StructIndex>);
 
 /// One attempt of a read-only transaction, which the closure `read_only`
 /// runs is handed. It has no write verb.
-pub struct ReadOnlyTxnContext(Txn);
+pub struct ReadOnlyTxnContext(TxnAttempt<StructIndex>);
 
 /// The options a read-only transaction resolved, which hold no concurrency
 /// preference.
@@ -461,25 +407,25 @@ impl ReadOnlyTxnOptions<'_> {
 trait Context: Sync {
     const ACCESS: AccessMode;
 
-    fn new(txn: Txn) -> Self;
+    fn new(attempt: TxnAttempt<StructIndex>) -> Self;
 
-    fn txn(&self) -> &Txn;
+    fn attempt(&self) -> &TxnAttempt<StructIndex>;
 
-    fn into_txn(self) -> Txn;
+    fn into_attempt(self) -> TxnAttempt<StructIndex>;
 }
 
 impl Context for TxnContext {
     const ACCESS: AccessMode = AccessMode::ReadWrite;
 
-    fn new(txn: Txn) -> Self {
-        Self(txn)
+    fn new(attempt: TxnAttempt<StructIndex>) -> Self {
+        Self(attempt)
     }
 
-    fn txn(&self) -> &Txn {
+    fn attempt(&self) -> &TxnAttempt<StructIndex> {
         &self.0
     }
 
-    fn into_txn(self) -> Txn {
+    fn into_attempt(self) -> TxnAttempt<StructIndex> {
         self.0
     }
 }
@@ -487,15 +433,15 @@ impl Context for TxnContext {
 impl Context for ReadOnlyTxnContext {
     const ACCESS: AccessMode = AccessMode::ReadOnly;
 
-    fn new(txn: Txn) -> Self {
-        Self(txn)
+    fn new(attempt: TxnAttempt<StructIndex>) -> Self {
+        Self(attempt)
     }
 
-    fn txn(&self) -> &Txn {
+    fn attempt(&self) -> &TxnAttempt<StructIndex> {
         &self.0
     }
 
-    fn into_txn(self) -> Txn {
+    fn into_attempt(self) -> TxnAttempt<StructIndex> {
         self.0
     }
 }
@@ -505,7 +451,7 @@ impl TxnContext {
     /// observes.
     #[must_use]
     pub fn options(&self) -> &TxnOptions {
-        self.0.attempt.options()
+        self.0.options()
     }
 
     /// The edition of the model selection this attempt adopted, which
@@ -513,20 +459,16 @@ impl TxnContext {
     /// hands out reports.
     #[must_use]
     pub fn edition(&self) -> &Edition {
-        self.0.attempt.edition()
+        self.0.edition()
     }
 
     pub(crate) fn attempt(&self) -> &TxnAttempt<StructIndex> {
-        &self.0.attempt
-    }
-
-    pub(crate) fn runtime(&self) -> &Runtime<StructIndex> {
-        &self.0.runtime
+        &self.0
     }
 
     /// What publishes the objects this attempt inserts.
     pub(crate) fn publisher(&self) -> Publisher<'_> {
-        self.0.publisher()
+        Publisher::of_attempt(&self.0)
     }
 
     /// `failure` reporting this attempt's edition, unless it already
@@ -541,28 +483,25 @@ impl ReadOnlyTxnContext {
     /// observes.
     #[must_use]
     pub fn options(&self) -> ReadOnlyTxnOptions<'_> {
-        ReadOnlyTxnOptions(self.0.attempt.options())
+        ReadOnlyTxnOptions(self.0.options())
     }
 
     /// The edition of the model selection this attempt adopted, as
     /// [`TxnContext::edition`] reports it.
     #[must_use]
     pub fn edition(&self) -> &Edition {
-        self.0.attempt.edition()
+        self.0.edition()
     }
 }
 
 impl<C: Context> ReadSource for C {
     fn refuse_reentry(&self) -> Result<(), Error> {
-        let txn = self.txn();
-        txn.runtime
-            .refuse_reentry()
-            .map_err(|refusal| txn.adopted_selection().stamped(refusal))
+        self.attempt().refuse_reentry()
     }
 
     fn begin_read(&self) -> Result<ReadOperation<'_>, Error> {
         self.refuse_reentry()?;
-        Ok(ReadOperation::Transaction(self.txn()))
+        Ok(ReadOperation::Transaction(self.attempt()))
     }
 }
 
@@ -659,17 +598,14 @@ impl ScopedDatabase {
     ///
     /// As [`Database::with_read_policy`].
     pub fn with_read_policy(&self, policy: ReadPolicy) -> Result<Self, Error> {
-        Ok(Self(ExecutionScope {
-            root: self.0.root.with_read_policy(policy)?,
-            authority: self.0.authority.clone(),
-        }))
+        let declared = self.0.runtime.runtime().declared_routes();
+        self.0.with_read_policy(policy, declared).map(Self)
     }
 
     /// One read operation of this scope, adopting the selection the root
     /// serves now.
     pub(crate) fn standalone_read(&self) -> Result<StandaloneRead<StructIndex>, Error> {
-        let ExecutionScope { root, authority } = &self.0;
-        StandaloneRead::begin(&root.runtime, authority, root.read_policy)
+        StandaloneRead::begin(&self.0.runtime, self.0.read_policy)
     }
 
     /// The roots `query` selects, delivered page by page as
@@ -700,7 +636,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_reentry_and_nesting(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(self.0.runtime.runtime(), pin!(self.run_txn(work))).await
     }
 
     /// Runs `work` in a read-only transaction, on the route the scope's read
@@ -719,7 +655,7 @@ impl ScopedDatabase {
     where
         E: TransactionError,
     {
-        refusing_reentry_and_nesting(&self.0.root.runtime, pin!(self.run_txn(work))).await
+        refusing_reentry_and_nesting(self.0.runtime.runtime(), pin!(self.run_txn(work))).await
     }
 
     /// Runs every attempt of a transaction in the context's access mode at
@@ -728,21 +664,17 @@ impl ScopedDatabase {
         &self,
         work: impl AsyncFn(&C) -> Result<T, E>,
     ) -> Result<T, E> {
-        let ExecutionScope { root, authority } = &self.0;
-        let (runtime, work) = (&root.runtime, &work);
-        runtime
+        let (scope, work) = (&self.0, &work);
+        scope
+            .runtime
             .run_txn(
-                authority,
                 C::ACCESS,
-                root.read_policy,
-                &root.options,
+                scope.read_policy,
+                &scope.options,
                 |attempt| async move {
-                    let context = C::new(Txn {
-                        runtime: Arc::clone(runtime),
-                        attempt,
-                    });
+                    let context = C::new(attempt);
                     let returned = work(&context).await;
-                    (context.into_txn().attempt, returned)
+                    (context.into_attempt(), returned)
                 },
             )
             .await

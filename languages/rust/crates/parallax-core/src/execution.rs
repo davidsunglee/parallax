@@ -5,6 +5,7 @@
 mod key_allocation;
 mod leased_connection;
 mod operation_routing;
+mod scoped_runtime;
 mod selection;
 mod serving_model;
 mod standalone_read;
@@ -17,18 +18,18 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::auto_retry::{Attempted, RetryPolicy, run_with_retry};
+use crate::auto_retry::RetryPolicy;
 use crate::concurrency::Concurrency;
 use crate::error::{Error, ErrorKind};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{
-    CallParent, ConnectionOwner, FetchActivity, InstalledProviders, InvocationActivity,
-    LifecycleProvider, PoolObservation, Unacquired,
+    CallParent, ConnectionOwner, FetchActivity, InstalledProviders, LifecycleProvider,
+    PoolObservation, Unacquired,
 };
 use crate::port::{
     AccessMode, CleanupOccasion, DatabaseAdapter, DatabaseAuthorization, DatabasePort,
-    DeclaredRoutes, IsolationLevel, PortConnection, PortError, ReadPolicy, ResourceReportSink,
-    Route, RouteSelection, RoutedConnection, TaskId,
+    DeclaredRoutes, IsolationLevel, PortConnection, PortError, ResourceReportSink, Route,
+    RouteSelection, RoutedConnection, TaskId,
 };
 use crate::provenance::RootId;
 use crate::read_delivery::{self, FetchedGraph};
@@ -38,6 +39,7 @@ use key_allocation::KeyAllocator;
 use leased_connection::LeasedConnection;
 use operation_routing::OperationRouting;
 
+pub use scoped_runtime::ScopedRuntime;
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
 pub use standalone_read::StandaloneRead;
@@ -319,27 +321,30 @@ impl<X> Runtime<X> {
         self.port.declared_routes()
     }
 
-    /// The authority of work that runs as the deployment's own login,
-    /// captured without acquiring a connection.
+    /// The scope of work that runs as the deployment's own login, derived
+    /// without acquiring a connection.
     #[must_use]
-    pub fn database_login_authority(&self) -> ExecutionAuthority {
-        ExecutionAuthority::for_database_login(self.port.as_ref())
+    pub fn using_database_login(self: &Arc<Self>) -> ScopedRuntime<X> {
+        let authority = ExecutionAuthority::for_database_login(self.port.as_ref());
+        ScopedRuntime::new(Arc::clone(self), authority)
     }
 
-    /// The authority of work that runs for `subject` under `authorization`,
-    /// captured without acquiring a connection.
+    /// The scope of work that runs for `subject` under `authorization`,
+    /// derived without acquiring a connection.
     ///
     /// # Errors
     ///
     /// A [`ErrorKind::Usage`] error coded `principal-invalid` for an empty
     /// subject, one that starts `db-login:`, and an authorization the adapter
     /// did not define.
-    pub fn principal_authority(
-        &self,
+    pub fn using_principal(
+        self: &Arc<Self>,
         subject: &str,
         authorization: DatabaseAuthorization,
-    ) -> Result<ExecutionAuthority, Error> {
-        ExecutionAuthority::for_principal(self.port.as_ref(), subject, authorization)
+    ) -> Result<ScopedRuntime<X>, Error> {
+        let authority =
+            ExecutionAuthority::for_principal(self.port.as_ref(), subject, authorization)?;
+        Ok(ScopedRuntime::new(Arc::clone(self), authority))
     }
 
     /// The connection key reservations run on, under the deployment's login
@@ -381,87 +386,6 @@ impl<X> Runtime<X> {
 
     fn wait(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.port.wait(duration)
-    }
-
-    /// Runs `body` in attempts of a transaction in `access` mode at
-    /// `options`, each adopting the current selection and running on a
-    /// fresh connection of `authority` and a fresh transaction, until one
-    /// finishes or the retry policy's bound is spent. The route is settled
-    /// once for every attempt: a writable transaction's is the writer, and a
-    /// read-only one's is what `read_policy` requests. `body` takes the attempt, runs the
-    /// application's closure over it and hands it back with what the
-    /// closure returned. An attempt commits when the closure returns `Ok`
-    /// and nothing doomed it, and rolls back otherwise. An eligible conflict
-    /// can replay the closure after rollback and release unless the closure
-    /// returned a different error (see [`TransactionError`]).
-    ///
-    /// # Errors
-    ///
-    /// The last attempt's failure: the closure's own error when it returned
-    /// one, and otherwise the failure that ended the attempt, a failure to
-    /// acquire a connection or begin included, reporting the edition the
-    /// attempt adopted. A spent bound's failure of Parallax's own notes how
-    /// many attempts ran. Before any attempt, as [`Runtime::refuse_reentry`],
-    /// then a [`ErrorKind::Usage`] error coded `reader-isolation-unsupported`
-    /// where `read_policy` requests a reader that begins no read-only
-    /// transaction at the options' isolation, and then where a lifecycle
-    /// provider refuses the root.
-    pub async fn run_txn<T, E: TransactionError, B>(
-        &self,
-        authority: &ExecutionAuthority,
-        access: AccessMode,
-        read_policy: ReadPolicy,
-        options: &TxnOptions,
-        body: impl Fn(TxnAttempt<X>) -> B,
-    ) -> Result<T, E>
-    where
-        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
-    {
-        self.refuse_reentry()?;
-        let policy =
-            self.declared_routes()
-                .transaction_policy(access, read_policy, options.isolation())?;
-        let invocation = self.lifecycle.open_invocation(
-            access,
-            options.isolation,
-            options.retry_policy,
-            options.preference_in(access),
-            txn_attempt::abandoned,
-        )?;
-        let routing = OperationRouting::new(authority, policy, &self.resource_reports);
-        let finished = run_with_retry(
-            &options.retry_policy,
-            |delay| self.wait(delay),
-            || self.run_attempt(&invocation, &routing, access, options, &body),
-        )
-        .await;
-        if finished.is_err() {
-            invocation.failed();
-        }
-        finished
-    }
-
-    /// One attempt, from its adoption to its end: the one place an
-    /// attempt's outcome is made.
-    async fn run_attempt<T, E: TransactionError, B>(
-        &self,
-        invocation: &InvocationActivity,
-        routing: &OperationRouting,
-        access: AccessMode,
-        options: &TxnOptions,
-        body: &impl Fn(TxnAttempt<X>) -> B,
-    ) -> Attempted<T, E>
-    where
-        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
-    {
-        let adopted = self.adopt();
-        let activity = invocation.attempt(adopted.edition());
-        let attempt = match TxnAttempt::begin(routing, adopted, access, options, activity).await {
-            Err(failure) => return Attempted::Finished(Err(failure.into())),
-            Ok(attempt) => attempt,
-        };
-        let (attempt, returned) = body(attempt).await;
-        attempt.end(self, invocation, returned).await
     }
 }
 

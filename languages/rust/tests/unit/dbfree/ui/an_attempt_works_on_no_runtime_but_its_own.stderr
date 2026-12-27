@@ -1,0 +1,127 @@
+error[E0277]: expected an `FnOnce(FetchedGraph, Origin)` closure, found `ReadPurpose`
+ --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:9:37
+  |
+9 |     drop(attempt.read(other, &plan, ReadPurpose::Wire, |_, _| Ok(())));
+  |                  ----               ^^^^^^^^^^^^^^^^^ expected an `FnOnce(FetchedGraph, Origin)` closure, found `ReadPurpose`
+  |                  |
+  |                  required by a bound introduced by this call
+  |
+  = help: the trait `FnOnce(FetchedGraph, Origin)` is not implemented for `ReadPurpose`
+note: required by a bound in `parallax_core::TxnAttempt::<X>::read`
+ --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+  |
+  | impl<X> TxnAttempt<X> {
+...
+  |     pub async fn read<T>(
+...
+  |         publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TxnAttempt::<X>::read`
+
+error[E0061]: this method takes 3 arguments but 4 arguments were supplied
+ --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:9:18
+  |
+9 |     drop(attempt.read(other, &plan, ReadPurpose::Wire, |_, _| Ok(())));
+  |                  ^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
+  |
+note: expected `ReadPurpose`, found closure
+ --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:9:56
+  |
+9 |     drop(attempt.read(other, &plan, ReadPurpose::Wire, |_, _| Ok(())));
+  |                                                        ^^^^^^^^^^^^^
+  = note: expected enum `ReadPurpose`
+          found closure `{closure@$DIR/ui/an_attempt_works_on_no_runtime_but_its_own.rs:9:56: 9:62}`
+note: method defined here
+ --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+  |
+  |     pub async fn read<T>(
+  |                  ^^^^
+help: remove the extra argument
+  |
+9 -     drop(attempt.read(other, &plan, ReadPurpose::Wire, |_, _| Ok(())));
+9 +     drop(attempt.read(, &plan, /* ReadPurpose */, |_, _| Ok(())));
+  |
+
+error[E0277]: expected an `FnOnce(FetchedGraph, Origin)` closure, found `ReadPurpose`
+ --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:9:5
+  |
+9 |     drop(attempt.read(other, &plan, ReadPurpose::Wire, |_, _| Ok(())));
+  |     ^^^^ expected an `FnOnce(FetchedGraph, Origin)` closure, found `ReadPurpose`
+  |
+  = help: the trait `FnOnce(FetchedGraph, Origin)` is not implemented for `ReadPurpose`
+note: required by a bound in `parallax_core::TxnAttempt::<X>::read`
+ --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+  |
+  | impl<X> TxnAttempt<X> {
+...
+  |     pub async fn read<T>(
+...
+  |         publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `TxnAttempt::<X>::read`
+
+error[E0061]: this method takes 3 arguments but 4 arguments were supplied
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:10:18
+   |
+10 |     drop(attempt.stream(other, plan, 1, ReadPurpose::Wire));
+   |                  ^^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+   |
+   |     pub fn stream(
+   |            ^^^^^^
+help: remove the extra argument
+   |
+10 -     drop(attempt.stream(other, plan, 1, ReadPurpose::Wire));
+10 +     drop(attempt.stream(plan, 1, ReadPurpose::Wire));
+   |
+
+error[E0061]: this method takes 2 arguments but 3 arguments were supplied
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:20:18
+   |
+20 |     drop(attempt.insert(other, entity, opening));
+   |                  ^^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+   |
+   |     pub async fn insert(
+   |                  ^^^^^^
+help: remove the extra argument
+   |
+20 -     drop(attempt.insert(other, entity, opening));
+20 +     drop(attempt.insert(entity, opening));
+   |
+
+error[E0061]: this method takes 1 argument but 2 arguments were supplied
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:21:18
+   |
+21 |     drop(attempt.next_key(other, key));
+   |                  ^^^^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+   |
+   |     pub async fn next_key(&self, key: SequencedKey<'_>) -> Result<Value, Error> {
+   |                  ^^^^^^^^
+help: remove the extra argument
+   |
+21 -     drop(attempt.next_key(other, key));
+21 +     drop(attempt.next_key(key));
+   |
+
+error[E0061]: this method takes 3 arguments but 4 arguments were supplied
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:22:18
+   |
+22 |     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
+   |                  ^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
+   |
+note: method defined here
+  --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
+   |
+   |     pub async fn write(
+   |                  ^^^^^
+help: remove the extra argument
+   |
+22 -     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
+22 +     drop(attempt.write(evidence, (None, None), WriteIntent::Delete));
+   |

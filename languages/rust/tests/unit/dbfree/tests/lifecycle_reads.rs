@@ -95,8 +95,8 @@ fn a_read_shares_a_pipeline_s_time_among_its_calls_and_publishes_once_released()
 fn each_read_is_a_root_of_its_own() {
     let port = ScriptedPort::answering([answering([&[]]), answering([&[]])]);
     let (recorder, runtime) = observed(&port);
-    let authority = runtime.database_login_authority();
-    let operation = StandaloneRead::begin(&runtime, &authority, ReadPolicy::WriterOnly).unwrap();
+    let scope = runtime.using_database_login();
+    let operation = StandaloneRead::begin(&scope, ReadPolicy::WriterOnly).unwrap();
     let plan = orders(&runtime, &[]);
     for _ in 0..2 {
         run(operation.read(&plan, ReadPurpose::Typed, |_, _| Ok(()))).unwrap();

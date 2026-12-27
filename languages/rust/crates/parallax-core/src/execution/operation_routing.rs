@@ -1,9 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::LeasedConnection;
+use super::{LeasedConnection, ScopedRuntime};
 use crate::error::Error;
-use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{ConnectionOwner, Unacquired};
 use crate::port::{
     ConnectionSource, ReadPolicy, ResourceReportSink, RouteSelection, TxnMode, TxnOpening,
@@ -21,16 +20,12 @@ pub(super) struct OperationRouting {
 }
 
 impl OperationRouting {
-    pub(super) fn new(
-        authority: &ExecutionAuthority,
-        policy: ReadPolicy,
-        resource_reports: &ResourceReportSink,
-    ) -> Self {
+    pub(super) fn new<X>(scope: &ScopedRuntime<X>, policy: ReadPolicy) -> Self {
         Self {
-            source: Arc::clone(authority.source()),
+            source: Arc::clone(scope.authority().source()),
             policy,
             fell_back: AtomicBool::new(false),
-            resource_reports: resource_reports.clone(),
+            resource_reports: scope.runtime().resource_reports.clone(),
         }
     }
 

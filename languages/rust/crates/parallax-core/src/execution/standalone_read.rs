@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use super::{AdoptedSelection, OperationRouting, ReadConnection, Runtime, StreamRead};
+use super::{
+    AdoptedSelection, OperationRouting, ReadConnection, Runtime, ScopedRuntime, StreamRead,
+};
 use crate::error::Error;
-use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::{FetchActivity, ReadPurpose, StreamActivity};
 use crate::port::ReadPolicy;
 use crate::provenance::{Origin, RootId};
@@ -19,8 +20,7 @@ pub struct StandaloneRead<X> {
 }
 
 impl<X> StandaloneRead<X> {
-    /// The read of `runtime` under `authority`, on the route `policy`
-    /// requests, adopting the selection the root serves now. It acquires
+    /// A read of `scope`, on the route `policy` requests, adopting the selection the root serves now. It acquires
     /// nothing until it reads. The caller has checked that the runtime
     /// declares that route, as
     /// [`DeclaredRoutes::require_route_for`](crate::port::DeclaredRoutes::require_route_for)
@@ -29,15 +29,12 @@ impl<X> StandaloneRead<X> {
     /// # Errors
     ///
     /// As [`Runtime::refuse_reentry`], before anything is adopted.
-    pub fn begin(
-        runtime: &Arc<Runtime<X>>,
-        authority: &ExecutionAuthority,
-        policy: ReadPolicy,
-    ) -> Result<Self, Error> {
+    pub fn begin(scope: &ScopedRuntime<X>, policy: ReadPolicy) -> Result<Self, Error> {
+        let runtime = scope.runtime();
         runtime.refuse_reentry()?;
         Ok(Self {
             runtime: Arc::clone(runtime),
-            routing: OperationRouting::new(authority, policy, &runtime.resource_reports),
+            routing: OperationRouting::new(scope, policy),
             adopted: runtime.adopt(),
         })
     }

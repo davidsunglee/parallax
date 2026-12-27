@@ -5,18 +5,19 @@
 mod observed_reads;
 mod scripted_port;
 
-use std::future::pending;
+use std::future::{pending, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, transact};
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, Concurrency, Error,
-    ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
-    OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ReleaseDisposition, ResourceReport,
-    RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
-    TransactionError, TxnAttempt, TxnOptions, Value,
+    ErrorKind, ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
+    OrderedWriteResult, PortError, ReadPlan, ReadPolicy, ReadPurpose, ReleaseDisposition,
+    ResourceReport, RetryPolicy, RootExecution, Runtime, ScopedRuntime, StatementOutcome,
+    StreamRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -98,32 +99,27 @@ impl<'a> Txn<'a> {
     fn stream(self) -> Result<(StreamRead<'a, ()>, ReadPlan), Error> {
         let runtime = &self.observed.runtime;
         self.attempt
-            .stream(runtime, orders(runtime, &[]), 1, ReadPurpose::Typed)
+            .stream(orders(runtime, &[]), 1, ReadPurpose::Typed)
     }
 
     /// Reads every order.
     async fn read(self) -> Result<(), Error> {
         let runtime = &self.observed.runtime;
         self.attempt
-            .read(
-                runtime,
-                &orders(runtime, &[]),
-                ReadPurpose::Typed,
-                |_, _| Ok(()),
-            )
+            .read(&orders(runtime, &[]), ReadPurpose::Typed, |_, _| Ok(()))
             .await
     }
 
     /// Assigns `field` of account `id`, stated at version 1.
     async fn amend(self, id: i64, field: &'static str) -> Result<(), Error> {
-        amend(&self.observed.runtime, self.attempt, id, field).await
+        amend(self.attempt, id, field).await
     }
 
     /// The next key of a ticket.
     async fn next_ticket(self) -> Result<Value, Error> {
         let model = self.attempt.adopted_selection().model();
         let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
-        self.attempt.next_key(&self.observed.runtime, key).await
+        self.attempt.next_key(key).await
     }
 }
 
@@ -177,6 +173,65 @@ fn a_read_only_transaction_reports_no_concurrency_preference() {
         ),
         [Some("read-only"), Some("serializable"), None]
     );
+}
+
+/// What two transactions in `access` mode come to that run together, where the
+/// closure of each hands back the attempt the other was lent.
+fn exchanging(access: AccessMode, scopes: [&ScopedRuntime<()>; 2]) -> [Error; 2] {
+    let lent = [const { Mutex::new(None::<TxnAttempt<()>>) }; 2];
+    let lent = &lent;
+    let options = optimistic(3);
+    let [first, second] = [(0, 1), (1, 0)].map(|(own, other)| {
+        scopes[own].run_txn(
+            access,
+            ReadPolicy::WriterOnly,
+            &options,
+            move |attempt| async move {
+                *lent[own].lock().unwrap() = Some(attempt);
+                let taken = || lent[other].lock().unwrap().take();
+                let exchanged = poll_fn(|_| taken().map_or(Poll::Pending, Poll::Ready)).await;
+                (exchanged, Ok::<_, Error>(()))
+            },
+        )
+    });
+    let (first, second) = run(both(first, second));
+    [first.unwrap_err(), second.unwrap_err()]
+}
+
+#[test]
+fn a_transaction_ends_no_attempt_but_its_own() {
+    for access in [AccessMode::ReadWrite, AccessMode::ReadOnly] {
+        let observed = [Observed::answering([]), Observed::answering([])];
+        let scopes = observed
+            .each_ref()
+            .map(|observed| observed.runtime.using_database_login());
+        for (scopes, runs) in [
+            ([&scopes[0], &scopes[1]], [1, 1]),
+            ([&scopes[0], &scopes[0]], [3, 1]),
+        ] {
+            for refusal in exchanging(access, scopes) {
+                assert_eq!(
+                    (refusal.kind(), refusal.code()),
+                    (ErrorKind::Usage, "attempt-rollback-only")
+                );
+                assert_eq!(refusal.edition().unwrap(), "scripted");
+            }
+            for (observed, runs) in observed.iter().zip(runs) {
+                let calls = observed.port.calls();
+                let made = |wanted: &PortCall| calls.iter().filter(|call| *call == wanted).count();
+                assert_eq!(made(&PortCall::Begin), runs, "no run began again");
+                assert_eq!(
+                    made(&PortCall::Finish(TransactionEnd::Rollback)),
+                    runs,
+                    "{calls:?}"
+                );
+                let finished = observed.recorder.transcript();
+                let failed =
+                    |event: &&String| event.starts_with("transactionInvocationFinished 1 failed");
+                assert_eq!(finished.iter().filter(failed).count(), runs, "{finished:?}");
+            }
+        }
+    }
 }
 
 #[test]

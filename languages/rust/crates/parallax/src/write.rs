@@ -377,7 +377,6 @@ impl<R: Representation> WriteLicense<R> {
         window: Window,
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
-        let runtime = context.runtime();
         match self {
             Self::SourceBacked(node) => {
                 let carried = node.source();
@@ -385,7 +384,7 @@ impl<R: Representation> WriteLicense<R> {
                 let source = Source::new(node.root(), node.origin(), node.entity(), &carried, pin);
                 context
                     .attempt()
-                    .write(runtime, WriteEvidence::Source(source), window, intent)
+                    .write(WriteEvidence::Source(source), window, intent)
                     .await
             }
             Self::CallerConditioned(StatedTarget {
@@ -400,10 +399,7 @@ impl<R: Representation> WriteLicense<R> {
                     key,
                     revision,
                 };
-                context
-                    .attempt()
-                    .write(runtime, evidence, window, intent)
-                    .await
+                context.attempt().write(evidence, window, intent).await
             }
         }
     }
@@ -994,7 +990,7 @@ impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
             let selection = attempt.adopted_selection().selection();
             let entity = payload.entity(selection)?;
             let opening = attempt.open(entity, window, || payload.payload(entity))?;
-            let (opened, origin) = attempt.insert(context.runtime(), entity, opening).await?;
+            let (opened, origin) = attempt.insert(entity, opening).await?;
             let object = payload.inserted(entity, opened)?;
             Ok(Inserted(Node::alone(
                 context.publisher(),
@@ -1026,7 +1022,7 @@ where
             let sequenced = entity
                 .sequenced_key()
                 .expect("a `Sequenced` entity's key declares a key sequence");
-            let key = attempt.next_key(context.runtime(), sequenced).await?;
+            let key = attempt.next_key(sequenced).await?;
             let codec = SequenceKey::<T>::CODEC;
             Ok(codec.decode_scalar(key).unwrap_or_else(|_| unreachable!()))
         })

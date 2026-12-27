@@ -67,7 +67,7 @@ fn a_logger_is_told_of_a_failed_rollback_and_of_a_problem_in_a_release() {
     let writing = runtime(&port, vec![Box::new(telemetry())]);
     let options = TxnOptions::default();
     let attempts = transact(&writing, AccessMode::ReadWrite, &options, async |attempt| {
-        amend(&writing, attempt, 1, "owner").await
+        amend(attempt, 1, "owner").await
     });
     run(attempts).unwrap_err();
     let rollback = [

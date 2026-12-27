@@ -24,7 +24,6 @@ use scripted_port::{
 #[derive(Clone, Copy)]
 struct Txn<'a> {
     attempt: &'a TxnAttempt<()>,
-    runtime: &'a Runtime<()>,
 }
 
 impl Txn<'_> {
@@ -43,7 +42,7 @@ impl Txn<'_> {
             Assignments::judged(entity, AuthoredPayload::Wire(assigned))
         }));
         self.attempt
-            .write(self.runtime, evidence, (None, None), intent)
+            .write(evidence, (None, None), intent)
             .await
             .unwrap();
     }
@@ -56,10 +55,7 @@ impl Txn<'_> {
             .attempt
             .open(wallets, (None, None), || AuthoredPayload::Wire(row))
             .unwrap();
-        self.attempt
-            .insert(self.runtime, wallets, opening)
-            .await
-            .unwrap();
+        self.attempt.insert(wallets, opening).await.unwrap();
     }
 
     /// Reads every object of `entity`, which flushes what is buffered first.
@@ -68,7 +64,7 @@ impl Txn<'_> {
         let every = ObjectQuery::filtered(Predicate::Constant(true));
         let plan = ReadPlan::new(adopted.model().entity(&entity).unwrap(), every).unwrap();
         self.attempt
-            .read(self.runtime, &plan, ReadPurpose::Wire, |_, _| Ok(()))
+            .read(&plan, ReadPurpose::Wire, |_, _| Ok(()))
             .await
     }
 }
@@ -90,29 +86,23 @@ fn transacting(port: &ScriptedPort, body: &impl AsyncFn(Txn<'_>)) -> Result<(), 
         [],
     );
     let selection = ModelSelection::prepare(model(&["code"]), &binding, "scripted", ()).unwrap();
-    let runtime = run(Runtime::open(
+    let opening = Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
         Box::new(parallax_core::Timestamp::now),
         Vec::new(),
-    ))
-    .unwrap();
+    );
+    let runtime = Arc::new(run(opening).unwrap());
     let options = TxnOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
-    let runtime = &runtime;
-    run_woken(runtime.run_txn(
-        &runtime.database_login_authority(),
+    run_woken(runtime.using_database_login().run_txn(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &options,
         |attempt: TxnAttempt<()>| async move {
-            body(Txn {
-                attempt: &attempt,
-                runtime,
-            })
-            .await;
+            body(Txn { attempt: &attempt }).await;
             (attempt, Ok(()))
         },
     ))

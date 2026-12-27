@@ -4727,13 +4727,12 @@ pub struct parallax_core::Runtime<X>
 impl<X> parallax_core::Runtime<X>
 pub fn parallax_core::Runtime<X>::adopt(&self) -> alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
 pub fn parallax_core::Runtime<X>::current_task(&self) -> core::option::Option<parallax_core::TaskId>
-pub fn parallax_core::Runtime<X>::database_login_authority(&self) -> parallax_core::ExecutionAuthority
 pub fn parallax_core::Runtime<X>::declared_routes(&self) -> parallax_core::DeclaredRoutes
 pub fn parallax_core::Runtime<X>::id(&self) -> parallax_core::RootId
 pub async fn parallax_core::Runtime<X>::open(&dyn parallax_core::DatabaseAdapter, alloc::rcs::arc::Arc<parallax_core::ServingModel<X>>, usize, alloc::boxed::Box<dyn parallax_core::Clock>, alloc::vec::Vec<alloc::boxed::Box<dyn parallax_core::LifecycleProvider>>) -> core::result::Result<Self, parallax_core::Error>
-pub fn parallax_core::Runtime<X>::principal_authority(&self, &str, parallax_core::DatabaseAuthorization) -> core::result::Result<parallax_core::ExecutionAuthority, parallax_core::Error>
 pub fn parallax_core::Runtime<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
-pub async fn parallax_core::Runtime<X>::run_txn<T, E: parallax_core::TransactionError, B>(&self, &parallax_core::ExecutionAuthority, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt<X>) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt<X>, core::result::Result<T, E>)>
+pub fn parallax_core::Runtime<X>::using_database_login(&alloc::rcs::arc::Arc<Self>) -> parallax_core::ScopedRuntime<X>
+pub fn parallax_core::Runtime<X>::using_principal(&alloc::rcs::arc::Arc<Self>, &str, parallax_core::DatabaseAuthorization) -> core::result::Result<parallax_core::ScopedRuntime<X>, parallax_core::Error>
 impl<X> core::fmt::Debug for parallax_core::Runtime<X>
 pub fn parallax_core::Runtime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<X> core::ops::drop::Drop for parallax_core::Runtime<X>
@@ -4747,6 +4746,24 @@ impl<X> core::marker::Unpin for parallax_core::Runtime<X>
 impl<X> core::marker::UnsafeUnpin for parallax_core::Runtime<X>
 impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::Runtime<X>
 impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::Runtime<X>
+pub struct parallax_core::ScopedRuntime<X>
+impl<X> parallax_core::ScopedRuntime<X>
+pub fn parallax_core::ScopedRuntime<X>::authority(&self) -> &parallax_core::ExecutionAuthority
+pub async fn parallax_core::ScopedRuntime<X>::run_txn<T, E: parallax_core::TransactionError, B>(&self, parallax_core::AccessMode, parallax_core::ReadPolicy, &parallax_core::TxnOptions, impl core::ops::function::Fn(parallax_core::TxnAttempt<X>) -> B) -> core::result::Result<T, E> where B: core::future::future::Future<Output = (parallax_core::TxnAttempt<X>, core::result::Result<T, E>)>
+pub fn parallax_core::ScopedRuntime<X>::runtime(&self) -> &alloc::rcs::arc::Arc<parallax_core::Runtime<X>>
+impl<X> core::clone::Clone for parallax_core::ScopedRuntime<X>
+pub fn parallax_core::ScopedRuntime<X>::clone(&self) -> Self
+impl<X> core::fmt::Debug for parallax_core::ScopedRuntime<X>
+pub fn parallax_core::ScopedRuntime<X>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<X> core::marker::Forget for parallax_core::ScopedRuntime<X>
+impl<X> core::marker::Freeze for parallax_core::ScopedRuntime<X>
+impl<X> core::marker::Move for parallax_core::ScopedRuntime<X>
+impl<X> core::marker::Send for parallax_core::ScopedRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Sync for parallax_core::ScopedRuntime<X> where X: core::marker::Send + core::marker::Sync
+impl<X> core::marker::Unpin for parallax_core::ScopedRuntime<X>
+impl<X> core::marker::UnsafeUnpin for parallax_core::ScopedRuntime<X>
+impl<X> !core::panic::unwind_safe::RefUnwindSafe for parallax_core::ScopedRuntime<X>
+impl<X> !core::panic::unwind_safe::UnwindSafe for parallax_core::ScopedRuntime<X>
 pub struct parallax_core::SequenceOverride
 impl parallax_core::SequenceOverride
 pub fn parallax_core::SequenceOverride::new(core::option::Option<parallax_core::Location>, core::option::Option<alloc::string::String>) -> Self
@@ -4862,7 +4879,7 @@ impl<'s> core::panic::unwind_safe::UnwindSafe for parallax_core::Source<'s>
 pub struct parallax_core::StandaloneRead<X>
 impl<X> parallax_core::StandaloneRead<X>
 pub fn parallax_core::StandaloneRead<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
-pub fn parallax_core::StandaloneRead<X>::begin(&alloc::rcs::arc::Arc<parallax_core::Runtime<X>>, &parallax_core::ExecutionAuthority, parallax_core::ReadPolicy) -> core::result::Result<Self, parallax_core::Error>
+pub fn parallax_core::StandaloneRead<X>::begin(&parallax_core::ScopedRuntime<X>, parallax_core::ReadPolicy) -> core::result::Result<Self, parallax_core::Error>
 pub async fn parallax_core::StandaloneRead<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
 pub fn parallax_core::StandaloneRead<X>::root(&self) -> parallax_core::RootId
 pub fn parallax_core::StandaloneRead<X>::stream(self, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'static, X>, parallax_core::ReadPlan), parallax_core::Error>
@@ -5478,13 +5495,15 @@ pub struct parallax_core::TxnAttempt<X>
 impl<X> parallax_core::TxnAttempt<X>
 pub fn parallax_core::TxnAttempt<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
 pub fn parallax_core::TxnAttempt<X>::edition(&self) -> &parallax_core::Edition
-pub async fn parallax_core::TxnAttempt<X>::insert(&self, &parallax_core::Runtime<X>, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt<X>::next_key(&self, &parallax_core::Runtime<X>, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
+pub async fn parallax_core::TxnAttempt<X>::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
+pub async fn parallax_core::TxnAttempt<X>::next_key(&self, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::options(&self) -> &parallax_core::TxnOptions
-pub async fn parallax_core::TxnAttempt<X>::read<T>(&self, &parallax_core::Runtime<X>, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
-pub fn parallax_core::TxnAttempt<X>::stream<'r>(&'r self, &'r alloc::rcs::arc::Arc<parallax_core::Runtime<X>>, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'r, X>, parallax_core::ReadPlan), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt<X>::write(&self, &parallax_core::Runtime<X>, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
+pub async fn parallax_core::TxnAttempt<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>
+pub fn parallax_core::TxnAttempt<X>::refuse_reentry(&self) -> core::result::Result<(), parallax_core::Error>
+pub fn parallax_core::TxnAttempt<X>::root(&self) -> parallax_core::RootId
+pub fn parallax_core::TxnAttempt<X>::stream(&self, parallax_core::ReadPlan, u64, parallax_core::ReadPurpose) -> core::result::Result<(parallax_core::StreamRead<'_, X>, parallax_core::ReadPlan), parallax_core::Error>
+pub async fn parallax_core::TxnAttempt<X>::write(&self, parallax_core::WriteEvidence<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), parallax_core::WriteIntent<'_>) -> core::result::Result<(), parallax_core::Error>
 impl<X> core::ops::drop::Drop for parallax_core::TxnAttempt<X>
 pub fn parallax_core::TxnAttempt<X>::drop(&mut self)
 impl<X> core::marker::Forget for parallax_core::TxnAttempt<X>

@@ -7,12 +7,13 @@ use parallax_core::{
     AdoptedSelection, Comparison, ConversionError, Edition, EntityMetadata, EntityRow, Error,
     ErrorKind, FetchedGraph, FetchedRow, FieldPosition, FieldValue, IncludePath, ModelSelection,
     ObjectQuery, Origin, Path, ReadPlan, ReadPurpose, ScalarInput, StandaloneRead, StreamRead,
-    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, Value,
+    SubtypeSelection, TemporalIntervals, TemporalPin, TemporalSelections, Timestamp, TxnAttempt,
+    Value,
 };
 
 use crate::Pending;
 use crate::checked::{CheckedSnapshot, CheckedSnapshotPage};
-use crate::database::{EntityReference, Txn};
+use crate::database::EntityReference;
 use crate::entity::IncludePath as TypedIncludePath;
 use crate::entity::{Entity, IntoSortKeys};
 use crate::family::IsA;
@@ -879,14 +880,14 @@ pub enum ReadOperation<'r> {
     /// A scope's, which leases a connection for each plan.
     Standalone(StandaloneRead<StructIndex>),
     /// A transaction's, on its attempt's own connection.
-    Transaction(&'r Txn),
+    Transaction(&'r TxnAttempt<StructIndex>),
 }
 
 impl<'r> ReadOperation<'r> {
     fn adopted_selection(&self) -> &AdoptedSelection<StructIndex> {
         match self {
             Self::Standalone(read) => read.adopted_selection(),
-            Self::Transaction(txn) => txn.adopted_selection(),
+            Self::Transaction(attempt) => attempt.adopted_selection(),
         }
     }
 
@@ -920,7 +921,7 @@ impl<'r> ReadOperation<'r> {
         let publish = |fetched, origin| publish(self.publisher(), fetched, origin);
         let published = match self {
             Self::Standalone(read) => read.read(plan, purpose, publish).await,
-            Self::Transaction(txn) => txn.read(plan, purpose, publish).await,
+            Self::Transaction(attempt) => attempt.read(plan, purpose, publish).await,
         };
         published.map_err(|failure| self.stamped(failure))
     }
@@ -935,7 +936,7 @@ impl<'r> ReadOperation<'r> {
     ) -> Result<(StreamRead<'r, StructIndex>, ReadPlan), Error> {
         match self {
             Self::Standalone(read) => read.stream(plan, size, purpose),
-            Self::Transaction(txn) => txn.stream(plan, size, purpose),
+            Self::Transaction(attempt) => attempt.stream(plan, size, purpose),
         }
     }
 
@@ -945,7 +946,7 @@ impl<'r> ReadOperation<'r> {
                 root: read.root(),
                 selection: read.adopted_selection().selection(),
             },
-            Self::Transaction(txn) => txn.publisher(),
+            Self::Transaction(attempt) => Publisher::of_attempt(attempt),
         }
     }
 }

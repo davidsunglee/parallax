@@ -50,6 +50,9 @@ Prove a behavior at the most public seam that can observe it:
    spell case by case, a failure a real database cannot provoke, and the
    grading logic of `parallax-case-runner`, `parallax-conformance` and `xtask`,
    where a bug makes a check silently stop checking.
+   A call of `parallax_core` that the compiler rules out is attempted by a
+   fixture of `tests/unit/dbfree/ui/`, since no test of `tests/api` names that
+   crate.
 
 ### Grading ahead of the claim
 

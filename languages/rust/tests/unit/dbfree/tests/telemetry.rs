@@ -70,7 +70,7 @@ async fn writing(runtime: &Observed, count: i64, retries: u32) -> Result<(), Err
     transact(runtime, AccessMode::ReadWrite, &options, async |attempt| {
         for id in 1..=count {
             let field = if id % 2 == 0 { "owner" } else { "note" };
-            amend(runtime, attempt, id, field).await?;
+            amend(attempt, id, field).await?;
         }
         Ok(())
     })
@@ -373,8 +373,7 @@ fn a_connection_the_writer_gave_in_the_reader_s_place_says_why() {
     ])
     .with_reader_at(&[]);
     let capture = traced(Telemetry::new(), &port, async |runtime| {
-        let authority = runtime.database_login_authority();
-        StandaloneRead::begin(runtime, &authority, ReadPolicy::ReaderPreferred)
+        StandaloneRead::begin(&runtime.using_database_login(), ReadPolicy::ReaderPreferred)
             .unwrap()
             .read(&orders(runtime, &[]), ReadPurpose::Typed, |_, _| Ok(()))
             .await

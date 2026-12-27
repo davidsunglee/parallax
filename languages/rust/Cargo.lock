@@ -905,6 +905,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-core",
+ "trybuild",
  "uuid",
 ]
 

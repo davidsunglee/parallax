@@ -19,7 +19,7 @@ enum PageReader<'r, X> {
     /// Each on a connection leased for it.
     Standalone(StandaloneRead<X>),
     /// Each on the attempt's connection, after the writes buffered before it.
-    Attempt(&'r TxnAttempt<X>, &'r Arc<Runtime<X>>),
+    Attempt(&'r TxnAttempt<X>),
 }
 
 impl<'r, X> StreamRead<'r, X> {
@@ -30,13 +30,9 @@ impl<'r, X> StreamRead<'r, X> {
         }
     }
 
-    pub(super) fn of_attempt(
-        attempt: &'r TxnAttempt<X>,
-        runtime: &'r Arc<Runtime<X>>,
-        activity: StreamActivity,
-    ) -> Self {
+    pub(super) fn of_attempt(attempt: &'r TxnAttempt<X>, activity: StreamActivity) -> Self {
         Self {
-            reader: PageReader::Attempt(attempt, runtime),
+            reader: PageReader::Attempt(attempt),
             activity,
         }
     }
@@ -46,7 +42,7 @@ impl<'r, X> StreamRead<'r, X> {
     pub fn runtime(&self) -> &Arc<Runtime<X>> {
         match &self.reader {
             PageReader::Standalone(read) => read.runtime(),
-            PageReader::Attempt(_, runtime) => runtime,
+            PageReader::Attempt(attempt) => attempt.runtime(),
         }
     }
 
@@ -55,7 +51,7 @@ impl<'r, X> StreamRead<'r, X> {
     pub fn adopted_selection(&self) -> &Arc<AdoptedSelection<X>> {
         match &self.reader {
             PageReader::Standalone(read) => read.adopted_selection(),
-            PageReader::Attempt(attempt, _) => attempt.adopted_selection(),
+            PageReader::Attempt(attempt) => attempt.adopted_selection(),
         }
     }
 
@@ -71,9 +67,7 @@ impl<'r, X> StreamRead<'r, X> {
     pub async fn page(&self, plan: &ReadPlan) -> Result<(FetchedGraph, Origin), Error> {
         match &self.reader {
             PageReader::Standalone(read) => read.page(&self.activity, plan).await,
-            PageReader::Attempt(attempt, runtime) => {
-                attempt.page(runtime, &self.activity, plan).await
-            }
+            PageReader::Attempt(attempt) => attempt.page(&self.activity, plan).await,
         }
     }
 

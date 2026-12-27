@@ -6,7 +6,7 @@ error[E0599]: the method `find` exists for reference `&parallax::Database`, but 
    |
   ::: $WORKSPACE/crates/parallax/src/database.rs
    |
-   | pub struct Database(DatabaseRoot);
+   | pub struct Database(Configured<Arc<Runtime<StructIndex>>>);
    | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
    |
    = note: the following trait bounds were not satisfied:
@@ -23,7 +23,7 @@ error[E0599]: the method `page` exists for reference `&parallax::Database`, but 
    |
   ::: $WORKSPACE/crates/parallax/src/database.rs
    |
-   | pub struct Database(DatabaseRoot);
+   | pub struct Database(Configured<Arc<Runtime<StructIndex>>>);
    | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
    |
    = note: the following trait bounds were not satisfied:
@@ -52,7 +52,7 @@ error[E0599]: the method `stream` exists for reference `&parallax::Database`, bu
    |
   ::: $WORKSPACE/crates/parallax/src/database.rs
    |
-   | pub struct Database(DatabaseRoot);
+   | pub struct Database(Configured<Arc<Runtime<StructIndex>>>);
    | ------------------- doesn't satisfy `_: ReadSource` or `parallax::Database: parallax::Readable`
    |
    = note: the following trait bounds were not satisfied:

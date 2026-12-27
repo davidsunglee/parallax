@@ -41,32 +41,30 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
     let selection =
         ModelSelection::prepare(model(&["owner", "note", "code"]), &binding, "scripted", ())
             .unwrap();
-    let runtime = run(Runtime::open(
+    let opening = Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
         8,
         Box::new(parallax_core::Timestamp::now),
         Vec::new(),
-    ))
-    .unwrap();
+    );
+    let runtime = Arc::new(run(opening).unwrap());
     let options = TxnOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
-    let runtime = &runtime;
-    run(runtime.run_txn(
-        &runtime.database_login_authority(),
+    run(runtime.using_database_login().run_txn(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &options,
         |attempt: TxnAttempt<()>| async move {
             let reads = |write: &Write| matches!(write, Write::DeleteWallet(_));
             let wallets = if writes.iter().any(reads) {
-                Some(read_wallets(&attempt, runtime).await)
+                Some(read_wallets(&attempt).await)
             } else {
                 None
             };
             for write in writes {
-                buffer(&attempt, runtime, *write, wallets).await.unwrap();
+                buffer(&attempt, *write, wallets).await.unwrap();
             }
             (attempt, Ok(()))
         },
@@ -74,22 +72,17 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
 }
 
 /// The origin of the wallets `attempt` reads.
-async fn read_wallets(attempt: &TxnAttempt<()>, runtime: &Runtime<()>) -> Origin {
+async fn read_wallets(attempt: &TxnAttempt<()>) -> Origin {
     let adopted = attempt.adopted_selection();
     let every = ObjectQuery::filtered(Predicate::Constant(true));
     let plan = ReadPlan::new(adopted.model().entity(&WALLET).unwrap(), every).unwrap();
     attempt
-        .read(runtime, &plan, ReadPurpose::Wire, |_, origin| Ok(origin))
+        .read(&plan, ReadPurpose::Wire, |_, origin| Ok(origin))
         .await
         .unwrap()
 }
 
-async fn buffer(
-    attempt: &TxnAttempt<()>,
-    runtime: &Runtime<()>,
-    write: Write,
-    read: Option<Origin>,
-) -> Result<(), Error> {
+async fn buffer(attempt: &TxnAttempt<()>, write: Write, read: Option<Origin>) -> Result<(), Error> {
     let adopted = Arc::clone(attempt.adopted_selection());
     let [accounts, wallets] =
         [&ACCOUNT, &WALLET].map(|identity| adopted.model().entity(identity).unwrap());
@@ -106,28 +99,24 @@ async fn buffer(
             let intent = WriteIntent::Amend(Box::new(move |entity| {
                 Assignments::judged(entity, AuthoredPayload::Wire(assigned))
             }));
-            attempt
-                .write(runtime, account(id), (None, None), intent)
-                .await
+            attempt.write(account(id), (None, None), intent).await
         }
         Write::Delete(id) => {
             let intent = WriteIntent::Delete;
-            attempt
-                .write(runtime, account(id), (None, None), intent)
-                .await
+            attempt.write(account(id), (None, None), intent).await
         }
         Write::InsertWallet(id) => {
             let row = WireInputs::default().set("id", Value::Int64(id));
             let opening = attempt.open(wallets, (None, None), || AuthoredPayload::Wire(row))?;
-            attempt.insert(runtime, wallets, opening).await.map(drop)
+            attempt.insert(wallets, opening).await.map(drop)
         }
         Write::DeleteWallet(id) => {
             let key = wallets.key_fields().map(|field| (field, Value::Int64(id)));
             let row: EntityRow = key.collect();
-            let source = Source::new(runtime.id(), read.unwrap(), wallets, &row, None);
+            let source = Source::new(attempt.root(), read.unwrap(), wallets, &row, None);
             let evidence = WriteEvidence::Source(source);
             attempt
-                .write(runtime, evidence, (None, None), WriteIntent::Delete)
+                .write(evidence, (None, None), WriteIntent::Delete)
                 .await
         }
     }

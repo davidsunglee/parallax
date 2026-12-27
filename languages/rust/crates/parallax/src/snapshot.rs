@@ -19,8 +19,8 @@ use parallax_core::{
     AuthoredPayload, DomainModel, Edition, EntityId, EntityIdentity, EntityMetadata, EntityRow,
     Error, ErrorKind, FetchedConcreteRows, FetchedGraph, FetchedRow, IncludeTree, ModelSelection,
     ObjectLocation, Origin, ReadPurpose, RootId, RootOutcomes, TemporalBound, TemporalInterval,
-    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, Version,
-    WireInputs,
+    TemporalIntervals, TemporalPin, Temporality, Timestamp, TreePositionEntries, TxnAttempt,
+    Version, WireInputs,
 };
 
 use crate::edited::Edited;
@@ -262,6 +262,15 @@ impl Representation for Wire {
 pub(crate) struct Publisher<'a> {
     pub(crate) root: RootId,
     pub(crate) selection: &'a ModelSelection<StructIndex>,
+}
+
+impl<'a> Publisher<'a> {
+    pub(crate) fn of_attempt(attempt: &'a TxnAttempt<StructIndex>) -> Self {
+        Self {
+            root: attempt.root(),
+            selection: attempt.adopted_selection().selection(),
+        }
+    }
 }
 
 /// Every object one read published, each in its concrete entity's arena,

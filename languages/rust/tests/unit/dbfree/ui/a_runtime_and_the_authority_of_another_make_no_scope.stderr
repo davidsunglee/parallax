@@ -1,0 +1,9 @@
+error[E0451]: fields `runtime` and `authority` of struct `ScopedRuntime` are private
+ --> ui/a_runtime_and_the_authority_of_another_make_no_scope.rs:7:9
+  |
+6 |     ScopedRuntime {
+  |     ------------- in this type
+7 |         runtime: Arc::clone(runtime),
+  |         ^^^^^^^ private field
+8 |         authority: other.authority().clone(),
+  |         ^^^^^^^^^ private field

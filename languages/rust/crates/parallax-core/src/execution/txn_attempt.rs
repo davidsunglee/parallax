@@ -26,7 +26,7 @@ use crate::port::{
     AccessMode, NativeCell, OrderedWriteTransport, PortConnection, ResultSet, Statement,
     TransactionEnd, TxnMode,
 };
-use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence};
+use crate::provenance::{AttemptId, Edition, Origin, ReadEvidence, RootId};
 use crate::read_delivery::{self, FetchedGraph};
 use crate::read_planning::ReadPlan;
 use crate::row::EntityRow;
@@ -39,14 +39,17 @@ use crate::unit_work::{
 use crate::value::{NeutralType, Timestamp, Value};
 use crate::write_payload::{field_bound, field_document, field_value, shared_document, starting};
 
-/// One attempt: the selection it adopted, with its statements, a
-/// connection inside a transaction it began, the options it began with, its
-/// Transaction Instant once a flush read it, what doomed the attempt, if
-/// anything has, and what observes it. Everything the attempt reads, plans,
-/// locks, allocates or writes runs under that one selection, and every failure
+/// One attempt: the runtime it runs on, which it shares in keeping open, the
+/// selection it adopted, with its statements, a connection inside a
+/// transaction it began, the options it began with, its Transaction Instant
+/// once a flush read it, what doomed the attempt, if anything has, and what
+/// observes it. Everything the attempt reads, plans, locks, allocates or
+/// writes runs on that one runtime under that one selection, and every failure
 /// it hands out reports the selection's edition. Dropping it before it ends
 /// rolls the transaction back in the background.
 pub struct TxnAttempt<X> {
+    id: AttemptId,
+    runtime: Arc<Runtime<X>>,
     adopted: Arc<AdoptedSelection<X>>,
     connection: Option<LeasedConnection>,
     access: Access,
@@ -57,11 +60,11 @@ pub struct TxnAttempt<X> {
     activity: AttemptActivity,
 }
 
-/// What an attempt's access mode gives it: a writable attempt's identity
-/// and unit of work, which a read-only attempt has none of.
+/// What an attempt's access mode gives it: a writable attempt's unit of work,
+/// which a read-only attempt has none of.
 enum Access {
     ReadOnly,
-    ReadWrite(AttemptId, Box<Mutex<UnitOfWork>>),
+    ReadWrite(Box<Mutex<UnitOfWork>>),
 }
 
 /// What an operation of an attempt that is dropped unfinished dooms it with.
@@ -73,16 +76,26 @@ pub(super) fn abandoned() -> Error {
     )
 }
 
+/// What a run whose closure handed back an attempt it was not lent fails with.
+pub(super) fn exchanged() -> Error {
+    Error::new(
+        ErrorKind::Usage,
+        "attempt-rollback-only",
+        "a transaction was handed back an attempt that is not its own, so it can only roll back",
+    )
+}
+
 impl<X> TxnAttempt<X> {
     /// Acquires a connection from `routing` inside a transaction in `access`
-    /// mode, at the isolation level of `options`, under `adopted`, as
-    /// `activity`.
+    /// mode, at the isolation level of `options`, to run on `runtime` under
+    /// `adopted`, as `activity`.
     ///
     /// # Errors
     ///
     /// When no connection could be acquired or the transaction could not
     /// begin, reporting `adopted`'s edition; the connection is released.
     pub(super) async fn begin(
+        runtime: Arc<Runtime<X>>,
         routing: &OperationRouting,
         adopted: Arc<AdoptedSelection<X>>,
         access: AccessMode,
@@ -98,16 +111,18 @@ impl<X> TxnAttempt<X> {
             .await
             .map_err(|failure| adopted.stamped(failure))?;
         activity.entered(AttemptPhase::Callback);
+        let id = AttemptId::next();
         let access = match access {
             AccessMode::ReadOnly => Access::ReadOnly,
             AccessMode::ReadWrite => {
-                let attempt = AttemptId::next();
                 let write_order = Arc::clone(adopted.selection().write_order());
-                let unit = UnitOfWork::new(attempt, write_order);
-                Access::ReadWrite(attempt, Box::new(Mutex::new(unit)))
+                let unit = UnitOfWork::new(id, write_order);
+                Access::ReadWrite(Box::new(Mutex::new(unit)))
             }
         };
         Ok(Self {
+            id,
+            runtime,
             adopted,
             connection: Some(connection),
             access,
@@ -116,6 +131,21 @@ impl<X> TxnAttempt<X> {
             doomed: Mutex::new(None),
             activity,
         })
+    }
+
+    pub(super) fn id(&self) -> AttemptId {
+        self.id
+    }
+
+    /// The runtime the attempt runs on.
+    pub(super) fn runtime(&self) -> &Arc<Runtime<X>> {
+        &self.runtime
+    }
+
+    /// The root the attempt runs on.
+    #[must_use]
+    pub fn root(&self) -> RootId {
+        self.runtime.id()
     }
 
     /// The options the attempt's transaction resolved.
@@ -145,8 +175,12 @@ impl<X> TxnAttempt<X> {
 
     /// Refuses an operation as [`Runtime::refuse_reentry`] does, reporting
     /// the attempt's edition and leaving the attempt as it stood.
-    fn refuse_reentry(&self, runtime: &Runtime<X>) -> Result<(), Error> {
-        runtime
+    ///
+    /// # Errors
+    ///
+    /// As [`Runtime::refuse_reentry`].
+    pub fn refuse_reentry(&self) -> Result<(), Error> {
+        self.runtime
             .refuse_reentry()
             .map_err(|refusal| self.stamped(refusal))
     }
@@ -156,7 +190,7 @@ impl<X> TxnAttempt<X> {
     fn preference(&self) -> Option<Concurrency> {
         self.options.preference_in(match self.access {
             Access::ReadOnly => AccessMode::ReadOnly,
-            Access::ReadWrite(..) => AccessMode::ReadWrite,
+            Access::ReadWrite(_) => AccessMode::ReadWrite,
         })
     }
 
@@ -201,7 +235,7 @@ impl<X> TxnAttempt<X> {
     fn unit_of_work(&self) -> Option<MutexGuard<'_, UnitOfWork>> {
         match &self.access {
             Access::ReadOnly => None,
-            Access::ReadWrite(_, unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
+            Access::ReadWrite(unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
         }
     }
 
@@ -235,17 +269,16 @@ impl<X> TxnAttempt<X> {
     /// why the attempt is doomed, and as `publish` does.
     pub async fn read<T>(
         &self,
-        runtime: &Runtime<X>,
         plan: &ReadPlan,
         purpose: ReadPurpose,
         publish: impl FnOnce(FetchedGraph, Origin) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.refuse_reentry(runtime)?;
-        self.flush(runtime, FlushTrigger::ReadDependency).await?;
+        self.refuse_reentry()?;
+        self.flush(FlushTrigger::ReadDependency).await?;
         let target = plan.target(self.adopted.model());
         let read = self.activity.read(target, purpose);
         let origin = self.read_origin();
-        self.run_fetch(runtime, read, plan, |fetched| publish(fetched, origin))
+        self.run_fetch(read, plan, |fetched| publish(fetched, origin))
             .await
     }
 
@@ -257,45 +290,41 @@ impl<X> TxnAttempt<X> {
     ///
     /// As [`Runtime::refuse_reentry`] and [`ReadPlan::streamed`], or why the
     /// attempt is doomed.
-    pub fn stream<'r>(
-        &'r self,
-        runtime: &'r Arc<Runtime<X>>,
+    pub fn stream(
+        &self,
         plan: ReadPlan,
         batch_size: u64,
         purpose: ReadPurpose,
-    ) -> Result<(StreamRead<'r, X>, ReadPlan), Error> {
-        self.refuse_reentry(runtime)?;
+    ) -> Result<(StreamRead<'_, X>, ReadPlan), Error> {
+        self.refuse_reentry()?;
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         let first = plan.streamed(batch_size)?;
         let target = first.target(self.adopted.model());
         let activity = self.activity.stream(target, purpose, batch_size);
-        Ok((StreamRead::of_attempt(self, runtime, activity), first))
+        Ok((StreamRead::of_attempt(self, activity), first))
     }
 
     /// Runs `plan`, a page of `stream`, as [`Self::read`] runs a read, and
     /// answers what it fetched.
     pub(super) async fn page(
         &self,
-        runtime: &Runtime<X>,
         stream: &StreamActivity,
         plan: &ReadPlan,
     ) -> Result<(FetchedGraph, Origin), Error> {
-        self.refuse_reentry(runtime)?;
-        self.flush(runtime, FlushTrigger::ReadDependency).await?;
+        self.refuse_reentry()?;
+        self.flush(FlushTrigger::ReadDependency).await?;
         let origin = self.read_origin();
-        self.run_fetch(runtime, stream.batch(), plan, |fetched| {
-            Ok((fetched, origin))
-        })
-        .await
+        self.run_fetch(stream.batch(), plan, |fetched| Ok((fetched, origin)))
+            .await
     }
 
     /// The origin of rows a read starting now fetches.
     fn read_origin(&self) -> Origin {
         match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,
-            Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
+            Access::ReadWrite(_) => Origin::TxnAttempt(ReadEvidence::now(self.id)),
         }
     }
 
@@ -303,7 +332,6 @@ impl<X> TxnAttempt<X> {
     /// A statement failure dooms the attempt.
     async fn run_fetch<T>(
         &self,
-        runtime: &Runtime<X>,
         activity: impl FetchActivity,
         plan: &ReadPlan,
         publish: impl FnOnce(FetchedGraph) -> Result<T, Error>,
@@ -311,7 +339,7 @@ impl<X> TxnAttempt<X> {
         let connection = ReadConnection::Held(self.connection());
         let preference = self.preference();
         self.in_flight(
-            runtime.run_fetch(
+            self.runtime.run_fetch(
                 activity,
                 connection,
                 plan,
@@ -362,15 +390,14 @@ impl<X> TxnAttempt<X> {
     /// the attempt is doomed.
     pub async fn insert(
         &self,
-        runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,
         opening: Opening,
     ) -> Result<(EntityRow, Origin), Error> {
-        self.refuse_reentry(runtime)?;
+        self.refuse_reentry()?;
         let opening = match opening.omitted_key(entity) {
             None => opening,
             Some(key) => {
-                let allocated = self.allocate(runtime, key).await?;
+                let allocated = self.allocate(key).await?;
                 opening.keyed(key.field(), allocated)
             }
         };
@@ -388,16 +415,12 @@ impl<X> TxnAttempt<X> {
     ///
     /// As [`Runtime::refuse_reentry`], as an insert's allocation, or why the
     /// attempt is doomed.
-    pub async fn next_key(
-        &self,
-        runtime: &Runtime<X>,
-        key: SequencedKey<'_>,
-    ) -> Result<Value, Error> {
-        self.refuse_reentry(runtime)?;
+    pub async fn next_key(&self, key: SequencedKey<'_>) -> Result<Value, Error> {
+        self.refuse_reentry()?;
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
-        self.allocate(runtime, key).await
+        self.allocate(key).await
     }
 
     /// A value for `key` from the sequence it declares, under the abandon
@@ -409,17 +432,17 @@ impl<X> TxnAttempt<X> {
     /// `key-sequence-missing`, `key-sequence-mismatch` or
     /// `key-sequence-exhausted`, or the reservation's own failure. None hands
     /// out a key, and none dooms the attempt.
-    async fn allocate(&self, runtime: &Runtime<X>, key: SequencedKey<'_>) -> Result<Value, Error> {
+    async fn allocate(&self, key: SequencedKey<'_>) -> Result<Value, Error> {
         let allocation = Allocation::of(key, self.adopted.binding());
         let allocated = async {
-            if let Some(key) = runtime.keys.take(&allocation) {
+            if let Some(key) = self.runtime.keys.take(&allocation) {
                 return Ok(key);
             }
             let target = key.entity().identity();
             let read = self.activity.read(target, ReadPurpose::Reservation);
-            let reserved = reserve(runtime, &read, target, &allocation).await;
+            let reserved = reserve(&self.runtime, &read, target, &allocation).await;
             read.finished(&reserved);
-            reserved.map_err(|failure| allocation.failed(failure, runtime.port.dialect()))
+            reserved.map_err(|failure| allocation.failed(failure, self.runtime.port.dialect()))
         };
         self.in_flight(allocated, |_| false).await
     }
@@ -444,13 +467,12 @@ impl<X> TxnAttempt<X> {
     /// caller states, the read's failure, or why the attempt is doomed.
     pub async fn write(
         &self,
-        runtime: &Runtime<X>,
         evidence: WriteEvidence<'_>,
         window: (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
     ) -> Result<(), Error> {
-        self.refuse_reentry(runtime)?;
-        self.admitted(runtime, evidence, window, intent)
+        self.refuse_reentry()?;
+        self.admitted(evidence, window, intent)
             .await
             .map_err(|failure| self.stamped(failure))
     }
@@ -458,7 +480,6 @@ impl<X> TxnAttempt<X> {
     /// Admits and buffers the write [`Self::write`] describes.
     async fn admitted(
         &self,
-        runtime: &Runtime<X>,
         evidence: WriteEvidence<'_>,
         window: (Option<Timestamp>, Option<Timestamp>),
         intent: WriteIntent<'_>,
@@ -472,7 +493,7 @@ impl<X> TxnAttempt<X> {
             }
             let (evidence, intent) = write.take().unwrap_or_else(|| unreachable!());
             let prepared = unit.prepare(
-                runtime.id(),
+                self.runtime.id(),
                 self.options.concurrency_preference,
                 evidence,
                 window,
@@ -490,7 +511,6 @@ impl<X> TxnAttempt<X> {
             };
             let stored = self
                 .acquire_target(
-                    runtime,
                     acquisition.entity(),
                     acquisition.key(),
                     acquisition.valid_from(),
@@ -511,7 +531,6 @@ impl<X> TxnAttempt<X> {
     /// it reuses the row.
     async fn acquire_target(
         &self,
-        runtime: &Runtime<X>,
         entity: EntityMetadata<'_>,
         key: &[Value],
         valid_from: Option<Timestamp>,
@@ -519,10 +538,8 @@ impl<X> TxnAttempt<X> {
         let plan = ReadPlan::addressed(entity, key, valid_from)?;
         let purpose = ReadPurpose::RowAcquisition;
         let read = self.activity.read(entity.identity(), purpose);
-        self.run_fetch(runtime, read, &plan, |fetched| {
-            stored_row(entity, key, &fetched)
-        })
-        .await
+        self.run_fetch(read, &plan, |fetched| stored_row(entity, key, &fetched))
+            .await
     }
 
     /// Runs every buffered write, for the reason `trigger` gives, as the Write
@@ -533,7 +550,7 @@ impl<X> TxnAttempt<X> {
     /// by then. Any failure planning or running a stage dooms the attempt, and
     /// so does abandoned execution, the wait, a coverage read's and a deferred
     /// write's binding included.
-    async fn flush(&self, runtime: &Runtime<X>, trigger: FlushTrigger) -> Result<(), Error> {
+    async fn flush(&self, trigger: FlushTrigger) -> Result<(), Error> {
         // Held outside the guard of the stages it covers, so an abandoned
         // flush dooms the attempt before it wakes what waits on it.
         let Some(_turn) = self.in_flight(self.flush_turn(), |_| false).await? else {
@@ -543,7 +560,7 @@ impl<X> TxnAttempt<X> {
             return Ok(());
         }
         let flush = self.activity.flush(trigger);
-        let staged = self.staged(runtime, flush.call_parent());
+        let staged = self.staged(flush.call_parent());
         let flushed = self.in_flight(staged, |_| true).await;
         flush.finished(&flushed);
         flushed
@@ -566,27 +583,22 @@ impl<X> TxnAttempt<X> {
     /// Plans what is buffered and runs its first stage, then settles and
     /// runs each later stage once every earlier one completed. Every Database
     /// Call of it is one of `flush`.
-    async fn staged(&self, runtime: &Runtime<X>, flush: CallParent<'_>) -> Result<(), Error> {
-        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
+    async fn staged(&self, flush: CallParent<'_>) -> Result<(), Error> {
+        let instant = || *self.instant.get_or_init(|| self.runtime.clock.now());
         let model = self.adopted.model();
         let mut plan = Some(self.written().plan(model, instant)?);
         while let Some(stage) = plan {
-            self.run(runtime, flush, stage).await?;
+            self.run(flush, stage).await?;
             plan = self.written().next_stage(model, &instant)?;
         }
         Ok(())
     }
 
-    async fn run(
-        &self,
-        runtime: &Runtime<X>,
-        flush: CallParent<'_>,
-        plan: WritePlan,
-    ) -> Result<(), Error> {
+    async fn run(&self, flush: CallParent<'_>, plan: WritePlan) -> Result<(), Error> {
         for entry in plan.into_entries() {
             match entry {
                 PlanEntry::Group(group) => self.execute(flush, &group).await?,
-                PlanEntry::Span(span) => self.cover(runtime, flush, span).await?,
+                PlanEntry::Span(span) => self.cover(flush, span).await?,
             }
         }
         Ok(())
@@ -619,14 +631,9 @@ impl<X> TxnAttempt<X> {
     /// unit's ownership as it then stands, which runs and completes before
     /// the next coverage read, each read with every part its statement
     /// names. The unit's lock is never held across a statement.
-    async fn cover(
-        &self,
-        runtime: &Runtime<X>,
-        flush: CallParent<'_>,
-        span: AcquisitionSpan,
-    ) -> Result<(), Error> {
+    async fn cover(&self, flush: CallParent<'_>, span: AcquisitionSpan) -> Result<(), Error> {
         let model = self.adopted.model();
-        let instant = || *self.instant.get_or_init(|| runtime.clock.now());
+        let instant = || *self.instant.get_or_init(|| self.runtime.clock.now());
         let mut acquiring = self.written().begin(span)?;
         loop {
             let ready = self.written().bound(model, &mut acquiring, &instant)?;
@@ -644,7 +651,8 @@ impl<X> TxnAttempt<X> {
             } else {
                 Concurrency::Optimistic
             };
-            let fetched = runtime
+            let fetched = self
+                .runtime
                 .read(
                     flush,
                     self.connection(),
@@ -776,13 +784,12 @@ impl<X> TxnAttempt<X> {
     /// awaited.
     pub(super) async fn end<T, E: TransactionError>(
         mut self,
-        runtime: &Runtime<X>,
         invocation: &InvocationActivity,
         returned: Result<T, E>,
     ) -> Attempted<T, E> {
         let failure = match returned {
             Err(error) => Failure::Returned(error),
-            Ok(returned) => match self.pre_commit(runtime).await {
+            Ok(returned) => match self.pre_commit().await {
                 Err(failure) => Failure::Ended(failure),
                 Ok(()) => return self.commit(invocation, returned).await,
             },
@@ -820,12 +827,12 @@ impl<X> TxnAttempt<X> {
     }
 
     /// Flushes what the closure left buffered, unless it doomed the attempt.
-    async fn pre_commit(&mut self, runtime: &Runtime<X>) -> Result<(), Error> {
+    async fn pre_commit(&mut self) -> Result<(), Error> {
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
         self.activity.entered(AttemptPhase::PreCommit);
-        self.flush(runtime, FlushTrigger::PreCommit).await
+        self.flush(FlushTrigger::PreCommit).await
     }
 
     /// Records that the attempt failed with `failure`, answering whether that

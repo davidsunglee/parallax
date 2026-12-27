@@ -132,8 +132,7 @@ pub async fn read(
     included: &[&'static str],
     publish: impl FnOnce() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let authority = runtime.database_login_authority();
-    StandaloneRead::begin(runtime, &authority, ReadPolicy::WriterOnly)?
+    StandaloneRead::begin(&runtime.using_database_login(), ReadPolicy::WriterOnly)?
         .read(&orders(runtime, included), ReadPurpose::Wire, |_, _| {
             publish()
         })
@@ -142,8 +141,7 @@ pub async fn read(
 
 /// Streams every order alone, in pages of `size`, to the stream's end.
 pub async fn stream_orders(runtime: &Arc<Runtime<()>>, size: u64) -> Result<(), Error> {
-    let authority = runtime.database_login_authority();
-    let read = StandaloneRead::begin(runtime, &authority, ReadPolicy::WriterOnly)?;
+    let read = StandaloneRead::begin(&runtime.using_database_login(), ReadPolicy::WriterOnly)?;
     let (stream, first) = read.stream(orders(runtime, &[]), size, ReadPurpose::Wire)?;
     drained(stream, first).await
 }
@@ -177,9 +175,8 @@ pub async fn transact<E: TransactionError>(
     body: impl AsyncFn(&TxnAttempt<()>) -> Result<(), E>,
 ) -> Result<(), E> {
     let body = &body;
-    let authority = runtime.database_login_authority();
-    let transaction = runtime.run_txn(
-        &authority,
+    let scope = runtime.using_database_login();
+    let transaction = scope.run_txn(
         access,
         ReadPolicy::WriterOnly,
         options,
@@ -192,12 +189,7 @@ pub async fn transact<E: TransactionError>(
 }
 
 /// Assigns `field` of account `id`, stated at version 1, in `attempt`.
-pub async fn amend(
-    runtime: &Arc<Runtime<()>>,
-    attempt: &TxnAttempt<()>,
-    id: i64,
-    field: &'static str,
-) -> Result<(), Error> {
+pub async fn amend(attempt: &TxnAttempt<()>, id: i64, field: &'static str) -> Result<(), Error> {
     let evidence = WriteEvidence::Stated {
         entity: attempt
             .adopted_selection()
@@ -211,7 +203,7 @@ pub async fn amend(
     let intent = WriteIntent::Amend(Box::new(move |entity| {
         Assignments::judged(entity, AuthoredPayload::Wire(assigned))
     }));
-    attempt.write(runtime, evidence, (None, None), intent).await
+    attempt.write(evidence, (None, None), intent).await
 }
 
 /// The answer to a stream page's root statement, whose rows hold these keys and
