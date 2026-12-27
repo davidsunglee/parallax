@@ -102,8 +102,8 @@ struct PagedRoots<'r, R: Representation> {
 }
 
 /// Where a stream's delivery stands. The engine's stream, with the selection
-/// it adopted and the statements rendered for it, lives in the states that
-/// may still read a page, so an ended or abandoned stream holds none.
+/// it adopted and the statements rendered for it, lives until delivery ends,
+/// its last page handed out, so an ended or abandoned stream holds none.
 enum State<'r, R: Representation> {
     /// No page read yet, and no selection adopted.
     Unread {

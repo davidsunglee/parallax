@@ -147,8 +147,10 @@ let database = Database::connect(adapter, model, binding).await?;
 Nothing closes a `Database` by a call. Its runtime closes
 [by ownership](../../../core/spec/m-execution-authority.md#scope-creation-and-use):
 the `Database` and its clones, every `ScopedDatabase` derived from it, and every
-stream of a scope that may still read a page keep it open, and it closes when
-the last of them is dropped. A scope that is kept, in a background task for
+stream of a scope that has not ended keep it open, and it closes when the last
+of them lets go. A stream lets go when it answers its end or fails, when a read
+of its next page is dropped, or when it is dropped itself, so one still handing
+out its last page holds on. A scope that is kept, in a background task for
 instance, therefore keeps the pools open, and a service closes them by
 dropping every one it holds. [What a pool's source
 answers](execution-lifecycle.md#what-a-pools-source-answers) says what an
