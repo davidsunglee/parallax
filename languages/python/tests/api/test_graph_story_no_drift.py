@@ -706,8 +706,9 @@ def _wire_twin(story: graph_stories.GraphStory, captured: _CapturedRead) -> Snap
     return direct
 
 
-def _authored_reads(case_id: str) -> list[tuple[int | None, Any, Mapping[str, object]]]:
-    case = corpus_case(case_id)
+def _authored_reads(
+    case: case_format.Case,
+) -> list[tuple[int | None, Any, Mapping[str, object]]]:
     document = case_document(case)
     model = engine.load_case_metamodel(case)
     when = cast("Mapping[str, object]", document["when"])
@@ -811,10 +812,9 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
     observed = LifecycleObservation()
     db = _recording_db(story, profile_run.port, observed)
     story.run(db)
-    authored_reads = _authored_reads(story.case_id)
-    declared_calls = case_format.database_calls(
-        corpus_case(story.case_id), profile_run.port.dialect.name
-    )
+    case = corpus_case(story.case_id)
+    authored_reads = _authored_reads(case)
+    declared_calls = case_format.database_calls(case, profile_run.port.dialect.name)
     assert observed.database_calls == declared_calls, story.case_id
     assert len(db.reads) == len(authored_reads), story.case_id
     # A different predicate or include shape over the same fixture can answer the
@@ -836,7 +836,7 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
 
 def test_every_graph_story_has_one_audit_partition() -> None:
     story_ids = {story.case_id for story in graph_stories.GRAPH_STORIES}
-    assert all(_authored_reads(story.case_id) for story in graph_stories.GRAPH_STORIES)
+    assert all(_authored_reads(corpus_case(story.case_id)) for story in graph_stories.GRAPH_STORIES)
     assert {
         story.case_id
         for story in graph_stories.GRAPH_STORIES
@@ -860,7 +860,7 @@ def test_the_supplemental_read_only_pin_story_refuses_at_the_verb() -> None:
     assert [canonical_document(query, model) for query in db.queries] == _authored_object_queries(
         case_id
     )
-    [(step_index, query, authored)] = _authored_reads(case_id)
+    [(step_index, query, authored)] = _authored_reads(corpus_case(case_id))
     assert len(db.reads) == 1
     _assert_authored_observation(case_id, step_index, query, authored, db.reads[0].snapshot.wire())
 

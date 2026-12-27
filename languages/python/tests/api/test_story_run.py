@@ -154,7 +154,8 @@ def _run_write_story(story: WriteStory, profile_run: Any) -> None:
     db = TracedDatabase(profile_run.port, meta, clock=clock)
     result = story.run(db)
 
-    document = case_document(corpus_case(story.case_id))
+    case = corpus_case(story.case_id)
+    document = case_document(case)
     expected_state = cast(
         "dict[str, dict[str, list[dict[str, Any]]]]", document["then"].get("tableState", {})
     )
@@ -162,7 +163,7 @@ def _run_write_story(story: WriteStory, profile_run: Any) -> None:
         grade_scenario(story.case_id, db)
     else:
         assert expected_state, story.case_id
-        _assert_database_calls(story.case_id, db)
+        _assert_database_calls(case, db)
     if result is not None:
         # A scenario's `expectRows` is INSTANCE-form, m-case-format —
         # physical-column-keyed, `instance_row`, never canonical camelCase.
@@ -791,7 +792,7 @@ def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) ->
     grade_find(case, 0, find)
     assert (amend.verb, getattr(amend.error, "code", None)) == ("amend", mutate["expectError"])
     assert [find.cost, amend.cost] == [pinned_find["databaseCalls"], mutate["databaseCalls"]]
-    _assert_database_calls(case.case_id, db)
+    _assert_database_calls(case, db)
 
 
 def test_history_of_a_concrete_temporal_node_distinguishes_milestones(profile_run: Any) -> None:
@@ -1410,18 +1411,18 @@ def test_every_graph_story_mirrors_an_active_case_exactly_once() -> None:
         assert story.model == model_ref.removeprefix("models/").removesuffix(".yaml"), story.case_id
 
 
-def _assert_database_calls(case_id: str, db: TracedDatabase) -> None:
-    stated = case_format.database_calls(corpus_case(case_id), db.dialect_name)
-    assert db.observation.database_calls == stated, case_id
+def _assert_database_calls(case: case_format.Case, db: TracedDatabase) -> None:
+    stated = case_format.database_calls(case, db.dialect_name)
+    assert db.observation.database_calls == stated, case.case_id
 
 
 def _run_read_story(story: ReadStory, profile_run: Any) -> None:
     meta = _reset_for(story.case_id, profile_run)
     db = TracedDatabase(profile_run.port, meta)
-    case = case_document(corpus_case(story.case_id))
-    then = case["then"]
-    expected_rows = cast("list[dict[str, Any]]", then["rows"])
-    expected_concurrency = case["when"].get("uow", {}).get("concurrency")
+    case = corpus_case(story.case_id)
+    document = case_document(case)
+    expected_rows = cast("list[dict[str, Any]]", document["then"]["rows"])
+    expected_concurrency = document["when"].get("uow", {}).get("concurrency")
 
     def find_and_probe(tx: TxnContext) -> Snapshot[Any]:
         found = tx.find(story.build())
@@ -1450,7 +1451,7 @@ def _run_read_story(story: ReadStory, profile_run: Any) -> None:
         for instance in snapshot.results()
     ]
     compare_rows(observed_rows, expected_rows)
-    _assert_database_calls(story.case_id, db)
+    _assert_database_calls(case, db)
 
 
 @pytest.mark.parametrize(
@@ -1567,7 +1568,7 @@ def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_r
             for _ in nodes
         ]
     assert page.has_next is then["page"]["hasNext"], story.case_id
-    _assert_database_calls(story.case_id, db)
+    _assert_database_calls(case, db)
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:

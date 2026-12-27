@@ -208,7 +208,8 @@ def test_a_case_mixing_a_keyed_write_step_with_another_step_is_loud() -> None:
         write_value_runner.runs(mixed)
 
 
-def test_a_case_whose_total_disagrees_with_its_steps_is_loud() -> None:
+@pytest.mark.parametrize("then", [{"databaseCalls": 1}, {}], ids=["stated", "omitted"])
+def test_a_case_whose_total_disagrees_with_its_steps_is_loud(then: dict[str, Any]) -> None:
     # A scenario's `then.databaseCalls` is the sum of its steps' own counts, and
     # this suite is where that is checked at all: the compatibility harness
     # executes no api-conformance case.
@@ -220,7 +221,7 @@ def test_a_case_whose_total_disagrees_with_its_steps_is_loud() -> None:
         model="models/account.yaml",
         document={
             "when": {"scenario": [{"action": "amend", "value": "unmanaged", "databaseCalls": 0}]},
-            "then": {"databaseCalls": 1},
+            "then": then,
         },
     )
 

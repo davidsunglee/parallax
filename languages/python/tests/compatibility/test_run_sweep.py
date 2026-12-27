@@ -1661,6 +1661,23 @@ def _graded(case_id: str, profile: Profile, errors: dict[tuple[int, str], Databa
     _grade_error_rounds(case, rounds, profile, _rounds_raising(rounds, errors))
 
 
+def _restated(case: case_format.Case) -> list[case_format.Case]:
+    """``case`` with each count it may not state in place of its own: one fewer, one
+    more, and none, whose default of one its own is not."""
+    stated = case_document(case)["then"]["databaseCalls"]
+    assert stated != 1, case.case_id
+    restated: list[case_format.Case] = []
+    for count in (stated - 1, stated + 1, None):
+        other = deepcopy(case)
+        then = case_document(other)["then"]
+        if count is None:
+            del then["databaseCalls"]
+        else:
+            then["databaseCalls"] = count
+        restated.append(other)
+    return restated
+
+
 @pytest.mark.parametrize("case_id", ["m-concurrency-034", "m-db-error-009", "m-temporal-write-066"])
 def test_grade_presented_accepts_no_other_number_than_the_case_states(
     case_id: str, profile: Profile
@@ -1674,7 +1691,11 @@ def test_grade_presented_accepts_no_other_number_than_the_case_states(
         }
         for round_spec in rounds
     ]
-    _grade_presented(case, profile, concurrency_runner.RoundsRun(tuple(outcomes)))
+    run = concurrency_runner.RoundsRun(tuple(dict(nodes) for nodes in outcomes))
+    _grade_presented(case, profile, run)
+    for restated in _restated(case):
+        with pytest.raises(AssertionError, match=case_id):
+            _grade_presented(restated, profile, run)
     for presented in (0, 2):
         outcomes[0]["A"] = concurrency_runner.NodeOutcome(presented=presented)
         with pytest.raises(AssertionError, match=case_id):
@@ -1684,6 +1705,9 @@ def test_grade_presented_accepts_no_other_number_than_the_case_states(
 def test_grade_database_calls_holds_an_error_case_to_the_count_it_states() -> None:
     (case,) = (c for c in _ERROR_CASES if c.case_id == "m-db-error-008")
     _grade_database_calls(case, "postgres", 3)
+    for restated in _restated(case):
+        with pytest.raises(AssertionError, match=case.case_id):
+            _grade_database_calls(restated, "postgres", 3)
     for observed in (1, 2, 4):
         with pytest.raises(AssertionError, match=case.case_id):
             _grade_database_calls(case, "postgres", observed)

@@ -856,12 +856,10 @@ def _then(case: Case) -> dict[str, Any]:
     ("case_id", "dialect", "expected"),
     [
         ("m-auto-retry-001", "postgres", 4),
-        ("m-db-error-008", "postgres", 3),
-        ("m-concurrency-034", "postgres", 4),
         ("m-unit-work-036", "postgres", 2),
         ("m-unit-work-036", "mariadb", 0),
     ],
-    ids=["boundary", "one-session", "two-sessions", "keyed", "keyed-at-zero"],
+    ids=["one-number", "keyed", "keyed-at-zero"],
 )
 def test_database_calls_reads_the_running_dialects_count(
     case_id: str, dialect: str, expected: int
@@ -869,9 +867,19 @@ def test_database_calls_reads_the_running_dialects_count(
     assert case_format.database_calls(corpus_case(case_id), dialect) == expected
 
 
-def test_database_calls_reads_an_omitted_count_as_one() -> None:
-    case = corpus_case("m-execution-authority-001")
-    assert _then(case).pop("databaseCalls") == 1
+@pytest.mark.parametrize(
+    ("case_id", "cost"),
+    [("m-auto-retry-001", 4), ("m-db-error-008", 3), ("m-concurrency-034", 4)],
+    ids=["boundary", "one-session", "two-sessions"],
+)
+def test_database_calls_reads_the_statement_and_not_what_the_case_costs(
+    case_id: str, cost: int
+) -> None:
+    case = corpus_case(case_id)
+    assert _then(case)["databaseCalls"] == cost
+    _then(case)["databaseCalls"] = cost + 3
+    assert case_format.database_calls(case, "postgres") == cost + 3
+    del _then(case)["databaseCalls"]
     assert case_format.database_calls(case, "postgres") == 1
 
 
@@ -889,7 +897,9 @@ def test_database_calls_reads_an_integral_float_as_its_integer(
     case = corpus_case(case_id)
     assert _then(case)["databaseCalls"] == respelled
     _then(case)["databaseCalls"] = respelled
-    assert case_format.database_calls(case, "postgres") == expected
+    count = case_format.database_calls(case, "postgres")
+    assert count == expected
+    assert type(count) is int
 
 
 @pytest.mark.parametrize(

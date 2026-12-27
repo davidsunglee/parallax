@@ -782,7 +782,7 @@ fn miscounted(text: &str, calls: usize) -> impl Iterator<Item = Case> {
 fn a_replay_agrees_only_with_the_count_its_case_states() {
     let text = authored("m-db-error-004-");
     let deadlock = "{errorClass: deadlock, nativeCode: 40P01}";
-    for calls in ["4", "4.0", "{postgres: 4, mariadb: 1}"] {
+    for calls in ["4", "4.0"] {
         let stated = format!("\n  databaseCalls: {calls}\n");
         let error = case(&once(&text, "\n  databaseCalls: 4\n", &stated));
         let found = raising(&error, 1, "B", deadlock);
