@@ -11,7 +11,6 @@ import pytest
 from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
-from parallax.core.internal.base import INFINITY
 from parallax.snapshot import connect
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -24,12 +23,13 @@ from tests._support.root_ownership import own_root
     ("case_id", "forms"),
     [
         pytest.param("m-snapshot-read-009", ("typed", "wire"), id="an-access"),
-        pytest.param("m-temporal-write-032", ("typed", "wire"), id="a-refused-edit"),
-        pytest.param("m-temporal-write-031", ("typed",), id="an-accepted-edit"),
-        pytest.param("m-temporal-write-039", ("typed",), id="an-accepted-edit-and-a-refused-one"),
+        pytest.param("m-temporal-write-031", ("typed", "wire"), id="an-edit-of-a-writable-view"),
+        pytest.param("m-temporal-write-032", ("typed", "wire"), id="an-edit-of-a-read-only-view"),
+        pytest.param("m-temporal-write-039", ("typed", "wire"), id="an-edit-of-each"),
+        pytest.param("m-snapshot-read-015", ("typed",), id="an-edit-of-an-unpinned-view"),
     ],
 )
-def test_wire_performs_every_scenario_but_one_whose_edit_is_accepted(
+def test_wire_performs_every_scenario_but_one_that_edits_an_unpinned_view(
     case_id: str, forms: tuple[str, ...]
 ) -> None:
     case = corpus_case(case_id)
@@ -94,18 +94,18 @@ def test_a_typed_run_never_makes_the_wire_write_a_case_states() -> None:
         runner.perform(corpus_case("m-snapshot-read-019"), db, "typed", lambda: 0)
 
 
-def test_a_wire_run_refuses_an_accepted_edit() -> None:
+def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
     row = {
-        "pos_id": 1,
-        "acct_num": "A",
-        "val": Decimal("100.00"),
-        "from_z": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
-        "thru_z": dt.datetime(2024, 6, 1, tzinfo=dt.UTC),
-        "in_z": dt.datetime(2024, 4, 1, tzinfo=dt.UTC),
-        "out_z": INFINITY,
+        "id": 1,
+        "name": "Ada",
+        "sku": "A-100",
+        "qty": 5,
+        "price": Decimal("10.50"),
+        "active": True,
+        "ordered_on": dt.date(2024, 1, 5),
     }
     db = own_root(
-        connect(ScriptedAdapter(Read(rows=[row])), MODELS["position"], binding=TEST_BINDING)
+        connect(ScriptedAdapter(Read(rows=[row])), MODELS["orders"], binding=TEST_BINDING)
     ).using_database_login()
     with pytest.raises(ValueError, match="no Wire call derives"):
-        runner.perform(corpus_case("m-temporal-write-031"), db, "wire", lambda: 0)
+        runner.perform(corpus_case("m-snapshot-read-015"), db, "wire", lambda: 0)

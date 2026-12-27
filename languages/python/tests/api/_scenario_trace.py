@@ -16,11 +16,17 @@ from typing import Any, Literal, cast
 from parallax.conformance import case_format, engine
 from parallax.conformance._lanes import scenario as scenario_lane
 from parallax.conformance._lifecycle_observation import LifecycleObservation
+from parallax.conformance._lifecycle_recording import RecordedRoot
 from parallax.conformance._mechanism.flat_rows import flat_rows
 from parallax.conformance.class_models import MODELS
 from parallax.core import Entity, ObjectQuery
 from parallax.core._execution._options import OMITTED, Omitted
-from parallax.core.execution_lifecycle import OuterInvocation, TransactionInvocationStarted
+from parallax.core.execution_lifecycle import (
+    OuterInvocation,
+    OuterInvocationCommitted,
+    TransactionInvocationFinished,
+    TransactionInvocationStarted,
+)
 from parallax.core.internal.concurrency import ConcurrencyPreference
 from parallax.core.internal.db_port import IsolationLevel
 from parallax.core.internal.execution import RetryPolicy
@@ -346,16 +352,35 @@ def grade_edited_copy(source: Entity, copy: Entity, assigned: _Step) -> None:
     compare_rows([instance_document(copy)], [{**instance_document(source), **assigned}])
 
 
+def _ending(root: RecordedRoot) -> str:
+    """A transaction by whether it committed, and any other execution by its kind."""
+    if root.execution.kind != "transaction_invocation":
+        return root.execution.kind
+    committed = any(
+        isinstance(event, TransactionInvocationFinished)
+        and isinstance(event.outcome, OuterInvocationCommitted)
+        for event in root.events
+    )
+    return "committed" if committed else "abandoned"
+
+
 def grade_executions(case: case_format.Case, observation: LifecycleObservation) -> None:
     """Hold the root executions observed to what an ungrouped scenario asks for: a
-    transaction for each write and for each read whose view a later step is refused a
-    write of, at the case's concurrency, and a read of its own for every other."""
+    committed transaction for each write, one abandoned transaction for the reads of
+    every pinned view a ``mutate`` names, and a read of its own for every other. Each
+    transaction runs at the case's concurrency."""
     steps = cast("list[_Step]", case_document(case)["when"]["scenario"])
-    refused = {step["on"] for step in steps if "expectError" in step}
-    assert [root.execution.kind for root in observation.roots] == [
-        "transaction_invocation" if "write" in step or index in refused else "read"
+    pinned = sorted(
+        {
+            step["on"]
+            for step in steps
+            if step.get("action") == "mutate" and "temporal" in steps[step["on"]]["objectQuery"]
+        }
+    )
+    assert [_ending(root) for root in observation.roots] == [
+        "committed" if "write" in step else "abandoned" if index in pinned else "read"
         for index, step in enumerate(steps)
-        if "action" not in step
+        if "action" not in step and index not in pinned[1:]
     ], case.case_id
     assert {
         event.invocation.concurrency

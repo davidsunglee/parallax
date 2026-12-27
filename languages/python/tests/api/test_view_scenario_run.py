@@ -21,17 +21,16 @@ from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import FORMS, Form
-from parallax.conformance.story_models import Position
-from parallax.core import LATEST, Entity, ObjectQuery
+from parallax.core import Entity, ObjectQuery
+from parallax.core._execution import _keyed_writes
 from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
-from parallax.snapshot import TxnContext, WireEntity, connect
+from parallax.snapshot import connect
 from tests._support.api_trials import require_complete, trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document, case_fixtures, compare_rows, instance_row
 from tests._support.db_port import Read, ScriptedAdapter, Transact
-from tests._support.errors import raises_code
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 from tests.api._scenario_trace import (
@@ -148,36 +147,6 @@ def test_a_scenario_over_published_views_runs_whole(
     grade_stored_inserts(case, db)
 
 
-@pytest.mark.parametrize("form", FORMS)
-def test_each_pinned_view_admits_an_amendment_by_its_own_pin(form: Form, profile_run: Any) -> None:
-    case = corpus_case("m-temporal-write-039")
-    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    db = own_root(
-        connect(profile_run.port, MODELS["position"], binding=TEST_BINDING)
-    ).using_database_login()
-    position = Position.where(Position.id == 1)
-    valid_past = position.as_of(valid_time=dt.datetime(2024, 3, 1, tzinfo=dt.UTC), tx_time=LATEST)
-    tx_past = position.as_of(valid_time=LATEST, tx_time=dt.datetime(2024, 2, 1, tzinfo=dt.UTC))
-
-    def amend(tx: TxnContext, view: Position | WireEntity, value: str) -> None:
-        if isinstance(view, WireEntity):
-            tx.wire.amend(view, {"value": value})
-        else:
-            tx.amend(view.edit(value=Decimal(value)))
-
-    def correct(tx: TxnContext) -> None:
-        reader = tx if form == "typed" else tx.wire
-        writable, read_only = reader.find(valid_past).result(), reader.find(tx_past).result()
-        amend(tx, writable, "250.00")
-        with raises_code(UsageError, "transaction-time-pin-read-only"):
-            amend(tx, read_only, "999.00")
-
-    db.transact(correct)
-
-    assert db.find(valid_past).result().value == Decimal("250.00")
-    assert db.find(tx_past).result().value == Decimal("90.00")
-
-
 _ORDER_ROW: MappingRow = {
     "id": 1,
     "name": "Ada",
@@ -232,7 +201,7 @@ def _scripted(case_id: str, form: Form, **stored: object) -> _Walked:
     observed = LifecycleObservation()
     db = own_root(
         connect(
-            ScriptedAdapter(Transact(read) if case_id in _REFUSED.values() else read),
+            ScriptedAdapter(read if case_id == _ACCESSED else Transact(read)),
             MODELS[Path(case.model).stem],
             lifecycle_provider=observed.provider,
             binding=TEST_BINDING,
@@ -243,7 +212,7 @@ def _scripted(case_id: str, form: Form, **stored: object) -> _Walked:
 
 _SCRIPTED: Final = [
     (_ACCESSED, "wire"),
-    (_EDITED, "typed"),
+    *((_EDITED, form) for form in FORMS),
     *((case_id, form) for form, case_id in _REFUSED.items()),
 ]
 
@@ -284,6 +253,20 @@ def test_grading_refuses_an_absent_relationship_that_answered() -> None:
 
     with pytest.raises(AssertionError):
         _grade(corpus_case(_ACCESSED), "wire", [found, (runner.Accessed(True), calls)])
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_grading_refuses_a_writable_view_whose_write_verb_refused_it(
+    form: Form, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_: object) -> None:
+        raise UsageError("transaction-time-pin-read-only", "every pin is refused")
+
+    monkeypatch.setattr(_keyed_writes, "validate_source_pin", refuse)
+    walked = _scripted(_EDITED, form)
+
+    with pytest.raises(AssertionError):
+        _grade(corpus_case(_EDITED), form, walked)
 
 
 @pytest.mark.parametrize("form", FORMS)

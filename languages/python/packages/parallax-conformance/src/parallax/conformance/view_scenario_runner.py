@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -69,7 +70,8 @@ class Inserted:
 @dataclass(frozen=True, slots=True)
 class Edited:
     """The view a ``mutate`` step named, the edited copy the Typed form derived from
-    it, and the code of the refusal its write verb raised where the step states one."""
+    it, and the code of the refusal its write verb raised, if it was handed the edit
+    and raised one."""
 
     source: _View
     copy: Entity | None
@@ -98,13 +100,10 @@ def runs(case: case_format.Case) -> bool:
 
 def forms(case: case_format.Case) -> tuple[Form, ...]:
     """The forms with a public call for every step of ``case``: Typed always, and Wire
-    unless a ``mutate`` is accepted. An accepted one derives an edited copy, which no
-    Wire call answers. A refused one shows its refusal alone, which the Wire write
-    verb raises."""
-    accepted = any(
-        step.get("action") == "mutate" and "expectError" not in step for step in _steps(case)
-    )
-    return ("typed",) if accepted else FORMS
+    unless a ``mutate`` names an unpinned view. That step only derives an edited copy,
+    which no Wire call answers."""
+    mutated = {index for index, step in enumerate(_steps(case)) if step.get("action") == "mutate"}
+    return FORMS if mutated <= _judged_steps(case) else ("typed",)
 
 
 def _steps(case: case_format.Case) -> list[_Step]:
@@ -112,15 +111,23 @@ def _steps(case: case_format.Case) -> list[_Step]:
     return cast("list[_Step]", when.get("scenario") or [])
 
 
-def _refusing_reads(case: case_format.Case) -> dict[int, int]:
-    """Each read whose view a write verb is to refuse, by step index, with the last
-    ``mutate`` stating that refusal. A view licenses a write only in the attempt that
-    read it, so the read and the refusal share one."""
+def _judged_steps(case: case_format.Case) -> set[int]:
+    """Each ``mutate`` of a view read under a ``temporal`` pin, with the read it names.
+
+    The write verb is what judges a pin, and a view licenses a write only in the
+    attempt that read it, so these steps share one."""
+    steps = _steps(case)
     return {
-        cast("int", step["on"]): index
-        for index, step in enumerate(_steps(case))
-        if step.get("action") == "mutate" and "expectError" in step
+        judged
+        for index, step in enumerate(steps)
+        if step.get("action") == "mutate"
+        and "temporal" in steps[cast("int", step["on"])].get("objectQuery", {})
+        for judged in (index, cast("int", step["on"]))
     }
+
+
+class _Abandoned(Exception):
+    """Ends the attempt whose accepted writes no step commits."""
 
 
 def perform(
@@ -129,13 +136,13 @@ def perform(
     """Every step of ``case`` in authored order through the calls of ``form``, each
     with what ``database_calls`` counted while it ran.
 
-    A read stands alone and a write commits a transaction of its own. Only the reads
-    of :func:`_refusing_reads` open an attempt, which commits once the refusal is met,
-    so a write buffered despite it reaches the database.
+    A read stands alone and a write commits a transaction of its own. The steps of
+    :func:`_judged_steps` share one attempt, abandoned after the last of them: it
+    hands each edit to its write verb, and no step states the write itself.
     """
     steps = _steps(case)
     typed = _typed_calls(case) if form == "typed" else ()
-    refusing = _refusing_reads(case)
+    judged = _judged_steps(case)
     views: list[_View | None] = []
     walked: list[tuple[StepObservation, int]] = []
 
@@ -151,16 +158,15 @@ def perform(
         walked.append((observation, database_calls() - mark))
         views.append(left)
 
-    def attempt(first: int, last: int) -> Callable[[TxnContext], None]:
-        def refuse(tx: TxnContext) -> None:
-            for index in range(first, last + 1):
-                take(index, tx if index in (first, last) else db)
-
-        return refuse
+    def attempt(tx: TxnContext) -> None:
+        for index in range(min(judged), max(judged) + 1):
+            take(index, tx if index in judged else db)
+        raise _Abandoned
 
     while (index := len(walked)) < len(steps):
-        if index in refusing:
-            db.transact(attempt(index, refusing[index]), **case_format.transaction_keywords(case))
+        if index in judged:
+            with contextlib.suppress(_Abandoned):
+                db.transact(attempt, **case_format.transaction_keywords(case))
         else:
             take(index, db)
     return walked
@@ -195,10 +201,7 @@ def _typed_step(
         return snapshot.result(), Found(snapshot)
     source = cast("Entity", view)
     copy = source.edit(**call)
-    refused = (
-        _refusal(lambda: cast("TxnContext", surface).amend(copy)) if "expectError" in step else None
-    )
-    return copy, Edited(source, copy, refused)
+    return copy, _mutated(source, copy, surface, lambda tx: tx.amend(copy))
 
 
 def _wire_step(
@@ -217,10 +220,26 @@ def _wire_step(
     node = cast("WireEntity", view)
     if step["action"] == "access":
         return None, Accessed(step["path"] in node)
-    if "expectError" not in step:
+    if not isinstance(surface, TxnContext):
         raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
-    tx = cast("TxnContext", surface)
-    return None, Edited(node, None, _refusal(lambda: tx.wire.amend(node, step["set"])))
+    return None, _mutated(node, None, surface, lambda tx: tx.wire.amend(node, step["set"]))
+
+
+def _mutated(
+    source: _View,
+    copy: Entity | None,
+    surface: ScopedDatabase | TxnContext,
+    amend: Callable[[TxnContext], object],
+) -> Edited:
+    """What an edit of ``source`` observed. In an attempt ``amend`` hands it to the
+    write verb, which refuses it or not; outside one it stays in memory."""
+    refused: str | None = None
+    if isinstance(surface, TxnContext):
+        try:
+            amend(surface)
+        except UsageError as refusal:
+            refused = refusal.code
+    return Edited(source, copy, refused)
 
 
 def _commit_insert(case: case_format.Case, step: _Step, db: ScopedDatabase) -> None:
@@ -232,11 +251,3 @@ def _commit_insert(case: case_format.Case, step: _Step, db: ScopedDatabase) -> N
         tx.wire.insert(mutation["entity"], mutation["row"])
 
     db.transact(insert)
-
-
-def _refusal(write: Callable[[], object]) -> str | None:
-    try:
-        write()
-    except UsageError as refusal:
-        return refusal.code
-    return None
