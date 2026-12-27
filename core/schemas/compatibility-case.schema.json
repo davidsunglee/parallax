@@ -119,7 +119,7 @@
       }
     },
     {
-      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare a trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds). A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`. The `contains` clause requires a choreography to declare `raises` on at least one step (m-case-format *Error cases*).",
+      "description": "An error-classification case (m-db-error): triggers a real DB error and asserts the neutral category it classifies to (`then.errorClass`) plus the per-dialect native code (`then.nativeCode`). A case MUST declare exactly one trigger: top-level `then.statements` (single-connection, uniqueViolation — ordered DML whose final statement raises) OR a `when.concurrency` choreography (two-connection, deadlock / lockWaitTimeout — barrier-separated rounds), whose golden SQL lives in its steps. A choreography MAY declare `when.uow.isolation`, the portable level both held sessions open at. A step here takes one of exactly two forms: a statement step declaring NO `kind` at all, or a `kind: commit` step ending that node's held transaction where the choreography needs it to end. The nested `rounds.items.properties.{A,B}` is what refuses everything else: `kind: {const: commit}` refuses the third form, since `read` / `write` are the concurrency-success shape's grading vocabulary and a step declaring one here would name a distinction nothing on this shape grades while dispatching differently per runner; `not: {required: [expectRows]}` refuses the rows themselves on EVERY step, `kind`-less ones included, because this shape's only assertion is the classified error and both runners would silently ignore an authored `expectRows`. The `contains` clause requires a choreography to declare `raises` on at least one step (m-case-format *Error cases*).",
       "required": ["shape", "then"],
       "properties": {
         "shape": { "const": "error" },
@@ -154,7 +154,7 @@
         },
         "then": { "required": ["errorClass", "nativeCode"] }
       },
-      "anyOf": [
+      "oneOf": [
         {
           "required": ["then"],
           "properties": { "then": { "required": ["statements"] } }
@@ -166,7 +166,7 @@
       ]
     },
     {
-      "description": "A concurrency-success case (the m-concurrency behavioral read lock and the two-session isolation witnesses): barrier-separated `when.concurrency` rounds on two held non-autocommit sessions asserting NO error is raised. Every PRESENT step declares an explicit `kind`: a read step (`kind: read`) carries the `expectRows` it MUST return on its HELD session; a write step (`kind: write`) omits them and asserts that it did not raise, plus any `affectedRows` it states; a commit step (`kind: commit`) carries neither those nor `statements`, and ends that node's held transaction. The `not: then.errorClass` guard keeps the shape distinct from an error/concurrency case. The nested `rounds.items.properties.{A,B}.required: [kind]` forces a PRESENT success step to declare its kind structurally, without forcing A/B to exist, and refuses `raises`, since the shape raises no error.",
+      "description": "A concurrency-success case (the m-concurrency behavioral read lock and the two-session isolation witnesses): barrier-separated `when.concurrency` rounds on two held non-autocommit sessions asserting NO error is raised. Every PRESENT step declares an explicit `kind`: a read step (`kind: read`) carries the `expectRows` it MUST return on its HELD session; a write step (`kind: write`) omits them and asserts that it did not raise, plus any `affectedRows` it states; a commit step (`kind: commit`) carries neither those nor `statements`, and ends that node's held transaction. The `not: then.errorClass` guard keeps the shape distinct from an error/concurrency case. Golden SQL lives in the steps, so `then.statements` is absent. The nested `rounds.items.properties.{A,B}.required: [kind]` forces a PRESENT success step to declare its kind structurally, without forcing A/B to exist, and refuses `raises`, since the shape raises no error.",
       "required": ["shape", "when"],
       "properties": {
         "shape": { "const": "concurrencySuccess" },
@@ -188,7 +188,9 @@
             }
           }
         },
-        "then": { "not": { "required": ["errorClass"] } }
+        "then": {
+          "not": { "anyOf": [{ "required": ["errorClass"] }, { "required": ["statements"] }] }
+        }
       }
     },
     {
@@ -1877,7 +1879,7 @@
           ]
         },
         "databaseCalls": {
-          "description": "Declared number of SQL statements for the operation. For a deep-fetch read case this MUST equal the number of authored/executed `then.statements` for each dialect; child SQL is omitted when an earlier level gathers no parent keys, a level's target position has no concrete subtype, or a level is a back-reference. For an `error` or `concurrencySuccess` case it MUST equal the number of statements the case authors for each dialect, in `then.statements` or across the steps of `when.concurrency`, the one that raises included. For a writeSequence case it MUST equal the number of ordered DML statements; for a scenario case it MUST equal the SUM of the steps' per-step databaseCalls — which is ZERO for a scenario whose every step costs none (a keyed write action step observes a value's provenance and emits no statement either way). A `rejected` case costs zero too: its input is refused pre-SQL, so the top-level `allOf` pins it to 0 rather than merely admitting it. A case whose `then.outcome` is `boundary-failed` or `connection-refused` costs zero as well, its boundary having never opened and its callback never run, and so does a `read` stating an empty `then.statements`, whose queried position has no concrete subtype or whose page starts at or past its declared `limit`. Those two shapes, those two outcomes, and that one read are the whole of the relaxation — the same `allOf` keeps the minimum of 1 everywhere else — and the default of 1 below describes the shapes that reach the database, so a consumer deriving an effective count for an undeclared `rejected` case reads ZERO rather than that default. A DIALECT-KEYED map, which only a `boundary` case states, gives each dialect a keyed `then.outcome` names its own count.",
+          "description": "The Database Calls a correct run of the case costs, which m-case-format counts for each shape. It is one number, or, on a `boundary` case alone, a number for each dialect a keyed `then.outcome` names. An omitted count is 1, except that a `rejected` or an `evolution` case costs 0.",
           "oneOf": [
             { "type": "integer", "minimum": 0 },
             {

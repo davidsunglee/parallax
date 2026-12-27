@@ -1199,6 +1199,20 @@ def _conflict_with_top_level_statements() -> dict[str, Any]:
     return doc
 
 
+def _choreography_with_top_level_statements(doc: dict[str, Any]) -> dict[str, Any]:
+    steps = doc["when"]["concurrency"]["rounds"][0]
+    doc.setdefault("then", {})["statements"] = steps["A"]["statements"]
+    return doc
+
+
+def _error_choreography_with_top_level_statements() -> dict[str, Any]:
+    return _choreography_with_top_level_statements(_error_concurrency_case())
+
+
+def _concurrency_success_with_top_level_statements() -> dict[str, Any]:
+    return _choreography_with_top_level_statements(_concurrency_success_case())
+
+
 def _keyed_write_with_a_stray_member() -> dict[str, Any]:
     """A keyed instruction carrying a member its own definition does not declare.
 
@@ -2242,6 +2256,8 @@ REJECTED_CASES = {
     "conflict-with-a-when-write": _conflict_with_a_when_write,
     "conflict-with-then-affected-rows": _conflict_with_then_affected_rows,
     "conflict-with-top-level-statements": _conflict_with_top_level_statements,
+    "error-choreography-with-top-level-statements": _error_choreography_with_top_level_statements,
+    "concurrency-success-with-top-level-statements": _concurrency_success_with_top_level_statements,
     "keyed-write-stray-member": _keyed_write_with_a_stray_member,
     "rejected-write-array": _rejected_write_array,
     "bare-write-row-naming-target": _bare_write_row_naming_target,

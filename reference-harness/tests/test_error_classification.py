@@ -17,7 +17,7 @@ from jsonschema import Draft202012Validator
 from reference_harness import errors
 from reference_harness.case import Case, Model, load_model
 from reference_harness.case_assertions import CaseFailure
-from reference_harness.case_runner import _assert_schema, _contention_error
+from reference_harness.case_runner import _assert_schema, _contention_error, _Raised
 from reference_harness.database_binding import LOCATION_KEYS, resolve_binding
 from reference_harness.ddl_builder import ddl_for
 from reference_harness.providers.mariadb import MariaDbProvider
@@ -343,15 +343,15 @@ def _lock_wait_case(a_raises: object = None, b_raises: object = True) -> Case:
     )
 
 
-def _raised_by(case: Case, index: int, node: str) -> tuple[str, object, Exception]:
+def _raised_by(case: Case, index: int, node: str) -> _Raised:
     assert case.concurrency is not None
-    return node, case.concurrency["rounds"][index][node], RuntimeError("55P03")
+    return _Raised(node, case.concurrency["rounds"][index][node], RuntimeError("55P03"))
 
 
 def test_the_contention_error_is_the_one_a_marked_step_raised() -> None:
     case = _lock_wait_case()
     raised = _raised_by(case, 1, "B")
-    assert _contention_error(case, "postgres", [raised]) is raised[2]
+    assert _contention_error(case, "postgres", [raised]) is raised.error
 
 
 def test_an_error_raised_on_an_unmarked_step_fails_the_case() -> None:
@@ -369,7 +369,7 @@ def test_a_step_marked_for_one_dialect_raises_only_on_that_dialect() -> None:
     )
     _assert_schema(case)
     raised = _raised_by(case, 1, "B")
-    assert _contention_error(case, "mariadb", [raised]) is raised[2]
+    assert _contention_error(case, "mariadb", [raised]) is raised.error
     with pytest.raises(
         CaseFailure,
         match=r"/concurrency/rounds/1/B .* does not mark that step `raises` for postgres",

@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 
+from reference_harness import case_runner
 from reference_harness.case import Case, Model
 from reference_harness.case_assertions import CaseFailure
 from reference_harness.case_runner import _assert_schema, _run_concurrency_rounds
@@ -288,4 +290,32 @@ def test_a_blocking_step_that_never_waits_fails_the_choreography() -> None:
     failures, _ = _run(_blocking_rounds(), waits=False)
     assert failures == [
         "/concurrency/rounds/1/B: the blocking step's statement never waited on a lock"
+    ]
+
+
+def test_a_round_its_nodes_never_end_together_fails_the_choreography(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(case_runner, "_ROUND_BOUND_SECONDS", 0.05)
+    ran: list[tuple[str, object]] = []
+
+    def run_step(node: str, session: Any, step: object) -> None:
+        ran.append((node, step))
+        if node == "A":
+            time.sleep(0.3)
+
+    lock = _Lock()
+    sessions = {node: _Session(node, lock, waits=False) for node in ("A", "B")}
+    rounds = [{"A": "first", "B": "first"}, {"A": "second", "B": "second"}]
+    failures = _run_concurrency_rounds(
+        _case(_success([])),
+        _Execution(sessions),  # type: ignore[arg-type]
+        _Db(lock),  # type: ignore[arg-type]
+        rounds,
+        run_step,
+    )
+    assert sorted(ran) == [("A", "first"), ("B", "first")]
+    assert sorted(failures) == [
+        f"/concurrency/rounds/0/{node}: the round never ended for both nodes, so no later step ran"
+        for node in ("A", "B")
     ]
