@@ -430,7 +430,7 @@ m-pk-gen-021: {typed: {unreachable: structs-always-hold-their-key}, wire: alread
 m-pk-gen-022: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-023: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-024: {typed: {unreachable: fields-hold-native-values}, wire: already-covered}
-m-pk-gen-025: {typed: exercised, wire: {unreachable: wire-allocates-keys-on-insert}}
+m-pk-gen-025: {typed: exercised, wire: exercised}
 m-pk-gen-026: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
 m-pk-gen-027: {typed: already-covered, wire: already-covered}
 m-predicate-001: {typed: already-covered, wire: already-covered}

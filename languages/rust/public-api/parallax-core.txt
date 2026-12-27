@@ -5496,7 +5496,7 @@ impl<X> parallax_core::TxnAttempt<X>
 pub fn parallax_core::TxnAttempt<X>::adopted_selection(&self) -> &alloc::rcs::arc::Arc<parallax_core::AdoptedSelection<X>>
 pub fn parallax_core::TxnAttempt<X>::edition(&self) -> &parallax_core::Edition
 pub async fn parallax_core::TxnAttempt<X>::insert(&self, parallax_core::EntityMetadata<'_>, parallax_core::Opening) -> core::result::Result<(parallax_core::EntityRow, parallax_core::Origin), parallax_core::Error>
-pub async fn parallax_core::TxnAttempt<X>::next_key(&self, parallax_core::SequencedKey<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
+pub async fn parallax_core::TxnAttempt<X>::next_key(&self, parallax_core::EntityMetadata<'_>) -> core::result::Result<parallax_core::Value, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::open(&self, parallax_core::EntityMetadata<'_>, (core::option::Option<parallax_core::Timestamp>, core::option::Option<parallax_core::Timestamp>), impl core::ops::function::FnOnce() -> parallax_core::AuthoredPayload) -> core::result::Result<parallax_core::Opening, parallax_core::Error>
 pub fn parallax_core::TxnAttempt<X>::options(&self) -> &parallax_core::TxnOptions
 pub async fn parallax_core::TxnAttempt<X>::read<T>(&self, &parallax_core::ReadPlan, parallax_core::ReadPurpose, impl core::ops::function::FnOnce(parallax_core::FetchedGraph, parallax_core::Origin) -> core::result::Result<T, parallax_core::Error>) -> core::result::Result<T, parallax_core::Error>

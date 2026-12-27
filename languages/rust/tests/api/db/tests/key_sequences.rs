@@ -3,7 +3,7 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use common::{AppError, TestDatabase, app_failure};
+use common::{AppError, TestDatabase, app_failure, failure};
 use parallax::prelude::*;
 use parallax::{Database, ErrorKind, ScopedDatabase, Value, Wire, WireObjectInput};
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
@@ -82,12 +82,59 @@ pub struct Tally {
     pub count: i64,
 }
 
+/// A family whose root declares the key its subtypes store their rows under.
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(
+    table = "token",
+    strategy = table_per_hierarchy,
+    tag(column = "kind"),
+    variants(Guest)
+)]
+pub struct Token {
+    #[parallax(primary_key, key_sequence("token_ids", batch_size = 10))]
+    pub id: i64,
+}
+
+#[derive(Entity, Debug, Clone, PartialEq)]
+#[parallax(tag_value = "guest")]
+pub struct Guest {
+    #[parallax(parent)]
+    pub token: Token,
+    pub host: String,
+}
+
+mod east {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "east", table = "east_locker")]
+    pub struct Locker {
+        #[parallax(primary_key, key_sequence("east_ids"))]
+        pub id: i64,
+    }
+}
+
+mod west {
+    use parallax::prelude::*;
+
+    #[derive(Entity)]
+    #[parallax(namespace = "west", table = "west_locker")]
+    pub struct Locker {
+        #[parallax(primary_key, key_sequence("west_ids"))]
+        pub id: i64,
+    }
+}
+
 fn model() -> TypedModel {
     TypedModel::builder()
         .entity::<Badge>()
         .entity::<Band>()
         .entity::<Pass>()
         .entity::<Tally>()
+        .entity::<Token>()
+        .entity::<Guest>()
+        .entity::<east::Locker>()
+        .entity::<west::Locker>()
         .build()
         .unwrap()
 }
@@ -417,6 +464,93 @@ async fn keys_handed_out_ahead_are_supplied_keys_and_one_no_insert_states_is_a_g
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_key_handed_out_by_name_is_the_next_of_the_one_block_and_keys_a_row_as_it_stands() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        assert_eq!(tx.next_key::<Pass>().await?, 100);
+        let key = tx.next_key_of("Pass").await?;
+        assert_eq!(key, Value::Int64(110));
+        let row = || Wire::object("Pass").set("holder", "Bo");
+        tx.insert(row().set("id", key)).await?;
+        let keyless = tx.insert(row()).await?;
+        assert_eq!(keyless.to_wire().get("id"), Some(&Value::Int64(120)));
+
+        let narrow = tx.next_key_of("Band").await?;
+        assert_eq!(narrow, Value::Int32(2_147_483_646));
+        tx.insert(Wire::object("Band").set("id", narrow).set("gate", "east"))
+            .await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        sequence(&database, "pass_ids").await,
+        ("100".to_owned(), true)
+    );
+    let passes = db.find(Pass::all()).await.unwrap();
+    let mut stored: Vec<i64> = passes.iter().map(|pass| pass.id).collect();
+    stored.sort_unstable();
+    assert_eq!(stored, [110, 120]);
+    let band = db.find(Band::all()).one().await.unwrap();
+    assert_eq!(band.id, 2_147_483_646);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_family_s_abstract_root_and_its_subtype_take_keys_from_one_sequence() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        assert_eq!(tx.next_key::<Token>().await?, 1);
+        assert_eq!(tx.next_key_of("Token").await?, Value::Int64(2));
+        assert_eq!(tx.next_key::<Guest>().await?, 3);
+        assert_eq!(tx.next_key_of("Guest").await?, Value::Int64(4));
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        sequence(&database, "token_ids").await,
+        ("1".to_owned(), true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_that_allocates_no_key_is_refused_and_the_attempt_carries_on() {
+    let database = database().await;
+    let db = scope(&database).await;
+    db.transact(async |tx| {
+        for (name, code) in [
+            ("Purse", "entity-not-in-model"),
+            ("Locker", "reference-ambiguous-entity-name"),
+        ] {
+            let refused = tx.next_key_of(name).await.unwrap_err();
+            assert_eq!((refused.kind(), refused.code()), (ErrorKind::Usage, code));
+            let inserted = tx.insert(Wire::object(name)).await.unwrap_err();
+            assert_eq!(refused.to_string(), inserted.to_string());
+        }
+        let undeclared = tx.next_key_of("Tally").await.unwrap_err();
+        assert_eq!(
+            (undeclared.kind(), undeclared.code()),
+            (ErrorKind::Usage, "key-sequence-undeclared")
+        );
+        assert!(undeclared.to_string().contains("Tally"), "{undeclared}");
+        assert_eq!(undeclared.edition(), Some(tx.edition()));
+
+        assert_eq!(
+            tx.next_key_of("west.Locker").await?,
+            Value::Int64(1),
+            "a canonical name is of one entity"
+        );
+        tx.insert(keyless("Bo")).await?;
+        Ok::<_, parallax::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(db.find(Badge::all()).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_key_refilled_while_another_waited_for_its_connection_runs_no_statement() {
     let database = database().await;
     let recorder = LifecycleRecorder::default();
@@ -492,20 +626,52 @@ async fn a_closure_run_again_allocates_a_fresh_key() {
 async fn a_key_dropped_during_its_refill_makes_the_attempt_rollback_only() {
     let database = database().await;
     let db = scope(&database).await;
-    let runs = AtomicUsize::new(0);
+    let doomed = (ErrorKind::Usage, "attempt-rollback-only");
+    for by_name in [false, true] {
+        let runs = AtomicUsize::new(0);
+        let outcome = db
+            .transact(async |tx| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                let dropped = if by_name {
+                    timeout(Duration::ZERO, tx.next_key_of("Badge"))
+                        .await
+                        .is_err()
+                } else {
+                    timeout(Duration::ZERO, tx.next_key::<Badge>())
+                        .await
+                        .is_err()
+                };
+                assert!(dropped);
+                assert_eq!(failure(tx.next_key::<Badge>().await), doomed);
+                assert_eq!(failure(tx.next_key_of("Badge").await), doomed);
+                Ok::<_, AppError>(())
+            })
+            .await;
+        assert_eq!(app_failure(outcome), doomed, "by name: {by_name}");
+        assert_eq!(runs.into_inner(), 1, "by name: {by_name}");
+    }
+}
+
+/// A Wire insert is refused in the same order, and by what refuses it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_doomed_attempt_refuses_a_name_the_model_lacks_before_it_says_why_it_is_doomed() {
+    let database = database().await;
+    let db = scope(&database).await;
+    let doomed = (ErrorKind::Usage, "attempt-rollback-only");
     let outcome = db
         .transact(async |tx| {
-            runs.fetch_add(1, Ordering::SeqCst);
-            let dropped = timeout(Duration::ZERO, tx.next_key::<Badge>()).await;
+            let dropped = timeout(Duration::ZERO, tx.next_key_of("Badge")).await;
             assert!(dropped.is_err());
-            let refused = tx.next_key::<Badge>().await.unwrap_err();
-            assert_eq!(refused.code(), "attempt-rollback-only");
+            for (name, refusal) in [
+                ("Purse", (ErrorKind::Usage, "entity-not-in-model")),
+                ("Tally", doomed),
+            ] {
+                assert_eq!(failure(tx.next_key_of(name).await), refusal, "{name}");
+                let row = Wire::object(name).set("nothing", 1_i64);
+                assert_eq!(failure(tx.insert(row).await), refusal, "{name}");
+            }
             Ok::<_, AppError>(())
         })
         .await;
-    assert_eq!(
-        app_failure(outcome),
-        (ErrorKind::Usage, "attempt-rollback-only")
-    );
-    assert_eq!(runs.into_inner(), 1);
+    assert_eq!(app_failure(outcome), doomed);
 }

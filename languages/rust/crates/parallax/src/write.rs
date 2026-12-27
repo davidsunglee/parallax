@@ -972,6 +972,20 @@ impl TxnContext {
             entity: PhantomData,
         }
     }
+
+    /// Allocates a key of the entity `entity` names ahead of the insert that
+    /// states it, as [`next_key`](Self::next_key) does for a struct's entity,
+    /// answering a value [`WireObjectInput::set`] takes.
+    ///
+    /// # Errors
+    ///
+    /// As the insertion of a [`WireObjectInput`] refuses a name and fails to
+    /// allocate a key it omits, or `key-sequence-undeclared` for an entity
+    /// whose key declares no key sequence.
+    pub async fn next_key_of(&self, entity: impl Into<String>) -> Result<Value, Error> {
+        let entity = EntityReference::Named(entity.into());
+        stamped(self, allocated(self, entity)).await
+    }
 }
 
 impl<'t, P: InsertPayload + 't> IntoFuture for Insert<'t, P, Ready> {
@@ -1012,21 +1026,18 @@ where
     fn into_future(self) -> Self::IntoFuture {
         let context = self.context;
         stamped(context, async move {
-            let attempt = context.attempt();
-            let entity =
-                EntityReference::of::<T>().resolve(attempt.adopted_selection().selection())?;
-            #[expect(
-                clippy::expect_used,
-                reason = "`T::KeyGeneration: Sequenced` holds only for a key that declares a key sequence"
-            )]
-            let sequenced = entity
-                .sequenced_key()
-                .expect("a `Sequenced` entity's key declares a key sequence");
-            let key = attempt.next_key(sequenced).await?;
+            let key = allocated(context, EntityReference::of::<T>()).await?;
             let codec = SequenceKey::<T>::CODEC;
             Ok(codec.decode_scalar(key).unwrap_or_else(|_| unreachable!()))
         })
     }
+}
+
+/// The next key of the entity `reference` names, from its key sequence.
+async fn allocated(context: &TxnContext, reference: EntityReference) -> Result<Value, Error> {
+    let attempt = context.attempt();
+    let entity = reference.resolve(attempt.adopted_selection().selection())?;
+    attempt.next_key(entity).await
 }
 
 /// The type of `T`'s key, which its key sequence allocates.

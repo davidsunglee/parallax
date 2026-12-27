@@ -551,7 +551,7 @@ impl Body<'_> {
     async fn allocate(&self, tx: &TxnContext, held: &mut Held) -> Result<(), Failure> {
         let entity = sequenced(self.set_up.model)?.identity().to_string();
         let allocate = self.calls.writers().of(&entity)?.allocation()?;
-        let key = allocate(tx).await?;
+        let key = allocate(tx, &entity).await?;
         self.seen.borrow_mut().keys.push(key.clone());
         held.key = Some(key);
         Ok(())

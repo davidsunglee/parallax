@@ -136,8 +136,8 @@ impl<'a> Txn<'a> {
     /// The next key of a ticket.
     async fn next_ticket(self) -> Result<Value, Error> {
         let model = self.attempt.adopted_selection().model();
-        let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
-        self.attempt.next_key(key).await
+        let tickets = model.entity(&TICKET).unwrap();
+        self.attempt.next_key(tickets).await
     }
 }
 

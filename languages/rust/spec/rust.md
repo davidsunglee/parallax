@@ -18,8 +18,7 @@ slice, including unclaimed features. For available signatures see the
     "struct-update-edits-plain-values": "execution.md#edit",
     "structs-always-hold-their-key": "rust.md#where-rust-differs-from-core-and-from-python",
     "structs-hold-their-declared-members": "rust.md#where-rust-differs-from-core-and-from-python",
-    "tokens-name-their-entity": "queries-and-results.md#authoring",
-    "wire-allocates-keys-on-insert": "execution.md#wire"
+    "tokens-name-their-entity": "queries-and-results.md#authoring"
   },
   "unclaimed": [
     "m-model-evolution", "m-predicate-write", "m-schema-delta"
@@ -90,7 +89,7 @@ from ancestors.
 | `tx_start()`, `tx_end()` or `temporal_pin()` of a node of an entity that is not temporal, or `valid_start()` or `valid_end()` of one that is not bitemporal | `Node<T>`. |
 | `AsOf(Latest)`, and any range but `start..end` | The selection argument of `valid_time` and `tx_time`. |
 | `terminate` of a non-temporal object, or `delete` of a temporal one | `tx.terminate` and `tx.delete`. |
-| `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. |
+| `next_key` for an entity whose key has no key sequence | `tx.next_key`, which takes only an entity whose key has one. `tx.next_key_of` takes a name and is refused when it is awaited ([Wire](execution.md#wire)). |
 | An insert of a read or inserted object, whichever database read it | `insert`, which takes a struct or a Wire object input and no `Node` or `Inserted`. |
 | An amendment of a struct or Wire object input that no read or insertion answered | `edit(..)`, which only `Node<T>`, `Inserted<T>`, a stated target and an `Edited` offer, and `amend`, which takes only an `Edited<T>`, an `Edited<T, Inserted<T>>` or a stated target's `Edit<T, S>`. |
 | A field read from an edit without handling its refusal | `Edited<T>`, which reads through `value()` and `to_wire()`, each a `Result`. |

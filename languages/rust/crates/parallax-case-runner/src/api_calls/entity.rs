@@ -117,7 +117,7 @@ impl<T: ConcreteEntity> EntityCalls<T> {
         T: Entity<KeyGeneration: Sequenced<Key: Serialize>>,
     {
         Self {
-            allocate: Some(|tx| {
+            allocate: Some(|tx, _| {
                 Box::pin(async {
                     let key = tx.next_key::<T>().await?;
                     Ok(to_value(&key).map_err(|error| error.to_string())?)

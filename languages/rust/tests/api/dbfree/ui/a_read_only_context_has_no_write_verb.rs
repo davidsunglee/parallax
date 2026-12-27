@@ -9,9 +9,11 @@ pub struct Wallet {
     pub balance: i64,
 }
 
-async fn insert(db: &ScopedDatabase) -> Result<(), parallax::Error> {
+async fn write(db: &ScopedDatabase) -> Result<(), parallax::Error> {
     db.read_only(async |tx| {
         tx.insert(Wallet { id: 1, balance: 0 }).await?;
+        tx.next_key::<Wallet>().await?;
+        tx.next_key_of("Wallet").await?;
         Ok(())
     })
     .await

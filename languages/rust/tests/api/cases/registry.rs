@@ -103,17 +103,12 @@ impl CaseRegistry {
     /// Leaves `cases` out in both forms, for `difference`.
     pub fn unreachable(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
         self.unreachable_typed(difference, cases)
-            .unreachable_wire(difference, cases)
+            .placed(Placement::Unreachable(Form::Wire, difference), cases)
     }
 
     /// Leaves `cases` out in the Typed form alone, for `difference`.
     pub fn unreachable_typed(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
         self.placed(Placement::Unreachable(Form::Typed, difference), cases)
-    }
-
-    /// Leaves `cases` out in the Wire form alone, for `difference`.
-    pub fn unreachable_wire(self, difference: RecordedDifference, cases: &[&'static str]) -> Self {
-        self.placed(Placement::Unreachable(Form::Wire, difference), cases)
     }
 
     fn placed(mut self, placement: Placement, cases: &[&'static str]) -> Self {
@@ -872,7 +867,8 @@ fn edits(registry: CaseRegistry) -> CaseRegistry {
 }
 
 /// A boundary states no query or row the forms differ in, so one form performs
-/// it for both, less a step only one of them has a call for.
+/// it for both, save where a step allocates a key, which each form has a call of
+/// its own for.
 fn boundaries(registry: CaseRegistry) -> CaseRegistry {
     registry
         .typed(
@@ -914,11 +910,7 @@ fn boundaries(registry: CaseRegistry) -> CaseRegistry {
             balance::boundary,
             &["m-temporal-read-011"],
         )
-        .typed(models::pass::model, pass::writes, &["m-pk-gen-025"])
-        .unreachable_wire(
-            RecordedDifference::WireAllocatesKeysOnInsert,
-            &["m-pk-gen-025"],
-        )
+        .typed_and_wire(models::pass::model, pass::writes, &["m-pk-gen-025"])
         .unreachable(
             RecordedDifference::JoinsPassTheContext,
             &[

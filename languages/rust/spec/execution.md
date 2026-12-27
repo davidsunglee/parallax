@@ -323,11 +323,12 @@ background. A commit already in progress runs to completion in the
 background, and the caller does not learn the outcome.
 
 The future of a single operation, a connect, a read, a `try_next()`, a
-`next_key` or a write, abandons that operation when so dropped: its running
-statement is cancelled, it publishes nothing, and a connection it took returns
-to the pool clean or is discarded. A stream whose `try_next()` was abandoned
-is finished: its next `try_next()` fails with the kind `Usage` and the code
-`stream-abandoned`, and every call after that answers `None`. A poll through
+`next_key`, a `next_key_of` or a write, abandons that operation when so
+dropped: its running statement is cancelled, it publishes nothing, and a
+connection it took returns to the pool clean or is discarded. A stream whose
+`try_next()` was abandoned is finished: its next `try_next()` fails with the
+kind `Usage` and the code `stream-abandoned`, and every call after that
+answers `None`. A poll through
 `futures_core::Stream` cannot tell a dropped poll from a paused one, so a
 `next()` dropped while a page is read leaves that page in flight, and the
 stream's next poll, through either interface, resumes it. Dropping the stream
@@ -512,12 +513,15 @@ tx.delete(&product).await?;
   object refuses as any value it cannot hold does. A refusal inside a value
   object names its place, such as `billing.phones[0].number`.
 - An inserted row that omits such a key is stored under the next key of its
-  sequence, which the returned `Inserted<Wire>` reads back. A Wire write
-  allocates a key at no other time, since `next_key` takes a struct's type; a
-  struct always states its key. A key that cannot be allocated is refused with
-  the kind `Usage` and core's code, `key-sequence-missing`,
-  `key-sequence-mismatch` or `key-sequence-exhausted`, and the transaction may
-  carry on.
+  sequence, which the returned `Inserted<Wire>` reads back. A key that cannot
+  be allocated is refused with the kind `Usage` and core's code,
+  `key-sequence-missing`, `key-sequence-mismatch` or `key-sequence-exhausted`,
+  and the transaction may carry on.
+- `tx.next_key_of("sales.Order").await?` allocates such a key
+  [ahead of the insert](#insert) and answers a `Value`, which `set` takes. It
+  refuses a name as an insert does, and an entity whose key declares no
+  sequence as `key-sequence-undeclared`. Like `next_key`, it takes an abstract
+  entity too, whose family shares one sequence.
 
 ### Stated targets
 

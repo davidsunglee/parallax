@@ -524,7 +524,7 @@ impl Begun {
             .unwrap_err(),
             run(attempt.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
             run(attempt.insert(tickets, opening)).map(drop).unwrap_err(),
-            run(attempt.next_key(tickets.sequenced_key().unwrap())).unwrap_err(),
+            run(attempt.next_key(tickets)).unwrap_err(),
             run(attempt.write(stated, (None, None), WriteIntent::Delete)).unwrap_err(),
             self.read
                 .stream(plan, 1, ReadPurpose::Wire)

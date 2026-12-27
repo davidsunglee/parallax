@@ -76,9 +76,9 @@ help: remove the extra argument
    |
 
 error[E0061]: this method takes 2 arguments but 3 arguments were supplied
-  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:20:18
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:19:18
    |
-20 |     drop(attempt.insert(other, entity, opening));
+19 |     drop(attempt.insert(other, entity, opening));
    |                  ^^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
    |
 note: method defined here
@@ -88,31 +88,31 @@ note: method defined here
    |                  ^^^^^^
 help: remove the extra argument
    |
-20 -     drop(attempt.insert(other, entity, opening));
-20 +     drop(attempt.insert(entity, opening));
+19 -     drop(attempt.insert(other, entity, opening));
+19 +     drop(attempt.insert(entity, opening));
    |
 
 error[E0061]: this method takes 1 argument but 2 arguments were supplied
-  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:21:18
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:20:18
    |
-21 |     drop(attempt.next_key(other, key));
+20 |     drop(attempt.next_key(other, entity));
    |                  ^^^^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
    |
 note: method defined here
   --> $WORKSPACE/crates/parallax-core/src/execution/txn_attempt.rs
    |
-   |     pub async fn next_key(&self, key: SequencedKey<'_>) -> Result<Value, Error> {
+   |     pub async fn next_key(&self, entity: EntityMetadata<'_>) -> Result<Value, Error> {
    |                  ^^^^^^^^
 help: remove the extra argument
    |
-21 -     drop(attempt.next_key(other, key));
-21 +     drop(attempt.next_key(key));
+20 -     drop(attempt.next_key(other, entity));
+20 +     drop(attempt.next_key(entity));
    |
 
 error[E0061]: this method takes 3 arguments but 4 arguments were supplied
-  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:22:18
+  --> ui/an_attempt_works_on_no_runtime_but_its_own.rs:21:18
    |
-22 |     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
+21 |     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
    |                  ^^^^^ ----- unexpected argument #1 of type `&Arc<Runtime<()>>`
    |
 note: method defined here
@@ -122,6 +122,6 @@ note: method defined here
    |                  ^^^^^
 help: remove the extra argument
    |
-22 -     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
-22 +     drop(attempt.write(evidence, (None, None), WriteIntent::Delete));
+21 -     drop(attempt.write(other, evidence, (None, None), WriteIntent::Delete));
+21 +     drop(attempt.write(evidence, (None, None), WriteIntent::Delete));
    |

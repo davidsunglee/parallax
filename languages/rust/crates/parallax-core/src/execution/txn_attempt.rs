@@ -392,19 +392,27 @@ impl<X> TxnAttempt<X> {
             .map_err(|failure| self.stamped(failure))
     }
 
-    /// A value for `key` from the sequence it declares, handed out ahead of
-    /// the insert that states it and inserting nothing, as
+    /// A value for `entity`'s key from the sequence it declares, handed out
+    /// ahead of the insert that states it and inserting nothing, as
     /// [`Self::insert`] allocates one for a key its opening omits.
     ///
     /// # Errors
     ///
-    /// As [`Runtime::refuse_reentry`], as an insert's allocation, or why the
-    /// attempt is doomed.
-    pub async fn next_key(&self, key: SequencedKey<'_>) -> Result<Value, Error> {
+    /// As [`Runtime::refuse_reentry`], why the attempt is doomed,
+    /// `key-sequence-undeclared` for a key that declares no sequence, or as
+    /// an insert's allocation.
+    pub async fn next_key(&self, entity: EntityMetadata<'_>) -> Result<Value, Error> {
         self.refuse_reentry()?;
         if let Some(doomed) = self.doomed() {
             return Err(doomed);
         }
+        let key = entity.sequenced_key().ok_or_else(|| {
+            self.stamped(Error::new(
+                ErrorKind::Usage,
+                "key-sequence-undeclared",
+                format!("the key of {} declares no key sequence", entity.identity()),
+            ))
+        })?;
         self.allocate(key).await
     }
 

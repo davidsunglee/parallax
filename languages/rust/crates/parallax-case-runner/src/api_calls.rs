@@ -213,8 +213,8 @@ impl Case {
     /// held too, and every one the model admits is spelled as
     /// [`wire_query`](parallax::ModelSelection::wire_query) writes it. No call
     /// answers the object of a rejected insertion, so what builds it is held to
-    /// the row here. A form with no call to allocate a key ahead of its insertion
-    /// is refused a case that does.
+    /// the row here. Typed calls that allocate no key ahead of an insertion are
+    /// refused a case that does.
     ///
     /// # Errors
     ///

@@ -12,7 +12,9 @@ use parallax_yaml_json::JsonValue;
 
 use super::Form;
 use super::authored::Asked;
-use super::objects::{Keyed, Object, Pending, Related, Source, Writer, Writers, published};
+use super::objects::{
+    Allocate, Keyed, Object, Pending, Related, Source, Writer, Writers, published,
+};
 use super::row::Row;
 use crate::corpus::Unassembled;
 use crate::json::object;
@@ -152,6 +154,15 @@ impl Writer<Wire> for WireWriter {
         Box::pin(async move {
             let found = tx.find(query(keyed)).await?;
             Ok(found.iter().map(|node| held(node, writers)).collect())
+        })
+    }
+
+    fn allocation(&self) -> Result<Allocate, Unassembled> {
+        Ok(|tx, entity| {
+            Box::pin(async move {
+                let key = tx.next_key_of(entity).await?;
+                Ok(wire::literal(&key))
+            })
         })
     }
 

@@ -315,8 +315,8 @@ fn an_unobserved_transaction_locking_reserving_and_running_again_allocates_its_b
             amend(attempt, 1, "owner").await;
             amend(attempt, 2, "owner").await;
             let model = attempt.adopted_selection().model();
-            let key = model.entity(&TICKET).unwrap().sequenced_key().unwrap();
-            attempt.next_key(key).await.unwrap();
+            let tickets = model.entity(&TICKET).unwrap();
+            attempt.next_key(tickets).await.unwrap();
         });
     });
     let counted = |wanted: fn(&PortCall) -> bool| calls.iter().filter(|call| wanted(call)).count();

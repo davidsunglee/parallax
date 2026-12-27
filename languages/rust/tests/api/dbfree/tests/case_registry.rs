@@ -25,7 +25,7 @@ use registry::models::orders::{self, Order};
 use registry::models::predicate_traversal::{self, Car, Parking};
 use registry::models::shared_local_name::archive::SharedVariant;
 use registry::models::{
-    buffered_sequence, contact, pass, scalar_collections, shared_local_name, shipment,
+    buffered_sequence, contact, scalar_collections, shared_local_name, shipment,
     unchanged_milestone,
 };
 use registry::{CaseRegistry, Pair, Placement, case_registry};
@@ -120,8 +120,6 @@ enum Reach {
     Performed,
     /// A join states what passing a context cannot select or deliver.
     JoinedOtherwise,
-    /// A step allocates a key ahead of an insertion, which no Wire call does.
-    AllocatedAhead,
 }
 
 /// What performing `case` through the Wire calls meets.
@@ -130,40 +128,32 @@ fn reach(case: &Case) -> Reach {
         Ok(()) => Reach::Performed,
         Err(refusal) => match refusal.to_string() {
             joined if joined.starts_with("passing a context") => Reach::JoinedOtherwise,
-            allocated if allocated == "no call allocates a key ahead of its insertion" => {
-                Reach::AllocatedAhead
-            }
             other => panic!("{}: {other}", case.reference),
         },
     }
 }
 
-/// The registry lists the boundaries by ID, and `reach` reads what each states.
+/// The registry lists the boundaries by ID, and this reads what each states.
 #[test]
-fn a_boundary_is_run_once_and_left_out_of_each_form_that_cannot_perform_it() {
+fn a_boundary_is_run_once_or_in_both_forms_where_it_allocates_or_left_out_of_both() {
     let answers = Answers::read();
-    let cases = claimed_cases(&root()).unwrap();
+    let root = root();
+    let cases = claimed_cases(&root).unwrap();
     let joins = Some(Answer::LeftOut(RecordedDifference::JoinsPassTheContext));
-    let ahead = Some(Answer::LeftOut(
-        RecordedDifference::WireAllocatesKeysOnInsert,
-    ));
+    let run = Some(Answer::Run);
     let mut reached = Vec::new();
     for case in cases.iter().filter(|case| case.shape == "boundary") {
-        let reach = reach(case);
-        let owed = match reach {
-            Reach::Performed => [Some(Answer::Run), None],
-            Reach::JoinedOtherwise => [joins; 2],
-            Reach::AllocatedAhead => [Some(Answer::Run), ahead],
+        let text = fs::read_to_string(root.join(&case.reference)).unwrap();
+        let owed = match (reach(case), text.contains("- action: allocate")) {
+            (Reach::Performed, false) => [run, None],
+            (Reach::Performed, true) => [run; 2],
+            (Reach::JoinedOtherwise, _) => [joins; 2],
         };
         assert_eq!(answers.of(case.id().unwrap()), owed, "{}", case.reference);
-        reached.push(reach);
+        reached.push(owed);
     }
-    for reach in [
-        Reach::Performed,
-        Reach::JoinedOtherwise,
-        Reach::AllocatedAhead,
-    ] {
-        assert!(reached.contains(&reach), "no boundary is {reach:?}");
+    for owed in [[run, None], [run; 2], [joins; 2]] {
+        assert!(reached.contains(&owed), "no boundary is owed {owed:?}");
     }
 }
 
@@ -174,55 +164,27 @@ fn a_changed_step_or_oracle_moves_a_boundary_between_run_and_left_out() {
     const BOB: &str = "      actorIdentity: {kind: subject, value: bob}\n";
     const LOGIN: &str = "      actorIdentity: {kind: database-login}\n";
     const ROLE: &str = "      databaseAuthorization: role-a\n";
-    let changed: [(&str, Change, Reach); 7] = [
-        (
-            "m-execution-authority-001",
-            |text| once(text, &[ALICE, ROLE].concat(), ""),
-            Reach::JoinedOtherwise,
-        ),
-        (
-            "m-execution-authority-005",
-            |text| once(text, LOGIN, ""),
-            Reach::JoinedOtherwise,
-        ),
-        (
-            "m-execution-authority-002",
-            |text| {
-                let text = once(text, &[BOB, ROLE].concat(), "");
-                let text = once(&text, "outcome: authority-mismatch", "outcome: committed");
-                once(&text, "databaseCalls: 1", "databaseCalls: 2")
-            },
-            Reach::JoinedOtherwise,
-        ),
-        ("m-execution-002", without_lifecycle, Reach::JoinedOtherwise),
-        (
-            "m-auto-retry-015",
-            |text| {
-                let text = without_lifecycle(text);
-                let selects = text.lines().find(|line| line.starts_with("      retry: "));
-                once(&text, &format!("{}\n", selects.unwrap()), "")
-            },
-            Reach::JoinedOtherwise,
-        ),
-        (
-            "m-execution-lifecycle-006",
-            without_lifecycle,
-            Reach::JoinedOtherwise,
-        ),
-        (
-            "m-pk-gen-025",
-            |text| {
-                let start = text.find("    - action: allocate").unwrap();
-                let end = text.find("then:\n").unwrap();
-                let text = [&text[..start], "    - action: read\n", &text[end..]].concat();
-                let model = "model: models/pk-key-sequence.yaml";
-                once(&text, model, "model: models/account.yaml")
-            },
-            Reach::AllocatedAhead,
-        ),
+    let changed: [(&str, Change); 6] = [
+        ("m-execution-authority-001", |text| {
+            once(text, &[ALICE, ROLE].concat(), "")
+        }),
+        ("m-execution-authority-005", |text| once(text, LOGIN, "")),
+        ("m-execution-authority-002", |text| {
+            let text = once(text, &[BOB, ROLE].concat(), "");
+            let text = once(&text, "outcome: authority-mismatch", "outcome: committed");
+            once(&text, "databaseCalls: 1", "databaseCalls: 2")
+        }),
+        ("m-execution-002", without_lifecycle),
+        ("m-auto-retry-015", |text| {
+            let text = without_lifecycle(text);
+            let selects = text.lines().find(|line| line.starts_with("      retry: "));
+            once(&text, &format!("{}\n", selects.unwrap()), "")
+        }),
+        ("m-execution-lifecycle-006", without_lifecycle),
     ];
-    for (id, change, authored) in changed {
-        assert_eq!(reach(&altered(id, str::to_owned).0), authored, "{id}");
+    for (id, change) in changed {
+        let authored = reach(&altered(id, str::to_owned).0);
+        assert_eq!(authored, Reach::JoinedOtherwise, "{id}");
         assert_eq!(reach(&altered(id, change).0), Reach::Performed, "{id}");
     }
 }
@@ -669,11 +631,9 @@ fn sampled_of_each_difference() -> CaseRegistry {
     use RecordedDifference::{
         CallsAreCheckedByTheCompiler, FieldsHoldNativeValues, InsertsTakeConstructedValues,
         QueriesNarrowByNamingTheSubtype, SortKeysStateTheirDirection, StructUpdateEditsPlainValues,
-        StructsHoldTheirDeclaredMembers, TokensNameTheirEntity, WireAllocatesKeysOnInsert,
+        StructsHoldTheirDeclaredMembers, TokensNameTheirEntity,
     };
     sampled()
-        .typed(pass::model, ApiCalls::typed, &["m-pk-gen-025"])
-        .unreachable_wire(WireAllocatesKeysOnInsert, &["m-pk-gen-025"])
         .unreachable(StructUpdateEditsPlainValues, &["m-edit-001"])
         .unreachable(InsertsTakeConstructedValues, &["m-unit-work-018"])
         .unreachable_typed(CallsAreCheckedByTheCompiler, &["m-inheritance-041"])
@@ -694,7 +654,6 @@ fn a_partition_places_each_claimed_case_once_whatever_order_states_it() {
         "m-snapshot-read-011",
         "m-predicate-001",
         "m-concurrency-046",
-        "m-pk-gen-025",
         "m-edit-001",
         "m-unit-work-018",
         "m-inheritance-041",
@@ -711,7 +670,6 @@ m-inheritance-012: {typed: {unreachable: queries-narrow-by-naming-the-subtype}, 
 m-inheritance-041: {typed: {unreachable: calls-are-checked-by-the-compiler}, wire: already-covered}
 m-inheritance-086: {typed: {unreachable: structs-hold-their-declared-members}, wire: already-covered}
 m-pk-gen-004: {typed: {unreachable: structs-always-hold-their-key}, wire: already-covered}
-m-pk-gen-025: {typed: exercised, wire: {unreachable: wire-allocates-keys-on-insert}}
 m-predicate-001: {typed: already-covered, wire: already-covered}
 m-predicate-041: {typed: {unreachable: fields-hold-native-values}, wire: already-covered}
 m-predicate-048: {typed: {unreachable: tokens-name-their-entity}, wire: already-covered}
