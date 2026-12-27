@@ -14,7 +14,9 @@ the independently checked dependency/artifact topology.
     "queries-are-checked-as-written": "queries-and-results.md#authoring",
     "target-writes-require-their-key": "execution.md#transactions-and-failure-boundaries",
     "typed-operands-are-native-values": "declarations.md#python-scalar-carriers",
-    "typed-writes-state-declared-members": "declarations.md#attributes-and-relationships"
+    "typed-writes-state-declared-members": "declarations.md#attributes-and-relationships",
+    "wire-values-are-not-edited": "queries-and-results.md#wire-results-and-projection",
+    "wire-values-have-one-source": "queries-and-results.md#wire-results-and-projection"
   }
 }
 ```

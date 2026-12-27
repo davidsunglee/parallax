@@ -183,6 +183,11 @@ participant ([`m-inheritance`](../../../core/spec/m-inheritance.md)); a Typed re
 has no such key. Typed and Wire results use the same invalid data verdicts and
 envelope edition.
 
+No operation edits a Wire node or answers an edited copy. `tx.wire.amend` takes the
+node and its assignments and writes them, and `tx.wire.editable_data` answers plain
+data. The Snapshot runtime alone publishes Wire nodes, so no Wire value is another
+managed source's: a mapping from anywhere else is plain data.
+
 `pin_of` and `edge_of` are the inspection operations that also accept a Wire
 node. Any node a Wire read published answers, direct or projected, root or
 included, eager or streamed.

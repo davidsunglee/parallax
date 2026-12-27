@@ -329,8 +329,17 @@ def test_a_retaining_reader_falls_back_during_an_outage_and_serves_again(
 
             forwarder.restore()
             deadline = monotonic() + 5.0
-            while (result := _preferred_where(runtime)) != recovered:
-                assert result == fallback
+            while True:
+                try:
+                    result = _preferred_where(runtime)
+                except ConnectionAcquisitionError as late:
+                    # A connection handed over as the reader's share of the budget
+                    # ends times the read out instead of falling back.
+                    assert (late.reason, late.selection) == ("timeout", RouteSelection("reader"))
+                else:
+                    if result == recovered:
+                        break
+                    assert result == fallback
                 if monotonic() >= deadline:
                     pytest.fail("a preferred read never returned to the restored reader")
         finally:

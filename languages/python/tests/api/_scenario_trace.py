@@ -36,8 +36,6 @@ from tests._support.root_ownership import own_root
 
 __all__ = [
     "TracedDatabase",
-    "TracedUnit",
-    "grade_find",
     "grade_scenario",
 ]
 
@@ -64,14 +62,13 @@ class TracedCall:
 
 
 @dataclasses.dataclass(slots=True)
-class TracedUnit:
+class _TracedUnit:
     """One ``transact`` call: the verbs its callback called, and how it ended.
 
     It is ``rolledBack`` only where the callback's own exception ended it. An
     exception a verb or the commit raised leaves it ``failed``.
     """
 
-    concurrency: ConcurrencyPreference | Omitted
     calls: list[TracedCall] = dataclasses.field(default_factory=list[TracedCall])
     cost: int = 0
     outcome: Literal["committed", "rolledBack", "failed"] = "failed"
@@ -105,7 +102,7 @@ class TracedDatabase(ScopedDatabase):
     _root: Database[Any]
     dialect_name: str
     observation: LifecycleObservation
-    entries: list[TracedCall | TracedUnit]
+    entries: list[TracedCall | _TracedUnit]
 
     def __init__(self, adapter: Any, model: Any, clock: Any = None) -> None:
         observation = LifecycleObservation()
@@ -160,7 +157,7 @@ class TracedDatabase(ScopedDatabase):
         concurrency: ConcurrencyPreference | Omitted = OMITTED,
         isolation: IsolationLevel | Omitted = OMITTED,
     ) -> T:
-        unit = TracedUnit(concurrency)
+        unit = _TracedUnit()
         self.entries.append(unit)
         raised: list[BaseException] = []
 
@@ -188,7 +185,7 @@ class TracedDatabase(ScopedDatabase):
             unit.cost = self.observation.database_calls - mark
 
 
-def grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
+def _grade_find(case: case_format.Case, index: int, call: TracedCall) -> None:
     """Hold ``call`` to the case's find step at ``index``: the query it was given,
     and the rows and graph it answered."""
     step = cast("_Step", case_document(case)["when"]["scenario"][index])
@@ -238,7 +235,7 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
     steps = cast("list[_Step]", document["when"]["scenario"])
     fates = cast("Mapping[str, _Step]", document["then"].get("units", {}))
     entries = iter(db.entries)
-    groups: dict[str, tuple[TracedUnit, list[TracedCall]]] = {}
+    groups: dict[str, tuple[_TracedUnit, list[TracedCall]]] = {}
 
     for index, step in enumerate(steps):
         where = (case_id, index)
@@ -249,9 +246,9 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
             entry = next(entries, None)
             if "objectQuery" in step:
                 assert isinstance(entry, TracedCall), where
-                grade_find(case, index, entry)
+                _grade_find(case, index, entry)
             else:
-                assert isinstance(entry, TracedUnit), where
+                assert isinstance(entry, _TracedUnit), where
                 assert entry.outcome == ("rolledBack" if step.get("rollback") else "committed"), (
                     where
                 )
@@ -263,14 +260,14 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
 
         if label not in groups:
             entry = next(entries, None)
-            assert isinstance(entry, TracedUnit), where
+            assert isinstance(entry, _TracedUnit), where
             groups[label] = (entry, list(entry.calls))
         unit, remaining = groups[label]
         taken = 1 if "objectQuery" in step else len(_mutations(step))
         calls, remaining[:] = remaining[:taken], remaining[taken:]
         if "objectQuery" in step:
             assert calls, where
-            grade_find(case, index, calls[0])
+            _grade_find(case, index, calls[0])
         else:
             _grade_writes(case, index, step, calls)
         cost = sum(call.cost for call in calls)

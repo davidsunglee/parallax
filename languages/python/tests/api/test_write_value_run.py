@@ -59,12 +59,10 @@ def test_write_value_case_runs_through_the_shipped_verbs(
         profile_run.port,
     )
     steps = write_value_runner.write_value_steps(case)
-    # A `sourceRead` step's value is read outside the writing transaction, so
-    # it is arranged before that transaction opens.
-    outside = write_value_runner.read_outside_the_attempt(db, steps, form)
+    outside = write_value_runner.arrange_outside_the_attempt(db, steps, form)
 
     def fn(tx: TxnContext) -> list[str | None]:
-        return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
+        return write_value_runner.graded_outcomes(tx, steps, foreign, outside, form)
 
     mark = observed.database_calls
     outcomes = db.transact(fn)

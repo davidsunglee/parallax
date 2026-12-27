@@ -7,11 +7,6 @@ from uuid import UUID
 
 import pytest
 
-from parallax.conformance import case_format, models
-from parallax.conformance._lifecycle_observation import LifecycleObservation
-from parallax.conformance.class_models import MODELS
-from parallax.conformance.forms import Form
-from parallax.conformance.graph_stories import GRAPH_STORIES_BY_ID
 from parallax.core import (
     MANY_TO_ONE,
     AbstractRoot,
@@ -43,14 +38,8 @@ from parallax.core.internal.metamodel import (
     TablePerConcreteSubtype,
 )
 from parallax.core.internal.model_formation import MetamodelValidationError
-from parallax.descriptor import DescriptorError, domain_model_from_document, domain_model_from_yaml
-from parallax.snapshot import connect
-from tests._support.api_trials import trials
-from tests._support.bindings import TEST_BINDING
-from tests._support.case_corpus import case as corpus_case
-from tests._support.corpus import case_document, case_fixtures
+from parallax.descriptor import DescriptorError, domain_model_from_document
 from tests._support.errors import raises_code
-from tests._support.root_ownership import own_root
 
 _ALLOWED: tuple[tuple[str, type, dict[str, Any]], ...] = (
     ("int32", int, {"type": Int32}),
@@ -206,54 +195,6 @@ def test_structured_and_collection_identifiers_still_fail_at_class_creation() ->
     for carrier in (Label, tuple[Label, ...], tuple[int, ...]):
         with raises_code(UsageError, "entity-option-context-invalid"):
             _declared(carrier, {}, True)
-
-
-@pytest.mark.parametrize(
-    ("case_id", "form"),
-    trials(
-        "test_identifier_types.py::test_every_identifier_executes_its_matching_graph",
-        lambda exercise: exercise.case_id,
-        lambda exercise: exercise.form,
-    ),
-)
-def test_every_identifier_executes_its_matching_graph(
-    profile_run: Any, case_id: str, form: Form
-) -> None:
-    case = corpus_case(case_id)
-    document = case_document(case)
-    root_entity = document["when"]["objectQuery"]["target"].rsplit(".", 1)[-1]
-    story = GRAPH_STORIES_BY_ID[case_id]
-    descriptor = domain_model_from_yaml(
-        (models.default_models_dir() / f"{story.model}.yaml").read_text()
-    )
-    domain = descriptor if form == "wire" else MODELS[story.model]
-    profile_run.reset(model_of(domain), case_fixtures(case), TEST_BINDING)
-    observation = LifecycleObservation()
-    db = own_root(
-        connect(
-            profile_run.port, domain, lifecycle_provider=observation.provider, binding=TEST_BINDING
-        )
-    ).using_database_login()
-    if form == "wire":
-        roots = db.wire.find(document["when"]["objectQuery"]).results()
-        assert roots == document["then"]["graph"][root_entity]
-    else:
-        roots = story.run(db).results()
-        expected = document["then"]["graph"][root_entity][0]
-        (parent,) = roots
-        key = UUID(expected["id"]) if root_entity.startswith("Uuid") else expected["id"]
-        assert parent.id == key
-        assert parent.label == expected["label"]
-        assert len(parent.children) == 1
-        assert parent.children[0].parent_id == key
-        assert parent.children[0].parent is parent
-        child_key = expected["children"][0]["id"]
-        assert parent.children[0].id == (
-            UUID(child_key) if root_entity.startswith("Uuid") else child_key
-        )
-    assert observation.database_calls == case_format.database_calls(
-        case, profile_run.port.dialect.name
-    )
 
 
 def _join_documents(

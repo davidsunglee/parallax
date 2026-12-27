@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -22,12 +22,14 @@ from parallax.conformance import (
     snapshot_recipes,
     source_admission_stories,
     target_write_stories,
+    view_scenario_runner,
     write_value_runner,
 )
 from parallax.conformance.claim import SNAPSHOT_CLAIM, Claim
 from parallax.conformance.forms import FORMS, Form
 from parallax.conformance.graph_stories import (
     GRAPH_STORIES,
+    GRAPH_STORIES_BY_ID,
     a_finite_transaction_time_pinned_view_is_read_only,
     graph_story_snippet,
 )
@@ -1415,8 +1417,6 @@ EXAMPLES: Final[list[Example]] = [
 # is selected from the corpus or from the table its parametrized driver runs.
 _GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
     "test_diamond_identity_shares_one_child_node": ("m-snapshot-read-001",),
-    "test_back_reference_cycle_resolves_to_the_root": ("m-snapshot-read-011",),
-    "test_closed_world_unloaded_access_raises_without_sql": ("m-snapshot-read-009",),
     "test_empty_root_materializes_no_children": ("m-snapshot-read-004",),
     "test_empty_intermediate_level_short_circuits": ("m-snapshot-read-005",),
     "test_a_three_hop_include_loads_every_level_in_four_calls": ("m-snapshot-read-051",),
@@ -1425,11 +1425,9 @@ _GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
     "test_an_ordered_union_level_sorts_by_members_of_its_document": ("m-read-planning-030",),
     "test_pinned_graph_at_a_past_valid_time_instant": ("m-navigate-013",),
     "test_mutation_has_no_writeback": ("m-snapshot-read-010",),
-    "test_an_edited_copy_keeps_its_source_nodes_views": ("m-snapshot-read-015",),
     "test_an_edit_keeps_a_loaded_relationship_view": ("m-snapshot-read-016",),
     "test_a_write_keeps_a_loaded_to_one_view": ("m-snapshot-read-017",),
     "test_a_write_keeps_a_loaded_empty_relationship_view": ("m-snapshot-read-018",),
-    "test_a_write_keeps_an_unloaded_relationship_absent": ("m-snapshot-read-019",),
     "test_a_delete_keeps_a_loaded_relationship_view": ("m-snapshot-read-020",),
     "test_a_rectangle_split_keeps_a_loaded_relationship_view": ("m-snapshot-read-025",),
     "test_a_termination_keeps_a_loaded_relationship_view": ("m-snapshot-read-021",),
@@ -1497,16 +1495,20 @@ _GRAPH_STORY_TESTS: Final[Mapping[str, tuple[str, ...]]] = {
     ),
 }
 
-_IDENTIFIER_CASES: Final[tuple[str, ...]] = (
+# Graph reads run in both forms at every Sharing Scope, each returning through a
+# back-reference to a node it came from.
+_BACK_REFERENCE_READS: Final[tuple[str, ...]] = (
     "m-relationship-001",
     "m-relationship-002",
     "m-relationship-003",
     "m-relationship-004",
     "m-relationship-008",
     "m-relationship-009",
+    "m-snapshot-read-011",
+    "m-snapshot-read-056",
 )
-_IDENTIFIER_DRIVER: Final[str] = (
-    "test_identifier_types.py::test_every_identifier_executes_its_matching_graph"
+_BACK_REFERENCE_DRIVER: Final[str] = (
+    "test_back_reference_read_run.py::test_a_back_reference_reads_alike_at_every_sharing_scope"
 )
 
 _TYPED_QUERY_REFUSALS: Final[tuple[str, ...]] = (
@@ -1542,6 +1544,10 @@ MIXED_FORM_STORIES: Final[frozenset[str]] = frozenset({"m-temporal-write-042"})
 # Reads whose stated lifecycle names the Wire form, so a Typed run of one matches the
 # rows alone.
 WIRE_READS: Final[frozenset[str]] = frozenset({"m-read-delivery-001"})
+
+# Reads that differ only in the row lock their concurrency takes, which either form's
+# read must take or leave.
+_ROW_LOCK_READS: Final[frozenset[str]] = frozenset({"m-concurrency-046", "m-concurrency-049"})
 
 # Cases one form cannot state, by the difference that records why.
 _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
@@ -1592,11 +1598,18 @@ _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
 }
 
 _ALLOCATION_DIFFERENCE: Final[str] = "keys-are-allocated-on-insert"
+_EDIT_DIFFERENCE: Final[str] = "wire-values-are-not-edited"
+_SOURCE_DIFFERENCE: Final[str] = "wire-values-have-one-source"
+
+_VIEW_SCENARIO_DRIVER: Final[str] = (
+    "test_view_scenario_run.py::test_a_scenario_over_published_views_runs_whole"
+)
 
 
-def _graph_story_exercises() -> Iterator[Exercise]:
+def _graph_story_exercises(view_scenarios: Iterable[str]) -> Iterator[Exercise]:
     """Each graph story under the test that grades every read it makes against its
-    case, and under the test that grades what only an instance can show."""
+    case, and under the test that grades what only an instance can show, which for
+    ``view_scenarios`` is their runner's."""
     projected = (
         "test_graph_story_no_drift.py::test_every_graph_story_read_projects_like_a_direct_wire_twin"
     )
@@ -1606,7 +1619,8 @@ def _graph_story_exercises() -> Iterator[Exercise]:
             for test, case_ids in _GRAPH_STORY_TESTS.items()
             for case_id in case_ids
         },
-        **dict.fromkeys(_IDENTIFIER_CASES, _IDENTIFIER_DRIVER),
+        **dict.fromkeys(_BACK_REFERENCE_READS, _BACK_REFERENCE_DRIVER),
+        **dict.fromkeys(view_scenarios, _VIEW_SCENARIO_DRIVER),
     }
     for story in GRAPH_STORIES:
         own = own_test.get(story.case_id)
@@ -1614,7 +1628,8 @@ def _graph_story_exercises() -> Iterator[Exercise]:
 
 
 def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
-    """The cases a runner performs from the corpus document alone."""
+    """The cases a runner performs from the corpus document, but for a pair a graph
+    story drives too (:func:`_graph_story_exercises`)."""
     for case in cases:
         if boundary_runner.runs(case):
             yield Exercise(
@@ -1635,26 +1650,30 @@ def _runner_exercises(cases: Iterable[case_format.Case]) -> Iterator[Exercise]:
                         "::test_write_value_case_runs_through_the_shipped_verbs",
                     ),
                 )
+        elif view_scenario_runner.runs(case):
+            for form in view_scenario_runner.forms(case):
+                if form == "wire" or case.case_id not in GRAPH_STORIES_BY_ID:
+                    yield Exercise(case.case_id, form, (_VIEW_SCENARIO_DRIVER,))
 
 
 def _each(case_ids: Iterable[str], form: Form, driver: str) -> Iterator[Exercise]:
     return (Exercise(case_id, form, (driver,)) for case_id in case_ids)
 
 
-def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
+def exercises(cases: Sequence[case_format.Case]) -> tuple[Exercise, ...]:
     """Every pair the suite runs: the ``cases`` a runner performs, then the
     stories and refusals registered by case."""
     stories = "test_story_run.py::"
     return (
         *_runner_exercises(cases),
         *_each(
-            ("m-temporal-write-092",),
-            "typed",
-            f"{stories}test_a_finite_transaction_time_pinned_view_is_read_only",
-        ),
-        *_each(
             (story.case_id for story in READ_STORIES if story.case_id not in WIRE_READS),
             "typed",
+            f"{stories}test_read_story_runs_through_the_shipped_surface",
+        ),
+        *_each(
+            sorted(_ROW_LOCK_READS),
+            "wire",
             f"{stories}test_read_story_runs_through_the_shipped_surface",
         ),
         *_each(
@@ -1676,8 +1695,13 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
             "typed",
             f"{stories}test_story_runs_through_the_shipped_surface",
         ),
-        *_graph_story_exercises(),
-        *_each(_IDENTIFIER_CASES, "wire", _IDENTIFIER_DRIVER),
+        *_graph_story_exercises(case.case_id for case in cases if view_scenario_runner.runs(case)),
+        *_each(
+            (case_id for case_id in _BACK_REFERENCE_READS if case_id not in GRAPH_STORIES_BY_ID),
+            "typed",
+            _BACK_REFERENCE_DRIVER,
+        ),
+        *_each(_BACK_REFERENCE_READS, "wire", _BACK_REFERENCE_DRIVER),
         *_each(
             _TYPED_QUERY_REFUSALS,
             "typed",
@@ -1698,17 +1722,29 @@ def exercises(cases: Iterable[case_format.Case]) -> tuple[Exercise, ...]:
 def unreachable(cases: Iterable[case_format.Case]) -> tuple[Unreachable, ...]:
     """Every pair a form has no public call for."""
     return (
-        *(
-            Unreachable(case.case_id, form, _ALLOCATION_DIFFERENCE)
-            for case in cases
-            if boundary_runner.allocates_ahead(case)
-            for form in FORMS
-        ),
+        *(entry for case in cases for entry in _runner_differences(case)),
         *(
             Unreachable(case_id, "typed", difference)
             for difference, case_ids in _TYPED_DIFFERENCES.items()
             for case_id in case_ids
         ),
+    )
+
+
+def _runner_differences(case: case_format.Case) -> Iterator[Unreachable]:
+    """The forms no runner performs ``case`` in, by the difference that records why."""
+    if boundary_runner.allocates_ahead(case):
+        performed, difference = (), _ALLOCATION_DIFFERENCE
+    elif edit_runner.runs(case):
+        performed, difference = ("typed",), _EDIT_DIFFERENCE
+    elif view_scenario_runner.runs(case):
+        performed, difference = view_scenario_runner.forms(case), _EDIT_DIFFERENCE
+    elif write_value_runner.runs(case):
+        performed, difference = write_value_runner.forms(case), _SOURCE_DIFFERENCE
+    else:
+        return
+    yield from (
+        Unreachable(case.case_id, form, difference) for form in FORMS if form not in performed
     )
 
 

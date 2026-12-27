@@ -114,7 +114,8 @@ def disconnections(
 
 
 def refuse_disconnections(collector: pytest.Collector, report: pytest.CollectReport) -> None:
-    """Fail the collection of a module whose tests are not the registered drivers.
+    """Fail the collection of a module whose tests are not the registered drivers, or
+    that grades a pair without the live database every exercised pair runs against.
 
     A module's report holds every test it defines, whatever the command line
     selects from it, so a focused run and a whole one answer alike. A module
@@ -122,13 +123,26 @@ def refuse_disconnections(collector: pytest.Collector, report: pytest.CollectRep
     """
     if not isinstance(collector, pytest.Module) or report.failed:
         return
-    marks = [
-        (item.originalname, *cast("tuple[str, str]", mark.args))
-        for item in report.result
-        if isinstance(item, pytest.Function)
-        for mark in item.iter_markers("exercises")
-    ]
-    _refuse_collection(report, disconnections(collector.path.name, marks, _registered(), _active()))
+    marks: list[tuple[str, str, str]] = []
+    unbacked: set[str] = set()
+    for item in report.result:
+        if not isinstance(item, pytest.Function):
+            continue
+        for mark in item.iter_markers("exercises"):
+            marks.append((item.originalname, *cast("tuple[str, str]", mark.args)))
+            if "profile_run" not in item.fixturenames:
+                unbacked.add(item.originalname)
+    module = collector.path.name
+    _refuse_collection(
+        report,
+        [
+            *disconnections(module, marks, _registered(), _active()),
+            *(
+                f"{module}::{function} grades a pair without requesting `profile_run`"
+                for function in sorted(unbacked)
+            ),
+        ],
+    )
 
 
 def refuse_uncollected(collector: pytest.Collector, report: pytest.CollectReport) -> None:

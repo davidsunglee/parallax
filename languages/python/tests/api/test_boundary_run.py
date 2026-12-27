@@ -109,31 +109,22 @@ def _assert_outcome(
         assert _persisted_amount(verify_db, target) == expected_amount, (
             "the committed write must persist"
         )
-    elif outcome == "aborted":
+        return
+    if outcome == "aborted":
         with pytest.raises(BoundaryAbort):
             run()
-        assert _persisted_amount(verify_db, target) == target.baseline, (
-            "the withheld, force-flushed write must never persist"
-        )
     elif outcome == "optimistic-lock-conflict":
         with raises_code(ConflictError, OPTIMISTIC_LOCK_CONFLICT):
             run()
     elif outcome == "option-conflict":
         with raises_code(UsageError, "transaction-option-conflict"):
             run()
-        assert _persisted_amount(verify_db, target) == target.baseline, (
-            "a refused joining option dooms the boundary it tried to renegotiate"
-        )
     elif outcome == "authority-mismatch":
         with raises_code(UsageError, "transaction-authority-mismatch"):
             run()
     elif outcome == "access-mode-mismatch":
-        with raises_code(UsageError, "transaction-access-mode-mismatch") as refused:
+        with raises_code(UsageError, "transaction-access-mode-mismatch"):
             run()
-        assert refused.value.code == "transaction-access-mode-mismatch"
-        assert _persisted_amount(verify_db, target) == target.baseline, (
-            "a refused joining access mode leaves nothing persisted"
-        )
     elif outcome == "boundary-failed":
         # The boundary never opened, so what surfaces is the error the port made
         # rather than a classified failure of the work. WHICH error is the fault's
@@ -160,6 +151,9 @@ def _assert_outcome(
         with pytest.raises(DatabaseError) as excinfo:
             run()
         assert excinfo.value.category == category, (case.case_id, excinfo.value)
+    assert _persisted_amount(verify_db, target) == target.baseline, (
+        "a boundary that never committed must leave nothing persisted"
+    )
 
 
 def _edition_note(case: case_format.Case) -> str:
@@ -379,24 +373,37 @@ def _grade(
     )
 
 
-_ABORT = BoundaryAbort("scripted")
-_OPTION_REFUSAL = UsageError("transaction-option-conflict", "refused")
-_AUTHORITY_REFUSAL = UsageError("transaction-authority-mismatch", "refused")
-_ACCESS_MODE_REFUSAL = UsageError("transaction-access-mode-mismatch", "refused")
 _ACQUISITION_FAULT = "connection-acquisition-failure"
 
 
-def test_assert_outcome_accepts_each_outcome_ending_as_it_states() -> None:
+_UNCOMMITTED: list[tuple[str, Callable[[], Exception], str | None]] = [
+    ("aborted", lambda: BoundaryAbort("scripted"), None),
+    ("optimistic-lock-conflict", _conflict, None),
+    ("option-conflict", lambda: UsageError("transaction-option-conflict", "refused"), None),
+    ("authority-mismatch", lambda: UsageError("transaction-authority-mismatch", "refused"), None),
+    (
+        "access-mode-mismatch",
+        lambda: UsageError("transaction-access-mode-mismatch", "refused"),
+        None,
+    ),
+    ("boundary-failed", _unacquired, _ACQUISITION_FAULT),
+    ("boundary-failed", lambda: _refused(None), None),
+    ("deadlock", lambda: _refused("deadlock"), None),
+]
+
+
+def test_assert_outcome_accepts_a_commit_ending_as_it_states() -> None:
     _grade("committed", _returning(_BASELINE))
     _grade("committed", _returning(_COMMITTED), _COMMITTED, amends=True)
-    _grade("aborted", _failing(_ABORT))
-    _grade("optimistic-lock-conflict", _failing(_conflict()))
-    _grade("option-conflict", _failing(_OPTION_REFUSAL))
-    _grade("authority-mismatch", _failing(_AUTHORITY_REFUSAL))
-    _grade("access-mode-mismatch", _failing(_ACCESS_MODE_REFUSAL))
-    _grade("boundary-failed", _failing(_unacquired()), fault=_ACQUISITION_FAULT)
-    _grade("boundary-failed", _failing(_refused(None)))
-    _grade("deadlock", _failing(_refused("deadlock")))
+
+
+@pytest.mark.parametrize(("outcome", "failure", "fault"), _UNCOMMITTED)
+def test_assert_outcome_accepts_a_failure_only_where_nothing_persisted(
+    outcome: str, failure: Callable[[], Exception], fault: str | None
+) -> None:
+    _grade(outcome, _failing(failure()), fault=fault)
+    with pytest.raises(AssertionError, match="must leave nothing persisted"):
+        _grade(outcome, _failing(failure()), _COMMITTED, fault=fault)
 
 
 @pytest.mark.parametrize(
@@ -408,23 +415,6 @@ def test_assert_outcome_accepts_each_outcome_ending_as_it_states() -> None:
         ),
         pytest.param(
             "committed", _returning(_COMMITTED), _BASELINE, True, None, id="an-unpersisted-amend"
-        ),
-        pytest.param("aborted", _failing(_ABORT), _COMMITTED, False, None, id="a-durable-abort"),
-        pytest.param(
-            "option-conflict",
-            _failing(_OPTION_REFUSAL),
-            _COMMITTED,
-            False,
-            None,
-            id="a-durable-option-conflict",
-        ),
-        pytest.param(
-            "access-mode-mismatch",
-            _failing(_ACCESS_MODE_REFUSAL),
-            _COMMITTED,
-            False,
-            None,
-            id="a-durable-access-mode-mismatch",
         ),
         pytest.param(
             "boundary-failed",
@@ -480,17 +470,7 @@ def test_assert_outcome_refuses_a_run_ending_otherwise(
 
 
 @pytest.mark.parametrize(
-    ("outcome", "fault"),
-    [
-        ("aborted", None),
-        ("optimistic-lock-conflict", None),
-        ("option-conflict", None),
-        ("authority-mismatch", None),
-        ("access-mode-mismatch", None),
-        ("boundary-failed", _ACQUISITION_FAULT),
-        ("boundary-failed", None),
-        ("deadlock", None),
-    ],
+    ("outcome", "fault"), [(outcome, fault) for outcome, _, fault in _UNCOMMITTED]
 )
 def test_assert_outcome_refuses_a_run_that_raised_nothing(outcome: str, fault: str | None) -> None:
     with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
@@ -498,17 +478,7 @@ def test_assert_outcome_refuses_a_run_that_raised_nothing(outcome: str, fault: s
 
 
 @pytest.mark.parametrize(
-    ("outcome", "fault"),
-    [
-        ("aborted", None),
-        ("optimistic-lock-conflict", None),
-        ("option-conflict", None),
-        ("authority-mismatch", None),
-        ("access-mode-mismatch", None),
-        ("boundary-failed", _ACQUISITION_FAULT),
-        ("boundary-failed", None),
-        ("deadlock", None),
-    ],
+    ("outcome", "fault"), [(outcome, fault) for outcome, _, fault in _UNCOMMITTED]
 )
 def test_assert_outcome_lets_a_failure_of_another_type_escape(
     outcome: str, fault: str | None

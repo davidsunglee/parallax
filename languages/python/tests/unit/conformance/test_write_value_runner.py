@@ -25,10 +25,11 @@ from parallax.conformance.story_models import ACCOUNT_MODEL, ORDERS_MODEL, Accou
 from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.db_port import DatabaseAdapter, MappingRow
 from parallax.core.internal.dialect import POSTGRES
-from parallax.core.internal.entity import DomainModel, Entity
+from parallax.core.internal.entity import DomainModel
 from parallax.core.internal.execution import prepare_model
 from parallax.snapshot import ScopedDatabase, TxnContext, connect
 from tests._support.bindings import TEST_BINDING
+from tests._support.case_corpus import case as corpus_case
 from tests._support.case_corpus import cases
 from tests._support.db_port import (
     Read,
@@ -74,15 +75,15 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
     case: case_format.Case, form: Form
 ) -> None:
     steps = write_value_runner.write_value_steps(case)
-    port = ScriptedAdapter(*_outside_reads(steps), _writing_transaction(steps))
+    port = ScriptedAdapter(*_outside_brackets(steps, form), _writing_transaction(steps))
     foreign = ForeignLifecycleSource(
         prepare_model(ACCOUNT_MODEL, edition=engine.case_edition(case), binding=TEST_BINDING), port
     )
     db = _db(port)
-    outside = write_value_runner.read_outside_the_attempt(db, steps, form)
+    outside = write_value_runner.arrange_outside_the_attempt(db, steps, form)
 
     def fn(tx: TxnContext) -> list[str | None]:
-        return write_value_runner.graded_outcomes(tx, steps, foreign, outside)
+        return write_value_runner.graded_outcomes(tx, steps, foreign, outside, form)
 
     outcomes = db.transact(fn)
     assert outcomes == [step.expect_error for step in steps]
@@ -96,15 +97,20 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
     assert len(flushed) == case_format.database_calls(case, POSTGRES.name)
 
 
-def _outside_reads(steps: list[write_value_runner.WriteValueStep]) -> list[Read | Transact]:
-    """The script of the read each ``sourceRead`` step runs before the writing
-    transaction, in the bracket its token names."""
+def _outside_brackets(
+    steps: list[write_value_runner.WriteValueStep], form: Form
+) -> list[Read | Transact]:
+    """The script of what each step arranges before the writing transaction: a
+    ``sourceRead``'s read in the bracket its token names, and the transaction that
+    abandons an unmanaged Wire node's insertion."""
     script: list[Read | Transact] = []
     for step in steps:
         if step.source_read == "standalone":
             script.append(Read(rows=[_TARGET_ROW]))
         elif step.source_read is not None:
             script.append(Transact(Read(rows=[_TARGET_ROW])))
+        elif form == "wire" and step.provenance == "unmanaged":
+            script.append(Transact())
     return script
 
 
@@ -212,7 +218,7 @@ def test_an_unrecognized_provenance_token_is_loud() -> None:
     port = ScriptedAdapter(Transact())
     foreign = ForeignLifecycleSource(_ACCOUNT, port)
 
-    def fn(tx: TxnContext) -> Entity:
+    def fn(tx: TxnContext) -> object:
         return write_value_runner.value_of("invented", tx, foreign)
 
     with pytest.raises(ValueError, match="unrecognized value provenance"):
@@ -295,3 +301,28 @@ def test_the_second_source_leaves_an_unstored_occurrence_out_of_what_it_builds()
     (value,) = foreign.find(vo_models.Customer.where(vo_models.Customer.id == 8))
 
     assert value.address is None
+
+
+@pytest.mark.parametrize(
+    ("case_id", "forms"),
+    [
+        ("m-unit-work-017", ("typed", "wire")),
+        ("m-unit-work-018", ("typed", "wire")),
+        ("m-unit-work-019", ("typed",)),
+    ],
+    ids=["unmanaged", "this-source", "another-source"],
+)
+def test_wire_performs_every_case_but_one_handed_another_sources_value(
+    case_id: str, forms: tuple[Form, ...]
+) -> None:
+    assert write_value_runner.forms(corpus_case(case_id)) == forms
+
+
+def test_an_attempt_arranges_no_wire_value_of_another_source() -> None:
+    port = ScriptedAdapter(Transact())
+    foreign = ForeignLifecycleSource(_ACCOUNT, port)
+
+    with pytest.raises(ValueError, match="no attempt arranges a Wire value"):
+        _db(port).transact(
+            lambda tx: write_value_runner.value_of("anotherSource", tx, foreign, "wire")
+        )
