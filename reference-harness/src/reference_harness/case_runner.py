@@ -378,22 +378,37 @@ _COUNTED_SHAPES: Final = frozenset({"read", "error", "concurrencySuccess"})
 """The shapes whose Database Call count is the golden statements they author."""
 
 
+def _authored_database_calls(case: Case) -> dict[str, int]:
+    """The count *case* itself accounts for, by what accounts for it, or nothing where
+    only a run or a shape's own oracle can tell.
+
+    A scenario's steps answer for every dialect at once. Any other counted case
+    answers with its golden statements for each dialect it names; one naming none, as
+    an edit always does, authors none on any.
+    """
+    if case.is_scenario and not case.state_graded:
+        total = sum(step["databaseCalls"] for step in case.scenario)
+        return {"Database Call(s) across its steps": total}
+    if case.shape in _COUNTED_SHAPES or case.edit_source.get("origin") == "constructed":
+        counts = {dialect: len(statements) for dialect, statements in case.golden_sql.items()}
+        return {
+            f"golden statement(s) for {dialect}": count
+            for dialect, count in (counts or {"any dialect": 0}).items()
+        }
+    return {}
+
+
 def _assert_database_call_count(case: Case) -> None:
-    """Hold a counted shape's count to the statements it authors for every dialect it
-    names; a case naming none authors none on any."""
-    if case.shape not in _COUNTED_SHAPES:
-        return
-    counts = {dialect: len(statements) for dialect, statements in case.golden_sql.items()}
+    """Hold *case*'s count to every count it itself accounts for."""
     wrong = [
-        f"{count} golden statement(s) for {dialect}"
-        for dialect, count in (counts or {"any dialect": 0}).items()
+        f"{count} {source}"
+        for source, count in _authored_database_calls(case).items()
         if count != case.database_calls
     ]
     if wrong:
         raise CaseFailure(
             f"{case.path.name}: the case authors {' and '.join(wrong)} "
-            f"but databaseCalls is {case.database_calls}. The statement "
-            f"count MUST equal the declared Database Call count."
+            f"but databaseCalls is {case.database_calls}. The two MUST be equal."
         )
 
 

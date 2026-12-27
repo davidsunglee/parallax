@@ -8,6 +8,7 @@ from typing import Any, cast
 from pydantic import BaseModel
 
 from parallax.conformance import case_format
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.edit_models import LEDGER, Note, NoteMark, NoteTag, WitnessReading
 
 __all__ = [
@@ -168,10 +169,18 @@ class Observation:
     derived_cache: DerivedCacheReading
     source_unchanged: bool
     distinct: bool
+    database_calls: int
 
 
-def observe(source: EditSource, result: Editable, before: Probe) -> Observation:
-    """Observe carry, cache, and source state, rebinding the result memo as a witness."""
+def observe(
+    source: EditSource, result: Editable, before: Probe, observed: LifecycleObservation
+) -> Observation:
+    """Observe carry, cache, and source state, rebinding the result memo as a witness.
+
+    ``observed`` belongs to the root the edit ran under. Its Database Calls are counted
+    once the result and the source have been read, so a call that either puts off until
+    then is among them.
+    """
     target = source.target
     shared = result.memo is target.memo
     result.remember(["result-only"])
@@ -209,11 +218,13 @@ def observe(source: EditSource, result: Editable, before: Probe) -> Observation:
         ),
         source_unchanged=source_unchanged,
         distinct=result is not source.target,
+        database_calls=observed.database_calls,
     )
 
 
-def grade(case: case_format.Case, observation: Observation) -> tuple[str, ...]:
-    """Return every mismatch between a case's ``then`` oracle and one observation."""
+def grade(case: case_format.Case, observation: Observation, dialect_name: str) -> tuple[str, ...]:
+    """Return every mismatch between a case's ``then`` oracle and one observation of a
+    run on ``dialect_name``."""
     then = cast("Mapping[str, Any]", case.document["then"])
     expected_members = cast("Mapping[str, object]", then["result"]["members"])
     expected_auxiliary = cast("Mapping[str, str]", then["carry"]["auxiliary"])
@@ -250,6 +261,11 @@ def grade(case: case_format.Case, observation: Observation) -> tuple[str, ...]:
         )
     if not observation.distinct:
         mismatches.append("result: edit returned the source object")
+    expected_calls = case_format.database_calls(case, dialect_name)
+    if observation.database_calls != expected_calls:
+        mismatches.append(
+            f"databaseCalls: expected {expected_calls}, observed {observation.database_calls}"
+        )
     return tuple(mismatches)
 
 

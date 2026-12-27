@@ -5,12 +5,11 @@ else. It returns the grading reached or raises
 :class:`..case_assertions.CaseFailure` naming the case path — there is no partial
 pass. A failure a step is answerable for names that
 step's authored position exactly once; a defect of the Scenario as a whole — a
-case declaring no steps at all, a case-level Database Call total disagreeing with
-its steps' — names the case alone, because there is no one step it belongs to. A
-native database-driver exception is not an authored failure and arrives
-unchanged.
+case declaring no steps at all — names the case alone, because there is no one step
+it belongs to. A native database-driver exception is not an authored failure and
+arrives unchanged.
 
-Step interpretation, ordered semantic refusal, golden-SQL normalization,
+Step interpretation, ordered semantic refusal, golden-SQL normalization, each step's
 Database Call and statement accounting, write settlement against a named find,
 provisioning and ``given.apply`` at the Scenario-defined point, Unit Work
 grouping, each group's fate and the flush failure that ended it, transaction
@@ -19,9 +18,9 @@ the consistency of a state-graded Scenario's stated rows with the rows it starts
 from are all decided inside, because each is a property of the Scenario the case
 already authored rather than a choice orchestration gets to make.
 
-What stays outside: shared case-shape routing, serialization and
-equivalent-encoding checks, accepted Object Query semantics, Write Plan grading,
-and the case-authoring rules :mod:`..schema_validate` asks of every case in the
+What stays outside: shared case-shape routing, the case-level Database Call total,
+serialization and equivalent-encoding checks, accepted Object Query semantics, Write
+Plan grading, and the case-authoring rules :mod:`..schema_validate` asks of every case in the
 corpus before any executor runs — which find a settling write may name, which
 earlier step an identity observable is anchored to, and whether a step's
 dialect-keyed maps cover its own golden. Those hold whatever lane runs the case,
@@ -30,8 +29,8 @@ rather than only where this operation is reached.
 **The order defects surface in.** A Scenario is graded in four phases, and the
 first one to refuse is the one reported:
 
-1. the caller's own shared checks — case shape, serialization, equivalent
-   encodings — before this operation is reached at all;
+1. the caller's own shared checks — the Database Call total, case shape,
+   serialization, equivalent encodings — before this operation is reached at all;
 2. compilation, which is dialect-free and therefore runs on every dialect: what
    kind each step is, which earlier steps it names, which group it joins, and
    which golden entries it lists are read here, and the rules a step's own

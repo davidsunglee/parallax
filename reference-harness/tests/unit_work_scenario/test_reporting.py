@@ -156,6 +156,7 @@ def test_the_callers_shared_checks_precede_this_packages_own(corpus_case) -> Non
         {**case.scenario[0]["objectQuery"], "target": "parallax.compatibility.Nope"}
     ]
     case.when["scenario"][0]["databaseCalls"] += 1
+    case.then["databaseCalls"] += 1
 
     with pytest.raises(CaseFailure, match="does not canonicalize to the step query"):
         run_case(case, RefusingProvider())

@@ -223,7 +223,7 @@
         },
         "then": {
           "required": ["result", "carry", "source"],
-          "propertyNames": { "enum": ["result", "carry", "source"] },
+          "propertyNames": { "enum": ["result", "carry", "source", "databaseCalls"] },
           "not": { "required": ["statements"] }
         }
       }
@@ -521,7 +521,7 @@
       }
     },
     {
-      "description": "Zero calls are possible for evolution, rejection, a scenario with no counted calls, a statementless read or a boundary that never opens on any selected dialect.",
+      "description": "Zero calls are possible for evolution, rejection, a scenario with no counted calls, a statementless read, an edit of a constructed source or a boundary that never opens on any selected dialect.",
       "if": {
         "allOf": [
           {
@@ -537,6 +537,27 @@
                 "then": {
                   "required": ["statements"],
                   "properties": { "statements": { "maxItems": 0 } }
+                }
+              }
+            }
+          },
+          {
+            "not": {
+              "required": ["when"],
+              "properties": {
+                "when": {
+                  "required": ["edit"],
+                  "properties": {
+                    "edit": {
+                      "required": ["source"],
+                      "properties": {
+                        "source": {
+                          "required": ["origin"],
+                          "properties": { "origin": { "const": "constructed" } }
+                        }
+                      }
+                    }
+                  }
                 }
               }
             }

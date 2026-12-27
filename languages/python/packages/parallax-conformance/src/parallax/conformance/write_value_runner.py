@@ -20,7 +20,6 @@ __all__ = [
     "UNMANAGED_ID",
     "OutsideReads",
     "WriteValueStep",
-    "declared_database_calls",
     "forms",
     "grade_step",
     "graded_outcomes",
@@ -149,28 +148,6 @@ def read_outside_the_attempt(
         elif step.source_read is not None:
             raise ValueError(f"unrecognized source read {step.source_read!r}")
     return arranged
-
-
-def declared_database_calls(case: case_format.Case, dialect_name: str) -> int:
-    """The statements the case declares it costs, from its own oracle.
-
-    A scenario's `then.databaseCalls` is the SUM of its steps' own counts
-    (`m-case-format`), so the two are read together and a case whose total
-    disagrees with its steps is loud here — the compatibility harness executes no
-    `api-conformance` case, so this is where that consistency is checked at all.
-
-    The count is the statements the steps' own verbs cost. Reads that arrange a
-    value of the stated provenance are the adapter's own affair and are not the
-    case's cost.
-    """
-    total = sum(cast("int", step["databaseCalls"]) for step in _scenario_steps(case))
-    declared = case_format.database_calls(case, dialect_name)
-    if declared != total:
-        raise ValueError(
-            f"{case.case_id}: then.databaseCalls is {declared} but its steps declare {total} "
-            "between them; a scenario's total is the sum of its steps' own counts"
-        )
-    return total
 
 
 def value_of(

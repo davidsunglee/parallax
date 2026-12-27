@@ -1493,6 +1493,31 @@ fn an_edit_is_held_to_both_forms_of_its_value_and_to_its_source() {
 }
 
 #[test]
+fn an_edit_of_a_constructed_source_agrees_only_with_a_run_that_made_no_call() {
+    let constructed = case(&authored("m-edit-002-"));
+    let run = once(
+        EDITED,
+        "marks: [{kind: pin, weight: 2}, {kind: flag, weight: null}]",
+        "marks: []",
+    );
+    let run = once(
+        &run,
+        "marks: [{kind: pin, weight: 2}, {kind: flag}]",
+        "marks: []",
+    );
+    differs_on(
+        "databaseCalls",
+        &constructed,
+        &observing(&constructed, &run),
+    );
+    let run = once(&run, "databaseCalls: 1", "databaseCalls: 0");
+    assert_eq!(
+        found(&constructed, &observing(&constructed, &run)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_carried_role_not_recorded_as_inapplicable_is_owed() {
     let text = authored("m-edit-006-");
     let owing = once(

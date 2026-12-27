@@ -183,13 +183,6 @@ def test_a_step_database_call_mismatch_is_refused(damaged_case) -> None:
         assert_unit_work_scenario(case, RefusingProvider())
 
 
-def test_a_case_level_database_call_mismatch_is_refused(damaged_case) -> None:
-    case = damaged_case("m-unit-work-005-ryow-update.yaml")
-    case.then["databaseCalls"] += 1
-    with pytest.raises(CaseFailure, match="scenario steps total"):
-        assert_unit_work_scenario(case, RefusingProvider())
-
-
 # --- each statement at the step whose call presented it ---------------------
 #
 # m-unit-work-005 is observe find, keyed update, dependent find: the update's

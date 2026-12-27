@@ -93,7 +93,7 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
     # The recorded operations are what makes that provable with no database at
     # all.
     flushed = [op for op in port.calls if isinstance(op, WriteCall)]
-    assert len(flushed) == write_value_runner.declared_database_calls(case, POSTGRES.name)
+    assert len(flushed) == case_format.database_calls(case, POSTGRES.name)
 
 
 def _outside_reads(steps: list[write_value_runner.WriteValueStep]) -> list[Read | Transact]:
@@ -206,27 +206,6 @@ def test_a_case_mixing_a_keyed_write_step_with_another_step_is_loud() -> None:
 
     with pytest.raises(ValueError, match="graded neither whole nor in part"):
         write_value_runner.runs(mixed)
-
-
-@pytest.mark.parametrize("then", [{"databaseCalls": 1}, {}], ids=["stated", "omitted"])
-def test_a_case_whose_total_disagrees_with_its_steps_is_loud(then: dict[str, Any]) -> None:
-    # A scenario's `then.databaseCalls` is the sum of its steps' own counts, and
-    # this suite is where that is checked at all: the compatibility harness
-    # executes no api-conformance case.
-    miscounted = case_format.Case(
-        path=Path("m-unit-work-999-miscounted.yaml"),
-        case_id="m-unit-work-999",
-        shape="scenario",
-        tags=("m-unit-work",),
-        model="models/account.yaml",
-        document={
-            "when": {"scenario": [{"action": "amend", "value": "unmanaged", "databaseCalls": 0}]},
-            "then": then,
-        },
-    )
-
-    with pytest.raises(ValueError, match="sum of its steps"):
-        write_value_runner.declared_database_calls(miscounted, POSTGRES.name)
 
 
 def test_an_unrecognized_provenance_token_is_loud() -> None:

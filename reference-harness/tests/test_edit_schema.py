@@ -81,6 +81,45 @@ def test_schema_rejects_edit_case_with_golden_sql() -> None:
     assert list(_case_validator().iter_errors(case))
 
 
+def _counted_edit_case(source: dict[str, Any], calls: object) -> dict[str, Any]:
+    case = _valid_edit_case()
+    case["when"]["edit"]["source"] = source
+    case["then"]["databaseCalls"] = calls
+    return case
+
+
+_CONSTRUCTED = {"origin": "constructed", "value": {"id": 1}}
+_READ = {
+    "origin": "read",
+    "objectQuery": {"target": "parallax.compatibility.Note", "predicate": {"true": {}}},
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "calls"), [(_CONSTRUCTED, 0), (_READ, 1), (_READ, 2)], ids=["none", "one", "two"]
+)
+def test_schema_accepts_an_edit_that_states_what_its_source_cost(
+    source: dict[str, Any], calls: int
+) -> None:
+    assert list(_case_validator().iter_errors(_counted_edit_case(source, calls))) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "calls", "at"),
+    [
+        pytest.param(_READ, 0, ["then", "databaseCalls"], id="a-read-that-costs-nothing"),
+        pytest.param(_CONSTRUCTED, -1, ["then", "databaseCalls"], id="negative"),
+        pytest.param(_CONSTRUCTED, {"postgres": 0}, ["shape"], id="constructed-by-dialect"),
+        pytest.param(_READ, {"postgres": 1}, ["shape"], id="read-by-dialect"),
+    ],
+)
+def test_schema_refuses_a_count_no_edit_can_state(
+    source: dict[str, Any], calls: object, at: list[str]
+) -> None:
+    (error,) = _case_validator().iter_errors(_counted_edit_case(source, calls))
+    assert list(error.absolute_path) == at
+
+
 def _edit_case(model: str, source: dict[str, Any], assigned: dict[str, Any]) -> dict[str, Any]:
     case = _valid_edit_case()
     case["model"] = f"models/{model}.yaml"

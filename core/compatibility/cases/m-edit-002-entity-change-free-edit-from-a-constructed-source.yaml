@@ -25,3 +25,4 @@ then:
     auxiliary: { identity: shared, binding: independent, hooks: none }
     derivedCache: { value: ALPHA, evaluations: 1 }
   source: { unchanged: true }
+  databaseCalls: 0

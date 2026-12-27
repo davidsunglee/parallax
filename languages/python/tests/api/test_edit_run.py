@@ -9,23 +9,47 @@ from typing import Any, cast
 import pytest
 
 from parallax.conformance import case_format, edit_runner, engine
+from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.edit_models import LEDGER, NOTE_MODEL, Note, NoteMark
 from parallax.core.internal.base import UsageError
-from parallax.snapshot import connect, pin_of
+from parallax.core.internal.dialect import POSTGRES
+from parallax.snapshot import TxnContext, connect, pin_of
 from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_fixtures
+from tests._support.db_port import Read, ScriptedAdapter, Transact
 from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 
 
-def _run(case: case_format.Case) -> edit_runner.Observation:
-    LEDGER.reset()
-    source = edit_runner.constructed_source(case)
-    before = edit_runner.probe(source)
-    result = source.target.edit(**edit_runner.changes(case))
-    return edit_runner.observe(source, result, before)
+def _run(case: case_format.Case, *reads: Read) -> edit_runner.Observation:
+    """Perform a constructed edit, and each of ``reads`` beside it, within a transaction
+    whose lifecycle records any Database Call."""
+    observed = LifecycleObservation()
+    db = own_root(
+        connect(
+            ScriptedAdapter(Transact(*reads)),
+            NOTE_MODEL,
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
+    ).using_database_login()
+
+    def edited(tx: TxnContext) -> edit_runner.Observation:
+        LEDGER.reset()
+        source = edit_runner.constructed_source(case)
+        before = edit_runner.probe(source)
+        result = source.target.edit(**edit_runner.changes(case))
+        for _read in reads:
+            tx.find(Note.where(Note.id == 1))
+        return edit_runner.observe(source, result, before, observed)
+
+    return db.transact(edited)
+
+
+def _grade(case: case_format.Case, observation: edit_runner.Observation) -> tuple[str, ...]:
+    return edit_runner.grade(case, observation, POSTGRES.name)
 
 
 @pytest.mark.parametrize(
@@ -38,7 +62,7 @@ def _run(case: case_format.Case) -> edit_runner.Observation:
 def test_constructed_edit_case(case: case_format.Case) -> None:
     observation = _run(case)
 
-    assert edit_runner.grade(case, observation) == ()
+    assert _grade(case, observation) == ()
 
 
 def _with_source(case: case_format.Case, **updates: object) -> case_format.Case:
@@ -70,8 +94,14 @@ def _pin_refusal(value: object) -> UsageError:
 )
 def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
+    observed = LifecycleObservation()
     db = own_root(
-        connect(profile_run.port, NOTE_MODEL, binding=TEST_BINDING)
+        connect(
+            profile_run.port,
+            NOTE_MODEL,
+            lifecycle_provider=observed.provider,
+            binding=TEST_BINDING,
+        )
     ).using_database_login()
     authored = _read_query(case)
     query = Note.where(Note.id == authored["predicate"]["eq"]["value"])
@@ -86,9 +116,9 @@ def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     before = edit_runner.probe(source)
 
     result = target.edit(**edit_runner.changes(case))
-    observation = edit_runner.observe(source, result, before)
+    observation = edit_runner.observe(source, result, before, observed)
 
-    assert edit_runner.grade(case, observation) == ()
+    assert edit_runner.grade(case, observation, profile_run.port.dialect.name) == ()
     expected_pin_code = (
         "snapshot-pin-unavailable" if isinstance(target, Note) else "snapshot-node-required"
     )
@@ -149,6 +179,12 @@ def test_follow_path_rejects_non_editable_targets(path: object, message: str) ->
         edit_runner.constructed_source(case)
 
 
+def test_grading_rejects_a_constructed_edit_that_reached_the_database() -> None:
+    case = corpus_case("m-edit-001")
+
+    assert _grade(case, _run(case, Read(rows=[]))) == ("databaseCalls: expected 0, observed 1",)
+
+
 def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
     case = corpus_case("m-edit-002")
     observed = _run(case)
@@ -157,9 +193,7 @@ def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
         derived_cache=replace(observed.derived_cache, evaluations=0),
     )
 
-    assert edit_runner.grade(case, stale) == (
-        "carry.derivedCache.evaluations: expected 1, observed 0",
-    )
+    assert _grade(case, stale) == ("carry.derivedCache.evaluations: expected 1, observed 0",)
 
 
 def test_grading_rejects_a_setter_altered_memo_after_a_changed_edit() -> None:
@@ -170,7 +204,7 @@ def test_grading_rejects_a_setter_altered_memo_after_a_changed_edit() -> None:
         auxiliary=replace(observed.auxiliary, identity="distinct", hooks="invoked"),
     )
 
-    assert edit_runner.grade(case, intercepted) == (
+    assert _grade(case, intercepted) == (
         "carry.auxiliary.identity: expected 'shared', observed 'distinct'",
         "carry.auxiliary.hooks: expected 'none', observed 'invoked'",
     )
@@ -183,11 +217,9 @@ def test_grading_rejects_mutation_of_the_containing_entity_source() -> None:
     result = source.target.edit(**edit_runner.changes(case))
     cast("dict[str, object]", source.root.__dict__)["body"] = "damaged"
 
-    observation = edit_runner.observe(source, result, before)
+    observation = edit_runner.observe(source, result, before, LifecycleObservation())
 
-    assert edit_runner.grade(case, observation) == (
-        "source.unchanged: expected True, observed False",
-    )
+    assert _grade(case, observation) == ("source.unchanged: expected True, observed False",)
 
 
 def test_observe_compares_result_identity_with_the_edit_target() -> None:
@@ -195,7 +227,7 @@ def test_observe_compares_result_identity_with_the_edit_target() -> None:
     source = edit_runner.constructed_source(case)
     before = edit_runner.probe(source)
 
-    observation = edit_runner.observe(source, source.target, before)
+    observation = edit_runner.observe(source, source.target, before, LifecycleObservation())
 
     assert observation.distinct is False
 
@@ -210,13 +242,15 @@ def test_grading_reports_every_remaining_observation_mismatch() -> None:
         derived_cache=replace(observed.derived_cache, value="stale"),
         source_unchanged=False,
         distinct=False,
+        database_calls=1,
     )
 
-    assert edit_runner.grade(case, mismatched) == (
+    assert _grade(case, mismatched) == (
         "result.members: expected {'id': 1, 'title': 'alpha', 'body': None, "
         "'tag': {'label': 'a', 'weight': 3}, 'marks': []}, observed {}",
         "carry.auxiliary.binding: expected 'independent', observed 'shared'",
         "carry.derivedCache.value: expected 'ALPHA', observed 'stale'",
         "source.unchanged: expected True, observed False",
         "result: edit returned the source object",
+        "databaseCalls: expected 0, observed 1",
     )

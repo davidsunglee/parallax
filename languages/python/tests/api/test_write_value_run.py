@@ -76,8 +76,7 @@ def test_write_value_case_runs_through_the_shipped_verbs(
         step.source_read is None and step.provenance == "thisSource" for step in steps
     )
     assert observed.database_calls - mark == (
-        write_value_runner.declared_database_calls(case, profile_run.port.dialect.name)
-        + arranging_reads
+        case_format.database_calls(case, profile_run.port.dialect.name) + arranging_reads
     )
     # The durable end state beside it: a statement that ran would have left an
     # effect on one of the only two rows a keyed write here can address. The

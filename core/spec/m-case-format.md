@@ -244,15 +244,16 @@ none. The count MUST agree with `then.executionLifecycle` wherever stated.
 Count every attempt of a retry, including its resolving reads. For a
 golden-graded scenario sum the steps. For a write sequence count DML,
 reservations and resolving reads. For an `error` or `concurrencySuccess` case
-count every statement it authors, the one that raises included. The sections below
+count every statement it authors, the one that raises included. For an `edit` case
+count what obtaining its source cost (*Edit cases*). The sections below
 define those costs and the read page and deep-fetch counts. State-graded scenarios
 do not grade counts.
 
 Where graded, the count defaults to `1` except for `rejected` and `evolution`,
 which always cost `0`. A case graded on any other number MUST state it. A read
 with empty `then.statements` declares `0`. A golden-graded scenario can total
-`0` when every step costs nothing. A boundary can cost `0`, and only a boundary
-case can key its count by dialect (*Boundary cases*).
+`0` when every step costs nothing. An edit or a boundary can cost `0`, and only a
+boundary case can key its count by dialect (*Boundary cases*).
 
 #### How a case spells an Entity
 
@@ -581,7 +582,9 @@ Graph reads and other shapes specialize them below.
 5. **Database Call count consistency** — for a `read`, `error` or
    `concurrencySuccess` case `then.databaseCalls`, stated or defaulted, equals the
    number of golden statements the case authors for the dialect, in
-   `then.statements` or across the steps of `when.concurrency`. For a relationship
+   `then.statements` or across the steps of `when.concurrency`. For a golden-graded
+   scenario it equals the sum of its steps' `databaseCalls`, and for an edit of a
+   constructed source `0`. These hold on both lanes (*Case lanes*). For a relationship
    or deep-fetch case execute every statement and compare the assembled graph
    against `then.graph`.
    Apply these rules per page for streams, grading the page partition
@@ -1573,6 +1576,10 @@ single result supplies the Entity. Omitting `source.path` edits that Entity;
 supplying it names one Value Object occurrence under the Entity by canonical path.
 `when.edit.set` is the complete assignment map passed to the edit operation and is
 omitted, rather than authored empty, for a change-free edit.
+
+An edit presents no statement of its own, so `then.databaseCalls` is what obtaining
+its source cost: `0` for a constructed source, and what the read costs for a read
+source.
 
 The three required result oracles divide the observation by ownership:
 

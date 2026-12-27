@@ -35,6 +35,14 @@ def _case(case_id: str) -> Case:
     return copy.deepcopy(load_case(_COMPATIBILITY, path))
 
 
+def _cases_never_performed(shape: str) -> list[Case]:
+    return [
+        case
+        for case in discover_cases(_COMPATIBILITY)
+        if case.lane == "api-conformance" and case.shape == shape
+    ]
+
+
 @pytest.mark.parametrize(("case_id", "dialects", "calls"), _COUNTED)
 def test_a_count_of_the_authored_statements_reaches_the_database(
     case_id: str, dialects: tuple[str, ...], calls: int
@@ -99,11 +107,7 @@ def test_a_count_that_holds_on_one_dialect_alone_is_refused_on_that_one_too() ->
 
 
 def test_a_read_the_harness_never_performs_is_held_to_its_count() -> None:
-    reads = [
-        case
-        for case in discover_cases(_COMPATIBILITY)
-        if case.lane == "api-conformance" and case.shape == "read"
-    ]
+    reads = _cases_never_performed("read")
     assert reads
     for read in reads:
         assert run_case(read, None) is Grading.STRUCTURAL
@@ -111,6 +115,71 @@ def test_a_read_the_harness_never_performs_is_held_to_its_count() -> None:
         case.then["databaseCalls"] = 7
         with pytest.raises(CaseFailure, match=r"but databaseCalls is 7\."):
             run_case(case, None)
+
+
+def test_an_edit_of_a_constructed_source_states_that_it_costs_nothing() -> None:
+    edits = [
+        case
+        for case in _cases_never_performed("edit")
+        if case.edit_source["origin"] == "constructed"
+    ]
+    assert edits
+    for edit in edits:
+        assert run_case(edit, None) is Grading.STRUCTURAL
+        for wrong in (None, 1, 2):
+            case = copy.deepcopy(edit)
+            del case.then["databaseCalls"]
+            if wrong is not None:
+                case.then["databaseCalls"] = wrong
+            stated = _refusal(("any dialect",), 0, wrong or 1)
+            with pytest.raises(CaseFailure, match=stated):
+                run_case(case, None)
+
+
+def test_what_the_read_of_an_edited_source_costs_is_left_to_a_run() -> None:
+    case = _case("m-edit-005")
+    assert "databaseCalls" not in case.then
+    for calls in (1, 2):
+        case.then["databaseCalls"] = calls
+        assert run_case(case, None) is Grading.STRUCTURAL
+
+
+def _steps_refusal(steps: int, stated: int) -> str:
+    return rf"authors {steps} Database Call\(s\) across its steps but databaseCalls is {stated}\."
+
+
+def test_a_scenario_the_harness_never_performs_is_held_to_the_sum_of_its_steps() -> None:
+    scenarios = _cases_never_performed("scenario")
+    assert {scenario.database_calls for scenario in scenarios} == {0, 1, 2}
+    for scenario in scenarios:
+        calls = scenario.database_calls
+        assert run_case(scenario, None) is Grading.STRUCTURAL
+        case = copy.deepcopy(scenario)
+        case.then["databaseCalls"] = calls + 1
+        with pytest.raises(CaseFailure, match=_steps_refusal(calls, calls + 1)):
+            run_case(case, None)
+        case.scenario[-1]["databaseCalls"] += 1
+        assert run_case(case, None) is Grading.STRUCTURAL
+
+
+def test_a_scenario_is_held_to_the_sum_of_its_steps_before_a_dialect_is_chosen() -> None:
+    case = _case("m-unit-work-005")
+    calls = case.database_calls
+    del case.then["databaseCalls"]
+    for dialect in _BOTH:
+        with pytest.raises(CaseFailure, match=_steps_refusal(calls, 1)):
+            run_case(case, RefusingProvider(dialect))
+
+
+def test_a_state_graded_scenario_grades_no_count() -> None:
+    case = next(
+        copy.deepcopy(case)
+        for case in discover_cases(_COMPATIBILITY)
+        if case.is_scenario and case.state_graded
+    )
+    case.then["databaseCalls"] = 7
+    with pytest.raises(DatabaseRefused):
+        run_case(case, RefusingProvider("postgres"))
 
 
 def test_an_omitted_count_the_default_gets_wrong_is_refused_of_a_read_never_performed() -> None:
@@ -121,7 +190,7 @@ def test_an_omitted_count_the_default_gets_wrong_is_refused_of_a_read_never_perf
 
 
 def test_an_omitted_count_is_one_for_a_shape_that_reaches_a_database() -> None:
-    omitted = {"read": 1, "error": 1, "boundary": 1, "rejected": 0, "evolution": 0}
+    omitted = {"read": 1, "error": 1, "boundary": 1, "edit": 1, "rejected": 0, "evolution": 0}
     for shape, calls in omitted.items():
         assert declared_database_calls({"shape": shape, "then": {}}) == calls
         assert declared_database_calls({"shape": shape}) == calls

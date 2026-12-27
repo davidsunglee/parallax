@@ -1616,10 +1616,8 @@ def _write_value_scenario_mixing_another_step() -> dict[str, Any]:
 def _read_case_with_zero_database_calls() -> dict[str, Any]:
     """A read case declaring `then.databaseCalls: 0`.
 
-    Zero is legal only for the two shapes that can cost nothing — a scenario
-    whose steps all cost none, and a pre-SQL `rejected` refusal; a read executes
-    the golden SQL it asserts, so an all-zero total is impossible and is refused
-    here rather than in a later harness check."""
+    A read executes the golden SQL it asserts, so an all-zero total is impossible
+    and is refused here rather than in a later harness check."""
     doc = _read_case()
     doc["then"]["databaseCalls"] = 0
     return doc
