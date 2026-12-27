@@ -12,6 +12,7 @@ then:
     - sql:
         postgres: insert into px.position(pos_id, acct_num, val, from_z, thru_z, in_z, out_z) values (?, ?, ?, ?, ?, ?, ?)
       binds: [2, B, "20.00", "2024-01-01T00:00:00.000000Z", infinity, "2024-05-01T00:00:00.000000Z", infinity]
+  databaseCalls: 2
   errorClass: constraintViolation
   nativeCode:
     postgres: "23P01"

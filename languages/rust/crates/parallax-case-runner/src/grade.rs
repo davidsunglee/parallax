@@ -139,6 +139,17 @@ impl<'o> Grading<'o> {
         });
     }
 
+    /// Holds the Database Calls made to those `case` costs.
+    fn calls(&mut self, case: &Case) {
+        match case.database_calls() {
+            Ok(calls) => self.counts("databaseCalls", Some(calls)),
+            Err(message) => {
+                self.graded.insert("databaseCalls");
+                self.found.push(message);
+            }
+        }
+    }
+
     /// The model `case` holds, whose absence is a disagreement.
     fn model<'c>(&mut self, case: &'c Case) -> Option<&'c DomainModel> {
         let model = case.held_model();
@@ -196,12 +207,7 @@ impl<'o> Grading<'o> {
             // fates*).
             self.compare("databaseCalls", |observed| index(observed).is_some());
         } else {
-            let calls = match (then.get("databaseCalls"), case.shape.as_str()) {
-                (Some(stated), _) => stated_index(Some(stated)),
-                (None, "error") => Some(sequence(then.get("statements")).len()),
-                (None, _) => Some(1),
-            };
-            self.counts("databaseCalls", calls);
+            self.calls(case);
         }
         if case.shape == "conflict" {
             let last = sequence(case.when().get("attempts")).last();

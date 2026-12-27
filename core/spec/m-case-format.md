@@ -243,13 +243,16 @@ failed, not-executed and unconfirmed calls. Begin, commit and rollback count
 none. The count MUST agree with `then.executionLifecycle` wherever stated.
 Count every attempt of a retry, including its resolving reads. For a
 golden-graded scenario sum the steps. For a write sequence count DML,
-reservations and resolving reads. The sections below define those costs and
-the read page and deep-fetch counts. State-graded scenarios do not grade counts.
+reservations and resolving reads. For an `error` or `concurrencySuccess` case
+count every statement it authors, the one that raises included. The sections below
+define those costs and the read page and deep-fetch counts. State-graded scenarios
+do not grade counts.
 
 Where graded, the count defaults to `1` except for `rejected` and `evolution`,
-which always cost `0`. A read with empty `then.statements` declares `0`. A golden-graded scenario
-can total `0` when every step costs nothing. A boundary can cost `0`, and only
-a boundary case can key its count by dialect (*Boundary cases*).
+which always cost `0`. A case graded on any other number MUST state it. A read
+with empty `then.statements` declares `0`. A golden-graded scenario can total
+`0` when every step costs nothing. A boundary can cost `0`, and only a boundary
+case can key its count by dialect (*Boundary cases*).
 
 #### How a case spells an Entity
 
@@ -575,9 +578,12 @@ Graph reads and other shapes specialize them below.
    dialect-agnostic check that proves precedence / serialization fidelity and
    authoring defaults (including omitted Transaction Time becoming explicit
    Latest) in the fixture itself.
-5. **Database Call count consistency** — for relationship and deep-fetch
-   cases `then.databaseCalls` equals the ordered list's length. Execute
-   every statement and compare the assembled graph against `then.graph`.
+5. **Database Call count consistency** — for a `read`, `error` or
+   `concurrencySuccess` case `then.databaseCalls`, stated or defaulted, equals the
+   number of golden statements the case authors for the dialect, in
+   `then.statements` or across the steps of `when.concurrency`. For a relationship
+   or deep-fetch case execute every statement and compare the assembled graph
+   against `then.graph`.
    Apply these rules per page for streams, grading the page partition
    separately (*Streamed reads*).
 

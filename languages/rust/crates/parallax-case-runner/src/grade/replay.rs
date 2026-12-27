@@ -5,7 +5,7 @@ use parallax_yaml_json::{JsonValue, Mapping};
 use super::values::{canonical, same_rows, same_table_state};
 use super::{Grading, native_code, statements};
 use crate::case::Case;
-use crate::json::{index, member, on_postgres, record, sequence, stated_index, text};
+use crate::json::{index, member, on_postgres, record, sequence, text};
 
 const NODES: [&str; 2] = ["A", "B"];
 
@@ -38,12 +38,8 @@ fn marked_to_raise(step: &JsonValue) -> bool {
 /// error, on a step it marks `raises` for Postgres, of the category and native
 /// code it states; a success case raised none.
 pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
-    let authored = statements::grade(case, grading);
-    let calls = match case.then().get("databaseCalls") {
-        Some(stated) => stated_index(Some(stated)),
-        None => authored,
-    };
-    grading.counts("databaseCalls", calls);
+    statements::grade(case, grading);
+    grading.calls(case);
     let reported = sequence(grading.observed("rounds"));
     let raised: Vec<(usize, &str, &JsonValue)> = by_node(reported)
         .filter_map(|(index, node, outcome)| {

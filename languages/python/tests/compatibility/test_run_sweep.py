@@ -282,6 +282,10 @@ def test_run_sweep(case: case_format.Case, profile: Profile, profile_run: Any) -
     _grade_read(case, profile, model, envelope["emissions"], envelope["observations"])
 
 
+def _grade_database_calls(case: case_format.Case, dialect_name: str, observed: object) -> None:
+    assert observed == case_format.database_calls(case, dialect_name), case.case_id
+
+
 def _grade_read(
     case: case_format.Case,
     profile: Profile,
@@ -291,7 +295,7 @@ def _grade_read(
 ) -> None:
     then = case_document(case).get("then", {})
     _grade_read_emissions(case, profile, model, emissions)
-    assert observations["databaseCalls"] == then.get("databaseCalls", 1), case.case_id
+    _grade_database_calls(case, profile.dialect.name, observations["databaseCalls"])
     _grade_execution_lifecycle(then, observations)
     _grade_page(then, observations)
 
@@ -484,7 +488,7 @@ def _grade_write_run(
     assert_write_emissions_equal_goldens(case, model, golden_statements, envelope["emissions"])
     assert_driver_write_zero_signs(model, port.dialect, golden_statements, port.writes)
     assert_driver_write_document_nulls(model, port.dialect, golden_statements, port.writes)
-    assert envelope["observations"]["databaseCalls"] == case_document(case)["then"]["databaseCalls"]
+    _grade_database_calls(case, port.dialect.name, envelope["observations"]["databaseCalls"])
     _grade_execution_lifecycle(case_document(case)["then"], envelope["observations"])
 
     if case.shape == "scenario":
@@ -971,7 +975,7 @@ def test_interleaved_uow_group_run_sweep(case: case_format.Case, profile_run: An
     )
 
     then = case_document(case)["then"]
-    assert run.database_calls == then["databaseCalls"], case.case_id
+    _grade_database_calls(case, profile_run.port.dialect.name, run.database_calls)
     observations: dict[str, Any] = {
         "stepDatabaseCalls": run.step_database_calls,
         "stepRows": run.step_rows,
@@ -1019,7 +1023,7 @@ def test_error_run_sweep(case: case_format.Case, profile: Profile, profile_run: 
     then = doc["then"]
     assert envelope["observations"]["errorClass"] == then["errorClass"]
     assert envelope["observations"]["nativeCode"] == then["nativeCode"][profile.dialect.name]
-    assert envelope["observations"]["databaseCalls"] == len(then["statements"])
+    _grade_database_calls(case, profile.dialect.name, envelope["observations"]["databaseCalls"])
     golden_trigger = [
         (
             entry["sql"][profile.dialect.name] if isinstance(entry["sql"], dict) else entry["sql"],
@@ -1055,9 +1059,9 @@ def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_ru
 
     Grades each attempt's own statements flattened in order, each at its
     attempt's `write` (proving each replay through its own distinct gate
-    bind), and the FINAL affected-row count. A case
-    authoring `then.databaseCalls` grades the calls that reached the database
-    across every attempt — its resolving reads among them — and a case authoring
+    bind), and the FINAL affected-row count. `then.databaseCalls` grades the
+    calls that reached the database across every attempt — its resolving reads
+    among them — and a case authoring
     `then.executionLifecycle` grades the delivered stream those calls came from,
     where each resolving read is a Database Call naming no golden statement. A
     case authoring `then.tableState` grades the committed table contents.
@@ -1092,12 +1096,10 @@ def test_conflict_run_sweep(case: case_format.Case, profile: Profile, profile_ru
         assert_wire_binds(model, golden_sql, golden_binds, emission["binds"])
     assert observations["affectedRows"] == final_affected_rows, case.case_id
 
-    # `then.databaseCalls` where the case authors it: the calls that actually
-    # reached the database, summed across every attempt and counting each
-    # attempt's own resolving read, which is a different number from the emission
-    # count whenever a call ran no authored golden.
-    if "databaseCalls" in then:
-        assert observations["databaseCalls"] == then["databaseCalls"], case.case_id
+    # The calls that actually reached the database, summed across every attempt
+    # and counting each attempt's own resolving read, which is a different number
+    # from the emission count whenever a call ran no authored golden.
+    _grade_database_calls(case, profile.dialect.name, observations["databaseCalls"])
 
     _grade_execution_lifecycle(then, observations)
 
@@ -1147,7 +1149,8 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
     `concurrencySuccess`-shape case asserts NO node ever raised, grades each
     `kind: "read"` step's observed rows against its own `expectRows`
     (order-insensitive, `compare_rows`), and each `kind: "write"` step's
-    per-statement counts against any `affectedRows` it states. Every blocking
+    per-statement counts against any `affectedRows` it states. Both present the
+    Database Calls the case states. Every blocking
     step must have been seen waiting on a lock, and a stated `tableState` is
     read back once both sessions closed.
     """
@@ -1176,6 +1179,7 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
         for node, step in round_spec.items():
             if step.blocks:
                 assert round_outcomes[node].waited, (case.case_id, node, "never waited")
+    _grade_presented(case, profile, run)
     if case.shape == "error":
         _grade_error_rounds(case, rounds, profile, run)
     else:
@@ -1189,6 +1193,13 @@ def test_concurrency_rounds(case: case_format.Case, profile: Profile, profile_ru
             ResolvedBinding(engine.load_case_metamodel(case), engine.case_binding(case)),
         )
         _compare_table_state(case, observed_state, expected_state)
+
+
+def _grade_presented(
+    case: case_format.Case, profile: Profile, run: concurrency_runner.RoundsRun
+) -> None:
+    presented = sum(outcome.presented for nodes in run.rounds for outcome in nodes.values())
+    _grade_database_calls(case, profile.dialect.name, presented)
 
 
 def _grade_error_rounds(
@@ -1648,6 +1659,34 @@ def _graded(case_id: str, profile: Profile, errors: dict[tuple[int, str], Databa
     case = _concurrency_case(case_id)
     rounds = concurrency_runner.parse_rounds(case, profile.dialect.name)
     _grade_error_rounds(case, rounds, profile, _rounds_raising(rounds, errors))
+
+
+@pytest.mark.parametrize("case_id", ["m-concurrency-034", "m-db-error-009", "m-temporal-write-066"])
+def test_grade_presented_accepts_no_other_number_than_the_case_states(
+    case_id: str, profile: Profile
+) -> None:
+    case = _concurrency_case(case_id)
+    rounds = concurrency_runner.parse_rounds(case, profile.dialect.name)
+    outcomes = [
+        {
+            node: concurrency_runner.NodeOutcome(presented=len(step.statements))
+            for node, step in round_spec.items()
+        }
+        for round_spec in rounds
+    ]
+    _grade_presented(case, profile, concurrency_runner.RoundsRun(tuple(outcomes)))
+    for presented in (0, 2):
+        outcomes[0]["A"] = concurrency_runner.NodeOutcome(presented=presented)
+        with pytest.raises(AssertionError, match=case_id):
+            _grade_presented(case, profile, concurrency_runner.RoundsRun(tuple(outcomes)))
+
+
+def test_grade_database_calls_holds_an_error_case_to_the_count_it_states() -> None:
+    (case,) = (c for c in _ERROR_CASES if c.case_id == "m-db-error-008")
+    _grade_database_calls(case, "postgres", 3)
+    for observed in (1, 2, 4):
+        with pytest.raises(AssertionError, match=case.case_id):
+            _grade_database_calls(case, "postgres", observed)
 
 
 def test_grade_error_rounds_accepts_the_one_classified_error_the_case_states(

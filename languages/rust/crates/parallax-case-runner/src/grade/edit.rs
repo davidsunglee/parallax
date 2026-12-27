@@ -21,7 +21,7 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     grading.equal("result.wire", members.map(projected).as_ref());
     grading.equal("result.distinct", Some(&JsonValue::Bool(true)));
     grading.equal("source.unchanged", oracle("source", "unchanged"));
-    grading.counts("databaseCalls", Some(1));
+    grading.calls(case);
     if let Some(JsonValue::Mapping(carry)) = then.get("carry") {
         let owed = carry
             .iter()

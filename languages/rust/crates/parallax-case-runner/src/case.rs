@@ -12,7 +12,7 @@ use parallax_descriptor::check_drift;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::corpus::{self, Unassembled};
-use crate::json::{member, sequence};
+use crate::json::{member, on_postgres, sequence, stated_index};
 
 /// The corpus directory, relative to the repository root, beneath which every
 /// case sits: the only paths an adapter's envelope can echo
@@ -189,6 +189,20 @@ impl Case {
 
     pub(crate) fn then(&self) -> &Mapping {
         self.section("then")
+    }
+
+    /// The Database Calls the case, of a shape that reaches a database, costs on
+    /// Postgres: one where it states no count.
+    ///
+    /// # Errors
+    ///
+    /// The case states a count that is none on Postgres, which is no omission.
+    pub(crate) fn database_calls(&self) -> Result<usize, String> {
+        let Some(stated) = self.then().get("databaseCalls") else {
+            return Ok(1);
+        };
+        stated_index(on_postgres(stated))
+            .ok_or_else(|| format!("databaseCalls states no count on postgres: {stated:?}"))
     }
 
     /// The model path the case names, relative to the compatibility

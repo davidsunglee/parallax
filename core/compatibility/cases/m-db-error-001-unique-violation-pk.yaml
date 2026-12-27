@@ -16,6 +16,7 @@ then:
         postgres: insert into px.widget(id, label) values (?, ?)
         mariadb: insert into px.widget(id, label) values (?, ?)
       binds: [1, "dup"]
+  databaseCalls: 2
   errorClass: uniqueViolation
   nativeCode:
     postgres: "23505"

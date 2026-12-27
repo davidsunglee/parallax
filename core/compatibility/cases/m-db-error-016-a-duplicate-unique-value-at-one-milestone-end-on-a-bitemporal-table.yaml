@@ -16,6 +16,7 @@ then:
         postgres: insert into px.assignment(id, code, label, rate, from_z, thru_z, in_z, out_z) values (?, ?, ?, ?, ?, ?, ?, ?)
         mariadb: insert into px.assignment(id, code, label, rate, from_z, thru_z, in_z, out_z) values (?, ?, ?, ?, ?, ?, ?, ?)
       binds: [2, Y, b, 200, "2024-03-01T00:00:00.000000Z", infinity, "2024-03-01T00:00:00.000000Z", infinity]
+  databaseCalls: 2
   errorClass: uniqueViolation
   nativeCode:
     postgres: "23505"

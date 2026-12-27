@@ -25,6 +25,7 @@ when:
                 mariadb: "update px.gauge set v = ? where id = ?"
               binds: [20, 2]
 then:
+  databaseCalls: 2
   errorClass: lockWaitTimeout
   nativeCode:
     postgres: "55P03"

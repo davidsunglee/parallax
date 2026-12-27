@@ -171,7 +171,7 @@ def _assert_error_shape(case: Case) -> None:
         raise CaseFailure(f"{case.path.name}: error case missing errorClass")
     if not case.expected_native_code:
         raise CaseFailure(f"{case.path.name}: error case missing then.nativeCode")
-    if not (_error_has_golden(case, "postgres") or _error_has_golden(case, "mariadb")):
+    if not (_has_golden(case, "postgres") or _has_golden(case, "mariadb")):
         raise CaseFailure(
             f"{case.path.name}: error case declares no trigger — needs then.statements "
             f"(single-connection) or a non-empty concurrency choreography"
@@ -183,7 +183,7 @@ def _assert_error_shape(case: Case) -> None:
 
 
 def _assert_concurrency_success_shape(case: Case) -> None:
-    if not (_concurrency_has_golden(case, "postgres") or _concurrency_has_golden(case, "mariadb")):
+    if not (_has_golden(case, "postgres") or _has_golden(case, "mariadb")):
         raise CaseFailure(
             f"{case.path.name}: concurrency-success case has an empty concurrency "
             f"choreography (no round declares a golden statement)"
@@ -267,12 +267,11 @@ _SHAPE_ASSERTIONS: dict[str, Callable[[Case], None]] = {
 
 
 def _assert_normalization(case: Case, dialect: str) -> None:
-    for index, statement in enumerate(case.golden_statements(dialect)):
+    for index, statement in enumerate(_golden_statements(case, dialect)):
         canonical = normalize(statement, dialect)
         if canonical != statement:
-            where = f"then.statements[{index}].sql.{dialect}"
             raise CaseFailure(
-                f"{case.path.name}: {where} is not canonical.\n"
+                f"{case.path.name}: golden statement[{index}] ({dialect}) is not canonical.\n"
                 f"  stored:     {statement!r}\n"
                 f"  normalized: {canonical!r}"
             )
@@ -373,12 +372,30 @@ def _assert_equivalent_encodings(case: Case) -> None:
             )
 
 
+def _golden_statements(case: Case, dialect: str) -> list[str]:
+    """Every golden statement *case* authors for *dialect* in ``then.statements`` or
+    in the steps of ``when.concurrency``, those in round and node order."""
+    if case.concurrency is None:
+        return case.golden_statements(dialect) if dialect in case.golden_dialects else []
+    return [
+        sql
+        for rnd in case.concurrency.get("rounds", [])
+        for node in _CONCURRENCY_NODES
+        if isinstance(step := rnd.get(node), dict)
+        for sql in entry_statements(step.get("statements"), dialect)
+    ]
+
+
+def _has_golden(case: Case, dialect: str) -> bool:
+    return bool(_golden_statements(case, dialect))
+
+
 def _assert_database_call_count(case: Case, dialect: str) -> None:
-    statements = case.golden_statements(dialect)
+    statements = _golden_statements(case, dialect)
     if len(statements) != case.database_calls:
         raise CaseFailure(
-            f"{case.path.name}: then.statements ({dialect}) has {len(statements)} "
-            f"statement(s) but databaseCalls is {case.database_calls}. The statement "
+            f"{case.path.name}: the case authors {len(statements)} golden statement(s) "
+            f"for {dialect} but databaseCalls is {case.database_calls}. The statement "
             f"count MUST equal the declared Database Call count."
         )
 
@@ -918,27 +935,6 @@ def _assert_conflict_retry(case: Case, db: DatabaseProvider) -> None:
 # --- error-code classification cases (m-db-error dialect seam) ----------------------
 
 
-def _error_statements(case: Case, dialect: str) -> list[str]:
-    """Every golden statement an error case lists for *dialect* (for lint/layer 3).
-
-    Single-connection: the ordered top-level ``then.statements``. Two-connection:
-    each node's per-round step ``statements``, in round/node order.
-    """
-    if case.concurrency is None:
-        return case.golden_statements(dialect) if dialect in case.golden_dialects else []
-    statements: list[str] = []
-    for rnd in case.concurrency["rounds"]:
-        for node in ("A", "B"):
-            step = rnd.get(node)
-            if isinstance(step, dict):
-                statements.extend(entry_statements(step.get("statements"), dialect))
-    return statements
-
-
-def _error_has_golden(case: Case, dialect: str) -> bool:
-    return bool(_error_statements(case, dialect))
-
-
 def _assert_commit_is_a_nodes_last_step(case: Case) -> None:
     """Guard: a node's ``kind: commit`` step is the LAST step that node declares.
 
@@ -1027,7 +1023,7 @@ def _assert_raises_marks(case: Case) -> None:
     if case.concurrency is None:
         return
     rounds = case.concurrency.get("rounds", [])
-    declared = {dialect for dialect in ("postgres", "mariadb") if _error_has_golden(case, dialect)}
+    declared = {dialect for dialect in ("postgres", "mariadb") if _has_golden(case, dialect)}
     for index, rnd in enumerate(rounds):
         for node in _CONCURRENCY_NODES:
             step = rnd.get(node)
@@ -1053,17 +1049,6 @@ def _assert_raises_marks(case: Case) -> None:
 def _marked_to_raise(step: object, dialect: str) -> bool:
     raises = step.get("raises") if isinstance(step, Mapping) else None
     return raises is True or (isinstance(raises, Mapping) and raises.get(dialect) is True)
-
-
-def _assert_error_normalization(case: Case, dialect: str) -> None:
-    for statement in _error_statements(case, dialect):
-        canonical = normalize(statement, dialect)
-        if canonical != statement:
-            raise CaseFailure(
-                f"{case.path.name}: error-case statements ({dialect}) is not canonical.\n"
-                f"  stored:     {statement!r}\n"
-                f"  normalized: {canonical!r}"
-            )
 
 
 def _assert_error_classification(case: Case, db: DatabaseProvider) -> None:
@@ -1350,23 +1335,6 @@ def _contention_error(
 # --- concurrency-success cases (m-concurrency behavioral read-lock) ---------------------
 
 
-def _concurrency_statements(case: Case, dialect: str) -> list[str]:
-    """Every golden statement a concurrency case lists for *dialect*, in round/A/B
-    order (shared by the error/concurrency and concurrency-success shapes)."""
-    statements: list[str] = []
-    concurrency = case.concurrency or {}
-    for rnd in concurrency.get("rounds", []):
-        for node in ("A", "B"):
-            step = rnd.get(node)
-            if isinstance(step, dict):
-                statements.extend(entry_statements(step.get("statements"), dialect))
-    return statements
-
-
-def _concurrency_has_golden(case: Case, dialect: str) -> bool:
-    return bool(_concurrency_statements(case, dialect))
-
-
 def _assert_concurrency_success_step_kinds(case: Case) -> None:
     """Guard: every present step of a concurrency-success case MUST declare a valid
     ``kind`` (``"read"``, ``"write"``, or ``"commit"``), and a ``read`` step MUST carry
@@ -1406,17 +1374,6 @@ def _assert_concurrency_success_step_kinds(case: Case) -> None:
                     f"states {len(counts)} counts for {len(step.get('statements', []))} "
                     f"statements; it states one count per statement"
                 )
-
-
-def _assert_concurrency_normalization(case: Case, dialect: str) -> None:
-    for statement in _concurrency_statements(case, dialect):
-        canonical = normalize(statement, dialect)
-        if canonical != statement:
-            raise CaseFailure(
-                f"{case.path.name}: concurrency statements ({dialect}) is not canonical.\n"
-                f"  stored:     {statement!r}\n"
-                f"  normalized: {canonical!r}"
-            )
 
 
 def _assert_concurrency_success(case: Case, db: DatabaseProvider) -> None:
@@ -1821,9 +1778,10 @@ def _run_error(case: Case, db: DatabaseProvider, dialect: str) -> Grading:
     _assert_schema(case)
     _assert_serde(case)  # descriptor serde only (error cases carry no query)
     _assert_equivalent_encodings(case)
-    if not _error_has_golden(case, dialect):
+    if not _has_golden(case, dialect):
         return Grading.INAPPLICABLE
-    _assert_error_normalization(case, dialect)  # layer 3
+    _assert_normalization(case, dialect)  # layer 3
+    _assert_database_call_count(case, dialect)  # layer 5 (count)
     _assert_error_classification(case, db)
     return Grading.EXECUTED
 
@@ -1836,9 +1794,10 @@ def _run_concurrency_success(case: Case, db: DatabaseProvider, dialect: str) -> 
     _assert_schema(case)
     _assert_serde(case)  # descriptor serde only (no query)
     _assert_equivalent_encodings(case)
-    if not _concurrency_has_golden(case, dialect):
+    if not _has_golden(case, dialect):
         return Grading.INAPPLICABLE
-    _assert_concurrency_normalization(case, dialect)  # layer 3
+    _assert_normalization(case, dialect)  # layer 3
+    _assert_database_call_count(case, dialect)  # layer 5 (count)
     _assert_concurrency_success(case, db)  # layer 2 (two held sessions, no error)
     return Grading.EXECUTED
 

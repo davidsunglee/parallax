@@ -34,3 +34,5 @@ when:
               binds: [2]
           expectRows:
             - { id: 2, owner: Linus, balance: "250.00", version: 1 }
+then:
+  databaseCalls: 2

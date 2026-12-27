@@ -297,7 +297,7 @@ def test_boundary_case_runs_through_the_shipped_surface(
         fault=fault, outcome_kind=outcome, policy=effective.retry
     ), case.case_id
 
-    assert observed.database_calls == boundary_runner.database_calls(case, dialect), case.case_id
+    assert observed.database_calls == case_format.database_calls(case, dialect.name), case.case_id
 
     # The stream itself, where the case authors it. A boundary case carries no
     # golden SQL, so every Database Call names its statement by no index at all

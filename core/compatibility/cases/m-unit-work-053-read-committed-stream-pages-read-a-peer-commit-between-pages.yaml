@@ -51,3 +51,5 @@ when:
             - { id: 4, owner: Noether, balance: "5.00", version: 1, parallax_seek_0: 4 }
       - A:
           kind: commit
+then:
+  databaseCalls: 4

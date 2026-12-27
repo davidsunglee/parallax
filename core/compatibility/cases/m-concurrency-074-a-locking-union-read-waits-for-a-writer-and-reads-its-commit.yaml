@@ -35,3 +35,5 @@ when:
           kind: commit
       - B:
           kind: commit
+then:
+  databaseCalls: 2

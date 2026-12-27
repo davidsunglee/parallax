@@ -39,14 +39,13 @@ pub fn comparable_binds(binds: &[JsonValue], children: bool) -> Vec<JsonValue> {
         .collect()
 }
 
-/// Holds each statement presented to the binds of the one stated in its place,
-/// and answers how many the case states, where they can be read.
-pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
+/// Holds each statement presented to the binds of the one stated in its place.
+pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     let stated = match stated(case) {
         Ok(stated) => stated,
         Err(message) => {
             grading.found.push(format!("statements: {message}"));
-            return None;
+            return;
         }
     };
     let presented = &grading.observations.emissions;
@@ -89,7 +88,6 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) -> Option<usize> {
         }
     }
     grading.found.extend(found);
-    Some(stated.len())
 }
 
 /// Each column `sql`, an insertion of one row, writes with the one of `binds`

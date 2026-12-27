@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from .case import declared_database_calls
+
 __all__ = ["boundary_call_problems"]
 
 _NEVER_OPENED = frozenset({"boundary-failed", "connection-refused"})
@@ -19,9 +21,8 @@ def boundary_call_problems(case: dict[str, Any]) -> Iterator[str]:
     ``then.outcome``, none for another shape."""
     if case.get("shape") != "boundary":
         return
-    then = case["then"]
-    outcome = then["outcome"]
-    calls = then.get("databaseCalls", 1)
+    outcome = case["then"]["outcome"]
+    calls = declared_database_calls(case)
     named = set(outcome) if isinstance(outcome, dict) else set()
     if isinstance(calls, dict) and set(calls) != named:
         yield (
@@ -29,7 +30,7 @@ def boundary_call_problems(case: dict[str, Any]) -> Iterator[str]:
             f"{sorted(named)}; a count keyed by dialect names exactly those the outcome does"
         )
         return
-    endings = outcome if isinstance(outcome, dict) else {None: outcome}
+    endings: dict[Any, str] = outcome if isinstance(outcome, dict) else {None: outcome}
     for dialect, ending in endings.items():
         count = calls[dialect] if isinstance(calls, dict) else calls
         if (count == 0) != (ending in _NEVER_OPENED):

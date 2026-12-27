@@ -559,6 +559,9 @@ fn a_database_error_agrees_only_with_its_category_and_postgres_code() {
     ] {
         differs_on(key, &error, &raising(changed));
     }
+    for error in miscounted(&authored("m-db-error-001-"), 2) {
+        differs_on("databaseCalls", &error, &raising(raised));
+    }
 }
 
 #[test]
@@ -761,19 +764,42 @@ fn a_replay_raises_exactly_the_error_its_case_states() {
     );
 }
 
+/// `text`, which states the count `calls`, with each count it may not state in
+/// its place: another, none, and one that is no count on Postgres.
+fn miscounted(text: &str, calls: usize) -> impl Iterator<Item = Case> {
+    let stated = format!("\n  databaseCalls: {calls}\n");
+    let others = [calls - 1, calls + 1].map(|other| format!("\n  databaseCalls: {other}\n"));
+    let malformed = ["{mariadb: 1}", "null", "'4'", "4.5"]
+        .map(|malformed| format!("\n  databaseCalls: {malformed}\n"));
+    others
+        .into_iter()
+        .chain(["\n".to_owned()])
+        .chain(malformed)
+        .map(move |other| case(&once(text, &stated, &other)))
+}
+
 #[test]
 fn a_replay_agrees_only_with_the_count_its_case_states() {
     let text = authored("m-db-error-004-");
     let deadlock = "{errorClass: deadlock, nativeCode: 40P01}";
-    for (calls, agrees) in [("2", false), ("4", true), ("4.0", true), ("4.5", false)] {
-        let counted = format!("\n  databaseCalls: {calls}\n  errorClass:");
-        let error = case(&once(&text, "\n  errorClass:", &counted));
+    for calls in ["4", "4.0", "{postgres: 4, mariadb: 1}"] {
+        let stated = format!("\n  databaseCalls: {calls}\n");
+        let error = case(&once(&text, "\n  databaseCalls: 4\n", &stated));
         let found = raising(&error, 1, "B", deadlock);
-        assert_eq!(found.is_empty(), agrees, "{calls}: {found:?}");
-        assert!(
-            found.iter().all(|found| found.starts_with("databaseCalls")),
-            "{found:?}"
-        );
+        assert_eq!(found, Vec::<String>::new(), "{calls}");
+    }
+    for error in miscounted(&text, 4) {
+        let found = raising(&error, 1, "B", deadlock);
+        let [only] = &found[..] else {
+            panic!("{:?}: {found:?}", error.then());
+        };
+        assert!(only.starts_with("databaseCalls"), "{only}");
+    }
+
+    let text = authored("m-concurrency-034-");
+    for success in miscounted(&text, 4) {
+        let clean = replay(&success, replayed(&success, None));
+        differs_on("databaseCalls", &success, &clean);
     }
 }
 
@@ -785,7 +811,7 @@ when:
       - A: {kind: read, statements: [{sql: {postgres: select 1}}], expectRows: [{id: 1}, {id: 2}]}
       - B: {kind: write, blocks: true, statements: [{sql: {postgres: select 2}}], affectedRows: [1]}
       - A: {kind: commit}
-then: {tableState: {px: {account: []}}}";
+then: {databaseCalls: 2, tableState: {px: {account: []}}}";
 
 #[test]
 fn each_replayed_step_agrees_only_with_what_it_states() {

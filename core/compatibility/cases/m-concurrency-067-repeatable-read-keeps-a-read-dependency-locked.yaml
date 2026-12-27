@@ -38,6 +38,7 @@ when:
       - A:
           kind: commit
 then:
+  databaseCalls: 3
   errorClass: lockWaitTimeout
   nativeCode:
     postgres: "55P03"

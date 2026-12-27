@@ -822,6 +822,17 @@ def resolved_retry_policy(case: dict[str, Any]) -> dict[str, Any]:
     return complete_retry_policy(_resolved_option(case, "retry"))
 
 
+def declared_database_calls(case: dict[str, Any]) -> int | dict[str, int]:
+    """The Database Calls *case* states it costs, or its shape's default where it
+    states none: one count for every dialect, or a boundary's count for each.
+
+    A ``rejected`` case is refused before any statement is composed and an
+    ``evolution`` case describes two accepted models, so each costs none.
+    """
+    default = 0 if case.get("shape") in ("rejected", "evolution") else 1
+    return case.get("then", {}).get("databaseCalls", default)
+
+
 @dataclass(frozen=True)
 class Case:
     """A parsed compatibility case bound to its model + fixtures.
@@ -1594,22 +1605,12 @@ class Case:
 
     @property
     def database_calls(self) -> int:
-        """The statements this case costs: what ``then.databaseCalls`` declares, or
-        the shape's own default where it is absent.
-
-        One for a shape that reaches the database, and ZERO for the two that do
-        not: a ``rejected`` case, whose input a validator refuses before any
-        statement is composed, and an ``evolution`` case, whose whole observable
-        is a pure description of two accepted models
-        (``m-conformance-adapter``: both report ``databaseCalls: 0``). The schema
-        pins the declared value to ``0`` there, so the shape-aware default is the
-        same number a declaration would carry — and it is the number those cases
-        actually answer, since none of them declares the field.
+        """The one count :func:`declared_database_calls` answers.
 
         Raises :class:`ValueError` for a count a boundary case keys by dialect,
         which is no one number.
         """
-        declared = self.then.get("databaseCalls", 0 if self.is_rejected or self.is_evolution else 1)
+        declared = declared_database_calls(self.raw)
         if isinstance(declared, dict):
             raise ValueError(f"{self.path.name}: then.databaseCalls is keyed by dialect")
         return declared

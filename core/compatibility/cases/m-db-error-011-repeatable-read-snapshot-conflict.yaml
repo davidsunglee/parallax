@@ -41,6 +41,7 @@ when:
                 mariadb: update px.gauge set v = ? where id = ?
               binds: [21, 1]
 then:
+  databaseCalls: 3
   errorClass: deadlock
   nativeCode:
     postgres: "40001"

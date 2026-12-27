@@ -20,6 +20,7 @@ then:
         postgres: update px.tag set name = ? where id = ?
         mariadb: update px.tag set name = ? where id = ?
       binds: ["one", 2]
+  databaseCalls: 3
   errorClass: uniqueViolation
   nativeCode:
     postgres: "23505"

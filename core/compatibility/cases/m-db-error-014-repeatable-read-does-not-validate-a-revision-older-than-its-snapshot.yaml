@@ -46,6 +46,7 @@ when:
       - A:
           kind: commit
 then:
+  databaseCalls: 3
   tableState:
     px:
       account:

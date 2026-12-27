@@ -15,7 +15,7 @@ from typing import Any, cast
 
 import pytest
 
-from parallax.conformance import engine
+from parallax.conformance import case_format, engine
 from parallax.conformance._actual_wire import ActualWireProjection
 from parallax.conformance._lanes import scenario as scenario_lane
 from parallax.conformance._lifecycle_observation import (
@@ -162,7 +162,7 @@ def _run_write_story(story: WriteStory, profile_run: Any) -> None:
         grade_scenario(story.case_id, db)
     else:
         assert expected_state, story.case_id
-        assert db.observation.database_calls == document["then"]["databaseCalls"], story.case_id
+        _assert_database_calls(story.case_id, db)
     if result is not None:
         # A scenario's `expectRows` is INSTANCE-form, m-case-format —
         # physical-column-keyed, `instance_row`, never canonical camelCase.
@@ -374,17 +374,18 @@ def test_a_three_hop_include_loads_every_level_in_four_calls(
     roots = snapshot.wire().checked().results()
     observed = {"Ticket": [envelope.graph_root(root) for root in roots]}
     compare_graph(observed, then["graph"], CollectionKinds(engine.load_case_metamodel(case)))
-    assert db.database_calls == [then["databaseCalls"]]
+    assert db.database_calls == [case_format.database_calls(case, db.dialect_name)]
 
 
-def _grade_union_level(story_id: str, snapshot: Any, db: Any) -> None:
-    then = case_document(corpus_case(story_id))["then"]
+def _grade_union_level(story_id: str, snapshot: Any, db: TracedDatabase) -> None:
+    case = corpus_case(story_id)
+    then = case_document(case)["then"]
     compare_graph(
         {"RateSheet": [envelope.graph_root(root) for root in snapshot.wire().checked().results()]},
         then["graph"],
-        CollectionKinds(engine.load_case_metamodel(corpus_case(story_id))),
+        CollectionKinds(engine.load_case_metamodel(case)),
     )
-    assert db.database_calls == [then["databaseCalls"]]
+    assert db.database_calls == [case_format.database_calls(case, db.dialect_name)]
 
 
 @exercises("m-read-planning-028")
@@ -790,7 +791,7 @@ def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) ->
     grade_find(case, 0, find)
     assert (amend.verb, getattr(amend.error, "code", None)) == ("amend", mutate["expectError"])
     assert [find.cost, amend.cost] == [pinned_find["databaseCalls"], mutate["databaseCalls"]]
-    assert db.observation.database_calls == document["then"]["databaseCalls"]
+    _assert_database_calls(case.case_id, db)
 
 
 def test_history_of_a_concrete_temporal_node_distinguishes_milestones(profile_run: Any) -> None:
@@ -1409,10 +1410,9 @@ def test_every_graph_story_mirrors_an_active_case_exactly_once() -> None:
         assert story.model == model_ref.removeprefix("models/").removesuffix(".yaml"), story.case_id
 
 
-def _assert_read_story_database_calls(
-    case_id: str, db: TracedDatabase, then: dict[str, Any]
-) -> None:
-    assert db.observation.database_calls == then.get("databaseCalls", 1), case_id
+def _assert_database_calls(case_id: str, db: TracedDatabase) -> None:
+    stated = case_format.database_calls(corpus_case(case_id), db.dialect_name)
+    assert db.observation.database_calls == stated, case_id
 
 
 def _run_read_story(story: ReadStory, profile_run: Any) -> None:
@@ -1450,7 +1450,7 @@ def _run_read_story(story: ReadStory, profile_run: Any) -> None:
         for instance in snapshot.results()
     ]
     compare_rows(observed_rows, expected_rows)
-    _assert_read_story_database_calls(story.case_id, db, then)
+    _assert_database_calls(story.case_id, db)
 
 
 @pytest.mark.parametrize(
@@ -1509,7 +1509,9 @@ def test_a_wire_read_reports_its_execution_lifecycle(case_id: str, profile_run: 
         ],
         then["rows"],
     )
-    assert observation.database_calls == then["databaseCalls"]
+    assert observation.database_calls == case_format.database_calls(
+        case, profile_run.port.dialect.name
+    )
     assert (
         execution_lifecycle_observation(
             observation.roots, [statement.sql for statement in observation.statements]
@@ -1565,7 +1567,7 @@ def test_page_story_runs_through_the_shipped_surface(story: PageStory, profile_r
             for _ in nodes
         ]
     assert page.has_next is then["page"]["hasNext"], story.case_id
-    _assert_read_story_database_calls(story.case_id, db, then)
+    _assert_database_calls(story.case_id, db)
 
 
 def test_every_read_story_mirrors_an_active_case_exactly_once() -> None:

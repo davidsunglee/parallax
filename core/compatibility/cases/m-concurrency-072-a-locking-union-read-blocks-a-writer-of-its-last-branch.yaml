@@ -24,6 +24,7 @@ when:
                 mariadb: update px.vessel_ferry set name = name where id = ?
               binds: [4]
 then:
+  databaseCalls: 2
   errorClass: lockWaitTimeout
   nativeCode:
     postgres: "55P03"

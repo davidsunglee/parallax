@@ -10,7 +10,7 @@ use super::Grading;
 use super::values::{same_rows, same_table_state};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{count, member, object, on_postgres, sequence, stated_index, string, text};
+use crate::json::{count, member, object, sequence, string, text};
 use crate::perform::boundary::{Outcome, Target, sequenced};
 use crate::perform::write_sequence::key;
 use crate::set_up::fault::Fault;
@@ -47,7 +47,7 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
     let (fault, options) = (Fault::of(case)?, Options::of(case)?);
     let outcome = Outcome::of(case, fault, &options)?;
     grading.equal("outcome", Some(&string(outcome.name())));
-    let stated = calls(case)?;
+    let stated = case.database_calls()?;
     grading.counts("databaseCalls", Some(stated));
     let policy = options.resolved().retry_policy();
     let runs = runs(&actions, (fault, policy), outcome, stated)?;
@@ -95,15 +95,6 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
         ));
     }
     Ok(())
-}
-
-/// The Database Calls `case` costs on Postgres, one where it states no count.
-fn calls(case: &Case) -> Result<usize, Unassembled> {
-    let Some(stated) = case.then().get("databaseCalls") else {
-        return Ok(1);
-    };
-    stated_index(on_postgres(stated))
-        .ok_or_else(|| format!("databaseCalls states no count on postgres: {stated:?}"))
 }
 
 fn amendments(actions: &[&str]) -> i64 {

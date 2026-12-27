@@ -59,7 +59,6 @@ __all__ = [
     "allocates_ahead",
     "boundary_steps",
     "boundary_target",
-    "database_calls",
     "expected_attempts",
     "fault_injecting_adapter",
     "fault_kind",
@@ -219,26 +218,6 @@ def outcome(case: case_format.Case, dialect: Dialect) -> str | None:
     if isinstance(declared, str):
         return declared
     return cast("str | None", cast("dict[str, Any]", declared).get(dialect.name))
-
-
-def database_calls(case: case_format.Case, dialect: Dialect) -> int:
-    """The Database Calls ``case`` costs on ``dialect``: one where it states no
-    count.
-
-    Raises :class:`ValueError` where the stated count holds no integer for
-    ``dialect``, which is no omission.
-    """
-    then = cast("dict[str, Any]", case.document.get("then") or {})
-    declared: object = then.get("databaseCalls", 1)
-    if isinstance(declared, dict):
-        declared = cast("dict[str, object]", declared).get(dialect.name)
-    count = case_format.exact_integer(declared)
-    if type(count) is not int:
-        raise ValueError(
-            f"{case.case_id}: then.databaseCalls states no count on {dialect.name}: "
-            f"{then['databaseCalls']!r}"
-        )
-    return count
 
 
 def run_boundary_actions[E: Entity](

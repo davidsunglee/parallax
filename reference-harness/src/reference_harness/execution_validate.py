@@ -76,7 +76,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .case import resolved_retry_policy
+from .case import declared_database_calls, resolved_retry_policy
 
 __all__ = ["validate_execution", "validate_execution_observation"]
 
@@ -221,8 +221,8 @@ def validate_execution(case: dict[str, Any]) -> list[str]:
     if not isinstance(then, dict) or "executionLifecycle" not in then:
         return []
     space = _StatementSpace(_authored_golden_kinds(case), "golden statement", "the case authors")
-    declared = then.get("databaseCalls", 1)
-    counts: dict[str | None, Any] = declared if isinstance(declared, dict) else {None: declared}
+    declared = declared_database_calls(case)
+    counts: dict[str | None, Any] = {**declared} if isinstance(declared, dict) else {None: declared}
     return _check_record(then.get("executionLifecycle"), space, counts, case)
 
 

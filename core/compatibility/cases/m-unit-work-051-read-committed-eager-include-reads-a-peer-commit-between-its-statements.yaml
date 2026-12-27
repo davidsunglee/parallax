@@ -49,3 +49,5 @@ when:
             - { id: 1, name: "Ada Lovelace", sku: A-100, qty: 5, price: "10.50", active: true, ordered_on: 2024-01-05 }
       - A:
           kind: commit
+then:
+  databaseCalls: 4

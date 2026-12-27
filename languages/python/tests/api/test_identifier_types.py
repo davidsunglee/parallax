@@ -7,7 +7,7 @@ from uuid import UUID
 
 import pytest
 
-from parallax.conformance import models
+from parallax.conformance import case_format, models
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import Form
@@ -251,7 +251,9 @@ def test_every_identifier_executes_its_matching_graph(
         assert parent.children[0].id == (
             UUID(child_key) if root_entity.startswith("Uuid") else child_key
         )
-    assert observation.database_calls == document["then"]["databaseCalls"]
+    assert observation.database_calls == case_format.database_calls(
+        case, profile_run.port.dialect.name
+    )
 
 
 def _join_documents(

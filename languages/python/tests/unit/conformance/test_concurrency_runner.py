@@ -275,6 +275,24 @@ def test_run_rounds_captures_a_database_error_on_its_own_node_and_round() -> Non
     assert "A" not in run.rounds[1]
 
 
+def test_run_rounds_counts_each_statement_presented_the_raising_one_included() -> None:
+    err = DatabaseError(category="deadlock", native_code="40P01", message="deadlock")
+    peers = iter([_FakeSession(raises_on="px.b", error=err), _FakeSession()])
+    writes = tuple((f"update px.{table} set x = 1", ()) for table in "abc")
+    rounds = _rounds(
+        {
+            node: ConcurrencyStep(statements=writes, kind="write", expect_rows=None)
+            for node in ("A", "B")
+        },
+        {"A": _commit(), "B": _commit()},
+    )
+    run = concurrency_runner.run_rounds(rounds, lambda: next(peers))
+    assert run.rounds[0]["A"].error is err
+    assert run.rounds[0]["A"].presented == 2
+    assert run.rounds[0]["B"].presented == 3
+    assert run.rounds[1]["B"].presented == 0
+
+
 def test_run_rounds_closes_both_sessions_even_when_one_raises() -> None:
     err = DatabaseError(category="deadlock", native_code="40P01", message="deadlock")
     a = _FakeSession(raises_on="select", error=err)

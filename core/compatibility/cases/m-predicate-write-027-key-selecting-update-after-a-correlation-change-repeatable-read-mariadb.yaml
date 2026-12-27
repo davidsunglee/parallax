@@ -38,6 +38,7 @@ when:
       - B:
           kind: commit
 then:
+  databaseCalls: 2
   tableState:
     px:
       order_item:

@@ -51,6 +51,7 @@ when:
           kind: commit
           raises: {postgres: true, mariadb: false}
 then:
+  databaseCalls: 4
   errorClass: deadlock
   nativeCode:
     postgres: "40001"

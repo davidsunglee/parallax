@@ -24,6 +24,7 @@ from parallax.conformance.scripted_clock import FixedClock
 from parallax.conformance.story_models import ACCOUNT_MODEL, ORDERS_MODEL, Account, Order
 from parallax.core.internal.base import StructuredDocument
 from parallax.core.internal.db_port import DatabaseAdapter, MappingRow
+from parallax.core.internal.dialect import POSTGRES
 from parallax.core.internal.entity import DomainModel, Entity
 from parallax.core.internal.execution import prepare_model
 from parallax.snapshot import ScopedDatabase, TxnContext, connect
@@ -92,7 +93,7 @@ def test_every_write_value_case_is_graded_through_the_shipped_verbs(
     # The recorded operations are what makes that provable with no database at
     # all.
     flushed = [op for op in port.calls if isinstance(op, WriteCall)]
-    assert len(flushed) == write_value_runner.declared_database_calls(case)
+    assert len(flushed) == write_value_runner.declared_database_calls(case, POSTGRES.name)
 
 
 def _outside_reads(steps: list[write_value_runner.WriteValueStep]) -> list[Read | Transact]:
@@ -224,7 +225,7 @@ def test_a_case_whose_total_disagrees_with_its_steps_is_loud() -> None:
     )
 
     with pytest.raises(ValueError, match="sum of its steps"):
-        write_value_runner.declared_database_calls(miscounted)
+        write_value_runner.declared_database_calls(miscounted, POSTGRES.name)
 
 
 def test_an_unrecognized_provenance_token_is_loud() -> None:

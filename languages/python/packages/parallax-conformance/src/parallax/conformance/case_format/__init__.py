@@ -29,6 +29,7 @@ __all__ = [
     "access_mode",
     "access_mode_literal",
     "actor_selection",
+    "database_calls",
     "database_options",
     "default_cases_dir",
     "effective_options",
@@ -535,6 +536,28 @@ def exact_integer(authored: object) -> object:
     ):
         return int(authored)
     return authored
+
+
+def database_calls(case: Case, dialect_name: str) -> int:
+    """The Database Calls ``case``, of a shape that reaches a database, costs on
+    ``dialect_name``: one where it states no count.
+
+    Raises :class:`ValueError` where the stated count holds no integer for
+    ``dialect_name``, which is no omission.
+    """
+    then = cast("Mapping[str, object]", case.document.get("then") or {})
+    stated = then.get("databaseCalls", 1)
+    declared = (
+        cast("Mapping[str, object]", stated).get(dialect_name)
+        if isinstance(stated, Mapping)
+        else stated
+    )
+    count = exact_integer(declared)
+    if type(count) is not int:
+        raise ValueError(
+            f"{case.case_id}: then.databaseCalls states no count on {dialect_name}: {stated!r}"
+        )
+    return count
 
 
 def _closed_mapping(authored: object, keys: tuple[str, ...], where: str) -> Mapping[str, object]:

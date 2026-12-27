@@ -101,8 +101,9 @@ class TracedDatabase(ScopedDatabase):
     observation while the call runs.
     """
 
-    __slots__ = ("_root", "entries", "observation")
+    __slots__ = ("_root", "dialect_name", "entries", "observation")
     _root: Database[Any]
+    dialect_name: str
     observation: LifecycleObservation
     entries: list[TracedCall | TracedUnit]
 
@@ -120,6 +121,7 @@ class TracedDatabase(ScopedDatabase):
         scoped = cast("Any", root.using_database_login())
         object.__setattr__(self, "_execution", scoped._execution)
         object.__setattr__(self, "_root", root)
+        object.__setattr__(self, "dialect_name", adapter.dialect.name)
         object.__setattr__(self, "observation", observation)
         object.__setattr__(self, "entries", [])
 
@@ -279,7 +281,9 @@ def grade_scenario(case_id: str, db: TracedDatabase) -> None:
         assert cost == step["databaseCalls"], where
 
     assert next(entries, None) is None, case_id
-    assert db.observation.database_calls == document["then"]["databaseCalls"], case_id
+    assert db.observation.database_calls == case_format.database_calls(case, db.dialect_name), (
+        case_id
+    )
 
 
 def _mutations(step: _Step) -> list[_Step]:

@@ -32,6 +32,7 @@ when:
       - A:
           kind: commit
 then:
+  databaseCalls: 2
   errorClass: deadlock
   nativeCode:
     postgres: "40001"

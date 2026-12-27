@@ -38,6 +38,7 @@ when:
                 mariadb: update px.account set balance = ?, version = ? where id = ? and version = ?
               binds: ["300.00", 2, 2, 1]
 then:
+  databaseCalls: 3
   errorClass: deadlock
   nativeCode:
     postgres: "40001"

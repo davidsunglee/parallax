@@ -28,6 +28,7 @@ when:
                 mariadb: update px.payment_document set kind = kind where id = ?
               binds: [2]
 then:
+  databaseCalls: 2
   errorClass: lockWaitTimeout
   nativeCode:
     postgres: "55P03"

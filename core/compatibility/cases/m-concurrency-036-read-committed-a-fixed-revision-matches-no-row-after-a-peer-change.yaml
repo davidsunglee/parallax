@@ -44,6 +44,7 @@ when:
               binds: ["300.00", 2, 2, 1]
           affectedRows: [0]
 then:
+  databaseCalls: 3
   tableState:
     px:
       account:

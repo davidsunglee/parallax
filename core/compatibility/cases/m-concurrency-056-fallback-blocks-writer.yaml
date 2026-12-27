@@ -26,6 +26,7 @@ when:
                 mariadb: update px.wallet set balance = ? where id = ?
               binds: ["999.00", 1]
 then:
+  databaseCalls: 2
   errorClass: lockWaitTimeout
   nativeCode:
     postgres: "55P03"

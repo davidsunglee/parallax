@@ -211,12 +211,14 @@ class NodeOutcome:
     declared none this round) and, for a `write` step, each statement's
     affected-row count, XOR the `DatabaseError` its LAST statement raised —
     never both. ``waited`` is whether a blocking step was seen waiting on a
-    lock, and ``None`` for every other step."""
+    lock, and ``None`` for every other step. ``presented`` is how many of its
+    statements reached the port, one that raised included."""
 
     rows: tuple[MappingRow, ...] = ()
     error: DatabaseError | None = None
     affected: tuple[int, ...] = ()
     waited: bool | None = None
+    presented: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,19 +253,23 @@ def _execute_step(session: RoundsSession, step: ConcurrencyStep) -> NodeOutcome:
     port translated exactly like any other. It carries no authored statement,
     because ending a transaction is boundary mechanics no golden SQL states.
     """
-    if step.kind == "commit":
-        session.execute("commit", [])
-        return NodeOutcome()
     rows: tuple[MappingRow, ...] = ()
     affected: list[int] = []
-    for sql, binds in step.statements:
-        if step.kind == "write":
-            affected.append(session.execute_write(sql, binds))
-        else:
-            raw_rows = session.execute(sql, binds)
-            if step.expect_rows is not None:
-                rows = _named_rows(raw_rows, step.expect_rows)
-    return NodeOutcome(rows=rows, affected=tuple(affected))
+    presented = 0
+    try:
+        if step.kind == "commit":
+            session.execute("commit", [])
+        for sql, binds in step.statements:
+            presented += 1
+            if step.kind == "write":
+                affected.append(session.execute_write(sql, binds))
+            else:
+                raw_rows = session.execute(sql, binds)
+                if step.expect_rows is not None:
+                    rows = _named_rows(raw_rows, step.expect_rows)
+    except DatabaseError as exc:
+        return NodeOutcome(error=exc, presented=presented)
+    return NodeOutcome(rows=rows, affected=tuple(affected), presented=presented)
 
 
 def _named_rows(
@@ -359,13 +365,6 @@ def lock_waits_on(control: RoundsSession) -> Callable[[], int]:
     return count
 
 
-def _outcome_of(session: RoundsSession, step: ConcurrencyStep) -> NodeOutcome:
-    try:
-        return _execute_step(session, step)
-    except DatabaseError as exc:
-        return NodeOutcome(error=exc)
-
-
 @dataclass(slots=True)
 class _Blocked:
     """A blocking step's statement still running on a thread of its own."""
@@ -386,7 +385,7 @@ def _start_blocking(
 
     def run() -> None:
         try:
-            finished.append(_outcome_of(session, step))
+            finished.append(_execute_step(session, step))
         except BaseException as exc:  # handed to the node's own thread by _finish
             finished.append(exc)
 
@@ -434,7 +433,7 @@ def _walk_rounds(
             if step.blocks:
                 blocked = _start_blocking(session, step, index, lock_waits)
             else:
-                result.outcomes[index] = _outcome_of(session, step)
+                result.outcomes[index] = _execute_step(session, step)
         barrier.wait()
     if blocked is not None:
         _finish(blocked, result)

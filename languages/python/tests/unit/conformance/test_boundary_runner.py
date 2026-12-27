@@ -2,8 +2,8 @@
 
 Pins what the real-database suite (`tests/api/test_boundary_run.py`) composes
 but cannot observe: the `given.sessionDefault` reading no case's outcome
-reveals, the `then.outcome` and `then.databaseCalls` maps, the fault-injecting decorators' firing at
-every seam, and the attempt-count formula.
+reveals, the `then.outcome` map, the fault-injecting decorators' firing at every
+seam, and the attempt-count formula.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
@@ -129,73 +129,6 @@ def test_outcome_of_a_dialect_the_map_omits_is_absent() -> None:
     # different answer from an outcome it expects.
     case = _case({"then": {"outcome": {"mariadb": "connection-refused"}}})
     assert boundary_runner.outcome(case, POSTGRES) is None
-
-
-_MARIADB = replace(POSTGRES, name="mariadb")
-
-
-def _then(case: case_format.Case) -> dict[str, Any]:
-    return cast("dict[str, Any]", case.document["then"])
-
-
-@pytest.mark.parametrize(
-    ("case_id", "dialect", "expected"),
-    [
-        ("m-auto-retry-001", POSTGRES, 4),
-        ("m-unit-work-036", POSTGRES, 2),
-        ("m-unit-work-036", _MARIADB, 0),
-    ],
-    ids=["one-number", "keyed", "keyed-at-zero"],
-)
-def test_database_calls_reads_the_running_dialects_count(
-    case_id: str, dialect: Dialect, expected: int
-) -> None:
-    assert boundary_runner.database_calls(corpus_case(case_id), dialect) == expected
-
-
-def test_database_calls_reads_an_omitted_count_as_one() -> None:
-    case = corpus_case("m-execution-authority-001")
-    assert _then(case).pop("databaseCalls") == 1
-    assert boundary_runner.database_calls(case, POSTGRES) == 1
-
-
-@pytest.mark.parametrize(
-    ("case_id", "respelled", "expected"),
-    [
-        ("m-unit-work-004", 3.0, 3),
-        ("m-unit-work-036", {"mariadb": 0, "postgres": 2.0}, 2),
-    ],
-    ids=["one-number", "keyed"],
-)
-def test_database_calls_reads_an_integral_float_as_its_integer(
-    case_id: str, respelled: object, expected: int
-) -> None:
-    case = corpus_case(case_id)
-    assert _then(case)["databaseCalls"] == respelled
-    _then(case)["databaseCalls"] = respelled
-    assert boundary_runner.database_calls(case, POSTGRES) == expected
-
-
-@pytest.mark.parametrize(
-    "declared",
-    [{"mariadb": 0}, {}, {"postgres": None}, {"postgres": "2"}, None, True, 2.5],
-    ids=[
-        "another-dialect",
-        "no-dialect",
-        "null-entry",
-        "text-entry",
-        "null",
-        "boolean",
-        "fractional",
-    ],
-)
-def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
-    declared: object,
-) -> None:
-    case = corpus_case("m-unit-work-036")
-    _then(case)["databaseCalls"] = declared
-    with pytest.raises(ValueError, match="states no count on postgres"):
-        boundary_runner.database_calls(case, POSTGRES)
 
 
 # --------------------------------------------------------------------------- #

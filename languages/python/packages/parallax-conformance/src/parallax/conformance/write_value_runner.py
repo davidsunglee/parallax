@@ -151,23 +151,20 @@ def read_outside_the_attempt(
     return arranged
 
 
-def declared_database_calls(case: case_format.Case) -> int:
+def declared_database_calls(case: case_format.Case, dialect_name: str) -> int:
     """The statements the case declares it costs, from its own oracle.
 
     A scenario's `then.databaseCalls` is the SUM of its steps' own counts
     (`m-case-format`), so the two are read together and a case whose total
     disagrees with its steps is loud here — the compatibility harness executes no
     `api-conformance` case, so this is where that consistency is checked at all.
-    An absent total is that sum, which is what the steps already declare.
 
     The count is the statements the steps' own verbs cost. Reads that arrange a
     value of the stated provenance are the adapter's own affair and are not the
     case's cost.
     """
-    steps = _scenario_steps(case)
-    total = sum(cast("int", step["databaseCalls"]) for step in steps)
-    then = cast("dict[str, Any]", case.document.get("then") or {})
-    declared = cast("int", then.get("databaseCalls", total))
+    total = sum(cast("int", step["databaseCalls"]) for step in _scenario_steps(case))
+    declared = case_format.database_calls(case, dialect_name)
     if declared != total:
         raise ValueError(
             f"{case.case_id}: then.databaseCalls is {declared} but its steps declare {total} "

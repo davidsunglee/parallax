@@ -49,6 +49,7 @@ when:
       - B:
           kind: commit
 then:
+  databaseCalls: 4
   tableState:
     px:
       position:

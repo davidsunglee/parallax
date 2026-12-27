@@ -15,6 +15,7 @@ then:
         postgres: insert into px.tag(id, name) values (?, ?)
         mariadb: insert into px.tag(id, name) values (?, ?)
       binds: [2, "alpha"]
+  databaseCalls: 2
   errorClass: uniqueViolation
   nativeCode:
     postgres: "23505"

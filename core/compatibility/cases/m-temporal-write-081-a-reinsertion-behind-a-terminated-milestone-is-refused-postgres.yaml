@@ -12,6 +12,7 @@ then:
     - sql:
         postgres: insert into px.balance(bal_id, acct_num, val, in_z, out_z) values (?, ?, ?, ?, ?)
       binds: [3, C, "75.00", "2024-05-01T00:00:00.000000Z", infinity]
+  databaseCalls: 2
   errorClass: constraintViolation
   nativeCode:
     postgres: "23P01"

@@ -6,7 +6,7 @@ import datetime
 import math
 import sys
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -29,6 +29,7 @@ from parallax.core.internal.wire import (
     decode_wire,
     encode_wire,
 )
+from tests._support.case_corpus import case as corpus_case
 from tests._support.errors import raises_code
 
 
@@ -845,3 +846,69 @@ def test_rejected_rules_are_the_values_the_schema_admits_for_rejected_rule() -> 
             "query-clause-invalid",
         }
     )
+
+
+def _then(case: Case) -> dict[str, Any]:
+    return cast("dict[str, Any]", case.document["then"])
+
+
+@pytest.mark.parametrize(
+    ("case_id", "dialect", "expected"),
+    [
+        ("m-auto-retry-001", "postgres", 4),
+        ("m-db-error-008", "postgres", 3),
+        ("m-concurrency-034", "postgres", 4),
+        ("m-unit-work-036", "postgres", 2),
+        ("m-unit-work-036", "mariadb", 0),
+    ],
+    ids=["boundary", "one-session", "two-sessions", "keyed", "keyed-at-zero"],
+)
+def test_database_calls_reads_the_running_dialects_count(
+    case_id: str, dialect: str, expected: int
+) -> None:
+    assert case_format.database_calls(corpus_case(case_id), dialect) == expected
+
+
+def test_database_calls_reads_an_omitted_count_as_one() -> None:
+    case = corpus_case("m-execution-authority-001")
+    assert _then(case).pop("databaseCalls") == 1
+    assert case_format.database_calls(case, "postgres") == 1
+
+
+@pytest.mark.parametrize(
+    ("case_id", "respelled", "expected"),
+    [
+        ("m-unit-work-004", 3.0, 3),
+        ("m-unit-work-036", {"mariadb": 0, "postgres": 2.0}, 2),
+    ],
+    ids=["one-number", "keyed"],
+)
+def test_database_calls_reads_an_integral_float_as_its_integer(
+    case_id: str, respelled: object, expected: int
+) -> None:
+    case = corpus_case(case_id)
+    assert _then(case)["databaseCalls"] == respelled
+    _then(case)["databaseCalls"] = respelled
+    assert case_format.database_calls(case, "postgres") == expected
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [{"mariadb": 0}, {}, {"postgres": None}, {"postgres": "2"}, None, True, 2.5],
+    ids=[
+        "another-dialect",
+        "no-dialect",
+        "null-entry",
+        "text-entry",
+        "null",
+        "boolean",
+        "fractional",
+    ],
+)
+def test_database_calls_refuses_a_count_that_states_none_on_the_running_dialect(
+    declared: object,
+) -> None:
+    case = corpus_case("m-unit-work-036")
+    _then(case)["databaseCalls"] = declared
+    with pytest.raises(ValueError, match="states no count on postgres"):
+        case_format.database_calls(case, "postgres")

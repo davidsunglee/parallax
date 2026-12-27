@@ -38,7 +38,7 @@ from typing import Any, cast
 
 import pytest
 
-from parallax.conformance import engine, graph_stories
+from parallax.conformance import case_format, engine, graph_stories
 from parallax.conformance._decoration import DecoratingAdapter
 from parallax.conformance._lanes import scenario as scenario_lane
 from parallax.conformance._lanes.reads import stored_data_records
@@ -812,7 +812,9 @@ def test_every_graph_story_read_projects_like_a_direct_wire_twin(
     db = _recording_db(story, profile_run.port, observed)
     story.run(db)
     authored_reads = _authored_reads(story.case_id)
-    declared_calls = case_document(corpus_case(story.case_id))["then"]["databaseCalls"]
+    declared_calls = case_format.database_calls(
+        corpus_case(story.case_id), profile_run.port.dialect.name
+    )
     assert observed.database_calls == declared_calls, story.case_id
     assert len(db.reads) == len(authored_reads), story.case_id
     # A different predicate or include shape over the same fixture can answer the
