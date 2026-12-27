@@ -1,5 +1,6 @@
 //! A compatibility case file and the fields a run reads of it.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -11,6 +12,7 @@ use parallax_descriptor::check_drift;
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use crate::corpus::{self, Unassembled};
+use crate::json::{member, sequence};
 
 /// The corpus directory, relative to the repository root, beneath which every
 /// case sits: the only paths an adapter's envelope can echo
@@ -172,6 +174,11 @@ impl Case {
             .filter(|tag| names_a_module(tag))
     }
 
+    /// The dialects the case names, as [`named_dialects`] reads them.
+    pub(crate) fn dialects(&self) -> BTreeSet<String> {
+        named_dialects(&self.document)
+    }
+
     pub(crate) fn when(&self) -> &Mapping {
         &self.when
     }
@@ -305,6 +312,41 @@ impl Case {
         let mut inputs = self.when.iter();
         inputs.next().filter(|_| inputs.next().is_none())
     }
+}
+
+/// The dialects `case`, a case's document, states an observation under: the keys
+/// of its statements' SQL, of its outcome and of the binding it refuses. One that
+/// names none applies under every dialect. The binding a case is placed by names
+/// none, since a dialect it leaves out takes the corpus default
+/// (`m-case-format`).
+#[must_use]
+pub fn named_dialects(case: &Mapping) -> BTreeSet<String> {
+    let listed = |owner, name| sequence(member(owner, name));
+    let when = case.get("when");
+    let (then, given) = (case.get("then"), case.get("given"));
+    let steps = when.into_iter().flat_map(|when| listed(when, "scenario"));
+    let attempts = when.into_iter().flat_map(|when| listed(when, "attempts"));
+    let rounds = when.and_then(|when| member(when, "concurrency"));
+    let rounds = rounds.into_iter().flat_map(|when| listed(when, "rounds"));
+    let turns = rounds.flat_map(|round| ["A", "B"].map(|node| member(round, node)));
+    let statements = then
+        .into_iter()
+        .chain(steps.clone())
+        .chain(attempts)
+        .chain(turns.flatten())
+        .flat_map(|owner| listed(owner, "statements"))
+        .chain(steps.flat_map(|step| listed(step, "flush")))
+        .chain(given.into_iter().flat_map(|given| listed(given, "apply")));
+    statements
+        .filter_map(|entry| member(entry, "sql"))
+        .chain(then.and_then(|then| member(then, "outcome")))
+        .chain(when.and_then(|when| member(when, "binding")))
+        .flat_map(|keyed| match keyed {
+            JsonValue::Mapping(dialects) => dialects.iter().map(|(name, _)| name).collect(),
+            _ => Vec::new(),
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// An authored statement entry: its Postgres text, and its literal binds,

@@ -56,6 +56,11 @@ fn a_case_command_names_the_first_claim_filter_it_fails() {
     let rejected = |tags: &str| format!("shape: rejected\ntags: [{tags}]\nwhen:\n  model: {{}}\n");
     let cases = [
         (
+            "dialect.yaml",
+            "shape: evolution\ntags: [m-c]\nthen:\n  outcome: {mariadb: committed}\n".to_owned(),
+            "unsupported-dialect",
+        ),
+        (
             "evolution.yaml",
             "shape: evolution\ntags: [m-c]\n".to_owned(),
             "unsupported-case-shape",

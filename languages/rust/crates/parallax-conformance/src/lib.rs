@@ -263,6 +263,10 @@ impl Adapter {
             ));
         }
         claim.excludes(case).map(|exclusion| match exclusion {
+            Exclusion::Dialects(named) => Diagnostic::new(
+                "unsupported-dialect",
+                format!("the case states nothing outside the dialects {named:?}"),
+            ),
             Exclusion::Shape(shape) => Diagnostic::new(
                 "unsupported-case-shape",
                 format!("case shape {shape:?} is not claimed"),

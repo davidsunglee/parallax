@@ -33,6 +33,8 @@ pub struct Claim {
 /// The filter of a claim a case fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Exclusion {
+    /// The dialects the case names, none of which the claim lists.
+    Dialects(Vec<String>),
     /// The claim answers no case of the shape.
     Shape(String),
     /// The case's module tags the claim leaves out.
@@ -122,9 +124,9 @@ impl Claim {
         })
     }
 
-    /// The first filter `case` fails, in the adapter contract's order: its
-    /// shape, its module tags, and the included and excluded tags. None where
-    /// the claim selects it.
+    /// The first filter `case` fails, in the adapter contract's order: the
+    /// dialects it names, its shape, its module tags, and the included and
+    /// excluded tags. None where the claim selects it.
     #[must_use]
     pub fn excludes(&self, case: &Case) -> Option<Exclusion> {
         let modules: Vec<String> = case
@@ -138,7 +140,15 @@ impl Claim {
             .filter(|tag| self.exclude.contains(tag))
             .cloned()
             .collect();
-        if !self.case_shapes.contains(&case.shape) {
+        let dialects = case.dialects();
+        if !dialects.is_empty()
+            && !self
+                .dialects
+                .iter()
+                .any(|claimed| dialects.contains(claimed))
+        {
+            Some(Exclusion::Dialects(dialects.into_iter().collect()))
+        } else if !self.case_shapes.contains(&case.shape) {
             Some(Exclusion::Shape(case.shape.clone()))
         } else if !modules.is_empty() {
             Some(Exclusion::Modules(modules))

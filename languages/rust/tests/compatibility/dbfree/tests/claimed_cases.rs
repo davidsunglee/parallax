@@ -97,3 +97,20 @@ fn the_runner_selects_exactly_the_cases_the_described_claim_does() {
     assert_ne!(selected, Vec::<String>::new());
     assert_eq!(selected, described);
 }
+
+#[test]
+fn a_case_only_another_dialect_states_is_selected_by_neither() {
+    let root = root();
+    let capabilities = claim::capabilities(&Adapter::load(&root).unwrap());
+    let claimed = claimed_cases(&root).unwrap();
+    let case = claimed
+        .iter()
+        .find(|case| case.id() == Some("m-unit-work-036"));
+    let text = fs::read_to_string(root.join(&case.unwrap().reference)).unwrap();
+    let stated = |text: &str| {
+        let case = parse_yaml(text).unwrap();
+        claim::claims(&capabilities, "run", "postgres", &case)
+    };
+    assert!(stated(&text));
+    assert!(!stated(&text.replace("    postgres: ", "    sqlite: ")));
+}

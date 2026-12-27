@@ -2,9 +2,11 @@
 //! `m-conformance-adapter`'s capability filters applied here rather than by
 //! the adapter's own classification, so a sweep grades every selected case.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use parallax_case_runner::case::named_dialects;
 use parallax_conformance::Adapter;
 use parallax_yaml_json::{JsonValue, parse_json};
 
@@ -73,7 +75,7 @@ pub fn names_a_module(tag: &str) -> bool {
 }
 
 /// Whether the claim `capabilities` describes selects `case` for `command`
-/// in `dialect`.
+/// in `dialect`, which a case naming its dialects has to name.
 pub fn claims(capabilities: &JsonValue, command: &str, dialect: &str, case: &JsonValue) -> bool {
     let case_tags = match capabilities {
         JsonValue::Mapping(capabilities) => capabilities.get("caseTags").cloned(),
@@ -86,12 +88,13 @@ pub fn claims(capabilities: &JsonValue, command: &str, dialect: &str, case: &Jso
     );
     let modules = strings(capabilities, "modules");
     let tags = strings(case, "tags");
-    let shape = match case {
-        JsonValue::Mapping(case) => case.get("shape"),
-        _ => None,
+    let (shape, named) = match case {
+        JsonValue::Mapping(case) => (case.get("shape"), named_dialects(case)),
+        _ => (None, BTreeSet::new()),
     };
     strings(capabilities, "commands").contains(&command)
         && strings(capabilities, "dialects").contains(&dialect)
+        && (named.is_empty() || named.contains(dialect))
         && matches!(shape, Some(JsonValue::String(shape))
             if strings(capabilities, "caseShapes").contains(&shape.as_str()))
         && tags

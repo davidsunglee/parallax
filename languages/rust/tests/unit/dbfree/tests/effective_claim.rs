@@ -1,4 +1,8 @@
+use std::collections::BTreeSet;
+
+use parallax_case_runner::case::named_dialects;
 use parallax_case_runner::claim::{Claim, ClaimError};
+use parallax_yaml_json::{JsonValue, parse_yaml};
 
 const SLICES: &str = r#"
 ```json
@@ -66,5 +70,51 @@ fn a_page_without_exactly_one_claim_yields_none() {
 
     for error in errors {
         assert_ne!(error.unwrap_err().to_string(), "");
+    }
+}
+
+#[test]
+fn a_case_names_each_dialect_it_states_an_observation_under() {
+    let statements = "[{sql: {postgres: select 1, mariadb: select 1}}, {sql: {sqlite: select 1}}]";
+    let every = &["mariadb", "postgres", "sqlite"][..];
+    for (case, named) in [
+        (format!("then: {{statements: {statements}}}"), every),
+        (format!("given: {{apply: {statements}}}"), every),
+        (
+            format!("when: {{scenario: [{{}}, {{statements: {statements}}}]}}"),
+            every,
+        ),
+        (
+            format!("when: {{scenario: [{{flush: {statements}}}]}}"),
+            every,
+        ),
+        (
+            format!("when: {{attempts: [{{statements: {statements}}}]}}"),
+            every,
+        ),
+        (
+            format!(
+                "when: {{concurrency: {{rounds: [{{}}, {{B: {{statements: {statements}}}}}]}}}}"
+            ),
+            every,
+        ),
+        (
+            "then: {outcome: {mariadb: committed}, databaseCalls: {postgres: 1}}".to_owned(),
+            &["mariadb"],
+        ),
+        ("when: {binding: {postgres: {}}}".to_owned(), &["postgres"]),
+        ("then: {outcome: committed}".to_owned(), &[]),
+        ("then: {statements: [{sql: select 1}]}".to_owned(), &[]),
+        ("binding: {mariadb: {}}".to_owned(), &[]),
+        (
+            "when: {objectQuery: {statements: [{sql: {mariadb: select 1}}]}}".to_owned(),
+            &[],
+        ),
+    ] {
+        let JsonValue::Mapping(document) = parse_yaml(&case).unwrap() else {
+            panic!("{case} is a mapping");
+        };
+        let named: BTreeSet<_> = named.iter().map(|&name| name.to_owned()).collect();
+        assert_eq!(named_dialects(&document), named, "{case}");
     }
 }
