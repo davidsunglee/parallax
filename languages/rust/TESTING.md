@@ -95,13 +95,17 @@ A page of `docs/guide/` names each of its Rust examples between
 `<!-- example: <id> -->` and `<!-- /example -->`, and a test under `tests/api/`
 holds the code between `// example: <id>` and `// /example`.
 `cargo xtask render-guide` copies the code into the pages, and
-`just rust-check-guide` fails where the two differ, where a page has Rust code
-outside such a block, and where a run could pass over the marked code: it is
-whole statements of one test function, in the root file of a test target. An
-example no page shows is still a test. Set-up stays outside the markers, so what
-is between them compiles in an application with the dependencies the page names.
-A whole program is an example too: its test in `tests/api/db/tests/guide.rs`
-runs it as a process of its own.
+`just rust-check-guide` fails where the two differ and where a page shows code
+that is neither an example nor fenced as another language. An example is whole
+statements of one test function, in the root file of a test target. The check
+refuses what it knows could keep them from running: an attribute it does not
+admit on the test, and an earlier `return`. It does not see whether the test
+calls a function the example declares, so the test has to, and has to assert
+what the call does. An example no page shows is still a test. Set-up stays
+outside the markers, so what is between them compiles in an application with
+the dependencies the page names. A whole program is an example too: its test in
+`tests/api/db/tests/guide.rs` runs it as a process of its own and compares all
+that it prints.
 
 ## Scheduling classes
 

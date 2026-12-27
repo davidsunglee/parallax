@@ -417,7 +417,7 @@ application. Test packages under the test root are workspace members and no arti
 | `parallax-conformance` | development-only | `parallax_conformance` | (none) | `parallax-case-runner`, `parallax-descriptor`, `parallax-yaml-json` | the compatibility corpus adapter |
 | `parallax-lifecycle-recorder` | development-only | `parallax_lifecycle_recorder` | (none) | `parallax-core` | `parallax_lifecycle_recorder`: the lifecycle provider that records events for tests |
 | `parallax-telemetry-capture` | development-only | `parallax_telemetry_capture` | `metrics`, `tracing`, `tracing-subscriber` | (none) | `parallax_telemetry_capture`: what a thread's spans, log records and metrics hold, for tests |
-| `xtask` | development-only | `xtask` | `proc-macro2`, `serde`, `serde_json`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
+| `xtask` | development-only | `xtask` | `proc-macro2`, `pulldown-cmark`, `serde`, `serde_json`, `syn`, `toml` | (none) | `cargo xtask`, the workspace's own automation |
 
 - **Common runtime manifest proof.** `parallax-core`'s manifest declares no
   first-party crate and no driver, which is all §7 allows it: its row is

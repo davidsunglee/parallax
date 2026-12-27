@@ -1,12 +1,15 @@
 //! The example blocks of a Markdown page: the lines between
 //! `<!-- example: <id> -->` and `<!-- /example -->`.
 
-use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
-use super::regions::is_id;
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
-const CLOSE: &str = "<!-- /example -->";
+use super::regions::{Marker, Unpaired, line_of, marker, paired};
+
+/// The languages of the code a page shows that no test holds.
+const OTHERS: [&str; 5] = ["bash", "json", "sql", "text", "toml"];
 
 /// What is wrong at `line` of a page.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,19 +20,17 @@ pub(crate) struct Fault {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
-    Malformed,
-    Nested,
-    Unopened,
-    Unclosed,
+    /// HTML that is no marker.
+    Html,
+    Unpaired(Unpaired),
     Unknown {
         id: String,
     },
-    /// The example holds a line that would end its block.
-    EndsBlock {
+    /// The example holds what would end the fence around it.
+    EndsFence {
         id: String,
     },
-    UnmarkedRust,
-    InsideFence,
+    UnmarkedCode,
     UnclosedFence,
 }
 
@@ -37,198 +38,124 @@ impl fmt::Display for Fault {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: ", self.line)?;
         match &self.reason {
-            Reason::Malformed => write!(
-                formatter,
-                "a marker is a line of its own, `<!-- example: <id> -->` or `{CLOSE}`, whose id is lowercase letters, digits and hyphens"
+            Reason::Html => formatter.write_str(
+                "the only HTML of a page is its markers, each an unindented line of its own that reads `<!-- example: <id> -->` or `<!-- /example -->`, whose id is lowercase letters, digits and hyphens",
             ),
-            Reason::Nested => formatter.write_str("an example block opens inside another"),
-            Reason::Unopened => formatter.write_str("a closing marker follows no opening one"),
-            Reason::Unclosed => formatter.write_str("the example block is never closed"),
+            Reason::Unpaired(unpaired) => unpaired.fmt(formatter),
             Reason::Unknown { id } => write!(formatter, "no test marks an example `{id}`"),
-            Reason::EndsBlock { id } => write!(
+            Reason::EndsFence { id } => write!(
                 formatter,
-                "the example `{id}` holds a line that would end its block"
+                "the example `{id}` holds three backticks, which would end its block"
             ),
-            Reason::UnmarkedRust => {
-                formatter.write_str("Rust code outside an example block, which no test runs")
-            }
-            Reason::InsideFence => formatter.write_str("a marker stands inside a code fence"),
+            Reason::UnmarkedCode => write!(
+                formatter,
+                "a code block outside an example; put Rust between markers, and fence other code as `{}`",
+                OTHERS.join("`, `")
+            ),
             Reason::UnclosedFence => formatter.write_str("the code fence is never closed"),
         }
     }
 }
 
-enum Marker<'l> {
-    Open(&'l str),
-    Close,
-    Malformed,
+/// Whether the fenced block `source` ends with the fence that opens it.
+fn is_closed(source: &str) -> bool {
+    let character = if source.starts_with('~') { '~' } else { '`' };
+    let info = source.trim_start_matches(character);
+    let fence = &source[..source.len() - info.len()];
+    let last = source.trim_end().rsplit_once('\n');
+    last.is_some_and(|(_, last)| last.ends_with(fence))
 }
 
-/// The marker `line` spells or was meant to spell.
-fn marker(line: &str) -> Option<Marker<'_>> {
-    let id = line
-        .strip_prefix("<!-- example: ")
-        .and_then(|rest| rest.strip_suffix(" -->"));
-    match id {
-        Some(id) if is_id(id) => Some(Marker::Open(id)),
-        _ if line == CLOSE => Some(Marker::Close),
-        _ => line
-            .match_indices("<!--")
-            .any(|(at, opening)| {
-                line[at + opening.len()..]
-                    .trim_start()
-                    .trim_start_matches('/')
-                    .trim_start()
-                    .to_ascii_lowercase()
-                    .strip_prefix("example")
-                    .is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()))
-            })
-            .then_some(Marker::Malformed),
-    }
+/// The marker the HTML at `offset` of `page` is, with the bytes of its line.
+fn marker_at(page: &str, offset: usize) -> Option<(Range<usize>, Marker)> {
+    let start = page[..offset].rfind('\n').map_or(0, |end| end + 1);
+    let line = page[start..].split_inclusive('\n').next()?;
+    let words = line
+        .trim_end()
+        .strip_prefix("<!-- ")?
+        .strip_suffix(" -->")?;
+    Some((start..start + line.len(), marker(words)?))
 }
 
-/// A code fence: its character, how many it has, and what follows them.
-struct Fence<'l> {
-    character: char,
-    length: usize,
-    info: &'l str,
-}
-
-impl Fence<'_> {
-    fn closes(&self, opened: &Fence<'_>) -> bool {
-        self.character == opened.character && self.length >= opened.length && self.info.is_empty()
-    }
-}
-
-/// The fence `line` opens or closes, inside a quotation or a list item or not.
-fn fence(line: &str) -> Option<Fence<'_>> {
-    let content = line
-        .trim_start_matches(|character: char| {
-            character.is_ascii_digit() || " \t>-*+.)".contains(character)
-        })
-        .trim_end();
-    let character = content
-        .chars()
-        .next()
-        .filter(|first| "`~".contains(*first))?;
-    let info = content.trim_start_matches(character);
-    let length = content.len() - info.len();
-    (length >= 3 && !(character == '`' && info.contains('`'))).then_some(Fence {
-        character,
-        length,
-        info,
-    })
-}
-
-fn is_rust(info: &str) -> bool {
-    info.split(|character: char| !character.is_alphanumeric())
-        .find(|word| !word.is_empty())
-        .is_some_and(|language| ["rust", "rs"].contains(&language.to_ascii_lowercase().as_str()))
-}
-
-/// What the lines so far leave open, and the line that opened it.
-enum State<'p> {
-    Prose,
-    Block { line: usize },
-    Fence { line: usize, opened: Fence<'p> },
-}
-
-fn block(id: &str, code: &str, newline: &str) -> Result<String, Reason> {
-    if code
-        .lines()
-        .any(|line| fence(line).is_some() || marker(line).is_some())
-    {
-        return Err(Reason::EndsBlock { id: id.to_owned() });
-    }
-    let code = code.replace('\n', newline);
-    Ok(format!("```rust{newline}{code}{newline}```{newline}"))
-}
-
-/// `page` with each example block holding the code `examples` has for its id,
-/// and how many blocks there are. Every other line is kept as it is.
+/// `page` with each example block holding the code `code_of` answers for its
+/// id, and how many blocks there are. Every other line is kept as it is.
 ///
 /// # Errors
 ///
-/// Everything that is wrong with the page's markers and fences.
-pub(crate) fn expand(
+/// Everything that is wrong with the page's markers and code blocks.
+pub(crate) fn expand<'e>(
     page: &str,
-    examples: &BTreeMap<&str, &str>,
+    code_of: impl Fn(&str) -> Option<&'e str>,
 ) -> Result<(String, usize), Vec<Fault>> {
-    let mut expanded = String::with_capacity(page.len());
+    let mut markers = Vec::new();
+    let mut code_blocks = Vec::new();
     let mut faults = Vec::new();
-    let mut blocks = 0;
-    let mut state = State::Prose;
-    for (index, whole) in page.split_inclusive('\n').enumerate() {
-        let line = index + 1;
-        let content = whole.trim_end_matches(['\r', '\n']);
-        let mut fail = |reason| faults.push(Fault { line, reason });
-        let marker = marker(content);
-        if !matches!((&state, &marker), (State::Block { .. }, None)) {
-            expanded.push_str(whole);
+    let fault = |at, reason| Fault {
+        line: line_of(page, at),
+        reason,
+    };
+    // Of what GitHub adds to CommonMark, only a footnote is one more place a
+    // code block can stand.
+    for (event, range) in Parser::new_ext(page, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
+                match marker_at(page, range.start) {
+                    Some(marker) => markers.push(marker),
+                    None => faults.push(fault(range.start, Reason::Html)),
+                }
+            }
+            Event::Start(Tag::CodeBlock(kind)) => code_blocks.push((kind, range)),
+            _ => {}
         }
-        state = match (state, marker) {
-            (state, Some(Marker::Malformed)) => {
-                fail(Reason::Malformed);
-                state
-            }
-            (state @ State::Fence { .. }, Some(_)) => {
-                fail(Reason::InsideFence);
-                state
-            }
-            (state, Some(Marker::Open(id))) => {
-                if matches!(state, State::Block { .. }) {
-                    fail(Reason::Nested);
-                }
-                blocks += 1;
-                let newline = Some(&whole[content.len()..])
-                    .filter(|newline| !newline.is_empty())
-                    .unwrap_or("\n");
-                match examples
-                    .get(id)
-                    .ok_or_else(|| Reason::Unknown { id: id.to_owned() })
-                    .and_then(|code| block(id, code, newline))
-                {
-                    Ok(block) => expanded.push_str(&block),
-                    Err(reason) => fail(reason),
-                }
-                State::Block { line }
-            }
-            (State::Block { .. }, Some(Marker::Close)) => State::Prose,
-            (state, Some(Marker::Close)) => {
-                fail(Reason::Unopened);
-                state
-            }
-            (State::Prose, None) => match fence(content) {
-                Some(opened) => {
-                    if is_rust(opened.info) {
-                        fail(Reason::UnmarkedRust);
+    }
+    let (examples, unpaired) = paired(page, markers);
+    faults.extend(unpaired.into_iter().map(|(line, unpaired)| Fault {
+        line,
+        reason: Reason::Unpaired(unpaired),
+    }));
+    let is_replaced = |at| examples.iter().any(|example| example.between.contains(&at));
+    faults.extend(
+        code_blocks
+            .into_iter()
+            .filter(|(_, range)| !is_replaced(range.start))
+            .filter_map(|(kind, range)| {
+                let reason = match kind {
+                    CodeBlockKind::Fenced(info) if OTHERS.contains(&&*info) => {
+                        (!is_closed(&page[range.clone()])).then_some(Reason::UnclosedFence)
                     }
-                    State::Fence { line, opened }
-                }
-                None => State::Prose,
-            },
-            (State::Fence { opened, .. }, None)
-                if fence(content).is_some_and(|fence| fence.closes(&opened)) =>
-            {
-                State::Prose
-            }
-            (state @ (State::Block { .. } | State::Fence { .. }), None) => state,
+                    _ => Some(Reason::UnmarkedCode),
+                };
+                reason.map(|reason| fault(range.start, reason))
+            }),
+    );
+    let mut expanded = String::with_capacity(page.len());
+    let mut kept = 0;
+    for example in &examples {
+        let opening = &page[kept..example.between.start];
+        expanded.push_str(opening);
+        kept = example.between.end;
+        let id = example.id.clone();
+        let block = match code_of(&id) {
+            None => Err(Reason::Unknown { id }),
+            Some(code) if code.contains("```") => Err(Reason::EndsFence { id }),
+            Some(code) => Ok(format!("```rust\n{code}\n```\n")),
         };
+        match block {
+            Ok(block) if opening.ends_with("\r\n") => {
+                expanded.push_str(&block.replace('\n', "\r\n"));
+            }
+            Ok(block) => expanded.push_str(&block),
+            Err(reason) => faults.push(Fault {
+                line: example.line,
+                reason,
+            }),
+        }
     }
-    match state {
-        State::Prose => {}
-        State::Block { line } => faults.push(Fault {
-            line,
-            reason: Reason::Unclosed,
-        }),
-        State::Fence { line, .. } => faults.push(Fault {
-            line,
-            reason: Reason::UnclosedFence,
-        }),
-    }
+    expanded.push_str(&page[kept..]);
     if faults.is_empty() {
-        Ok((expanded, blocks))
+        Ok((expanded, examples.len()))
     } else {
+        faults.sort_by_key(|fault| fault.line);
         Err(faults)
     }
 }

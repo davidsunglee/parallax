@@ -7,15 +7,18 @@ use std::process::Command;
 
 use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
 
-/// Set in the process a test runs its program in.
+/// Set in the process a test runs its program in, which prints it before and
+/// after what the program prints.
 const RUNS_PROGRAM: &str = "PARALLAX_GUIDE_RUNS_PROGRAM";
 
 /// Runs `program` as a process of its own, whose environment locates a shop
-/// database, and holds it to printing `expected`. `test` names the calling
-/// test, which that process runs again to reach `program`.
+/// database, and holds it to printing `expected` and nothing else. `test` names
+/// the calling test, which that process runs again to reach `program`.
 fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, expected: &str) {
     if env::var_os(RUNS_PROGRAM).is_some() {
+        print!("{RUNS_PROGRAM}");
         program().unwrap();
+        print!("{RUNS_PROGRAM}");
         return;
     }
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -31,11 +34,13 @@ fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, expect
         .env("SHOP_PASSWORD", database.password().expose())
         .output()
         .unwrap();
-    let printed = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        run.status.success() && printed.contains(expected),
-        "{printed}\n{}",
-        String::from_utf8_lossy(&run.stderr)
+    let output = String::from_utf8_lossy(&run.stdout);
+    let errors = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{output}\n{errors}");
+    assert_eq!(
+        output.split(RUNS_PROGRAM).nth(1),
+        Some(expected),
+        "{errors}"
     );
 }
 

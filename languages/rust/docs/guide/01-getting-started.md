@@ -5,7 +5,8 @@ of it as a struct of your own.
 
 ## Depend on Parallax
 
-In a new package (`cargo new shop`), add these to `Cargo.toml`:
+In a new package (`cargo new shop`), replace the empty `[dependencies]` section of
+`Cargo.toml` with this one:
 
 ```toml
 [dependencies]

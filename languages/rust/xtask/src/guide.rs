@@ -3,15 +3,17 @@
 //!
 //! A test source of the API surface marks an example, and a page names it
 //! between two markers of its own. Rendering puts the one in the other, and
-//! checking renders without writing. An example is whole statements of a test
-//! the runner lists, and is refused where an attribute or an earlier `return`
-//! could keep them from running. A function an example declares runs where the
-//! test calls it, and the lint that refuses an uncalled one stays on. What a
-//! macro or a call that ends the process does is left to review.
+//! checking renders without writing. The check shows that an example is whole
+//! statements of a test the runner lists, and refuses an attribute it does not
+//! know and an earlier `return`. It does not show what the statements do. A
+//! test that marks a function has to call it and assert its effect, because the
+//! lint against unused declarations asks only that something name the function.
+//! What a macro or a call that ends the process does is left to review.
 
 mod pages;
 mod regions;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
@@ -130,42 +132,46 @@ fn listed_roots(
         .map(|roots| roots.into_iter().flatten().collect())
 }
 
-/// Every example `sources` mark, each once and where a test run lists it.
-fn examples(
-    sources: &BTreeMap<PathBuf, String>,
+/// Every example `sources` mark, by its id, with the file that marks it: each
+/// once and where a test run lists it.
+fn examples<'s>(
+    sources: &'s BTreeMap<PathBuf, String>,
     listed: &BTreeSet<PathBuf>,
-) -> Result<Vec<Region>, Vec<Finding>> {
+) -> Result<BTreeMap<String, (&'s PathBuf, Region)>, Vec<Finding>> {
     let mut findings = Vec::new();
-    let mut marked: Vec<(&PathBuf, Region)> = Vec::new();
+    let mut examples: BTreeMap<String, (&PathBuf, Region)> = BTreeMap::new();
     for (file, text) in sources {
-        match regions(text) {
-            Ok(regions) => marked.extend(regions.into_iter().map(|region| (file, region))),
-            Err(refusals) => findings.extend(refusals.into_iter().map(|refusal| Finding::Source {
+        let regions = regions(text).unwrap_or_else(|refusals| {
+            findings.extend(refusals.into_iter().map(|refusal| Finding::Source {
                 file: file.clone(),
                 refusal,
-            })),
-        }
-    }
-    let mut first_marked: BTreeMap<&str, (&PathBuf, usize)> = BTreeMap::new();
-    for (file, region) in &marked {
-        if !listed.contains(*file) {
-            findings.push(Finding::Unscheduled {
-                file: (*file).clone(),
-                line: region.line,
-            });
-        }
-        if let Some((first, line)) = first_marked.get(region.id.as_str()) {
-            findings.push(Finding::Duplicate {
-                id: region.id.clone(),
-                first: ((*first).clone(), *line),
-                second: ((*file).clone(), region.line),
-            });
-        } else {
-            first_marked.insert(&region.id, (file, region.line));
+            }));
+            Vec::new()
+        });
+        for region in regions {
+            if !listed.contains(file) {
+                findings.push(Finding::Unscheduled {
+                    file: file.clone(),
+                    line: region.line,
+                });
+            }
+            match examples.entry(region.id.clone()) {
+                Entry::Vacant(entry) => {
+                    entry.insert((file, region));
+                }
+                Entry::Occupied(entry) => {
+                    let (first, marked) = entry.get();
+                    findings.push(Finding::Duplicate {
+                        id: region.id,
+                        first: ((*first).clone(), marked.line),
+                        second: (file.clone(), region.line),
+                    });
+                }
+            }
         }
     }
     if findings.is_empty() {
-        Ok(marked.into_iter().map(|(_, region)| region).collect())
+        Ok(examples)
     } else {
         Err(findings)
     }
@@ -180,15 +186,12 @@ fn stale(
     listed: &BTreeSet<PathBuf>,
 ) -> Stale {
     let examples = examples(sources, listed)?;
-    let examples = examples
-        .iter()
-        .map(|region| (region.id.as_str(), region.code.as_str()))
-        .collect();
+    let code_of = |id: &str| examples.get(id).map(|(_, region)| region.code.as_str());
     let mut findings = Vec::new();
     let mut stale = BTreeMap::new();
     let mut shown = 0;
     for (page, text) in pages {
-        match expand(text, &examples) {
+        match expand(text, code_of) {
             Ok((expanded, blocks)) => {
                 shown += blocks;
                 if expanded != *text {

@@ -334,16 +334,29 @@ fn an_external_row_edited_alone_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `proc-macro2`, `serde`, `serde_json`, `toml` |",
-        "| `proc-macro2`, `serde`, `serde_json` |",
+        "| `proc-macro2`, `pulldown-cmark`, `serde`, `serde_json`, `syn`, `toml` |",
+        "| `proc-macro2`, `pulldown-cmark`, `serde`, `serde_json`, `syn` |",
     );
 
     assert_eq!(
         repository.violations(),
         [Violation::ExternalDependencies {
             artifact: "xtask".to_owned(),
-            declared: names(&["proc-macro2", "serde", "serde_json"]),
-            manifest: names(&["proc-macro2", "serde", "serde_json", "toml"]),
+            declared: names(&[
+                "proc-macro2",
+                "pulldown-cmark",
+                "serde",
+                "serde_json",
+                "syn"
+            ]),
+            manifest: names(&[
+                "proc-macro2",
+                "pulldown-cmark",
+                "serde",
+                "serde_json",
+                "syn",
+                "toml",
+            ]),
         }]
     );
 }

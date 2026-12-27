@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::pages::{Fault, Reason as PageReason};
-use super::regions::{Reason, Refusal, Region, regions};
+use super::regions::{Reason, Refusal, Region, Unpaired, regions};
 use super::{Finding, Stale, listed_roots, stale};
 use crate::test_support::{package, target, workspace_of};
 
@@ -135,6 +135,25 @@ fn an_example_no_page_shows_is_no_finding() {
 }
 
 #[test]
+fn a_source_with_a_refused_marker_is_no_source_without_examples() {
+    let mistyped = TEST.replace("// /example", "// / example");
+
+    assert_eq!(
+        rendered(
+            &[(PAGE, &block("read-one", CODE))],
+            &[(SOURCE, TEST), (OTHER, &mistyped)]
+        ),
+        Err(refusal(&mistyped)
+            .into_iter()
+            .map(|refusal| Finding::Source {
+                file: PathBuf::from(OTHER),
+                refusal,
+            })
+            .collect())
+    );
+}
+
+#[test]
 fn a_guide_that_shows_no_example_is_refused() {
     for pages in [&[][..], &[(PAGE, "# Reading\n")][..]] {
         assert_eq!(
@@ -162,150 +181,186 @@ fn an_id_marked_twice_is_refused_in_one_file_or_two() {
     }
 }
 
+/// Every fault of a page that shows the example and then goes on with `rest`,
+/// each at its line of `rest`.
+fn faults_after(rest: &str) -> Vec<(usize, PageReason)> {
+    let page = format!("{}\n{rest}", block("read-one", CODE));
+    rendered(&[(PAGE, &page)], &[(SOURCE, TEST)])
+        .err()
+        .into_iter()
+        .flatten()
+        .map(|finding| match finding {
+            Finding::Page { fault, .. } => (fault.line - 9, fault.reason),
+            other => panic!("{page}\n{other}"),
+        })
+        .collect()
+}
+
 #[test]
-fn a_page_is_refused_where_its_markers_or_fences_are_wrong() {
+fn a_page_is_refused_where_its_markers_do_not_pair() {
+    let nested = format!("<!-- example: read-one -->\n{}", block("read-one", CODE));
     let unknown = PageReason::Unknown {
         id: "read-two".to_owned(),
     };
-    for (page, line, reason) in [
-        (block("read-two", CODE), 1, unknown),
-        (block("Read-One", CODE), 1, PageReason::Malformed),
+    let unpaired = PageReason::Unpaired;
+    for (rest, faults) in [
+        (block("read-two", CODE), vec![(1, unknown)]),
         (
-            "\n<!--example: read-one-->\n".to_owned(),
-            2,
-            PageReason::Malformed,
+            "\n<!-- /example -->\n".to_owned(),
+            vec![(2, unpaired(Unpaired::Unopened))],
         ),
-        (
-            "See <!-- example: read-one -->\n".to_owned(),
-            1,
-            PageReason::Malformed,
-        ),
-        ("<!-- example -->\n".to_owned(), 1, PageReason::Malformed),
-        ("\n<!-- /example -->\n".to_owned(), 2, PageReason::Unopened),
         (
             "\n<!-- example: read-one -->\n".to_owned(),
-            2,
-            PageReason::Unclosed,
+            vec![(2, unpaired(Unpaired::Unclosed))],
         ),
-        (
-            format!("<!-- example: read-one -->\n{}", block("read-one", CODE)),
-            2,
-            PageReason::Nested,
-        ),
-        (
-            format!(
-                "```markdown\n<!-- example: read-one -->\n```\n{}",
-                block("read-one", CODE)
-            ),
-            2,
-            PageReason::InsideFence,
-        ),
-        (
-            format!("{}\n~~~~text\n~~~\n", block("read-one", CODE)),
-            10,
-            PageReason::UnclosedFence,
-        ),
-        (
-            format!("{}\n```text\n~~~\n", block("read-one", CODE)),
-            10,
-            PageReason::UnclosedFence,
-        ),
+        (nested, vec![(2, unpaired(Unpaired::Nested))]),
     ] {
-        let found = rendered(&[(PAGE, &page)], &[(SOURCE, TEST)]);
-        assert!(
-            found
-                .as_ref()
-                .is_err_and(|findings| findings.contains(&page_fault(line, reason))),
-            "{page}\n{found:?}"
-        );
+        assert_eq!(faults_after(&rest), faults, "{rest}");
     }
 }
 
 #[test]
-fn rust_code_outside_a_block_is_refused_however_it_is_fenced() {
-    for fence in [
-        "```rust",
-        "``` rust",
-        "````rust,ignore",
-        "~~~Rust",
-        "```rs",
-        "- ```rust",
-        "12. ```rust",
-        "> ```rust",
-        "    ```{.rust}",
+fn html_that_is_no_marker_is_refused() {
+    for html in [
+        "<!-- example: Read-One -->",
+        "<!-- example: -read -->",
+        "<!--example: read-one-->",
+        "<!-- example:  -->",
+        "<!-- example -->",
+        "<!-- /example --> and more",
+        "See <!-- example: read-one -->",
+        "- <!-- example: read-one -->",
+        "  <!-- example: read-one -->",
+        "<!-- a note -->",
+        "<pre>let order = 1;</pre>",
+        "See <pre>let order = 1;</pre>",
+        "> <PRE><code>\n> let order = 1;\n> </code></PRE>",
+        "<details>\n<!-- example: read-one -->\n<!-- /example -->\n</details>",
     ] {
-        let page = format!("{}\n{fence}\nlet a = 1;\n", block("read-one", CODE));
-        let found = rendered(&[(PAGE, &page)], &[(SOURCE, TEST)]).expect_err(fence);
+        assert_eq!(faults_after(html)[0], (1, PageReason::Html), "{html}");
+    }
+}
+
+#[test]
+fn code_outside_an_example_is_refused_unless_it_names_another_language() {
+    let rust = "let a = 1;";
+    for code in [
+        format!("```rust\n{rust}\n```"),
+        format!("``` rust\n{rust}\n```"),
+        format!("````rust,ignore\n{rust}\n````"),
+        format!("~~~Rust\n{rust}\n~~~"),
+        format!("```rs\n{rust}\n```"),
+        format!("```{{.rust}}\n{rust}\n```"),
+        format!("```text rust\n{rust}\n```"),
+        format!("```\n{rust}\n```"),
+        format!("~~~\n{rust}\n~~~"),
+        format!("  ```\n  {rust}\n  ```"),
+        format!("- ```\n  {rust}\n  ```"),
+        format!("12. ```rust\n    {rust}\n    ```"),
+        format!("- > ```rust\n  > {rust}\n  > ```"),
+        format!("[^1]: ```rust\n    {rust}\n    ```\n\nA note.[^1]"),
+        format!("    {rust}"),
+        format!("\t{rust}"),
+        format!("-     {rust}"),
+        format!(">     {rust}"),
+        format!("- item\n\n      {rust}"),
+    ] {
+        let faults = faults_after(&code);
+        let [(1 | 3, PageReason::UnmarkedCode)] = faults.as_slice() else {
+            panic!("{code}\n{faults:?}")
+        };
+    }
+    for prose in [
+        format!("`{rust}` and `Edited<R>`, and <https://example.com>."),
+        format!("A paragraph\n    {rust}"),
+        format!("````text\n```rust\n{rust}\n```\n````"),
+        "```text\n<!-- example: read-two -->\n<pre>\n```".to_owned(),
+        "- item\n\n  ```toml\n  a = 1\n  ```".to_owned(),
+        "```json\n```\n\n~~~sql\n~~~\n\n```bash\n```".to_owned(),
+    ] {
+        assert_eq!(faults_after(&prose), [], "{prose}");
+    }
+}
+
+#[test]
+fn a_fence_ends_with_the_quotation_or_the_item_that_holds_it() {
+    for open in ["> ~~~text\n> output", "- ~~~text\n  output"] {
         assert_eq!(
-            found[0],
-            page_fault(10, PageReason::UnmarkedRust),
-            "{fence}"
+            faults_after(&format!("{open}\n\n~~~rust\nread();\n~~~\n")),
+            [
+                (1, PageReason::UnclosedFence),
+                (4, PageReason::UnmarkedCode)
+            ],
+            "{open}"
+        );
+    }
+    for open in ["```text", "~~~~text\n~~~", "```text\n~~~", "```text\n``` x"] {
+        assert_eq!(
+            faults_after(&format!("{open}\n")),
+            [(1, PageReason::UnclosedFence)],
+            "{open}"
         );
     }
 }
 
 #[test]
-fn an_example_that_would_end_its_own_block_is_refused() {
-    for line in ["```", "<!-- /example -->"] {
-        let source = TEST.replace(
-            "    assert!",
-            &format!("    let text = \"\n{line}\n\";\n    assert!"),
-        );
-        assert_eq!(
-            rendered(&[(PAGE, &block("read-one", CODE))], &[(SOURCE, &source)]),
-            Err(vec![page_fault(
-                1,
-                PageReason::EndsBlock {
-                    id: "read-one".to_owned()
-                }
-            )])
-        );
-    }
-}
-
-#[test]
-fn a_line_inside_a_literal_keeps_its_indentation() {
-    let source = "\
-#[test]
-fn spans() {
-        // example: spans
-        let text = \"one
-    two\";
-        // /example
-}
-";
-
+fn an_example_may_hold_a_marker_but_no_fence() {
+    let holding = |line: &str, code: &str, indentation: &str| {
+        code.replace(
+            "assert!",
+            &format!("a(\"\n{line}\n\");\n{indentation}assert!"),
+        )
+    };
+    let marker = "<!-- /example -->";
     assert_eq!(
-        regions(source),
-        Ok(vec![Region {
-            id: "spans".to_owned(),
-            line: 3,
-            code: "let text = \"one\n    two\";".to_owned(),
-        }])
+        rendered(
+            &[(PAGE, &block("read-one", &holding(marker, CODE, "")))],
+            &[(SOURCE, &holding(marker, TEST, "    "))]
+        ),
+        Ok(BTreeMap::new())
+    );
+    assert_eq!(
+        rendered(
+            &[(PAGE, &block("read-one", CODE))],
+            &[(SOURCE, &holding("```", TEST, "    "))]
+        ),
+        Err(vec![page_fault(
+            1,
+            PageReason::EndsFence {
+                id: "read-one".to_owned()
+            }
+        )])
     );
 }
 
 #[test]
-fn a_marker_in_a_literal_or_a_block_comment_is_none() {
-    let source = "\
-#[test]
-fn shows() {
-    let text = r#\"
-    // example: quoted
-    // /example
-    \"#;
-    /* /* */
-    // example: commented
-    skipped();
-    // /example
-    */
-    /** // example: documented */
-    let after = '\"';
-    // An example of nothing, and // examples: neither.
-}
-";
+fn a_string_keeps_its_value_or_the_example_is_refused() {
+    let source = |line: &str| {
+        format!(
+            "#[test]\nfn spans() {{\n    // example: spans\n    let text = \"one\n{line}\";\n    // /example\n}}\n"
+        )
+    };
 
-    assert_eq!(regions(source), Ok(Vec::new()));
+    assert_eq!(
+        regions(&source("  two")),
+        Ok(vec![Region {
+            id: "spans".to_owned(),
+            line: 3,
+            code: "let text = \"one\n  two\";".to_owned(),
+        }])
+    );
+    assert_eq!(reason(&source("      two")), Reason::NotStatements);
+}
+
+#[test]
+fn a_file_without_markers_is_not_read_as_rust() {
+    for source in [
+        "fn broken( {",
+        "// An example of nothing, and // examples: neither.\n",
+        "const HOST: &str = \"https://example.com\";\n",
+    ] {
+        assert_eq!(regions(source), Ok(Vec::new()), "{source}");
+    }
 }
 
 #[test]
@@ -315,22 +370,52 @@ fn a_misspelled_or_unpaired_marker_is_refused_at_its_line() {
         ("//example: read\nf();", 3, Reason::Malformed),
         ("// Example: read\nf();", 3, Reason::Malformed),
         ("// example : read\nf();", 3, Reason::Malformed),
+        ("// example read\nf();", 3, Reason::Malformed),
         ("// example:\nf();", 3, Reason::Malformed),
+        ("// example: \nf();", 3, Reason::Malformed),
         ("// example: -read\nf();", 3, Reason::Malformed),
         ("/// example: read\nfn f() {}", 3, Reason::Malformed),
         ("f(); // example: read", 3, Reason::Malformed),
         ("f();\n//  /example", 4, Reason::Malformed),
-        ("f();\n// /example", 4, Reason::Unopened),
-        ("f();\n// example: read\ng();", 4, Reason::Unclosed),
+        ("f();\n// / example", 4, Reason::Malformed),
+        ("f();\n// /example.", 4, Reason::Malformed),
+        ("f(); // /example", 3, Reason::Malformed),
+        ("f();\n// /example", 4, Reason::Unpaired(Unpaired::Unopened)),
+        (
+            "f();\n// example: read\ng();",
+            4,
+            Reason::Unpaired(Unpaired::Unclosed),
+        ),
         (
             "// example: read\nf();\n// example: more\ng();\n// /example",
             5,
-            Reason::Nested,
+            Reason::Unpaired(Unpaired::Nested),
         ),
     ] {
         let source = format!("#[test]\nfn reads() {{\n{markers}\n}}\n");
         assert_eq!(refusal(&source), [Refusal { line, reason }], "{markers}");
     }
+}
+
+#[test]
+fn what_is_wrong_is_listed_by_line() {
+    let source = "// example: read\nfn f() {}\n// /example\n// example\n";
+    let page = "```\n```\n\n<!-- /example -->\n\n<!-- a note -->\n";
+
+    assert_eq!(
+        refusal(source)
+            .iter()
+            .map(|found| found.line)
+            .collect::<Vec<_>>(),
+        [1, 4]
+    );
+    assert_eq!(
+        faults_after(page)
+            .iter()
+            .map(|(line, _)| *line)
+            .collect::<Vec<_>>(),
+        [1, 4, 6]
+    );
 }
 
 const MARKED: &str = "// example: read\nf();\n// /example\n";
@@ -339,10 +424,12 @@ const MARKED: &str = "// example: read\nf();\n// /example\n";
 fn an_example_outside_a_test_function_is_refused() {
     for source in [
         MARKED.replace("f();", "fn f() {}"),
+        MARKED.replace("f();", "#[test]\nfn reads() {\nf();\n}"),
         format!("fn helper() {{\n{MARKED}}}\n"),
         format!("mod nested {{\n#[test]\nfn reads() {{\n{MARKED}}}\n}}\n"),
         format!("cases! {{\n#[test]\nfn reads() {{\n{MARKED}}}\n}}\n"),
         format!("#[bench]\nfn reads() {{\n{MARKED}}}\n"),
+        format!("const TEXT: &str = \"\n{MARKED}\";\n"),
         "#[test]\nfn one() {\n// example: read\nf();\n}\n#[test]\nfn two() {\ng();\n// /example\n}\n"
             .to_owned(),
     ] {
@@ -351,106 +438,125 @@ fn an_example_outside_a_test_function_is_refused() {
 }
 
 #[test]
-fn an_example_in_a_block_of_the_test_is_refused() {
+fn lines_that_are_no_whole_statements_of_the_test_are_refused() {
     for body in [
-        format!("if ready() {{\n{MARKED}}}"),
-        format!("fn helper() {{\n{MARKED}}}"),
-        format!("let later = || {{\n{MARKED}}};"),
-        format!("discard!(\n{MARKED});"),
-        "// example: read\nif ready() {\n// /example\nf();\n}".to_owned(),
-    ] {
-        let source = format!("#[test]\nfn reads() {{\n{body}\n}}\n");
-        assert_eq!(reason(&source), Reason::InsideBlock, "{source}");
-    }
-}
-
-#[test]
-fn an_example_that_is_no_whole_statement_is_refused() {
-    for body in [
+        // Inside a block or a group of the test.
+        &format!("if ready() {{\n{MARKED}}}"),
+        &format!("fn helper() {{\n{MARKED}}}"),
+        &format!("let later = || {{\n{MARKED}}};"),
+        &format!("discard!(\n{MARKED});"),
+        "// example: read\nif ready() {\n// /example\nf();\n}",
+        // No code.
+        "// example: read\n// /example",
+        "// example: read\n// nothing\n// /example",
+        // A part of a statement.
         "let value =\n// example: read\nf();\n// /example",
+        "let value =\n// example: read\nf();\ng();\n// /example",
         "// example: read\nlet value = f()\n// /example\n.await;",
-        "#[rustfmt::skip]\n// example: read\nf();\n// /example",
+        "// example: read\nlet value = f()\n// /example\n;",
+        "// example: read\nlet same = Customer { id: 1 }\n// /example\n== expected;",
+        "// example: read\nlet same = Customer { id: 1 }\n// /example\n;",
+        "// example: read\nmatch a {}\n// /example\n.b();",
+        "let found = Customer { id: 1 }\n// example: read\n== expected;\nf();\n// /example",
+        "let value = a\n// example: read\n-1;\nf();\n// /example",
+        "/// Reads.\n// example: read\nfn f() {}\n// /example",
         "if a {\n}\n// example: read\nelse {\nf();\n}\n// /example",
         "// example: read\nif a {\n}\n// /example\nelse {\nf();\n}",
+        // Inside a literal or a block comment.
+        &format!("let text = r#\"\n{MARKED}\"#;"),
+        &format!("/* /* */\n{MARKED}*/"),
+        "/*\n// example: read\n*/\nf();\n// /example",
+        "// example: read\nf();\n/*\n// /example\n*/",
+        "/*\n// example: read\n*/ f(); /*\n// /example\n*/",
     ] {
         let source = format!("#[test]\nfn reads() {{\n{body}\n}}\n");
-        assert_eq!(reason(&source), Reason::SplitsStatement, "{source}");
+        assert_eq!(reason(&source), Reason::NotStatements, "{source}");
     }
-    let last = "#[test]\nfn reads() -> T {\n// example: read\nf()\n// /example\n}\n";
-    assert!(regions(last).is_ok());
-}
-
-#[test]
-fn an_example_without_code_is_refused() {
-    let source = "#[test]\nfn reads() {\n// example: read\n// nothing\n// /example\n}\n";
-
-    assert_eq!(reason(source), Reason::Empty);
-}
-
-#[test]
-fn an_example_a_run_may_pass_over_is_refused() {
-    let test = format!("fn reads() {{\n{MARKED}}}\n");
-    let marked =
-        |code: &str| format!("#[test]\nfn reads() {{\n// example: read\n{code}\n// /example\n}}\n");
-    for (source, by) in [
-        (format!("#[test]\n#[ignore]\n{test}"), "ignore"),
-        (
-            format!("#[ignore = \"slow\"]\n#[test]\n{test}"),
-            "ignore = \"slow\"",
-        ),
-        (format!("#[cfg(unix)]\n#[test]\n{test}"), "cfg (unix)"),
-        (
-            format!("#[cfg_attr(unix, ignore)]\n#[test]\n{test}"),
-            "cfg_attr (unix , ignore)",
-        ),
-        (format!("#[test]\n#[should_panic]\n{test}"), "should_panic"),
-        (format!("#![cfg(unix)]\n#[test]\n{test}"), "cfg (unix)"),
-        (marked("#[cfg(unix)]\nf();"), "cfg (unix)"),
-        (marked("g(|| { #[cfg(unix)] f(); });"), "cfg (unix)"),
-        (
-            format!("#![allow(dead_code)]\n#[test]\n{test}"),
-            "allow (dead_code)",
-        ),
-        (
-            format!("#[test]\n#[expect(clippy::all, unused)]\n{test}"),
-            "expect (clippy :: all , unused)",
-        ),
-        (
-            marked("#[allow(dead_code)]\nfn uncalled() {}"),
-            "allow (dead_code)",
-        ),
+    for body in [
+        "// example: read\nf()\n// /example",
+        "if a {}\n// example: read\nmatch a {}\nm! {}\n// /example\n(b)();",
+        "// example: read\n/// Reads.\nfn f() {}\n// Then runs.\nf();\n// /example",
     ] {
-        assert_eq!(
-            reason(&source),
-            Reason::MayBeSkipped(format!("the attribute `{by}`")),
-            "{source}"
-        );
+        let source = format!("#[test]\nfn reads() -> T {{\n{body}\n}}\n");
+        assert_eq!(regions(&source).map(|regions| regions.len()), Ok(1));
     }
-    let returns = format!("#[test]\nfn reads() {{\nif !ready() {{ return; }}\n{MARKED}}}\n");
-    assert_eq!(
-        reason(&returns),
-        Reason::MayBeSkipped("a `return` before it".to_owned())
-    );
+}
+
+#[test]
+fn an_attribute_that_may_hide_an_example_is_refused_wherever_it_stands() {
+    let test = format!("fn reads() {{\n{MARKED}}}\n");
+    let inside = |code: &str| format!("#[test]\nfn reads() {{\n{code}\n{MARKED}}}\n");
+    for attribute in [
+        "ignore",
+        "ignore = \"slow\"",
+        "cfg (unix)",
+        "cfg_attr (unix , ignore)",
+        "should_panic",
+        "allow (dead_code)",
+        "allow (warnings)",
+        "expect (clippy :: all , unused)",
+        "r#ignore",
+        "unsafe (no_mangle)",
+        "rustfmt :: skip",
+    ] {
+        for source in [
+            format!("#![{attribute}]\n#[test]\n{test}"),
+            format!("#[{attribute}]\n#[test]\n{test}"),
+            format!("#[test]\n#[{attribute}]\n{test}"),
+            inside(&format!("#![{attribute}]\ng();")),
+            inside(&format!("#[{attribute}]\nfn uncalled() {{}}")),
+            inside(&format!("fn uncalled() {{\n#![{attribute}]\n}}")),
+            inside(&format!("g(|| {{ #[{attribute}] f(); }});")),
+            inside(&format!("m!(#[{attribute}] f());")),
+        ] {
+            assert_eq!(
+                reason(&source),
+                Reason::Attribute(attribute.to_owned()),
+                "{source}"
+            );
+        }
+    }
+    let nested = inside("#[test]\nfn uncalled() {}");
+    assert_eq!(reason(&nested), Reason::Attribute("test".to_owned()));
 }
 
 #[test]
 fn attributes_that_leave_a_test_running_are_admitted() {
     let source = format!(
-        "//! Teaches.\n#![allow(clippy::pedantic)]\nuse a::{{b, c}};\n/// Reads.\n#[test]\n#[expect(deprecated)]\nfn reads() {{\n{MARKED}}}\n"
+        "//! Teaches.\nuse a::{{b, c}};\n#[cfg(unix)]\nmod apart;\n/// Reads.\n#[tokio::test(flavor = \"multi_thread\")]\nasync fn reads() {{\n#[derive(Entity)]\n#[parallax(table = \"a\")]\nstruct A;\n#[tokio::main]\nasync fn main() {{}}\nlet a = vec![1];\n{MARKED}}}\n#[ignore]\n#[test]\nfn other() {{}}\n"
     );
 
     assert_eq!(regions(&source).map(|regions| regions.len()), Ok(1));
 }
 
 #[test]
-fn a_source_that_is_no_rust_is_refused() {
-    assert!(matches!(
-        refusal("fn broken( {").as_slice(),
-        [Refusal {
-            reason: Reason::Unlexable(_),
-            ..
-        }]
-    ));
+fn an_example_after_a_return_is_refused() {
+    for before in ["if !ready() { return; }", "m!(return);"] {
+        let source = format!("#[test]\nfn reads() {{\n{before}\n{MARKED}}}\n");
+        assert_eq!(reason(&source), Reason::Return, "{source}");
+    }
+    let elsewhere =
+        format!("fn ready() {{\nreturn;\n}}\n#[test]\nfn reads() {{\n{MARKED}return;\n}}\n");
+    assert_eq!(regions(&elsewhere).map(|regions| regions.len()), Ok(1));
+}
+
+#[test]
+fn a_marked_source_that_is_no_rust_is_refused_at_its_line() {
+    for source in [
+        format!("fn broken( {{\n{MARKED}"),
+        format!("{MARKED}fn broken() -> {{}}\n"),
+    ] {
+        assert!(
+            matches!(
+                refusal(&source).as_slice(),
+                [Refusal {
+                    reason: Reason::Unparsable(_),
+                    ..
+                }]
+            ),
+            "{source}"
+        );
+    }
 }
 
 /// A test package of `surface` with `targets`.
