@@ -252,17 +252,19 @@ fn a_corruption_replaces_the_value_at_its_path_inside_the_stored_document() {
             "{ address: { city: Oslo, geo: { country: 5 } }, tags: [{ label: a }, { label: b }] }"
         )
     );
-    assert_eq!(
-        replaced(
-            &stored,
-            &[yaml("tags"), yaml("1"), yaml("label")],
-            &JsonValue::Null
-        )
-        .unwrap(),
-        yaml(
-            "{ address: { city: Oslo, geo: { country: NO } }, tags: [{ label: a }, { label: null }] }"
-        )
-    );
+    for second in ["1", "1.0"] {
+        assert_eq!(
+            replaced(
+                &stored,
+                &[yaml("tags"), yaml(second), yaml("label")],
+                &JsonValue::Null
+            )
+            .unwrap(),
+            yaml(
+                "{ address: { city: Oslo, geo: { country: NO } }, tags: [{ label: a }, { label: null }] }"
+            )
+        );
+    }
     assert_eq!(
         replaced(&stored, &[yaml("note")], &yaml("x")).unwrap(),
         yaml(
@@ -274,6 +276,7 @@ fn a_corruption_replaces_the_value_at_its_path_inside_the_stored_document() {
         replaced(&stored, &[yaml("tags"), yaml("2")], &yaml("x")).unwrap_err(),
         "given.corrupt indexes past a list at 2"
     );
+    assert!(replaced(&stored, &[yaml("tags"), yaml("0.5")], &yaml("x")).is_err());
     assert!(
         replaced(&stored, &[yaml("tags"), yaml("label")], &yaml("x"))
             .unwrap_err()

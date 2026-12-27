@@ -16,7 +16,8 @@ use parallax_yaml_json::{Integer, JsonValue, Mapping, to_value};
 use crate::api_calls::objects::{Object, Writers, default_transaction_time};
 use crate::api_calls::{ApiCalls, Form, ReadCall};
 use crate::corpus::Unassembled;
-use crate::json::{count, object};
+use crate::grade::{comparable_binds, fetches_children};
+use crate::json::{count, member, object, stated_index};
 use crate::observations::{Emission, Observations};
 use crate::perform::{Failure, concrete_of, queried};
 use crate::set_up::SetUpCase;
@@ -234,10 +235,8 @@ impl SetUpCase<'_> {
 /// `when.stream` states, standalone or in the transaction `when.uow` puts
 /// it in, and the same read of each equivalent encoding the case states,
 /// which must present the same statements and publish the same rows or
-/// graph. An encoding is a document, which only the Wire calls read. An
-/// included tree position's binds are the keys its fetch
-/// gathered, a set whose order is no part of the statement
-/// (`m-case-format`), so they compare in any order.
+/// graph and is no part of what the case observes. An encoding is a document,
+/// which only the Wire calls read.
 pub(crate) async fn read(
     set_up: &SetUpCase<'_>,
     calls: &ApiCalls,
@@ -259,44 +258,31 @@ pub(crate) async fn read(
         ));
     }
     let (emissions, published) = read_once(set_up, reading, stated, delivery).await?;
-    let presented = emissions.len();
-    let unordered = |emissions: &[Emission]| -> Vec<Emission> {
-        emissions
-            .iter()
-            .enumerate()
-            .map(|(index, emission)| Emission {
-                binds: emission
-                    .binds
-                    .iter()
-                    .map(|bind| match bind {
-                        JsonValue::Sequence(keys) if index > 0 => {
-                            let mut keys = keys.clone();
-                            keys.sort_by_cached_key(|key| format!("{key:?}"));
-                            JsonValue::Sequence(keys)
-                        }
-                        bind => bind.clone(),
-                    })
-                    .collect(),
-                call: None,
-                ..emission.clone()
-            })
-            .collect()
-    };
+    let calls_made = ("databaseCalls", count(emissions.len()));
+    let observed = published.iter().cloned().chain([calls_made]);
+    let observations = Observations::new(emissions.clone(), observed);
+    let observations = set_up.delivering(calls, observations)?;
     for (index, encoding) in encodings.iter().enumerate() {
         let encoded = set_up.authored(encoding)?;
         let (presented, publishing) = read_once(set_up, reading, &encoded, delivery).await?;
-        if (unordered(&presented), &publishing) != (unordered(&emissions), &published) {
+        if (comparable(&presented), &publishing) != (comparable(&emissions), &published) {
             return Err(Failure::Case(format!(
                 "equivalentEncodings/{index} reads otherwise than the objectQuery"
             )));
         }
     }
-    Ok(Observations::new(
-        emissions,
-        published
-            .into_iter()
-            .chain([("databaseCalls", count(presented))]),
-    ))
+    Ok(observations)
+}
+
+/// Each statement of one read that `emissions` presented, by its text and the
+/// binds a comparison reads.
+fn comparable(emissions: &[Emission]) -> Vec<(&str, Vec<JsonValue>)> {
+    let statements = emissions.iter().enumerate();
+    let statements = statements.map(|(index, Emission { sql, binds, .. })| {
+        let children = index > 0 && fetches_children(sql);
+        (sql.as_str(), comparable_binds(binds, children))
+    });
+    statements.collect()
 }
 
 /// The other encodings of one Object Query that `stated`, the
@@ -370,31 +356,17 @@ async fn read_once(
 
 /// The size and offset of the page `page` states.
 pub(crate) fn window(page: &JsonValue) -> Result<(usize, usize), Unassembled> {
-    let field = |name| match page {
-        JsonValue::Mapping(fields) => match fields.get(name) {
-            Some(JsonValue::Integer(integer)) => integer
-                .to_string()
-                .parse()
-                .map_err(|_| format!("the page's {name} is no count")),
-            _ => Err(format!("the page states no integer {name}")),
-        },
-        _ => Err("the page is not a mapping".to_owned()),
+    let field = |name| {
+        stated_index(member(page, name))
+            .ok_or_else(|| format!("the page states no count of {name}"))
     };
     Ok((field("size")?, field("offset")?))
 }
 
 /// The page size of the stream `stream` states.
 pub(crate) fn batch_size(stream: &JsonValue) -> Result<usize, Unassembled> {
-    match stream {
-        JsonValue::Mapping(fields) => match fields.get("batchSize") {
-            Some(JsonValue::Integer(integer)) => integer
-                .to_string()
-                .parse()
-                .map_err(|_| "the stream's batchSize is no count".to_owned()),
-            _ => Err("the stream states no integer batchSize".to_owned()),
-        },
-        _ => Err("the stream is not a mapping".to_owned()),
-    }
+    stated_index(member(stream, "batchSize"))
+        .ok_or_else(|| "the stream states no count of batchSize".to_owned())
 }
 
 /// How a read delivers its roots.
@@ -551,28 +523,32 @@ fn key_row(entity: EntityMetadata<'_>, invalid: &InvalidRoot) -> Result<JsonValu
     ))
 }
 
+/// An issue's code, member, entity and Object Key.
+type Issue<'i> = (&'i str, Option<String>, String, Option<JsonValue>);
+
+/// `issues`, each once. A key has no order of its own, so its spelling sorts it.
+fn distinct(mut issues: Vec<Issue<'_>>) -> Vec<Issue<'_>> {
+    issues.sort_by_cached_key(|(code, member, entity, key)| {
+        (*code, member.clone(), entity.clone(), format!("{key:?}"))
+    });
+    issues.dedup();
+    issues
+}
+
 /// The `storedDataIssues` observation of `roots`: for each invalid root, its
 /// ordinal and its distinct issues, each by its code, entity, member and
-/// Object Key, in code, member and entity order.
+/// Object Key.
 fn stored_data_issues(model: &DomainModel, roots: &[Result<Root, InvalidRoot>]) -> Vec<JsonValue> {
     roots
         .iter()
         .filter_map(|root| root.as_ref().err())
         .map(|invalid| {
-            let mut issues: Vec<(&str, Option<String>, String, Option<JsonValue>)> = invalid
-                .issues()
-                .iter()
-                .map(|issue| {
-                    let entity = issue.entity().to_string();
-                    let member = issue.field().map(|field| format!("{entity}.{field}"));
-                    (issue.code(), member, entity, object_key(model, issue))
-                })
-                .collect();
-            issues.sort_by(|left, right| {
-                (left.0, &left.1, &left.2).cmp(&(right.0, &right.1, &right.2))
+            let issues = invalid.issues().iter().map(|issue| {
+                let entity = issue.entity().to_string();
+                let member = issue.field().map(|field| format!("{entity}.{field}"));
+                (issue.code(), member, entity, object_key(model, issue))
             });
-            issues.dedup();
-            let issues = issues
+            let issues = distinct(issues.collect())
                 .into_iter()
                 .map(|(code, member, entity, key)| {
                     object(

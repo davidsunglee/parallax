@@ -22,13 +22,13 @@ use parallax_yaml_json::JsonValue;
 
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, index, member, sequence, text};
+use crate::json::{index, member, sequence, stated_index, text};
 use crate::observations::Observations;
 
 pub use statements::{comparable_binds, fetches_children};
 pub use values::canonical;
 pub(crate) use values::present;
-use values::{same_rows, same_table_state};
+use values::{same_classified_rows, same_stored_data_issues, same_table_state};
 
 /// Every respect in which a run differs from what its case states, each
 /// starting with the observation it concerns.
@@ -132,10 +132,11 @@ impl<'o> Grading<'o> {
         });
     }
 
-    /// Holds the observation `key` to the count `stated`, an integer that no
-    /// float equals.
-    fn counts(&mut self, key: &'static str, stated: &JsonValue) {
-        self.compare(key, |observed| observed == Some(stated));
+    /// Holds the observation `key` to the count `stated`, where that is one.
+    fn counts(&mut self, key: &'static str, stated: Option<usize>) {
+        self.compare(key, |observed| {
+            stated.is_some() && index(observed) == stated
+        });
     }
 
     /// The model `case` holds, whose absence is a disagreement.
@@ -174,7 +175,7 @@ impl<'o> Grading<'o> {
             self.found
                 .push(format!("statements: a refused input presented {presented}"));
         }
-        self.counts("databaseCalls", &count(0));
+        self.counts("databaseCalls", Some(0));
         let then = case.then();
         match (then.get("rejectedRule"), then.get("rejectedIssues")) {
             (Some(rule @ JsonValue::String(_)), None) => self.equal("rejectedRule", Some(rule)),
@@ -195,27 +196,31 @@ impl<'o> Grading<'o> {
             // fates*).
             self.compare("databaseCalls", |observed| index(observed).is_some());
         } else {
-            let calls =
-                then.get("databaseCalls")
-                    .cloned()
-                    .unwrap_or_else(|| match case.shape.as_str() {
-                        "error" => count(sequence(then.get("statements")).len()),
-                        _ => count(1),
-                    });
-            self.counts("databaseCalls", &calls);
+            let calls = match (then.get("databaseCalls"), case.shape.as_str()) {
+                (Some(stated), _) => stated_index(Some(stated)),
+                (None, "error") => Some(sequence(then.get("statements")).len()),
+                (None, _) => Some(1),
+            };
+            self.counts("databaseCalls", calls);
         }
         if case.shape == "conflict" {
             let last = sequence(case.when().get("attempts")).last();
             let affected = last.and_then(|attempt| member(attempt, "affectedRows"));
-            self.compare("affectedRows", |observed| {
-                affected.is_some() && observed == affected
-            });
+            self.counts("affectedRows", stated_index(affected));
         }
         if let Some(stated) = then.get("rows") {
-            self.compare("rows", |observed| same_rows(observed, stated));
+            let issues = then.get("storedDataIssues");
+            self.compare("rows", |observed| {
+                same_classified_rows(observed, stated, issues)
+            });
         }
         self.graphs(case);
-        for key in ["storedDataIssues", "page", "executionLifecycle"] {
+        if let Some(stated) = then.get("storedDataIssues") {
+            self.compare("storedDataIssues", |observed| {
+                same_stored_data_issues(observed, stated)
+            });
+        }
+        for key in ["page", "executionLifecycle"] {
             if let Some(stated) = then.get(key) {
                 self.equal(key, Some(stated));
             }
@@ -235,7 +240,7 @@ impl<'o> Grading<'o> {
     /// Grades the graph a read states, or the graph at each milestone pin.
     fn graphs(&mut self, case: &Case) {
         let graded: [(&'static str, graphs::Agrees); 2] = [
-            ("graph", graphs::same_graph),
+            ("graph", graphs::same_result_graph),
             ("graphs", graphs::same_graphs),
         ];
         for (key, agrees) in graded {

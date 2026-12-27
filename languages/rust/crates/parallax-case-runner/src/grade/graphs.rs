@@ -9,7 +9,7 @@ use parallax::{
 use parallax_yaml_json::{JsonValue, Mapping};
 
 use super::values::canonical;
-use crate::json::{member, object, record};
+use crate::json::{member, object, record, sequence};
 use crate::perform::concrete_of;
 
 /// Whether the roots a read or step whose fields are `read` delivers compare
@@ -143,6 +143,24 @@ pub(super) fn same_graph(
     expected.is_some() && observed.and_then(|graph| roots(Graph::Published, graph)) == expected
 }
 
+/// Whether a read case's read observed the graph `stated`, as [`same_graph`]
+/// compares it, each classified root's null in its own place.
+pub(super) fn same_result_graph(
+    target: EntityMetadata<'_>,
+    ordered: bool,
+    observed: Option<&JsonValue>,
+    stated: &JsonValue,
+) -> bool {
+    let nulls = |graph| {
+        let roots = sequence(member(graph, target.identity().name())).iter();
+        let nulls = roots
+            .enumerate()
+            .filter(|(_, root)| **root == JsonValue::Null);
+        nulls.map(|(at, _)| at).collect::<Vec<_>>()
+    };
+    same_graph(target, ordered, observed, stated) && observed.map(nulls) == Some(nulls(stated))
+}
+
 /// Whether a read of a target, whose roots compare in order or not, observed
 /// the graph or graphs a case states.
 pub(super) type Agrees = fn(EntityMetadata<'_>, bool, Option<&JsonValue>, &JsonValue) -> bool;
@@ -171,7 +189,7 @@ pub(super) fn same_graphs(
                 return false;
             };
             canonical(pin) == canonical(stated_pin)
-                && same_graph(target, ordered, Some(graph), stated_graph)
+                && same_result_graph(target, ordered, Some(graph), stated_graph)
                 && stands_at(target, pin, graph)
         })
 }

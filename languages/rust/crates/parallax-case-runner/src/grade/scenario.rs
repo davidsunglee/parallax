@@ -8,7 +8,7 @@ use super::graphs::{ordered_roots, same_graph};
 use super::values::{canonical, same_rows};
 use crate::case::Case;
 use crate::corpus;
-use crate::json::{count, index, member, object, record, sequence, string, text};
+use crate::json::{index, member, object, record, sequence, stated_index, string, text};
 use crate::observations::Witnessed;
 
 pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
@@ -16,25 +16,20 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
         return;
     };
     let steps = sequence(case.when().get("scenario"));
+    let counts = |stated: &Option<usize>, observed: &JsonValue| {
+        stated.is_some() && index(Some(observed)) == *stated
+    };
     if !case.state_graded() {
         let calls = owners(steps, |_, step| {
-            let calls = member(step, "databaseCalls").cloned();
-            Some(calls.unwrap_or_else(|| count(1)))
+            let calls = member(step, "databaseCalls");
+            Some(calls.map_or(Some(1), |calls| stated_index(Some(calls))))
         });
-        grading.per_step(
-            "stepDatabaseCalls",
-            "databaseCalls",
-            &calls,
-            |stated, calls| calls == stated,
-        );
+        grading.per_step("stepDatabaseCalls", "databaseCalls", &calls, counts);
     }
-    let affected = owners(steps, |_, step| member(step, "expectAffectedRows"));
-    grading.per_step(
-        "stepAffectedRows",
-        "affectedRows",
-        &affected,
-        |stated, rows| rows == *stated,
-    );
+    let affected = owners(steps, |_, step| {
+        member(step, "expectAffectedRows").map(|rows| stated_index(Some(rows)))
+    });
+    grading.per_step("stepAffectedRows", "affectedRows", &affected, counts);
     let rows = owners(steps, |_, step| owns_rows(step).then_some(step));
     grading.per_step("stepRows", "rows", &rows, |step, rows| {
         published(step, rows)
@@ -158,7 +153,7 @@ fn read_step(steps: &[JsonValue], at: usize) -> Option<usize> {
     let step = steps.get(at)?;
     match (member(step, "action"), member(step, "on")) {
         (Some(_), on @ Some(_)) => {
-            let on = index(on).filter(|on| *on < at)?;
+            let on = stated_index(on).filter(|on| *on < at)?;
             read_step(steps, on)
         }
         _ => Some(at),
@@ -172,7 +167,7 @@ fn path(steps: &[JsonValue], at: usize) -> Vec<&str> {
     let Some(step) = steps.get(at) else {
         return Vec::new();
     };
-    let on = index(member(step, "on")).filter(|on| *on < at);
+    let on = stated_index(member(step, "on")).filter(|on| *on < at);
     let before = on.map_or_else(Vec::new, |on| path(steps, on));
     let own = text(member(step, "path")).split('.');
     let own = own.filter(|navigation| !navigation.is_empty());
@@ -246,7 +241,7 @@ fn same_objects(model: &DomainModel, steps: &[JsonValue], observed: Option<&Json
         let column = member(step, "identityAttr").map(|column| text(Some(column)));
         let published = |at| identities(model, steps, read_step(steps, at)?, column, observed);
         let these = published(at);
-        these.is_some() && these == index(Some(other)).and_then(published)
+        these.is_some() && these == stated_index(Some(other)).and_then(published)
     })
 }
 

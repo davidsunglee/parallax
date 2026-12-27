@@ -22,7 +22,8 @@ use crate::api_calls::objects::{EditedObject, Keyed, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, Form, Row};
 use crate::case::Case;
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, mapping, member, sequence as list};
+use crate::grade::canonical;
+use crate::json::{count, mapping, member, sequence as list, stated_index, stated_integer};
 use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations};
 use crate::perform::read::Root;
@@ -114,12 +115,10 @@ fn rows(fields: &Mapping) -> Result<Vec<&Mapping>, Unassembled> {
 fn condition(fields: &Mapping) -> Result<Option<Condition>, Unassembled> {
     match (fields.get("ifVersion"), instant(fields, "ifTxStart")?) {
         (None, None) => Ok(None),
-        (Some(JsonValue::Integer(version)), None) => version
-            .to_string()
-            .parse::<Version>()
+        (Some(version), None) => stated_integer(version)
+            .and_then(|version| Version::of(&Value::Int64(version)))
             .map(|version| Some(Condition::Version(version)))
-            .map_err(|_| "a write's ifVersion is no version".to_owned()),
-        (Some(_), None) => Err("a write's ifVersion is not an integer".to_owned()),
+            .ok_or_else(|| "a write's ifVersion is not an integer".to_owned()),
         (None, Some(start)) => Ok(Some(Condition::TxStart(start))),
         (Some(_), Some(_)) => Err("a write states both ifVersion and ifTxStart".to_owned()),
     }
@@ -129,13 +128,10 @@ fn condition(fields: &Mapping) -> Result<Option<Condition>, Unassembled> {
 fn on(fields: &Mapping) -> Result<Option<On>, Unassembled> {
     match fields.get("on") {
         None => Ok(None),
-        Some(JsonValue::Integer(step)) => step
-            .as_i64()
-            .and_then(|step| usize::try_from(step).ok())
-            .map(|step| Some(On::Find(step)))
-            .ok_or_else(|| "a write's `on` is no step index".to_owned()),
         Some(JsonValue::String(pointer)) => Ok(Some(On::Insert(pointer.clone()))),
-        Some(_) => Err("a write's `on` is neither an index nor a pointer".to_owned()),
+        Some(step) => stated_index(Some(step))
+            .map(|step| Some(On::Find(step)))
+            .ok_or_else(|| "a write's `on` is neither an index nor a pointer".to_owned()),
     }
 }
 
@@ -295,7 +291,11 @@ fn submitted(
         .iter()
         .filter(|(name, _)| !context || *name != OBSERVED_VERSION)
         .map(|(name, literal)| (name, literal.clone()));
-    (key_value, Row::new(mapping(stated)), observed.cloned())
+    (
+        key_value,
+        Row::new(mapping(stated)),
+        observed.map(canonical),
+    )
 }
 
 /// The value a key literal its type cannot decode spells by its own

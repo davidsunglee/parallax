@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use parallax_yaml_json::{Integer, JsonValue, Mapping};
+use parallax_yaml_json::{Float, Integer, JsonValue, Mapping};
 
 /// The member `key` of `value`, where it is a mapping holding one.
 pub(crate) fn member<'v>(value: &'v JsonValue, key: &str) -> Option<&'v JsonValue> {
@@ -62,12 +62,57 @@ pub(crate) fn text(value: Option<&JsonValue>) -> &str {
     }
 }
 
-/// The index or count `value` states, where it states one.
+/// The index or count a run observed as `value`, which it reports as an
+/// integer.
 pub(crate) fn index(value: Option<&JsonValue>) -> Option<usize> {
     match value {
         Some(JsonValue::Integer(index)) => index.as_i64().and_then(|at| usize::try_from(at).ok()),
         _ => None,
     }
+}
+
+/// The index, count, size or offset a case states as `value`, in any spelling
+/// its schema reads as an integer.
+pub(crate) fn stated_index(value: Option<&JsonValue>) -> Option<usize> {
+    match value? {
+        JsonValue::Integer(integer) => integer.to_string().parse().ok(),
+        value => stated_integer(value).and_then(|at| usize::try_from(at).ok()),
+    }
+}
+
+/// The integer a case states as `value`, in any spelling its schema reads as
+/// one: `2` or `2.0`.
+pub(crate) fn stated_integer(value: &JsonValue) -> Option<i64> {
+    match value {
+        JsonValue::Integer(integer) => integer.as_i64(),
+        JsonValue::Float(float) => integral(float),
+        _ => None,
+    }
+}
+
+/// The integer `float` is, where it is one other than negative zero: its
+/// spelling, the shortest of its binary64 or the number written where that
+/// binary64 could misread it, read exactly as a decimal is an integer.
+pub(crate) fn integral(float: &Float) -> Option<i64> {
+    let spelling = float.to_string();
+    let (negative, unsigned) = spelling
+        .strip_prefix('-')
+        .map_or((false, spelling.as_str()), |unsigned| (true, unsigned));
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    if significant.trim_start_matches('0').is_empty() {
+        return (!negative).then_some(0);
+    }
+    let count = |text: &str| i64::try_from(text.len()).ok();
+    let scale =
+        exponent.parse::<i64>().ok()? - count(fraction)? + count(&digits)? - count(significant)?;
+    let magnitude = significant
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(10_i128.checked_pow(u32::try_from(scale).ok()?)?)?;
+    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
 }
 
 /// `delay` in seconds, as the binary64 its decimal spelling reads as.

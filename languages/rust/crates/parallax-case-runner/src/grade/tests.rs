@@ -289,6 +289,180 @@ then:
     }
 }
 
+/// A run of `case` that observed the oracles its `then` states at `keys`, but
+/// `value` at `key`.
+fn meeting_but(case: &Case, keys: &[&'static str], key: &str, value: JsonValue) -> Observations {
+    let met = meeting(case, keys);
+    let kept = met.observed().iter().filter(|(name, _)| *name != key);
+    let kept = kept.map(|(name, value)| (name.to_owned(), value.clone()));
+    let run = Observations::new(met.emissions.clone(), []);
+    kept.chain([(key.to_owned(), value)])
+        .fold(run, |run, (name, value)| run.with(&name, value))
+}
+
+/// The list `value` with the items at `left` and `right` exchanged.
+fn exchanged(value: &JsonValue, left: usize, right: usize) -> JsonValue {
+    let mut items = sequence(Some(value)).to_vec();
+    items.swap(left, right);
+    JsonValue::Sequence(items)
+}
+
+#[test]
+fn a_classified_row_agrees_only_at_its_ordinal_and_the_others_in_any_order() {
+    let read = case(&authored("m-predicate-099-"));
+    let keys = ["rows", "storedDataIssues", "databaseCalls"];
+    let rows = read.then().get("rows").unwrap();
+    let exchanging = |left, right| meeting_but(&read, &keys, "rows", exchanged(rows, left, right));
+    assert_eq!(found(&read, &meeting(&read, &keys)), Vec::<String>::new());
+    assert_eq!(found(&read, &exchanging(0, 2)), Vec::<String>::new());
+    differs_on("rows", &read, &exchanging(3, 4));
+    differs_on("rows", &read, &exchanging(2, 3));
+}
+
+#[test]
+fn a_classified_root_is_null_only_in_its_own_place_in_a_graph() {
+    let read = case(&authored("m-inheritance-147-"));
+    let keys = ["graph", "storedDataIssues", "databaseCalls"];
+    let roots = member(read.then().get("graph").unwrap(), "Beast").unwrap();
+    let exchanging = |left, right| {
+        let graph = object([("Beast", exchanged(roots, left, right))]);
+        meeting_but(&read, &keys, "graph", graph)
+    };
+    assert_eq!(found(&read, &exchanging(0, 2)), Vec::<String>::new());
+    differs_on("graph", &read, &exchanging(0, 1));
+    differs_on("graph", &read, &exchanging(1, 2));
+
+    let logbook = "{id: 2, title: Voyage, entry: {note: moored}, \
+                   txStart: '2024-02-01T00:00:00.000000Z', txEnd: infinity}";
+    let read = once(
+        &authored("m-read-delivery-024-"),
+        "Logbook: [null]",
+        &format!("Logbook: [null, {logbook}]"),
+    );
+    let read = case(&read);
+    let keys = ["graphs", "storedDataIssues", "databaseCalls"];
+    let graphs = read.then().get("graphs").unwrap();
+    let mut milestones = sequence(Some(graphs)).to_vec();
+    let roots = member(member(&milestones[1], "graph").unwrap(), "Logbook").unwrap();
+    milestones[1] = object([
+        ("pin", member(&milestones[1], "pin").unwrap().clone()),
+        ("graph", object([("Logbook", exchanged(roots, 0, 1))])),
+    ]);
+    let moved = JsonValue::Sequence(milestones);
+    assert_eq!(found(&read, &meeting(&read, &keys)), Vec::<String>::new());
+    differs_on("graphs", &read, &meeting_but(&read, &keys, "graphs", moved));
+}
+
+#[test]
+fn the_issues_of_a_position_agree_in_any_order_and_the_positions_only_in_theirs() {
+    let keys = ["graph", "storedDataIssues", "databaseCalls"];
+    for prefix in ["m-storage-layout-027-", "m-storage-layout-028-"] {
+        let read = case(&authored(prefix));
+        let positions = read.then().get("storedDataIssues").unwrap();
+        let reporting = |positions| meeting_but(&read, &keys, "storedDataIssues", positions);
+        let third = &sequence(Some(positions))[2];
+        let issues = member(third, "issues").unwrap();
+        assert_eq!(sequence(Some(issues)).len(), 2, "{prefix}");
+        let with = |issues: JsonValue| {
+            let mut positions = sequence(Some(positions)).to_vec();
+            positions[2] = object([("ordinal", count(2)), ("issues", issues)]);
+            JsonValue::Sequence(positions)
+        };
+
+        let reversed = with(exchanged(issues, 0, 1));
+        assert_eq!(
+            found(&read, &reporting(reversed)),
+            Vec::<String>::new(),
+            "{prefix}"
+        );
+        let one = &sequence(Some(issues))[0];
+        for other in [
+            vec![one.clone()],
+            vec![one.clone(), one.clone()],
+            [sequence(Some(issues)), std::slice::from_ref(one)].concat(),
+        ] {
+            let other = with(JsonValue::Sequence(other));
+            differs_on("storedDataIssues", &read, &reporting(other));
+        }
+        let moved = exchanged(positions, 1, 2);
+        differs_on("storedDataIssues", &read, &reporting(moved));
+    }
+}
+
+/// `text` with the integer its one `stated` ends in written as a float.
+fn floated(text: &str, stated: &str) -> String {
+    once(text, stated, &format!("{stated}.0"))
+}
+
+#[test]
+fn a_count_a_case_states_as_a_float_is_the_integer_it_is() {
+    let read = floated(&authored("m-predicate-001-"), "\n  databaseCalls: 1");
+    let read = case(&read);
+    let rows = read.then().get("rows").unwrap().clone();
+    let observing_calls = |calls: &str| {
+        observing(&read, &format!("{{databaseCalls: {calls}}}")).with("rows", rows.clone())
+    };
+    assert_eq!(found(&read, &observing_calls("1")), Vec::<String>::new());
+    for calls in ["2", "1.0", "1.5", "'1'"] {
+        differs_on("databaseCalls", &read, &observing_calls(calls));
+    }
+
+    let classified = floated(&authored("m-predicate-099-"), "ordinal: 3");
+    let classified = case(&classified);
+    let observed = case(&authored("m-predicate-099-"));
+    let observed = meeting(&observed, &["rows", "storedDataIssues", "databaseCalls"]);
+    assert_eq!(found(&classified, &observed), Vec::<String>::new());
+
+    let scenario = floated(SCENARIO, "databaseCalls: 2");
+    let scenario = floated(&floated(&scenario, "'on': 1"), "sameObjectAs: 0");
+    let scenario = case(&scenario);
+    assert_eq!(
+        found(&scenario, &observing(&scenario, OBSERVED)),
+        Vec::<String>::new()
+    );
+
+    let chained = "model: models/orders.yaml
+shape: scenario
+when:
+  scenario:
+    - {objectQuery: {target: OrderItem}, databaseCalls: 1}
+    - {action: access, 'on': 0, path: order, databaseCalls: 0}
+    - {action: access, 'on': 1, path: items, databaseCalls: 0, expectGraph: {OrderItem: [{id: 11}]}}
+then: {databaseCalls: 1}";
+    let chained = case(&floated(chained, "'on': 1"));
+    let calls = [(0, 1), (1, 0), (2, 0)]
+        .map(|(step, calls)| format!("{{at: /scenario/{step}, databaseCalls: {calls}}}"))
+        .join(", ");
+    let graphs = "[{at: /scenario/2, graph: {OrderItem: [{id: 11}]}}]";
+    let rows = "[{at: /scenario/0, rows: [{id: 11}]}]";
+    let observed = format!(
+        "{{databaseCalls: 1, stepDatabaseCalls: [{calls}], stepRows: {rows}, stepGraphs: {graphs}}}"
+    );
+    assert_eq!(
+        found(&chained, &observing(&chained, &observed)),
+        Vec::<String>::new()
+    );
+
+    let replayed = case(&once(WAITING, "affectedRows: [1]", "affectedRows: [1.0]"));
+    let observed = case(WAITING);
+    let observed = replay(&observed, self::replayed(&observed, None));
+    assert_eq!(found(&replayed, &observed), Vec::<String>::new());
+}
+
+#[test]
+fn a_count_that_is_no_whole_number_is_none_a_run_meets() {
+    let read = case(&once(
+        &authored("m-predicate-001-"),
+        "\n  databaseCalls: 1",
+        "\n  databaseCalls: 1.5",
+    ));
+    let rows = read.then().get("rows").unwrap().clone();
+    for calls in ["1", "2", "1.5"] {
+        let run = observing(&read, &format!("{{databaseCalls: {calls}}}"));
+        differs_on("databaseCalls", &read, &run.with("rows", rows.clone()));
+    }
+}
+
 #[test]
 fn a_child_statement_gathers_its_keys_in_any_order_and_a_page_does_not() {
     let read = case(
@@ -352,10 +526,17 @@ then: {databaseCalls: 4, tableState: {}}",
             &format!("{{databaseCalls: 4, tableState: {{}}{affected}}}"),
         )
     };
-    assert_eq!(
-        found(&conflict, &affecting(", affectedRows: 1")),
-        Vec::<String>::new()
+    let floated = case(
+        "shape: conflict
+when: {attempts: [{affectedRows: 0}, {affectedRows: 1.0}]}
+then: {databaseCalls: 4, tableState: {}}",
     );
+    for conflict in [&conflict, &floated] {
+        assert_eq!(
+            found(conflict, &affecting(", affectedRows: 1")),
+            Vec::<String>::new()
+        );
+    }
     for changed in [", affectedRows: 0", ", affectedRows: 2", ""] {
         differs_on("affectedRows", &conflict, &affecting(changed));
     }
@@ -578,6 +759,22 @@ fn a_replay_raises_exactly_the_error_its_case_states() {
         found.iter().any(|found| found.starts_with("raised")),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_replay_agrees_only_with_the_count_its_case_states() {
+    let text = authored("m-db-error-004-");
+    let deadlock = "{errorClass: deadlock, nativeCode: 40P01}";
+    for (calls, agrees) in [("2", false), ("4", true), ("4.0", true), ("4.5", false)] {
+        let counted = format!("\n  databaseCalls: {calls}\n  errorClass:");
+        let error = case(&once(&text, "\n  errorClass:", &counted));
+        let found = raising(&error, 1, "B", deadlock);
+        assert_eq!(found.is_empty(), agrees, "{calls}: {found:?}");
+        assert!(
+            found.iter().all(|found| found.starts_with("databaseCalls")),
+            "{found:?}"
+        );
+    }
 }
 
 /// A choreography whose second session waits for the first.
@@ -896,17 +1093,18 @@ when: {scenario: [{objectQuery: {target: parallax.compatibility.Order}}]}",
 
 #[test]
 fn a_predicate_write_agrees_only_with_the_count_its_step_states() {
-    let scenario = case(
-        "model: models/orders.yaml
+    let stated = "model: models/orders.yaml
 shape: scenario
-when: {scenario: [{write: {mutation: delete}, expectAffectedRows: 2}]}",
-    );
+when: {scenario: [{write: {mutation: delete}, expectAffectedRows: 2}]}";
+    let scenario = case(stated);
     let counting = |counts: &str| {
         let calls = "stepDatabaseCalls: [{at: /scenario/0, databaseCalls: 1}]";
         observing(&scenario, &format!("{{databaseCalls: 1, {calls}{counts}}}"))
     };
     let counted = ", stepAffectedRows: [{at: /scenario/0, affectedRows: 2}]";
     assert_eq!(found(&scenario, &counting(counted)), Vec::<String>::new());
+    let floated = case(&floated(stated, "expectAffectedRows: 2"));
+    assert_eq!(found(&floated, &counting(counted)), Vec::<String>::new());
     for changed in [
         "",
         ", stepAffectedRows: []",

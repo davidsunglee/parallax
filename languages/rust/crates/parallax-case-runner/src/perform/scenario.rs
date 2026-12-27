@@ -33,7 +33,7 @@ use super::{Failure, concrete_in, concrete_of, provenance, queried, reaches_many
 use crate::api_calls::objects::{EditedObject, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, ReadCall, Row};
 use crate::corpus::{self, Unassembled};
-use crate::json::{count, index, member, object, sequence, string, text};
+use crate::json::{count, member, object, sequence, stated_index, string, text};
 use crate::observations::lifecycle::{Call, Purpose};
 use crate::observations::{Emission, Observations, Witnessed};
 use crate::set_up::options::optimistic_retries;
@@ -328,7 +328,7 @@ fn derived(steps: &[JsonValue], at: usize) -> Option<(usize, Vec<usize>)> {
     match text(member(step, "action")) {
         "" => Some((at, Vec::new())),
         "mutate" | "access" => {
-            let on = index(member(step, "on")).filter(|on| *on < at)?;
+            let on = stated_index(member(step, "on")).filter(|on| *on < at)?;
             let (read, mut derivations) = derived(steps, on)?;
             derivations.push(at);
             Some((read, derivations))
@@ -371,7 +371,7 @@ impl<'w> Walk<'w> {
 
     /// The objects the step that the `on` of step `at` names holds.
     fn source(&self, at: usize) -> Result<&Held<'w>, Unassembled> {
-        index(member(&self.steps[at], "on"))
+        stated_index(member(&self.steps[at], "on"))
             .and_then(|on| self.held.get(on))
             .ok_or_else(|| format!("step {at} names no step before it"))
     }
@@ -551,7 +551,7 @@ impl<'w> Walk<'w> {
     /// along what is left of the way from their read to the access.
     fn remember(&mut self, at: usize) -> Result<(), Unassembled> {
         for (access, step) in self.steps.iter().enumerate().skip(at + 1) {
-            if index(member(step, "sameObjectAs")) == Some(at) {
+            if stated_index(member(step, "sameObjectAs")) == Some(at) {
                 let (_, path) = way(self.steps, at)?;
                 let (_, whole) = way(self.steps, access)?;
                 let left = whole.strip_prefix(&path[..]);

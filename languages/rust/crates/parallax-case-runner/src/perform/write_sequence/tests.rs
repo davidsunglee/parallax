@@ -1,7 +1,7 @@
 use parallax::{DomainModel, Value, Version};
 use parallax_yaml_json::{Integer, JsonValue, parse_yaml};
 
-use super::{Condition, Mutation, Write};
+use super::{Condition, Mutation, On, Write};
 use crate::api_calls::Row;
 
 fn model() -> DomainModel {
@@ -28,25 +28,48 @@ fn parse(fields: &str) -> Result<Vec<Write>, String> {
 
 #[test]
 fn a_row_stating_a_revision_is_a_target_write_owing_no_read() {
-    let [write] = <[Write; 1]>::try_from(
-        parse("{ mutation: replace, entity: parallax.compatibility.Account, row: { id: 3, balance: '12.00' }, ifVersion: 1 }")
-            .unwrap(),
-    )
-    .unwrap();
+    let stating = |revision: &str| {
+        parse(&format!(
+            "{{ mutation: replace, entity: parallax.compatibility.Account, \
+             row: {{ id: 3, balance: '12.00' }}, ifVersion: {revision} }}"
+        ))
+    };
+    for revision in ["1", "1.0"] {
+        let [write] = <[Write; 1]>::try_from(stating(revision).unwrap()).unwrap();
 
-    assert_eq!(write.mutation, Mutation::Replace);
-    assert_eq!(
-        write.condition,
-        Some(Condition::Version("1".parse::<Version>().unwrap()))
-    );
-    assert_eq!(write.key_value(), Some(&Value::Int64(3)));
-    assert!(!write.owes_a_read());
+        assert_eq!(write.mutation, Mutation::Replace);
+        assert_eq!(
+            write.condition,
+            Some(Condition::Version("1".parse::<Version>().unwrap()))
+        );
+        assert_eq!(write.key_value(), Some(&Value::Int64(3)));
+        assert!(!write.owes_a_read());
+    }
+    assert!(stating("1.5").is_err());
+}
+
+#[test]
+fn a_write_settles_against_the_step_or_insertion_its_on_names() {
+    let settling = |on: &str| {
+        parse(&format!(
+            "{{ mutation: delete, entity: parallax.compatibility.Account, row: {{ id: 3 }}, 'on': {on} }}"
+        ))
+    };
+    for step in ["2", "2.0"] {
+        let writes = settling(step).unwrap();
+        assert!(matches!(writes[0].on, Some(On::Find(2))), "{step}");
+    }
+    let writes = settling("/scenario/0/write/1").unwrap();
+    assert!(matches!(&writes[0].on, Some(On::Insert(pointer)) if pointer == "/scenario/0/write/1"));
+    for neither in ["-1", "0.5", "true"] {
+        assert!(settling(neither).is_err(), "{neither}");
+    }
 }
 
 #[test]
 fn an_observed_version_is_context_beside_the_row_and_no_field() {
     let writes = parse(
-        "{ mutation: delete, entity: parallax.compatibility.Account, rows: [{ id: 1, observedVersion: 1 }, { id: 2, observedVersion: 4 }] }",
+        "{ mutation: delete, entity: parallax.compatibility.Account, rows: [{ id: 1, observedVersion: 1 }, { id: 2, observedVersion: 4.0 }] }",
     )
     .unwrap();
 

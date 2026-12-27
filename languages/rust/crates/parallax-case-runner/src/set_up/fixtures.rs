@@ -12,7 +12,7 @@ use parallax_yaml_json::{JsonValue, Mapping, parse_json, to_json};
 
 use super::standin::Row;
 use crate::corpus::{self, Unassembled};
-use crate::json::object;
+use crate::json::{object, stated_integer};
 use crate::perform::write_sequence;
 use crate::wire;
 
@@ -471,12 +471,13 @@ fn replaced(
                 .then(|| (name.clone(), inner.clone()));
             Ok(object(kept.chain(added)))
         }
-        (JsonValue::Sequence(items), JsonValue::Integer(index)) => {
-            let index = index
-                .as_i64()
-                .and_then(|index| usize::try_from(index).ok())
+        (JsonValue::Sequence(items), JsonValue::Integer(_) | JsonValue::Float(_)) => {
+            let at = stated_integer(step)
+                .ok_or_else(|| "a given.corrupt member is not a path".to_owned())?;
+            let index = usize::try_from(at)
+                .ok()
                 .filter(|&index| index < items.len())
-                .ok_or_else(|| format!("given.corrupt indexes past a list at {index}"))?;
+                .ok_or_else(|| format!("given.corrupt indexes past a list at {at}"))?;
             let inner = replaced(&items[index], below, value)?;
             Ok(JsonValue::Sequence(
                 items

@@ -1,8 +1,8 @@
 //! How values, rows and tables compare (`m-case-format`).
 
-use parallax_yaml_json::{Float, JsonValue};
+use parallax_yaml_json::JsonValue;
 
-use crate::json::object;
+use crate::json::{index, integral, member, object, record, sequence, stated_index};
 
 /// `value` as a comparison reads it: every mapping's entries in key order,
 /// since a mapping's equality ignores the order its keys are written in,
@@ -43,46 +43,63 @@ pub(crate) fn present(value: &JsonValue) -> JsonValue {
     }
 }
 
-/// The integer `float` is, where it is one other than negative zero: its
-/// spelling, the shortest of its binary64 or the number written where that
-/// binary64 could misread it, read exactly as a decimal is an integer.
-fn integral(float: &Float) -> Option<i64> {
-    let spelling = float.to_string();
-    let (negative, unsigned) = spelling
-        .strip_prefix('-')
-        .map_or((false, spelling.as_str()), |unsigned| (true, unsigned));
-    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{whole}{fraction}");
-    let significant = digits.trim_end_matches('0');
-    if significant.trim_start_matches('0').is_empty() {
-        return (!negative).then_some(0);
-    }
-    let count = |text: &str| i64::try_from(text.len()).ok();
-    let scale =
-        exponent.parse::<i64>().ok()? - count(fraction)? + count(&digits)? - count(significant)?;
-    let magnitude = significant
-        .parse::<i128>()
-        .ok()?
-        .checked_mul(10_i128.checked_pow(u32::try_from(scale).ok()?)?)?;
-    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
+/// `value` as [`canonical`] reads it, a list's items in one order whichever
+/// they are written in. Not a list otherwise.
+fn unordered(value: &JsonValue) -> Option<Vec<String>> {
+    let JsonValue::Sequence(items) = value else {
+        return None;
+    };
+    let mut items: Vec<String> = items
+        .iter()
+        .map(|item| format!("{:?}", canonical(item)))
+        .collect();
+    items.sort();
+    Some(items)
 }
 
 /// Whether `observed` lists the rows `stated` lists, in any order.
 pub(super) fn same_rows(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
-    let unordered = |rows: &JsonValue| match rows {
-        JsonValue::Sequence(rows) => {
-            let mut rows: Vec<String> = rows
-                .iter()
-                .map(|row| format!("{:?}", canonical(row)))
-                .collect();
-            rows.sort();
-            Some(rows)
-        }
-        _ => None,
-    };
     let expected = unordered(stated);
     expected.is_some() && observed.and_then(unordered) == expected
+}
+
+/// Whether `observed` lists the rows `stated` lists, each row at a position
+/// `issues`, the case's `storedDataIssues`, classifies in its own place and the
+/// others in any order.
+pub(super) fn same_classified_rows(
+    observed: Option<&JsonValue>,
+    stated: &JsonValue,
+    issues: Option<&JsonValue>,
+) -> bool {
+    same_rows(observed, stated)
+        && sequence(issues).iter().all(|entry| {
+            let at = stated_index(member(entry, "ordinal"));
+            let row = |rows| at.and_then(|at| sequence(rows).get(at)).map(canonical);
+            let stated = row(Some(stated));
+            stated.is_some() && row(observed) == stated
+        })
+}
+
+/// Whether `observed` classifies the positions `stated` does, in result order,
+/// each with the same set of issues.
+pub(super) fn same_stored_data_issues(observed: Option<&JsonValue>, stated: &JsonValue) -> bool {
+    let entry = |entry| record(entry, ["ordinal", "issues"]);
+    let (JsonValue::Sequence(stated), Some(JsonValue::Sequence(observed))) = (stated, observed)
+    else {
+        return false;
+    };
+    stated.len() == observed.len()
+        && stated.iter().zip(observed).all(|(stated, observed)| {
+            let (Some([at, issues]), Some([observed_at, observed_issues])) =
+                (entry(stated), entry(observed))
+            else {
+                return false;
+            };
+            let at = stated_index(Some(at));
+            at.is_some()
+                && index(Some(observed_at)) == at
+                && same_rows(Some(observed_issues), issues)
+        })
 }
 
 /// Whether `observed` holds the tables `stated` states and no other, each

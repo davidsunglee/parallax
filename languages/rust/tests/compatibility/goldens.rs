@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use parallax_case_runner::grade::canonical;
 use parallax_yaml_json::JsonValue;
 
 pub fn root() -> PathBuf {
@@ -97,11 +98,12 @@ pub fn stated(case: &JsonValue, then: &JsonValue) -> Vec<Read> {
         "writeSequence" => {
             let counts: Vec<usize> = sequence(when.and_then(|when| get(when, "writeSequence")))
                 .iter()
-                .map(|entry| match get(entry, "statements") {
+                .map(|entry| match get(entry, "statements").map(canonical) {
+                    None => 1,
                     Some(JsonValue::Integer(count)) => {
                         usize::try_from(count.as_i64().unwrap()).unwrap()
                     }
-                    _ => 1,
+                    Some(count) => panic!("a statement count is a whole number, not {count:?}"),
                 })
                 .collect();
             // A reservation belongs to the step whose statements follow it

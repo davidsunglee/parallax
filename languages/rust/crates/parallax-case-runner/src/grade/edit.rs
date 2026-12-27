@@ -7,7 +7,7 @@ use parallax_yaml_json::JsonValue;
 use super::Grading;
 use super::values::present;
 use crate::case::Case;
-use crate::json::{count, member, object};
+use crate::json::{member, object};
 
 /// The roles of `then.carry` that `spec/rust.md` records as inapplicable. What a
 /// case states of assignment hooks is part of `auxiliary`.
@@ -21,7 +21,7 @@ pub(super) fn grade(case: &Case, grading: &mut Grading<'_>) {
     grading.equal("result.wire", members.map(projected).as_ref());
     grading.equal("result.distinct", Some(&JsonValue::Bool(true)));
     grading.equal("source.unchanged", oracle("source", "unchanged"));
-    grading.counts("databaseCalls", &count(1));
+    grading.counts("databaseCalls", Some(1));
     if let Some(JsonValue::Mapping(carry)) = then.get("carry") {
         let owed = carry
             .iter()

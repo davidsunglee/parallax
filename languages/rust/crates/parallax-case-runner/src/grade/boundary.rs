@@ -7,10 +7,10 @@ use parallax::{AttributeMetadata, DomainModel, KeySequence, RetryPolicy, Tempora
 use parallax_yaml_json::{Integer, JsonValue};
 
 use super::Grading;
-use super::values::{canonical, same_rows, same_table_state};
+use super::values::{same_rows, same_table_state};
 use crate::case::Case;
 use crate::corpus::Unassembled;
-use crate::json::{count, index, member, object, on_postgres, sequence, string, text};
+use crate::json::{count, member, object, on_postgres, sequence, stated_index, string, text};
 use crate::perform::boundary::{Outcome, Target, sequenced};
 use crate::perform::write_sequence::key;
 use crate::set_up::fault::Fault;
@@ -48,12 +48,12 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
     let outcome = Outcome::of(case, fault, &options)?;
     grading.equal("outcome", Some(&string(outcome.name())));
     let stated = calls(case)?;
-    grading.counts("databaseCalls", &count(stated));
+    grading.counts("databaseCalls", Some(stated));
     let policy = options.resolved().retry_policy();
     let runs = runs(&actions, (fault, policy), outcome, stated)?;
     let attempts = attempts(model, &runs, stated)?;
     grading.equal("attempts", Some(&attempts));
-    grading.counts("runs", &count(runs.len()));
+    grading.counts("runs", Some(runs.len()));
     grading.equal("reads", Some(&answered(case, &runs)?));
     grading.equal("keys", Some(&allocated(model, &runs)?));
     grading.equal("sessionDefault", case.given().get("sessionDefault"));
@@ -98,12 +98,11 @@ fn hold(case: &Case, model: &DomainModel, grading: &mut Grading<'_>) -> Result<(
 }
 
 /// The Database Calls `case` costs on Postgres, one where it states no count.
-/// Its schema reads `2.0` as the integer it is.
 fn calls(case: &Case) -> Result<usize, Unassembled> {
     let Some(stated) = case.then().get("databaseCalls") else {
         return Ok(1);
     };
-    index(on_postgres(stated).map(canonical).as_ref())
+    stated_index(on_postgres(stated))
         .ok_or_else(|| format!("databaseCalls states no count on postgres: {stated:?}"))
 }
 

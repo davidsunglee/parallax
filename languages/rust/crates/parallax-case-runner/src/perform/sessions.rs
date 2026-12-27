@@ -173,6 +173,11 @@ struct Outcome {
 }
 
 impl Outcome {
+    /// How many of its statements the step presented, one that raised included.
+    fn presented(&self) -> usize {
+        self.completed + usize::from(self.raised.is_some())
+    }
+
     fn report(&self) -> JsonValue {
         let rows = self
             .rows
@@ -418,9 +423,10 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Obse
     let outcome = answer.unwrap_or_else(|_| Err(ended()))?;
     let raised = outcome
         .raised
+        .as_ref()
         .ok_or_else(|| "the final trigger statement did not raise".to_owned())?;
     let index = outcome.completed;
-    if index + 1 < statements.len() {
+    if outcome.presented() < statements.len() {
         return Err(Failure::Case(format!(
             "trigger statement {index} failed before the final statement: {raised}"
         )));
@@ -435,7 +441,7 @@ pub(crate) async fn trigger(case: &Case, database: &TestDatabase) -> Result<Obse
         [
             ("errorClass", string(category.name())),
             ("nativeCode", string(native)),
-            ("databaseCalls", count(statements.len())),
+            ("databaseCalls", count(outcome.presented())),
         ],
     ))
 }
@@ -480,6 +486,9 @@ struct Step {
 
 /// A round: the step each present node runs, in node order.
 type Round = Vec<(usize, Step)>;
+
+/// What a round's steps observed, each beside its node.
+type Outcomes = Vec<(usize, Outcome)>;
 
 /// The rounds `when.concurrency` choreographs.
 fn rounds(case: &Case) -> Result<Vec<Round>, Unassembled> {
@@ -604,33 +613,28 @@ pub(crate) async fn replay(
     }
     port.close();
     let outcomes = observed?;
+    let presented = emissions(&rounds, &outcomes);
+    let calls = count(presented.len());
+    let reported = outcomes.iter().map(|round| {
+        let round = round.iter();
+        object(round.map(|(node, outcome)| (NODES[*node], outcome.report())))
+    });
+    let reported = JsonValue::Sequence(reported.collect());
     Ok(Observations::new(
-        emissions(&rounds),
-        [
-            ("rounds", JsonValue::Sequence(outcomes)),
-            (
-                "databaseCalls",
-                count(
-                    rounds
-                        .iter()
-                        .flatten()
-                        .map(|(_, step)| step.statements.len())
-                        .sum::<usize>(),
-                ),
-            ),
-        ],
+        presented,
+        [("rounds", reported), ("databaseCalls", calls)],
     ))
 }
 
-/// Runs `rounds`, whose statements `typed` holds ready, on `sessions`: the
-/// report of each round's outcomes, keyed by node.
+/// Runs `rounds`, whose statements `typed` holds ready, on `sessions`: each
+/// round's outcomes, by node.
 async fn choreograph(
     database: &TestDatabase,
     rounds: &[Round],
     typed: Vec<Vec<Vec<Typed>>>,
     sessions: &[Session],
-) -> Result<Vec<JsonValue>, Failure> {
-    let mut outcomes: Vec<Vec<(usize, Outcome)>> = rounds.iter().map(|_| Vec::new()).collect();
+) -> Result<Vec<Outcomes>, Failure> {
+    let mut outcomes: Vec<Outcomes> = rounds.iter().map(|_| Vec::new()).collect();
     let mut blocked: [Option<Blocked>; NODES.len()] = [None, None];
     for (index, (round, statements)) in rounds.iter().zip(typed).enumerate() {
         let mut answers = Vec::new();
@@ -663,17 +667,13 @@ async fn choreograph(
         .into_iter()
         .map(|mut round| {
             round.sort_by_key(|(node, _)| *node);
-            object(
-                round
-                    .iter()
-                    .map(|(node, outcome)| (NODES[*node], outcome.report())),
-            )
+            round
         })
         .collect())
 }
 
 /// Whether a step of node `node` has raised.
-fn raised(outcomes: &[Vec<(usize, Outcome)>], node: usize) -> bool {
+fn raised(outcomes: &[Outcomes], node: usize) -> bool {
     outcomes
         .iter()
         .flatten()
@@ -710,11 +710,7 @@ async fn waiting(database: &TestDatabase, round: usize, mut answer: Pending) -> 
 }
 
 /// Records the outcome of node `node`'s blocking step once it finishes.
-async fn finish(
-    blocked: Blocked,
-    node: usize,
-    outcomes: &mut [Vec<(usize, Outcome)>],
-) -> Result<(), Failure> {
+async fn finish(blocked: Blocked, node: usize, outcomes: &mut [Outcomes]) -> Result<(), Failure> {
     let outcome = match blocked.answer {
         Answer::Finished(outcome) => outcome,
         Answer::Running(answer) => timeout(BLOCKING_BOUND, answer)
@@ -746,15 +742,20 @@ async fn answered(answer: Pending) -> Result<Outcome, Failure> {
     answer.await.unwrap_or_else(|_| Err(ended()))
 }
 
-/// The statements of every round, each under its case pointer.
-fn emissions(rounds: &[Round]) -> Vec<Emission> {
+/// The statements every step of `rounds` presented on the way to `outcomes`,
+/// each under its case pointer.
+fn emissions(rounds: &[Round], outcomes: &[Outcomes]) -> Vec<Emission> {
     rounds
         .iter()
+        .zip(outcomes)
         .enumerate()
-        .flat_map(|(index, round)| {
+        .flat_map(|(index, (round, outcomes))| {
             round.iter().flat_map(move |(node, step)| {
+                let outcome = outcomes.iter().find(|(at, _)| at == node);
+                let presented = outcome.map_or(0, |(_, outcome)| outcome.presented());
                 step.statements
                     .iter()
+                    .take(presented)
                     .enumerate()
                     .map(move |(at, statement)| {
                         statement.emission(format!(

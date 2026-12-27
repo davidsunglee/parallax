@@ -15,7 +15,7 @@ use super::Failure;
 use super::write_sequence::{Mutation, Write, key, resolving_reads, submit};
 use crate::api_calls::ApiCalls;
 use crate::corpus::Unassembled;
-use crate::json::count;
+use crate::json::{count, stated_index};
 use crate::observations::lifecycle::Purpose;
 use crate::observations::{Emission, Observations};
 use crate::set_up::options::optimistic_retries;
@@ -135,13 +135,9 @@ fn attempts(
                 return Err(format!("attempt {index} states no row to write"));
             };
             let write = Write::of(Mutation::Amend, (target, key), row);
-            let affected = match field("affectedRows") {
-                Some(JsonValue::Integer(rows)) => rows
-                    .as_i64()
-                    .and_then(|rows| u64::try_from(rows).ok())
-                    .ok_or_else(|| format!("attempt {index}'s affectedRows is no count"))?,
-                _ => return Err(format!("attempt {index} states no affectedRows")),
-            };
+            let affected = stated_index(field("affectedRows"))
+                .and_then(|rows| u64::try_from(rows).ok())
+                .ok_or_else(|| format!("attempt {index} states no count of affectedRows"))?;
             Ok(Attempt { write, affected })
         })
         .collect()

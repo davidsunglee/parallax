@@ -79,15 +79,22 @@ then:
 
 #[tokio::test]
 async fn a_step_naming_an_access_takes_up_the_object_its_path_ends_at() {
-    let observed = graded(AN_ITEM_AND_ITS_ORDER, |set_up| {
-        stored(set_up, "OrderItem", "id", &[11]);
-        stored(set_up, "Order", "id", &[1]);
-    })
-    .await;
-    let Some(JsonValue::Sequence(graphs)) = observed.observed().get("stepGraphs") else {
-        panic!("the last access states a graph");
-    };
-    assert_eq!(graphs.len(), 1, "no other access states one");
+    let floated = AN_ITEM_AND_ITS_ORDER
+        .replace("\"on\": 0", "\"on\": 0.0")
+        .replace("\"on\": 1", "\"on\": 1.0")
+        .replace("\"on\": 2", "\"on\": 2.0")
+        .replace("sameObjectAs: 1", "sameObjectAs: 1.0");
+    for spelled in [AN_ITEM_AND_ITS_ORDER, &floated] {
+        let observed = graded(spelled, |set_up| {
+            stored(set_up, "OrderItem", "id", &[11]);
+            stored(set_up, "Order", "id", &[1]);
+        })
+        .await;
+        let Some(JsonValue::Sequence(graphs)) = observed.observed().get("stepGraphs") else {
+            panic!("the last access states a graph");
+        };
+        assert_eq!(graphs.len(), 1, "no other access states one");
+    }
 }
 
 /// Order 3 has no items, so an access past them follows no `statuses`, which the

@@ -106,7 +106,7 @@ impl SetUpCase<'_> {
             }
             _ if self.case.choreographed() => return self.replay().await,
             "error" => return self.trigger().await,
-            "read" => read::read(self, calls).await?,
+            "read" => return read::read(self, calls).await,
             "writeSequence" => write_sequence::run(self, calls).await?,
             "scenario" => scenario::run(self, calls).await?,
             "conflict" => conflict::run(self, calls).await?,
@@ -114,8 +114,18 @@ impl SetUpCase<'_> {
             "edit" => edit::run(self, calls).await?,
             "boundary" => boundary::run(self, calls).await?,
             shape => return Err(Failure::Case(format!("Rust runs no {shape} case"))),
-        }
-        .through(calls.form());
+        };
+        self.delivering(calls, observations)
+    }
+
+    /// `observations`, made through `calls`, beside the lifecycle delivered so
+    /// far where the case states one.
+    fn delivering(
+        &self,
+        calls: &ApiCalls,
+        observations: Observations,
+    ) -> Result<Observations, Failure> {
+        let observations = observations.through(calls.form());
         if self.case.then().get("executionLifecycle").is_none() {
             return Ok(observations);
         }
@@ -201,6 +211,7 @@ pub(crate) fn drive<T>(work: impl Future<Output = Result<T, Failure>>) -> Result
         .map_err(|error| Failure::Case(format!("no runtime for the run: {error}")))?;
     runtime.block_on(work)
 }
+
 
 /// The Object Query each reading step of `case` states, by its index: a read
 /// case's one read as step 0, as the read of the object an edit case edits is, a
