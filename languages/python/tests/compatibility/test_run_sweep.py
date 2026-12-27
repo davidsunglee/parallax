@@ -1662,8 +1662,6 @@ def _graded(case_id: str, profile: Profile, errors: dict[tuple[int, str], Databa
 
 
 def _restated(case: case_format.Case) -> list[case_format.Case]:
-    """``case`` with each count it may not state in place of its own: one fewer, one
-    more, and none, whose default of one its own is not."""
     stated = case_document(case)["then"]["databaseCalls"]
     assert stated != 1, case.case_id
     restated: list[case_format.Case] = []

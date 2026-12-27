@@ -19,8 +19,6 @@ _COMPATIBILITY = Path(__file__).resolve().parents[2] / "core" / "compatibility"
 
 _BOTH = ("postgres", "mariadb")
 
-# Each shape the rule covers, with the dialects the case authors SQL for and the
-# statements a correct run presents on each.
 _COUNTED = [
     pytest.param("m-value-object-081", _BOTH, 1, id="read"),
     pytest.param("m-db-error-008", _BOTH, 3, id="one-session-error"),
@@ -33,7 +31,6 @@ _COUNTED = [
 
 
 def _case(case_id: str) -> Case:
-    """The corpus case in a copy a test may edit."""
     path = next((_COMPATIBILITY / "cases").glob(f"{case_id}-*"))
     return copy.deepcopy(load_case(_COMPATIBILITY, path))
 
@@ -55,8 +52,6 @@ def _refusal(dialects: tuple[str, ...], calls: int, stated: int) -> str:
 
 
 def _assert_refused_wherever_it_runs(case: Case, refusal: str) -> None:
-    """Refused before a database on each dialect, one the case authors no SQL for
-    included, and on the lane the harness never performs."""
     for dialect in _BOTH:
         with pytest.raises(CaseFailure, match=refusal):
             run_case(case, RefusingProvider(dialect))
@@ -140,8 +135,6 @@ class _NativeError(Exception):
 
 
 class _ClassifyingProvider(ScriptedProvider):
-    """A scripted provider that classifies what it raises as Postgres does."""
-
     _postgres = PostgresProvider.__new__(PostgresProvider)
 
     def classify_error(self, exc: Exception) -> str:
@@ -152,7 +145,6 @@ class _ClassifyingProvider(ScriptedProvider):
 
 
 def _with_a_longer_trigger(case_id: str) -> Case:
-    """The case with its last statement authored once more after itself."""
     case = _case(case_id)
     owner = case.then if case.concurrency is None else case.concurrency["rounds"][-1]["B"]
     owner["statements"].append(copy.deepcopy(owner["statements"][-1]))

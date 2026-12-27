@@ -764,8 +764,6 @@ fn a_replay_raises_exactly_the_error_its_case_states() {
     );
 }
 
-/// `text`, which states the count `calls`, with each count it may not state in
-/// its place: another, none, and one that is no count on Postgres.
 fn miscounted(text: &str, calls: usize) -> impl Iterator<Item = Case> {
     let stated = format!("\n  databaseCalls: {calls}\n");
     let others = [calls - 1, calls + 1].map(|other| format!("\n  databaseCalls: {other}\n"));
