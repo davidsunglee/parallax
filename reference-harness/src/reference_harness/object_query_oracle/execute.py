@@ -126,27 +126,27 @@ def assert_union_all_only(case: Case, tree: Any) -> None:
             )
 
 
-def golden_projection_columns(case: Case) -> set[str]:
-    """The OUTPUT column names the case's (single) golden SELECT projects.
+def golden_projection_columns(case: Case) -> dict[str, set[str]]:
+    """The OUTPUT column names the root golden SELECT of *case* projects, for each
+    dialect the case names.
 
-    Parses the golden ``select`` with sqlglot and returns each projection's output
-    name — a plain ``t0.col`` projects ``col`` (the table alias is dropped), matching
-    the DB result-key semantics. This reads the projection SHAPE from the SQL text,
-    not a sample row, so the abstract-read projection check that consumes it is
+    A plain ``t0.col`` projects ``col`` (the table alias is dropped), matching the DB
+    result-key semantics. This reads the projection SHAPE from the SQL text, not a
+    sample row, so the abstract-read projection check that consumes it is
     row-count-INDEPENDENT (a zero-row read still witnesses a dropped column).
 
-    Postgres is parsed when present (the abstract-read goldens author it), else the
-    first declared golden dialect. A ``*`` or a function-wrapped / literal projection
-    contributes no static column name, so it is skipped: canonical m-sql golden SQL
-    always projects explicit, qualified columns, so this only trims degenerate shapes.
+    A ``*`` or a function-wrapped / literal projection contributes no static column
+    name, so it is skipped: canonical m-sql golden SQL always projects explicit,
+    qualified columns, so this only trims degenerate shapes.
     """
-    named = case.golden_sql
-    dialect = "postgres" if "postgres" in named else next(iter(named), "")
-    statements = case.golden_statements(dialect)
-    if not statements:
-        return set()
-    tree = sqlglot.parse_one(statements[0], read=sqlglot_dialect(dialect))
-    branches = _select_branches(tree)
+    return {
+        dialect: _projected_columns(case.golden_statements(dialect)[0], dialect)
+        for dialect in case.golden_sql
+    }
+
+
+def _projected_columns(statement: str, dialect: str) -> set[str]:
+    branches = _select_branches(sqlglot.parse_one(statement, read=sqlglot_dialect(dialect)))
     if not branches:
         return set()
     return {

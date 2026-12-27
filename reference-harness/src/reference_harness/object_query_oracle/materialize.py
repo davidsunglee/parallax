@@ -620,30 +620,31 @@ def _materialize_type(case: Case, rows: list[dict[str, Any]]) -> list[dict[str, 
         return rows
     effective = read_effective_set(case, family, target_name)
     expected_columns = set(position_projection(case.model.storage_layout, family, effective))
-
-    # Projection-shape assertion, derived from the GOLDEN SQL projection rather than a
-    # sample row, so it is row-count-INDEPENDENT: a zero-row abstract read still
-    # witnesses a golden that drops the raw tag column or a concrete-superset column
-    # (an empty result set carries no keys to inspect, but the golden text always does).
-    # The tag column is checked first so a tag-only omission reports the specific tag
-    # diagnostic (the superset set below also contains the tag).
-    projected = golden_projection_columns(case)
-    if tag_column not in projected:
-        raise CaseFailure(
-            f"{case.path.name}: abstract-target read does not project the tag "
-            f"column {tag_column!r}; an abstract read MUST project the raw tag column "
-            f"so `_type` can be materialized (m-sql / m-inheritance, resolved Q6)."
-        )
-    missing = expected_columns - projected
-    if missing:
-        raise CaseFailure(
-            f"{case.path.name}: abstract-target read projection is missing "
-            f"concrete-superset column(s) {sorted(missing)}; an abstract read MUST "
-            f"project the full concrete superset PLUS the raw tag column "
-            f"(m-sql / m-inheritance, resolved Q6)."
-        )
-
+    _assert_tph_projection(case, tag_column, expected_columns)
     return _materialize_tph_type(case, family, target_name, rows)
+
+
+def _assert_tph_projection(case: Case, tag_column: str, superset: set[str]) -> None:
+    """Assert each dialect's golden projects the raw tag column and the concrete superset.
+
+    The tag column is checked first so a tag-only omission reports the specific tag
+    diagnostic, since *superset* also contains the tag.
+    """
+    for dialect, projected in golden_projection_columns(case).items():
+        if tag_column not in projected:
+            raise CaseFailure(
+                f"{case.path.name}: the {dialect} golden of an abstract-target read does "
+                f"not project the tag column {tag_column!r}; an abstract read MUST project "
+                f"the raw tag column so `_type` can be materialized (m-sql / m-inheritance)."
+            )
+        missing = superset - projected
+        if missing:
+            raise CaseFailure(
+                f"{case.path.name}: the {dialect} golden of an abstract-target read is "
+                f"missing concrete-superset column(s) {sorted(missing)}; an abstract read "
+                f"MUST project the full concrete superset PLUS the raw tag column "
+                f"(m-sql / m-inheritance)."
+            )
 
 
 def _carrying_type(variant: str | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

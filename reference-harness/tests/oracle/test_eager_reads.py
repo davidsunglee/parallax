@@ -32,6 +32,8 @@ _TPCS_ABSTRACT_ROOT = "m-inheritance-050-tpcs-abstract-root-read.yaml"
 _TPCS_NO_DOCUMENT_SLOT = "m-inheritance-052-tpcs-narrow-to-abstract-subtype.yaml"
 _TPH_DOCUMENT_UNION = "m-inheritance-124-document-layout-tph-sibling-path-reuse.yaml"
 _PARTIAL_TPH_ROOT = "m-inheritance-147-partial-tph-root-read-unknown-tag.yaml"
+_PAGED_TPH_ROOT = "m-read-delivery-021-a-page-does-not-classify-an-unknown-lookahead-tag.yaml"
+_STREAMED_TPH_ROOT = "m-inheritance-150-partial-tph-streamed-root-unknown-tag.yaml"
 _LOCKED_TPH_DOCUMENT = "m-concurrency-054-document-layout-tph-partitioned.yaml"
 _BYTES_CELL = "m-core-011-bytes-cell-spelling-hex-letters.yaml"
 
@@ -323,6 +325,32 @@ def test_an_abstract_read_dropping_the_tag_column_from_its_golden_fails(
 
     with pytest.raises(CaseFailure, match="does not project the tag column"):
         assert_case_read(case, reads)
+
+
+@pytest.mark.parametrize("executed", ["postgres", "mariadb"])
+@pytest.mark.parametrize("damaged", ["postgres", "mariadb"])
+@pytest.mark.parametrize(
+    ("column", "refusal"),
+    [
+        ("kind", "does not project the tag column 'kind'"),
+        ("howl", r"missing concrete-superset column\(s\) \['howl'\]"),
+    ],
+    ids=["tag", "superset"],
+)
+@pytest.mark.parametrize(
+    "name",
+    [_PARTIAL_TPH_ROOT, _PAGED_TPH_ROOT, _STREAMED_TPH_ROOT],
+    ids=["eager", "page", "stream"],
+)
+def test_an_empty_abstract_read_is_graded_on_the_projection_of_each_dialect(
+    damaged_case: CaseLoader, name: str, column: str, refusal: str, damaged: str, executed: str
+) -> None:
+    case = damaged_case(name)
+    sql = case.then["statements"][0]["sql"]
+    sql[damaged] = sql[damaged].replace(f", t0.{column}", "")
+
+    with pytest.raises(CaseFailure, match=f"{damaged} golden .*{refusal}"):
+        assert_case_read(case, ScriptedReads(executed, results=[[]]))
 
 
 def test_a_table_per_concrete_subtype_read_resolves_the_branch_literal(

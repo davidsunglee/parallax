@@ -173,7 +173,6 @@ def test_golden_pairs_resolve_flat_and_keyed_binds_for_each_dialect() -> None:
 
 _DIALECTS = ("postgres", "mariadb")
 
-# Each order a step can author its two dialects in, run on each of them.
 _ORDERS = [
     pytest.param(dialect, order, id=f"{dialect}-of-{'-then-'.join(order)}")
     for dialect in _DIALECTS
@@ -187,7 +186,6 @@ def _corpus_case(case_id: str) -> Case:
 
 
 def _split_case(case_id: str, step: int, order: tuple[str, ...]) -> Case:
-    """The corpus case with each statement of *step* authored as an entry per dialect."""
     case = _corpus_case(case_id)
     owner = case.scenario[step]
     owner["statements"] = [
@@ -204,7 +202,6 @@ def _split_case(case_id: str, step: int, order: tuple[str, ...]) -> Case:
 
 
 def _rebind(case: Case, step: int, dialect: str, binds: list[Any]) -> None:
-    """Author *binds* on the entry *step* gives *dialect*."""
     (entry,) = (each for each in case.scenario[step]["statements"] if dialect in each["sql"])
     entry["binds"] = binds
 
@@ -288,6 +285,28 @@ def test_an_eager_step_binds_and_grades_each_dialects_own_entry(
             entry["sql"][named] = sql.replace("'Ferry' family_variant", "'Barge' family_variant")
     with pytest.raises(CaseFailure, match="family_variant"):
         run_case(case, ScriptedProvider(script, dialect))
+
+
+@pytest.mark.parametrize(("dialect", "order"), _ORDERS)
+def test_an_empty_abstract_find_is_graded_on_each_dialects_own_entry(
+    dialect: str, order: tuple[str, ...]
+) -> None:
+    case = _corpus_case("m-inheritance-130")
+    del case.scenario[1:]
+    case.then["databaseCalls"] = 1
+    (find,) = case.scenario
+    (authored,) = find["statements"]
+    sql = authored["sql"]["postgres"]
+    find["statements"] = [{"sql": {named: sql}, "binds": [999]} for named in order]
+    find["expectRows"] = []
+    with ScriptedProvider([Rows()], dialect) as provider:
+        assert run_case(case, provider) is Grading.EXECUTED
+
+    for named, entry in zip(order, find["statements"], strict=True):
+        entry["sql"][named] = sql.replace("t0.kind, ", "")
+        with pytest.raises(CaseFailure, match=f"{named} golden .* tag column 'kind'"):
+            run_case(case, ScriptedProvider([Rows()], dialect))
+        entry["sql"][named] = sql
 
 
 @pytest.mark.parametrize("order", [_DIALECTS, _DIALECTS[::-1]], ids="-then-".join)
