@@ -412,9 +412,12 @@ async fn a_session_a_later_statement_ended_is_not_reused_though_an_earlier_one_i
     let database = database().await;
     let runtime = open(database.endpoint()).await.unwrap();
     let lease = runtime.login_source().lease(None).await.unwrap();
+    let quotient = |divisor| statement("select 1 / cast(? as integer)", [Value::Int32(divisor)]);
+    // Prepared already, the division is executed before the other can be.
+    lease.execute_rows(&quotient(1)).await.unwrap();
     let failure = lease
         .execute_rows_pipeline(&[
-            statement("select 1 / 0", []),
+            quotient(0),
             statement("select pg_terminate_backend(pg_backend_pid())", []),
         ])
         .await;
