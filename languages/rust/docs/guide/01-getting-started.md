@@ -96,13 +96,14 @@ It prints `Ada Lovelace: ada@example.com`.
 
 ## What the program does
 
-**It declares an entity.** `#[derive(Entity)]` maps the struct to a table and each of
-its fields to a column. A column may be null only where the field is an `Option`, as
-`email` is. The struct is yours: a read fills it in, and you use its fields directly.
-[Declarations](../../spec/declarations.md) lists everything a struct can declare.
+**It declares an entity.** `#[derive(Entity)]` maps the struct to the table `customer`, and
+its fields to the columns. `email` is an `Option`, because that column may be null. The
+struct is yours: a read fills it in, and you use its fields directly.
+[Declarations](../../spec/declarations.md) has what else a struct can declare.
 
 **It builds a model.** `TypedModel::builder()` takes each entity and `build()` checks them
-together. A mistake that spans entities is an error here, before any connection.
+together. If one entity refers to another that you left out, that is an error here, before
+any connection.
 
 **It says where the tables are.** The struct names its table but not the schema, because
 that belongs to a deployment. `PostgresBinding` supplies it: here every table is in
@@ -126,9 +127,9 @@ connection string.
 your application.
 
 **It reads.** `Customer::filter(..)` builds a query and runs nothing. The closure gets a
-token for each field, and the compiler refuses a comparison with a value of the wrong
-type. `db.find(..)` is a request, which runs when it is awaited. `.one()` expects exactly
-one row, and fails if there is none or more than one. `.optional()` allows none, and
-without either you get every row.
+token for each field, and the compiler refuses a comparison with a value of the wrong type.
+`db.find(..)` is a request, which runs when it is awaited. `.one()` expects exactly one row,
+and fails if there is none or more than one. `.optional()` allows none, and without either
+you get every row that matches.
 
 Next: [Modeling](02-modeling.md).

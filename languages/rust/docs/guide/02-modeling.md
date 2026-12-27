@@ -54,14 +54,14 @@ pub struct Customer {
 ```
 <!-- /example -->
 
-An **entity** is a struct with a table. As before, each field is a column, and an `Option`
-is a column that may be null.
+An **entity** is a struct with a table. As before, the fields are columns, and an `Option`
+is for a column that may be null.
 
-A **value object** is data that belongs to its owner and has no key, like `Address`
-here. It is stored in one JSON column of the owner's table. You read it as a plain
-field: `customer.address`.
+A **value object** is data that belongs to its owner and has no key, like `Address` here.
+The whole address is stored in one JSON column of the table `customer`. You read it as a
+plain field: `customer.address`.
 
-The lines above `Customer` say what no field can:
+The lines above `Customer` are about the entity as a whole:
 
 - `table` names the table.
 - `index` names an index and the fields it covers. `unique` says that no two customers
@@ -181,9 +181,10 @@ pub struct Price {
 <!-- /example -->
 
 Each row of the table has a span of two times. **Valid time** is when a price applies.
-**Transaction time** is when the shop's records said so. A change closes the old row and
-adds new ones, so the shop can still answer what it thought in January that the
-price would be in May. An entity without `temporality` keeps only its latest state.
+**Transaction time** is when the shop's records said so. When a price changes later,
+Parallax closes the old row and adds new ones. So the shop can still answer what it thought
+in January that the price would be in May. An entity without `temporality` keeps only its
+latest state.
 
 ## Build the model
 
@@ -205,10 +206,9 @@ pub fn model() -> Result<TypedModel, BuildError> {
 ```
 <!-- /example -->
 
-List every entity. A value object comes in with the entity that has it. `build()` checks
-the declarations against each other, so a mistake between two of them is an error here.
-For example, `Customer` has a relationship to `Order`, so it cannot be alone. This
-function is not part of the shop, and only shows the mistake:
+List every entity. A value object comes in with the entity that has it. `build()` checks the
+declarations against each other. For example, `Customer` has a relationship to `Order`, so
+it cannot be alone. This function is not part of the shop, and only shows the mistake:
 
 <!-- example: modeling-mistake -->
 ```rust
@@ -232,9 +232,9 @@ model refused, 1 issue:
 
 Call `model()` in a unit test. It needs no database.
 
-[Declarations](../../spec/declarations.md) has every key and every field type. A
-timestamp here is a `parallax::Timestamp`. If your application uses `jiff` or `uuid`,
-turn on the feature of that name and use their types instead.
+[Declarations](../../spec/declarations.md) has the other keys and field types. A timestamp
+here is a `parallax::Timestamp`. If your application uses `jiff` or `uuid`, turn on the
+feature of that name and use their types instead.
 
 ## Create the tables
 
@@ -247,9 +247,9 @@ few rows in each table. Run it again whenever you want those rows back:
 psql --host localhost --username postgres --dbname shop --file tables.sql
 ```
 
-The table of prices has columns that no field names. They hold the two times. Parallax has
-default names for them and for every other column, and a
-[binding](../../../../core/spec/m-database-binding.md) can change where things are.
+The table of prices has columns that no field names. They hold the two times, under names
+that Parallax gives them. A [binding](../../../../core/spec/m-database-binding.md) says
+where the tables are, and can give a table another name.
 
 ## Run it
 
@@ -298,8 +298,8 @@ Alan Turing of no known city
 Grace Hopper of New York
 ```
 
-This is the program for the rest of the guide. Each later example is one or more functions
-like `print_customers`. Put them in `src/main.rs` and call them from `main`. Each example
-starts with the `use` lines it needs, so leave out those the file already has.
+This is the program for the rest of the guide. Most of the later examples are functions like
+`print_customers`. Put them in `src/main.rs` and call them from `main`. Each example starts
+with the `use` lines it needs, so leave out those the file already has.
 
 Next: [Reading](03-reading.md).

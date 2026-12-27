@@ -95,10 +95,10 @@ async fn merge(db: &ScopedDatabase, from: i64, into: i64) -> Result<usize, paral
 `set_status` works in whatever transaction its caller has. If it fails, `merge` fails
 with it, and the lines go back too.
 
-The last read in `merge` counts the lines that were just moved. Parallax holds writes
-back and sends them together, but always before a read in the same transaction, so a
-read sees every write before it. What is still held back is sent just before the commit.
-A write that the database refuses can therefore fail at a later read, or at the end.
+The last read in `merge` counts the lines that were just moved. Parallax holds writes back
+and sends them together. It sends them before the transaction reads again, so this read sees
+the moved lines. What is still held back is sent just before the commit. A write that the
+database refuses can therefore fail at a later read, or at the end.
 
 Do not call `db.transact(..)` inside a transaction. It would be a second one, and is
 refused with the code `transaction-nested`. Pass `tx` on instead.
@@ -145,11 +145,10 @@ async fn close_open_orders(db: &ScopedDatabase) -> Result<(), parallax::Error> {
 `read_only` runs a transaction that cannot write. Its context has no `insert` or
 `amend`, so an attempt does not compile. Use it where several reads must agree.
 
-They agree only at the right **isolation level**. At `ReadCommitted`, the default, each
-statement sees what is committed when it starts, so a payment can arrive between the two
-reads of `owed`. At `RepeatableRead` both see the same moment. `Serializable` is the
-strictest: PostgreSQL makes transactions behave as if they ran one after the other, or
-fails one of them.
+Set the **isolation level** as well. At `ReadCommitted`, the default, each statement sees
+what is committed when it starts, so a payment can arrive between the two reads of `owed`.
+At `RepeatableRead` both see the same moment. `Serializable` is the strictest: PostgreSQL
+makes such transactions behave as if they ran one after the other, or fails one of them.
 
 ### Choose how to meet others
 
@@ -166,7 +165,8 @@ the first. There are two ways to prevent that:
   can run that one again.
 
 An entity with neither a version nor `temporality`, such as `OrderLine`, has nothing to
-check, so a transaction that can write always locks the rows it reads.
+check. A transaction that can write locks its rows as it reads them, whichever of the two
+you choose.
 
 ## Expect the closure to run again
 
@@ -206,19 +206,20 @@ This works because the total is computed from what the closure read. Keep to the
 - Read inside the closure whatever the decision depends on.
 - Have no effect in it that a rollback does not undo. Send the mail after `transact` has
   returned.
-- Pass a Parallax error on. If you return an error of your own in its place, Parallax does
-  not run the closure again. Returning `Ok` after a failed write does not save the rest:
-  the transaction still rolls back, and it runs again or fails.
+- Pass a Parallax error on, as `?` does. If you return an error of your own that hides it,
+  Parallax does not run the closure again.
+- Return `Err` when the whole transaction has to be abandoned. A write can be refused as you
+  call it, for example because a total is too large. If you catch that error and return
+  `Ok`, the other writes can still be saved.
+  [Abort](../../../../core/spec/m-unit-work.md#abort) has the exact rules.
 
-Not every failure is worth another try. Parallax runs the closure again when a version it
-read is out of date, when two changes to a price or another temporal object collide, and
-after a deadlock or a serialization failure. It does so up to 10 times. `RetryPolicy::new(3)`
-makes that 3, and `RetryPolicy::new(0)` turns it off. When no try is left you get the last
-failure.
+Not every failure is worth another try. Parallax tries again when someone else changed the
+order first, for example, or after a deadlock. It does not after a broken unique index, or
+when a stated version is out of date. You get that failure at once. [Automatic
+retry](../../../../core/spec/m-auto-retry.md) has the exact rules.
 
-Every other failure comes back to you at once. Among them are a broken unique index, a
-stated version that is out of date and a database that cannot be reached.
-[Automatic retry](../../../../core/spec/m-auto-retry.md) has the exact list.
+Parallax runs the closure again up to 10 times. `RetryPolicy::new(3)` makes that 3, and
+`RetryPolicy::new(0)` turns it off. If the last try fails too, you get its failure.
 
 ## Set a deadline
 

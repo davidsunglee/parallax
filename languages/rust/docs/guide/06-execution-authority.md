@@ -27,9 +27,9 @@ as in the first chapter, leave the second line out: a superuser may take any rol
 production, use a login that is no superuser.
 
 **The grant can change what the login itself sees.** By default a PostgreSQL login inherits
-the roles it is granted. Its own work then falls under the policy, and sees the customers
-in London and no others. A superuser, a login with `BYPASSRLS` and the owner of the table
-normally see every row all the same.
+the roles it is granted. With the policy above, its own work then sees only the customers in
+London. A superuser, a login with `BYPASSRLS` and the owner of the table normally see every
+row all the same.
 
 To keep the login's own rights apart from the role's, grant the role with
 `grant london_team to shop_login with inherit false`, from PostgreSQL 16 on. The login can
@@ -80,15 +80,15 @@ use it. If a policy has to tell two users apart, give them two roles.
 ## Know what is refused
 
 - An empty user name, or one that starts with `db-login:`, is refused with the code
-  `principal-invalid` as the scope is made. So is a role name that PostgreSQL cannot use.
+  `principal-invalid` as the scope is made. So is an empty role name.
 - A role that was not granted to the login is found out later, by the first work that
   needs a connection. It fails with the kind `Unavailable` and the code
   `authorization-failed`.
-- What the role may not do fails as any refused statement does, with the kind `Database`.
-  Rows that a policy hides are not an error. They are just not there.
+- A table that the role may not read fails the query with the kind `Database`. Rows that a
+  policy hides from a query are not an error. They are just not there.
 
-One thing always runs as the login: taking keys from a sequence. The login needs `usage`
-on the sequence, and the role does not.
+A new key is taken from a sequence as the login, whatever the principal. So the login needs
+`usage` on the sequence, and the role does not.
 
 [Identity and options](../../spec/execution.md#identity-and-options) has the details.
 

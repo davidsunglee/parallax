@@ -4,9 +4,9 @@ Every write happens in a **transaction**, which takes effect as a whole or not a
 `db.transact(..)` runs a closure in one. The closure gets `tx`, the context of the
 transaction. It reads as `db` does, and it also writes.
 
-If the closure returns `Err`, the transaction rolls back and none of its writes is saved. If
-it returns `Ok`, Parallax sends the writes it still holds and commits, and that can fail
-too. **Only an `Ok` from `transact` itself says that the work is saved.**
+To abandon the work, return `Err` from the closure. The transaction rolls back, and what it
+wrote is gone. If the closure returns `Ok`, Parallax sends the writes it still holds and
+commits, and that can fail too. **The work is saved when `transact` itself returns `Ok`.**
 
 ## Insert and delete
 
@@ -49,20 +49,20 @@ async fn remove_line(db: &ScopedDatabase, id: i64) -> Result<(), parallax::Error
 ```
 <!-- /example -->
 
-`tx.next_key::<Order>()` takes the next key of the order's sequence. You need it only for
-an entity with a `key_sequence`. For the others, choose the key yourself. `insert` takes a
-plain struct. The version is not part of it, and Parallax starts it at 1.
+`tx.next_key::<Order>()` takes a new key from the order's sequence. The other entities of
+the shop have no sequence, so choose their keys yourself. `insert` takes a plain struct. The
+version is not part of it, and Parallax starts it at 1.
 
 `tx.insert(..)` answers a handle on the new object. It can be edited like one that was
 read, without reading it back.
 
 `delete` takes the node to delete, so `remove_line` reads it first. Parallax deletes that
-row and no other. Lines and payments of a deleted order stay unless you delete
-them.
+row alone. If you delete an order of the shop, its lines and payments stay unless you delete
+them too.
 
 **The closure can run more than once.** After some conflicts with another transaction,
-Parallax rolls back and calls it again. That is why each closure here makes its struct
-inside, and why it must not send mail or call another service.
+Parallax rolls back and calls it again. That is why `place_order` makes its struct inside
+the closure, and why a closure must not send mail or call another service.
 [Transactions](05-transactions.md#expect-the-closure-to-run-again) says more.
 
 ## Change what you read
@@ -100,10 +100,10 @@ There are two objects here:
 - `order` is what the read found. It stays as it was.
 - `approved` is the edit. It has not been written yet.
 
-Read the new state with `approved.value()?`, which answers the struct with the change in
-it. The `?` is there because an edit can be invalid. A total of a billion does not fit
-`numeric(10, 2)`, for example, and `value()` fails with the code
-`field-value-unstorable`. There is no `approved.status`, so you cannot miss that.
+Read the new state with `approved.value()?`, which answers the struct with the change in it.
+The `?` is there because an edit can be invalid. A total of a billion does not fit
+`numeric(10, 2)`, for example, and `value()` fails with the code `field-value-unstorable`.
+There is no `approved.status`, so that you do not forget the check.
 
 An edit has no relationships, because they belong to what was read. `approved.source()` is
 the original node, and `source().customer()?` is the customer that the read included.
@@ -117,7 +117,7 @@ refused with the code `write-evidence-unavailable`.
 
 ## Replace a whole object
 
-`amend` keeps what you do not mention. `replace` does not:
+`amend` keeps what you do not mention. `replace` takes the edit as the new state:
 
 <!-- example: writing-replace -->
 ```rust
@@ -136,8 +136,8 @@ async fn anonymize(db: &ScopedDatabase, id: i64) -> Result<(), parallax::Error> 
 ```
 <!-- /example -->
 
-The edit sets only the name, so the email and the address become null. A required field
-that the edit leaves out is refused with the code `write-required-attribute-missing`. Use
+The edit sets only the name, so the email and the address become null. The name is required,
+so an edit without it would be refused with the code `write-required-attribute-missing`. Use
 `replace` where the new state is complete, and what is missing should go.
 
 ## Refuse an outdated change
@@ -176,10 +176,10 @@ async fn save_status(
 ```
 <!-- /example -->
 
-`Order::if_version(id, seen)` stands for the order as long as it still has that version.
-No read is needed. If the order has changed, or is gone, the write is refused with the
-kind `Precondition`, and Parallax does not try again: the user has to look at the new
-state and decide. The refusal can come at the end of the transaction, after `amend` has
+`Order::if_version(id, seen)` stands for the order as long as it still has that version. You
+do not have to read it first. If the order has changed, or is gone, the write is refused
+with the kind `Precondition`, and Parallax does not try again: the user has to look at the
+new state and decide. The refusal can come at the end of the transaction, after `amend` has
 returned, so handle it where you handle the result of `transact`.
 
 A `Version` prints and parses as text, so it can travel in a URL or a hidden field. With
@@ -291,14 +291,14 @@ The first function takes a document such as:
 }
 ```
 
-It leaves out the `id`, and a Wire insert then takes the next key of the sequence. The
-answer is the stored order, key included.
+It leaves out the `id`, and a Wire insert then takes a new key from the sequence. The answer
+is the new order, with its key.
 
 The second function changes only the fields its document names, and states a version as
 before. A field the entity does not have is refused, and so is a value of the wrong type.
 
 **The document decides which fields it sets.** Check the names first if the sender may
-change only some of them. [Wire writes](../../spec/execution.md#wire) lists each
-refusal.
+change only some of them. [Wire writes](../../spec/execution.md#wire) describes the
+refusals.
 
 Next: [Transactions](05-transactions.md).

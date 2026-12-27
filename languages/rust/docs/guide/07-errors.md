@@ -1,11 +1,11 @@
 # Errors
 
-Every read and write can fail with a `parallax::Error`. This chapter shows how to decide
-what to do about one.
+Reads and writes fail with a `parallax::Error`. This chapter shows how to decide what to do
+about one.
 
 ## Ask for the kind
 
-An error has a kind, which says what kind of answer it needs:
+An error has a kind, which says what kind of answer it needs. These are the usual cases:
 
 | `ErrorKind` | What happened | What to do |
 |---|---|---|
@@ -84,11 +84,11 @@ async fn register(db: &ScopedDatabase, id: i64, email: &str) -> Result<bool, par
 ```
 <!-- /example -->
 
-`as_database_error()` answers the detail of a `Database` error. `violated_index()` is
-the name of the unique index that refused the row, as the database knows it. In
-`tables.sql` it is `customer_email`. A primary key has such an index too, so compare the
-name rather than ask only whether there is one. For another kind of constraint,
-`constraint()` has the name.
+`as_database_error()` answers the detail of a `Database` error. `violated_index()` is the
+name of the unique index that refused the row, as the database knows it. In `tables.sql` it
+is `customer_email`. A primary key has such an index too, so compare the name rather than
+ask only whether there is one. For a check constraint, for example, `constraint()` has the
+name.
 
 The `::<parallax::Error, _>` names the error type of the closure. The compiler needs it
 where nothing else in the function says what that type is.
@@ -105,10 +105,11 @@ does not help.
 
 ## Find rows that do not fit
 
-Something other than your application may have written to the tables. If a row does not
-fit the model, a `find` or `page` that meets it fails with `InvalidData`, and you get no
-rows at all. A stream fails when it comes to that row, and has already handed out the ones
-before it. A checked read hands out the good rows and says what is wrong with the others:
+Something other than your application may have written to the tables. An address can then
+lack its street, for example, which the struct requires. A `find` or `page` that meets such
+a row fails with `InvalidData`, and you get no rows at all. A stream fails when it comes to
+that row, and has already handed out the ones before it. A checked read hands out the good
+rows and says what is wrong with the others:
 
 <!-- example: errors-checked -->
 ```rust

@@ -102,8 +102,8 @@ A path to one thing is written with dots, as in `c.address.city` and
 `.any(..)`, `.all(..)` or `.none(..)`. The inner closure receives the fields of one
 order.
 
-A comparison with a null is neither true nor false, and selects nothing. So
-`c.address.city.ne("London")` leaves out customers without an address. Add
+A comparison with a null is neither true nor false, so by itself it selects nothing. That is
+why `c.address.city.ne("London")` leaves out customers without an address. Add
 `.or(c.address.not_exists())` to keep them.
 
 ## Share conditions and reads
@@ -144,7 +144,7 @@ of them.
 
 ## Load related objects
 
-A read loads what the query names, and nothing else. `.include(..)` names relationships:
+A read does not load relationships unless you ask. `.include(..)` names the ones you want:
 
 <!-- example: reading-graph -->
 ```rust
@@ -173,10 +173,10 @@ database. To include one relationship alone you can name its method: `OrderField
 means the same as `|o| o.lines()`.
 
 **An accessor fails where the read did not include its relationship.** The error is
-`Unloaded`, and `?` turns it into a `parallax::Error` of the kind `Usage`. Parallax
-does not load it for you at that point, so a loop cannot hide a query for each item.
-The fix is an `.include(..)`. A relationship that was loaded and has nothing in it is an
-empty list, not an error.
+`Unloaded`, and `?` turns it into a `parallax::Error` of the kind `Usage`. Parallax does not
+load it for you at that point, so a loop cannot hide a query for each item. The fix is an
+`.include(..)`. An included relationship may well have nothing in it. That is no error, and
+`orders()` then gives an empty list.
 
 ## Tell the kinds apart
 
@@ -205,9 +205,9 @@ async fn payments(db: &ScopedDatabase) -> Result<Vec<String>, parallax::Error> {
 ```
 <!-- /example -->
 
-The `match` covers every struct that `variants(..)` lists. If you add a kind of payment
-there, the compiler shows you each place to handle it. To read one kind alone, query it:
-`CardPayment::all()`.
+The `match` covers the structs that `variants(..)` lists. If you add a kind of payment
+there, this `match` does not compile until it handles the new one. To read one kind alone,
+query it: `CardPayment::all()`.
 
 ## Read a page
 
@@ -232,9 +232,8 @@ async fn customer_names(
 <!-- /example -->
 
 `has_next()` says whether anything follows, without counting the rows. Customers with the
-same name come in the order of their keys, so the order of the rows is always settled.
-But each page is a read of its own. A customer added or removed in between moves the
-others, and a row can then appear on two pages, or on none.
+same name come in the order of their keys. Each page is a read of its own. A customer added
+or removed in between moves the others, and a row can then appear on two pages, or on none.
 
 ## Read a large result
 
@@ -264,7 +263,7 @@ It reads 500 orders at a time and hands them out one by one. Without `page_size`
 `find`:
 
 - A stream can fail halfway, when you have already used some of the results.
-- Its pages are separate reads, so it does not see the database at one moment.
+- Its pages are separate reads, so the data can change between them.
 
 If the total has to be right for one moment, call `stream` in a
 [read-only transaction](05-transactions.md#read-without-writing) at `RepeatableRead`. In
@@ -305,10 +304,11 @@ async fn price_as_known(
 ```
 <!-- /example -->
 
-A query of a bitemporal entity has to say which valid time it reads. Without that it does
-not compile when you pass it to `find`. Use `valid_time`, or `at_pin` to read where an
-earlier result stood. `tx_time` is optional. Without it you get what the shop knows now.
-For the notebook of the tables script, the functions answer:
+A query of prices has to say which valid time it reads. Without that it does not compile
+when you pass it to `find`. Both functions say it with `valid_time`. `price_on` says nothing
+else, so it gets what the shop knows now. `price_as_known` also goes back to what the shop
+knew at another time, with `tx_time`. For the notebook of the tables script, the functions
+answer:
 
 | The price for | As known on | Answer |
 |---|---|---|
@@ -316,9 +316,10 @@ For the notebook of the tables script, the functions answer:
 | 1 May 2026 | today | 12.50 |
 | 1 May 2026 | 10 January 2026 | 10.00 |
 
-`.valid_time(start..end)` and `.valid_time(History)` give every row of a span or of all
-time. [Temporal selection](../../spec/queries-and-results.md#temporal-selection) has the
-rest.
+A query can also ask for the prices of a span, with `.valid_time(start..end)`, or for the
+whole history, with `.valid_time(History)`. To read again where an earlier result stood, use
+`at_pin`. [Temporal selection](../../spec/queries-and-results.md#temporal-selection) has the
+rules.
 
 ## Answer with JSON
 
@@ -341,8 +342,8 @@ async fn order_json(db: &ScopedDatabase, id: i64) -> Result<String, Box<dyn Erro
 ```
 <!-- /example -->
 
-It has the fields and what the read included. Names are in camel case, and a decimal is a
-string, so that no digit is lost:
+It has the fields and what the read included. The names here are in camel case, and a
+decimal is a string, so that no digit is lost:
 
 ```json
 {
@@ -382,10 +383,10 @@ async fn field_of(
 <!-- /example -->
 
 The same verbs take both forms: `find`, `page` and `stream`. The compiler cannot check a
-string, so a wrong name in the query fails when the read is awaited. A value has to have
-the type of its field as well, and `id` is an `i64` here. **A wrong name given to `get`
-does not fail.** The read is over by then, and `get` answers `None`, as it does for a value
-object. Prefer Typed queries where you know the entity.
+string, so a wrong name in the query fails when the read runs. A value has to have the type
+of its field as well, and `id` is an `i64` here. **A wrong name given to `get` does not
+fail.** The read is over by then, and `get` answers `None`, as it does for a value object.
+Prefer Typed queries where you know the entity.
 
 A Wire query can also come from a document. This lets a client send a query, or a job
 store one:
