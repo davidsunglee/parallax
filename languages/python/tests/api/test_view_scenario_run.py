@@ -106,12 +106,12 @@ def _grade_edited(
     step = _steps(case)[index]
     assert observation.refused == step.get("expectError"), step
     if form == "wire":
-        assert observation.copy is None
+        assert observation.copy is None and "expectRows" not in step
         return
     call = cast("Mapping[str, Any]", runner.TYPED_CALLS[case.case_id][index])
-    compare_rows([dict(call)], [step["set"]])
+    compare_rows([dict(call)], [step.get("set", {})])
     assert isinstance(observation.source, Entity) and observation.copy is not None
-    grade_edited_copy(observation.source, observation.copy, step["set"])
+    grade_edited_copy(observation.source, observation.copy, step)
 
 
 @pytest.mark.parametrize(
@@ -196,12 +196,16 @@ _ROWS: Final[Mapping[str, MappingRow]] = {
 def _scripted(case_id: str, form: Form, **stored: object) -> _Walked:
     """What ``case_id`` observes over a script answering its one read with the row the
     case states, but for ``stored``."""
-    case = corpus_case(case_id)
-    read = Read(rows=[{**_ROWS[case_id], **stored}])
-    observed = LifecycleObservation()
+    return _performed(corpus_case(case_id), form, LifecycleObservation(), **stored)
+
+
+def _performed(
+    case: case_format.Case, form: Form, observed: LifecycleObservation, **stored: object
+) -> _Walked:
+    read = Read(rows=[{**_ROWS[case.case_id], **stored}])
     db = own_root(
         connect(
-            ScriptedAdapter(read if case_id == _ACCESSED else Transact(read)),
+            ScriptedAdapter(read if case.case_id == _ACCESSED else Transact(read)),
             MODELS[Path(case.model).stem],
             lifecycle_provider=observed.provider,
             binding=TEST_BINDING,
@@ -288,3 +292,70 @@ def test_grading_refuses_a_mutation_that_derived_no_copy_or_another_value() -> N
         otherwise = dataclasses.replace(edited, copy=cast("Entity | None", copy))
         with pytest.raises(AssertionError):
             _grade(corpus_case(_EDITED), "typed", [found, (otherwise, calls)])
+
+
+def _with_edits(case_id: str, *edits: dict[str, Any]) -> case_format.Case:
+    """``case_id`` with ``edits`` in place of the steps after its read."""
+    case = corpus_case(case_id)
+    document = case_document(case)
+    read = document["when"]["scenario"][0]
+    scenario = {**document["when"], "scenario": [read, *edits]}
+    return dataclasses.replace(case, document={**document, "when": scenario})
+
+
+def _call(case_id: str, monkeypatch: pytest.MonkeyPatch, *assigned: dict[str, object]) -> None:
+    """Have the Typed edits of ``case_id`` assign ``assigned``, one for each."""
+    view = runner.TYPED_CALLS[case_id][0]
+    monkeypatch.setattr(runner, "TYPED_CALLS", {case_id: (view, *assigned)})
+
+
+def test_grading_holds_an_edited_copy_to_the_rows_its_step_states() -> None:
+    read, edit = _steps(corpus_case(_EDITED))
+    (stored,) = read["expectRows"]
+
+    def stating(value: str) -> case_format.Case:
+        return _with_edits(_EDITED, {**edit, "expectRows": [{**stored, "val": value}]})
+
+    walked = _scripted(_EDITED, "typed")
+    _grade(stating("250.00"), "typed", walked)
+    with pytest.raises(AssertionError, match="unmatched"):
+        _grade(stating("777.00"), "typed", walked)
+    with pytest.raises(AssertionError):
+        _grade(stating("250.00"), "wire", _scripted(_EDITED, "wire"))
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("refused", [False, True], ids=["accepted", "refused"])
+def test_an_edit_that_states_no_set_assigns_nothing(
+    form: Form, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case_id = _REFUSED[form] if refused else _EDITED
+    edit = dict(_steps(corpus_case(case_id))[1])
+    del edit["set"]
+    case = _with_edits(case_id, edit)
+    if form == "typed":
+        _call(case_id, monkeypatch, {"value": Decimal("250.00")})
+        with pytest.raises(AssertionError):
+            _grade(case, form, _performed(case, form, LifecycleObservation()))
+        _call(case_id, monkeypatch, {})
+
+    _grade(case, form, _performed(case, form, LifecycleObservation()))
+
+
+def test_grading_takes_an_edit_of_a_refused_copy_that_stayed_in_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case_id = _REFUSED["typed"]
+    edit = dict(_steps(corpus_case(case_id))[1])
+    further = {"action": "mutate", "on": 1, "set": {"value": "251.00"}, "databaseCalls": 0}
+    case = _with_edits(case_id, edit, further)
+    _call(case_id, monkeypatch, {"value": Decimal("999.00")}, {"value": Decimal("251.00")})
+    observed = LifecycleObservation()
+
+    walked = _performed(case, "typed", observed)
+
+    _grade(case, "typed", walked)
+    grade_executions(case, observed)
+    refusing = _with_edits(case_id, edit, {**further, "expectError": edit["expectError"]})
+    with pytest.raises(AssertionError):
+        _grade(refusing, "typed", walked)

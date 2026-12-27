@@ -482,7 +482,7 @@ def test_an_edited_copy_keeps_its_source_nodes_views(story: GraphStory, profile_
     order = snapshot.result()
     assert (edited.name, order.name) == ("Mutant", "Ada")
     _, mutate, _ = _scenario_steps(story.case_id)
-    grade_edited_copy(order, edited, mutate["set"])
+    grade_edited_copy(order, edited, mutate)
     # The copy is closed-world exactly as the node is, and answers the absence
     # the same way rather than failing on a member the rebuild dropped.
     assert is_view_loaded(edited, Order.statuses) is False
@@ -767,7 +767,7 @@ def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) ->
     grade_find(case, 0, find)
     assert (amend.verb, getattr(amend.error, "code", None)) == ("amend", mutate["expectError"])
     (amended,) = amend.arguments
-    grade_edited_copy(find.snapshot.result(), cast("Entity", amended), mutate["set"])
+    grade_edited_copy(find.snapshot.result(), cast("Entity", amended), mutate)
     assert [find.cost, amend.cost] == [pinned_find["databaseCalls"], mutate["databaseCalls"]]
     _assert_database_calls(case, db)
 

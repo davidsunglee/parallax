@@ -10,23 +10,24 @@ use crate::api_calls::ApiCalls;
 use crate::case::Case;
 use crate::json::{member, sequence, text};
 use crate::observations::Observations;
+use crate::perform::Failure;
 use crate::set_up::SetUpCase;
 use crate::wire::Cell;
 
 /// What the scenario `spelled` observes, which it grades as the case states, on
 /// a stand-in handed the answers to its reads by `answer`.
 async fn graded(spelled: &str, answer: impl FnOnce(&SetUpCase<'_>)) -> Observations {
-    let (observed, found) = performed(spelled, answer).await;
+    let (observed, found) = performed(spelled, answer).await.unwrap();
     assert_eq!(found, Vec::<String>::new());
     observed
 }
 
 /// What the scenario `spelled` observes on such a stand-in, and what grading it
-/// finds.
+/// finds, or the failure that ends the run.
 async fn performed(
     spelled: &str,
     answer: impl FnOnce(&SetUpCase<'_>),
-) -> (Observations, Vec<String>) {
+) -> Result<(Observations, Vec<String>), Failure> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../..")
         .canonicalize()
@@ -35,12 +36,12 @@ async fn performed(
     case.resolve_oracle().unwrap();
     let set_up = case.set_up_offline().await.unwrap();
     answer(&set_up);
-    let observed = set_up.perform(&ApiCalls::wire()).await.unwrap();
+    let observed = set_up.perform(&ApiCalls::wire()).await?;
     let found = match case.grade(&observed) {
         Ok(()) => Vec::new(),
         Err(found) => found.iter().map(str::to_owned).collect(),
     };
-    (observed, found)
+    Ok((observed, found))
 }
 
 /// Answers the next read with the fixture rows of `entity` whose `key` is one
@@ -291,18 +292,27 @@ when:
       "on": 2
       set: {sku: Y-21}
       databaseCalls: 0
-      expectError: transaction-time-pin-read-only
 then:
   databaseCalls: 3
 "#;
 
+/// The pin of the read is judged at no step naming the access, so a refusal
+/// stated there is raised by nothing.
 #[tokio::test]
-async fn an_amendment_reaches_the_one_object_of_an_access_from_any_root() {
-    graded(THE_ONE_LINE_OF_TWO_CARTS, |set_up| {
+async fn an_edit_of_the_one_object_an_access_reached_from_any_root_stays_in_memory() {
+    let answer = |set_up: &SetUpCase<'_>| {
         stored(set_up, "Cart", "id", &[1, 2]);
         stored(set_up, "CartLine", "id", &[21]);
-    })
-    .await;
+    };
+    graded(THE_ONE_LINE_OF_TWO_CARTS, answer).await;
+
+    let edit = "      set: {sku: Y-21}\n";
+    let refused = format!("{edit}      expectError: transaction-time-pin-read-only\n");
+    let stated = THE_ONE_LINE_OF_TWO_CARTS.replace(edit, &refused);
+    let (observed, found) = performed(&stated, answer).await.unwrap();
+    assert_eq!(refusals(&observed), []);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("errors: observed"), "{found:?}");
 }
 
 /// Position 1 read under the pin that [`position_pinned_at`] fills in, then
@@ -376,30 +386,57 @@ async fn an_accepted_edit_of_a_pinned_view_answers_its_copy_and_writes_nothing()
 }
 
 #[tokio::test]
-async fn a_pin_is_judged_at_each_edit_whatever_its_step_states() {
+async fn a_pin_is_judged_where_a_step_names_its_view_whatever_the_step_states() {
     for (valid, known, code) in [
         ("latest", MARCH, "transaction-time-pin-read-only"),
         ("latest", "latest", "write-instruction-invalid"),
     ] {
-        let (observed, found) = performed(&position_pinned_at(valid, known), |_| {}).await;
-        let each = ["/scenario/1", "/scenario/2"];
-        let judged = each.map(|at| (at.to_owned(), code.to_owned()));
-        assert_eq!(refusals(&observed), judged);
+        let performed = performed(&position_pinned_at(valid, known), |_| {}).await;
+        let (observed, found) = performed.unwrap();
+        let judged = ("/scenario/1".to_owned(), code.to_owned());
+        assert_eq!(refusals(&observed), [judged]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].starts_with("errors: observed"), "{found:?}");
     }
 }
 
 #[tokio::test]
-async fn a_group_the_case_labels_is_abandoned_once_it_judges_a_pin() {
+async fn a_labelled_read_of_a_pinned_view_a_step_edits_is_refused() {
     let labelled = position_pinned_at(MARCH, "latest")
         .replace("    - objectQuery:", "    - uow: a\n      objectQuery:");
     let abandoned = format!("{labelled}  units: {{a: {{outcome: rolledBack}}}}\n");
-    graded(&abandoned, |_| {}).await;
+    for spelled in [labelled, abandoned] {
+        let ended = performed(&spelled, |_| {}).await.err().unwrap();
+        assert_eq!(
+            ended.to_string(),
+            "step 1 edits the pinned view of step 0, which the group a reads"
+        );
+    }
+}
 
-    let (_, found) = performed(&labelled, |_| {}).await;
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("units: "), "{found:?}");
+/// The second read flushes the edit of the first, which closes a row no instant
+/// of the attempt can follow, so the retry policy replays both.
+#[tokio::test]
+async fn a_replay_of_a_judged_edit_ends_the_run() {
+    let once = position_pinned_at(MARCH, "latest").replace(
+        "in_z: \"2024-01-01T00:00:00.000000Z\"",
+        "in_z: \"2999-01-01T00:00:00.000000Z\"",
+    );
+    let (before, steps) = once.split_once("    - objectQuery:").unwrap();
+    let (read, _) = steps.split_once("    - action:").unwrap();
+    let read_and_edited = |at: usize| {
+        format!(
+            "    - objectQuery:{read}    \
+             - {{action: mutate, \"on\": {at}, set: {{value: \"250.00\"}}, databaseCalls: 0}}\n"
+        )
+    };
+    let twice = [0, 2].map(read_and_edited).concat();
+    let spelled = format!("{before}{twice}then:\n  databaseCalls: 2\n");
+    let ended = performed(&spelled, |_| {}).await.err().unwrap().to_string();
+    assert!(
+        ended.ends_with("a replay of its steps: step 1 amends what an earlier attempt read"),
+        "{ended}"
+    );
 }
 
 /// An edit handed to its write verb would be pending when order 1 is read again,

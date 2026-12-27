@@ -100,12 +100,17 @@ def runs(case: case_format.Case) -> bool:
 
 def forms(case: case_format.Case) -> tuple[Form, ...]:
     """The forms with a public call for every step of ``case``: Typed always, and Wire
-    where each ``mutate`` names a pinned read. An edit of an unpinned view only derives
-    a copy, which no Wire call answers, so none edits a copy further either."""
+    unless a ``mutate`` owes the copy it derives, which no Wire call answers. One that
+    judges no pin does, and so does one whose rows the case states or a step names."""
     steps = _steps(case)
-    edited = {cast("int", step["on"]) for step in steps if step.get("action") == "mutate"}
-    reads = {index for index in _judged_steps(case) if "objectQuery" in steps[index]}
-    return FORMS if edited <= reads else ("typed",)
+    judged = _judged_steps(case)
+    named = {step.get("on") for step in steps}
+    owes_copy = any(
+        step.get("action") == "mutate"
+        and (index not in judged or index in named or "expectRows" in step)
+        for index, step in enumerate(steps)
+    )
+    return ("typed",) if owes_copy else FORMS
 
 
 def _steps(case: case_format.Case) -> list[_Step]:
@@ -114,8 +119,7 @@ def _steps(case: case_format.Case) -> list[_Step]:
 
 
 def _judged_steps(case: case_format.Case) -> set[int]:
-    """Each ``mutate`` of a view read under a ``temporal`` pin, with the read its ``on``
-    leads back to.
+    """Each ``mutate`` whose ``on`` names a read under a ``temporal`` pin, with that read.
 
     The write verb is what judges a pin, and a view licenses a write only in the
     attempt that read it, so these steps share one."""
@@ -124,15 +128,9 @@ def _judged_steps(case: case_format.Case) -> set[int]:
         judged
         for index, step in enumerate(steps)
         if step.get("action") == "mutate"
-        and "temporal" in steps[read := _source_step(steps, index)].get("objectQuery", {})
-        for judged in (index, read)
+        and "temporal" in steps[cast("int", step["on"])].get("objectQuery", {})
+        for judged in (index, cast("int", step["on"]))
     }
-
-
-def _source_step(steps: list[_Step], index: int) -> int:
-    """The step that ``on`` leads back to from step ``index``, itself where it names none."""
-    on = cast("int", steps[index].get("on", index))
-    return _source_step(steps, on) if on < index else index
 
 
 class _Abandoned(Exception):
@@ -147,9 +145,14 @@ def perform(
 
     A read stands alone and a write commits a transaction of its own. The steps of
     :func:`_judged_steps` share one attempt, abandoned after the last of them: it
-    hands each edit to its write verb, and no step states the write itself.
+    hands each edit to its write verb, and no step states the write itself. A case
+    with a labelled group, or with a step ``form`` has no call for, is refused.
     """
     steps = _steps(case)
+    if any("uow" in step for step in steps):
+        raise ValueError(f"{case.case_id}: a step carries a uow, and this runner holds no group")
+    if form not in forms(case):
+        raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
     typed = _typed_calls(case) if form == "typed" else ()
     judged = _judged_steps(case)
     views: list[_View | None] = []
@@ -229,9 +232,8 @@ def _wire_step(
     node = cast("WireEntity", view)
     if step["action"] == "access":
         return None, Accessed(step["path"] in node)
-    if not isinstance(surface, TxnContext):
-        raise ValueError(f"{case.case_id}: no Wire call derives an edited copy")
-    return None, _mutated(node, None, surface, lambda tx: tx.wire.amend(node, step["set"]))
+    assigned = step.get("set", {})
+    return None, _mutated(node, None, surface, lambda tx: tx.wire.amend(node, assigned))
 
 
 def _mutated(

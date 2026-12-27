@@ -347,11 +347,13 @@ def wire_rows(
     return [dict(row) for row in flat_rows(model, query, published, value_objects=True)]
 
 
-def grade_edited_copy(source: Entity, copy: Entity, assigned: _Step) -> None:
-    """Hold ``copy`` to a distinct value holding ``assigned`` over what ``source``
-    holds."""
+def grade_edited_copy(source: Entity, copy: Entity, mutate: _Step) -> None:
+    """Hold ``copy`` to a distinct value holding what ``mutate`` assigns over what
+    ``source`` holds, and to the rows the step states."""
     assert copy is not source
-    compare_rows([instance_document(copy)], [{**instance_document(source), **assigned}])
+    compare_rows([instance_document(copy)], [instance_document(source) | mutate.get("set", {})])
+    if "expectRows" in mutate:
+        compare_rows([instance_row(copy)], mutate["expectRows"])
 
 
 def _ending(root: RecordedRoot) -> str:
@@ -376,7 +378,8 @@ def grade_executions(case: case_format.Case, observation: LifecycleObservation) 
         {
             step["on"]
             for step in steps
-            if step.get("action") == "mutate" and "temporal" in steps[step["on"]]["objectQuery"]
+            if step.get("action") == "mutate"
+            and "temporal" in steps[cast("int", step["on"])].get("objectQuery", {})
         }
     )
     assert [_ending(root) for root in observation.roots] == [

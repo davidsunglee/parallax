@@ -889,7 +889,7 @@ Only read and write steps MAY carry `uow: <label>`. A label holds one
 transaction on one connection across its steps, which may interleave
 with other groups. Grouped reads assert `expectRows` from that transaction
 including its own writes. Ungrouped finds run on the autocommit connection,
-except a read of a pinned view that a `mutate` edits (*Lifecycle action steps*).
+except a read of a pinned view that a `mutate` names (*Lifecycle action steps*).
 
 Each group is one attempt. Commit after its last step unless `then.units`
 states `rolledBack` for the whole group. Never state a grouped step's
@@ -1278,23 +1278,24 @@ An `insert` MUST declare `expectError`. Without `expectError` the verb
 must accept the value, possible here only for an unchanged `amend`.
 Author writes that emit SQL in a shape that grades it.
 
-Only `mutate` admits `set`. Without it derive an unchanged copy. A later
-`mutate` can name that copy, leaving the source intact. Optional `expectRows`
-states the derived Wire value. Each assigned document or list replaces
-its binding whole without merging omitted children or elements. The API
-suite checks view identity on copies. `expectGraph` on access names the
+Only `mutate` admits `set`. Without it the edit assigns nothing. A later
+`mutate` can name the copy an earlier one derived, leaving the source intact.
+Optional `expectRows` states the derived Wire value. Each assigned document or
+list replaces its binding whole without merging omitted children or elements.
+The API suite checks view identity on copies. `expectGraph` on access names the
 materializing read.
 
-**A `mutate` of a pinned view.** A `mutate` derives an edited copy in memory,
-except where its `on` leads back to a read under a `temporal` pin: one whose
-Object Query states `temporal`, as every read of a temporal Entity does, at
-`latest` or at a finite instant. Such a step is where
-[`m-temporal-write`](m-temporal-write.md) judges the pin. In the attempt that
-read the view, the API suite hands the edit to the write verb of its form and
-meets the step's `expectError`, or no refusal where it states none. It abandons
-the attempt after the last such step, so the step issues no DML either way.
-Where the verb takes the view and its assignments, the step derives no copy
-unless it states `expectRows` or a later step names it.
+**A `mutate` of a pinned view.** Where its own `on` names a read whose Object
+Query states `temporal`, as every read of a temporal Entity does, at `latest` or
+at a finite instant, a `mutate` is where [`m-temporal-write`](m-temporal-write.md)
+judges the pin. In the attempt that read the view, the API suite hands the edit
+to the write verb of its form and meets the step's `expectError`, or no refusal
+where it states none. It abandons the attempt after the last such step, so the
+step issues no DML either way. The read carries no `uow`, since a labelled group
+has a fate of its own. A form whose verb takes the view and its assignments
+derives no copy, so it cannot perform a step that states `expectRows` or that a
+later step names. Every other `mutate`, such as one of a copy or of an object an
+`access` reached, derives its copy in memory and meets no refusal.
 
 **What a `set` may state.** Require each key to name a declared or inherited
 Attribute or Value Object occurrence other than a primary key, read-only

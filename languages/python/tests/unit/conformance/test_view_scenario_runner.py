@@ -11,7 +11,7 @@ import pytest
 from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
-from parallax.conformance.forms import Form
+from parallax.conformance.forms import FORMS, Form
 from parallax.core.internal.base import INFINITY
 from parallax.snapshot import connect
 from tests._support.bindings import TEST_BINDING
@@ -54,10 +54,13 @@ _FIRST_EDIT: dict[str, Any] = {"action": "mutate", "on": 0, "set": {"value": "25
 _SECOND_EDIT: dict[str, Any] = {"action": "mutate", "on": 1, "set": {"value": "251.00"}}
 
 
-def _pinned(form: Form, case_id: str, *steps: dict[str, Any], **pins: str) -> list[str | None]:
-    """The refusal each of ``steps`` met over the read of ``case_id``, answered with one
-    row, at the ``pins`` stated."""
-    read = copy.deepcopy(case_document(corpus_case(case_id))["when"]["scenario"][0])
+_WRITABLE = "m-temporal-write-031"
+
+
+def _pinned(*steps: dict[str, Any], **pins: str) -> list[str | None]:
+    """The refusal each of ``steps`` met in Wire over the read of a writable view, answered
+    with one row, at the ``pins`` stated."""
+    read = copy.deepcopy(case_document(corpus_case(_WRITABLE))["when"]["scenario"][0])
     for axis, at in pins.items():
         read["objectQuery"]["temporal"][axis.replace("_", "-")] = {"asOf": at}
     row = {
@@ -74,24 +77,37 @@ def _pinned(form: Form, case_id: str, *steps: dict[str, Any], **pins: str) -> li
             ScriptedAdapter(Transact(Read(rows=[row]))), MODELS["position"], binding=TEST_BINDING
         )
     ).using_database_login()
-    walked = runner.perform(_with_steps(case_id, [read, *steps]), db, form, lambda: 0)
+    walked = runner.perform(_with_steps(_WRITABLE, [read, *steps]), db, "wire", lambda: 0)
     edits = [observation for observation, _ in walked[1:]]
     assert all(isinstance(edit, runner.Edited) for edit in edits)
     return [cast("runner.Edited", edit).refused for edit in edits]
 
 
-def test_an_edit_of_a_pinned_copy_is_judged_too_and_no_wire_call_makes_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    case_id = "m-temporal-write-032"
-    view, _ = runner.TYPED_CALLS[case_id]
-    calls = (view, {"value": Decimal("250.00")}, {"value": Decimal("251.00")})
-    monkeypatch.setattr(runner, "TYPED_CALLS", {case_id: calls})
-    steps = [_FIRST_EDIT, _SECOND_EDIT]
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [_FIRST_EDIT | {"expectRows": [{"pos_id": 1}]}],
+        [_FIRST_EDIT, {"action": "access", "on": 1, "path": "lines"}],
+        [{"action": "access", "on": 0, "path": "lines"}, _SECOND_EDIT],
+    ],
+    ids=["its-rows-are-stated", "an-access-names-it", "of-an-accessed-object"],
+)
+def test_wire_performs_no_edit_that_owes_its_copy(steps: list[dict[str, Any]]) -> None:
+    read = case_document(corpus_case(_WRITABLE))["when"]["scenario"][0]
+    assert runner.forms(_with_steps(_WRITABLE, [read, *steps])) == ("typed",)
+    with pytest.raises(ValueError, match="no Wire call derives"):
+        _pinned(*steps)
 
-    assert _pinned("typed", case_id, *steps) == ["transaction-time-pin-read-only"] * 2
-    read = case_document(corpus_case(case_id))["when"]["scenario"][0]
-    assert runner.forms(_with_steps(case_id, [read, *steps])) == ("typed",)
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_labelled_group_is_refused(form: Form) -> None:
+    read, edit = case_document(corpus_case(_WRITABLE))["when"]["scenario"]
+    labelled = _with_steps(_WRITABLE, [read | {"uow": "a"}, edit])
+    db = own_root(
+        connect(RefusingAdapter(), MODELS["position"], binding=TEST_BINDING)
+    ).using_database_login()
+    with pytest.raises(ValueError, match="m-temporal-write-031: a step carries a uow"):
+        runner.perform(labelled, db, form, lambda: 0)
 
 
 @pytest.mark.parametrize(
@@ -109,7 +125,7 @@ def test_an_edit_of_a_pinned_copy_is_judged_too_and_no_wire_call_makes_it(
 def test_the_verb_judges_every_pin_whatever_the_step_states(
     pins: dict[str, str], refused: str | None
 ) -> None:
-    assert _pinned("wire", "m-temporal-write-031", _FIRST_EDIT, **pins) == [refused]
+    assert _pinned(_FIRST_EDIT, **pins) == [refused]
 
 
 _DELETION: dict[str, Any] = {"mutation": "delete", "entity": "parallax.compatibility.Order"}
@@ -159,17 +175,8 @@ def test_a_typed_run_never_makes_the_wire_write_a_case_states() -> None:
 
 
 def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
-    row = {
-        "id": 1,
-        "name": "Ada",
-        "sku": "A-100",
-        "qty": 5,
-        "price": Decimal("10.50"),
-        "active": True,
-        "ordered_on": dt.date(2024, 1, 5),
-    }
     db = own_root(
-        connect(ScriptedAdapter(Read(rows=[row])), MODELS["orders"], binding=TEST_BINDING)
+        connect(RefusingAdapter(), MODELS["orders"], binding=TEST_BINDING)
     ).using_database_login()
     with pytest.raises(ValueError, match="no Wire call derives"):
         runner.perform(corpus_case("m-snapshot-read-015"), db, "wire", lambda: 0)

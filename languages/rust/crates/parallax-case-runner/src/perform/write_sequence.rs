@@ -614,7 +614,7 @@ impl Evidence {
     /// The edit `write` makes of the object it settles against. One the model
     /// refuses derives no value, and its write answers the refusal. A Wire
     /// edit is written unread, as an application writes one.
-    fn edited(&self, write: &Write) -> Result<Box<dyn EditedObject>, Unassembled> {
+    fn edited(&self, write: &Write) -> Result<Rc<dyn EditedObject>, Unassembled> {
         let assigned = write.assigned();
         let source = self.source(write)?;
         let edited = source.edit(&assigned)?;
