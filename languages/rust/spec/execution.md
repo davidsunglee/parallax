@@ -185,10 +185,9 @@ takes a second runtime. `parallax_core` holds its direct callers to the same.
 Only a `Runtime` makes a `ScopedRuntime`, by `using_database_login` or
 `using_principal`, over itself and the authority it captured there.
 `ScopedRuntime::run_txn` and `StandaloneRead::begin` start from that one value,
-and a `TxnAttempt` holds its runtime. One exchange is left to run time: the
-closure of `run_txn` hands back the attempt it was lent, and where it hands
-back another transaction's, that attempt is rolled back and the call fails with
-the kind `Usage` and the code `attempt-rollback-only`.
+and a `TxnAttempt` holds its runtime. The closure of `run_txn` borrows a context
+that owns the attempt and returns only its result, so it has no attempt to keep
+or to hand to another transaction.
 
 Each transaction attempt and standalone read takes the role on the connection it
 leases, before `BEGIN`, and the connection resets it before other work has it. A

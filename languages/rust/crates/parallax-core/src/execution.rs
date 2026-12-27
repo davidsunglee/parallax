@@ -39,7 +39,7 @@ use key_allocation::KeyAllocator;
 use leased_connection::LeasedConnection;
 use operation_routing::OperationRouting;
 
-pub use scoped_runtime::ScopedRuntime;
+pub use scoped_runtime::{ContextSource, ScopedRuntime};
 pub use selection::{AdoptedSelection, ModelSelection};
 pub use serving_model::ServingModel;
 pub use standalone_read::StandaloneRead;

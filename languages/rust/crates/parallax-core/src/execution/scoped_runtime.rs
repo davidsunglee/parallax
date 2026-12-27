@@ -1,5 +1,4 @@
 use std::fmt;
-use std::future::Future;
 use std::sync::Arc;
 
 use super::{OperationRouting, Runtime, TransactionError, TxnAttempt, TxnOptions, txn_attempt};
@@ -7,6 +6,20 @@ use crate::auto_retry::{Attempted, run_with_retry};
 use crate::execution_authority::ExecutionAuthority;
 use crate::execution_lifecycle::InvocationActivity;
 use crate::port::{AccessMode, ReadPolicy};
+
+/// Makes the context a transaction's closure is lent, which owns the attempt it
+/// is made of.
+///
+/// `attempt_of` gives back the very attempt the context was made of, and
+/// dropping a context drops its attempt, which rolls back.
+/// [`ScopedRuntime::run_txn`] relies on both and checks neither.
+pub trait ContextSource<X> {
+    type Context;
+
+    fn context_for(attempt: TxnAttempt<X>) -> Self::Context;
+
+    fn attempt_of(context: Self::Context) -> TxnAttempt<X>;
+}
 
 /// A runtime and the authority its work runs under, which every operation
 /// starts from. Only the runtime that captured the authority makes one, by
@@ -54,12 +67,14 @@ impl<X> ScopedRuntime<X> {
     /// until one finishes or the retry policy's bound is spent. The route is
     /// settled once for every attempt: a writable transaction's is the
     /// writer, and a read-only one's is what `read_policy` requests. `body`
-    /// takes the attempt, runs the application's closure over it and hands it
-    /// back with what the closure returned. An attempt commits when the
-    /// closure returns `Ok` and nothing doomed it, and rolls back otherwise.
-    /// An eligible conflict can replay the closure after rollback and release
-    /// unless the closure returned a different error (see
-    /// [`TransactionError`]).
+    /// is lent the context `C` makes of the attempt. An attempt commits when
+    /// `body` returns `Ok` and nothing doomed it, and rolls back otherwise.
+    /// An eligible conflict can replay `body` after rollback and release
+    /// unless `body` returned a different error (see [`TransactionError`]).
+    ///
+    /// Dropping the future cancels the run. No attempt follows, and the one
+    /// under way rolls back and releases its connection in the background,
+    /// unless its commit has started, which then runs to its end.
     ///
     /// # Errors
     ///
@@ -67,25 +82,22 @@ impl<X> ScopedRuntime<X> {
     /// one, and otherwise the failure that ended the attempt, a failure to
     /// acquire a connection or begin included, reporting the edition the
     /// attempt adopted. A spent bound's failure of Parallax's own notes how
-    /// many attempts ran. A [`ErrorKind::Usage`] error coded
-    /// `attempt-rollback-only` where `body` handed back an attempt other than
-    /// the one it took, which is dropped and so rolls back. Before any
+    /// many attempts ran. An operation `body` dropped in flight ends the
+    /// attempt with a [`ErrorKind::Usage`] error coded `attempt-rollback-only`,
+    /// unless an earlier failure doomed it, which then decides. Before any
     /// attempt, as [`Runtime::refuse_reentry`], then a [`ErrorKind::Usage`]
     /// error coded `reader-isolation-unsupported` where `read_policy` requests
     /// a reader that begins no read-only transaction at the options'
     /// isolation, and then where a lifecycle provider refuses the root.
     ///
     /// [`ErrorKind::Usage`]: crate::error::ErrorKind::Usage
-    pub async fn run_txn<T, E: TransactionError, B>(
+    pub async fn run_txn<C: ContextSource<X>, T, E: TransactionError>(
         &self,
         access: AccessMode,
         read_policy: ReadPolicy,
         options: &TxnOptions,
-        body: impl Fn(TxnAttempt<X>) -> B,
-    ) -> Result<T, E>
-    where
-        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
-    {
+        body: impl AsyncFn(&C::Context) -> Result<T, E>,
+    ) -> Result<T, E> {
         let runtime = &self.runtime;
         runtime.refuse_reentry()?;
         let policy = runtime.declared_routes().transaction_policy(
@@ -104,7 +116,7 @@ impl<X> ScopedRuntime<X> {
         let finished = run_with_retry(
             &options.retry_policy,
             |delay| runtime.wait(delay),
-            || self.run_attempt(&invocation, &routing, access, options, &body),
+            || self.run_attempt::<C, _, _>(&invocation, &routing, access, options, &body),
         )
         .await;
         if finished.is_err() {
@@ -115,37 +127,29 @@ impl<X> ScopedRuntime<X> {
 
     /// One attempt, from its adoption to its end: the one place an
     /// attempt's outcome is made.
-    async fn run_attempt<T, E: TransactionError, B>(
+    async fn run_attempt<C: ContextSource<X>, T, E: TransactionError>(
         &self,
         invocation: &InvocationActivity,
         routing: &OperationRouting,
         access: AccessMode,
         options: &TxnOptions,
-        body: &impl Fn(TxnAttempt<X>) -> B,
-    ) -> Attempted<T, E>
-    where
-        B: Future<Output = (TxnAttempt<X>, Result<T, E>)>,
-    {
+        body: &impl AsyncFn(&C::Context) -> Result<T, E>,
+    ) -> Attempted<T, E> {
         let adopted = self.runtime.adopt();
         let activity = invocation.attempt(adopted.edition());
         let begun = TxnAttempt::begin(
             Arc::clone(&self.runtime),
             routing,
-            Arc::clone(&adopted),
+            adopted,
             access,
             options,
             activity,
         );
-        let attempt = match begun.await {
+        let context = match begun.await {
             Err(failure) => return Attempted::Finished(Err(failure.into())),
-            Ok(attempt) => attempt,
+            Ok(attempt) => C::context_for(attempt),
         };
-        let lent = attempt.id();
-        let (attempt, returned) = body(attempt).await;
-        if attempt.id() != lent {
-            let refusal = adopted.stamped(txn_attempt::exchanged());
-            return Attempted::Finished(Err(refusal.into()));
-        }
-        attempt.end(invocation, returned).await
+        let returned = body(&context).await;
+        C::attempt_of(context).end(invocation, returned).await
     }
 }

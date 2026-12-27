@@ -5,19 +5,21 @@
 mod observed_reads;
 mod scripted_port;
 
-use std::future::{pending, poll_fn};
+use std::cell::Cell;
+use std::future::{Future, pending, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::pin::pin;
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, transact};
+use observed_reads::{TICKET, amend, answering, drained, held, orders, runtime, serving, transact};
 use parallax_core::{
     AccessMode, AcquisitionError, AcquisitionReason, BoxError, CleanupCode, Concurrency, Error,
-    ErrorKind, ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
-    OrderedWriteResult, PortError, ReadPlan, ReadPolicy, ReadPurpose, ReleaseDisposition,
-    ResourceReport, RetryPolicy, RootExecution, Runtime, ScopedRuntime, StatementOutcome,
-    StreamRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions, Value,
+    ExecutionEvent, IsolationLevel, KeySequence, LifecycleHandler, LifecycleProvider,
+    OrderedWriteResult, PortError, ReadPlan, ReadPurpose, ReleaseDisposition, ResourceReport,
+    RetryPolicy, RootExecution, Runtime, StatementOutcome, StreamRead, TransactionEnd,
+    TransactionError, TxnAttempt, TxnOptions, Value,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 use scripted_port::{
@@ -41,8 +43,13 @@ struct Txn<'a> {
 
 impl Observed {
     fn over(port: ScriptedPort) -> Self {
+        Self::serving("scripted", port)
+    }
+
+    /// A root serving a selection of this `edition`.
+    fn serving(edition: &'static str, port: ScriptedPort) -> Self {
         let recorder = LifecycleRecorder::default();
-        let runtime = runtime(&port, vec![Box::new(recorder.clone())]);
+        let runtime = serving(edition, &port, vec![Box::new(recorder.clone())]);
         Self {
             port,
             recorder,
@@ -76,6 +83,17 @@ impl Observed {
     ) -> Result<(), E> {
         self.transact(AccessMode::ReadWrite, &optimistic(retries), body)
             .await
+    }
+
+    /// Everything the recorder received of each root execution, in the order
+    /// they opened.
+    fn transcripts(&self) -> Vec<Vec<String>> {
+        let events = self.recorder.events();
+        let told_of = |root: &RootExecution| {
+            let told = events.iter().filter(|e| e.execution_id == root.id());
+            told.map(ToString::to_string).collect()
+        };
+        self.recorder.roots().iter().map(told_of).collect()
     }
 
     /// Everything the recorder received, less the `skipped` events that open
@@ -175,61 +193,141 @@ fn a_read_only_transaction_reports_no_concurrency_preference() {
     );
 }
 
-/// What two transactions in `access` mode come to that run together, where the
-/// closure of each hands back the attempt the other was lent.
-fn exchanging(access: AccessMode, scopes: [&ScopedRuntime<()>; 2]) -> [Error; 2] {
-    let lent = [const { Mutex::new(None::<TxnAttempt<()>>) }; 2];
-    let lent = &lent;
-    let options = optimistic(3);
-    let [first, second] = [(0, 1), (1, 0)].map(|(own, other)| {
-        scopes[own].run_txn(
-            access,
-            ReadPolicy::WriterOnly,
-            &options,
-            move |attempt| async move {
-                *lent[own].lock().unwrap() = Some(attempt);
-                let taken = || lent[other].lock().unwrap().take();
-                let exchanged = poll_fn(|_| taken().map_or(Poll::Pending, Poll::Ready)).await;
-                (exchanged, Ok::<_, Error>(()))
-            },
-        )
+/// What a transaction in `access` mode on each of `observed` comes to, run
+/// together. Each reads every order, the first in its second attempt, and
+/// neither returns before both have read.
+fn together(access: AccessMode, observed: [&Observed; 2]) -> [Result<(), Error>; 2] {
+    let (conflicts, reads) = (Cell::new(true), Cell::new(0));
+    let options = optimistic(1);
+    let reading = async |txn: Txn<'_>| {
+        assert_eq!(
+            txn.attempt.edition(),
+            txn.observed.runtime.adopt().edition()
+        );
+        let read = txn.read().await;
+        reads.set(reads.get() + 1);
+        while reads.get() < 2 {
+            yielded().await;
+        }
+        read
+    };
+    let first = observed[0].transact(access, &options, async |txn| {
+        if conflicts.replace(false) {
+            return Ok(());
+        }
+        reading(txn).await
     });
+    let second = observed[1].transact(access, &options, reading);
     let (first, second) = run(both(first, second));
-    [first.unwrap_err(), second.unwrap_err()]
+    [first, second]
+}
+
+/// A port whose first commit fails with a conflict, and which answers `then`
+/// after that.
+fn conflicting(then: impl IntoIterator<Item = Answer>) -> ScriptedPort {
+    let conflict = [Answer::Proceed, Answer::Proceed, sqlstate("40001")];
+    ScriptedPort::answering(conflict.into_iter().chain(then))
+}
+
+/// What a root execution tells whose first attempt fails to commit and whose
+/// second commits after one read.
+const COMMITTED_AT_ITS_SECOND_ATTEMPT: [&str; 18] = [
+    "transactionInvocationStarted 1",
+    "transactionAttemptStarted 2<1",
+    "acquisitionStarted 3<2",
+    "acquisitionFinished 3<2 acquired",
+    "releaseStarted 4<2",
+    "releaseFinished 4<2",
+    "transactionAttemptFinished 2<1 rolledBack",
+    "transactionAttemptStarted 5<1",
+    "acquisitionStarted 6<5",
+    "acquisitionFinished 6<5 acquired",
+    "readStarted 7<5",
+    "databaseCallStarted 8<7",
+    "databaseCallFinished 8<7 readCompleted",
+    "readFinished 7<5 completed",
+    "releaseStarted 9<5",
+    "releaseFinished 9<5",
+    "transactionAttemptFinished 5<1 committed",
+    "transactionInvocationFinished 1 committed",
+];
+
+/// What a root execution tells that commits after one read.
+const COMMITTED_AFTER_ITS_READ: [&str; 12] = [
+    "transactionInvocationStarted 1",
+    "transactionAttemptStarted 2<1",
+    "acquisitionStarted 3<2",
+    "acquisitionFinished 3<2 acquired",
+    "readStarted 4<2",
+    "databaseCallStarted 5<4",
+    "databaseCallFinished 5<4 readCompleted",
+    "readFinished 4<2 completed",
+    "releaseStarted 6<2",
+    "releaseFinished 6<2",
+    "transactionAttemptFinished 2<1 committed",
+    "transactionInvocationFinished 1 committed",
+];
+
+#[test]
+fn transactions_that_run_together_each_tell_of_their_own_attempts() {
+    for access in [AccessMode::ReadWrite, AccessMode::ReadOnly] {
+        let first = Observed::serving("first", conflicting([one_order()]));
+        let second = Observed::serving("second", ScriptedPort::answering([one_order()]));
+        for ended in together(access, [&first, &second]) {
+            ended.unwrap();
+        }
+        assert_eq!(first.transcripts(), [COMMITTED_AT_ITS_SECOND_ATTEMPT]);
+        assert_eq!(second.transcripts(), [COMMITTED_AFTER_ITS_READ]);
+        for (observed, edition) in [(&first, "first"), (&second, "second")] {
+            let started = last(observed, "transactionAttemptStarted");
+            assert_eq!(started.text(EventField::Edition), Some(edition));
+        }
+
+        let shared = Observed::over(conflicting([one_order(), one_order()]));
+        for ended in together(access, [&shared, &shared]) {
+            ended.unwrap();
+        }
+        assert_eq!(
+            shared.transcripts(),
+            [
+                COMMITTED_AT_ITS_SECOND_ATTEMPT.to_vec(),
+                COMMITTED_AFTER_ITS_READ.to_vec()
+            ]
+        );
+    }
 }
 
 #[test]
-fn a_transaction_ends_no_attempt_but_its_own() {
-    for access in [AccessMode::ReadWrite, AccessMode::ReadOnly] {
-        let observed = [Observed::answering([]), Observed::answering([])];
-        let scopes = observed
-            .each_ref()
-            .map(|observed| observed.runtime.using_database_login());
-        for (scopes, runs) in [
-            ([&scopes[0], &scopes[1]], [1, 1]),
-            ([&scopes[0], &scopes[0]], [3, 1]),
-        ] {
-            for refusal in exchanging(access, scopes) {
-                assert_eq!(
-                    (refusal.kind(), refusal.code()),
-                    (ErrorKind::Usage, "attempt-rollback-only")
-                );
-                assert_eq!(refusal.edition().unwrap(), "scripted");
-            }
-            for (observed, runs) in observed.iter().zip(runs) {
-                let calls = observed.port.calls();
-                let made = |wanted: &PortCall| calls.iter().filter(|call| *call == wanted).count();
-                assert_eq!(made(&PortCall::Begin), runs, "no run began again");
-                assert_eq!(
-                    made(&PortCall::Finish(TransactionEnd::Rollback)),
-                    runs,
-                    "{calls:?}"
-                );
-                let finished = observed.recorder.transcript();
-                let failed =
-                    |event: &&String| event.starts_with("transactionInvocationFinished 1 failed");
-                assert_eq!(finished.iter().filter(failed).count(), runs, "{finished:?}");
-            }
+fn transactions_that_fail_together_each_fail_as_their_own_events_say() {
+    let first = conflicting([Answer::Proceed, Answer::Proceed, sqlstate("22012")]);
+    let second = ScriptedPort::answering([Answer::Proceed, Answer::Proceed, sqlstate("22003")]);
+    let observed = [
+        Observed::serving("first", first),
+        Observed::serving("second", second),
+    ];
+    let failures = together(AccessMode::ReadWrite, observed.each_ref()).map(Result::unwrap_err);
+    let expected = [
+        (
+            ["first", "22012"],
+            "transactionAttemptFinished 5<1 rolledBack caused by 7",
+            "transactionInvocationFinished 1 failed caused by 5",
+        ),
+        (
+            ["second", "22003"],
+            "transactionAttemptFinished 2<1 rolledBack caused by 4",
+            "transactionInvocationFinished 1 failed caused by 2",
+        ),
+    ];
+    for ((observed, failure), ([edition, code], attempt, invocation)) in
+        observed.iter().zip(&failures).zip(expected)
+    {
+        assert_eq!(failure.edition().unwrap(), edition);
+        let failure = failure.to_string();
+        assert!(failure.contains(code), "{failure}");
+        for finished in [attempt, invocation] {
+            let told = last(observed, finished.split(' ').next().unwrap());
+            assert_eq!(told.to_string(), finished);
+            assert_eq!(told.text(EventField::Message), Some(&*failure));
         }
     }
 }
@@ -535,9 +633,18 @@ fn a_transaction_dropped_in_an_operation_finishes_it_first_and_blames_it() {
         last(&observed, "releaseFinished").cleanup(),
         Some(NOT_AWAITED)
     );
-    assert_eq!(
-        observed.port.calls().last(),
-        Some(&PortCall::Finish(TransactionEnd::Rollback))
+    let calls = observed.port.calls();
+    assert!(
+        matches!(
+            calls[..],
+            [
+                PortCall::Acquire(_),
+                PortCall::Begin,
+                PortCall::Pipeline(_),
+                PortCall::Finish(TransactionEnd::Rollback),
+            ]
+        ),
+        "{calls:?}"
     );
 }
 
@@ -576,6 +683,32 @@ fn an_operation_a_closure_drops_ends_its_attempt_with_the_failure_the_caller_see
     assert_eq!(
         attempt.text(EventField::Message),
         Some(&*failure.to_string())
+    );
+}
+
+#[test]
+fn an_operation_dropped_after_a_conflict_leaves_the_conflict_to_decide_the_replay() {
+    let observed = Observed::answering([
+        Answer::Proceed,
+        Answer::Proceed,
+        Answer::Never,
+        sqlstate("40001"),
+    ]);
+    let conflicts = Cell::new(true);
+    run(observed.writing(1, async |txn| {
+        if conflicts.replace(false) {
+            let mut open = pin!(txn.read());
+            assert!(poll_fn(|cx| Poll::Ready(open.as_mut().poll(cx).is_pending())).await);
+            txn.read().await.unwrap_err();
+        }
+        Ok::<_, Error>(())
+    }))
+    .unwrap();
+    let mut ends = observed.port.calls();
+    ends.retain(|call| matches!(call, PortCall::Finish(_)));
+    assert_eq!(
+        ends,
+        [TransactionEnd::Rollback, TransactionEnd::Commit].map(PortCall::Finish)
     );
 }
 

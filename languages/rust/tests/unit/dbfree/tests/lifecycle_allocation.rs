@@ -22,7 +22,8 @@ use parallax_core::{
 };
 use parallax_telemetry::Telemetry;
 use scripted_port::{
-    ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, TICKET, WALLET, model, run, sqlstate,
+    ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, TICKET, WALLET, model, run,
+    sqlstate,
 };
 
 const UNOBSERVED_READ_ALLOCATIONS: u64 = 28;
@@ -107,7 +108,7 @@ fn twice<const N: usize>(answers: impl Fn() -> [Answer; N]) -> ScriptedPort {
     ScriptedPort::answering([answers(), answers()].into_iter().flatten())
 }
 
-/// Runs a writable transaction of `body` on `runtime`, which commits.
+/// Runs a writable transaction of `body` under `scope`, which commits.
 fn transact(scope: &ScopedRuntime<()>, body: &impl AsyncFn(&TxnAttempt<()>)) {
     let options = TxnOptions::default().with_concurrency_preference(Concurrency::Optimistic);
     transact_with(&options, scope, body);
@@ -119,13 +120,13 @@ fn transact_with(
     scope: &ScopedRuntime<()>,
     body: &impl AsyncFn(&TxnAttempt<()>),
 ) {
-    run(scope.run_txn(
+    run(scope.run_txn::<Bare, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         options,
-        |attempt: TxnAttempt<()>| async move {
-            body(&attempt).await;
-            (attempt, Ok::<_, Error>(()))
+        async |attempt| {
+            body(attempt).await;
+            Ok::<_, Error>(())
         },
     ))
     .unwrap();

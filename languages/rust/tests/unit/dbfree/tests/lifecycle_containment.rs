@@ -17,14 +17,14 @@ use observed_reads::{
     ORDER, TICKET, answering, orders, page_of, read, read_orders, runtime, stream_orders,
 };
 use parallax_core::{
-    AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, Error, ErrorKind,
-    ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler, LifecycleProvider,
-    ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime, StandaloneRead,
-    StatedKey, StatedRevision, StreamRead, TransactionEnd, TxnAttempt, TxnOptions, Value, Version,
-    WireInputs, WriteEvidence, WriteIntent,
+    AccessMode, AuthoredPayload, BoxError, CleanupCode, CleanupOccasion, ContextSource, Error,
+    ErrorKind, ExecutionEvent, FailureDiagnostic, HandlerError, LifecycleHandler,
+    LifecycleProvider, ReadPolicy, ReadPurpose, ResourceReport, RootExecution, Route, Runtime,
+    ScopedRuntime, StandaloneRead, StatedKey, StatedRevision, StreamRead, TransactionEnd,
+    TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
-use scripted_port::{Answer, PortCall, SUSPECT, ScriptedPort, dropped_after, run, suspect};
+use scripted_port::{Answer, Bare, PortCall, SUSPECT, ScriptedPort, dropped_after, run, suspect};
 
 type Handle = Box<dyn FnMut(&ExecutionEvent<'_>) -> Result<(), BoxError> + Send>;
 type Open = dyn Fn() -> Result<Option<Handle>, BoxError> + Send + Sync;
@@ -515,11 +515,11 @@ impl Begun {
                 .stream(plan.clone(), 1, ReadPurpose::Wire)
                 .map(drop)
                 .unwrap_err(),
-            run(runtime.using_database_login().run_txn(
+            run(runtime.using_database_login().run_txn::<Bare, _, _>(
                 AccessMode::ReadWrite,
                 ReadPolicy::WriterOnly,
                 &TxnOptions::default(),
-                async |attempt| (attempt, Ok::<_, Error>(())),
+                async |_| Ok::<_, Error>(()),
             ))
             .unwrap_err(),
             run(attempt.read(&plan, ReadPurpose::Wire, |_, _| Ok(()))).unwrap_err(),
@@ -531,6 +531,22 @@ impl Begun {
                 .map(drop)
                 .unwrap_err(),
         ]
+    }
+}
+
+/// Lends a transaction's closure its attempt in a hold that a handler shares
+/// while the closure runs.
+struct Shared;
+
+impl ContextSource<()> for Shared {
+    type Context = Arc<TxnAttempt<()>>;
+
+    fn context_for(attempt: TxnAttempt<()>) -> Self::Context {
+        Arc::new(attempt)
+    }
+
+    fn attempt_of(context: Self::Context) -> TxnAttempt<()> {
+        Arc::into_inner(context).unwrap()
     }
 }
 
@@ -556,12 +572,11 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
     ]);
     let runtime = runtime(&port, vec![Box::new(reentering)]);
     let scope = runtime.using_database_login();
-    run(scope.run_txn(
+    run(scope.run_txn::<Shared, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &TxnOptions::default(),
         async |attempt| {
-            let attempt = Arc::new(attempt);
             let new_read = || StandaloneRead::begin(&scope, ReadPolicy::WriterOnly).unwrap();
             let (stream, _) = new_read()
                 .stream(orders(&runtime, &[]), 1, ReadPurpose::Wire)
@@ -570,10 +585,10 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
                 runtime: Arc::clone(&runtime),
                 read: new_read(),
                 stream,
-                attempt: Arc::clone(&attempt),
+                attempt: Arc::clone(attempt),
             });
             read_orders(&runtime).await.unwrap();
-            (Arc::into_inner(attempt).unwrap(), Ok::<_, Error>(()))
+            Ok::<_, Error>(())
         },
     ))
     .unwrap();
@@ -596,34 +611,29 @@ fn a_handler_runs_nothing_on_what_was_begun_outside_it() {
     );
 }
 
-/// An attempt `runtime` began, whose run was then dropped.
-fn left_by_its_run(runtime: &Arc<Runtime<()>>) -> TxnAttempt<()> {
-    let left = Mutex::new(None);
+/// A scope of `runtime`, on which the run of a transaction was dropped.
+fn scope_past_a_dropped_run(runtime: &Arc<Runtime<()>>) -> ScopedRuntime<()> {
     let scope = runtime.using_database_login();
     dropped_after(
         1,
-        scope.run_txn(
+        scope.run_txn::<Bare, _, _>(
             AccessMode::ReadWrite,
             ReadPolicy::WriterOnly,
             &TxnOptions::default(),
-            |attempt| {
-                *left.lock().unwrap() = Some(attempt);
-                pending::<(TxnAttempt<()>, Result<(), Error>)>()
-            },
+            async |_| pending::<Result<(), Error>>().await,
         ),
     );
-    left.into_inner().unwrap().unwrap()
+    scope
 }
 
 #[test]
 fn what_a_port_meets_as_it_closes_is_reported_once_the_last_holder_lets_go() {
     type Holding = fn(&Arc<Runtime<()>>) -> Box<dyn Any>;
-    let holders: [(&str, Holding); 3] = [
+    let holders: [(&str, Holding); 2] = [
         ("the runtime", |runtime| Box::new(Arc::clone(runtime))),
         ("a scope", |runtime| {
-            Box::new(runtime.using_database_login().clone())
+            Box::new(scope_past_a_dropped_run(runtime).clone())
         }),
-        ("an attempt", |runtime| Box::new(left_by_its_run(runtime))),
     ];
     for (name, holding) in holders {
         let provider = Scripted::opening(|| Ok(None));

@@ -16,7 +16,7 @@ use parallax_core::{
     Predicate, ReadPlan, ReadPolicy, ReadPurpose, RetryPolicy, Route, Runtime, ServingModel,
     StandaloneRead, TransactionEnd, TransactionError, TxnAttempt, TxnOptions,
 };
-use scripted_port::{Answer, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
+use scripted_port::{Answer, Bare, PortCall, ScriptedPort, WALLET, model, run, sqlstate};
 
 /// No connection could be had in time.
 fn starved() -> Answer {
@@ -81,13 +81,13 @@ fn committing_under(
     options: &TxnOptions,
 ) -> (usize, Result<(), Error>) {
     let runs = AtomicUsize::new(0);
-    let outcome = run(runtime.using_database_login().run_txn(
+    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
         access,
         policy,
         options,
-        |attempt: TxnAttempt<()>| {
+        async |_| {
             runs.fetch_add(1, Ordering::SeqCst);
-            async move { (attempt, Ok::<_, Error>(())) }
+            Ok::<_, Error>(())
         },
     ));
     (runs.into_inner(), outcome)
@@ -376,17 +376,13 @@ fn a_deadlock_whose_rollback_fails_ends_the_invocation() {
     )
     .unwrap();
     let runs = AtomicUsize::new(0);
-    let plan = &plan;
-    let outcome = run(runtime.using_database_login().run_txn(
+    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
         AccessMode::ReadOnly,
         ReadPolicy::WriterOnly,
         &retrying(3),
-        |attempt: TxnAttempt<()>| {
+        async |attempt| {
             runs.fetch_add(1, Ordering::SeqCst);
-            async move {
-                let read = read(&attempt, plan).await;
-                (attempt, read)
-            }
+            read(attempt, &plan).await
         },
     ));
     assert!(deadlock_category(&outcome.unwrap_err()));
@@ -455,18 +451,14 @@ fn propagating_the_first_failure_preserves_replay_when_a_concurrent_read_also_fa
     )
     .unwrap();
     let runs = AtomicUsize::new(0);
-    let plan = &plan;
-    let outcome = run(runtime.using_database_login().run_txn(
+    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &retrying(3),
-        |attempt: TxnAttempt<()>| {
+        async |attempt| {
             runs.fetch_add(1, Ordering::SeqCst);
-            async move {
-                let (first, second) = both(read(&attempt, plan), read(&attempt, plan)).await;
-                let read = first.and(second).map(drop);
-                (attempt, read)
-            }
+            let (first, second) = both(read(attempt, &plan), read(attempt, &plan)).await;
+            first.and(second)
         },
     ));
     let failure = outcome.unwrap_err();
@@ -516,20 +508,19 @@ fn a_failure_the_closure_wraps_replays_as_the_failure_that_doomed_its_attempt() 
     )
     .unwrap();
     let editions = Mutex::new(Vec::new());
-    let plan = &plan;
-    let outcome = run(runtime.using_database_login().run_txn(
+    let outcome = run(runtime.using_database_login().run_txn::<Bare, _, _>(
         AccessMode::ReadOnly,
         ReadPolicy::WriterOnly,
         &retrying(3),
-        |attempt: TxnAttempt<()>| async {
-            let read = read(&attempt, plan).await.map_err(Wrapped);
+        async |attempt| {
+            let read = read(attempt, &plan).await.map_err(Wrapped);
             if let Err(Wrapped(failure)) = &read {
                 editions
                     .lock()
                     .unwrap()
                     .push(edition(failure).map(str::to_owned));
             }
-            (attempt, read)
+            read
         },
     ));
     let Wrapped(last) = outcome.unwrap_err();
@@ -552,13 +543,13 @@ fn dropping_a_transaction_while_it_waits_abandons_nothing_and_runs_nothing_again
     let runs = AtomicUsize::new(0);
     {
         let scope = runtime.using_database_login();
-        let mut transaction = pin!(scope.run_txn(
+        let mut transaction = pin!(scope.run_txn::<Bare, _, _>(
             AccessMode::ReadWrite,
             ReadPolicy::WriterOnly,
             &options,
-            |attempt| {
+            async |_| {
                 runs.fetch_add(1, Ordering::SeqCst);
-                async move { (attempt, Ok::<_, Error>(())) }
+                Ok::<_, Error>(())
             }
         ));
         let mut context = Context::from_waker(Waker::noop());

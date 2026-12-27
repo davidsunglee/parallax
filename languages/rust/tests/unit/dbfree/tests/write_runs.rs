@@ -14,7 +14,8 @@ use parallax_core::{
     TransactionEnd, TxnAttempt, TxnOptions, Value, Version, WireInputs, WriteEvidence, WriteIntent,
 };
 use scripted_port::{
-    ACCOUNT, Answer, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model, run,
+    ACCOUNT, Answer, Bare, PortCall, ScriptedPort, ScriptedRows, WALLET, database_failure, model,
+    run,
 };
 
 /// A write of a transaction, in the order it is buffered.
@@ -52,21 +53,21 @@ fn flushing(port: &ScriptedPort, writes: &[Write]) -> Result<(), Error> {
     let options = TxnOptions::default()
         .with_retry_policy(RetryPolicy::new(0))
         .with_concurrency_preference(Concurrency::Optimistic);
-    run(runtime.using_database_login().run_txn(
+    run(runtime.using_database_login().run_txn::<Bare, _, _>(
         AccessMode::ReadWrite,
         ReadPolicy::WriterOnly,
         &options,
-        |attempt: TxnAttempt<()>| async move {
+        async |attempt| {
             let reads = |write: &Write| matches!(write, Write::DeleteWallet(_));
             let wallets = if writes.iter().any(reads) {
-                Some(read_wallets(&attempt).await)
+                Some(read_wallets(attempt).await)
             } else {
                 None
             };
             for write in writes {
-                buffer(&attempt, *write, wallets).await.unwrap();
+                buffer(attempt, *write, wallets).await.unwrap();
             }
-            (attempt, Ok(()))
+            Ok(())
         },
     ))
 }

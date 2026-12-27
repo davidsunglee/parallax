@@ -13,15 +13,30 @@ use std::time::Duration;
 
 use parallax_core::{
     AcquisitionFuture, AttributeDeclaration, CellError, CleanupCode, CleanupOccasion,
-    ConnectionSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError, DatabasePort,
-    DeclaredRoutes, Dialect, DomainModel, EndedTransaction, EndingFuture, EntityDeclaration,
-    EntityIdentity, IndexDeclaration, IsolationLevel, KeySequence, NativeCell, NativeFailure,
-    NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport, PendingRelease,
-    PoolMetricsSource, PortConnection, PortError, PortFuture, PrimaryKeyGeneration, ReadPolicy,
-    ReleaseOutcome, ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet, ResultSetRow,
-    Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound, TransactionEnd,
-    TxnOpening, Value, acquire_routed, form_model,
+    ConnectionSource, ContextSource, DatabaseAdapter, DatabaseAuthorization, DatabaseError,
+    DatabasePort, DeclaredRoutes, Dialect, DomainModel, EndedTransaction, EndingFuture,
+    EntityDeclaration, EntityIdentity, IndexDeclaration, IsolationLevel, KeySequence, NativeCell,
+    NativeFailure, NeutralType, OrderedWriteFuture, OrderedWriteResult, OrderedWriteTransport,
+    PendingRelease, PoolMetricsSource, PortConnection, PortError, PortFuture, PrimaryKeyGeneration,
+    ReadPolicy, ReleaseOutcome, ReleaseSettlement, ResourceReport, ResourceReportSink, ResultSet,
+    ResultSetRow, Route, RouteCapabilities, RouteFailure, Statement, TaskId, TemporalBound,
+    TransactionEnd, TxnAttempt, TxnOpening, Value, acquire_routed, form_model,
 };
+
+/// Lends a transaction's closure its attempt and nothing beside it.
+pub struct Bare;
+
+impl ContextSource<()> for Bare {
+    type Context = TxnAttempt<()>;
+
+    fn context_for(attempt: TxnAttempt<()>) -> TxnAttempt<()> {
+        attempt
+    }
+
+    fn attempt_of(context: TxnAttempt<()>) -> TxnAttempt<()> {
+        context
+    }
+}
 
 /// Polls `future` until it completes, waking itself, as nothing it awaits
 /// here waits on anything outside it.

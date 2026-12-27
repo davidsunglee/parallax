@@ -17,7 +17,7 @@ async fn transact(runtime: &Arc<Runtime<()>>, other: &ScopedRuntime<()>) -> Resu
             AccessMode::ReadWrite,
             policy,
             &options,
-            async |attempt| (attempt, Ok(())),
+            async |_| Ok(()),
         )
         .await
 }

@@ -56,8 +56,8 @@ pub use database_binding::{
 };
 pub use error::{Error, ErrorKind, PublicationConflict, TemporalConflict, WriteEffect};
 pub use execution::{
-    AdoptedSelection, Clock, ModelSelection, Runtime, ScopedRuntime, ServingModel, StandaloneRead,
-    StreamRead, TransactionError, TxnAttempt, TxnOptions,
+    AdoptedSelection, Clock, ContextSource, ModelSelection, Runtime, ScopedRuntime, ServingModel,
+    StandaloneRead, StreamRead, TransactionError, TxnAttempt, TxnOptions,
 };
 pub use execution_authority::{ExecutionActor, ExecutionAuthority};
 pub use execution_lifecycle::{

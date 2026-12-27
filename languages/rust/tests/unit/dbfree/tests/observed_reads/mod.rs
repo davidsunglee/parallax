@@ -15,7 +15,7 @@ use parallax_core::{
     WriteIntent, form_model,
 };
 
-use crate::scripted_port::{Answer, ScriptedPort, ScriptedRows, run};
+use crate::scripted_port::{Answer, Bare, ScriptedPort, ScriptedRows, run};
 
 pub const ORDER: EntityIdentity = EntityIdentity::new(Some("sales"), "Order");
 const ITEM: EntityIdentity = EntityIdentity::new(Some("sales"), "Item");
@@ -86,6 +86,15 @@ pub fn runtime(
     port: &ScriptedPort,
     providers: Vec<Box<dyn LifecycleProvider>>,
 ) -> Arc<Runtime<()>> {
+    serving("scripted", port, providers)
+}
+
+/// As [`runtime`], serving a selection of this `edition`.
+pub fn serving(
+    edition: &'static str,
+    port: &ScriptedPort,
+    providers: Vec<Box<dyn LifecycleProvider>>,
+) -> Arc<Runtime<()>> {
     let binding = Binding::new(
         &Dialect::POSTGRES,
         "schema",
@@ -94,7 +103,7 @@ pub fn runtime(
         [],
         [],
     );
-    let selection = ModelSelection::prepare(model(), &binding, "scripted", ()).unwrap();
+    let selection = ModelSelection::prepare(model(), &binding, edition, ()).unwrap();
     let opening = Runtime::open(
         port,
         Arc::new(ServingModel::new(selection)),
@@ -174,18 +183,10 @@ pub async fn transact<E: TransactionError>(
     options: &TxnOptions,
     body: impl AsyncFn(&TxnAttempt<()>) -> Result<(), E>,
 ) -> Result<(), E> {
-    let body = &body;
     let scope = runtime.using_database_login();
-    let transaction = scope.run_txn(
-        access,
-        ReadPolicy::WriterOnly,
-        options,
-        |attempt: TxnAttempt<()>| async move {
-            let returned = body(&attempt).await;
-            (attempt, returned)
-        },
-    );
-    transaction.await
+    scope
+        .run_txn::<Bare, _, _>(access, ReadPolicy::WriterOnly, options, body)
+        .await
 }
 
 /// Assigns `field` of account `id`, stated at version 1, in `attempt`.

@@ -48,7 +48,6 @@ use crate::write_payload::{field_bound, field_document, field_value, shared_docu
 /// it hands out reports the selection's edition. Dropping it before it ends
 /// rolls the transaction back in the background.
 pub struct TxnAttempt<X> {
-    id: AttemptId,
     runtime: Arc<Runtime<X>>,
     adopted: Arc<AdoptedSelection<X>>,
     connection: Option<LeasedConnection>,
@@ -60,11 +59,11 @@ pub struct TxnAttempt<X> {
     activity: AttemptActivity,
 }
 
-/// What an attempt's access mode gives it: a writable attempt's unit of work,
-/// which a read-only attempt has none of.
+/// What an attempt's access mode gives it: a writable attempt's identity
+/// and unit of work, which a read-only attempt has none of.
 enum Access {
     ReadOnly,
-    ReadWrite(Box<Mutex<UnitOfWork>>),
+    ReadWrite(AttemptId, Box<Mutex<UnitOfWork>>),
 }
 
 /// What an operation of an attempt that is dropped unfinished dooms it with.
@@ -73,15 +72,6 @@ pub(super) fn abandoned() -> Error {
         ErrorKind::Usage,
         "attempt-rollback-only",
         "an operation of this transaction was abandoned, so it can only roll back",
-    )
-}
-
-/// What a run whose closure handed back an attempt it was not lent fails with.
-pub(super) fn exchanged() -> Error {
-    Error::new(
-        ErrorKind::Usage,
-        "attempt-rollback-only",
-        "a transaction was handed back an attempt that is not its own, so it can only roll back",
     )
 }
 
@@ -111,17 +101,16 @@ impl<X> TxnAttempt<X> {
             .await
             .map_err(|failure| adopted.stamped(failure))?;
         activity.entered(AttemptPhase::Callback);
-        let id = AttemptId::next();
         let access = match access {
             AccessMode::ReadOnly => Access::ReadOnly,
             AccessMode::ReadWrite => {
+                let attempt = AttemptId::next();
                 let write_order = Arc::clone(adopted.selection().write_order());
-                let unit = UnitOfWork::new(id, write_order);
-                Access::ReadWrite(Box::new(Mutex::new(unit)))
+                let unit = UnitOfWork::new(attempt, write_order);
+                Access::ReadWrite(attempt, Box::new(Mutex::new(unit)))
             }
         };
         Ok(Self {
-            id,
             runtime,
             adopted,
             connection: Some(connection),
@@ -131,10 +120,6 @@ impl<X> TxnAttempt<X> {
             doomed: Mutex::new(None),
             activity,
         })
-    }
-
-    pub(super) fn id(&self) -> AttemptId {
-        self.id
     }
 
     /// The runtime the attempt runs on.
@@ -190,7 +175,7 @@ impl<X> TxnAttempt<X> {
     fn preference(&self) -> Option<Concurrency> {
         self.options.preference_in(match self.access {
             Access::ReadOnly => AccessMode::ReadOnly,
-            Access::ReadWrite(_) => AccessMode::ReadWrite,
+            Access::ReadWrite(..) => AccessMode::ReadWrite,
         })
     }
 
@@ -235,7 +220,7 @@ impl<X> TxnAttempt<X> {
     fn unit_of_work(&self) -> Option<MutexGuard<'_, UnitOfWork>> {
         match &self.access {
             Access::ReadOnly => None,
-            Access::ReadWrite(unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
+            Access::ReadWrite(_, unit) => Some(unit.lock().unwrap_or_else(PoisonError::into_inner)),
         }
     }
 
@@ -324,7 +309,7 @@ impl<X> TxnAttempt<X> {
     fn read_origin(&self) -> Origin {
         match &self.access {
             Access::ReadOnly => Origin::ReadOnlyTxn,
-            Access::ReadWrite(_) => Origin::TxnAttempt(ReadEvidence::now(self.id)),
+            Access::ReadWrite(attempt, _) => Origin::TxnAttempt(ReadEvidence::now(*attempt)),
         }
     }
 
