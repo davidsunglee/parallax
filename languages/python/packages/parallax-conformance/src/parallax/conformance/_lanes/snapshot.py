@@ -616,7 +616,8 @@ def _grade_mutate_step(
     view pinned at a finite Transaction-Time instant raises the neutral
     `transaction-time-pin-read-only` error and derives nothing, while a Latest or
     finite-Valid-Time pin is accepted and the step's `set` reaches a copy
-    (:func:`_edited_copy`). The error channel carries the raised error's
+    (:func:`_edited_copy`). The API Conformance Suite is what hands the edit of a
+    pinned view to a write verb (`m-case-format`). The error channel carries the raised error's
     `errorClass` when the step's own declared `expectError` matched it, else
     ``None`` for an accepted mutation; a mismatch in either direction — an
     undeclared refusal, or a declared expectation the verb never raised — is a
@@ -665,16 +666,16 @@ def _edited_copy(
 ) -> _ScenarioStepResult:
     """The Edited Copy an ACCEPTED `mutate` derives from the view step ``on`` holds.
 
-    `m-case-format` defines `mutate` as assigning the attributes in `set` in
-    memory, and `m-snapshot-read` *Closed world* fixes what deriving leaves
-    alone: the result is a NEW value carrying the source's own relationship
-    views, and the source itself is untouched — an edit answers with a copy
-    rather than rewriting the node it derives from, which is why a scenario can
-    hold both and ask each what it answers. It carries the source's pin too, so a
-    later `mutate` naming the copy resolves exactly as one naming the read does;
-    what it does NOT carry is a read of its own, which is why an `access` stating
-    contents still names the find (:func:`_access_step_graph`). No DML follows
-    either way: no unit of work holds the view (`m-snapshot-read`).
+    This lane assigns the attributes in `set` in memory, and `m-snapshot-read`
+    *Closed world* fixes what deriving leaves alone: the result is a NEW value
+    carrying the source's own relationship views, and the source itself is
+    untouched — an edit answers with a copy rather than rewriting the node it
+    derives from, which is why a scenario can hold both and ask each what it
+    answers. It carries the source's pin too, so a later `mutate` naming the copy
+    resolves exactly as one naming the read does; what it does NOT carry is a
+    read of its own, which is why an `access` stating contents still names the
+    find (:func:`_access_step_graph`). No DML follows either way: no unit of work
+    holds the view (`m-snapshot-read`).
 
     Every name below resolves against the Entity the retained node IS
     (:func:`_edited_node_identity`), never against the query target that

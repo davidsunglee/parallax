@@ -8,6 +8,7 @@ use parallax_yaml_json::JsonValue;
 
 use crate::api_calls::ApiCalls;
 use crate::case::Case;
+use crate::json::{member, sequence, text};
 use crate::observations::Observations;
 use crate::set_up::SetUpCase;
 use crate::wire::Cell;
@@ -15,6 +16,17 @@ use crate::wire::Cell;
 /// What the scenario `spelled` observes, which it grades as the case states, on
 /// a stand-in handed the answers to its reads by `answer`.
 async fn graded(spelled: &str, answer: impl FnOnce(&SetUpCase<'_>)) -> Observations {
+    let (observed, found) = performed(spelled, answer).await;
+    assert_eq!(found, Vec::<String>::new());
+    observed
+}
+
+/// What the scenario `spelled` observes on such a stand-in, and what grading it
+/// finds.
+async fn performed(
+    spelled: &str,
+    answer: impl FnOnce(&SetUpCase<'_>),
+) -> (Observations, Vec<String>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../..")
         .canonicalize()
@@ -24,8 +36,11 @@ async fn graded(spelled: &str, answer: impl FnOnce(&SetUpCase<'_>)) -> Observati
     let set_up = case.set_up_offline().await.unwrap();
     answer(&set_up);
     let observed = set_up.perform(&ApiCalls::wire()).await.unwrap();
-    assert_eq!(case.grade(&observed), Ok(()));
-    observed
+    let found = match case.grade(&observed) {
+        Ok(()) => Vec::new(),
+        Err(found) => found.iter().map(str::to_owned).collect(),
+    };
+    (observed, found)
 }
 
 /// Answers the next read with the fixture rows of `entity` whose `key` is one
@@ -288,4 +303,136 @@ async fn an_amendment_reaches_the_one_object_of_an_access_from_any_root() {
         stored(set_up, "CartLine", "id", &[21]);
     })
     .await;
+}
+
+/// Position 1 read under the pin that [`position_pinned_at`] fills in, then
+/// edited, and the edit edited again.
+const A_PINNED_POSITION: &str = r#"
+model: models/position.yaml
+tags: [m-temporal-write, m-edit, m-temporal-read, m-case-format, scenario]
+lane: api-conformance
+shape: scenario
+when:
+  scenario:
+    - objectQuery:
+        target: parallax.compatibility.Position
+        predicate: {eq: {path: parallax.compatibility.Position.id, value: 1}}
+        temporal: {valid-time: {asOf: "VALID"}, transaction-time: {asOf: "KNOWN"}}
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.pos_id, t0.acct_num, t0.val, t0.from_z, t0.thru_z, t0.in_z, t0.out_z from px.position t0 where t0.pos_id = ? and VALID_TERM and KNOWN_TERM
+          binds: [1, VALID_BINDS, KNOWN_BINDS]
+      expectRows:
+        - {pos_id: 1, acct_num: A, val: "100.00", from_z: "2024-01-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-01-01T00:00:00.000000Z", out_z: infinity}
+    - action: mutate
+      "on": 0
+      set: {value: "250.00"}
+      databaseCalls: 0
+      expectRows:
+        - {pos_id: 1, acct_num: A, val: "250.00", from_z: "2024-01-01T00:00:00.000000Z", thru_z: infinity, in_z: "2024-01-01T00:00:00.000000Z", out_z: infinity}
+    - {action: mutate, "on": 1, set: {acctNum: B}, databaseCalls: 0}
+then:
+  databaseCalls: 1
+"#;
+
+fn position_pinned_at(valid: &str, known: &str) -> String {
+    let axis = |case: String, name: &str, at: &str, [start, end]: [&str; 2]| {
+        let (term, binds) = match at {
+            "latest" => (format!("{end} = ?"), "infinity".to_owned()),
+            _ => (
+                format!("{start} <= ? and {end} > ?"),
+                format!("\"{at}\", \"{at}\""),
+            ),
+        };
+        case.replace(&format!("{name}_TERM"), &term)
+            .replace(&format!("{name}_BINDS"), &binds)
+            .replace(name, at)
+    };
+    let valid = axis(
+        A_PINNED_POSITION.to_owned(),
+        "VALID",
+        valid,
+        ["t0.from_z", "t0.thru_z"],
+    );
+    axis(valid, "KNOWN", known, ["t0.in_z", "t0.out_z"])
+}
+
+/// The refusals `observed` reports, each by its step's pointer.
+fn refusals(observed: &Observations) -> Vec<(String, String)> {
+    let errors = sequence(observed.observed().get("errors"));
+    let name = |error, name| text(member(error, name)).to_owned();
+    let errors = errors.iter();
+    errors
+        .map(|error| (name(error, "at"), name(error, "errorClass")))
+        .collect()
+}
+
+const MARCH: &str = "2024-03-01T00:00:00.000000Z";
+
+#[tokio::test]
+async fn an_accepted_edit_of_a_pinned_view_answers_its_copy_and_writes_nothing() {
+    graded(&position_pinned_at(MARCH, "latest"), |_| {}).await;
+}
+
+#[tokio::test]
+async fn a_pin_is_judged_at_each_edit_whatever_its_step_states() {
+    for (valid, known, code) in [
+        ("latest", MARCH, "transaction-time-pin-read-only"),
+        ("latest", "latest", "write-instruction-invalid"),
+    ] {
+        let (observed, found) = performed(&position_pinned_at(valid, known), |_| {}).await;
+        let each = ["/scenario/1", "/scenario/2"];
+        let judged = each.map(|at| (at.to_owned(), code.to_owned()));
+        assert_eq!(refusals(&observed), judged);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("errors: observed"), "{found:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_group_the_case_labels_is_abandoned_once_it_judges_a_pin() {
+    let labelled = position_pinned_at(MARCH, "latest")
+        .replace("    - objectQuery:", "    - uow: a\n      objectQuery:");
+    let abandoned = format!("{labelled}  units: {{a: {{outcome: rolledBack}}}}\n");
+    graded(&abandoned, |_| {}).await;
+
+    let (_, found) = performed(&labelled, |_| {}).await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("units: "), "{found:?}");
+}
+
+/// An edit handed to its write verb would be pending when order 1 is read again,
+/// and that read would flush it.
+#[tokio::test]
+async fn an_edit_of_an_unpinned_view_reaches_no_write_verb() {
+    let read_and_edited = |read: usize| {
+        format!(
+            r#"
+    - objectQuery:
+        target: parallax.compatibility.Order
+        predicate: {{eq: {{path: parallax.compatibility.Order.id, value: 1}}}}
+      databaseCalls: 1
+      statements:
+        - sql:
+            postgres: select t0.id, t0.name, t0.sku, t0.qty, t0.price, t0.active, t0.ordered_on from px.orders t0 where t0.id = ?
+          binds: [1]
+      expectRows:
+        - {{id: 1, name: Ada, sku: A-100, qty: 5, price: "10.50", active: true, ordered_on: 2024-01-05}}
+    - {{action: mutate, "on": {read}, set: {{name: Grace}}, databaseCalls: 0}}"#
+        )
+    };
+    let twice = [0, 2].map(read_and_edited).concat();
+    let spelled = format!(
+        r"
+model: models/orders.yaml
+tags: [m-snapshot-read, m-case-format, m-edit, scenario]
+shape: scenario
+when:
+  scenario:{twice}
+then:
+  databaseCalls: 2
+"
+    );
+    graded(&spelled, |_| {}).await;
 }

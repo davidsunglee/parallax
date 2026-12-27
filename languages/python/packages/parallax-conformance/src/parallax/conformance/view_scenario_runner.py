@@ -100,10 +100,12 @@ def runs(case: case_format.Case) -> bool:
 
 def forms(case: case_format.Case) -> tuple[Form, ...]:
     """The forms with a public call for every step of ``case``: Typed always, and Wire
-    unless a ``mutate`` names an unpinned view. That step only derives an edited copy,
-    which no Wire call answers."""
-    mutated = {index for index, step in enumerate(_steps(case)) if step.get("action") == "mutate"}
-    return FORMS if mutated <= _judged_steps(case) else ("typed",)
+    where each ``mutate`` names a pinned read. An edit of an unpinned view only derives
+    a copy, which no Wire call answers, so none edits a copy further either."""
+    steps = _steps(case)
+    edited = {cast("int", step["on"]) for step in steps if step.get("action") == "mutate"}
+    reads = {index for index in _judged_steps(case) if "objectQuery" in steps[index]}
+    return FORMS if edited <= reads else ("typed",)
 
 
 def _steps(case: case_format.Case) -> list[_Step]:
@@ -112,7 +114,8 @@ def _steps(case: case_format.Case) -> list[_Step]:
 
 
 def _judged_steps(case: case_format.Case) -> set[int]:
-    """Each ``mutate`` of a view read under a ``temporal`` pin, with the read it names.
+    """Each ``mutate`` of a view read under a ``temporal`` pin, with the read its ``on``
+    leads back to.
 
     The write verb is what judges a pin, and a view licenses a write only in the
     attempt that read it, so these steps share one."""
@@ -121,9 +124,15 @@ def _judged_steps(case: case_format.Case) -> set[int]:
         judged
         for index, step in enumerate(steps)
         if step.get("action") == "mutate"
-        and "temporal" in steps[cast("int", step["on"])].get("objectQuery", {})
-        for judged in (index, cast("int", step["on"]))
+        and "temporal" in steps[read := _source_step(steps, index)].get("objectQuery", {})
+        for judged in (index, read)
     }
+
+
+def _source_step(steps: list[_Step], index: int) -> int:
+    """The step that ``on`` leads back to from step ``index``, itself where it names none."""
+    on = cast("int", steps[index].get("on", index))
+    return _source_step(steps, on) if on < index else index
 
 
 class _Abandoned(Exception):

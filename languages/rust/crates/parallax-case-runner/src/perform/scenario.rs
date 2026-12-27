@@ -4,12 +4,12 @@
 //! form its calls state, for the later steps that name it: a `mutate` edits
 //! them, and an `access` navigates them, and neither reaches the database.
 //!
-//! A `mutate` declaring a refusal is where a write of its edit is refused, so
-//! its amendment is awaited in one attempt with the read of the object it
-//! edits, a unit the case does not label.
+//! A `mutate` of a pinned view is where the pin is judged (`m-case-format`
+//! *Lifecycle action steps*), so its edit is amended in the attempt that read
+//! the view, whether the step declares a refusal or not.
 //!
-//! A group runs to commit unless the case states it a plain rollback, which
-//! abandons it once its last step has run. A group a flush failure ends
+//! A group runs to commit unless the case states it a plain rollback or it
+//! judges a pin, which abandons it once its last step has run. A group a flush failure ends
 //! reports that failure as the error itself carries it, where the flush
 //! ran. A submission declaring the refusal its verb raises is caught at the
 //! call and reported under `errors`, and its unit carries on.
@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::read::{Delivery, Reader, Root, tree};
 use super::write_sequence::{Evidence, Write, submit_all, submit_each, units};
-use super::{Failure, StatedCalls, concrete_in, concrete_of, provenance, queried, reaches_many};
+use super::{Failure, StatedCalls, concrete_of, provenance, queried, reaches_many};
 use crate::api_calls::objects::{EditedObject, Object, Related, Writers};
 use crate::api_calls::{ApiCalls, ReadCall, Row};
 use crate::corpus::{self, Unassembled};
@@ -48,30 +48,9 @@ enum Command {
         delivery: Delivery,
     },
     Write(Vec<Write>),
-    /// The edit that `derivations` derive, one after another, from what the
-    /// step `read` found for `query`, whose amendment the step awaits.
-    Amend {
-        read: usize,
-        query: JsonValue,
-        derivations: Vec<Derivation>,
-    },
-}
-
-/// What a step does to what the step its `on` names holds.
-enum Derivation {
-    /// Follows a path of relationships.
-    Access(String),
-    /// Assigns the members of a row.
-    Mutate(Row),
-}
-
-impl Derivation {
-    fn of(step: &JsonValue) -> Result<Self, Unassembled> {
-        match text(member(step, "action")) {
-            "access" => Ok(Self::Access(text(member(step, "path")).to_owned())),
-            _ => assigned(step).map(Self::Mutate),
-        }
-    }
+    /// Amends an object the attempt read by the edit of it. A replay is refused
+    /// the object, which an earlier attempt read, and no step answers that.
+    Amend(Rc<dyn EditedObject>),
 }
 
 /// What a step answered: the roots a find, page or stream delivered, and
@@ -104,8 +83,8 @@ struct Request {
 
 /// How a group's transaction ended other than by committing.
 enum Unfinished {
-    /// The case states the group a plain rollback, so it abandons its unit
-    /// once its last step has run.
+    /// The case states the group a plain rollback, or the group judges a pin,
+    /// so it abandons its unit once its last step has run.
     Abandoned,
     /// A failure ended the unit: a flush the step `at` ran, or the commit's
     /// where `at` is `None`.
@@ -140,9 +119,9 @@ impl parallax::TransactionError for Unfinished {
 enum Unit {
     /// The one the case labels.
     Labelled(String),
-    /// The attempt holding the read step's object until a write of its edit is
-    /// refused, which the case neither labels nor grades the fate of.
-    Refusing(usize),
+    /// The attempt of every pinned view a `mutate` edits and of those edits,
+    /// which the case neither labels nor grades the fate of.
+    Judging,
 }
 
 /// A group's held transaction, and the fate its task reports once it ends.
@@ -175,7 +154,7 @@ enum Held<'w> {
     /// What a read published or an access reached.
     Objects(Reached<'w>),
     /// An edit, and the one object it was made of.
-    Edited(Box<dyn EditedObject>, Reached<'w>),
+    Edited(Rc<dyn EditedObject>, Reached<'w>),
     Nothing,
 }
 
@@ -280,8 +259,8 @@ pub(crate) async fn run(set_up: &SetUpCase<'_>, calls: &ApiCalls) -> Result<Obse
 }
 
 /// The unit each of `steps` belongs to: the one its `uow` labels, and for a
-/// `mutate` declaring a refusal the one its read runs in, which holds the two
-/// together where the case labels none.
+/// `mutate` of a pinned view the one its read runs in, which is
+/// [`Unit::Judging`] where the case labels none.
 fn steps_units(steps: &[JsonValue]) -> Vec<Option<Unit>> {
     let labelled = steps.iter().map(|step| match text(member(step, "uow")) {
         "" => None,
@@ -289,16 +268,26 @@ fn steps_units(steps: &[JsonValue]) -> Vec<Option<Unit>> {
     });
     let mut units: Vec<_> = labelled.collect();
     for (at, step) in steps.iter().enumerate() {
-        if text(member(step, "action")) != "mutate" || member(step, "expectError").is_none() {
+        if !mutates(step) {
             continue;
         }
-        if let Some((read, _)) = derived(steps, at) {
-            let unit = units[read].clone().unwrap_or(Unit::Refusing(read));
-            units[read] = Some(unit.clone());
+        if let Some((read, _)) = derived(steps, at).filter(|(read, _)| pinned(&steps[*read])) {
+            let unit = units[read].get_or_insert(Unit::Judging).clone();
             units[at] = Some(unit);
         }
     }
     units
+}
+
+fn mutates(step: &JsonValue) -> bool {
+    text(member(step, "action")) == "mutate"
+}
+
+/// Whether what the read step `read` publishes is pinned: its Object Query
+/// states `temporal`, as any of a temporal entity does, at the latest milestone
+/// too.
+fn pinned(read: &JsonValue) -> bool {
+    member(read, "objectQuery").is_some_and(|query| member(query, "temporal").is_some())
 }
 
 /// The Transaction Instant each step's unit runs at: for a group, its first
@@ -387,11 +376,11 @@ impl<'w> Walk<'w> {
             .iter()
             .all(|later| later.as_ref() != Some(unit));
         let (set_up, writers) = (self.set_up, self.calls.writers());
+        let mut members = self.units.iter().zip(self.steps);
+        let judges = members.any(|(of, step)| of.as_ref() == Some(unit) && mutates(step));
         let group = self.groups.entry(unit.clone()).or_insert_with(|| {
-            let abandons = match unit {
-                Unit::Labelled(label) => abandons(set_up, label),
-                Unit::Refusing(_) => false,
-            };
+            let abandons =
+                judges || matches!(unit, Unit::Labelled(label) if stated_abandoned(set_up, label));
             let (scoped, model) = (set_up.scoped.clone(), set_up.model.clone());
             held(scoped, model, Rc::clone(writers), abandons)
         });
@@ -463,24 +452,9 @@ impl<'w> Walk<'w> {
     /// A `mutate`: an edit of the object the step its `on` names holds, or of
     /// the edit it holds, which reaches no database. The stand-in answers a
     /// read it is told no rows of with none, so there an edit may have nothing
-    /// to derive from. One declaring a refusal asks its unit to await the
-    /// edit's amendment besides.
+    /// to derive from. The edit of a pinned view is amended in its unit besides.
     async fn mutate(&mut self, at: usize) -> Result<Held<'w>, Failure> {
         let step = &self.steps[at];
-        if member(step, "expectError").is_some() {
-            let (read, derivations) = derived(self.steps, at)
-                .ok_or_else(|| format!("step {at} edits no object a step read"))?;
-            let derivations = derivations
-                .into_iter()
-                .map(|step| Derivation::of(&self.steps[step]));
-            let command = Command::Amend {
-                read,
-                query: self.query(read)?.clone(),
-                derivations: derivations.collect::<Result<_, _>>()?,
-            };
-            self.asked(at, command).await?;
-            return Ok(Held::Nothing);
-        }
         let mark = self.set_up.ledger.mark();
         let source = self.source(at)?;
         if self.set_up.offline()
@@ -499,7 +473,12 @@ impl<'w> Walk<'w> {
             let rows = self.set_up.rows(&target, query, &[Ok(derived)], true)?;
             self.observed.rows.push(entry(at, "rows", rows));
         }
-        self.called(at, &self.set_up.ledger.since(mark));
+        if self.units[at].is_some() {
+            let command = Command::Amend(Rc::clone(&edited));
+            self.asked(at, command).await?;
+        } else {
+            self.called(at, &self.set_up.ledger.since(mark));
+        }
         Ok(Held::Edited(edited, of))
     }
 
@@ -786,7 +765,7 @@ fn edit<'w>(
     writers: &Writers,
     source: &Held<'w>,
     assigned: &Row,
-) -> Result<(Box<dyn EditedObject>, Reached<'w>, Root), Failure> {
+) -> Result<(Rc<dyn EditedObject>, Reached<'w>, Root), Failure> {
     let (before, edited, derived, of) = match source {
         Held::Edited(source, of) => {
             let before = source.to_wire()?;
@@ -825,7 +804,7 @@ fn edit<'w>(
         branches: branches.collect(),
         ..*of
     };
-    Ok((edited, of, derived))
+    Ok((edited.into(), of, derived))
 }
 
 /// Refuses, before any group runs, a case grading a group an optimistic
@@ -872,7 +851,7 @@ fn column(field: FieldMetadata<'_>) -> &str {
 }
 
 /// The fate each labelled group's task reports once its unit ends, by label.
-/// Any other group commits.
+/// The one that judges pins is abandoned.
 async fn fates(groups: BTreeMap<Unit, Group>) -> Result<Vec<(String, JsonValue)>, Failure> {
     let mut fates = Vec::new();
     for (unit, group) in groups {
@@ -884,10 +863,10 @@ async fn fates(groups: BTreeMap<Unit, Group>) -> Result<Vec<(String, JsonValue)>
             .map_err(|error| format!("{unit:?}: {error}"))?;
         match unit {
             Unit::Labelled(label) => fates.push((label, fate)),
-            Unit::Refusing(_) if text(member(&fate, "outcome")) == "committed" => {}
-            Unit::Refusing(read) => {
+            Unit::Judging if fate == object([("outcome", string("rolledBack"))]) => {}
+            Unit::Judging => {
                 return Err(Failure::Case(format!(
-                    "the attempt of step {read} ended as {fate:?}"
+                    "the attempt that judges the case's pins ended as {fate:?}"
                 )));
             }
         }
@@ -897,7 +876,7 @@ async fn fates(groups: BTreeMap<Unit, Group>) -> Result<Vec<(String, JsonValue)>
 
 /// Whether the case states the group `label` a plain rollback: rolled back
 /// with no flush failure, so it is abandoned once its last step has run.
-fn abandons(set_up: &SetUpCase<'_>, label: &str) -> bool {
+fn stated_abandoned(set_up: &SetUpCase<'_>, label: &str) -> bool {
     let unit = match set_up.case.then().get("units") {
         Some(JsonValue::Mapping(units)) => units.get(label),
         _ => None,
@@ -988,9 +967,9 @@ async fn alone(
             return Ok(Answer::published(delivered.answered()?));
         }
         Command::Write(writes) => writes,
-        Command::Amend { read, .. } => {
+        Command::Amend(_) => {
             return Err(Failure::Case(format!(
-                "step {step} amends what step {read} read in no attempt of its own"
+                "step {step} amends an object no attempt holds"
             )));
         }
     };
@@ -1032,14 +1011,14 @@ const ROLLED_BACK: &str = "the step rolls its attempt back";
 /// The task holding a group's transaction, local to the run's thread since
 /// the objects a step publishes stay on it: it runs each step it is sent
 /// against what the attempt's finds and inserts have answered, and ends the
-/// transaction after the last, abandoning it when the case states the group a
-/// plain rollback. A replay the retry policy runs performs every step the
-/// group has run again, at the group's same instant and against objects of its
-/// own, and answers none of them twice (`m-case-format` *Unit fates*). The
-/// last step answers once the transaction has ended, and a find whose Flush
-/// failed once a replay runs it through or the transaction ends, each with
-/// what its latest attempt published: the commit's Flush is the last step's
-/// own, and no later step runs while the group retries.
+/// transaction after the last, abandoning it where `abandons`. A replay the
+/// retry policy runs performs every step the group has run again, at the
+/// group's same instant and against objects of its own, and answers none of
+/// them twice (`m-case-format` *Unit fates*). The last step answers once
+/// the transaction has ended, and a find whose Flush failed once a replay
+/// runs it through or the transaction ends, each with what its latest
+/// attempt published: the commit's Flush is the last step's own, and no
+/// later step runs while the group retries.
 fn held(scoped: ScopedDatabase, model: DomainModel, writers: Rc<Writers>, abandons: bool) -> Group {
     let (requests, receiver) = mpsc::unbounded_channel::<Request>();
     let fate = tokio::task::spawn_local(async move {
@@ -1274,59 +1253,17 @@ async fn perform(
                 refused,
             })
         }
-        Command::Amend {
-            read,
-            query,
-            derivations,
-        } => {
-            let read = (*read, query);
-            let refusal = refused_amendment(tx, evidence, entities, read, derivations).await?;
+        Command::Amend(edited) => {
+            let refused = match edited.amend(tx, None)?.await {
+                Ok(()) => Vec::new(),
+                Err(Failure::Parallax(refusal)) => vec![(pointer(step), refusal.code())],
+                Err(failure) => return Err(failure.into()),
+            };
             Ok(Answer {
                 published: None,
-                refused: refusal
-                    .map(|code| (pointer(step), code))
-                    .into_iter()
-                    .collect(),
+                refused,
             })
         }
-    }
-}
-
-/// The code of the refusal `amend` answers for the edit that `derivations`
-/// derive in turn from what the step `read` found for `query`. An edit that
-/// derives no value is a failure, since the refusal a step states is its
-/// write's.
-async fn refused_amendment(
-    tx: &TxnContext,
-    evidence: &Evidence,
-    writers: &Writers,
-    (read, query): (usize, &JsonValue),
-    derivations: &[Derivation],
-) -> Result<Option<&'static str>, Failure> {
-    let objects = evidence.roots(read)?;
-    let concrete = |entity, root: usize| concrete_in(entity, objects[root].as_ref());
-    let roots = Reached::read(evidence.model(), query, objects, concrete)?;
-    let mut held = Held::Objects(roots);
-    for derivation in derivations {
-        held = match derivation {
-            Derivation::Access(path) => {
-                let from = held.reached();
-                let from = from.ok_or_else(|| "an amendment follows no object".to_owned())?;
-                Held::Objects(from.follow(navigations(path))?)
-            }
-            Derivation::Mutate(assigned) => {
-                let (edited, of, _) = edit(writers, &held, assigned)?;
-                Held::Edited(edited, of)
-            }
-        };
-    }
-    let Held::Edited(edited, _) = held else {
-        return Err(Failure::Case("an amendment edits nothing".to_owned()));
-    };
-    match edited.amend(tx, None)?.await {
-        Ok(()) => Ok(None),
-        Err(Failure::Parallax(refusal)) => Ok(Some(refusal.code())),
-        Err(failure) => Err(failure),
     }
 }
 

@@ -1101,7 +1101,7 @@
                 "required": ["write"]
               },
               {
-                "description": "An ACTION step names a verb over an earlier published value (`on`) or a value handed to a keyed write verb (`value`). `mutate` derives an edited value; `access` navigates an already-materialized snapshot relationship. Both issue no SQL. Per-step observables report the derived `expectRows`, retained relationship `expectGraph`, raised `expectError`, and `sameObjectAs` view preservation. A scenario with actions carries no top-level `then.statements`.",
+                "description": "An ACTION step names a verb over an earlier published value (`on`) or a value handed to a keyed write verb (`value`). `mutate` edits the object; `access` navigates an already-materialized snapshot relationship. Both issue no SQL. Per-step observables report the derived `expectRows`, retained relationship `expectGraph`, raised `expectError`, and `sameObjectAs` view preservation. A scenario with actions carries no top-level `then.statements`.",
                 "required": ["action"]
               }
             ],
@@ -1373,7 +1373,7 @@
                 "minimum": 0
               },
               "action": {
-                "description": "The action verb (m-case-format): `mutate` derives a copy with the assignments in `set`; `access` navigates an already-materialized snapshot relationship, without SQL. `insert` or `amend` hands the named keyed verb a value of the sibling `value` provenance; this arrangement names no prior result and carries no golden SQL.",
+                "description": "The action verb (m-case-format): `mutate` edits an object with the assignments in `set`; `access` navigates an already-materialized snapshot relationship, without SQL. `insert` or `amend` hands the named keyed verb a value of the sibling `value` provenance; this arrangement names no prior result and carries no golden SQL.",
                 "enum": ["mutate", "access", "insert", "amend"]
               },
               "on": {

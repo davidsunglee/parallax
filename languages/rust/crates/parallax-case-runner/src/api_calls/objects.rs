@@ -86,17 +86,17 @@ pub trait EditedObject {
     /// A further edit assigning `assigned`.
     fn edit(&self, assigned: &Row) -> Result<Box<dyn EditedObject>, Unassembled>;
 
-    fn amend(
-        self: Box<Self>,
-        tx: &TxnContext,
+    fn amend<'a>(
+        &self,
+        tx: &'a TxnContext,
         until: Option<Timestamp>,
-    ) -> Result<Pending<'_, ()>, Unassembled>;
+    ) -> Result<Pending<'a, ()>, Unassembled>;
 
-    fn replace(
-        self: Box<Self>,
-        tx: &TxnContext,
+    fn replace<'a>(
+        &self,
+        tx: &'a TxnContext,
         until: Option<Timestamp>,
-    ) -> Result<Pending<'_, ()>, Unassembled>;
+    ) -> Result<Pending<'a, ()>, Unassembled>;
 }
 
 /// The Temporal Selection of the latest milestone.
@@ -620,12 +620,12 @@ impl<R: Representation> HeldEdit<R> {
         }
     }
 
-    fn into_edit(self) -> (Edit<R>, Rc<Writers>) {
-        let edit = match self.edited {
-            EditedSource::Read(edited) => edited.into(),
-            EditedSource::Inserted(edited) => edited.into(),
-        };
-        (edit, self.writers)
+    /// The edit as a write takes it.
+    fn written(&self) -> Edit<R> {
+        match &self.edited {
+            EditedSource::Read(edited) => edited.clone().into(),
+            EditedSource::Inserted(edited) => edited.clone().into(),
+        }
     }
 }
 
@@ -673,21 +673,21 @@ impl<R: Representation> EditedObject for HeldEdit<R> {
         }))
     }
 
-    fn amend(
-        self: Box<Self>,
-        tx: &TxnContext,
+    fn amend<'a>(
+        &self,
+        tx: &'a TxnContext,
         until: Option<Timestamp>,
-    ) -> Result<Pending<'_, ()>, Unassembled> {
-        let (edit, writers) = self.into_edit();
-        writers.writer::<R>()?.amend(tx, edit, until)
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let writer = self.writers.writer::<R>()?;
+        writer.amend(tx, self.written(), until)
     }
 
-    fn replace(
-        self: Box<Self>,
-        tx: &TxnContext,
+    fn replace<'a>(
+        &self,
+        tx: &'a TxnContext,
         until: Option<Timestamp>,
-    ) -> Result<Pending<'_, ()>, Unassembled> {
-        let (edit, writers) = self.into_edit();
-        writers.writer::<R>()?.replace(tx, edit, until)
+    ) -> Result<Pending<'a, ()>, Unassembled> {
+        let writer = self.writers.writer::<R>()?;
+        writer.replace(tx, self.written(), until)
     }
 }

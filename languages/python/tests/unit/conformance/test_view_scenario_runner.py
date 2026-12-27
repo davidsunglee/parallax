@@ -4,18 +4,20 @@ import copy
 import datetime as dt
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
+from parallax.conformance.forms import Form
+from parallax.core.internal.base import INFINITY
 from parallax.snapshot import connect
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document
-from tests._support.db_port import Read, RefusingAdapter, ScriptedAdapter
+from tests._support.db_port import Read, RefusingAdapter, ScriptedAdapter, Transact
 from tests._support.root_ownership import own_root
 
 
@@ -46,6 +48,68 @@ def _with_steps(case_id: str, steps: list[dict[str, Any]]) -> case_format.Case:
     document = copy.deepcopy(case_document(case))
     document["when"]["scenario"] = steps
     return replace(case, document=document)
+
+
+_FIRST_EDIT: dict[str, Any] = {"action": "mutate", "on": 0, "set": {"value": "250.00"}}
+_SECOND_EDIT: dict[str, Any] = {"action": "mutate", "on": 1, "set": {"value": "251.00"}}
+
+
+def _pinned(form: Form, case_id: str, *steps: dict[str, Any], **pins: str) -> list[str | None]:
+    """The refusal each of ``steps`` met over the read of ``case_id``, answered with one
+    row, at the ``pins`` stated."""
+    read = copy.deepcopy(case_document(corpus_case(case_id))["when"]["scenario"][0])
+    for axis, at in pins.items():
+        read["objectQuery"]["temporal"][axis.replace("_", "-")] = {"asOf": at}
+    row = {
+        "pos_id": 1,
+        "acct_num": "A",
+        "val": Decimal("100.00"),
+        "from_z": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+        "thru_z": INFINITY,
+        "in_z": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+        "out_z": INFINITY,
+    }
+    db = own_root(
+        connect(
+            ScriptedAdapter(Transact(Read(rows=[row]))), MODELS["position"], binding=TEST_BINDING
+        )
+    ).using_database_login()
+    walked = runner.perform(_with_steps(case_id, [read, *steps]), db, form, lambda: 0)
+    edits = [observation for observation, _ in walked[1:]]
+    assert all(isinstance(edit, runner.Edited) for edit in edits)
+    return [cast("runner.Edited", edit).refused for edit in edits]
+
+
+def test_an_edit_of_a_pinned_copy_is_judged_too_and_no_wire_call_makes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case_id = "m-temporal-write-032"
+    view, _ = runner.TYPED_CALLS[case_id]
+    calls = (view, {"value": Decimal("250.00")}, {"value": Decimal("251.00")})
+    monkeypatch.setattr(runner, "TYPED_CALLS", {case_id: calls})
+    steps = [_FIRST_EDIT, _SECOND_EDIT]
+
+    assert _pinned("typed", case_id, *steps) == ["transaction-time-pin-read-only"] * 2
+    read = case_document(corpus_case(case_id))["when"]["scenario"][0]
+    assert runner.forms(_with_steps(case_id, [read, *steps])) == ("typed",)
+
+
+@pytest.mark.parametrize(
+    ("pins", "refused"),
+    [
+        ({}, None),
+        ({"valid_time": "latest"}, "write-instruction-invalid"),
+        (
+            {"transaction_time": "2024-04-01T00:00:00.000000Z"},
+            "transaction-time-pin-read-only",
+        ),
+    ],
+    ids=["finite-valid-time", "latest-on-every-axis", "finite-on-every-axis"],
+)
+def test_the_verb_judges_every_pin_whatever_the_step_states(
+    pins: dict[str, str], refused: str | None
+) -> None:
+    assert _pinned("wire", "m-temporal-write-031", _FIRST_EDIT, **pins) == [refused]
 
 
 _DELETION: dict[str, Any] = {"mutation": "delete", "entity": "parallax.compatibility.Order"}

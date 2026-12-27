@@ -179,9 +179,10 @@ fn a_further_edit_that_loses_what_the_first_assigned_ends_the_run() {
     );
 }
 
+/// `m-temporal-write-031` edits the writable view of a position and
+/// `m-temporal-write-032` a read-only one.
 #[test]
-fn an_edit_of_a_writable_view_raises_no_refusal_its_step_states() {
-    let case = mirrored("m-temporal-write-032", position::model().unwrap());
+fn an_edit_of_a_view_pinned_otherwise_than_its_case_states_meets_another_verdict() {
     let positions = || {
         EntityCalls::new(
             |ids| Position::filter(|p| p.id.is_in(ids)),
@@ -190,19 +191,30 @@ fn an_edit_of_a_writable_view_raises_no_refusal_its_step_states() {
         )
     };
     let first = || Position::filter(|p| p.id.eq(1));
-    let february: Timestamp = "2024-02-01T00:00:00Z".parse().unwrap();
-    let past = ApiCalls::typed()
-        .read(move || first().valid_time(Latest).tx_time(AsOf(february)))
-        .objects(positions());
-    assert_eq!(found(&case, past), Vec::<String>::new());
     let march: Timestamp = "2024-03-01T00:00:00Z".parse().unwrap();
-    let latest = ApiCalls::typed()
-        .read(move || first().valid_time(AsOf(march)).tx_time(Latest))
-        .objects(positions());
-    let found = found(&case, latest);
-    for observation in ["errors: ", "databaseCalls: ", "stepDatabaseCalls: "] {
-        let named = found.iter().any(|found| found.starts_with(observation));
-        assert!(named, "{observation}{found:?}");
+    let writable = || {
+        ApiCalls::typed()
+            .read(move || first().valid_time(AsOf(march)).tx_time(Latest))
+            .objects(positions())
+    };
+    let february: Timestamp = "2024-02-01T00:00:00Z".parse().unwrap();
+    let read_only = || {
+        ApiCalls::typed()
+            .read(move || first().valid_time(Latest).tx_time(AsOf(february)))
+            .objects(positions())
+    };
+    for (case, own, other) in [
+        ("m-temporal-write-031", writable(), read_only()),
+        ("m-temporal-write-032", read_only(), writable()),
+    ] {
+        let case = mirrored(case, position::model().unwrap());
+        assert_eq!(found(&case, own), Vec::<String>::new());
+        let found = found(&case, other);
+        let named = |observation| found.iter().any(|found| found.starts_with(observation));
+        assert!(named("errors: "), "{found:?}");
+        for calls in ["databaseCalls: ", "stepDatabaseCalls: "] {
+            assert!(!named(calls), "an abandoned edit writes nothing: {found:?}");
+        }
     }
 }
 

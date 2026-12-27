@@ -533,11 +533,9 @@ pub(crate) struct Evidence {
     inserted: Vec<(String, Reached)>,
 }
 
-/// What the find at `step` read: its roots in the order it published them, and
-/// each object its graph reaches.
+/// Each object the graph of the find at `step` reaches.
 struct Reading {
     step: usize,
-    roots: Vec<Rc<dyn Object>>,
     reached: Vec<Reached>,
 }
 
@@ -567,25 +565,8 @@ impl Evidence {
         for root in roots {
             reach(entity, root, &mut reached);
         }
-        self.readings.push(Reading {
-            step,
-            roots: roots.to_vec(),
-            reached,
-        });
+        self.readings.push(Reading { step, reached });
         Ok(())
-    }
-
-    pub(crate) fn model(&self) -> &DomainModel {
-        &self.model
-    }
-
-    /// The roots the find at step `step` published, in its order.
-    pub(crate) fn roots(&self, step: usize) -> Result<&[Rc<dyn Object>], Unassembled> {
-        let mut readings = self.readings.iter();
-        readings
-            .find(|reading| reading.step == step)
-            .map(|reading| &reading.roots[..])
-            .ok_or_else(|| format!("step {step} read nothing"))
     }
 
     /// Whether the calls spell the members of a write in code, which may state
