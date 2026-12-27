@@ -1457,10 +1457,14 @@ result.distinct: true
 source.unchanged: true
 databaseCalls: 1";
 
+/// The marks of [`EDITED`] in the value's own members.
+const OWN: &str = "[{kind: pin, weight: 2}, {kind: flag, weight: null}]";
+
+/// The marks of [`EDITED`] in its Wire value.
+const WIRE: &str = "[{kind: pin, weight: 2}, {kind: flag}]";
+
 #[test]
 fn an_edit_is_held_to_both_forms_of_its_value_and_to_its_source() {
-    const OWN: &str = "[{kind: pin, weight: 2}, {kind: flag, weight: null}]";
-    const WIRE: &str = "[{kind: pin, weight: 2}, {kind: flag}]";
     let edit = case(&authored("m-edit-006-"));
     assert_eq!(
         found(&edit, &observing(&edit, EDITED)),
@@ -1495,16 +1499,7 @@ fn an_edit_is_held_to_both_forms_of_its_value_and_to_its_source() {
 #[test]
 fn an_edit_of_a_constructed_source_agrees_only_with_a_run_that_made_no_call() {
     let constructed = case(&authored("m-edit-002-"));
-    let run = once(
-        EDITED,
-        "marks: [{kind: pin, weight: 2}, {kind: flag, weight: null}]",
-        "marks: []",
-    );
-    let run = once(
-        &run,
-        "marks: [{kind: pin, weight: 2}, {kind: flag}]",
-        "marks: []",
-    );
+    let run = once(&once(EDITED, OWN, "[]"), WIRE, "[]");
     differs_on(
         "databaseCalls",
         &constructed,

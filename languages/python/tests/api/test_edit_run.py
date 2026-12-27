@@ -11,9 +11,11 @@ import pytest
 from parallax.conformance import case_format, edit_runner, engine
 from parallax.conformance._lifecycle_observation import LifecycleObservation
 from parallax.conformance.edit_models import LEDGER, NOTE_MODEL, Note, NoteMark
+from parallax.core import ObjectQuery
 from parallax.core.internal.base import UsageError
+from parallax.core.internal.db_port import DatabaseAdapter
 from parallax.core.internal.dialect import POSTGRES
-from parallax.snapshot import TxnContext, connect, pin_of
+from parallax.snapshot import ScopedDatabase, TxnContext, connect, pin_of
 from tests._support.api_trials import trials
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
@@ -23,29 +25,35 @@ from tests._support.query_probes import canonical_document
 from tests._support.root_ownership import own_root
 
 
-def _run(case: case_format.Case, *reads: Read) -> edit_runner.Observation:
-    """Perform a constructed edit, and each of ``reads`` beside it, within a transaction
-    whose lifecycle records any Database Call."""
+def _recorded(adapter: DatabaseAdapter) -> tuple[ScopedDatabase, LifecycleObservation]:
+    """A root over ``adapter``, beside the lifecycle that records its Database Calls."""
     observed = LifecycleObservation()
     db = own_root(
-        connect(
-            ScriptedAdapter(Transact(*reads)),
-            NOTE_MODEL,
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
+        connect(adapter, NOTE_MODEL, lifecycle_provider=observed.provider, binding=TEST_BINDING)
     ).using_database_login()
+    return db, observed
+
+
+def _run(
+    case: case_format.Case, adapter: DatabaseAdapter, *beside: ObjectQuery[Note, Note]
+) -> edit_runner.Observation:
+    """Perform a constructed edit, and each query ``beside`` it, within a transaction."""
+    db, observed = _recorded(adapter)
 
     def edited(tx: TxnContext) -> edit_runner.Observation:
         LEDGER.reset()
         source = edit_runner.constructed_source(case)
         before = edit_runner.probe(source)
         result = source.target.edit(**edit_runner.changes(case))
-        for _read in reads:
-            tx.find(Note.where(Note.id == 1))
+        for query in beside:
+            tx.find(query)
         return edit_runner.observe(source, result, before, observed)
 
     return db.transact(edited)
+
+
+def _scripted_run(case: case_format.Case) -> edit_runner.Observation:
+    return _run(case, ScriptedAdapter(Transact()))
 
 
 def _grade(case: case_format.Case, observation: edit_runner.Observation) -> tuple[str, ...]:
@@ -59,10 +67,12 @@ def _grade(case: case_format.Case, observation: edit_runner.Observation) -> tupl
         lambda exercise: corpus_case(exercise.case_id),
     ),
 )
-def test_constructed_edit_case(case: case_format.Case) -> None:
-    observation = _run(case)
+def test_constructed_edit_case(case: case_format.Case, profile_run: Any) -> None:
+    profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
 
-    assert _grade(case, observation) == ()
+    observation = _run(case, profile_run.port)
+
+    assert edit_runner.grade(case, observation, profile_run.port.dialect.name) == ()
 
 
 def _with_source(case: case_format.Case, **updates: object) -> case_format.Case:
@@ -94,15 +104,7 @@ def _pin_refusal(value: object) -> UsageError:
 )
 def test_read_edit_case(case: case_format.Case, profile_run: Any) -> None:
     profile_run.reset(engine.load_case_setup_metamodel(case), case_fixtures(case), TEST_BINDING)
-    observed = LifecycleObservation()
-    db = own_root(
-        connect(
-            profile_run.port,
-            NOTE_MODEL,
-            lifecycle_provider=observed.provider,
-            binding=TEST_BINDING,
-        )
-    ).using_database_login()
+    db, observed = _recorded(profile_run.port)
     authored = _read_query(case)
     query = Note.where(Note.id == authored["predicate"]["eq"]["value"])
     assert canonical_document(query, NOTE_MODEL) == authored
@@ -181,13 +183,16 @@ def test_follow_path_rejects_non_editable_targets(path: object, message: str) ->
 
 def test_grading_rejects_a_constructed_edit_that_reached_the_database() -> None:
     case = corpus_case("m-edit-001")
+    adapter = ScriptedAdapter(Transact(Read(rows=[])))
 
-    assert _grade(case, _run(case, Read(rows=[]))) == ("databaseCalls: expected 0, observed 1",)
+    observation = _run(case, adapter, Note.where(Note.id == 1))
+
+    assert _grade(case, observation) == ("databaseCalls: expected 0, observed 1",)
 
 
 def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
     case = corpus_case("m-edit-002")
-    observed = _run(case)
+    observed = _scripted_run(case)
     stale = replace(
         observed,
         derived_cache=replace(observed.derived_cache, evaluations=0),
@@ -198,7 +203,7 @@ def test_grading_rejects_a_stale_cache_after_a_change_free_edit() -> None:
 
 def test_grading_rejects_a_setter_altered_memo_after_a_changed_edit() -> None:
     case = corpus_case("m-edit-001")
-    observed = _run(case)
+    observed = _scripted_run(case)
     intercepted = replace(
         observed,
         auxiliary=replace(observed.auxiliary, identity="distinct", hooks="invoked"),
@@ -234,7 +239,7 @@ def test_observe_compares_result_identity_with_the_edit_target() -> None:
 
 def test_grading_reports_every_remaining_observation_mismatch() -> None:
     case = corpus_case("m-edit-001")
-    observed = _run(case)
+    observed = _scripted_run(case)
     mismatched = replace(
         observed,
         result_members={},

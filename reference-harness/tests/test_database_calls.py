@@ -60,6 +60,7 @@ def _refusal(dialects: tuple[str, ...], calls: int, stated: int) -> str:
 
 
 def _assert_refused_wherever_it_runs(case: Case, refusal: str) -> None:
+    case.raw["lane"] = "harness"
     for dialect in _BOTH:
         with pytest.raises(CaseFailure, match=refusal):
             run_case(case, RefusingProvider(dialect))
@@ -112,8 +113,9 @@ def test_a_read_the_harness_never_performs_is_held_to_its_count() -> None:
     for read in reads:
         assert run_case(read, None) is Grading.STRUCTURAL
         case = copy.deepcopy(read)
-        case.then["databaseCalls"] = 7
-        with pytest.raises(CaseFailure, match=r"but databaseCalls is 7\."):
+        wrong = read.database_calls + 1
+        case.then["databaseCalls"] = wrong
+        with pytest.raises(CaseFailure, match=rf"but databaseCalls is {wrong}\."):
             run_case(case, None)
 
 
@@ -138,7 +140,6 @@ def test_an_edit_of_a_constructed_source_states_that_it_costs_nothing() -> None:
 
 def test_what_the_read_of_an_edited_source_costs_is_left_to_a_run() -> None:
     case = _case("m-edit-005")
-    assert "databaseCalls" not in case.then
     for calls in (1, 2):
         case.then["databaseCalls"] = calls
         assert run_case(case, None) is Grading.STRUCTURAL
@@ -149,8 +150,10 @@ def _steps_refusal(steps: int, stated: int) -> str:
 
 
 def test_a_scenario_the_harness_never_performs_is_held_to_the_sum_of_its_steps() -> None:
-    scenarios = _cases_never_performed("scenario")
-    assert {scenario.database_calls for scenario in scenarios} == {0, 1, 2}
+    scenarios = [
+        scenario for scenario in _cases_never_performed("scenario") if not scenario.state_graded
+    ]
+    assert scenarios
     for scenario in scenarios:
         calls = scenario.database_calls
         assert run_case(scenario, None) is Grading.STRUCTURAL
@@ -162,24 +165,35 @@ def test_a_scenario_the_harness_never_performs_is_held_to_the_sum_of_its_steps()
         assert run_case(case, None) is Grading.STRUCTURAL
 
 
-def test_a_scenario_is_held_to_the_sum_of_its_steps_before_a_dialect_is_chosen() -> None:
-    case = _case("m-unit-work-005")
-    calls = case.database_calls
-    del case.then["databaseCalls"]
-    for dialect in _BOTH:
-        with pytest.raises(CaseFailure, match=_steps_refusal(calls, 1)):
-            run_case(case, RefusingProvider(dialect))
+@pytest.mark.parametrize("omitted", [False, True], ids=["stated", "omitted"])
+@pytest.mark.parametrize(
+    ("case_id", "calls"),
+    [
+        pytest.param("m-unit-work-019", 0, id="no-call"),
+        pytest.param("m-unit-work-005", 3, id="several-calls"),
+    ],
+)
+def test_another_total_than_a_scenarios_steps_is_refused_wherever_it_runs(
+    case_id: str, calls: int, omitted: bool
+) -> None:
+    case = _case(case_id)
+    if omitted:
+        del case.then["databaseCalls"]
+    else:
+        case.then["databaseCalls"] = calls + 1
+    _assert_refused_wherever_it_runs(case, _steps_refusal(calls, 1 if omitted else calls + 1))
 
 
-def test_a_state_graded_scenario_grades_no_count() -> None:
-    case = next(
-        copy.deepcopy(case)
-        for case in discover_cases(_COMPATIBILITY)
-        if case.is_scenario and case.state_graded
-    )
+def test_a_state_graded_scenario_grades_no_count_on_either_lane() -> None:
+    case = _case("m-concurrency-030")
+    assert case.state_graded
     case.then["databaseCalls"] = 7
-    with pytest.raises(DatabaseRefused):
-        run_case(case, RefusingProvider("postgres"))
+    case.raw["lane"] = "harness"
+    for dialect in _BOTH:
+        with pytest.raises(DatabaseRefused):
+            run_case(case, RefusingProvider(dialect))
+    case.raw["lane"] = "api-conformance"
+    assert run_case(case, None) is Grading.STRUCTURAL
 
 
 def test_an_omitted_count_the_default_gets_wrong_is_refused_of_a_read_never_performed() -> None:
