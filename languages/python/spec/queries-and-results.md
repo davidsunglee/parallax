@@ -188,13 +188,13 @@ node and its assignments and writes them, and `tx.wire.editable_data` answers pl
 data.
 
 A keyed write verb recognizes a value by the Snapshot runtime that published it, not
-by the database it was read from, so it takes every Wire node to be its own source's.
-A node read from another database belongs to
+by the database it was read from, so it takes every Wire node a read published to be
+its own source's. A node read from another database belongs to
 [another managed source](../../../core/spec/m-unit-work.md#write-value-provenance).
-The write is refused before any SQL, but under another code than core's
-`write-value-foreign-lifecycle`: `tx.wire.insert` raises `write-value-already-stored`
-and `tx.wire.amend` `write-evidence-unavailable`. A Typed value read from another
-database is refused with the same two codes.
+The write is refused before any SQL. Unless an earlier check refuses it, such as that of
+a finite Transaction-Time pin, its code is not core's `write-value-foreign-lifecycle`:
+`tx.wire.insert` raises `write-value-already-stored` and `tx.wire.amend`
+`write-evidence-unavailable`. A Typed value read from another database is refused alike.
 
 `pin_of` and `edge_of` are the inspection operations that also accept a Wire
 node. Any node a Wire read published answers, direct or projected, root or

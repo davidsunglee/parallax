@@ -14,15 +14,18 @@ from typing import Any, cast, get_args
 import pytest
 
 from parallax.conformance import case_format, engine, models
+from parallax.conformance._actual_wire import ActualWireProjection
 from parallax.conformance._lifecycle_observation import LifecycleObservation
+from parallax.conformance._mechanism.model_facts import case_entity
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import Form
 from parallax.conformance.graph_stories import GRAPH_STORIES_BY_ID
 from parallax.conformance.story_models import OrderItem
 from parallax.core import Entity, ObjectQuery
 from parallax.core.internal.entity._declaration import declaration_of, wire_names_of
-from parallax.core.internal.inheritance import inheritance_facet_of
-from parallax.core.internal.metamodel import Metamodel
+from parallax.core.internal.inheritance import WIRE_TYPE_KEY, inheritance_facet_of
+from parallax.core.internal.metamodel import EntityIdentity, Metamodel
+from parallax.core.internal.relationship import relationship_facet_of
 from parallax.core.internal.wire import decode_wire
 from parallax.snapshot import ScopedDatabase, SharingScope, connect
 from tests._support.api_trials import trials
@@ -99,6 +102,30 @@ def _assert_native_graph(
     assert len(nodes) < len(positions), "the path returned to no node it came from"
 
 
+def _assert_canonical(
+    document: Mapping[str, Any], identity: EntityIdentity, path: Sequence[str], model: Metamodel
+) -> None:
+    """Hold each attribute ``document`` publishes, and each of every node ``path``
+    reaches from it, to the canonical spelling of its declared type, which comparing
+    the graph reconciles with others."""
+    entity = inheritance_facet_of(model).entity(identity)
+    assert entity is not None
+    projection = ActualWireProjection(model)
+    for name in document.keys() - {WIRE_TYPE_KEY, *path[:1]}:
+        attribute = entity.applicable_attribute(name)
+        assert attribute is not None, name
+        projection.published_scalar(attribute, document[name])
+    if not path:
+        return
+    (related,) = (r for r in entity.applicable_relationships if r.identity.name == path[0])
+    direction = relationship_facet_of(model).relationship(related.identity)
+    assert direction is not None
+    published = document[path[0]]
+    many = isinstance(published, list)
+    for child in cast("list[Mapping[str, Any]]", published if many else [published]):
+        _assert_canonical(child, direction.join.target.entity, path[1:], model)
+
+
 def _assert_root_order(query: Mapping[str, Any], roots: Sequence[Mapping[str, Any]]) -> None:
     """Hold ``roots`` to the order ``query`` states, which comparing them as a multiset
     leaves out."""
@@ -131,6 +158,9 @@ def test_a_back_reference_reads_alike_at_every_sharing_scope(
         else models.load_domain_model(models.default_models_dir() / Path(case.model).name)
     )
     corpus_model = engine.load_case_metamodel(case)
+    target = case_entity(corpus_model, authored["target"]).identity
+    (include,) = authored["includes"]
+    path = [segment["rel"].rsplit(".", 1)[-1] for segment in include["segments"]]
     assert _SHARING_SCOPES, "no Sharing Scope to read at"
     for scope in _SHARING_SCOPES:
         observed = LifecycleObservation()
@@ -150,11 +180,11 @@ def test_a_back_reference_reads_alike_at_every_sharing_scope(
             native, published = snapshot.results(), snapshot.wire()
         # A Wire value serializes as it stands, so a carrier no document holds fails here.
         roots = json.loads(json.dumps(published.checked().results()))
+        for root in roots:
+            _assert_canonical(root, target, path, corpus_model)
         compare_graph({root_key: roots}, graph, CollectionKinds(corpus_model))
         _assert_root_order(authored, roots)
         if form == "typed":
-            (include,) = authored["includes"]
-            path = [segment["rel"].rsplit(".", 1)[-1] for segment in include["segments"]]
             for root, document in zip(native, roots, strict=True):
                 _assert_native_graph(root, document, path, corpus_model)
         assert observed.database_calls == case_format.database_calls(

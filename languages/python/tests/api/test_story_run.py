@@ -570,6 +570,7 @@ def test_a_write_keeps_an_unloaded_relationship_absent(story: GraphStory, profil
     # proven here or nowhere: order 3 really owns item 31, and the relationship
     # stayed absent across a write that genuinely landed on it.
     grade_stored_inserts(corpus_case(story.case_id), db)
+    assert _committed_item_ids(db, 3) == [31]
     grade_write_binds(story.case_id, db.observation)
 
 
@@ -760,6 +761,7 @@ def test_a_finite_transaction_time_pinned_view_is_read_only(profile_run: Any) ->
         a_finite_transaction_time_pinned_view_is_read_only(db)
     (unit,) = db.entries
     assert isinstance(unit, TracedUnit)
+    assert unit.concurrency == document["when"]["uow"]["concurrency"]
     grade_executions(case, db.observation)
     find, amend = unit.calls
     grade_find(case, 0, find)

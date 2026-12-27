@@ -89,12 +89,14 @@ class TracedCall:
 
 @dataclasses.dataclass(slots=True)
 class TracedUnit:
-    """One ``transact`` call: the verbs its callback called, and how it ended.
+    """One ``transact`` call: the concurrency it was given, the verbs its callback
+    called, and how it ended.
 
     It is ``rolledBack`` only where the callback's own exception ended it. An
     exception a verb or the commit raised leaves it ``failed``.
     """
 
+    concurrency: ConcurrencyPreference | Omitted
     calls: list[TracedCall] = dataclasses.field(default_factory=list[TracedCall])
     cost: int = 0
     outcome: Literal["committed", "rolledBack", "failed"] = "failed"
@@ -183,7 +185,7 @@ class TracedDatabase(ScopedDatabase):
         concurrency: ConcurrencyPreference | Omitted = OMITTED,
         isolation: IsolationLevel | Omitted = OMITTED,
     ) -> T:
-        unit = TracedUnit()
+        unit = TracedUnit(concurrency)
         self.entries.append(unit)
         raised: list[BaseException] = []
 
@@ -425,6 +427,4 @@ def grade_stored_inserts(case: case_format.Case, db: ScopedDatabase) -> None:
             row = mutation["row"]
             key = {"path": f"{mutation['entity']}.id", "value": row["id"]}
             stored = db.wire.find({"target": mutation["entity"], "predicate": {"eq": key}}).result()
-            compare_rows(
-                [{name: stored[name] for name in stored if stored[name] is not None}], [row]
-            )
+            assert {name: stored[name] for name in stored if stored[name] is not None} == row
