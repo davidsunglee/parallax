@@ -33,6 +33,7 @@ pub use parallax::ColumnTier
 pub use parallax::ColumnType
 pub use parallax::Concurrency
 pub use parallax::ConversionError
+pub use parallax::CredentialSource
 pub use parallax::DatabaseCallFinished
 pub use parallax::DatabaseCallKind
 pub use parallax::DatabaseCallOutcome
@@ -43,6 +44,7 @@ pub use parallax::Date
 pub use parallax::Document
 pub use parallax::DocumentShape
 pub use parallax::DomainModel
+pub use parallax::DriverManaged
 pub use parallax::Edition
 pub use parallax::Entity
 pub use parallax::EntityIdentity
@@ -88,6 +90,7 @@ pub use parallax::NullPlacement
 pub use parallax::Numeric
 pub use parallax::NumericParameters
 pub use parallax::ObjectKey
+pub use parallax::Password
 pub use parallax::PathStep
 pub use parallax::PersistenceMode
 pub use parallax::PoolMeasurements

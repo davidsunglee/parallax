@@ -772,7 +772,7 @@ rust-check-db: rust-test-db
 rust-check-variants: rust-test-dbfree-arbitrary-precision rust-test-dbfree-log-bridge rust-test-db-log-bridge
 
 [doc("Independent Rust source, dependency, and documentation validation.")]
-rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
+rust-check-static: rust-format-check rust-lint rust-check-features rust-check-dependency-floor rust-check-topology rust-check-database-access rust-check-guide rust-check-toolchain rust-check-rustdoc rust-check-public-api rust-check-lock rust-audit
 
 [doc("Changed-line coverage, the line floor, and the source inventory they rely on.")]
 rust-check-coverage: rust-coverage-diff
@@ -905,6 +905,11 @@ rust-check-topology:
 [doc("Only the db fixture crate reaches the test server, and tests and conformance take their endpoints from it.")]
 rust-check-database-access:
     cd {{rust}} && cargo xtask check-database-access
+
+[metadata("runtime:fast")]
+[doc("Every Rust example the usage guide shows is the code of a test that runs.")]
+rust-check-guide:
+    cd {{rust}} && cargo xtask check-guide
 
 [metadata("runtime:fast")]
 [doc("The pinned toolchain is a release of the workspace rust-version every member states.")]

@@ -9,7 +9,9 @@
 //! - inside `parallax-conformance` and `parallax-case-runner`, only the
 //!   conformance binary's root calls `provisioner()`;
 //! - no test package and neither of those crates constructs a
-//!   `PostgresEndpoint`: each takes its endpoint from its `TestDatabase`.
+//!   `PostgresEndpoint`: each takes its endpoint from its `TestDatabase`. The
+//!   programs the usage guide shows are applications, so their one source
+//!   constructs its own, from the connection string its `TestDatabase` issues.
 //!
 //! The fixture crate must still spell each anchor, so a rename there cannot
 //! leave a rule guarding nothing. A spelling the tokens do not show, such as
@@ -33,6 +35,9 @@ const CORPUS_CRATES: [&str; 2] = ["crates/parallax-case-runner", "crates/paralla
 /// The conformance binary's root, the one source of [`CORPUS_CRATES`] that may
 /// provision a database.
 const CONFORMANCE_BINARY: &str = "crates/parallax-conformance/src/main.rs";
+/// The programs the usage guide shows, which build their endpoints as an
+/// application does.
+const GUIDE_PROGRAMS: &str = "tests/api/db/tests/guide.rs";
 /// The directories the rules read, relative to the workspace root.
 const SCANNED: [&str; 2] = ["crates", "tests"];
 
@@ -204,7 +209,9 @@ fn breach(file: &Path, spelling: Spelling, line: usize) -> Option<Finding> {
         Spelling::ProvisionerCall => (runs_corpus && file != Path::new(CONFORMANCE_BINARY))
             .then_some(Finding::Provisioner { file, line }),
         Spelling::EndpointConstruction => {
-            (runs_corpus || file.starts_with("tests")).then_some(Finding::Endpoint { file, line })
+            let is_bound = runs_corpus || file.starts_with("tests");
+            (is_bound && file != Path::new(GUIDE_PROGRAMS))
+                .then_some(Finding::Endpoint { file, line })
         }
     }
 }

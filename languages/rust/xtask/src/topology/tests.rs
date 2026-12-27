@@ -13,7 +13,7 @@ use super::{
     BINDING_PAGE, CORE_GRAPH, Inputs, NEXTEST_CONFIGURATION, SLICES, Violation, artifact_sources,
     check,
 };
-use crate::test_support::{metadata_of, package};
+use crate::test_support::{metadata_of, package, target};
 use crate::workspace::{Workspace, cargo};
 
 /// The inputs as text and JSON, so one boundary at a time can drift.
@@ -399,8 +399,11 @@ fn a_dependency_is_a_workspace_crate_by_its_path_not_its_name() {
 #[test]
 fn a_scope_follows_the_library_name_source_imports() {
     let mut repository = Fixture::repository();
-    repository.package_mut("parallax-core")["targets"] =
-        json!([{"name": "parallax_runtime", "kind": ["lib"]}]);
+    repository.package_mut("parallax-core")["targets"] = json!([target(
+        "parallax_runtime",
+        "lib",
+        "crates/parallax-core/src/lib.rs"
+    )]);
 
     let violations = repository.violations();
 
@@ -687,9 +690,13 @@ fn a_member_out_of_place_or_misnamed_fails() {
 fn a_crate_keeping_its_own_tests_fails() {
     let mut repository = Fixture::repository();
     repository.package_mut("parallax-core")["targets"] = json!([
-        {"name": "parallax_core", "kind": ["lib"]},
-        {"name": "behaviour", "kind": ["test"]},
-        {"name": "demo", "kind": ["example"]},
+        target("parallax_core", "lib", "crates/parallax-core/src/lib.rs"),
+        target(
+            "behaviour",
+            "test",
+            "crates/parallax-core/tests/behaviour.rs"
+        ),
+        target("demo", "example", "crates/parallax-core/examples/demo.rs"),
     ]);
 
     assert_eq!(

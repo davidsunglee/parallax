@@ -205,6 +205,13 @@ impl TestDatabase {
         PostgresEndpoint::new(format!("{conninfo} {settings}"), self.password())
     }
 
+    /// The connection string of [`TestDatabase::endpoint`], for a program that
+    /// builds an endpoint of its own. [`TestDatabase::password`] goes with it.
+    #[must_use]
+    pub fn connection_string(&self) -> String {
+        self.conninfo(Route::Writer, server::LOGIN)
+    }
+
     /// The writer's endpoint, authenticating with the server's password.
     #[must_use]
     pub fn endpoint(&self) -> PostgresEndpoint {
@@ -214,7 +221,7 @@ impl TestDatabase {
     /// The writer's endpoint, authenticating with `credentials`.
     #[must_use]
     pub fn endpoint_with(&self, credentials: impl Into<Credentials>) -> PostgresEndpoint {
-        PostgresEndpoint::new(self.conninfo(Route::Writer, server::LOGIN), credentials)
+        PostgresEndpoint::new(self.connection_string(), credentials)
     }
 
     /// The reader's endpoint, for the login of [`TestDatabase::endpoint`].

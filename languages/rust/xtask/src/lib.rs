@@ -3,6 +3,7 @@
 
 pub mod coverage_floor;
 pub mod database_access;
+pub mod guide;
 mod layout;
 pub mod test_surface;
 pub mod toolchain;

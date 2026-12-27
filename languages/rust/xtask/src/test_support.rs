@@ -6,6 +6,16 @@ use crate::workspace::Workspace;
 
 pub(crate) const WORKSPACE_ROOT: &str = "/workspace";
 
+/// One target of a package: its `kind` and its root source, which Cargo tests.
+pub(crate) fn target(name: &str, kind: &str, root: &str) -> Value {
+    json!({
+        "name": name,
+        "kind": [kind],
+        "src_path": format!("{WORKSPACE_ROOT}/{root}"),
+        "test": true,
+    })
+}
+
 /// One package of `cargo metadata --no-deps` output: a library in
 /// `directory`, depending on each `(name, kind)` of `dependencies`, where
 /// `kind` is Cargo's `dev` or `build`, or `None` for a normal dependency.
@@ -18,7 +28,7 @@ pub(crate) fn package(name: &str, directory: &str, dependencies: &[(&str, Option
             .iter()
             .map(|(name, kind)| json!({"name": name, "kind": kind}))
             .collect::<Vec<_>>(),
-        "targets": [{"name": name.replace('-', "_"), "kind": ["lib"]}],
+        "targets": [target(&name.replace('-', "_"), "lib", &format!("{directory}/src/lib.rs"))],
     })
 }
 

@@ -23,9 +23,18 @@ pub(crate) struct Member {
     name: String,
     directory: PathBuf,
     dependencies: Vec<Dependency>,
-    target_kinds: Vec<String>,
+    targets: Vec<Target>,
     library: Option<String>,
     rust_version: Option<String>,
+}
+
+/// One target Cargo builds of a member.
+#[derive(Debug)]
+pub(crate) struct Target {
+    name: String,
+    kinds: Vec<String>,
+    root: PathBuf,
+    tested: bool,
 }
 
 /// One dependency a member's manifest declares.
@@ -77,6 +86,11 @@ struct CargoPackage {
 struct CargoTarget {
     name: String,
     kind: Vec<String>,
+    src_path: PathBuf,
+    test: bool,
+    /// Cargo leaves this out where the target requires none.
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +116,13 @@ pub(crate) fn normalized(path: &Path) -> PathBuf {
     path.components()
         .filter(|component| !matches!(component, Component::CurDir))
         .collect()
+}
+
+/// `path` relative to `root` when it lies inside it.
+fn within(root: &Path, path: PathBuf) -> PathBuf {
+    path.strip_prefix(root)
+        .map(Path::to_path_buf)
+        .unwrap_or(path)
 }
 
 impl Workspace {
@@ -159,20 +180,22 @@ impl Workspace {
                                     .any(|kind| matches!(kind.as_str(), "lib" | "proc-macro"))
                             })
                             .map(|target| target.name.clone()),
-                        target_kinds: package
+                        targets: package
                             .targets
                             .into_iter()
-                            .flat_map(|target| target.kind)
+                            .map(|target| Target {
+                                name: target.name,
+                                kinds: target.kind,
+                                root: within(&root, target.src_path),
+                                tested: target.test && target.required_features.is_empty(),
+                            })
                             .collect(),
                         name: package.name,
                         dependencies: package
                             .dependencies
                             .into_iter()
                             .map(|dependency| Dependency {
-                                path: dependency.path.map(|path| {
-                                    path.strip_prefix(&root)
-                                        .map_or(path.clone(), Path::to_path_buf)
-                                }),
+                                path: dependency.path.map(|path| within(&root, path)),
                                 ..dependency
                             })
                             .collect(),
@@ -218,7 +241,13 @@ impl Member {
 
     /// The kind of each of the member's targets, such as `lib` or `test`.
     pub(crate) fn target_kinds(&self) -> impl Iterator<Item = &str> {
-        self.target_kinds.iter().map(String::as_str)
+        self.targets
+            .iter()
+            .flat_map(|target| target.kinds.iter().map(String::as_str))
+    }
+
+    pub(crate) fn targets(&self) -> &[Target] {
+        &self.targets
     }
 
     /// The name Rust source imports the member's library by, if it has one.
@@ -228,6 +257,24 @@ impl Member {
 
     pub(crate) fn rust_version(&self) -> Option<&str> {
         self.rust_version.as_deref()
+    }
+}
+
+impl Target {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The target's root source, relative to the workspace root when it lies
+    /// inside it.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether this is an integration test `cargo test` builds with no feature
+    /// asked for.
+    pub(crate) fn is_test(&self) -> bool {
+        self.tested && self.kinds.iter().any(|kind| kind == "test")
     }
 }
 

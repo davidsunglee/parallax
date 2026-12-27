@@ -132,6 +132,8 @@ fn tests_and_the_corpus_crates_take_their_endpoints_from_the_fixture() {
     let construction = "fn endpoint() { PostgresEndpoint::new(\"host=x\", password) }\n";
     let found = check(&sources(&[
         ("tests/provider_contract/db/tests/startup.rs", construction),
+        ("tests/api/db/tests/guide.rs", construction),
+        ("tests/api/db/tests/common/guide.rs", construction),
         ("crates/parallax-conformance/src/main.rs", construction),
         ("crates/parallax-case-runner/src/perform.rs", construction),
         (
@@ -149,6 +151,10 @@ fn tests_and_the_corpus_crates_take_their_endpoints_from_the_fixture() {
             },
             Finding::Endpoint {
                 file: PathBuf::from("crates/parallax-conformance/src/main.rs"),
+                line: 1,
+            },
+            Finding::Endpoint {
+                file: PathBuf::from("tests/api/db/tests/common/guide.rs"),
                 line: 1,
             },
             Finding::Endpoint {

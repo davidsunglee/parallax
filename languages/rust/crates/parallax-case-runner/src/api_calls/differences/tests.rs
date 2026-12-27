@@ -158,6 +158,7 @@ fn every_query_a_case_states_is_read() {
     let query = |clause: &str| format!("{{target: Animal, predicate: {{'true': {{}}}}{clause}}}");
     let bare = query("");
     let unstated = query(", orderBy: [{attr: Animal.name}]");
+    // An encoding that differs from its query is no valid case, and shows which of the two was read.
     for (shape, when) in [
         ("read", format!("{{objectQuery: {unstated}}}")),
         (

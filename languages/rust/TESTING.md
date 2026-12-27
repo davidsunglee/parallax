@@ -89,6 +89,20 @@ of that form, and one left out of that form alone states what its difference
 names. Where the compiler is what rules a Typed call out, a fixture of
 `dbfree/ui/` attempts it.
 
+### The examples of the usage guide
+
+A page of `docs/guide/` names each of its Rust examples between
+`<!-- example: <id> -->` and `<!-- /example -->`, and a test under `tests/api/`
+holds the code between `// example: <id>` and `// /example`.
+`cargo xtask render-guide` copies the code into the pages, and
+`just rust-check-guide` fails where the two differ, where a page has Rust code
+outside such a block, and where a run could pass over the marked code: it is
+whole statements of one test function, in the root file of a test target. An
+example no page shows is still a test. Set-up stays outside the markers, so what
+is between them compiles in an application with the dependencies the page names.
+A whole program is an example too: its test in `tests/api/db/tests/guide.rs`
+runs it as a process of its own.
+
 ## Scheduling classes
 
 A test's class follows from what its package depends on
@@ -119,7 +133,8 @@ it after a run. On macOS it runs `docker` on OrbStack's `orbstack` context and
 on no other engine; elsewhere it uses the default context. Each test asks it
 for a database of its own, which is dropped when the value is, and takes its
 endpoint from that database rather than spelling one, as
-`just rust-check-database-access` holds.
+`just rust-check-database-access` holds. A program the usage guide shows spells
+its own, from the connection string that database issues.
 
 The server offers TLS under a certificate for `SERVER_NAME`, which the fixture
 makes with its authority as it first starts the server, fetching the `openssl`

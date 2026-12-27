@@ -80,15 +80,25 @@ fn read(root: &Path, relative: &str) -> Result<String, Box<dyn Error>> {
 /// Every Rust source under `directory`, keyed by its path relative to
 /// `root`.
 pub(crate) fn rust_sources(root: &Path, directory: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+    files(root, directory, "rs")
+}
+
+/// Every file under `directory` whose extension is `wanted`, keyed by its path
+/// relative to `root`.
+pub(crate) fn files(
+    root: &Path,
+    directory: &Path,
+    wanted: &str,
+) -> io::Result<Vec<(PathBuf, String)>> {
     fs::read_dir(root.join(directory))?
         .map(|entry| {
             let entry = entry?;
             let relative = directory.join(entry.file_name());
             if entry.file_type()?.is_dir() {
-                rust_sources(root, &relative)
+                files(root, &relative, wanted)
             } else if relative
                 .extension()
-                .is_some_and(|extension| extension == "rs")
+                .is_some_and(|extension| extension == wanted)
             {
                 Ok(vec![(relative, fs::read_to_string(entry.path())?)])
             } else {

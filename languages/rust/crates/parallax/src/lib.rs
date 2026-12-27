@@ -62,6 +62,7 @@ pub use parallax_core::{
     TemporalPin, Temporality, Time, Timestamp, TransactionError, TxnOptions, Uuid, Value,
     ValueObjectAttributeMetadata, ValueObjectMetadata, Version, WriteEffect,
 };
+pub use parallax_core::{CredentialSource, DriverManaged, Password};
 pub use parallax_core::{
     Document, DocumentShape, FieldForm, FieldShape, FieldValue, Literal, LiteralNumber,
     LiteralRefusal, PathStep, RejectedValue, ScalarInput, WireFieldInput, WireInputs,

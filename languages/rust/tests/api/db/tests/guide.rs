@@ -1,0 +1,88 @@
+//! The programs the usage guide shows, each run as an application's own
+//! process.
+
+use std::env;
+use std::error::Error;
+use std::process::Command;
+
+use parallax_fixture_db::{PINNED_POSTGRES, provisioner};
+
+/// Set in the process a test runs its program in.
+const RUNS_PROGRAM: &str = "PARALLAX_GUIDE_RUNS_PROGRAM";
+
+/// Runs `program` as a process of its own, whose environment locates a shop
+/// database, and holds it to printing `expected`. `test` names the calling
+/// test, which that process runs again to reach `program`.
+fn assert_prints(test: &str, program: fn() -> Result<(), Box<dyn Error>>, expected: &str) {
+    if env::var_os(RUNS_PROGRAM).is_some() {
+        program().unwrap();
+        return;
+    }
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let database = runtime.block_on(async {
+        let database = provisioner().provision(&PINNED_POSTGRES).await;
+        database.query(include_str!("guide/shop.sql")).await;
+        database
+    });
+    let run = Command::new(env::current_exe().unwrap())
+        .args([test, "--exact", "--nocapture"])
+        .env(RUNS_PROGRAM, "1")
+        .env("SHOP_DATABASE", database.connection_string())
+        .env("SHOP_PASSWORD", database.password().expose())
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && printed.contains(expected),
+        "{printed}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn the_first_application_reads_a_customer() {
+    // example: first-read
+    use std::env;
+    use std::error::Error;
+
+    use parallax::prelude::*;
+    use parallax::{Database, Password};
+    use parallax_postgres::{PostgresAdapter, PostgresBinding, PostgresEndpoint};
+
+    #[derive(Entity)]
+    #[parallax(table = "customer")]
+    struct Customer {
+        #[parallax(primary_key)]
+        id: i64,
+        #[parallax(max_length = 100)]
+        name: String,
+        email: Option<String>,
+    }
+
+    #[tokio::main]
+    async fn main() -> Result<(), Box<dyn Error>> {
+        let model = TypedModel::builder().entity::<Customer>().build()?;
+        let binding = PostgresBinding::default().default_schema("shop");
+        let password = Password::new(env::var("SHOP_PASSWORD")?);
+        let writer = PostgresEndpoint::new(env::var("SHOP_DATABASE")?, password);
+        let adapter = PostgresAdapter::builder(writer).build();
+
+        let database = Database::connect(adapter, model, binding).await?;
+        let db = database.using_database_login();
+
+        let customer = db.find(Customer::filter(|c| c.id.eq(1))).one().await?;
+        println!(
+            "{}: {}",
+            customer.name,
+            customer.email.as_deref().unwrap_or("no email")
+        );
+        Ok(())
+    }
+    // /example
+
+    assert_prints(
+        "the_first_application_reads_a_customer",
+        main,
+        "Ada Lovelace: ada@example.com\n",
+    );
+}
