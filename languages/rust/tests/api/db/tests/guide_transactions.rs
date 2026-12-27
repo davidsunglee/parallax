@@ -4,13 +4,57 @@ mod common;
 mod shop;
 
 use common::{eventually, stored_rows};
-use parallax::{Database, ErrorKind};
+use parallax::{Concurrency, ErrorKind, IsolationLevel};
 use parallax_fixture_db::TestDatabase;
-use parallax_lifecycle_recorder::{EventField, LifecycleRecorder};
+use parallax_lifecycle_recorder::{EventField, LifecycleRecorder, RecordedEvent};
 
 async fn order(database: &TestDatabase, id: i64) -> String {
     let sql = format!("select status, total, version from shop.orders where id = {id}");
     stored_rows(database, &sql).await.remove(0)
+}
+
+/// What `work` answers when another transaction changes the total of order 3 to
+/// 90.00 before `work` locks the order, to read or to write it.
+async fn overtaken<T>(database: &TestDatabase, work: impl Future<Output = T>) -> T {
+    database
+        .query(
+            "begin; \
+             update shop.orders set total = 90.00, version = version + 1 where id = 3",
+        )
+        .await;
+    let overtake = async {
+        eventually("the work waiting for the other write", async || {
+            let waiting = "select count(*) from pg_locks where not granted \
+                           and transactionid = pg_current_xact_id()::xid";
+            stored_rows(database, waiting).await == ["1"]
+        })
+        .await;
+        database.query("commit").await;
+    };
+    tokio::join!(work, overtake).0
+}
+
+/// How each attempt `recorder` saw ended, and the code of its failure.
+fn attempts(recorder: &LifecycleRecorder) -> Vec<(String, Option<String>)> {
+    let text = |event: &RecordedEvent, field| event.text(field).map(str::to_owned);
+    let events = recorder.events();
+    let finished = events
+        .iter()
+        .filter(|event| event.transition == "transactionAttemptFinished");
+    finished
+        .map(|event| {
+            let outcome = text(event, EventField::Outcome).unwrap();
+            (outcome, text(event, EventField::Code))
+        })
+        .collect()
+}
+
+/// The attempts of a transaction that meets one failure, of the code `failure`.
+fn replayed_once(failure: &str) -> [(String, Option<String>); 2] {
+    [
+        ("rolledBack".to_owned(), Some(failure.to_owned())),
+        ("committed".to_owned(), None),
+    ]
 }
 
 #[tokio::test]
@@ -60,20 +104,36 @@ async fn a_closure_s_own_error_rolls_its_transaction_back() {
     }
     // /example
 
-    let (database, db) = shop::open().await;
+    let (database, db, recorder) = shop::open_recorded().await;
     let refused = approve_within(&db, 1, Decimal::ONE_HUNDRED).await;
     let Err(ApprovalError::OverLimit { total }) = refused else {
         panic!("the limit holds, not {refused:?}");
     };
     assert_eq!(total, Decimal::from(120));
     assert_eq!(order(&database, 1).await, "open 120.00 1");
-    approve_within(&db, 3, Decimal::ONE_HUNDRED).await.unwrap();
-    assert_eq!(order(&database, 3).await, "approved 80.00 2");
+    approve_within(&db, 2, Decimal::new(35_50, 2))
+        .await
+        .unwrap();
+    assert_eq!(order(&database, 2).await, "approved 35.50 2");
     let missing = approve_within(&db, 9, Decimal::ONE_HUNDRED).await;
     let Err(ApprovalError::Parallax(missing)) = missing else {
         panic!("no such order, not {missing:?}");
     };
     assert_eq!(missing.kind(), ErrorKind::NoResult);
+
+    // The read waits for the other write here, so its failure passes through
+    // the closure.
+    let locking = db
+        .with_isolation(IsolationLevel::RepeatableRead)
+        .with_concurrency_preference(Concurrency::Locking);
+    let ended = attempts(&recorder).len();
+    let approved = approve_within(&locking, 3, Decimal::ONE_HUNDRED);
+    overtaken(&database, approved).await.unwrap();
+    assert_eq!(order(&database, 3).await, "approved 90.00 3");
+    assert_eq!(
+        attempts(&recorder)[ended..],
+        replayed_once("database-statement-failed")
+    );
 }
 
 #[tokio::test]
@@ -145,20 +205,12 @@ async fn options_are_set_on_the_scope_a_transaction_runs_in() {
     }
     // /example
 
-    let database = shop::database().await;
-    let recorder = LifecycleRecorder::default();
-    let db = Database::connect(
-        shop::adapter(&database),
-        shop::model().unwrap(),
-        shop::binding(),
-    )
-    .add_lifecycle_provider(recorder.clone())
-    .await
-    .unwrap()
-    .using_database_login();
+    let (database, db, recorder) = shop::open_recorded().await;
     assert_eq!(owed(&db).await.unwrap(), Decimal::from(180));
     close_open_orders(&db).await.unwrap();
     assert_eq!(order(&database, 1).await, "closed 120.00 2");
+    assert_eq!(order(&database, 2).await, "shipped 35.50 1");
+    assert_eq!(order(&database, 3).await, "closed 80.00 2");
     let started: Vec<_> = recorder
         .events()
         .iter()
@@ -207,23 +259,18 @@ async fn a_conflict_runs_the_closure_again_from_a_fresh_read() {
     }
     // /example
 
-    let (database, db) = shop::open().await;
-    database
-        .query(
-            "begin; \
-             update shop.orders set total = 90.00, version = version + 1 where id = 3",
-        )
-        .await;
-    let overtaken = async {
-        eventually("the postage waiting for the other write", async || {
-            let waiting = "select count(*) from pg_locks where not granted \
-                           and transactionid = pg_current_xact_id()::xid";
-            stored_rows(&database, waiting).await == ["1"]
-        })
-        .await;
-        database.query("commit").await;
-    };
-    let (total, ()) = tokio::join!(add_postage(&db, 3, Decimal::from(5)), overtaken);
+    let (database, db, recorder) = shop::open_recorded().await;
+    let total = overtaken(&database, add_postage(&db, 3, Decimal::from(5))).await;
     assert_eq!(total.unwrap(), Decimal::from(95));
     assert_eq!(order(&database, 3).await, "open 95.00 3");
+    assert_eq!(
+        attempts(&recorder),
+        replayed_once("optimistic-lock-conflict")
+    );
+    let policies: Vec<_> = recorder
+        .events()
+        .iter()
+        .filter_map(RecordedEvent::retry_policy)
+        .collect();
+    assert_eq!(policies, [RetryPolicy::new(3)]);
 }

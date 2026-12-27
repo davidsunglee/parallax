@@ -38,6 +38,11 @@ async fn a_principal_s_work_sees_what_its_role_may_see() {
              using (address ->> 'city' = 'London')"
         ))
         .await;
+    let owner = shop::connect(&server).await.using_database_login();
+    assert_eq!(
+        visible_customers(&owner).await.unwrap(),
+        ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
+    );
     let adapter = PostgresAdapter::builder(server.application_endpoint()).build();
     let database = Database::connect(adapter, shop::model().unwrap(), shop::binding())
         .await
@@ -45,6 +50,8 @@ async fn a_principal_s_work_sees_what_its_role_may_see() {
 
     let london = scope_of(&database, "ada", TENANT_ROLE).unwrap();
     assert_eq!(visible_customers(&london).await.unwrap(), ["Ada Lovelace"]);
+    let login = visible_customers(&database.using_database_login()).await;
+    assert_eq!(login.unwrap_err().kind(), ErrorKind::Database);
 
     server
         .query(&format!(

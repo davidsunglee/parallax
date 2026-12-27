@@ -2,8 +2,10 @@
 
 mod shop;
 
-use parallax::ScopedDatabase;
 use parallax::prelude::*;
+use parallax::{Database, RetryPolicy, ScopedDatabase};
+use parallax_fixture_db::TestDatabase;
+use parallax_postgres::PostgresAdapter;
 use shop::{Customer, Order};
 
 /// A missing object, a stated version no row holds, a key already taken, and a
@@ -39,6 +41,33 @@ async fn failures(db: &ScopedDatabase) -> [parallax::Error; 4] {
     ]
 }
 
+/// What a caller gets where another transaction changes the order after this one
+/// reads it, and nothing replays the work.
+async fn conflict(database: &TestDatabase, db: &ScopedDatabase) -> parallax::Error {
+    db.with_retry_policy(RetryPolicy::new(0))
+        .transact(async |tx| {
+            let order = tx.find(Order::filter(|o| o.id.eq(1))).one().await?;
+            database
+                .query("update shop.orders set version = version + 1 where id = 1")
+                .await;
+            tx.amend(order.edit(|o| o.status.set("late"))).await
+        })
+        .await
+        .unwrap_err()
+}
+
+/// What a read of a reader where nothing listens gets.
+async fn outage(database: &TestDatabase) -> parallax::Error {
+    let adapter = PostgresAdapter::builder(database.endpoint())
+        .reader(database.unreachable_reader_endpoint())
+        .build();
+    let database = Database::connect(adapter, shop::model().unwrap(), shop::binding())
+        .await
+        .unwrap();
+    let customers = database.using_database_login().find(Customer::all()).await;
+    customers.unwrap_err()
+}
+
 #[tokio::test]
 async fn the_kind_of_an_error_says_how_to_answer_it() {
     // example: errors-kind
@@ -55,13 +84,17 @@ async fn the_kind_of_an_error_says_how_to_answer_it() {
     }
     // /example
 
-    let (_database, db) = shop::open().await;
+    let (database, db) = shop::open().await;
     let failures = failures(&db).await;
     let answered = failures.each_ref().map(http_status);
     assert_eq!(answered, [404, 412, 500, 500], "{failures:?}");
     assert_eq!(failures[2].kind(), ErrorKind::Database);
     assert_eq!(failures[3].kind(), ErrorKind::Usage);
     assert_eq!(failures[3].code(), "write-evidence-unavailable");
+    let transient = [conflict(&database, &db).await, outage(&database).await];
+    assert!(transient.iter().all(parallax::Error::is_transient));
+    let answered = transient.each_ref().map(http_status);
+    assert_eq!(answered, [409, 503], "{transient:?}");
 }
 
 #[tokio::test]
@@ -99,6 +132,8 @@ async fn a_unique_violation_names_the_index_that_refused_it() {
 
     let (_database, db) = shop::open().await;
     assert!(register(&db, 4, "new@example.com").await.unwrap());
+    let stored = db.find(Customer::filter(|c| c.id.eq(4))).one().await;
+    assert_eq!(stored.unwrap().name, "New customer");
     assert!(!register(&db, 5, "new@example.com").await.unwrap());
     let same_key = register(&db, 4, "other@example.com").await.unwrap_err();
     let same_key = same_key.as_database_error().unwrap();

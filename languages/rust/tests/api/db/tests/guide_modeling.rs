@@ -4,7 +4,6 @@ mod common;
 mod shop;
 
 use common::stored_rows;
-use parallax_descriptor::to_yaml;
 use parallax_fixture_db::{PINNED_POSTGRES, TestDatabase, provisioner};
 
 #[test]
@@ -122,9 +121,13 @@ fn the_shop_s_structs_declare_the_model_every_page_uses() {
     }
     // /example
 
-    let [shown, used] =
-        [model(), shop::model()].map(|model| to_yaml(model.unwrap().domain_model()).unwrap());
-    assert_eq!(shown, used);
+    model().unwrap();
+    let page = include_str!("../../../../docs/guide/02-modeling.md");
+    let shown = page.split("\n```rust\n").skip(1).take(5);
+    let shown: Vec<_> = shown
+        .map(|block| block.split_once("```").unwrap().0)
+        .collect();
+    assert_eq!(shown.join("\n"), include_str!("shop/model.rs"));
 }
 
 #[test]
@@ -155,7 +158,7 @@ async fn described(database: &TestDatabase) -> Vec<String> {
     let mut described = Vec::new();
     for query in [
         "select table_name, column_name, udt_name, character_maximum_length, \
-         numeric_precision, numeric_scale, is_nullable \
+         numeric_precision, numeric_scale, datetime_precision, is_nullable \
          from information_schema.columns where table_schema = 'shop'",
         "select conrelid::regclass, case contype when 'p' then '' else conname end, \
          pg_get_constraintdef(oid) from pg_constraint \

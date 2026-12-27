@@ -10,7 +10,8 @@ use parallax_fixture_db::TestDatabase;
 use shop::Order;
 
 async fn order_rows(database: &TestDatabase) -> Vec<String> {
-    let sql = "select id, status, total, coalesce(note, '-'), version from shop.orders order by id";
+    let sql = "select id, customer_id, status, total, coalesce(note, '-'), version \
+               from shop.orders order by id";
     stored_rows(database, sql).await
 }
 
@@ -54,9 +55,13 @@ async fn an_insert_stores_a_struct_under_a_key_of_its_sequence() {
     // /example
 
     let (database, db) = shop::open().await;
+    let before = Timestamp::now();
     let id = place_order(&db, 3, Decimal::new(42_00, 2)).await.unwrap();
+    let after = Timestamp::now();
     assert_eq!(id, 1000);
-    assert_eq!(order_rows(&database).await[3], "1000 open 42.00 - 1");
+    assert_eq!(order_rows(&database).await[3], "1000 3 open 42.00 - 1");
+    let placed = db.find(Order::filter(|o| o.id.eq(id))).one().await.unwrap();
+    assert!((before..=after).contains(&placed.placed_at));
     assert_eq!(place_order(&db, 3, Decimal::ONE).await.unwrap(), 1001);
     remove_line(&db, 11).await.unwrap();
     let lines = stored_rows(&database, "select id from shop.order_line order by id").await;
@@ -95,11 +100,16 @@ async fn an_edited_value_is_read_and_then_written() {
     assert_eq!(
         order_rows(&database).await,
         [
-            "1 open 120.00 - 1",
-            "2 shipped 35.50 - 1",
-            "3 approved 80.00 gift 2"
+            "1 1 open 120.00 - 1",
+            "2 1 shipped 35.50 - 1",
+            "3 2 approved 80.00 gift 2"
         ]
     );
+    database
+        .query("delete from shop.customer where id = 1")
+        .await;
+    let message = approve(&db, 2).await.unwrap();
+    assert_eq!(message, "the order of nobody is approved");
 
     let order = db.find(Order::filter(|o| o.id.eq(1))).one().await.unwrap();
     let invalid = order.edit(|o| o.total.set(rust_decimal::Decimal::MAX));
@@ -169,7 +179,7 @@ async fn a_write_that_states_a_version_is_refused_once_the_row_has_moved_on() {
         (stale.kind(), stale.code()),
         (ErrorKind::Precondition, "write-precondition-failed")
     );
-    assert_eq!(order_rows(&database).await[0], "1 approved 120.00 - 2");
+    assert_eq!(order_rows(&database).await[0], "1 1 approved 120.00 - 2");
 }
 
 #[tokio::test]
@@ -272,13 +282,16 @@ async fn a_change_document_is_written_through_wire() {
     }"#;
     let order = add_order(&db, document).await.unwrap();
     assert_eq!(order.get("id"), Some(&Value::Int64(1000)));
-    assert_eq!(order_rows(&database).await[3], "1000 open 9.00 - 1");
+    assert_eq!(order_rows(&database).await[3], "1000 3 open 9.00 - 1");
 
     let document = r#"{"note": "by phone"}"#;
     let seen = db.find(Order::filter(|o| o.id.eq(1000))).one().await;
     let seen = seen.unwrap().version();
     change_order(&db, 1000, seen, document).await.unwrap();
-    assert_eq!(order_rows(&database).await[3], "1000 open 9.00 by phone 2");
+    assert_eq!(
+        order_rows(&database).await[3],
+        "1000 3 open 9.00 by phone 2"
+    );
     let stale = change_order(&db, 1000, seen, document).await.unwrap_err();
     let stale = stale.downcast::<parallax::Error>().unwrap();
     assert_eq!(stale.kind(), ErrorKind::Precondition);

@@ -99,6 +99,15 @@ fn the_first_application_reads_a_customer() {
         main,
         "Ada Lovelace: ada@example.com\n",
     );
+    assert_prints(
+        "the_first_application_reads_a_customer",
+        concat!(
+            include_str!("guide/shop.sql"),
+            "update shop.customer set email = null;"
+        ),
+        main,
+        "Ada Lovelace: no email\n",
+    );
 }
 
 #[test]

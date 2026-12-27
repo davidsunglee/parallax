@@ -87,7 +87,8 @@ async fn a_reader_that_is_down_as_the_service_starts_is_reported_to_telemetry() 
     let database = open(server.application_endpoint(), reader(&server, &relay)).await;
     let db = database.unwrap().using_database_login();
     assert_eq!(reported(), ["pending"]);
-    let [pages, reports] = [for_pages(&db).unwrap(), for_reports(&db).unwrap()];
+    let pages = for_pages(&db).unwrap();
+    let reports = for_reports(&pages).unwrap();
     let unavailable = Err((ErrorKind::Unavailable, "connection-unavailable"));
     assert_eq!(customers(&pages).await, Ok(3));
     assert_eq!(customers(&reports).await, unavailable);
@@ -126,6 +127,8 @@ async fn a_required_reader_that_is_down_fails_the_connection() {
     }
     // /example
 
+    let capture = TraceCapture::default();
+    let _installed = capture.install();
     let server = server().await;
     let relay = server.relay().await;
     let open =
@@ -140,4 +143,5 @@ async fn a_required_reader_that_is_down_fails_the_connection() {
     relay.resume();
     let db = open().await.unwrap().using_database_login();
     assert_eq!(customers(&db).await, Ok(3));
+    assert!(!capture.spans().is_empty());
 }

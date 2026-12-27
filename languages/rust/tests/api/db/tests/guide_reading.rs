@@ -3,6 +3,7 @@
 mod shop;
 
 use parallax::ErrorKind;
+use parallax_lifecycle_recorder::EventField;
 use serde_json::{Value as Json, json};
 
 #[tokio::test]
@@ -25,13 +26,23 @@ async fn a_query_filters_orders_and_limits_what_a_find_returns() {
     }
     // /example
 
-    let (_database, db) = shop::open().await;
+    let (database, db) = shop::open().await;
     let ids = async |minimum: i64| {
         let orders = open_orders(&db, minimum.into()).await.unwrap();
         orders.iter().map(|order| order.id).collect::<Vec<_>>()
     };
-    assert_eq!(ids(50).await, [3, 1]);
-    assert_eq!(ids(100).await, [1]);
+    assert_eq!(ids(30).await, [3, 1], "order 2 costs more and is shipped");
+    assert_eq!(ids(80).await, [3, 1], "order 3 costs 80");
+    assert_eq!(ids(81).await, [1]);
+    database
+        .query(
+            "insert into shop.orders (id, customer_id, status, total, placed_at, version) \
+             select 100 + day, 1, 'open', 30, '2026-01-01Z'::timestamptz + day * interval '1 day', 1 \
+             from generate_series(1, 20) as day",
+        )
+        .await;
+    let newest: Vec<i64> = [3, 1].into_iter().chain((103..=120).rev()).collect();
+    assert_eq!(ids(30).await, newest);
 }
 
 #[tokio::test]
@@ -136,17 +147,20 @@ async fn a_condition_and_a_read_are_shared_as_functions() {
     // /example
 
     let (database, db) = shop::open().await;
+    let found = async || {
+        let orders = all_open_orders(&db).await.unwrap();
+        let customers = db.read_only(async |tx| waiting_customers(tx).await).await;
+        let customers = customers.unwrap();
+        (
+            orders.iter().map(|order| order.id).collect::<Vec<_>>(),
+            customers.iter().map(|c| c.id).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(found().await, (vec![1, 3], vec![1, 2]));
     database
         .query("update shop.orders set status = 'shipped' where id = 3")
         .await;
-    let orders = all_open_orders(&db).await.unwrap();
-    let orders: Vec<_> = orders.iter().map(|order| order.id).collect();
-    let customers = db
-        .read_only(async |tx| waiting_customers(tx).await)
-        .await
-        .unwrap();
-    let customers: Vec<_> = customers.iter().map(|customer| customer.id).collect();
-    assert_eq!((orders, customers), (vec![1], vec![1]));
+    assert_eq!(found().await, (vec![1], vec![1]));
 }
 
 #[tokio::test]
@@ -256,8 +270,11 @@ async fn a_stream_hands_out_one_node_at_a_time() {
     }
     // /example
 
-    let (_database, db) = shop::open().await;
+    let (_database, db, recorder) = shop::open_recorded().await;
     assert_eq!(total_sold(&db).await.unwrap(), Decimal::new(23_550, 2));
+    let events = recorder.events();
+    let sizes = events.iter().filter_map(|e| e.count(EventField::BatchSize));
+    assert_eq!(sizes.collect::<Vec<_>>(), [500]);
 }
 
 #[tokio::test]
@@ -291,7 +308,13 @@ async fn a_price_is_read_as_of_a_day_and_as_the_shop_knew_it() {
     }
     // /example
 
-    let (_database, db) = shop::open().await;
+    let (database, db) = shop::open().await;
+    database
+        .query(
+            "insert into shop.price (sku, amount, from_z, thru_z, in_z, out_z) values \
+             ('ink', 3.00, '2026-01-01Z', 'infinity', '2025-12-01Z', 'infinity')",
+        )
+        .await;
     let day = |day: &str| format!("{day}T00:00:00Z").parse::<Timestamp>().unwrap();
     let [march, may, january] = ["2026-03-01", "2026-05-01", "2026-01-10"].map(day);
     let [low, high] = [10_00, 12_50].map(|cents| Decimal::new(cents, 2));
@@ -324,10 +347,13 @@ async fn a_wire_read_names_its_entity_and_reads_fields_by_name() {
         ("Order", 1, "note", Some(Value::Null)),
         ("Customer", 2, "name", Some(Value::from("Grace Hopper"))),
         ("Customer", 2, "note", None),
+        ("Customer", 2, "address", None),
     ] {
         let found = field_of(&db, entity, id, field).await.unwrap();
         assert_eq!(found, expected, "{entity}.{field}");
     }
+    let unknown = field_of(&db, "Ordr", 3, "note").await.unwrap_err();
+    assert_eq!(unknown.kind(), ErrorKind::Usage, "{unknown:?}");
 }
 
 #[tokio::test]

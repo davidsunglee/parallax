@@ -112,9 +112,9 @@ that it prints.
 
 The chapters share one shop. A page shows its declarations from a test in
 `tests/api/db/tests/guide_modeling.rs`, and the tests of every other chapter use
-those of `tests/api/db/tests/shop/`, the reader's `src/shop.rs`. That test holds
-the two to one model, and another holds the script a reader runs, `shop/tables.sql`,
-to the tables the model maps to. An example names the module as `crate::shop`, so
+those of `tests/api/db/tests/shop/model.rs`, the reader's `src/shop.rs`. That test
+holds the file to the page's blocks, letter for letter, and another holds the
+script a reader runs, `shop/tables.sql`, to the tables the model maps to. An example names the module as `crate::shop`, so
 that it compiles wherever a reader puts it.
 
 `just rust-check-guide` also follows each link of a page that names no scheme,
