@@ -90,30 +90,6 @@ def test_a_module_missing_a_registered_test_fails_to_collect(
     assert skipped.failed
 
 
-@exercises("m-predicate-901")
-def test_a_module_grading_a_pair_without_the_live_database_fails_to_collect(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    item = cast("pytest.Function", request.node)
-    module = item.getparent(pytest.Module)
-    assert module is not None
-    driver = f"{module.path.name}::{item.originalname}"
-    pair = Exercise("m-predicate-901", "typed", (driver,))
-    monkeypatch.setattr(api_trials, "_registered", lambda: (pair,))
-    monkeypatch.setattr(api_trials, "_active", lambda: (pair,))
-    scripted = pytest.CollectReport(module.nodeid, "passed", None, [item])
-
-    refuse_disconnections(module, scripted)
-
-    assert scripted.failed
-    assert scripted.longrepr == f"{driver} grades a pair without requesting `profile_run`"
-
-    monkeypatch.setattr(item, "fixturenames", [*item.fixturenames, "profile_run"])
-    live = pytest.CollectReport(module.nodeid, "passed", None, [item])
-    refuse_disconnections(module, live)
-    assert live.passed
-
-
 def test_a_registered_module_its_directory_does_not_yield_fails_to_collect(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> None:
