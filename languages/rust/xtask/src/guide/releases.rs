@@ -2,14 +2,15 @@
 
 use std::fmt;
 
-use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
+use pulldown_cmark::CodeBlockKind;
 use toml::{Table, Value};
 
-use super::pages::{Fault, Reason, events};
+use super::markdown::Contents;
+use super::pages::{Fault, Reason};
 use super::regions::line_of;
 
 /// The keys of a dependency that say nothing of where it is taken from.
-const OPTIONS: [&str; 4] = ["default-features", "features", "optional", "package"];
+const OPTIONS: [&str; 3] = ["default-features", "features", "optional"];
 
 /// The repository and the tag of it a crate is taken from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,46 +38,40 @@ fn release(dependency: &Value) -> Option<Release> {
         })
 }
 
-/// Each Parallax crate `table` names a dependency on, in whatever table of it,
-/// with the release it is taken from.
-fn crates(table: &Table, found: &mut Vec<(String, Option<Release>)>) {
+/// Each Parallax crate `table` names, and the release it is taken from if it is
+/// written as a page may show it: under its own name, in a table that
+/// `is_shown`, which is `[dependencies]` or no table at all. Cargo reads a
+/// source from other places too, and there a crate has none. A feature takes a
+/// crate from nowhere.
+fn crates(table: &Table, is_shown: bool, found: &mut Vec<(String, Option<Release>)>) {
     for (key, value) in table {
-        let package = value.get("package").and_then(Value::as_str).unwrap_or(key);
+        let package = match value {
+            Value::String(package) if key == "package" => package,
+            _ => key,
+        };
         if package == "parallax" || package.starts_with("parallax-") {
-            found.push((package.to_owned(), release(value)));
-        } else if let Value::Table(table) = value {
-            crates(table, found);
+            let release = release(value).filter(|_| is_shown);
+            found.push((package.clone(), release));
+        } else if let Value::Table(table) = value
+            && key != "features"
+        {
+            crates(table, is_shown && key == "dependencies", found);
         }
     }
 }
 
-/// The code of each `toml` block of `page`, with its line.
-fn manifests(page: &str) -> Vec<(usize, String)> {
-    let mut manifests = Vec::new();
-    let mut manifest: Option<(usize, String)> = None;
-    for (event, range) in events(page) {
-        match (event, &mut manifest) {
-            (Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(language))), _)
-                if &*language == "toml" =>
-            {
-                manifest = Some((line_of(page, range.start), String::new()));
-            }
-            (Event::Text(text), Some((_, manifest))) => manifest.push_str(&text),
-            (Event::End(TagEnd::CodeBlock), _) => manifests.extend(manifest.take()),
-            _ => {}
-        }
-    }
-    manifests
-}
-
-/// What keeps the manifests of `page` from taking every Parallax crate from
+/// What keeps the manifests of a page from taking every Parallax crate from
 /// `first`, which is the release of the first one, on this page or an earlier.
-pub(crate) fn mismatched(page: &str, first: &mut Option<Release>) -> Vec<Fault> {
+pub(crate) fn mismatched(contents: &Contents<'_>, first: &mut Option<Release>) -> Vec<Fault> {
     let mut faults = Vec::new();
-    for (line, manifest) in manifests(page) {
+    let manifests = contents.code_blocks.iter().filter(
+        |code| matches!(&code.kind, CodeBlockKind::Fenced(language) if &**language == "toml"),
+    );
+    for manifest in manifests {
+        let line = line_of(contents.page, manifest.range.start);
         let mut found = Vec::new();
-        match manifest.parse() {
-            Ok(table) => crates(&table, &mut found),
+        match manifest.text.parse() {
+            Ok(table) => crates(&table, true, &mut found),
             Err(error) => faults.push(Fault {
                 line,
                 reason: Reason::InvalidToml(error.message().to_owned()),

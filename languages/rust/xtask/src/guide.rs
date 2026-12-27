@@ -14,6 +14,7 @@
 //! holds the manifests the pages show to one release of the Parallax crates.
 
 mod links;
+mod markdown;
 mod pages;
 mod regions;
 mod releases;
@@ -31,7 +32,8 @@ use crate::layout::{Placement, placement};
 use crate::topology::{files, rust_sources};
 use crate::workspace::Workspace;
 
-use links::{Target, broken};
+use links::{REPOSITORY, Target, broken};
+use markdown::Contents;
 use pages::{Fault, expand};
 use regions::{Refusal, Region, regions};
 use releases::mismatched;
@@ -43,6 +45,8 @@ const SURFACE: &str = "api";
 
 /// Each page of the guide by its path relative to the workspace root.
 type Pages = BTreeMap<PathBuf, String>;
+/// What each page holds, by the same path.
+type Read<'p> = BTreeMap<&'p Path, Contents<'p>>;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Finding {
@@ -197,22 +201,33 @@ fn examples<'s>(
 /// The pages whose text rendering changes, with the text it gives them.
 type Stale = Result<Pages, Vec<Finding>>;
 
-fn stale(pages: &Pages, sources: &BTreeMap<PathBuf, String>, listed: &BTreeSet<PathBuf>) -> Stale {
+fn read(pages: &Pages) -> Read<'_> {
+    pages
+        .iter()
+        .map(|(page, text)| (page.as_path(), Contents::of(text)))
+        .collect()
+}
+
+fn stale(
+    pages: &Read<'_>,
+    sources: &BTreeMap<PathBuf, String>,
+    listed: &BTreeSet<PathBuf>,
+) -> Stale {
     let examples = examples(sources, listed)?;
     let code_of = |id: &str| examples.get(id).map(|(_, region)| region.code.as_str());
     let mut findings = Vec::new();
     let mut stale = BTreeMap::new();
     let mut shown = 0;
-    for (page, text) in pages {
-        match expand(text, code_of) {
+    for (&page, contents) in pages {
+        match expand(contents, code_of) {
             Ok((expanded, blocks)) => {
                 shown += blocks;
-                if expanded != *text {
-                    stale.insert(page.clone(), expanded);
+                if expanded != contents.page {
+                    stale.insert(page.to_path_buf(), expanded);
                 }
             }
             Err(faults) => findings.extend(faults.into_iter().map(|fault| Finding::Page {
-                page: page.clone(),
+                page: page.to_path_buf(),
                 fault,
             })),
         }
@@ -228,9 +243,9 @@ fn stale(pages: &Pages, sources: &BTreeMap<PathBuf, String>, listed: &BTreeSet<P
 }
 
 /// What is wrong with the links and the manifests of `pages`. `target` answers
-/// what stands at a path relative to the workspace root.
+/// what stands at a path from the repository's root.
 fn unsound(
-    pages: &Pages,
+    pages: &Read<'_>,
     target: impl Fn(&Path) -> Result<Target, Box<dyn Error>>,
 ) -> Result<Vec<Finding>, Box<dyn Error>> {
     let mut findings: Vec<Finding> = broken(pages, target)?
@@ -241,10 +256,10 @@ fn unsound(
         })
         .collect();
     let mut first = None;
-    for (page, text) in pages {
-        let faults = mismatched(text, &mut first);
+    for (page, contents) in pages {
+        let faults = mismatched(contents, &mut first);
         findings.extend(faults.into_iter().map(|fault| Finding::Page {
-            page: page.clone(),
+            page: page.to_path_buf(),
             fault,
         }));
     }
@@ -276,7 +291,7 @@ fn guide_of(workspace: &Workspace) -> Result<Pages, Box<dyn Error>> {
         .collect())
 }
 
-fn render_workspace(workspace: &Workspace, pages: &Pages) -> Result<Stale, Box<dyn Error>> {
+fn render_workspace(workspace: &Workspace, pages: &Read<'_>) -> Result<Stale, Box<dyn Error>> {
     let root = workspace.root();
     let sources = rust_sources(root, &workspace.test_root().join(SURFACE))?
         .into_iter()
@@ -299,6 +314,7 @@ fn render_workspace(workspace: &Workspace, pages: &Pages) -> Result<Stale, Box<d
 pub fn check() -> Result<ExitCode, Box<dyn Error>> {
     let workspace = Workspace::load()?;
     let pages = guide_of(&workspace)?;
+    let pages = read(&pages);
     let mut findings = match render_workspace(&workspace, &pages)? {
         Ok(stale) => stale
             .into_keys()
@@ -307,7 +323,7 @@ pub fn check() -> Result<ExitCode, Box<dyn Error>> {
         Err(findings) => findings,
     };
     findings.extend(unsound(&pages, |path| {
-        target_at(&workspace.root().join(path))
+        target_at(&workspace.root().join(REPOSITORY).join(path))
     })?);
     Ok(crate::verdict(
         "Every Rust example the guide shows is the code of a test, its links lead to files and headings of the repository, and its manifests name one release.",
@@ -325,7 +341,7 @@ pub fn check() -> Result<ExitCode, Box<dyn Error>> {
 /// written.
 pub fn render() -> Result<ExitCode, Box<dyn Error>> {
     let workspace = Workspace::load()?;
-    match render_workspace(&workspace, &guide_of(&workspace)?)? {
+    match render_workspace(&workspace, &read(&guide_of(&workspace)?))? {
         Ok(stale) => {
             for (page, text) in &stale {
                 fs::write(workspace.root().join(page), text)?;

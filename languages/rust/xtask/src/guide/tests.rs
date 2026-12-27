@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::links::Target;
 use super::pages::{Fault, Reason as PageReason};
 use super::regions::{Reason, Refusal, Region, Unpaired, regions};
-use super::{Finding, Stale, listed_roots, stale, target_at, unsound};
+use super::{Finding, Stale, listed_roots, read, stale, target_at, unsound};
 use crate::test_support::{package, target, workspace_of};
 
 const PAGE: &str = "docs/guide/reading.md";
@@ -39,7 +39,7 @@ fn files(files: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
 fn rendered(pages: &[(&str, &str)], sources: &[(&str, &str)]) -> Stale {
     let sources = files(sources);
     let listed = sources.keys().cloned().collect();
-    stale(&files(pages), &sources, &listed)
+    stale(&read(&files(pages)), &sources, &listed)
 }
 
 fn block(id: &str, code: &str) -> String {
@@ -736,7 +736,7 @@ fn only_the_root_of_a_target_whose_tests_are_listed_may_mark_examples() {
         "tests/api/later/tests/guide.rs",
     ] {
         assert_eq!(
-            stale(&pages, &files(&[(file, TEST)]), &listed),
+            stale(&read(&pages), &files(&[(file, TEST)]), &listed),
             Err(vec![Finding::Unscheduled {
                 file: PathBuf::from(file),
                 line: 4,
@@ -764,19 +764,17 @@ tokio = \"1\"
 ";
 
 /// What is wrong with the links and manifests of `pages`, beside which the
-/// repository holds a specification and a source.
+/// repository holds a specification and a script.
 fn unsound_in(pages: &[(&str, &str)]) -> Vec<Finding> {
     let pages = files(pages);
-    unsound(&pages, |path| {
+    unsound(&read(&pages), |path| {
         Ok(match path.to_str() {
-            Some("docs/guide/../../spec/writes.md") => Target::Markdown(
+            Some("core/spec/writes.md") => Target::Markdown(
                 "# `Amend` & replace\n\nTwice\n-----\n\n## Twice\n\n```text\n# No heading\n```\n"
                     .to_owned(),
             ),
-            Some("docs/guide/shop.sql") => Target::Other,
-            _ => pages
-                .get(path)
-                .map_or(Target::Missing, |page| Target::Markdown(page.clone())),
+            Some("" | "languages/rust/docs/guide/shop.sql") => Target::Other,
+            _ => Target::Missing,
         })
     })
     .expect("every target is readable")
@@ -785,14 +783,17 @@ fn unsound_in(pages: &[(&str, &str)]) -> Vec<Finding> {
 #[test]
 fn a_link_leads_to_a_file_or_a_heading_of_the_repository() {
     for link in [
-        "../../spec/writes.md",
-        "../../spec/writes.md#amend--replace",
-        "../../spec/writes.md#twice",
-        "../../spec/writes.md#twice-1",
+        "../../../../core/spec/writes.md",
+        "../../../../core/spec/writes.md#amend--replace",
+        "../../../../core/spec/writes.md#twice",
+        "../../../../core/spec/writes.md#twice-1",
+        "../../../..",
         "shop.sql",
+        "./shop.sql",
+        "../guide/reading.md#its-own",
         "reading.md#its-own",
         "#its-own",
-        "https://example.com/gone#nowhere",
+        "https://example.com/gone?a=%20#nowhere",
         "mailto:someone@example.com",
     ] {
         for page in [
@@ -808,15 +809,24 @@ fn a_link_leads_to_a_file_or_a_heading_of_the_repository() {
 fn a_link_that_leads_nowhere_is_found_where_it_stands() {
     let missing_file = |link: &str| PageReason::MissingFile { link: link.into() };
     let missing_heading = |link: &str| PageReason::MissingHeading { link: link.into() };
+    let unfollowed = |link: &str| PageReason::Unfollowed { link: link.into() };
     for (link, reason) in [
         ("writing.md", missing_file as fn(&str) -> PageReason),
-        ("../spec/writes.md#twice", missing_file),
-        ("/spec/writes.md", missing_file),
-        ("../../spec/writes.md#Twice", missing_heading),
-        ("../../spec/writes.md#twice-2", missing_heading),
-        ("../../spec/writes.md#no-heading", missing_heading),
+        ("../../../core/spec/writes.md#twice", missing_file),
+        ("../../../../core/spec/writes.md#Twice", missing_heading),
+        ("../../../../core/spec/writes.md#twice-2", missing_heading),
+        (
+            "../../../../core/spec/writes.md#no-heading",
+            missing_heading,
+        ),
         ("shop.sql#L1", missing_heading),
         ("#elsewhere", missing_heading),
+        ("/languages/rust/docs/guide/shop.sql", unfollowed),
+        ("//example.com/shop.sql", unfollowed),
+        ("../../../../../shop.sql", unfollowed),
+        ("shop.sql?plain=1", unfollowed),
+        ("shop%2Esql", unfollowed),
+        ("#its%2Down", unfollowed),
     ] {
         let page = format!("{MANIFEST}\nSee\n[this]({link}).\n");
         assert_eq!(
@@ -825,6 +835,21 @@ fn a_link_that_leads_nowhere_is_found_where_it_stands() {
             "{link}"
         );
     }
+}
+
+#[test]
+fn a_reference_that_nothing_defines_is_found_where_it_stands() {
+    for reference in ["[Writing][next]", "![Writing][next]", "[next][]"] {
+        let page = format!("{MANIFEST}\nSee\n{reference}.\n");
+        let label = "next".to_owned();
+        assert_eq!(
+            unsound_in(&[(PAGE, &page)]),
+            [page_fault(9, PageReason::Undefined { label })],
+            "{reference}"
+        );
+    }
+    let prose = format!("{MANIFEST}\nA note [sic], and `rows[0][1]`.\n");
+    assert_eq!(unsound_in(&[(PAGE, &prose)]), []);
 }
 
 #[test]
@@ -840,7 +865,7 @@ fn a_target_that_cannot_be_read_is_not_a_missing_one() {
     assert!(at(&"long".repeat(1000)).is_err());
 
     let page = files(&[(PAGE, "[this](writing.md)")]);
-    assert!(unsound(&page, |_| Err("denied".into())).is_err());
+    assert!(unsound(&read(&page), |_| Err("denied".into())).is_err());
 }
 
 #[test]
@@ -877,8 +902,7 @@ fn a_crate_of_another_release_is_found_beside_the_guide_s_first() {
         );
     }
 
-    let later = "Then:\n\n```toml\n[dependencies.telemetry]\npackage = \"parallax-telemetry\"\n\
-                 git = \"https://example.com/p\"\ntag = \"v2\"\n```\n";
+    let later = "Then:\n\n```toml\nparallax-telemetry = { git = \"https://example.com/p\", tag = \"v2\" }\n```\n";
     let found = unsound_in(&[(PAGE, MANIFEST), ("docs/guide/writing.md", later)]);
     let [Finding::Page { page, fault }] = found.as_slice() else {
         panic!("one crate differs, not {found:?}");
@@ -898,6 +922,7 @@ fn a_crate_that_names_no_release_is_refused() {
         "{ git = \"https://example.com/p\", tag = 1 }",
         "{ git = \"https://example.com/p\", tag = \"v1\", branch = \"main\" }",
         "{ path = \"../parallax\" }",
+        "{ git = \"https://example.com/p\", tag = \"v1\", package = \"other\" }",
     ] {
         let page = format!("```toml\n[dependencies]\nparallax-postgres = {dependency}\n```\n");
         let package = "parallax-postgres".to_owned();
@@ -907,6 +932,34 @@ fn a_crate_that_names_no_release_is_refused() {
             "{dependency}"
         );
     }
+}
+
+#[test]
+fn a_crate_named_elsewhere_than_in_the_form_a_page_shows_is_refused() {
+    let release = "git = \"https://example.com/p\"\ntag = \"v1\"";
+    let inline = "{ git = \"https://example.com/p\", tag = \"v1\" }";
+    for manifest in [
+        format!("package = \"parallax\"\n{release}"),
+        format!("[dependencies.orm]\npackage = \"parallax\"\n{release}"),
+        format!("[dev-dependencies]\nparallax = {inline}"),
+        format!("[target.'cfg(unix)'.dependencies]\nparallax = {inline}"),
+        format!("[workspace.dependencies]\nparallax = {inline}"),
+    ] {
+        let page = format!("```toml\n{manifest}\n```\n");
+        let package = "parallax".to_owned();
+        assert_eq!(
+            unsound_in(&[(PAGE, &page)]),
+            [page_fault(1, PageReason::Unpinned { package })],
+            "{manifest}"
+        );
+    }
+}
+
+#[test]
+fn a_feature_may_name_a_crate() {
+    let feature = "[features]\nparallax-telemetry = [\"dep:parallax-telemetry\"]\n";
+    let page = MANIFEST.replace("[dependencies]", &format!("{feature}\n[dependencies]"));
+    assert_eq!(unsound_in(&[(PAGE, &page)]), []);
 }
 
 #[test]

@@ -118,9 +118,13 @@ to the tables the model maps to. An example names the module as `crate::shop`, s
 that it compiles wherever a reader puts it.
 
 `just rust-check-guide` also follows each link of a page that names no scheme,
-to a file and to a heading of it, and holds every Parallax dependency in a
-`toml` block to one `git` and `tag`. Rendering checks neither, so a page can be
-rendered while the chapter it links to is not written yet.
+to a file and to a heading of it. Such a link is a relative path that stays in
+the repository, without a query or a percent escape, and a reference has to be
+defined on its page. The check holds every Parallax dependency in a `toml` block
+to one `git` and `tag`, and refuses one written in another form than
+`parallax = { git = "..", tag = ".." }` under `[dependencies]` or no header.
+Rendering checks none of this, so a page can be rendered while the chapter it
+links to is not written yet.
 
 ## Scheduling classes
 

@@ -4,8 +4,9 @@
 use std::fmt;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::CodeBlockKind;
 
+use super::markdown::{Code, Contents};
 use super::regions::{Marker, Unpaired, line_of, marker, paired, resembles_marker};
 use super::releases::Release;
 
@@ -40,6 +41,14 @@ pub(crate) enum Reason {
     UnmarkedCode,
     MarkerInCode,
     UnclosedFence,
+    /// The link has a form whose target the check does not look for.
+    Unfollowed {
+        link: String,
+    },
+    /// Nothing on the page defines the label of a reference.
+    Undefined {
+        label: String,
+    },
     /// No file of the repository is where the link points.
     MissingFile {
         link: String,
@@ -49,7 +58,8 @@ pub(crate) enum Reason {
         link: String,
     },
     InvalidToml(String),
-    /// A Parallax crate is taken from something other than a release tag.
+    /// A Parallax crate stands elsewhere, or is taken from something else, than
+    /// a page may show.
     Unpinned {
         package: String,
     },
@@ -88,6 +98,14 @@ impl fmt::Display for Fault {
                 "a code block holds a line that reads as a marker; close the fence before it, or reword the line",
             ),
             Reason::UnclosedFence => formatter.write_str("the code fence is never closed"),
+            Reason::Unfollowed { link } => write!(
+                formatter,
+                "the link `{link}` cannot be checked; write the path of a file of this repository relative to the page, without `?` or `%`, or a URL with its scheme"
+            ),
+            Reason::Undefined { label } => write!(
+                formatter,
+                "no line defines the reference `[{label}]`; write its link here, or put text that is no link in backticks"
+            ),
             Reason::MissingFile { link } => {
                 write!(formatter, "the link `{link}` leads to no file")
             }
@@ -97,7 +115,7 @@ impl fmt::Display for Fault {
             Reason::InvalidToml(reason) => write!(formatter, "the block is no TOML: {reason}"),
             Reason::Unpinned { package } => write!(
                 formatter,
-                "`{package}` names no release; give it a `git` and a `tag`, and no other source"
+                "`{package}` is not pinned as a page may show it; write `{package} = {{ git = \"..\", tag = \"..\" }}` under `[dependencies]` or no header, adding only `default-features`, `features` or `optional`"
             ),
             Reason::OtherRelease {
                 package,
@@ -109,21 +127,6 @@ impl fmt::Display for Fault {
             ),
         }
     }
-}
-
-/// What `page` holds, in order, each with the bytes it spans. Of what GitHub
-/// adds to `CommonMark`, only a footnote is one more place a code block, a link
-/// or a heading can stand.
-pub(super) fn events(page: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
-    Parser::new_ext(page, Options::ENABLE_FOOTNOTES).into_offset_iter()
-}
-
-/// A code block of a page.
-struct Code<'p> {
-    kind: CodeBlockKind<'p>,
-    range: Range<usize>,
-    /// Where the code ends, and the closing fence starts if there is one.
-    end: usize,
 }
 
 impl Code<'_> {
@@ -175,7 +178,7 @@ fn marker_at(page: &str, offset: usize) -> Option<(Range<usize>, Marker)> {
     Some((start..start + line.len(), marker(words)?))
 }
 
-/// `page` with each example block holding the code `code_of` answers for its
+/// The page with each example block holding the code `code_of` answers for its
 /// id, and how many blocks there are. Every line outside the markers is kept as
 /// it is, and what stands between them is replaced only if rendering could have
 /// written it.
@@ -184,40 +187,20 @@ fn marker_at(page: &str, offset: usize) -> Option<(Range<usize>, Marker)> {
 ///
 /// Everything that is wrong with the page's markers and code blocks.
 pub(crate) fn expand<'e>(
-    page: &str,
+    contents: &Contents<'_>,
     code_of: impl Fn(&str) -> Option<&'e str>,
 ) -> Result<(String, usize), Vec<Fault>> {
+    let page = contents.page;
     let mut markers = Vec::new();
-    let mut code_blocks: Vec<Code<'_>> = Vec::new();
     let mut faults = Vec::new();
     let fault = |at, reason| Fault {
         line: line_of(page, at),
         reason,
     };
-    for (event, range) in events(page) {
-        match event {
-            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
-                match marker_at(page, range.start) {
-                    Some(marker) => markers.push(marker),
-                    None => faults.push(fault(range.start, Reason::Html)),
-                }
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                let opening = page[range.clone()].split_inclusive('\n').next();
-                code_blocks.push(Code {
-                    kind,
-                    end: range.start + opening.map_or(0, str::len),
-                    range,
-                });
-            }
-            Event::Text(_) => {
-                if let Some(code) = code_blocks.last_mut()
-                    && range.end <= code.range.end
-                {
-                    code.end = range.end;
-                }
-            }
-            _ => {}
+    for &start in &contents.html {
+        match marker_at(page, start) {
+            Some(marker) => markers.push(marker),
+            None => faults.push(fault(start, Reason::Html)),
         }
     }
     let (examples, unpaired) = paired(page, markers);
@@ -226,7 +209,7 @@ pub(crate) fn expand<'e>(
         reason: Reason::Unpaired(unpaired),
     }));
     let is_example = |at| examples.iter().any(|example| example.between.contains(&at));
-    for code in &code_blocks {
+    for code in &contents.code_blocks {
         let start = code.range.start;
         faults.extend(
             marker_lines(&page[code.range.clone()])
