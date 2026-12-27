@@ -26,7 +26,6 @@ from tests._support.root_ownership import own_root
 
 
 def _recorded(adapter: DatabaseAdapter) -> tuple[ScopedDatabase, LifecycleObservation]:
-    """A root over ``adapter``, beside the lifecycle that records its Database Calls."""
     observed = LifecycleObservation()
     db = own_root(
         connect(adapter, NOTE_MODEL, lifecycle_provider=observed.provider, binding=TEST_BINDING)

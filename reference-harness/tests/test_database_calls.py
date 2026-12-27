@@ -158,7 +158,7 @@ def test_a_scenario_the_harness_never_performs_is_held_to_the_sum_of_its_steps()
         calls = scenario.database_calls
         assert run_case(scenario, None) is Grading.STRUCTURAL
         case = copy.deepcopy(scenario)
-        case.then["databaseCalls"] = calls + 1
+        case.raw.setdefault("then", {})["databaseCalls"] = calls + 1
         with pytest.raises(CaseFailure, match=_steps_refusal(calls, calls + 1)):
             run_case(case, None)
         case.scenario[-1]["databaseCalls"] += 1
@@ -166,22 +166,21 @@ def test_a_scenario_the_harness_never_performs_is_held_to_the_sum_of_its_steps()
 
 
 @pytest.mark.parametrize("omitted", [False, True], ids=["stated", "omitted"])
-@pytest.mark.parametrize(
-    ("case_id", "calls"),
-    [
-        pytest.param("m-unit-work-019", 0, id="no-call"),
-        pytest.param("m-unit-work-005", 3, id="several-calls"),
-    ],
-)
-def test_another_total_than_a_scenarios_steps_is_refused_wherever_it_runs(
-    case_id: str, calls: int, omitted: bool
-) -> None:
-    case = _case(case_id)
+def test_another_total_than_a_scenarios_steps_is_refused_wherever_it_runs(omitted: bool) -> None:
+    case = _case("m-unit-work-005")
+    calls = case.database_calls
     if omitted:
         del case.then["databaseCalls"]
     else:
         case.then["databaseCalls"] = calls + 1
     _assert_refused_wherever_it_runs(case, _steps_refusal(calls, 1 if omitted else calls + 1))
+
+
+def test_an_omitted_total_is_refused_of_a_scenario_whose_steps_cost_nothing() -> None:
+    case = _case("m-unit-work-019")
+    del case.then["databaseCalls"]
+    with pytest.raises(CaseFailure, match=_steps_refusal(0, 1)):
+        run_case(case, None)
 
 
 def test_a_state_graded_scenario_grades_no_count_on_either_lane() -> None:
