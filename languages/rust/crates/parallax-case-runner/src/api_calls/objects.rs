@@ -163,7 +163,7 @@ impl Keyed {
 
 /// A call that allocates a key of the entity it is given, one its writer
 /// states the objects of, and answers the key's literal.
-pub(crate) type Allocate = for<'t> fn(&'t TxnContext, &'t str) -> Pending<'t, JsonValue>;
+pub(crate) type Allocate = for<'t> fn(&'t TxnContext, EntityMetadata<'t>) -> Pending<'t, JsonValue>;
 
 /// The calls of one representation: the values its form states, handed to the
 /// verb the walker asks for.
@@ -205,7 +205,6 @@ pub(crate) trait Writer<R: Representation> {
         Ok(None)
     }
 
-    /// The call that allocates a key ahead of its insertion.
     fn allocation(&self) -> Result<Allocate, Unassembled>;
 
     fn insert<'a>(

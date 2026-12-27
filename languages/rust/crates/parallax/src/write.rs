@@ -1033,7 +1033,6 @@ where
     }
 }
 
-/// The next key of the entity `reference` names, from its key sequence.
 async fn allocated(context: &TxnContext, reference: EntityReference) -> Result<Value, Error> {
     let attempt = context.attempt();
     let entity = reference.resolve(attempt.adopted_selection().selection())?;

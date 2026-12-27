@@ -19,7 +19,7 @@ use super::row::Row;
 use crate::corpus::Unassembled;
 use crate::json::object;
 use crate::perform::Failure;
-use crate::perform::write_sequence::{Condition, Mutation, Write};
+use crate::perform::write_sequence::{Condition, Mutation, Write, key};
 use crate::set_up::PreparedModel;
 use crate::wire;
 
@@ -160,8 +160,8 @@ impl Writer<Wire> for WireWriter {
     fn allocation(&self) -> Result<Allocate, Unassembled> {
         Ok(|tx, entity| {
             Box::pin(async move {
-                let key = tx.next_key_of(entity).await?;
-                Ok(wire::literal(&key))
+                let allocated = tx.next_key_of(entity.identity().to_string()).await?;
+                Ok(wire::carried(key(entity)?.neutral_type(), &allocated)?)
             })
         })
     }

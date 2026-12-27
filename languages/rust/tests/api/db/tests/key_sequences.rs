@@ -82,7 +82,6 @@ pub struct Tally {
     pub count: i64,
 }
 
-/// A family whose root declares the key its subtypes store their rows under.
 #[derive(Entity, Debug, Clone, PartialEq)]
 #[parallax(
     table = "token",
@@ -120,7 +119,7 @@ mod west {
     #[derive(Entity)]
     #[parallax(namespace = "west", table = "west_locker")]
     pub struct Locker {
-        #[parallax(primary_key, key_sequence("west_ids"))]
+        #[parallax(primary_key, key_sequence("west_ids", initial_value = 20))]
         pub id: i64,
     }
 }
@@ -537,11 +536,9 @@ async fn a_name_that_allocates_no_key_is_refused_and_the_attempt_carries_on() {
         assert!(undeclared.to_string().contains("Tally"), "{undeclared}");
         assert_eq!(undeclared.edition(), Some(tx.edition()));
 
-        assert_eq!(
-            tx.next_key_of("west.Locker").await?,
-            Value::Int64(1),
-            "a canonical name is of one entity"
-        );
+        for (name, first) in [("east.Locker", 1), ("west.Locker", 20)] {
+            assert_eq!(tx.next_key_of(name).await?, Value::Int64(first), "{name}");
+        }
         tx.insert(keyless("Bo")).await?;
         Ok::<_, parallax::Error>(())
     })
@@ -652,7 +649,6 @@ async fn a_key_dropped_during_its_refill_makes_the_attempt_rollback_only() {
     }
 }
 
-/// A Wire insert is refused in the same order, and by what refuses it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_doomed_attempt_refuses_a_name_the_model_lacks_before_it_says_why_it_is_doomed() {
     let database = database().await;

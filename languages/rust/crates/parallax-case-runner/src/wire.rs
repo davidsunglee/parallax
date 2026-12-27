@@ -5,6 +5,8 @@ use parallax::{AttributeMetadata, EntityMetadata, NeutralType, Value};
 use parallax_core::{Literal, TemporalBound};
 use parallax_yaml_json::{Integer, JsonValue, to_value};
 
+use crate::corpus::Unassembled;
+
 /// The canonical literal of `value`, through its one `Serialize`.
 #[expect(
     clippy::expect_used,
@@ -12,6 +14,17 @@ use parallax_yaml_json::{Integer, JsonValue, to_value};
 )]
 pub(crate) fn literal(value: &Value) -> JsonValue {
     to_value(value).expect("a managed value serializes to a scalar")
+}
+
+/// The literal of `value`, which a field declared `declared` takes as it stands.
+/// One of another carrier is refused, since the two can share a literal.
+pub(crate) fn carried(declared: NeutralType, value: &Value) -> Result<JsonValue, Unassembled> {
+    let literal = literal(value);
+    if self::value(declared, &literal).as_ref() == Some(value) {
+        Ok(literal)
+    } else {
+        Err(format!("{value:?} is no value of {declared:?}"))
+    }
 }
 
 /// An axis endpoint as a case spells it: an instant's literal, or `infinity`.

@@ -16,7 +16,7 @@ use parallax::{BuildError, Numeric};
 use parallax_case_runner::api_calls::{ApiCalls, Form, RecordedDifference, TypedCalls};
 use parallax_case_runner::case::Case;
 use parallax_case_runner::claim::{Claim, Exclusion, claimed_cases};
-use parallax_yaml_json::{JsonValue, parse_yaml};
+use parallax_yaml_json::{JsonValue, from_value, parse_yaml};
 
 use altered::{altered, once, without_lifecycle};
 use registry::models::account::{self, Account};
@@ -133,18 +133,23 @@ fn reach(case: &Case) -> Reach {
     }
 }
 
+fn allocates(case: &Case) -> bool {
+    let text = fs::read_to_string(root().join(&case.reference)).unwrap();
+    let stated: serde_json::Value = from_value(&parse_yaml(&text).unwrap()).unwrap();
+    let mut steps = stated["when"]["boundary"].as_array().unwrap().iter();
+    steps.any(|step| step["action"] == "allocate")
+}
+
 /// The registry lists the boundaries by ID, and this reads what each states.
 #[test]
 fn a_boundary_is_run_once_or_in_both_forms_where_it_allocates_or_left_out_of_both() {
     let answers = Answers::read();
-    let root = root();
-    let cases = claimed_cases(&root).unwrap();
+    let cases = claimed_cases(&root()).unwrap();
     let joins = Some(Answer::LeftOut(RecordedDifference::JoinsPassTheContext));
     let run = Some(Answer::Run);
     let mut reached = Vec::new();
     for case in cases.iter().filter(|case| case.shape == "boundary") {
-        let text = fs::read_to_string(root.join(&case.reference)).unwrap();
-        let owed = match (reach(case), text.contains("- action: allocate")) {
+        let owed = match (reach(case), allocates(case)) {
             (Reach::Performed, false) => [run, None],
             (Reach::Performed, true) => [run; 2],
             (Reach::JoinedOtherwise, _) => [joins; 2],

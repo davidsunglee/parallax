@@ -1,7 +1,20 @@
 use parallax::{NeutralType, TemporalBound, Timestamp, Value};
-use parallax_yaml_json::{Float, JsonValue};
+use parallax_yaml_json::{Float, Integer, JsonValue};
 
-use super::{Cell, cell, stored};
+use super::{Cell, carried, cell, stored};
+
+#[test]
+fn an_integer_is_carried_only_by_a_field_of_its_width() {
+    let hundred = JsonValue::Integer(Integer::from(100_i64));
+    let (narrow, wide) = (Value::Int32(100), Value::Int64(100));
+    for (declared, held, other) in [
+        (NeutralType::Int32, &narrow, &wide),
+        (NeutralType::Int64, &wide, &narrow),
+    ] {
+        assert_eq!(carried(declared, held).as_ref(), Ok(&hundred));
+        assert!(carried(declared, other).is_err(), "{other:?}");
+    }
+}
 
 #[test]
 fn a_stored_cell_reads_back_as_its_canonical_literal() {
