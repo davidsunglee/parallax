@@ -17,7 +17,6 @@ import pytest
 from pydantic import ValidationError
 
 from parallax.conformance.dormant_position_models import Concept, Prototype, Sloop, Widget
-from parallax.conformance.predicate_models import Basket
 from parallax.conformance.read_models import (
     CardPayment,
     CashPayment,
@@ -151,36 +150,6 @@ def test_a_member_names_the_entity_that_declares_it(
 ) -> None:
     comparison = cast("dict[str, object]", predicate_document(query, model)["eq"])
     assert comparison["path"] == path
-
-
-@pytest.mark.parametrize(
-    ("case_id", "query", "code"),
-    [
-        pytest.param(
-            "m-predicate-057",
-            Order.where(Order.items.any(cast("Any", Order.name == "Ada"))),
-            "attribute-outside-active-position",
-            id="m-predicate-057",
-        ),
-        pytest.param(
-            "m-predicate-108",
-            Basket.where(Basket.owner.exists(cast("Any", Basket.label == "one"))),
-            "attribute-outside-active-position",
-            id="m-predicate-108",
-        ),
-        pytest.param(
-            "m-temporal-read-024",
-            Position.where(Position.all),
-            "query-clause-invalid",
-            id="m-temporal-read-024",
-        ),
-    ],
-)
-def test_a_read_refuses_a_query_by_a_rule_of_its_own(
-    case_id: str, query: ObjectQuery[Any, Any], code: str, profile_run: Any
-) -> None:
-    with _without_database_calls(case_id, profile_run) as db, raises_code(UsageError, code):
-        db.find(query)
 
 
 @pytest.mark.parametrize(

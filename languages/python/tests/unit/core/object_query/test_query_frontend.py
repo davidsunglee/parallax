@@ -493,7 +493,9 @@ def test_mixed_bitemporal_variants_compose_in_both_call_orders() -> None:
 
 def test_bitemporal_query_requires_a_valid_time_selection_when_it_is_read() -> None:
     with raises_code(
-        UsageError, "query-clause-invalid", match="requires an explicit Valid-Time selection"
+        UsageError,
+        "temporal-read-dimension-selection-cardinality",
+        match="requires an explicit Valid-Time selection",
     ):
         object_query_node(Position.where(Position.all), _TEMPORAL)
 
@@ -538,7 +540,11 @@ def test_temporal_clause_requires_an_axis() -> None:
 
 
 def test_undeclared_axis_is_rejected_at_build() -> None:
-    with raises_code(UsageError, "query-clause-invalid", match="no valid_time dimension"):
+    with raises_code(
+        UsageError,
+        "temporal-read-dimension-selection-cardinality",
+        match="no valid_time dimension",
+    ):
         Balance.where(Balance.all).as_of(valid_time=LATEST)
 
 

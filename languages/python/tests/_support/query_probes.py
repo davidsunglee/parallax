@@ -27,6 +27,7 @@ from parallax.core.internal.entity._expressions import (
     AuthoredMemberPath,
     AuthoredNarrow,
     AuthoredPredicate,
+    AuthoredPresence,
     AuthoredQuantifier,
     PreparedOperation,
     UnfinishedOperation,
@@ -48,6 +49,7 @@ from parallax.core.internal.predicate import (
     FieldSubject,
     Narrow,
     PredicateNode,
+    Presence,
     Quantifier,
     Range,
     ScalarLiteral,
@@ -86,9 +88,9 @@ def canonical_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict
 
 def authored_document(query: ObjectQuery[Any, Any], model: DomainModel) -> dict[str, object]:
     """``query``'s Object Query document as authored, for a query the export under
-    ``model`` refuses. Nothing is judged, an unfinished path keeps the Python names it
-    was written with, and an authored form no refused query uses raises."""
-    authored = typed_read_query(query)
+    ``model`` refuses. Nothing is judged or completed, an unfinished path keeps the
+    Python names it was written with, and an authored form no refused query uses raises."""
+    authored = query._query  # pyright: ignore[reportPrivateUsage] - the clauses as written, before a read completes them
     return serialize(
         object_query(
             authored.target,
@@ -139,6 +141,12 @@ def _authored_node(authored: AuthoredPredicate) -> PredicateNode:
         case AuthoredQuantifier(kind=kind, collection=collection, where=where):
             return Quantifier(
                 kind, _authored_path(collection), None if where is None else _authored_node(where)
+            )
+        case AuthoredPresence(negated=negated, target=target, where=where):
+            return Presence(
+                "notExists" if negated else "exists",
+                _authored_path(target),
+                None if where is None else _authored_node(where),
             )
         case AuthoredNarrow(to=to, operand=operand, target=None):
             return Narrow(to=to, operand=TrueNode() if operand is None else _authored_node(operand))

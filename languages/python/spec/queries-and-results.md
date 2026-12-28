@@ -66,10 +66,10 @@ instead.
 A member names the Entity that declares it, namespace included, whichever class it
 is read from, and the binding spells that member for the scope it is used in. A
 Typed query therefore states neither an ambiguous local name nor an inherited
-member of a subtype. Where a scope binds a related Entity, a member of an Entity
-the bound object is not, such as the enclosing one, is refused as
-`attribute-outside-active-position`. Where it binds an element, every Entity
-member is refused as `predicate-subject-outside-scope`.
+member of a subtype. Inside a scope, `predicate-subject-outside-scope` refuses a
+member that belongs outside it: where the scope binds a related Entity, one whose
+Entity shares no inheritance family with it, and where it binds an element, every
+Entity member.
 
 Dotted access past a relationship keeps the Python member names it was written
 with, offers every candidate operation, and is resolved by the serving model's
@@ -82,9 +82,11 @@ Wire spelling remains available to it.
 Everything a class alone can decide is refused while the query is written: a
 first member its class does not declare, an operation the member's kind or type
 does not offer, a Value Object given to `include`, and a Subtype Selection
-repeating a subtype. A Bitemporal target's missing Valid Time selection is decided
-the same way, once an operation takes the query and no clause can still supply it,
-and is refused as `query-clause-invalid`.
+repeating a subtype. Two such refusals answer core's
+`temporal-read-dimension-selection-cardinality` and no `query-*` code: a selection
+for a dimension the target does not declare, and a Bitemporal target's missing
+Valid Time selection, which is decided once an operation takes the query and no
+clause can still supply it.
 
 An Include path past its first relationship binds the same way, except that
 traversing a to-many relationship is what an Include does rather than something

@@ -21,7 +21,10 @@ from parallax.core.internal.object_query._nodes import (
     TemporalDimensionConstant,
     TemporalSelection,
 )
-from parallax.core.internal.object_query.validate import SORT_KEY_DUPLICATE_ATTRIBUTE
+from parallax.core.internal.object_query.validate import (
+    SORT_KEY_DUPLICATE_ATTRIBUTE,
+    TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY,
+)
 from parallax.core.internal.predicate import (
     QUERY_CLAUSE_INVALID,
     QUERY_NOT_MUTATION_COMPATIBLE,
@@ -335,7 +338,9 @@ class ObjectQuery[E, S]:
             if not self._as_of_axes
             else f"declares no {name} dimension"
         )
-        raise UsageError(QUERY_CLAUSE_INVALID, f"{self._query.target.name} {detail}")
+        raise UsageError(
+            TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY, f"{self._query.target.name} {detail}"
+        )
 
     def __bool__(self) -> bool:
         raise TypeError(
@@ -352,7 +357,7 @@ class ObjectQuery[E, S]:
         selected = self._query.temporal
         if "valid-time" in declared and "valid-time" not in selected:
             raise UsageError(
-                QUERY_CLAUSE_INVALID,
+                TEMPORAL_READ_DIMENSION_SELECTION_CARDINALITY,
                 f"{self._query.target.name} is bitemporal and requires an explicit "
                 "Valid-Time selection through valid_time= or history(VALID_TIME)",
             )

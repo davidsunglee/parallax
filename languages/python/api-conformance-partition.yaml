@@ -571,7 +571,7 @@ m-predicate-053: {typed: {unreachable: queries-are-checked-as-written}, wire: al
 m-predicate-054: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-predicate-055: {typed: exercised, wire: already-covered}
 m-predicate-056: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
-m-predicate-057: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
+m-predicate-057: {typed: exercised, wire: already-covered}
 m-predicate-058: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
 m-predicate-059: {typed: already-covered, wire: already-covered}
 m-predicate-060: {typed: already-covered, wire: already-covered}
@@ -622,7 +622,7 @@ m-predicate-104: {typed: already-covered, wire: already-covered}
 m-predicate-105: {typed: already-covered, wire: already-covered}
 m-predicate-106: {typed: already-covered, wire: already-covered}
 m-predicate-107: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
-m-predicate-108: {typed: {unreachable: members-name-their-entity}, wire: already-covered}
+m-predicate-108: {typed: exercised, wire: already-covered}
 m-predicate-109: {typed: already-covered, wire: already-covered}
 m-predicate-110: {typed: exercised, wire: already-covered}
 m-predicate-111: {typed: already-covered, wire: already-covered}
@@ -876,7 +876,7 @@ m-temporal-read-016: {typed: exercised, wire: already-covered}
 m-temporal-read-017: {typed: already-covered, wire: already-covered}
 m-temporal-read-022: {typed: already-covered, wire: already-covered}
 m-temporal-read-023: {typed: exercised, wire: already-covered}
-m-temporal-read-024: {typed: {unreachable: queries-are-checked-as-written}, wire: already-covered}
+m-temporal-read-024: {typed: exercised, wire: already-covered}
 m-temporal-write-001: {typed: exercised, wire: already-covered}
 m-temporal-write-002: {typed: exercised, wire: already-covered}
 m-temporal-write-003: {typed: exercised, wire: already-covered}

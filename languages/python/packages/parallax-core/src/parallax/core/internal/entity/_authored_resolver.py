@@ -93,6 +93,7 @@ from parallax.core.internal.predicate.validate import (
     PredicateFrame,
     ScalarElementFrame,
     adopted_operands,
+    check_member_receiver,
     check_receiver,
     resolve_narrow,
     resolve_operation,
@@ -436,7 +437,7 @@ class _Resolver:
         if isinstance(receiver, EntityIdentity):
             if isinstance(frame, EntityFrame) and not frame.bound:
                 return ".".join((receiver.canonical, *names))
-            check_receiver(receiver, frame, self._model)
+            check_member_receiver(receiver, frame, self._model)
             return ".".join(names)
         if not isinstance(frame, ObjectElementFrame) or not _same_shape(receiver, frame):
             raise UsageError(

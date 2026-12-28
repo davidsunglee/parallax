@@ -114,6 +114,7 @@ __all__ = [
     "adopted_operands",
     "canonical_interpretation",
     "check_attribute_reference",
+    "check_member_receiver",
     "check_receiver",
     "effective_set",
     "relationship_direction",
@@ -474,6 +475,25 @@ def resolve_narrow(
         None if operand is None else operand(EntityFrame(target, scope, bound=True)),
         RelatedObject(terminal.position, resolved),
     )
+
+
+def check_member_receiver(
+    receiver: EntityIdentity, frame: PredicateFrame, model: Metamodel
+) -> None:
+    """:func:`check_receiver` for a member read inside a scope: one whose Entity
+    shares no inheritance family with the Entity the scope binds is spelled for
+    another scope."""
+    entity = model.entity(receiver)
+    if (
+        isinstance(frame, EntityFrame)
+        and entity is not None
+        and not frame.position.effective <= _family_set(model, entity)
+    ):
+        raise _outside_scope(
+            f"{receiver.canonical} shares no inheritance family with "
+            f"{frame.entity.identity.canonical}, which the current scope binds"
+        )
+    check_receiver(receiver, frame, model)
 
 
 def check_receiver(receiver: EntityIdentity, frame: PredicateFrame, model: Metamodel) -> None:

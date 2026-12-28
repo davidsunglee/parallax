@@ -38,6 +38,7 @@ from parallax.conformance.dormant_position_models import (
 from parallax.conformance.edit_models import Note
 from parallax.conformance.graph_models import Policy
 from parallax.conformance.models import load_domain_models
+from parallax.conformance.predicate_models import Basket
 from parallax.conformance.rate_sheet_document_models import RateSheet as DocumentRateSheet
 from parallax.conformance.read_models import Animal as AnimalRoot
 from parallax.conformance.read_models import (
@@ -53,7 +54,7 @@ from parallax.conformance.read_models import (
     WildBoar,
 )
 from parallax.conformance.read_stories import PAGE_STORIES, READ_STORIES, PageStory
-from parallax.conformance.story_models import ORDERS_MODEL, Order
+from parallax.conformance.story_models import ORDERS_MODEL, Order, Position
 from parallax.conformance.vo_models import (
     Branch,
     Contact,
@@ -401,7 +402,12 @@ REJECTED_BUILDERS: dict[str, Callable[[], ObjectQuery[Any, Any]]] = {
     "m-inheritance-132": lambda: sm.Animal.where(sm.Animal.is_a(sm.Dog, sm.Pet)),
     "m-inheritance-178": lambda: Gadget.where(Gadget.is_a(Prototype)),
     "m-predicate-055": lambda: Order.where(Order.items.sku == "A-100"),
+    "m-predicate-057": lambda: Order.where(Order.items.any(cast("Any", Order.name == "Ada"))),
+    "m-predicate-108": lambda: Basket.where(
+        Basket.owner.exists(cast("Any", Basket.label == "one"))
+    ),
     "m-read-planning-032": lambda: Order.where(Order.all).include(Order.items.order.items),
+    "m-temporal-read-024": lambda: Position.where(Position.all).as_of(tx_time=LATEST),
 }
 
 
@@ -426,7 +432,10 @@ REJECTED_MODELS: dict[str, DomainModel] = {
     "m-inheritance-042": sm.ANIMAL_MODEL,
     "m-inheritance-178": DORMANT_POSITION_COLUMNS,
     "m-predicate-055": ORDERS_MODEL,
+    "m-predicate-057": ORDERS_MODEL,
+    "m-predicate-108": CLASS_MODELS["predicate-collections"],
     "m-read-planning-032": ORDERS_MODEL,
+    "m-temporal-read-024": CLASS_MODELS["position"],
 }
 
 

@@ -354,14 +354,43 @@ def test_an_ancestor_receiver_inside_a_narrowing_exports_relative() -> None:
     assert narrowed["narrow"]["operand"] == {"eq": {"path": "licenseId", "value": "x"}}
 
 
-def test_a_receiver_resolution_refuses_is_refused_by_the_export() -> None:
-    # A Pet subtype test at the broader Animal position: statically refused too.
-    query = AnimalOwner.where(AnimalOwner.animals.any(cast("Any", Pet.is_a(Dog))))
+@pytest.mark.parametrize(
+    ("query", "model", "code"),
+    [
+        pytest.param(
+            Basket.where(Basket.owner.is_a(Owner, where=cast("Any", Basket.id == 1))),
+            MODEL,
+            "predicate-subject-outside-scope",
+            id="member-of-another-family-under-a-target-narrow",
+        ),
+        pytest.param(
+            AnimalOwner.where(AnimalOwner.animals.any(cast("Any", Pet.license_id == "x"))),
+            ANIMAL_MODEL,
+            "subtype-attribute-outside-narrow-scope",
+            id="member-of-a-subtype",
+        ),
+        pytest.param(
+            AnimalOwner.where(AnimalOwner.animals.any(cast("Any", Pet.is_a(Dog)))),
+            ANIMAL_MODEL,
+            "subtype-attribute-outside-narrow-scope",
+            id="subtype-test-from-a-subtype",
+        ),
+        pytest.param(
+            AnimalOwner.where(AnimalOwner.animals.any(cast("Any", AnimalOwner.is_a(Dog)))),
+            ANIMAL_MODEL,
+            "attribute-outside-active-position",
+            id="subtype-test-from-another-family",
+        ),
+    ],
+)
+def test_a_receiver_outside_the_bound_position_is_refused_by_resolution_and_export(
+    query: Any, model: DomainModel, code: str
+) -> None:
     with pytest.raises(UsageError) as exported:
-        object_query_node(query, ANIMAL_MODEL)
+        object_query_node(query, model)
     with pytest.raises(UsageError) as resolved:
-        typed_resolved(query, ANIMAL_MODEL)
-    assert exported.value.code == resolved.value.code == "subtype-attribute-outside-narrow-scope"
+        typed_resolved(query, model)
+    assert exported.value.code == resolved.value.code == code
 
 
 def test_a_query_over_an_entity_the_serving_model_lacks_has_no_export() -> None:

@@ -71,9 +71,8 @@ type ObjectQueryRejectionCode = Literal[
     "temporal-read-dimension-selection-cardinality",
 ]
 """The model-aware rules an Object Query's own clauses break, beside the
-predicate rules its predicate, narrowing and Sort Keys are held to.
-``temporal-read-dimension-selection-cardinality`` is this binding's own; the
-others are core ``rejectedRule`` spellings."""
+predicate rules its predicate, narrowing and Sort Keys are held to. Each is a
+core ``rejectedRule`` spelling."""
 
 DEEP_FETCH_PAST_BACK_REFERENCE: Final = "deep-fetch-past-back-reference"
 DEEP_FETCH_VALUE_OBJECT_SEGMENT: Final = "deep-fetch-value-object-segment"

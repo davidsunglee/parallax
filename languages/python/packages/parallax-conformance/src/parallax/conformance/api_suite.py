@@ -1526,7 +1526,10 @@ _TYPED_QUERY_REFUSALS: Final[tuple[str, ...]] = (
     "m-predicate-040",
     "m-predicate-045",
     "m-predicate-055",
+    "m-predicate-057",
+    "m-predicate-108",
     "m-read-planning-032",
+    "m-temporal-read-024",
 )
 
 _WRITE_REFUSALS: Final[Mapping[Form, tuple[str, ...]]] = {
@@ -1569,17 +1572,11 @@ _TYPED_DIFFERENCES: Final[Mapping[str, tuple[str, ...]]] = {
         "m-predicate-056",
         "m-predicate-058",
         "m-predicate-107",
-        "m-temporal-read-024",
         "m-value-object-034",
         "m-value-object-035",
         "m-value-object-036",
     ),
-    "members-name-their-entity": (
-        "m-predicate-048",
-        "m-predicate-049",
-        "m-predicate-057",
-        "m-predicate-108",
-    ),
+    "members-name-their-entity": ("m-predicate-048", "m-predicate-049"),
     "no-typed-constant-is-false": ("m-predicate-023", "m-predicate-095"),
     "sort-keys-state-their-direction": (
         "m-inheritance-191",
