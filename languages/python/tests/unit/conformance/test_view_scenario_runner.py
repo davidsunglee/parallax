@@ -11,8 +11,10 @@ import pytest
 from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
+from parallax.conformance.story_models import Order
+from parallax.core import UnloadedRelationshipError
 from parallax.core.internal.base import INFINITY
-from parallax.snapshot import connect
+from parallax.snapshot import ScopedDatabase, connect
 from tests._support.bindings import TEST_BINDING
 from tests._support.case_corpus import case as corpus_case
 from tests._support.corpus import case_document
@@ -158,7 +160,8 @@ def test_a_typed_run_states_a_typed_call_for_every_step(
         runner.perform(corpus_case("m-temporal-write-031"), db, "typed", lambda: 0)
 
 
-def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
+def _one_order() -> ScopedDatabase:
+    """A database whose one read answers one order."""
     row = {
         "id": 1,
         "name": "Ada",
@@ -168,8 +171,25 @@ def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
         "active": True,
         "ordered_on": dt.date(2024, 1, 5),
     }
-    db = own_root(
+    return own_root(
         connect(ScriptedAdapter(Read(rows=[row])), MODELS["orders"], binding=TEST_BINDING)
     ).using_database_login()
+
+
+def test_a_wire_run_refuses_to_edit_an_unpinned_view() -> None:
     with pytest.raises(ValueError, match="no Wire call derives"):
-        runner.perform(corpus_case("m-snapshot-read-015"), db, "wire", lambda: 0)
+        runner.perform(corpus_case("m-snapshot-read-015"), _one_order(), "wire", lambda: 0)
+
+
+def test_an_access_refused_at_another_relationship_is_not_the_one_its_step_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def access(order: Order) -> object:
+        return order.items
+
+    case_id = "m-snapshot-read-009"
+    find = runner.TYPED_CALLS[case_id][0]
+    monkeypatch.setattr(runner, "TYPED_CALLS", {case_id: (find, access)})
+
+    with pytest.raises(UnloadedRelationshipError):
+        runner.perform(corpus_case(case_id), _one_order(), "typed", lambda: 0)

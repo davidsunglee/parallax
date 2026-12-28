@@ -294,12 +294,13 @@ def _assert_surviving_view(
 ) -> None:
     """Hold ``kept`` to the graph the case's access step states and to the very objects
     ``loaded``, which comparing the graph cannot tell from equal ones."""
-    steps = case_document(corpus_case(case_id))["when"]["scenario"]
+    case = corpus_case(case_id)
+    steps = case_document(case)["when"]["scenario"]
     (graph,) = (step["expectGraph"] for step in steps if "expectGraph" in step)
     compare_graph(
         {entity: [instance_document(node) for node in kept]},
         cast("Mapping[str, Any]", graph),
-        CollectionKinds(engine.load_case_metamodel(corpus_case(case_id))),
+        CollectionKinds(engine.load_case_metamodel(case)),
     )
     for retained, read in zip(kept, loaded, strict=True):
         assert retained is read, case_id

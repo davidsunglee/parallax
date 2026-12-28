@@ -221,6 +221,7 @@ def test_a_typed_page_answers_its_cases_window(case: case_format.Case, profile_r
             else read(db)
         )
 
+        assert len(db.entries) == ("uow" in when), scope
         grade_requests(case, db)
         assert page.has_next is then["page"]["hasNext"]
         compare_graph(

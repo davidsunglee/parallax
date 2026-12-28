@@ -485,8 +485,9 @@ def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
     unchanged, and it answers alike for a Value Object stored as SQL NULL and as a
     JSON null.
     """
-    model = engine.load_case_metamodel(corpus_case(case_id))
-    expected = [golden_statement(statement) for statement in _write_statements(case_id)]
+    case = corpus_case(case_id)
+    model = engine.load_case_metamodel(case)
+    expected = [golden_statement(statement) for statement in _write_statements(case)]
     observed = [call.statement.binds for call in observation.write_unit_calls]
     assert len(observed) == len(expected), (case_id, observed)
     for emitted, (sql, golden) in zip(observed, expected, strict=True):
@@ -494,8 +495,8 @@ def grade_write_binds(case_id: str, observation: LifecycleObservation) -> None:
         assert_document_nulls(model, sql, emitted, golden)
 
 
-def _write_statements(case_id: str) -> list[dict[str, Any]]:
-    document = case_document(corpus_case(case_id))
+def _write_statements(case: case_format.Case) -> list[dict[str, Any]]:
+    document = case_document(case)
     if "writeSequence" in document["when"]:
         return cast("list[dict[str, Any]]", document["then"]["statements"])
     return [

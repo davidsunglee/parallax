@@ -19,8 +19,7 @@ from parallax.conformance import case_format
 from parallax.conformance import view_scenario_runner as runner
 from parallax.conformance.class_models import MODELS
 from parallax.conformance.forms import FORMS, Form
-from parallax.conformance.story_models import Order
-from parallax.core import Entity, ObjectQuery, UnloadedRelationshipError
+from parallax.core import Entity, ObjectQuery
 from parallax.core._execution import _keyed_writes
 from parallax.core.internal.base import INFINITY, UsageError
 from parallax.core.internal.db_port import MappingRow
@@ -327,19 +326,6 @@ def test_grading_refuses_an_amend_of_any_value_but_the_derived_copy() -> None:
         otherwise = dataclasses.replace(edited, copy=copy)
         with pytest.raises(AssertionError):
             _grade_handed(case, db, [found, (otherwise, calls)])
-
-
-def test_an_access_refused_at_another_relationship_is_not_the_one_its_step_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def access(order: Order) -> object:
-        return order.items
-
-    find = runner.TYPED_CALLS[_ACCESSED][0]
-    monkeypatch.setattr(runner, "TYPED_CALLS", {_ACCESSED: (find, access)})
-
-    with pytest.raises(UnloadedRelationshipError):
-        _scripted(_ACCESSED, "typed")
 
 
 def _with_edits(case_id: str, *edits: dict[str, Any]) -> case_format.Case:
