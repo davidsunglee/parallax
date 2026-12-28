@@ -40,6 +40,7 @@ from tests._support.query_probes import canonical_document
 from tests.api._scenario_trace import (
     SHARING_SCOPES,
     TracedDatabase,
+    TracedUnit,
     grade_edited_copy,
     grade_requests,
     grade_scenario,
@@ -222,6 +223,10 @@ def test_a_typed_page_answers_its_cases_window(case: case_format.Case, profile_r
         )
 
         assert len(db.entries) == ("uow" in when), scope
+        for unit in db.entries:
+            assert isinstance(unit, TracedUnit)
+            (paged,) = unit.calls
+            assert paged.result is page, scope
         grade_requests(case, db)
         assert page.has_next is then["page"]["hasNext"]
         compare_graph(
