@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::{env, fs, process};
 
-use super::{SurfaceError, packages};
+use super::{SurfaceError, packages, run};
 use crate::test_support::workspace;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, cargo};
 
 fn populated() -> Workspace {
     workspace(&[
@@ -145,4 +147,53 @@ fn a_path_that_is_no_directory_directly_under_the_test_root_is_refused() {
             "{path}: {refusal:?}"
         );
     }
+}
+
+/// The outcome of running a surface whose one package holds `source`.
+fn outcome_of(name: &str, source: &str) -> ExitCode {
+    let root = env::temp_dir().join(format!("parallax-surface-{name}-{}", process::id()));
+    let package = root.join("tests/distribution/dbfree");
+    fs::create_dir_all(package.join("src")).expect("a directory");
+    let profile = env::var("NEXTEST_PROFILE").unwrap_or_else(|_| "dbfree".to_owned());
+    for (file, text) in [
+        (
+            root.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"tests/distribution/dbfree\"]\n\n\
+             [workspace.metadata.parallax]\ntest-root = \"tests\"\n"
+                .to_owned(),
+        ),
+        (
+            root.join(".config/nextest.toml"),
+            format!("[profile.{profile}]\n"),
+        ),
+        (
+            package.join("Cargo.toml"),
+            "[package]\nname = \"surface\"\nedition = \"2024\"\n".to_owned(),
+        ),
+        (package.join("src/lib.rs"), source.to_owned()),
+    ] {
+        fs::create_dir_all(file.parent().expect("a parent")).expect("a directory");
+        fs::write(file, text).expect("a file");
+    }
+    let metadata = Command::new(cargo())
+        .current_dir(&root)
+        .args(["metadata", "--format-version", "1", "--offline"])
+        .output()
+        .expect("Cargo's metadata");
+    let workspace =
+        Workspace::from_metadata(&String::from_utf8_lossy(&metadata.stdout)).expect("a workspace");
+
+    let outcome = run(&workspace, Path::new("tests/distribution")).expect("a runner");
+
+    fs::remove_dir_all(&root).expect("the directory is this test's own");
+    outcome
+}
+
+#[test]
+fn a_surface_succeeds_only_where_a_test_ran() {
+    let holding = outcome_of("holding", "#[test]\nfn holds() {}\n");
+    let empty = outcome_of("empty", "");
+
+    assert_eq!(holding, ExitCode::SUCCESS);
+    assert_ne!(empty, ExitCode::SUCCESS);
 }

@@ -1,8 +1,5 @@
 //! The examples a test source marks: the lines between `// example: <id>` and
 //! `// /example`, which are whole statements of a test function.
-//!
-//! A package outside this crate can include this file by path, so it names
-//! nothing else of the crate.
 
 use std::fmt;
 use std::iter::once;

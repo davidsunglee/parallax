@@ -872,16 +872,23 @@ fn a_test_surface_without_its_row_fails() {
     let mut repository = Fixture::repository();
     replace_once(
         &mut repository.page,
-        "| `parallax_test_distribution` | (none) |\n",
+        "| `parallax_test_distribution` | `xtask` |\n",
         "",
     );
 
     assert_eq!(
         repository.violations(),
-        [Violation::UndeclaredScope {
-            package: "parallax-test-distribution-dbfree".to_owned(),
-            scope: scope("parallax_test_distribution"),
-        }]
+        [
+            Violation::UndeclaredScope {
+                package: "parallax-test-distribution-dbfree".to_owned(),
+                scope: scope("parallax_test_distribution"),
+            },
+            Violation::ForbiddenDependency {
+                package: "parallax-test-distribution-dbfree".to_owned(),
+                dependency: "xtask".to_owned(),
+                scope: scope("parallax_test_distribution"),
+            },
+        ]
     );
 }
 

@@ -1,19 +1,15 @@
 //! What an application outside the workspace is given for the crates it names.
 
-mod application;
 mod closure;
-/// The reader the usage guide's own rendering uses.
-#[path = "../../../../xtask/src/guide/regions.rs"]
-mod regions;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use application::{Application, workspace};
 use closure::{Package, closure};
-use regions::regions;
+use xtask::application::Application;
 
 /// The external packages that only an optional crate brings: the driver, and
 /// what telemetry reports to and descriptors are read with.
@@ -27,6 +23,13 @@ const OPTIONAL: [&str; 7] = [
     "tracing",
 ];
 
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
+}
+
 /// The crates a release holds. Each production crate has a public API listing,
 /// and `just rust-check-public-api` holds the listings to those crates.
 fn packaged() -> BTreeSet<String> {
@@ -38,17 +41,18 @@ fn packaged() -> BTreeSet<String> {
         .collect()
 }
 
+fn by_path(name: &str) -> String {
+    let directory = workspace().join("crates").join(name);
+    format!("{name} = {{ path = {directory:?} }}")
+}
+
 fn from_workspace<'c>(crates: impl IntoIterator<Item = &'c str>) -> Vec<String> {
-    let directory = workspace().join("crates");
-    crates
-        .into_iter()
-        .map(|name| format!("{name} = {{ path = {:?} }}", directory.join(name)))
-        .collect()
+    crates.into_iter().map(by_path).collect()
 }
 
 fn installed(dependencies: &[String]) -> Vec<Package> {
-    let application = Application::new(dependencies, "fn main() {}");
-    closure(&application.metadata()).unwrap()
+    let application = Application::new(&workspace(), dependencies, "fn main() {}").unwrap();
+    closure(&application.metadata().unwrap()).unwrap()
 }
 
 /// The packages of `installed` that an installation selects: each one that is
@@ -146,18 +150,11 @@ fn every_packaged_crate_states_the_release_it_belongs_to() {
 
 #[test]
 fn the_first_application_of_the_guide_builds() {
-    let source = workspace().join("tests/api/db/tests/guide.rs");
-    let program = regions(&fs::read_to_string(source).unwrap())
-        .unwrap()
-        .into_iter()
-        .find(|region| region.id == "first-read")
-        .unwrap();
-    let mut dependencies = from_workspace(["parallax", "parallax-postgres"]);
-    dependencies.push(
-        "tokio = { version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }".to_owned(),
-    );
+    let workspace = workspace();
 
-    Application::new(&dependencies, &program.code).build(&workspace().join("target/distribution"));
+    let application = Application::of_the_guide(&workspace, by_path).unwrap();
+
+    application.build(&workspace).unwrap();
 }
 
 fn metadata() -> Value {

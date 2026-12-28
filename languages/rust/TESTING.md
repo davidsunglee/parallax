@@ -133,8 +133,9 @@ in what form, is for `check-guide` alone.
 to a file and to a heading of it. Such a link is a relative path that stays in
 the repository, without a query or a percent escape, and a reference has to be
 defined on its page. The check holds every Parallax dependency in a `toml` block
-to one `git` and `tag`, and refuses one written in another form than
-`parallax = { git = "..", tag = ".." }` under `[dependencies]` or no header.
+to one `git` and to the tag that releases the workspace's version, and refuses
+one written in another form than `parallax = { git = "..", tag = ".." }` under
+`[dependencies]` or no header.
 Rendering checks none of this, so a page can be rendered while the chapter it
 links to is not written yet.
 
@@ -153,6 +154,18 @@ has downloaded, so CI prepares nothing for it. The versions are therefore the
 workspace's, not the newest an application would resolve for itself. The build
 keeps its output in `target/distribution/`, so the first run compiles every
 dependency and a later one only what changed.
+
+`xtask::application` writes these applications, and `cargo xtask build-release` uses it
+too: it builds the guide's first program from a release tag. Only then does it download
+anything, with a `cargo fetch` before the build.
+
+### The release workflow
+
+`tests/unit/dbfree/tests/release_workflow.rs` runs the commands of
+[release-rust.yml](../../.github/workflows/release-rust.yml) as the workflow file states
+them, with a `gh` that answers from files and Git repositories on the host. It is a unit
+test and not one of the distribution surface, because the workflow runs that surface.
+What an action does, and the installation of tools, is taken as done.
 
 ## Scheduling classes
 

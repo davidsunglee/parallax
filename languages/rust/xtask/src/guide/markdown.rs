@@ -2,34 +2,41 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{BrokenLink, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    BrokenLink, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+};
 
 /// What one parse of `page` finds, each kind in order and by its offset.
-pub(super) struct Contents<'p> {
-    pub(super) page: &'p str,
+pub(crate) struct Contents<'p> {
+    pub(crate) page: &'p str,
     /// Where each piece of HTML starts.
-    pub(super) html: Vec<usize>,
-    pub(super) code_blocks: Vec<Code<'p>>,
+    pub(crate) html: Vec<usize>,
+    pub(crate) code_blocks: Vec<Code<'p>>,
     /// Where each link or image leads, or its label for a `[text][label]` or
     /// `[label][]` that nothing defines, which GitHub shows as it is written.
     /// A lone `[label]` without a definition is prose.
-    pub(super) links: Vec<(usize, LinkType, String)>,
-    /// The text of each heading.
-    pub(super) headings: Vec<String>,
+    pub(crate) links: Vec<(usize, LinkType, String)>,
+    pub(crate) headings: Vec<Heading>,
 }
 
-pub(super) struct Code<'p> {
-    pub(super) kind: CodeBlockKind<'p>,
-    pub(super) range: Range<usize>,
+pub(crate) struct Heading {
+    pub(crate) level: HeadingLevel,
+    pub(crate) range: Range<usize>,
+    pub(crate) text: String,
+}
+
+pub(crate) struct Code<'p> {
+    pub(crate) kind: CodeBlockKind<'p>,
+    pub(crate) range: Range<usize>,
     /// Where the code ends, and the closing fence starts if there is one.
-    pub(super) end: usize,
-    pub(super) text: String,
+    pub(crate) end: usize,
+    pub(crate) text: String,
 }
 
 impl<'p> Contents<'p> {
     /// Of what GitHub adds to `CommonMark`, only a footnote is one more place a
     /// code block, a link or a heading can stand.
-    pub(super) fn of(page: &'p str) -> Self {
+    pub(crate) fn of(page: &'p str) -> Self {
         let mut contents = Self {
             page,
             html: Vec::new(),
@@ -42,7 +49,7 @@ impl<'p> Contents<'p> {
         };
         let events =
             Parser::new_with_broken_link_callback(page, Options::ENABLE_FOOTNOTES, Some(undefined));
-        let mut heading: Option<String> = None;
+        let mut heading: Option<Heading> = None;
         for (event, range) in events.into_offset_iter() {
             match event {
                 Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => {
@@ -73,11 +80,17 @@ impl<'p> Contents<'p> {
                         .links
                         .push((range.start, link_type, dest_url.into_string()));
                 }
-                Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+                Event::Start(Tag::Heading { level, .. }) => {
+                    heading = Some(Heading {
+                        level,
+                        range,
+                        text: String::new(),
+                    });
+                }
                 Event::End(TagEnd::Heading(_)) => contents.headings.extend(heading.take()),
                 Event::Text(text) | Event::Code(text) => {
                     if let Some(heading) = &mut heading {
-                        heading.push_str(&text);
+                        heading.text.push_str(&text);
                     } else if let Some(code) = contents.code_blocks.last_mut()
                         && range.end <= code.range.end
                     {
@@ -87,7 +100,7 @@ impl<'p> Contents<'p> {
                 }
                 Event::SoftBreak => {
                     if let Some(heading) = &mut heading {
-                        heading.push(' ');
+                        heading.text.push(' ');
                     }
                 }
                 _ => {}

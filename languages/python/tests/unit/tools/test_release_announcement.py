@@ -67,17 +67,16 @@ def test_verified_publication_announces_source_notes_with_exact_evidence_attempt
         (tmp_path / "candidate" / name).write_text("verified fixture\n")
     (tmp_path / "production/index.json").write_text('{"status":"passed"}\n')
     captured = tmp_path / "announcement.md"
-    captured_target = tmp_path / "target.txt"
+    captured_command = tmp_path / "command.json"
     gh = tmp_path / "bin/gh"
     gh.write_text(
         "#!/usr/bin/env python3\n"
-        "import os, sys\n"
+        "import json, os, sys\n"
         "from pathlib import Path\n"
         "if sys.argv[1:3] == ['release', 'create']:\n"
         "    notes = Path(sys.argv[sys.argv.index('--notes-file') + 1])\n"
         "    Path(os.environ['CAPTURE']).write_text(notes.read_text())\n"
-        "    Path(os.environ['CAPTURE_TARGET']).write_text(\n"
-        "        sys.argv[sys.argv.index('--target') + 1])\n"
+        "    Path(os.environ['CAPTURE_COMMAND']).write_text(json.dumps(sys.argv[3:]))\n"
     )
     gh.chmod(0o755)
     subprocess.run(
@@ -87,7 +86,7 @@ def test_verified_publication_announces_source_notes_with_exact_evidence_attempt
             **os.environ,
             "PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}",
             "CAPTURE": str(captured),
-            "CAPTURE_TARGET": str(captured_target),
+            "CAPTURE_COMMAND": str(captured_command),
             "VERSION": "0.1.0",
             "SOURCE": source,
             "GITHUB_REPOSITORY": "owner/project",
@@ -110,4 +109,7 @@ def test_verified_publication_announces_source_notes_with_exact_evidence_attempt
     assert "https://github.com/owner/project/actions/runs/21/attempts/3" in published
     assert "Future features" not in published
     assert "PREPARATION_ONLY" not in published
-    assert captured_target.read_text() == source
+    tag, *arguments = json.loads(captured_command.read_text())
+    assert tag == "python-v0.1.0"
+    assert arguments[arguments.index("--title") + 1] == "Parallax Python 0.1.0"
+    assert arguments[arguments.index("--target") + 1] == source

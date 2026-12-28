@@ -9,6 +9,16 @@ publish.workspace = true
 arbitrary-precision = ["serde_json/arbitrary_precision"]
 log-bridge = ["parallax-telemetry/log"]
 
+# `cargo xtask` as a program of this package, which its tests can run without
+# building it.
+[[bin]]
+name = "xtask-under-test"
+path = "../../../xtask/src/main.rs"
+test = false
+
+[dependencies]
+xtask.workspace = true
+
 [dev-dependencies]
 allocation-counter.workspace = true
 jiff.workspace = true

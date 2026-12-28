@@ -389,7 +389,10 @@ New restricted packages require positive and negative import canaries.
 
 uv workspace under `languages/python/`; PEP 420 namespace `parallax.*` shared
 by separately installable distributions (the dormant PyPI `parallax` SSH tool
-would collide only if co-installed; documented, accepted).
+would collide only if co-installed; documented, accepted). A release is tagged
+`python-v<version>`, in the
+[scheme every binding shares](../../../core/spec/language-spec-template.md#8-deployable-artifact-topology),
+and [Releasing Parallax](../docs/releasing.md) owns its procedure.
 
 | Artifact/package | Production or development-only | Included source scopes | External runtime dependencies | Depends on artifacts | Public exports/entry points |
 |---|---|---|---|---|---|

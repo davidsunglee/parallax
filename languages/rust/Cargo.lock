@@ -880,10 +880,9 @@ dependencies = [
 name = "parallax-test-distribution-dbfree"
 version = "0.0.0"
 dependencies = [
- "proc-macro2",
  "serde",
  "serde_json",
- "syn 3.0.10",
+ "xtask",
 ]
 
 [[package]]
@@ -917,6 +916,7 @@ dependencies = [
  "tracing-core",
  "trybuild",
  "uuid",
+ "xtask",
 ]
 
 [[package]]

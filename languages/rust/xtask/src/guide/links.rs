@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::LinkType;
 
-use super::markdown::Contents;
+use super::markdown::{Contents, Heading};
 use super::pages::{Fault, Reason};
 use super::regions::line_of;
 
@@ -36,10 +36,11 @@ impl Target {
 }
 
 /// The fragments by which GitHub names `headings`, those of one file in order.
-fn fragments(headings: &[String]) -> BTreeSet<String> {
+fn fragments(headings: &[Heading]) -> BTreeSet<String> {
     let mut fragments = BTreeSet::new();
     for heading in headings {
         let name: String = heading
+            .text
             .chars()
             .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
             .flat_map(char::to_lowercase)
@@ -56,7 +57,7 @@ fn fragments(headings: &[String]) -> BTreeSet<String> {
 }
 
 /// Whether `link` leads outside the repository, as one with a scheme does.
-fn is_external(link: &str) -> bool {
+pub(crate) fn is_external(link: &str) -> bool {
     link.split(['/', '#'])
         .next()
         .is_some_and(|start| start.contains(':'))

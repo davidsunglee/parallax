@@ -1,0 +1,94 @@
+name: release-rust
+
+# Releases the Rust crates from a commit of main: a GitHub release and the tag it
+# creates. The checks come before the tag, because a tag that applications pin
+# is never moved.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# Two dispatches cannot check for one tag at the same time, and a release that
+# has begun is not cancelled.
+concurrency:
+  group: release-rust
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      title: ${{ steps.release.outputs.title }}
+      notes: ${{ steps.release.outputs.notes }}
+    steps:
+      - name: Refuse any ref but main
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: extractions/setup-just@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Require CI, release notes and an unused tag
+        id: release
+        working-directory: languages/rust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo xtask check-release "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      # The tests resolve applications without the network.
+      - name: Download the locked dependencies
+        working-directory: languages/rust
+        run: cargo fetch --locked
+      - name: just rust-test-distribution
+        run: just rust-test-distribution
+
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release and its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+          TITLE: ${{ needs.check.outputs.title }}
+          NOTES: ${{ needs.check.outputs.notes }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+
+  # Runs again on its own when it fails, since the tag exists by then.
+  verify:
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # GitHub ignores the target of a release whose tag someone else created.
+      - name: Require the tag at the checked commit
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: test "$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG")" = "$GITHUB_SHA"$'\t'"refs/tags/$TAG"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        working-directory: languages/rust
+        run: rustup toolchain install
+      - name: Build an application from the tag
+        working-directory: languages/rust
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: cargo xtask build-release "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA"

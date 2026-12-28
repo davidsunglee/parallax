@@ -147,6 +147,10 @@ verification archives are added as those stages succeed. Keep these evidence
 drafts after the public release; workflow artifact expiration must not erase
 release evidence.
 
+The public release is created once production is verified. Its tag is
+`python-v<version>`, the form [the binding](../spec/python.md#8-deployable-artifact-topology)
+states, and its title is `Parallax Python <version>`.
+
 To recover an interrupted upload, dispatch the same `release.yml` on `main`,
 setting `candidate-run-id` and `candidate-attempt` to the **original build run**
 that archived the candidate. The workflow verifies the archive's attestation,

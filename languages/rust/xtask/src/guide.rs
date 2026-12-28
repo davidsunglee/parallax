@@ -11,12 +11,13 @@
 //! What a macro or a call that ends the process does is left to review.
 //!
 //! The check also follows each link of a page to a file of the repository, and
-//! holds the manifests the pages show to one release of the Parallax crates.
+//! holds the manifests the pages show to one release of the Parallax crates, that
+//! of the workspace's version.
 
-mod links;
-mod markdown;
+pub(crate) mod links;
+pub(crate) mod markdown;
 mod pages;
-mod regions;
+pub(crate) mod regions;
 mod releases;
 
 use std::collections::btree_map::Entry;
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::layout::{Placement, placement};
+use crate::release::{tag, version};
 use crate::topology::{files, rust_sources};
 use crate::workspace::Workspace;
 
@@ -36,7 +38,7 @@ use links::{REPOSITORY, Target, broken};
 use markdown::Contents;
 use pages::{Fault, expand};
 use regions::{Refusal, Region, regions};
-use releases::mismatched;
+use releases::{Release, mismatched};
 
 /// The guide's directory, relative to the workspace root.
 const GUIDE: &str = "docs/guide";
@@ -71,6 +73,12 @@ pub(crate) enum Finding {
     ShowsNothing,
     /// No manifest of a page depends on a Parallax crate.
     InstallsNothing,
+    /// The guide's manifests name another release than that of the workspace's
+    /// version.
+    OtherVersion {
+        named: Release,
+        tag: String,
+    },
     Drift {
         page: PathBuf,
     },
@@ -100,6 +108,10 @@ impl fmt::Display for Finding {
             Self::InstallsNothing => write!(
                 formatter,
                 "no page under {GUIDE} shows a dependency on a Parallax crate"
+            ),
+            Self::OtherVersion { named, tag } => write!(
+                formatter,
+                "the guide takes the Parallax crates from {named}, and the workspace's version is released as `{tag}`"
             ),
             Self::Drift { page } => write!(
                 formatter,
@@ -243,9 +255,11 @@ fn stale(
 }
 
 /// What is wrong with the links and the manifests of `pages`. `target` answers
-/// what stands at a path from the repository's root.
+/// what stands at a path from the repository's root, and `tag` releases the
+/// workspace's version.
 fn unsound(
     pages: &Read<'_>,
+    tag: &str,
     target: impl Fn(&Path) -> Result<Target, Box<dyn Error>>,
 ) -> Result<Vec<Finding>, Box<dyn Error>> {
     let mut findings: Vec<Finding> = broken(pages, target)?
@@ -263,8 +277,15 @@ fn unsound(
             fault,
         }));
     }
-    if findings.is_empty() && first.is_none() {
-        findings.push(Finding::InstallsNothing);
+    if findings.is_empty() {
+        findings.extend(match first {
+            None => Some(Finding::InstallsNothing),
+            Some(named) if named.tag != tag => Some(Finding::OtherVersion {
+                named,
+                tag: tag.to_owned(),
+            }),
+            Some(_) => None,
+        });
     }
     Ok(findings)
 }
@@ -322,11 +343,12 @@ pub fn check() -> Result<ExitCode, Box<dyn Error>> {
             .collect(),
         Err(findings) => findings,
     };
-    findings.extend(unsound(&pages, |path| {
+    let tag = tag(&version(&workspace)?);
+    findings.extend(unsound(&pages, &tag, |path| {
         target_at(&workspace.root().join(REPOSITORY).join(path))
     })?);
     Ok(crate::verdict(
-        "Every Rust example the guide shows is the code of a test, its links lead to files and headings of the repository, and its manifests name one release.",
+        "Every Rust example the guide shows is the code of a test, its links lead to files and headings of the repository, and its manifests name the workspace's release.",
         "The guide does not show what the tests run:",
         &findings,
     ))

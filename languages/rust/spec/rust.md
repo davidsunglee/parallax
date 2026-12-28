@@ -278,9 +278,9 @@ declares.
 | `parallax_test_api` | `parallax`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_lifecycle_recorder`, `parallax_postgres`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
 | `parallax_test_compatibility` | `parallax_case_runner`, `parallax_conformance`, `parallax_core`, `parallax_descriptor`, `parallax_fixture_db`, `parallax_postgres`, `parallax_yaml_json` |
 | `parallax_test_dialect` | `parallax_core`, `parallax_postgres` |
-| `parallax_test_distribution` | (none) |
+| `parallax_test_distribution` | `xtask` |
 | `parallax_test_provider_contract` | `parallax_core`, `parallax_fixture_db`, `parallax_postgres` |
-| `parallax_test_unit` | `parallax_case_runner`, `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json` |
+| `parallax_test_unit` | `parallax_case_runner`, `parallax_core`, `parallax_lifecycle_recorder`, `parallax_telemetry`, `parallax_telemetry_capture`, `parallax_yaml_json`, `xtask` |
 | `parallax_yaml_json` | (none) |
 | `xtask` | (none) |
 
@@ -407,7 +407,8 @@ dependency on this repository at a release tag `rust-v<version>`, and Cargo
 finds the crate there by name
 ([ADR 0002](../docs/adr/0002-crates-keep-the-parallax-names-and-ship-by-release-tag.md)).
 The [release notes](../docs/releases.md) say what each release changes for an
-application. Test packages under the test root are workspace members and no artifact.
+application, and [Releasing the Rust crates](../docs/releasing.md) says how one is made.
+Test packages under the test root are workspace members and no artifact.
 
 The *packaged crates* are the production artifacts of the table below, as Cargo
 resolves them from the release tag. Cargo takes the crate an application names, and
@@ -466,7 +467,7 @@ have in common.
   selects and no other, as the
   [required artifact topology](../../../core/spec/modules.md#required-production-artifact-topology)
   demands. It names the packaged crates by path, which leads Cargo to the manifests
-  a release tag holds.
+  a release tag holds. Each release is then built from its tag.
 
 ## Development configuration
 

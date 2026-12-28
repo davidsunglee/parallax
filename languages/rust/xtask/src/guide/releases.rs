@@ -16,7 +16,7 @@ const OPTIONS: [&str; 3] = ["default-features", "features", "optional"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Release {
     git: String,
-    tag: String,
+    pub(super) tag: String,
 }
 
 impl fmt::Display for Release {

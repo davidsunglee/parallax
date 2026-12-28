@@ -767,7 +767,7 @@ tokio = \"1\"
 /// repository holds a specification and a script.
 fn unsound_in(pages: &[(&str, &str)]) -> Vec<Finding> {
     let pages = files(pages);
-    unsound(&read(&pages), |path| {
+    unsound(&read(&pages), "v1", |path| {
         Ok(match path.to_str() {
             Some("core/spec/writes.md") => Target::Markdown(
                 "# `Amend` & replace\n\nTwice\n-----\n\n## Twice\n\n```text\n# No heading\n```\n"
@@ -865,7 +865,7 @@ fn a_target_that_cannot_be_read_is_not_a_missing_one() {
     assert!(at(&"long".repeat(1000)).is_err());
 
     let page = files(&[(PAGE, "[this](writing.md)")]);
-    assert!(unsound(&read(&page), |_| Err("denied".into())).is_err());
+    assert!(unsound(&read(&page), "v1", |_| Err("denied".into())).is_err());
 }
 
 #[test]
@@ -910,6 +910,20 @@ fn a_crate_of_another_release_is_found_beside_the_guide_s_first() {
     assert_eq!(
         (page.as_path(), fault.line),
         (Path::new("docs/guide/writing.md"), 3)
+    );
+}
+
+#[test]
+fn a_guide_that_installs_another_version_than_the_workspace_s_is_refused() {
+    let page = MANIFEST.replace("v1", "v2");
+    let found = unsound_in(&[(PAGE, &page)]);
+    let [finding] = found.as_slice() else {
+        panic!("the guide names one release, not {found:?}");
+    };
+    assert_eq!(
+        finding.to_string(),
+        "the guide takes the Parallax crates from `https://example.com/p` at `v2`, \
+         and the workspace's version is released as `v1`"
     );
 }
 

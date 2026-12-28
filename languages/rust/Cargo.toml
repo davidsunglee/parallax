@@ -66,6 +66,7 @@ tracing-core = { version = "0.1.37", default-features = false, features = ["std"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["registry"] }
 trybuild = "1.0.126"
 uuid = { version = "1.29.3", default-features = false }
+xtask = { path = "xtask" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
